@@ -1,7 +1,7 @@
 import { loadAnotherMeSubjects } from "./collector.js";
 import { concurrencyLimit } from "./concurrency.js";
 import { runDailyCli } from "./daily-cli.js";
-import { localDate } from "./date.js";
+import { localDate, previousDate } from "./date.js";
 import {
   describeSubjectFailure,
   recordSubjectFailure,
@@ -34,8 +34,10 @@ export interface MemoryTaskRuntime {
   ) => Promise<void>;
   /** The task is a rebuild step; see WikiSyncRuntime.subjectResult. */
   rebuild?: boolean;
-  /** The scheduled midnight slot, including delayed or recovered attempts. */
+  /** The scheduled day-closing task, including delayed or recovered attempts. */
   nightly?: boolean;
+  /** Local hour at which yesterday becomes eligible for a scoped Daily refresh. */
+  dailyHour?: number;
   /** Serializes each fanned-out subject with that subject's other work. */
   subjectLane?: SubjectLane;
 }
@@ -137,8 +139,14 @@ export async function runMemoryTask(
         ]);
         // A Session that arrives for a closed date brings that date's Daily
         // up to date. Calendar hourly work does not re-run Daily here.
+        const now = new Date();
+        const today = localDate(now);
+        const firstOpenDate =
+          now.getHours() < (runtime.dailyHour ?? 0)
+            ? previousDate(today)
+            : today;
         if (
-          input.date < localDate() &&
+          input.date < firstOpenDate &&
           (input.roomId || input.recordingId || input.resumeDownstream)
         ) {
           const daily = await steps.daily([
