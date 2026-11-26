@@ -107,6 +107,7 @@ export function localModelActionMutationKey(
 
 export interface LocalModelActionInput {
   action: LocalModelAction;
+  contextTokens?: number;
   force?: boolean;
   modelId: string;
   unloadFirst?: string[];
@@ -117,12 +118,13 @@ export function actOnLocalComputerModel(
   client: TeamHubClient,
   tenantId: string,
   computerId: string,
-  { action, force, modelId, unloadFirst }: LocalModelActionInput,
+  { action, contextTokens, force, modelId, unloadFirst }: LocalModelActionInput,
 ) {
   const body: LocalModelActionRequest = {
     action,
     ...(unloadFirst?.length ? { unload_first: unloadFirst } : {}),
     ...(force ? { force: true } : {}),
+    ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
   };
   return teamHubData(
     client.api.POST(localModelActionPath, {

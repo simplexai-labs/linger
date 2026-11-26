@@ -31,6 +31,7 @@ import {
 } from "@/features/local-computer/pi-runtime-setup-guidance";
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import { ServerConnection } from "@/features/local-computer/server-connection";
+import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -53,7 +54,10 @@ import {
   SettingSelect,
   StatusDot,
 } from "./members/runtime-setting-rows";
-import { reasoningEffortLabel } from "./members/use-agent-model-selection";
+import {
+  customLocalModelIds,
+  reasoningEffortLabel,
+} from "./members/use-agent-model-selection";
 
 const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   claude: "Claude Code",
@@ -189,6 +193,12 @@ export function QuickCreateLocalAgentDialog({
     : selectedRuntime?.status === "authentication_required"
       ? selectedRuntime
       : undefined;
+  const hasLocalLibraryPiModels = Boolean(
+    selectedRuntime?.type === "pi" &&
+    selectedRuntime.models.some((item) =>
+      item.id.startsWith("localmodels-library/"),
+    ),
+  );
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
     // The Runtime list words Pi's status from its local models, so they load
@@ -196,13 +206,15 @@ export function QuickCreateLocalAgentDialog({
     enabled: Boolean(
       !setupOpen &&
       selectedComputerId &&
-      selectedComputer?.runtimes.some(
+      (selectedComputer?.runtimes.some(
         (runtime) =>
           runtime.type === "pi" && runtime.status === "authentication_required",
-      ),
+      ) ||
+        hasLocalLibraryPiModels),
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const customModelIds = customLocalModelIds(localModels.data);
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -459,7 +471,16 @@ export function QuickCreateLocalAgentDialog({
                 >
                   {modelOptions.map((model) => (
                     <SelectItem key={model.id} value={model.id}>
-                      {runtimeModelLabel(model, t)}
+                      <ChoiceLabel
+                        name={runtimeModelLabel(model, t)}
+                        status={
+                          customModelIds.has(model.id) ? (
+                            <span className="rounded-sm border border-border bg-muted px-1 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+                              {t(customModelsMessages.customModelBadge)}
+                            </span>
+                          ) : undefined
+                        }
+                      />
                     </SelectItem>
                   ))}
                 </SettingSelect>
