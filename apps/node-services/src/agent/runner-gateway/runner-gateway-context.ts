@@ -49,6 +49,7 @@ import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
+import type { RunnerSystemTelemetry } from "./runner-system-telemetry.js";
 import type { ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
@@ -367,6 +368,7 @@ export interface RunnerGatewayControllers {
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
   readonly localSpeech: () => RunnerLocalSpeech;
+  readonly systemTelemetry: () => RunnerSystemTelemetry;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;

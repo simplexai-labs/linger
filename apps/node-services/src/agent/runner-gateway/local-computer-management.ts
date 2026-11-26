@@ -13,6 +13,11 @@ import type {
   LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
 import type {
+  LocalSystemTelemetrySnapshotEnvelope,
+  LocalSystemTelemetrySubscription,
+  LocalSystemTelemetryTarget,
+} from "./runner-system-telemetry.js";
+import type {
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -122,6 +127,11 @@ export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 // The first release that accepts start_pairing and cancel_pairing browser
 // connection commands and emits optional pairing fields on status.
 export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
+
+// The first release that decodes `capability.system_telemetry.subscribe` and
+// `capability.system_telemetry.unsubscribe` and emits `runner.system_telemetry`
+// when `runner.welcome`'s `service_features` names `system_telemetry`.
+export const FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION = "0.72.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -249,6 +259,14 @@ export interface LocalComputerManagement {
     readonly testResult?: ByokTestResult;
     readonly modelList?: ByokModelList;
   }>;
+
+  getSystemTelemetrySnapshot?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySnapshotEnvelope>;
+
+  subscribeSystemTelemetry?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySubscription>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(

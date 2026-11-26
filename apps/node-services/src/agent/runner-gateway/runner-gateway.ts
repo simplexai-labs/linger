@@ -67,6 +67,12 @@ import {
   type LocalSpeechActionAck,
   type LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
+import {
+  RunnerSystemTelemetry,
+  type LocalSystemTelemetrySnapshotEnvelope,
+  type LocalSystemTelemetrySubscription,
+  type LocalSystemTelemetryTarget,
+} from "./runner-system-telemetry.js";
 import { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import type {
   RunnerCapacityPermit,
@@ -159,6 +165,7 @@ export class RunnerGateway
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
   readonly #localSpeech: RunnerLocalSpeech;
+  readonly #systemTelemetry: RunnerSystemTelemetry;
   constructor(options: RunnerGatewayOptions) {
     const context = createRunnerGatewayContext(options);
     const owners: RunnerGatewayControllers = {
@@ -175,6 +182,7 @@ export class RunnerGateway
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
       localSpeech: () => this.#localSpeech,
+      systemTelemetry: () => this.#systemTelemetry,
       contextViewContent: () => this.contextViewContent,
     };
     this.#connections = new RunnerConnections(context, owners);
@@ -228,6 +236,7 @@ export class RunnerGateway
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
+    this.#systemTelemetry = new RunnerSystemTelemetry(context, owners);
     validateRunnerGatewayContext(context);
     if (options.contextContent) {
       this.contextViewContent = createContextViewContent({
@@ -399,6 +408,18 @@ export class RunnerGateway
 
   async modelSource(command: LocalModelSourceCommand) {
     return this.#capabilities.modelSource(command);
+  }
+
+  async getSystemTelemetrySnapshot(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySnapshotEnvelope> {
+    return this.#systemTelemetry.getSnapshot(target);
+  }
+
+  async subscribeSystemTelemetry(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySubscription> {
+    return this.#systemTelemetry.subscribe(target);
   }
 
   async runLocalComputerMutation<T>(

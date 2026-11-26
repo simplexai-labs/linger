@@ -76,6 +76,8 @@ type Options struct {
 	LocalSpeech LocalSpeechLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
+	// SystemTelemetry collects on-demand live hardware and inference telemetry.
+	SystemTelemetry SystemTelemetryProvider
 }
 
 type OperationResolver interface {
@@ -213,6 +215,7 @@ type Daemon struct {
 	localModels        LocalModelLibrary
 	localSpeech        LocalSpeechLibrary
 	modelSource        ModelSourceManager
+	systemTelemetry    SystemTelemetryProvider
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork func(ctx context.Context, network, address string) error
@@ -220,8 +223,11 @@ type Daemon struct {
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
 	// localSpeechMu orders runner.local_speech sends with their revision.
-	localSpeechMu           sync.Mutex
-	localSpeechRevision     uint64
+	localSpeechMu       sync.Mutex
+	localSpeechRevision uint64
+	// systemTelemetryMu orders runner.system_telemetry sends with their revision.
+	systemTelemetryMu       sync.Mutex
+	systemTelemetryRevision uint64
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -251,7 +257,11 @@ type Daemon struct {
 	// localSpeechStream is the live connection when its Agent Service
 	// accepts runner.local_speech; nil otherwise.
 	localSpeechStream transport.Stream
-	operationStream   transport.Stream
+	// systemTelemetryStream is the live connection when its Agent Service
+	// accepts runner.system_telemetry; nil otherwise.
+	systemTelemetryStream transport.Stream
+	systemTelemetryEpoch  uint64
+	operationStream       transport.Stream
 	// dispatcher is the live connection's command dispatcher. It is atomic so
 	// DrainIfIdle can read it under admissionMu without taking connectionMu.
 	dispatcher           atomic.Pointer[commandDispatcher]
@@ -322,6 +332,7 @@ func New(options Options) (*Daemon, error) {
 		localModels:          options.LocalModels,
 		localSpeech:          options.LocalSpeech,
 		modelSource:          options.ModelSource,
+		systemTelemetry:      options.SystemTelemetry,
 		contextDispatchLimit: defaultContextDispatchLimit,
 		retryDelay:           defaultRetryDelay(options.RetryDelay),
 		stableConnection:     stableGatewayConnection,

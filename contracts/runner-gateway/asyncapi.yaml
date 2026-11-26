@@ -118,6 +118,13 @@ info:
     runner.local_speech snapshots travel only after a runner.welcome whose
     service_features names local_voice_asr, advertised to Computer 0.68.0 and
     later.
+    capability.system_telemetry.subscribe and
+    capability.system_telemetry.unsubscribe manage an on-demand lease for live
+    system and inference telemetry on Computer 0.72.0 and later. The Computer
+    starts localmodels stack view --json --live-tick --stream only while an
+    active lease exists and emits monotonic runner.system_telemetry frames only
+    after a runner.welcome whose service_features names system_telemetry,
+    stopping collection immediately on unsubscribe, disconnect, or lease expiry.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

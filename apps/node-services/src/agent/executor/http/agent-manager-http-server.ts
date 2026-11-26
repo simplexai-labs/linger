@@ -32,6 +32,7 @@ import {
   registerLocalComputerCompatibilityRoutes,
   registerLocalComputerModelRoutes,
   registerLocalComputerModelSourceRoutes,
+  registerLocalComputerSystemTelemetryRoutes,
   registerLocalComputerPermissionRoutes,
   registerLocalComputerSpeechRoutes,
 } from "./local-computer-http.js";
@@ -671,6 +672,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerSpeechRoutes(app, handlers);
   registerLocalAsrTranscribeRoute(app, handlers);
   registerLocalComputerModelSourceRoutes(app, handlers);
+  registerLocalComputerSystemTelemetryRoutes(app, handlers);
 
   app.notFound((context) =>
     writeProtocolError(context, 404, "not_found", "Not found"),
