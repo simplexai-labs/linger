@@ -63,6 +63,22 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 	case "GMAIL_SEND_DRAFT", "OUTLOOK_SEND_DRAFT", "FEISHU_MAIL_SEND_DRAFT":
 		// The draft's content is read and filled in by the caller.
 		card.Kind, card.Title = "message", "Send an email"
+	case "FEISHU_IM_SEND_MESSAGE", "FEISHU_IM_REPLY_MESSAGE":
+		// A reply carries its own target; a send names a chat or a person.
+		destination := str(args, "receive_id")
+		if kind := str(args, "receive_id_type"); kind != "" {
+			destination = kind + " " + destination
+		}
+		title := "Send a Feishu message"
+		if action.ToolSlug == "FEISHU_IM_REPLY_MESSAGE" {
+			title = "Reply in Feishu"
+			destination = "message " + str(args, "message_id")
+		}
+		card.Kind, card.Title = "message", title
+		card.Message = &typedcard.ConnectorWriteMessage{
+			Destination: destination,
+			Body:        truncate(str(args, "text"), maxCardBody), Format: "text",
+		}
 	case "SLACK_SEND_MESSAGE":
 		card.Kind, card.Title = "message", "Send a Slack message"
 		card.Message = &typedcard.ConnectorWriteMessage{
