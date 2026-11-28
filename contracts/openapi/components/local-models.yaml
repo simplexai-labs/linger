@@ -1458,8 +1458,26 @@ components:
           type: array
           maxItems: 20
           items:
-            type: string
-            maxLength: 400
+            $ref: "#/components/schemas/LocalModelCustomSearchWarning"
+    LocalModelCustomSearchWarning:
+      description: >-
+        One hub's partial failure or notice during a search; results from the
+        other hub still arrive. Clients choose copy from hub and code, which
+        stays open so a newer localmodels tool can add codes; detail is the
+        tool's redacted diagnostic and is not display text.
+      type: object
+      additionalProperties: false
+      required: [hub, code]
+      properties:
+        hub:
+          $ref: "#/components/schemas/LocalModelCustomHub"
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        detail:
+          type: string
+          maxLength: 400
     LocalModelCustomProbeHub:
       type: string
       enum: [auto, huggingface, modelscope]

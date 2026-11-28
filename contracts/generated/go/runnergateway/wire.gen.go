@@ -1690,6 +1690,19 @@ func (LocalModelCustomSearchResultItem) RequiredFields() []string {
 	return []string{"hub", "repo_id", "url", "title", "owner", "format", "downloads", "likes", "gated", "compatible"}
 }
 
+// LocalModelCustomSearchWarning mirrors the LocalModelCustomSearchWarning schema shape.
+type LocalModelCustomSearchWarning struct {
+	Hub    string `json:"hub"`
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelCustomSearchWarning.
+func (LocalModelCustomSearchWarning) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelCustomSearchWarning must carry.
+func (LocalModelCustomSearchWarning) RequiredFields() []string { return []string{"hub", "code"} }
+
 // LocalModelCustomSearchResult mirrors the LocalModelCustomSearchResult schema shape.
 type LocalModelCustomSearchResult struct {
 	Query            string                             `json:"query"`
@@ -1699,7 +1712,7 @@ type LocalModelCustomSearchResult struct {
 	Arch             string                             `json:"arch"`
 	SupportedFormats []string                           `json:"supported_formats"`
 	Results          []LocalModelCustomSearchResultItem `json:"results"`
-	Warnings         []string                           `json:"warnings"`
+	Warnings         []LocalModelCustomSearchWarning    `json:"warnings"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelCustomSearchResult.

@@ -1206,15 +1206,17 @@ func sanitizeCustomSearchResult(result wire.LocalModelCustomSearchResult, token 
 		filtered = append(filtered, item)
 	}
 	result.Results = filtered
-	warnings := make([]string, 0, min(len(result.Warnings), 20))
+	warnings := make([]wire.LocalModelCustomSearchWarning, 0, min(len(result.Warnings), 20))
 	for _, w := range result.Warnings {
 		if len(warnings) >= 20 {
 			break
 		}
-		cleaned := clip(redact.TextWithSecrets(strings.TrimSpace(w), token), 400)
-		if cleaned != "" {
-			warnings = append(warnings, cleaned)
+		w.Code = clip(strings.TrimSpace(w.Code), 64)
+		if !slices.Contains([]string{"huggingface", "modelscope"}, w.Hub) || w.Code == "" {
+			continue
 		}
+		w.Detail = clip(redact.TextWithSecrets(strings.TrimSpace(w.Detail), token), 400)
+		warnings = append(warnings, w)
 	}
 	result.Warnings = warnings
 	return result

@@ -225,6 +225,14 @@ func TestRunCustomSearchProbeAndCustomDownloadStdinTokenSafety(t *testing.T) {
 	if len(searchRes.Results) != 1 || searchRes.Results[0].RepoID != "bartowski/Qwen2.5-7B-Instruct-GGUF" {
 		t.Fatalf("unexpected search result: %+v", searchRes)
 	}
+	// The tool reports per-hub warnings as objects; an unknown hub is dropped
+	// and the detail is redacted.
+	if len(searchRes.Warnings) != 1 || searchRes.Warnings[0].Hub != "modelscope" || searchRes.Warnings[0].Code != "HUB_UNREACHABLE" {
+		t.Fatalf("unexpected search warnings: %+v", searchRes.Warnings)
+	}
+	if strings.Contains(searchRes.Warnings[0].Detail, secret) {
+		t.Fatalf("secret leaked in warning detail: %q", searchRes.Warnings[0].Detail)
+	}
 	argvBytes, _ := os.ReadFile(argvCapture)
 	if strings.Contains(string(argvBytes), secret) {
 		t.Fatalf("secret leaked on argv: %s", argvBytes)

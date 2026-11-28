@@ -5591,6 +5591,12 @@ export interface components {
       quant_count?: number;
       default_quant?: components["schemas"]["LocalModelCustomDefaultQuant"];
     };
+    /** @description One hub's partial failure or notice during a search; results from the other hub still arrive. Clients choose copy from hub and code, which stays open so a newer localmodels tool can add codes; detail is the tool's redacted diagnostic and is not display text. */
+    LocalModelCustomSearchWarning: {
+      hub: components["schemas"]["LocalModelCustomHub"];
+      code: string;
+      detail?: string;
+    };
     LocalModelCustomSearchResponse: {
       query: string;
       hub: components["schemas"]["LocalModelCustomSearchHub"];
@@ -5601,7 +5607,7 @@ export interface components {
       arch: "x86_64" | "arm64";
       supported_formats: components["schemas"]["LocalModelFormat"][];
       results: components["schemas"]["LocalModelCustomSearchResultItem"][];
-      warnings: string[];
+      warnings: components["schemas"]["LocalModelCustomSearchWarning"][];
     };
     /** @enum {string} */
     LocalModelCustomProbeHub: "auto" | "huggingface" | "modelscope";

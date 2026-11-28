@@ -3553,9 +3553,27 @@ export const runnerGatewayEnvelopeSchema = {
           type: "array",
           maxItems: 20,
           items: {
-            type: "string",
-            maxLength: 400,
+            $ref: "#/$defs/LocalModelCustomSearchWarning",
           },
+        },
+      },
+    },
+    LocalModelCustomSearchWarning: {
+      type: "object",
+      additionalProperties: false,
+      required: ["hub", "code"],
+      properties: {
+        hub: {
+          $ref: "#/$defs/LocalModelCustomHub",
+        },
+        code: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        detail: {
+          type: "string",
+          maxLength: 400,
         },
       },
     },

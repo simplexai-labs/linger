@@ -2811,7 +2811,7 @@ type LocalModelCustomSearchResponse struct {
 	Query            string                                 `json:"query"`
 	Results          []LocalModelCustomSearchResultItem     `json:"results"`
 	SupportedFormats []LocalModelFormat                     `json:"supported_formats"`
-	Warnings         []string                               `json:"warnings"`
+	Warnings         []LocalModelCustomSearchWarning        `json:"warnings"`
 }
 
 // LocalModelCustomSearchResponseArch defines model for LocalModelCustomSearchResponse.Arch.
@@ -2848,6 +2848,15 @@ type LocalModelCustomSearchResultItem struct {
 	Title               string              `json:"title"`
 	UpdatedAt           *string             `json:"updated_at,omitempty"`
 	Url                 string              `json:"url"`
+}
+
+// LocalModelCustomSearchWarning One hub's partial failure or notice during a search; results from the other hub still arrive. Clients choose copy from hub and code, which stays open so a newer localmodels tool can add codes; detail is the tool's redacted diagnostic and is not display text.
+type LocalModelCustomSearchWarning struct {
+	Code   string  `json:"code"`
+	Detail *string `json:"detail,omitempty"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub LocalModelCustomHub `json:"hub"`
 }
 
 // LocalModelFamily Model family for brand presentation; never inferred from name.
