@@ -126,18 +126,27 @@ func runFakeTool(args []string) int {
 func runCustomFakeTool(args []string) int {
 	argvPath := os.Getenv("LOCALMODELS_CUSTOM_ARGV_CAPTURE")
 	stdinPath := os.Getenv("LOCALMODELS_CUSTOM_STDIN_CAPTURE")
-	_ = os.WriteFile(argvPath, []byte(strings.Join(args, " ")), 0o600)
-	stdin, _ := io.ReadAll(os.Stdin)
-	_ = os.WriteFile(stdinPath, stdin, 0o600)
+	// Only custom calls are captured: the status refreshes around a job would
+	// otherwise overwrite what the custom call received.
 	if len(args) < 7 || args[5] != "custom" {
 		return 1
 	}
+	_ = os.WriteFile(argvPath, []byte(strings.Join(args, " ")), 0o600)
+	stdin, _ := io.ReadAll(os.Stdin)
+	_ = os.WriteFile(stdinPath, stdin, 0o600)
 	switch args[6] {
 	case "search":
 		fmt.Println(`{"schema":"localmodels.library-custom-search/v1","ok":true,"query":"qwen","hub":"huggingface","format":"compatible","platform":"linux","arch":"x86_64","supported_formats":["gguf"],"results":[{"hub":"huggingface","repo_id":"bartowski/Qwen2.5-7B-Instruct-GGUF","url":"https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF","title":"Qwen2.5-7B-Instruct-GGUF","owner":"bartowski","format":"gguf","downloads":100,"likes":10,"gated":false,"compatible":true}],"warnings":[{"hub":"modelscope","code":"HUB_UNREACHABLE","detail":"ModelScope HTTP 400 with hf_SuperSecretReadOnlyToken987654321"},{"hub":"elsewhere","code":"HUB_UNREACHABLE","detail":"unknown hub"}]}`)
 	case "probe":
 		fmt.Println(`{"schema":"localmodels.library-custom-probe/v1","ok":true,"outcome":"gated","hub_http_status":401,"token_provided":true,"repo":{"hub":"huggingface","repo_id":"meta-llama/Llama-3.1-8B-GGUF","url":"https://huggingface.co/meta-llama/Llama-3.1-8B-GGUF"}}`)
 	case "download":
+		var input struct {
+			RepoID string `json:"repo_id"`
+		}
+		if json.Unmarshal(stdin, &input) != nil || input.RepoID == "" {
+			fmt.Println(`{"schema":"localmodels.library-event/v1","event":"error","ok":false,"code":"INVALID_REPO_SPEC","detail":"invalid JSON on standard input"}`)
+			return 2
+		}
 		fmt.Println(`{"schema":"localmodels.library-event/v1","event":"progress","model":"custom.hf.bartowski--qwen:Q4_K_M","phase":"download","done":10,"total":100,"shard_index":1,"shard_count":2}`)
 		fmt.Println(`{"schema":"localmodels.library-event/v1","event":"result","model":"custom.hf.bartowski--qwen:Q4_K_M","ok":true}`)
 	default:

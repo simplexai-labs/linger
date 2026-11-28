@@ -274,4 +274,10 @@ func TestRunCustomSearchProbeAndCustomDownloadStdinTokenSafety(t *testing.T) {
 	if strings.Contains(string(argvBytes), secret) {
 		t.Fatalf("secret leaked on custom download argv: %s", argvBytes)
 	}
+	// The detached job must receive its input intact, not a buffer the Daemon
+	// already cleared.
+	stdinBytes, _ = os.ReadFile(stdinCapture)
+	if !strings.Contains(string(stdinBytes), `"repo_id":"bartowski/Qwen"`) || !strings.Contains(string(stdinBytes), secret) {
+		t.Fatalf("custom download stdin = %q", stdinBytes)
+	}
 }

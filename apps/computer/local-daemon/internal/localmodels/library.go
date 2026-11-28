@@ -851,8 +851,20 @@ func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefus
 		return
 	}
 	cmd := l.tool.command(l.environment, action)
+	// The input is written before this function returns and clears it: with
+	// cmd.Stdin set to a reader, exec copies it from a goroutine after Start,
+	// which would race the clear and hand the tool zeroed bytes.
+	var stdin io.WriteCloser
 	if len(stdinBytes) > 0 {
-		cmd.Stdin = bytes.NewReader(stdinBytes)
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			l.wg.Add(-2)
+			_ = output.Close()
+			_ = os.Remove(output.Name())
+			answer.give(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"}, action.Model)
+			return
+		}
+		stdin = pipe
 	}
 	cmd.Stdout, cmd.Stderr = output, output
 	// Its own process group, outside any job object: the job must outlive
@@ -860,6 +872,9 @@ func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefus
 	process.Prepare(cmd)
 	if err := cmd.Start(); err != nil {
 		l.wg.Add(-2)
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		_ = output.Close()
 		_ = os.Remove(output.Name())
 		slog.Warn("local_models.job_start_failed", "action", action.Name, "error", err)
@@ -873,6 +888,14 @@ func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefus
 		return
 	}
 	_ = output.Close()
+	if stdin != nil {
+		// A few hundred bytes fit the pipe buffer, so this does not block on
+		// the child; a short write makes the tool report invalid input.
+		if _, err := stdin.Write(stdinBytes); err != nil {
+			slog.Warn("local_models.job_stdin_failed", "action", action.Name, "error", err)
+		}
+		_ = stdin.Close()
+	}
 	slog.Info("local_models.job_started", "action", action.Name, "model", action.Model, "pid", cmd.Process.Pid)
 	exited := make(chan int, 1)
 	go func() {
