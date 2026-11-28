@@ -117,7 +117,7 @@ describe("desktop distributions", () => {
       const version = EXPECTED_LOCALMODELS_NPM_VERSION;
       expect(tool.mirrors).toEqual([
         `https://registry.npmjs.org/@simplexai/${name}/-/${name}-${version}.tgz`,
-        `https://registry.npmmirror.com/@simplexai/${name}/-/${name}-${version}.tgz`,
+        `https://cdn.npmmirror.com/packages/@simplexai/${name}/${version}/${name}-${version}.tgz`,
       ]);
     });
 });
