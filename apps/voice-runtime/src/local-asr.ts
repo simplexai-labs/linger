@@ -14,13 +14,59 @@ const SAMPLES_PER_MS = SAMPLE_RATE / 1_000;
 const QUIET_FRAME_SAMPLES = 50 * SAMPLES_PER_MS; // 50 ms = 800 samples
 const DEFAULT_PRE_ROLL_MS = 300;
 const DEFAULT_PARTIAL_INTERVAL_MS = 700;
+const LONG_SEGMENT_PARTIAL_THRESHOLD_MS = 10_000;
+const LONG_SEGMENT_PARTIAL_INTERVAL_MS = 1_200;
 const DEFAULT_MAX_SEGMENT_MS = 22_000;
 const DEFAULT_PROGRESS_INTERVAL_MS = 500;
-const DEFAULT_DICTATION_SILENCE_END_MS = 1_000;
-const DEFAULT_RECORDING_SILENCE_END_MS = 1_500;
+// A short pause closes the segment and decodes it as a final; only a longer
+// one ends a dictation turn. Decoding at every breath keeps segments short and
+// aligned to phrases, which the local models transcribe far better than a cut
+// in the middle of a sentence, without sending half a sentence as a turn.
+const DEFAULT_SEGMENT_CLOSE_MS = 400;
+/** The pause that ends a local dictation turn when none is configured. */
+const DEFAULT_LOCAL_TURN_END_MS = 1_200;
+// A segment needs this much detected speech to be decoded: a lone window of a
+// cough or a click is not worth a decode, and Whisper turns such audio into
+// invented text.
+const MINIMUM_SPEECH_SAMPLES = 3 * 512;
+// A long unbroken segment is cut inside its last part, preferring a window the
+// detector heard as a pause, so the cut lands between words.
+const MAXIMUM_CUT_SEARCH_MS = 8_000;
 const RMS_WINDOW_SAMPLES = 512;
 const RMS_SPEECH_ONSET_DB = -40;
 const RMS_SPEECH_HOLD_DB = -46;
+const WARM_UP_SAMPLES = SAMPLE_RATE / 2;
+// A partial that fails this many times in a row means the engine is broken,
+// not busy; the stream fails instead of waiting for the segment's final.
+const MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES = 2;
+// Every failure from the local speech path carries this code prefix, so the
+// worker and clients can tell a local model failure from a cloud one.
+export const LOCAL_ASR_FAILURE_PREFIX = "local_asr_";
+// A failure of the model or its engine, which every retry answers the same
+// way, carries this longer prefix. The Runtime decides the category once,
+// here, and clients word a failure from its prefix alone.
+export const LOCAL_ASR_MODEL_FAILURE_PREFIX = "local_asr_model_";
+// Computer codes on the transcribe path for a missing or broken localmodels
+// tool or speech support. Besides these, every sidecar_ code (the sidecar
+// cannot start, or it answers with an error) is a model failure.
+const localModelFailureCodes = new Set([
+  "local_speech_unsupported",
+  "local_voice_asr_unsupported",
+  "speech_unsupported",
+  "tool_not_installed",
+]);
+
+/**
+ * Whether a local speech failure comes from the model or its engine, which
+ * a retry does not fix, as opposed to an offline Computer, a timeout or the
+ * relay, which recover on their own.
+ */
+export function isLocalModelFailure(error: unknown): error is VoiceFailure {
+  return (
+    error instanceof VoiceFailure &&
+    error.code.startsWith(LOCAL_ASR_MODEL_FAILURE_PREFIX)
+  );
+}
 
 export interface LocalASRRelayTarget {
   readonly url: string;
@@ -60,11 +106,20 @@ export interface LocalASRProviderOptions {
   readonly fetchImpl?: typeof fetch;
   readonly transcribe?: LocalASRTranscribeFn;
   readonly createVad?: () => Promise<SpeechActivityDetector>;
-  readonly silenceEndMs?: number;
+  /** The pause after speech that closes a segment and decodes it as a final. */
+  readonly segmentCloseMs?: number;
+  /** The pause after speech that ends a dictation turn with utterance_end. */
+  readonly turnEndMs?: number;
   readonly partialIntervalMs?: number;
   readonly maxSegmentMs?: number;
   readonly preRollMs?: number;
   readonly progressIntervalMs?: number;
+  /**
+   * Transcribe half a second of silence when the first stream opens, so the
+   * model loads before the first words arrive, engineLoading() reports the
+   * load, and a model that cannot load fails every stream at once.
+   */
+  readonly warmUp?: boolean;
 }
 
 /** Encodes mono 16-bit signed little-endian PCM into a standard RIFF/WAVE buffer. */
@@ -141,6 +196,10 @@ export class RmsSpeechActivityDetector implements SpeechActivityDetector {
  */
 export class LocalASRProvider implements ASRProvider {
   private readonly transcribeFn: LocalASRTranscribeFn;
+  private warmup?: Promise<void>;
+  private loading = false;
+  private loadFailure?: VoiceFailure;
+  private warmupAttempt = 0;
 
   constructor(private readonly options: LocalASRProviderOptions) {
     if (options.transcribe) {
@@ -165,20 +224,86 @@ export class LocalASRProvider implements ASRProvider {
   /** Resolves promptly without waiting for a cold local speech model load. */
   async open(signal: AbortSignal): Promise<ASRStream> {
     signal.throwIfAborted();
+    if (this.loadFailure) throw this.loadFailure;
+    const warmup = this.warmUp(signal);
     const vad = await openVad(this.options.createVad);
     if (signal.aborted) {
       vad.close();
       signal.throwIfAborted();
     }
-    return new LocalASRStream(this.options, this.transcribeFn, vad, signal);
+    return new LocalASRStream(
+      this.options,
+      this.transcribeFn,
+      vad,
+      signal,
+      warmup,
+    );
   }
+
+  engineLoading(): boolean {
+    return this.loading;
+  }
+
+  engineSettled(): Promise<void> {
+    return (this.warmup ?? Promise.resolve()).catch(() => undefined);
+  }
+
+  private warmUp(signal: AbortSignal): Promise<void> {
+    if (!this.options.warmUp) return Promise.resolve();
+    if (this.warmup) return this.warmup;
+    this.loading = true;
+    const attempt = (this.warmupAttempt += 1);
+    const warmup = this.loadModel(signal).finally(() => {
+      if (this.warmupAttempt === attempt) this.loading = false;
+    });
+    this.warmup = warmup;
+    warmup.catch(() => undefined);
+    return warmup;
+  }
+
+  private async loadModel(signal: AbortSignal): Promise<void> {
+    try {
+      await this.transcribeFn({
+        wav: encodePcm16Wav(new Int16Array(WARM_UP_SAMPLES)),
+        modelId: this.options.modelId,
+        language: this.options.language,
+        useGpu: this.options.useGpu,
+        keepLoadedSeconds: this.options.keepLoadedSeconds,
+        partial: true,
+        signal,
+      });
+    } catch (error) {
+      // An abandoned consumer, an offline Computer or a timeout says nothing
+      // about the model: streams carry on, and the next open loads again.
+      if (signal.aborted || !isLocalModelFailure(error)) {
+        this.warmup = undefined;
+        return;
+      }
+      // A model that cannot load does not recover by retrying the stream:
+      // the sidecar already retried, and it now answers every request with
+      // the same failure.
+      this.loadFailure = new VoiceFailure(error.code, error.message, {
+        cause: error,
+      });
+      throw this.loadFailure;
+    }
+  }
+}
+
+function localCode(code: string | undefined, status: number): string {
+  if (!code) return `${LOCAL_ASR_FAILURE_PREFIX}http_${status}`;
+  if (code.startsWith(LOCAL_ASR_FAILURE_PREFIX)) return code;
+  return code.startsWith("sidecar_") || localModelFailureCodes.has(code)
+    ? `${LOCAL_ASR_MODEL_FAILURE_PREFIX}${code}`
+    : `${LOCAL_ASR_FAILURE_PREFIX}${code}`;
 }
 
 class LocalASRStream implements ASRStream {
   private readonly queue = new ASREventQueue();
   private readonly controller = new AbortController();
   private readonly onCallerAbort: () => void;
-  private readonly silenceEndSamples: number;
+  private readonly segmentCloseSamples: number;
+  private readonly turnEndSamples: number;
   private readonly partialIntervalSamples: number;
   private readonly maxSegmentSamples: number;
   private readonly preRollSamples: number;
@@ -199,10 +324,19 @@ class LocalASRStream implements ASRStream {
   private segmentStartSample = 0;
   private segmentChunks: Int16Array[] = [];
   private segmentSampleCount = 0;
+  private segmentSpeechSamples = 0;
+  // One entry per detector window of the active segment, by its end offset
+  // within the segment, for choosing where a long segment is cut.
+  private segmentWindows: SegmentWindow[] = [];
   private trailingSilenceSamples = 0;
+  private lastSpeechEndSample = 0;
+  // A dictation segment closed since the last utterance_end, so the turn ends
+  // once the pause reaches turnEndSamples.
+  private turnOpen = false;
   private lastPartialSample = 0;
   private lastPartialEndMs?: number;
   private partialToken = 0;
+  private partialFailures = 0;
   private partialInFlight?: Promise<void>;
 
   private maxFinalEndMs = 0;
@@ -218,14 +352,20 @@ class LocalASRStream implements ASRStream {
     private readonly transcribeFn: LocalASRTranscribeFn,
     private readonly vad: SpeechActivityDetector,
     private readonly callerSignal: AbortSignal,
+    warmup: Promise<void> = Promise.resolve(),
   ) {
-    const defaultSilenceMs =
-      options.mode === "chat_dictation"
-        ? DEFAULT_DICTATION_SILENCE_END_MS
-        : DEFAULT_RECORDING_SILENCE_END_MS;
-    this.silenceEndSamples = Math.max(
+    warmup.catch((error: unknown) => this.failWith(error));
+    this.segmentCloseSamples = Math.max(
       RMS_WINDOW_SAMPLES,
-      Math.round((options.silenceEndMs ?? defaultSilenceMs) * SAMPLES_PER_MS),
+      Math.round(
+        (options.segmentCloseMs ?? DEFAULT_SEGMENT_CLOSE_MS) * SAMPLES_PER_MS,
+      ),
+    );
+    this.turnEndSamples = Math.max(
+      this.segmentCloseSamples,
+      Math.round(
+        (options.turnEndMs ?? DEFAULT_LOCAL_TURN_END_MS) * SAMPLES_PER_MS,
+      ),
     );
     this.partialIntervalSamples = Math.max(
       RMS_WINDOW_SAMPLES,
@@ -279,7 +419,7 @@ class LocalASRStream implements ASRStream {
         windowSamples,
         windowStartSample,
         windowEndSample,
-        activity.speech,
+        activity,
       );
     }
   }
@@ -295,6 +435,8 @@ class LocalASRStream implements ASRStream {
         emitUtteranceEnd: false,
       });
     }
+    // A manual commit ends the turn with finalization_ack, not utterance_end.
+    this.turnOpen = false;
     const targetSample = this.processedSamples;
     void this.enqueueSerial(async () => {
       this.committedThroughSample = Math.max(
@@ -363,8 +505,10 @@ class LocalASRStream implements ASRStream {
     windowSamples: Int16Array,
     windowStartSample: number,
     windowEndSample: number,
-    speech: boolean,
+    activity: SpeechActivity,
   ): void {
+    const { speech } = activity;
+    if (speech) this.lastSpeechEndSample = windowEndSample;
     if (!this.inSpeech) {
       this.appendPreRoll(windowSamples, windowStartSample);
       if (speech) {
@@ -378,29 +522,60 @@ class LocalASRStream implements ASRStream {
         this.segmentStartSample = segmentStart;
         this.segmentChunks = initialSamples.length > 0 ? [initialSamples] : [];
         this.segmentSampleCount = initialSamples.length;
+        this.segmentSpeechSamples = windowSamples.length;
+        const preRollLength = Math.max(
+          0,
+          initialSamples.length - windowSamples.length,
+        );
+        this.segmentWindows = [
+          ...(preRollLength > 0
+            ? [
+                {
+                  endOffset: preRollLength,
+                  speech: false,
+                  levelDb: activity.levelDb,
+                },
+              ]
+            : []),
+          {
+            endOffset: initialSamples.length,
+            speech: true,
+            levelDb: activity.levelDb,
+          },
+        ];
         this.trailingSilenceSamples = 0;
         this.lastPartialSample = windowEndSample;
         this.lastPartialEndMs = undefined;
         this.clearPreRoll();
         return;
       }
+      if (
+        this.turnOpen &&
+        windowEndSample - this.lastSpeechEndSample >= this.turnEndSamples
+      ) {
+        this.turnOpen = false;
+        this.endTurn(windowEndSample);
+      }
+      // Keep the pre-roll uncommitted: the detector reports an onset a window
+      // or more after the word began, and the segment that starts then must
+      // still be able to take the audio before it.
       this.committedThroughSample = Math.max(
         this.committedThroughSample,
-        windowEndSample,
+        windowEndSample - this.preRollSamples,
       );
       const committedMs = samplesToMs(this.committedThroughSample);
-      if (
-        (this.lastProgressMs < 0 && committedMs >= this.progressIntervalMs) ||
-        (this.lastProgressMs >= 0 &&
-          committedMs - this.lastProgressMs >= this.progressIntervalMs)
-      ) {
-        this.lastProgressMs = committedMs;
-        this.queue.push({
-          kind: "progress",
-          startOffsetMs: 0,
-          endOffsetMs: committedMs,
-          committedThroughMs: committedMs,
-        });
+      if (this.progressDue(committedMs)) {
+        // Behind any final still decoding, so coverage never moves back.
+        void this.enqueueSerial(async () => {
+          if (!this.progressDue(committedMs)) return;
+          this.lastProgressMs = committedMs;
+          this.queue.push({
+            kind: "progress",
+            startOffsetMs: 0,
+            endOffsetMs: committedMs,
+            committedThroughMs: committedMs,
+          });
+        }).catch(() => undefined);
       }
       return;
     }
@@ -408,32 +583,47 @@ class LocalASRStream implements ASRStream {
     // Active speech segment: keep committedThroughMs pinned at segmentStartMs.
     this.segmentChunks.push(windowSamples);
     this.segmentSampleCount += windowSamples.length;
+    this.segmentWindows.push({
+      endOffset: this.segmentSampleCount,
+      speech,
+      levelDb: activity.levelDb,
+    });
     if (speech) {
       this.trailingSilenceSamples = 0;
+      this.segmentSpeechSamples += windowSamples.length;
     } else {
       this.trailingSilenceSamples += windowSamples.length;
     }
 
-    if (this.trailingSilenceSamples >= this.silenceEndSamples) {
-      this.closeActiveSegment(windowEndSample, {
-        emitUtteranceEnd: this.options.mode === "chat_dictation",
-      });
+    if (this.trailingSilenceSamples >= this.segmentCloseSamples) {
+      const endsTurn =
+        this.options.mode === "chat_dictation" &&
+        this.trailingSilenceSamples >= this.turnEndSamples;
+      this.closeActiveSegment(windowEndSample, { emitUtteranceEnd: endsTurn });
       return;
     }
 
     if (this.segmentSampleCount >= this.maxSegmentSamples) {
       const merged = concatInt16(this.segmentChunks, this.segmentSampleCount);
-      const cutOffset = findQuietestCutOffset(merged);
+      const cutOffset = findCutOffset(merged, this.segmentWindows);
       const head = merged.subarray(0, cutOffset);
       const tail = merged.subarray(cutOffset);
       const cutSample = this.segmentStartSample + cutOffset;
+      const tailWindows = this.segmentWindows
+        .filter((window) => window.endOffset > cutOffset)
+        .map((window) => ({
+          ...window,
+          endOffset: window.endOffset - cutOffset,
+        }));
       this.closeActiveSegmentWithBuffer(
         this.segmentStartSample,
         cutSample,
         head.slice(),
         {
           emitUtteranceEnd: false,
+          speechSamples: speechSamplesBefore(this.segmentWindows, cutOffset),
           carryTail: tail.slice(),
+          carryTailWindows: tailWindows,
           windowEndSample,
         },
       );
@@ -441,12 +631,45 @@ class LocalASRStream implements ASRStream {
     }
 
     if (
+      this.segmentSpeechSamples >= MINIMUM_SPEECH_SAMPLES &&
       windowEndSample - this.lastPartialSample >=
-      this.partialIntervalSamples
+        this.effectivePartialIntervalSamples()
     ) {
       this.lastPartialSample = windowEndSample;
       this.schedulePartial(windowEndSample);
     }
+  }
+
+  private effectivePartialIntervalSamples(): number {
+    if (
+      this.options.partialIntervalMs === undefined &&
+      this.segmentSampleCount >=
+        LONG_SEGMENT_PARTIAL_THRESHOLD_MS * SAMPLES_PER_MS
+    ) {
+      return Math.max(
+        this.partialIntervalSamples,
+        LONG_SEGMENT_PARTIAL_INTERVAL_MS * SAMPLES_PER_MS,
+      );
+    }
+    return this.partialIntervalSamples;
+  }
+
+  private progressDue(committedMs: number): boolean {
+    return this.lastProgressMs < 0
+      ? committedMs >= this.progressIntervalMs
+      : committedMs - this.lastProgressMs >= this.progressIntervalMs;
+  }
+
+  private endTurn(endSample: number): void {
+    const endMs = samplesToMs(endSample);
+    void this.enqueueSerial(async () => {
+      const utteranceEndMs = Math.max(endMs, this.maxFinalEndMs);
+      this.queue.push({
+        kind: "utterance_end",
+        startOffsetMs: utteranceEndMs,
+        endOffsetMs: utteranceEndMs,
+      });
+    }).catch(() => undefined);
   }
 
   private schedulePartial(snapshotEndSample: number): void {
@@ -474,6 +697,7 @@ class LocalASRStream implements ASRStream {
           partial: true,
           signal: this.controller.signal,
         });
+        this.partialFailures = 0;
         if (
           this.closed ||
           this.finishing ||
@@ -493,8 +717,16 @@ class LocalASRStream implements ASRStream {
           committedThroughMs: segStartMs,
           text,
         });
-      } catch {
-        // Partial failures are non-fatal; final transcription still runs on segment close.
+      } catch (error) {
+        // One failed partial is not fatal: the segment's final still runs.
+        // Repeated model failures mean the engine is down, and waiting for
+        // the final would keep the person talking into nothing for up to a
+        // whole segment. An offline Computer or a timeout may recover.
+        if (this.controller.signal.aborted || !isLocalModelFailure(error))
+          return;
+        this.partialFailures += 1;
+        if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
+          this.failWith(error);
       } finally {
         if (this.partialToken === token) {
           this.partialInFlight = undefined;
@@ -508,12 +740,10 @@ class LocalASRStream implements ASRStream {
     options: { readonly emitUtteranceEnd: boolean },
   ): void {
     const pcm = concatInt16(this.segmentChunks, this.segmentSampleCount);
-    this.closeActiveSegmentWithBuffer(
-      this.segmentStartSample,
-      endSample,
-      pcm,
-      options,
-    );
+    this.closeActiveSegmentWithBuffer(this.segmentStartSample, endSample, pcm, {
+      ...options,
+      speechSamples: this.segmentSpeechSamples,
+    });
   }
 
   private closeActiveSegmentWithBuffer(
@@ -522,10 +752,20 @@ class LocalASRStream implements ASRStream {
     pcm: Int16Array,
     options: {
       readonly emitUtteranceEnd: boolean;
+      readonly speechSamples: number;
       readonly carryTail?: Int16Array;
+      readonly carryTailWindows?: SegmentWindow[];
       readonly windowEndSample?: number;
     },
   ): void {
+    // Audio without enough detected speech is never decoded: its range only
+    // advances coverage, and the turn it closes ends as it would have.
+    const decode = options.speechSamples >= MINIMUM_SPEECH_SAMPLES;
+    const turnHasSpeech = decode || this.turnOpen;
+    const emitUtteranceEnd = options.emitUtteranceEnd && turnHasSpeech;
+    if (this.options.mode === "chat_dictation") {
+      this.turnOpen = !options.emitUtteranceEnd && turnHasSpeech;
+    }
     const capturedPartialEndMs = this.lastPartialEndMs;
     const endMs = samplesToMs(endSample);
     let carriedPartialEndMs: number | undefined;
@@ -543,6 +783,16 @@ class LocalASRStream implements ASRStream {
       this.segmentStartSample = endSample;
       this.segmentChunks = [options.carryTail];
       this.segmentSampleCount = options.carryTail.length;
+      this.segmentWindows = options.carryTailWindows ?? [];
+      this.segmentSpeechSamples = this.segmentWindows.reduce(
+        (total, window, index, windows) =>
+          window.speech
+            ? total +
+              window.endOffset -
+              (index > 0 ? windows[index - 1]!.endOffset : 0)
+            : total,
+        0,
+      );
       this.trailingSilenceSamples = 0;
       this.lastPartialSample = options.windowEndSample ?? endSample;
       this.lastPartialEndMs = carriedPartialEndMs;
@@ -551,22 +801,26 @@ class LocalASRStream implements ASRStream {
       this.segmentId += 1;
       this.segmentChunks = [];
       this.segmentSampleCount = 0;
+      this.segmentSpeechSamples = 0;
+      this.segmentWindows = [];
       this.trailingSilenceSamples = 0;
       this.lastPartialEndMs = undefined;
       this.clearPreRoll();
     }
 
-    const wav = encodePcm16Wav(pcm);
+    const wav = decode ? encodePcm16Wav(pcm) : undefined;
     void this.enqueueSerial(async () => {
-      const result = await this.transcribeFn({
-        wav,
-        modelId: this.options.modelId,
-        language: this.options.language,
-        useGpu: this.options.useGpu,
-        keepLoadedSeconds: this.options.keepLoadedSeconds,
-        partial: false,
-        signal: this.controller.signal,
-      });
+      const result = wav
+        ? await this.transcribeFn({
+            wav,
+            modelId: this.options.modelId,
+            language: this.options.language,
+            useGpu: this.options.useGpu,
+            keepLoadedSeconds: this.options.keepLoadedSeconds,
+            partial: false,
+            signal: this.controller.signal,
+          })
+        : { text: "" };
       if (this.closed) return;
       const text = result.text.trim();
       const rawStartMs = samplesToMs(segStartSample);
@@ -606,7 +860,7 @@ class LocalASRStream implements ASRStream {
         endSample,
       );
 
-      if (options.emitUtteranceEnd && this.options.mode === "chat_dictation") {
+      if (emitUtteranceEnd && this.options.mode === "chat_dictation") {
         const utteranceEndMs = Math.max(endMs, this.maxFinalEndMs);
         this.queue.push({
           kind: "utterance_end",
@@ -615,6 +869,12 @@ class LocalASRStream implements ASRStream {
         });
       }
     }).catch(() => undefined);
+  }
+
+  private failWith(error: unknown): void {
+    if (this.closed || this.failure) return;
+    this.failure = error;
+    this.queue.fail(error);
   }
 
   private enqueueSerial(operation: () => Promise<void>): Promise<void> {
@@ -736,7 +996,7 @@ function createRelayTranscribe(
     if (!response.ok) {
       const detail = await readErrorCode(response);
       throw new VoiceFailure(
-        detail.code ?? `local_asr_http_${response.status}`,
+        localCode(detail.code, response.status),
         detail.message ??
           `Local ASR relay request failed with HTTP ${response.status}`,
         { recoverable: response.status >= 500 || response.status === 429 },
@@ -788,7 +1048,7 @@ function createDirectTranscribe(
     if (!response.ok) {
       const detail = await readErrorCode(response);
       throw new VoiceFailure(
-        detail.code ?? `local_asr_http_${response.status}`,
+        localCode(detail.code, response.status),
         detail.message ??
           `Local ASR sidecar request failed with HTTP ${response.status}`,
         { recoverable: response.status >= 500 || response.status === 429 },
@@ -846,16 +1106,53 @@ async function openVad(
   }
 }
 
+interface SegmentWindow {
+  /** The window's end, in samples from the start of its segment. */
+  readonly endOffset: number;
+  readonly speech: boolean;
+  readonly levelDb: number;
+}
+
 /**
- * Picks the quietest 50 ms frame inside the tail window (last 3 seconds or 25%
- * of the segment) so long speech cuts happen cleanly between syllables.
+ * Picks where a segment that reached its length limit is cut: inside its last
+ * part (8 seconds, at most half the segment), the quietest window the detector
+ * heard as a pause, else the quietest window. Without windows to choose from,
+ * the quietest 50 ms frame of the same span.
  */
-function findQuietestCutOffset(samples: Int16Array): number {
-  const searchWindow = Math.min(
-    3 * SAMPLE_RATE,
-    Math.floor(samples.length / 4),
+function findCutOffset(
+  samples: Int16Array,
+  windows: readonly SegmentWindow[],
+): number {
+  const searchSamples = Math.min(
+    MAXIMUM_CUT_SEARCH_MS * SAMPLES_PER_MS,
+    Math.floor(samples.length / 2),
   );
-  const start = Math.max(QUIET_FRAME_SAMPLES, samples.length - searchWindow);
+  const searchStart = samples.length - searchSamples;
+  const candidates = windows.filter(
+    (window, index) =>
+      index > 0 &&
+      windows[index - 1]!.endOffset >= searchStart &&
+      window.endOffset < samples.length,
+  );
+  const pauses = candidates.filter((window) => !window.speech);
+  const pool = pauses.length > 0 ? pauses : candidates;
+  let best: SegmentWindow | undefined;
+  for (const window of pool) {
+    if (!best || window.levelDb < best.levelDb) best = window;
+  }
+  if (best) {
+    const index = windows.indexOf(best);
+    const start = windows[index - 1]!.endOffset;
+    return start + Math.floor((best.endOffset - start) / 2);
+  }
+  return findQuietestFrameOffset(samples, searchStart);
+}
+
+function findQuietestFrameOffset(
+  samples: Int16Array,
+  searchStart: number,
+): number {
+  const start = Math.max(QUIET_FRAME_SAMPLES, searchStart);
   let bestOffset = samples.length;
   let bestEnergy = Number.POSITIVE_INFINITY;
   for (
@@ -874,6 +1171,23 @@ function findQuietestCutOffset(samples: Int16Array): number {
     }
   }
   return bestOffset;
+}
+
+function speechSamplesBefore(
+  windows: readonly SegmentWindow[],
+  offset: number,
+): number {
+  let total = 0;
+  let previousEnd = 0;
+  for (const window of windows) {
+    if (window.endOffset > offset) {
+      if (window.speech) total += Math.max(0, offset - previousEnd);
+      break;
+    }
+    if (window.speech) total += window.endOffset - previousEnd;
+    previousEnd = window.endOffset;
+  }
+  return total;
 }
 
 function concatInt16(chunks: readonly Int16Array[], totalLength: number) {

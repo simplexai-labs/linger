@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -72,9 +71,13 @@ function speechView(
   };
 }
 
-function setup(model = senseVoice()) {
+function setup(
+  model = senseVoice(),
+  view: TeamHubLocalSpeechView = speechView(model, "2026-11-28T10:00:00Z"),
+  actionError?: { code: string; status: number },
+) {
   const runtime = createTestTeamHubRuntime();
-  const state = { view: speechView(model, "2026-11-28T10:00:00Z") };
+  const state = { view };
   runtime.server
     .on("GET", voicePolicyPath, () => ({
       active_speech_provider: "local" as const,
@@ -92,14 +95,25 @@ function setup(model = senseVoice()) {
     }))
     .on("GET", localSpeechPath, () => state.view)
     .on("POST", localSpeechActionPath, ({ body }) =>
-      Response.json(
-        {
-          action: (body as { action: string }).action,
-          computer_id: computerId,
-          model_id: "sensevoice-small",
-        },
-        { status: 202 },
-      ),
+      actionError
+        ? Response.json(
+            {
+              error: {
+                code: actionError.code,
+                message: "action failed",
+                request_id: "req-1",
+              },
+            },
+            { status: actionError.status },
+          )
+        : Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+              model_id: "sensevoice-small",
+            },
+            { status: 202 },
+          ),
     );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -128,7 +142,11 @@ async function requestDownload(runtime: TestTeamHubRuntime) {
     "[data-speech-model]",
   ) as HTMLElement;
   expect(within(row).getByText("Not downloaded")).toBeInTheDocument();
-  fireEvent.click(within(row).getByRole("button", { name: "Download" }));
+  fireEvent.click(
+    within(row).getByRole("button", {
+      name: "Download SenseVoice Small (INT8)",
+    }),
+  );
   // The read after TeamHub accepts the action still returns the snapshot the
   // Computer reported before the download started.
   await waitFor(() =>
@@ -148,7 +166,11 @@ describe("VoiceLocalModelsSection", () => {
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(
+      within(row).getByRole("button", {
+        name: "Cancel SenseVoice Small (INT8)",
+      }),
+    ).toBeEnabled();
 
     // The download finished before any poll saw it as downloading.
     state.view = speechView(
@@ -158,27 +180,231 @@ describe("VoiceLocalModelsSection", () => {
     expect(
       await within(row).findByText("Downloaded", undefined, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Use" })).toBeEnabled();
+    expect(
+      within(row).getByRole("button", {
+        name: "Use SenseVoice Small (INT8)",
+      }),
+    ).toBeEnabled();
   });
 
-  it("stops following the download once a newer snapshot reports the model absent", async () => {
+  it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
 
+    // The Computer reports again before its download job has started.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
-    expect(
-      await within(row).findByText("Not downloaded", undefined, {
-        timeout: 4000,
-      }),
-    ).toBeInTheDocument();
-    const reads = runtime.server.requestsTo("GET", localSpeechPath).length;
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-    });
-    expect(runtime.server.requestsTo("GET", localSpeechPath)).toHaveLength(
-      reads,
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(3),
     );
+    expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+    expect(within(row).queryByText("Not downloaded")).not.toBeInTheDocument();
+
+    // The job then fails before writing a byte: the wait ends on the failure.
+    state.view = speechView(
+      senseVoice({
+        error: { code: "DOWNLOAD_FAILED", message: "network unreachable" },
+        state: "failed",
+      }),
+      "2026-11-28T10:00:09Z",
+    );
+    expect(
+      await within(row).findByText("Failed", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(within(row).getByRole("alert")).toHaveTextContent(
+      "network unreachable",
+    );
+  });
+
+  it("keeps a download the Computer did not confirm in time pending until it reports the download", async () => {
+    const { runtime, state } = setup(undefined, undefined, {
+      code: "LOCAL_SPEECH_ACTION_UNCONFIRMED",
+      status: 504,
+    });
+    const row = await requestDownload(runtime);
+    expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+    expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+    // The kit started late and now reports its download.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 98_304,
+          done_bytes: 225_280,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:40Z",
+    );
+    expect(
+      await within(row).findByText(
+        "0% · 220 KB / 226 MB · 96 KB/s · 41m left",
+        undefined,
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText("Not downloaded")).not.toBeInTheDocument();
+    expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+    // A report between speed measurements carries 0 B/s; the row keeps the
+    // last speed instead of dropping the speed and time left.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 1_048_576,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:45Z",
+    );
+    expect(
+      await within(row).findByText(
+        "0% · 1 MB / 226 MB · 96 KB/s · 41m left",
+        undefined,
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says the download is starting until the first bytes arrive", async () => {
+    setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 0,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+    );
+    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(
+      within(row).getByText(
+        "Choosing the fastest download source (up to a minute on a slow network)…",
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(/0%/)).not.toBeInTheDocument();
+  });
+
+  it("keeps showing Verifying when the kit restarts its byte count to hash a file", async () => {
+    const { state } = setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 237_431_441,
+          step: "verify",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+    );
+    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(within(row).getByText("Verifying…")).toBeInTheDocument();
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "100",
+    );
+
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 8_388_608,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:03Z",
+    );
+    await waitFor(() =>
+      expect(
+        within(row).getByRole("progressbar").firstElementChild,
+      ).toHaveAttribute("data-download-step", "verify"),
+    );
+    expect(within(row).getByText("Verifying…")).toBeInTheDocument();
+    expect(within(row).queryByText(/4%/)).not.toBeInTheDocument();
+  });
+
+  it("shows a runtime that cannot load the selected model as an error with next steps", async () => {
+    const detail =
+      "sensevoice-small worker crashed 2 times in a row with exit status 3221225477";
+    const whisper = senseVoice({
+      id: "whisper-large-v3-turbo",
+      name: "Whisper Large v3 Turbo",
+      quality_rating: "high-multilingual",
+      state: "idle",
+    });
+    const failing = senseVoice({
+      error: { code: "RUNTIME_ERROR", message: detail },
+      state: "idle",
+    });
+    const { runtime } = setup(failing, {
+      ...speechView(failing, "2026-11-28T10:00:00Z"),
+      config: {
+        keep_loaded_seconds: 900,
+        language: "auto",
+        model_id: "sensevoice-small",
+        use_gpu: true,
+      },
+      models: [failing, whisper],
+      runtime: {
+        active_sessions: 0,
+        effective_device: "cpu",
+        keep_loaded_seconds: 900,
+        ram_used_bytes: 0,
+        requested_device: "gpu",
+        running: true,
+        state: "error",
+        vram_used_bytes: 0,
+      },
+    });
+
+    const alert = await screen.findByText(
+      "SenseVoice Small (INT8) failed to load",
+    );
+    const card = alert.closest("[data-speech-runtime-error]") as HTMLElement;
+    // The engine's own output is folded under Technical details.
+    const details = within(card)
+      .getByText("Technical details")
+      .closest("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details).toHaveTextContent(detail);
+    expect(screen.getByText("Runtime error")).toBeInTheDocument();
+
+    const row = screen
+      .getAllByText("SenseVoice Small (INT8)")
+      .map((node) => node.closest("[data-speech-model]"))
+      .find(Boolean) as HTMLElement;
+    expect(within(row).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(row).queryByText("In use")).not.toBeInTheDocument();
+
+    expect(
+      within(card).getByRole("button", {
+        name: "Use Whisper Large v3 Turbo instead",
+      }),
+    ).toBeEnabled();
+    fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(1),
+    );
+    expect(
+      await runtime.server.requestsTo("POST", localSpeechActionPath)[0]!.json(),
+    ).toMatchObject({ action: "load", model_id: "sensevoice-small" });
   });
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
@@ -211,5 +437,38 @@ describe("VoiceLocalModelsSection", () => {
         timeout: 4000,
       }),
     ).toBeInTheDocument();
+  });
+
+  it("renders Qwen3-ASR 0.6B with its CPU description and without custom-license disclosure", async () => {
+    const qwen3Asr: TeamHubLocalSpeechModel = {
+      active: false,
+      commercial_notice: null,
+      disk_size_bytes: 987_015_347,
+      engine: "sherpa-onnx",
+      gpu_supported: false,
+      id: "qwen3-asr-0.6b",
+      language_count: 30,
+      languages: ["auto"],
+      license: "Apache-2.0",
+      license_url: "https://github.com/QwenLM/Qwen3-ASR/blob/main/LICENSE",
+      name: "Qwen3-ASR 0.6B (INT8)",
+      quality_rating: "high-multilingual",
+      ram_estimate_bytes: 2_147_483_648,
+      state: "absent",
+      vram_estimate_bytes: 0,
+    };
+    setup(qwen3Asr);
+
+    const row = (await screen.findByText("Qwen3-ASR 0.6B (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(
+      within(row).getByText(
+        "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(row).queryByText(/opt-in download only/i),
+    ).not.toBeInTheDocument();
   });
 });

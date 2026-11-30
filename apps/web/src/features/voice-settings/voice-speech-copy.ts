@@ -7,6 +7,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
+import { formatRemainingTime } from "@/features/local-models/local-models-rules";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 
@@ -117,7 +118,11 @@ export function formatSpeechSize(bytes: number, t: Translate): string {
   if (mb >= 1024) {
     return t(m.sizeGb, { gb: (mb / 1024).toFixed(1) });
   }
-  return t(m.sizeMb, { mb: Math.max(1, Math.round(mb)) });
+  // On a slow link the first megabyte and the speed stay below 1 MB.
+  if (mb < 1) {
+    return t(m.sizeKb, { kb: Math.max(1, Math.round(bytes / 1024)) });
+  }
+  return t(m.sizeMb, { mb: Math.round(mb) });
 }
 
 export function formatSpeechDownloadPercent(
@@ -139,11 +144,29 @@ export function formatSpeechDownloadStats(
   if (download.step === "verify") {
     return t(m.downloadStepVerify);
   }
+  // Until the first bytes arrive the kit is still resolving the source.
+  if (download.done_bytes === 0) {
+    return t(m.downloadStarting);
+  }
   const percent = formatSpeechDownloadPercent(download);
   const done = formatSpeechSize(download.done_bytes, t);
   const total = formatSpeechSize(download.total_bytes, t);
   if (download.bytes_per_second > 0) {
     const speed = formatSpeechSize(download.bytes_per_second, t);
+    const remaining = download.total_bytes - download.done_bytes;
+    if (remaining > 0) {
+      const left = formatRemainingTime(
+        Math.ceil(remaining / download.bytes_per_second),
+        t,
+      );
+      return t(m.downloadProgressStatsWithTimeLeft, {
+        done,
+        left,
+        percent,
+        speed,
+        total,
+      });
+    }
     return t(m.downloadProgressStatsWithSpeed, { done, percent, speed, total });
   }
   return t(m.downloadProgressStats, { done, percent, total });
@@ -155,6 +178,9 @@ export function speechModelDescription(
 ): string {
   if (model.id === "sensevoice-small" || model.quality_rating === "fast-cjk") {
     return t(m.modelSensevoiceDescription);
+  }
+  if (model.id === "qwen3-asr-0.6b") {
+    return t(m.modelQwen3AsrDescription);
   }
   if (
     model.id === "whisper-large-v3-turbo" ||
@@ -182,12 +208,15 @@ export function formatLicenseDisplayName(license: string): string {
   return license;
 }
 
+const PERMISSIVE_SPEECH_LICENSES = new Set(["MIT", "APACHE-2.0"]);
+
 /** Whether a speech model requires prominent opt-in license disclosure. */
 export function requiresLicenseDisclosure(
   model: TeamHubLocalSpeechModel,
 ): boolean {
   return (
-    Boolean(model.commercial_notice) || model.license.toUpperCase() !== "MIT"
+    Boolean(model.commercial_notice) ||
+    !PERMISSIVE_SPEECH_LICENSES.has(model.license.toUpperCase())
   );
 }
 

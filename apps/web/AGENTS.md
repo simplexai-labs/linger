@@ -132,11 +132,30 @@ build:assets` to check the initial JS budget.
   cloud setup, browser-local microphone selection (`localStorage` only) with
   clash-safe live level testing (`use-microphone-test.ts`), and dictation
   `Stop after silence` timers (applied to Pocket Notes and Voice Mode
-  dictation only, never Live Voice or Meeting Recording). Every local speech
+  dictation only, never Live Voice or Meeting Recording). A runtime in
+  state `error` shows a danger card naming the model, with the Computer's
+  detail folded under Technical details, and Try again (a `load` action), Use another downloaded model,
+  Switch to Cloud and Save diagnostics, and that model's row reads Failed to
+  load instead of In use; the Models `Voice` tab's dot then turns red
+  (Speech model failed to load) instead of In use. The microphone test is labelled as an input level
+  check only. An accepted download stays Downloading until its model leaves
+  the state it was requested from (or 60 seconds pass), reads Starting
+  download until the first bytes arrive, and never shows progress running
+  backwards: bytes that restart after Verifying keep showing Verifying. A
+  download or load answered `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit
+  started after the answer deadline) waits the same way, and says the
+  action was not confirmed only if nothing moved. Progress shows sizes and
+  speed in KB below 1 MB, plus the time left. Every local speech
   entry (the Models `Voice` tab, the local tab and Advanced section of
   Settings › Voice, and local quick setup in the voice key dialog) shows only
   when the Voice media policy reports `local_speech_enabled: true`; otherwise
-  Settings › Voice is cloud setup, language and microphone only.
+  Settings › Voice is cloud setup, language and microphone only. Every
+  `useVoiceMediaPolicy` reader reads the policy again on its Tenant's
+  `computers` and `local-speech` hints and on a stream resync, and a Voice
+  Mode click whose policy offers no mode reads it again and, while the saved
+  choice is local speech, waits up to 15 seconds for the Computer to report it
+  (the button's hint says so) before asking for a cloud key, so a Room opened
+  before the Computer reconnects after a restart still starts local speech.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,
@@ -194,8 +213,15 @@ build:assets` to check the initial JS budget.
   microphone, and the controls (mute, reply sound, conversation, hang up). It
   says Waking up until the call listens and, in Live, until the runtime's
   `linger.voice_provider_ready` attribute says the live model is connected
-  (a runtime without it counts as connected); meanwhile Another Me rests grey
-  and breathes, with every control already in place, then it leans in once.
+  (a runtime without it counts as connected), and in dictation while the
+  runtime's `linger.voice_asr_loading` attribute says a local speech model is
+  still loading (the bar then says Loading speech model); meanwhile Another
+  Me rests grey and breathes, with every control already in place, then it
+  leans in once. A Runtime failure code starting `local_asr_` reads, with the
+  next steps, as a local speech model that failed to load for the Runtime's
+  `local_asr_model_` family, as an offline Computer for
+  `local_asr_local_computer_offline`, and otherwise as local speech
+  recognition that is not responding.
   In the Room the Human's live words fade in phrase by phrase as in the
   window, and leave the moment the turn shows in the outbox. Both Meeting and
   Voice Mode stay in the page in browsers: neither opens browser picture-in-picture,

@@ -310,6 +310,39 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("says In use once on the selected model's row", async () => {
+    const fixture = setupFixture();
+    renderVoicePage(fixture);
+
+    const whisperRow = (
+      await screen.findByText("Whisper Large v3 Turbo (Q5_0)")
+    ).closest("[data-speech-model]") as HTMLElement;
+    expect(within(whisperRow).getAllByText("In use")).toHaveLength(1);
+  });
+
+  it("marks On this computer as failed, not In use, while the selected model cannot load", async () => {
+    const fixture = setupFixture({
+      view: {
+        runtime: {
+          ...speechView().runtime!,
+          effective_device: undefined,
+          state: "error",
+        },
+      },
+    });
+    renderVoicePage(fixture);
+
+    const localTab = await screen.findByRole("tab", {
+      name: /On this computer/u,
+    });
+    expect(
+      await within(localTab).findByRole("img", { name: "Failed to load" }),
+    ).toBeInTheDocument();
+    expect(
+      within(localTab).queryByRole("img", { name: "In use" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("executes Download, Cancel, Use, and confirmed Delete actions on speech models", async () => {
     const fixture = setupFixture({
       settings: {
@@ -328,7 +361,11 @@ describe("VoiceSettingsPage", () => {
     const senseRow = (
       await screen.findByText("SenseVoice Small (INT8)")
     ).closest("[data-speech-model]") as HTMLElement;
-    fireEvent.click(within(senseRow).getByRole("button", { name: "Download" }));
+    fireEvent.click(
+      within(senseRow).getByRole("button", {
+        name: "Download SenseVoice Small (INT8)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "download",
@@ -371,7 +408,11 @@ describe("VoiceSettingsPage", () => {
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
     );
 
-    fireEvent.click(within(senseRow).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      within(senseRow).getByRole("button", {
+        name: "Cancel SenseVoice Small (INT8)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "cancel",
@@ -383,7 +424,11 @@ describe("VoiceSettingsPage", () => {
     const whisperRow = screen
       .getByText("Whisper Large v3 Turbo (Q5_0)")
       .closest("[data-speech-model]") as HTMLElement;
-    fireEvent.click(within(whisperRow).getByRole("button", { name: "Use" }));
+    fireEvent.click(
+      within(whisperRow).getByRole("button", {
+        name: "Use Whisper Large v3 Turbo (Q5_0)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         local_computer_id: computerId,
@@ -530,10 +575,15 @@ describe("VoiceSettingsPage", () => {
     expect(fixture.settingsUpdates).toEqual([]);
 
     // Click Test -> opens getUserMedia, drives level meter, stops cleanly on unmount.
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    // The test measures the input level only, and says so, so a passing level
+    // never reads as working speech recognition.
+    fireEvent.click(screen.getByRole("button", { name: "Test level" }));
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
     expect(
       await screen.findByRole("button", { name: "Stop test" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/tests the microphone only, not speech recognition/u),
     ).toBeInTheDocument();
 
     act(() => {
@@ -564,7 +614,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture, { voiceControl: activeRecordingControl });
     await screen.findByText("Whisper Large v3 Turbo (Q5_0)");
 
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test level" })).toBeDisabled();
     expect(
       screen.getByText(/Microphone is currently in use/u),
     ).toBeInTheDocument();
