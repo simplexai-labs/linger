@@ -927,3 +927,21 @@ func TestTerminalsContrastTouchTargetsAndFoldables(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalsBlockedKindPillRendering(t *testing.T) {
+	i18n.SetPreference(config.LanguageEN)
+	fb := newFakeHerdrBackend(t)
+	fb.mu.Lock()
+	fb.terminals[0].Status.Kind = "permission"
+	fb.mu.Unlock()
+
+	scr, _ := newTestTerminalsScreen(t, fb)
+	tt := testutil.NewPhoneTester(func(c *ui.Context) {
+		c.SetTheme(theme.TownLight())
+		scr.View(c)
+	}, testutil.StandardMobileViewports[1])
+	tt.Frame()
+	if !tt.HasText("Permission") {
+		t.Fatalf("expected Permission block-kind pill on blocked terminal card, texts=%v", tt.Texts())
+	}
+}

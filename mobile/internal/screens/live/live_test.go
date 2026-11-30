@@ -73,8 +73,8 @@ func TestLiveOpsSegmentsApprovalsAgentsAndLocalModelsActions(t *testing.T) {
 			// Segment 2: Agents & Skills
 			ctl.SelectSegment(live.SegmentAgents)
 			tt.Frame()
-			if !tt.HasText("Scout") || !tt.HasText("Builder") || !tt.HasText("Code Reviewer") {
-				t.Fatal("expected Tenant Agents and Templates in Agents segment")
+			if !tt.HasText("Scout") || !tt.HasText("Builder") {
+				t.Fatal("expected Tenant Agents in Agents segment")
 			}
 
 			// Segment 3: Compute, Computers, Local Models & BYOK
@@ -293,4 +293,231 @@ func TestLiveDestructiveActionsRequireConfirmation(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for confirmed Make Room & Load to finish")
+}
+
+func TestLiveComputeElasticModelsBrowserPairingAndAppGrants(t *testing.T) {
+	srv, store, ctl := setupLiveHarness(t)
+
+	// Configure Llama 3.3 8B to return 409 LOCAL_MODEL_NO_ROOM with can_force=true on non-forced load,
+	// and add an absent model + a failed model to verify download/cancel + failed recovery.
+	srv.ForceLoadModels = map[string]bool{"llama3.3-8b:Q4_K_M": true}
+	srv.LocalModels.Models = append(srv.LocalModels.Models,
+		api.LocalModelView{
+			Model: api.LocalModel{
+				ID:            "gemma3-4b:Q4_K_M",
+				Name:          "Gemma 3 4B",
+				Quant:         "Q4_K_M",
+				State:         "absent",
+				DownloadBytes: 2500000000,
+				MemoryBytes:   3200000000,
+			},
+		},
+		api.LocalModelView{
+			Model: api.LocalModel{
+				ID:      "mistral-7b:Q4_K_M",
+				Name:    "Mistral 7B",
+				Quant:   "Q4_K_M",
+				State:   "failed",
+				Storage: &api.LocalModelStorage{FilesPresent: true},
+				Error:   &api.LocalModelError{Code: "LOAD_FAILED"},
+			},
+		},
+	)
+	_ = store.RefreshActiveHost(context.Background())
+
+	// 1. Verify download & cancel use real TeamHub verbs (and legacy "pull" is rejected).
+	if err := store.ActOnLocalModel(context.Background(), "comp_mac_1", "gemma3-4b:Q4_K_M", "pull", nil); err == nil {
+		t.Fatal("expected legacy pull action to be rejected")
+	}
+	if err := store.ActOnLocalModel(context.Background(), "comp_mac_1", "gemma3-4b:Q4_K_M", "download", nil); err != nil {
+		t.Fatalf("download action failed: %v", err)
+	}
+	if err := store.ActOnLocalModel(context.Background(), "comp_mac_1", "gemma3-4b:Q4_K_M", "cancel", nil); err != nil {
+		t.Fatalf("cancel action failed: %v", err)
+	}
+
+	view := func(c *ui.Context) {
+		c.SetTheme(theme.TownLight())
+		ui.Column(c).Fill().Background(c.Theme().Background).Children(func() {
+			ctl.View(c, store.Snapshot())
+		})
+	}
+	tt := testutil.NewPhoneTester(view, testutil.StandardMobileViewports[1])
+	ctl.SelectSegment(live.SegmentCompute)
+	tt.Frame()
+
+	// 2. Open Permissions sheet -> verify Per-App Grant renders & Revoke deletes it!
+	for range 12 {
+		r, ok := tt.Find("Permissions")
+		if ok && r.Y >= 120 && r.Y+r.H <= 760 {
+			break
+		}
+		tt.Scroll(200, 400, 0, 220)
+		tt.Frame()
+	}
+	if err := tt.Click("Permissions"); err != nil {
+		t.Fatalf("click Permissions: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("Always-Allowed Apps (1)") && tt.HasText("Finder") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("Finder") {
+		t.Fatalf("expected Always-Allowed Apps Finder grant in Permissions sheet, texts=%v", tt.Texts())
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("Revoke"); err != nil {
+		t.Fatalf("click Revoke app grant: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !tt.HasText("Finder") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if tt.HasText("Finder") {
+		t.Fatal("expected revoked app grant to disappear from Permissions sheet")
+	}
+	tt.Key(0, ui.KeyEscape)
+	for range 6 {
+		tt.Frame()
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("Host Permissions") {
+			break
+		}
+	}
+
+	// 3. Open Chrome Link sheet -> start 4-digit pairing -> verify code "4829" -> cancel pairing.
+	if err := tt.Click("Chrome Link"); err != nil {
+		t.Fatalf("click Chrome Link: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("Start 4-Digit Chrome Pairing") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("Start 4-Digit Chrome Pairing") {
+		t.Fatalf("expected Start 4-Digit Chrome Pairing in Browser Connection sheet, texts=%v", tt.Texts())
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("Start 4-Digit Chrome Pairing"); err != nil {
+		t.Fatalf("click Start 4-Digit Chrome Pairing: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("4829") && tt.HasText("Cancel Pairing") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("4829") {
+		t.Fatalf("expected 4-digit pairing code 4829 in Browser Connection sheet, texts=%v", tt.Texts())
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("Cancel Pairing"); err != nil {
+		t.Fatalf("click Cancel Pairing: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("4829") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if tt.HasText("4829") {
+		t.Fatal("expected pairing code 4829 to clear after Cancel Pairing")
+	}
+	tt.Key(0, ui.KeyEscape)
+	for range 6 {
+		tt.Frame()
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("Desktop Browser Connection") {
+			break
+		}
+	}
+
+	// 4. Scroll to Local Models -> Load on Llama 3.3 8B triggers Force Load confirmation sheet ->
+	//    loads with Forced=true, and Retry Load button appears for failed model with Storage.FilesPresent=true.
+	for range 20 {
+		r, ok := tt.Find("Load")
+		if ok && r.Y >= 60 && r.Y+r.H <= 780 {
+			break
+		}
+		tt.Scroll(200, 400, 0, 260)
+		tt.Frame()
+	}
+	if err := tt.Click("Load"); err != nil {
+		t.Fatalf("click Load: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("Force Load Llama 3.3 8B?") && tt.HasText("Load Anyway") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("Force Load Llama 3.3 8B?") {
+		t.Fatalf("expected Force Load confirmation sheet on LOCAL_MODEL_NO_ROOM, texts=%v", tt.Texts())
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("Load Anyway"); err != nil {
+		t.Fatalf("click Load Anyway: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	loadedForced := false
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		for _, mv := range store.Snapshot().LocalModels.Models {
+			if mv.Model.ID == "llama3.3-8b:Q4_K_M" && mv.Model.State == "loaded" && mv.Model.Forced != nil && *mv.Model.Forced {
+				loadedForced = true
+			}
+		}
+		if loadedForced {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !loadedForced {
+		t.Fatal("expected Llama 3.3 8B to load with Forced=true after Force Load confirmation")
+	}
+
+	// Scroll to verify Retry Load renders for the failed model.
+	for range 12 {
+		if tt.HasText("Retry Load") {
+			break
+		}
+		tt.Scroll(200, 400, 0, 240)
+		tt.Frame()
+	}
+	if !tt.HasText("Retry Load") {
+		t.Fatalf("expected Retry Load button for failed model, texts=%v", tt.Texts())
+	}
 }

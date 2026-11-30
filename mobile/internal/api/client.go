@@ -109,6 +109,26 @@ func (e *APIError) LimitBytes() (int64, bool) {
 	return 0, false
 }
 
+// DetailField returns the Reason value for the first ErrorDetail matching field
+// (case-insensitive), or empty string when absent.
+func (e *APIError) DetailField(field string) string {
+	want := strings.ToLower(strings.TrimSpace(field))
+	if want == "" {
+		return ""
+	}
+	for _, d := range e.ParsedDetails() {
+		if strings.ToLower(strings.TrimSpace(d.Field)) == want {
+			return strings.TrimSpace(d.Reason)
+		}
+	}
+	return ""
+}
+
+// IsCode reports whether the APIError matches code (case-insensitive).
+func (e *APIError) IsCode(code string) bool {
+	return e != nil && strings.EqualFold(strings.TrimSpace(e.Code), strings.TrimSpace(code))
+}
+
 // IsPayloadTooLarge reports whether the server rejected a request or upload for exceeding size limits.
 func (e *APIError) IsPayloadTooLarge() bool {
 	if e == nil {

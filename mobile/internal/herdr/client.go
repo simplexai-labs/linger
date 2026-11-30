@@ -419,6 +419,9 @@ func (c *Client) AttachURL(address string, opts AttachOptions) (string, error) {
 		q.Set("rows", strconv.Itoa(opts.Rows))
 	}
 	q.Set("observe", strconv.FormatBool(opts.Observe))
+	if opts.Resumed {
+		q.Set("resumed", "true")
+	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + prefix + "/attach"
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil

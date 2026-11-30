@@ -149,13 +149,18 @@ func (c *Client) RemoveLocalComputer(ctx context.Context, tenantID, computerID s
 	return c.DoJSON(ctx, http.MethodDelete, fmt.Sprintf("/v0/tenants/%s/local-computers/%s", url.PathEscape(tenantID), url.PathEscape(computerID)), nil, nil)
 }
 
+// ActOnLocalComputerModelWithOptions executes a local model action with optional
+// unload_first targets and force admission override.
+func (c *Client) ActOnLocalComputerModelWithOptions(ctx context.Context, tenantID, computerID, modelID string, req LocalModelActionRequest) error {
+	return c.DoJSON(ctx, http.MethodPost, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/local-models/%s/actions", url.PathEscape(tenantID), url.PathEscape(computerID), url.PathEscape(modelID)), req, nil)
+}
+
 // ActOnLocalComputerModelWithUnload executes a model action (including load with unload_first for Make Room & Load).
 func (c *Client) ActOnLocalComputerModelWithUnload(ctx context.Context, tenantID, computerID, modelID, action string, unloadFirst []string) error {
-	body := map[string]any{"action": action}
-	if len(unloadFirst) > 0 {
-		body["unload_first"] = unloadFirst
-	}
-	return c.DoJSON(ctx, http.MethodPost, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/local-models/%s/actions", url.PathEscape(tenantID), url.PathEscape(computerID), url.PathEscape(modelID)), body, nil)
+	return c.ActOnLocalComputerModelWithOptions(ctx, tenantID, computerID, modelID, LocalModelActionRequest{
+		Action:      action,
+		UnloadFirst: unloadFirst,
+	})
 }
 
 // GetLocalComputerPermissionsTyped returns strongly typed macOS/host permissions status.
@@ -179,6 +184,18 @@ func (c *Client) ActOnLocalComputerPermissionTyped(ctx context.Context, tenantID
 	return out, err
 }
 
+// ListLocalComputerAppGrants fetches active per-app Computer Use grants on a Local Computer.
+func (c *Client) ListLocalComputerAppGrants(ctx context.Context, tenantID, computerID string) ([]LocalComputerAppGrant, error) {
+	var out LocalComputerAppGrantList
+	err := c.DoJSON(ctx, http.MethodGet, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/app-grants", url.PathEscape(tenantID), url.PathEscape(computerID)), nil, &out)
+	return out.Items, err
+}
+
+// RevokeLocalComputerAppGrant revokes one persistent per-app Computer Use grant.
+func (c *Client) RevokeLocalComputerAppGrant(ctx context.Context, tenantID, computerID, grantID string) error {
+	return c.DoJSON(ctx, http.MethodDelete, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/app-grants/%s", url.PathEscape(tenantID), url.PathEscape(computerID), url.PathEscape(grantID)), nil, nil)
+}
+
 // GetLocalComputerBrowserConnectionTyped returns strongly typed browser connection state.
 func (c *Client) GetLocalComputerBrowserConnectionTyped(ctx context.Context, tenantID, computerID string) (BrowserConnectionStatus, error) {
 	var out BrowserConnectionStatus
@@ -186,14 +203,34 @@ func (c *Client) GetLocalComputerBrowserConnectionTyped(ctx context.Context, ten
 	return out, err
 }
 
-// PutLocalComputerBrowserConnectionTyped connects or updates a Chrome browser profile on a Local Computer.
-func (c *Client) PutLocalComputerBrowserConnectionTyped(ctx context.Context, tenantID, computerID, profile string) (BrowserConnectionStatus, error) {
-	body := map[string]any{}
+// PutLocalComputerBrowserConnectionTyped configures a Playwright Extension token and optional Chrome profile.
+func (c *Client) PutLocalComputerBrowserConnectionTyped(ctx context.Context, tenantID, computerID, extensionToken, profile string) (BrowserConnectionStatus, error) {
+	body := map[string]any{
+		"extension_token": extensionToken,
+	}
 	if profile != "" {
 		body["profile"] = profile
 	}
 	var out BrowserConnectionStatus
 	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/browser-connection", url.PathEscape(tenantID), url.PathEscape(computerID)), body, &out)
+	return out, err
+}
+
+// StartLocalComputerBrowserPairing starts an async 4-digit Chrome extension pairing flow.
+func (c *Client) StartLocalComputerBrowserPairing(ctx context.Context, tenantID, computerID, profile string) (BrowserConnectionStatus, error) {
+	var body any
+	if strings.TrimSpace(profile) != "" {
+		body = map[string]string{"profile": strings.TrimSpace(profile)}
+	}
+	var out BrowserConnectionStatus
+	err := c.DoJSON(ctx, http.MethodPost, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/browser-connection/pairing", url.PathEscape(tenantID), url.PathEscape(computerID)), body, &out)
+	return out, err
+}
+
+// CancelLocalComputerBrowserPairing cancels a pending Chrome extension pairing flow.
+func (c *Client) CancelLocalComputerBrowserPairing(ctx context.Context, tenantID, computerID string) (BrowserConnectionStatus, error) {
+	var out BrowserConnectionStatus
+	err := c.DoJSON(ctx, http.MethodDelete, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/browser-connection/pairing", url.PathEscape(tenantID), url.PathEscape(computerID)), nil, &out)
 	return out, err
 }
 

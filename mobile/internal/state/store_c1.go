@@ -557,14 +557,22 @@ func (s *AppStore) RedeliverRunInputs(ctx context.Context, roomID, runID string)
 	return nil
 }
 
-// ActOnLocalModel invokes pull, cancel_pull, load (with optional unloadFirst), unload, or remove.
+// ActOnLocalModel invokes download, cancel, load (with optional unloadFirst), unload, or remove.
 func (s *AppStore) ActOnLocalModel(ctx context.Context, computerID, modelID, action string, unloadFirst []string) error {
+	return s.ActOnLocalModelWithOptions(ctx, computerID, modelID, api.LocalModelActionRequest{
+		Action:      action,
+		UnloadFirst: unloadFirst,
+	})
+}
+
+// ActOnLocalModelWithOptions invokes a local model action including optional unload_first and force load.
+func (s *AppStore) ActOnLocalModelWithOptions(ctx context.Context, computerID, modelID string, req api.LocalModelActionRequest) error {
 	client := s.Client()
 	tenantID := s.Snapshot().TenantID
 	if client == nil || tenantID == "" {
 		return errors.New(i18n.T("state.err.not_connected"))
 	}
-	if err := client.ActOnLocalComputerModelWithUnload(ctx, tenantID, computerID, modelID, action, unloadFirst); err != nil {
+	if err := client.ActOnLocalComputerModelWithOptions(ctx, tenantID, computerID, modelID, req); err != nil {
 		s.SetTransientError(api.PresentError(err))
 		return err
 	}

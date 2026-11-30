@@ -105,45 +105,43 @@ type Screen struct {
 	liveDocHits     []SearchHit
 
 	// Docs segment & Reader state.
-	docTreeTab         int // 0: My Docs, 1: Shared, 2: Room Docs
-	docRoomID          string
-	docFolderID        string
-	docFolderTrail     []string
-	newNoteSheetOpen   bool
-	newNoteTitle       string
-	newNoteBusy        bool
-	newNoteErr         string
-	uploadErr          string
-	uploadBusy         bool
-	readerOpen         bool
-	readerDoc          *api.Document
-	readerBytes        []byte
-	readerText         string
-	readerContentType  string
-	readerBusy         bool
-	readerErr          string
-	readerNotice       string
-	readerVersions     []api.DocumentVersion
-	readerHistory      []api.DocumentHistoryEntry
-	readerThreads      []api.DocumentCommentThread
-	readerLinkShare    *api.DocumentLinkShare
-	readerImgSrc       ui.ImageSource
-	readerImgZoom      mobile.ZoomState
-	readerCodeState    *editor.State
-	mdOpts             markdown.Options
-	versionsSheetOpen  bool
-	commentsSheetOpen  bool
-	commentInput       string
-	replyThreadID      string
-	replyInput         string
-	linkShareSheetOpen bool
-	renameSheetOpen    bool
-	renameDraft        string
-	deleteConfirmOpen  bool
-	htmlPreviewOpen    bool
-	htmlPreviewURL     string
-	htmlPreviewErr     string
-	htmlWebView        *mygo.WebView
+	docTreeTab        int // 0: My Docs, 1: Shared, 2: Room Docs
+	docRoomID         string
+	docFolderID       string
+	docFolderTrail    []string
+	newNoteSheetOpen  bool
+	newNoteTitle      string
+	newNoteBusy       bool
+	newNoteErr        string
+	uploadErr         string
+	uploadBusy        bool
+	readerOpen        bool
+	readerDoc         *api.Document
+	readerBytes       []byte
+	readerText        string
+	readerContentType string
+	readerBusy        bool
+	readerErr         string
+	readerNotice      string
+	readerVersions    []api.DocumentVersion
+	readerHistory     []api.DocumentHistoryEntry
+	readerThreads     []api.DocumentCommentThread
+	readerImgSrc      ui.ImageSource
+	readerImgZoom     mobile.ZoomState
+	readerCodeState   *editor.State
+	mdOpts            markdown.Options
+	versionsSheetOpen bool
+	commentsSheetOpen bool
+	commentInput      string
+	replyThreadID     string
+	replyInput        string
+	renameSheetOpen   bool
+	renameDraft       string
+	deleteConfirmOpen bool
+	htmlPreviewOpen   bool
+	htmlPreviewURL    string
+	htmlPreviewErr    string
+	htmlWebView       *mygo.WebView
 
 	// Wiki & Knowledge Graph state.
 	wikiViewMode     int // 0: Graph, 1: Pages
@@ -417,7 +415,6 @@ func (s *Screen) View(c *ui.Context) {
 	s.viewDocumentReaderSheet(c)
 	s.viewVersionsSheet(c)
 	s.viewDocCommentsSheet(c)
-	s.viewLinkShareSheet(c)
 	s.viewRenameDocSheet(c)
 	s.viewDeleteDocConfirm(c)
 	s.viewHTMLPreviewSheet(c)

@@ -25,7 +25,6 @@ func (ctl *Controller) viewAgents(c *ui.Context, snap state.Snapshot) {
 			ctl.newAgentDesc = ""
 			ctl.newAgentInstr = ""
 			ctl.newAgentModel = ""
-			ctl.newAgentTemplate = ""
 			ctl.createAgentOpen = true
 			ctl.mu.Unlock()
 		}
@@ -105,33 +104,6 @@ func (ctl *Controller) viewAgents(c *ui.Context, snap state.Snapshot) {
 			})
 		}
 	})
-
-	if len(snap.AgentTemplates) > 0 {
-		components.SectionCard(c, i18n.Tf("live.agents.templates_title", map[string]any{"count": len(snap.AgentTemplates)}), i18n.T("live.agents.templates_subtitle"), nil, func() {
-			for idx, tpl := range snap.AgentTemplates {
-				tpl := tpl
-				if idx > 0 {
-					components.InsetDivider(c, 0)
-				}
-				ui.Row(c.Key("tpl_" + tpl.TemplateID)).FillWidth().MinHeight(50).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-						ui.Text(c, tpl.Name).FontSize(14).FontWeight(600).TextColor(t.Text)
-						ui.Text(c, tpl.Description).FontSize(12).TextColor(t.TextMuted).MaxLines(1)
-					})
-					useBtn := components.CompactSecondaryButton(c, i18n.T("live.agents.use_btn"), nil, false)
-					if useBtn.Clicked() {
-						ctl.mu.Lock()
-						ctl.newAgentName = tpl.Name
-						ctl.newAgentDesc = tpl.Description
-						ctl.newAgentInstr = tpl.Instructions
-						ctl.newAgentTemplate = tpl.TemplateID
-						ctl.createAgentOpen = true
-						ctl.mu.Unlock()
-					}
-				})
-			}
-		})
-	}
 }
 
 func (ctl *Controller) openAgentDetail(ag api.TenantAgent, tenantID string) {
@@ -380,9 +352,6 @@ func (ctl *Controller) createAgentAsync(tenantID string) {
 	}
 	if m := strings.TrimSpace(ctl.newAgentModel); m != "" {
 		body["runtime"] = map[string]any{"model": m}
-	}
-	if tpl := strings.TrimSpace(ctl.newAgentTemplate); tpl != "" {
-		body["template_id"] = tpl
 	}
 	ctl.mu.Unlock()
 

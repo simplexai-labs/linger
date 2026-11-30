@@ -69,6 +69,11 @@ type FakeServer struct {
 	Documents          []api.Document
 	Agents             []api.TenantAgent
 	Computers          []api.LocalComputer
+	AppGrants          []api.LocalComputerAppGrant
+	BrowserPairing     *api.BrowserPairingState
+	BrowserToken       string
+	ForceLoadModels    map[string]bool
+	LastDecisionReq    map[string]api.DecisionRequest
 	LocalModels        api.LocalModelsView
 	ModelSource        api.ModelSourceView
 	ProactiveRules     api.ProactiveRuleBook

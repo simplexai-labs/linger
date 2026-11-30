@@ -37,13 +37,13 @@ type audioQueueBuffer struct {
 }
 
 const (
-	kAudioFormatLinearPCM     = 0x6C70636D // 'lpcm'
-	kAudioFormatFlagIsFloat   = 1
-	kAudioFormatFlagIsPacked  = 8
-	darwinInputBufferCount    = 6
-	darwinDispatchTimeNow     = 0
-	darwinWaitSlice           = 80 * time.Millisecond
-	darwinStallLimit          = 25 // ~2s with zero buffers implies hardware/permission loss
+	kAudioFormatLinearPCM    = 0x6C70636D // 'lpcm'
+	kAudioFormatFlagIsFloat  = 1
+	kAudioFormatFlagIsPacked = 8
+	darwinInputBufferCount   = 6
+	darwinDispatchTimeNow    = 0
+	darwinWaitSlice          = 80 * time.Millisecond
+	darwinStallLimit         = 25 // ~2s with zero buffers implies hardware/permission loss
 )
 
 type darwinCCaller struct{ args [6]uintptr }

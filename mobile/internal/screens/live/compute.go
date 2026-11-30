@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -325,6 +326,8 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 					stateTone = components.ToneBrand
 				case "idle":
 					stateTone = components.ToneWarning
+				case "failed":
+					stateTone = components.ToneDanger
 				}
 
 				ui.Column(c.Key("lm_"+mod.ID)).FillWidth().Padding(12, 12).Radius(12).Background(ex.MutedBg).Border(0.75, ex.SubtleBorder).Gap(8).Children(func() {
@@ -339,6 +342,29 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 						})
 						components.StatusDotPill(c, i18n.StatusLabel(mod.State), stateTone)
 					})
+
+					hasDegraded := mod.Degraded != nil && *mod.Degraded
+					hasForced := mod.Forced != nil && *mod.Forced
+					hasPressure := mod.MemoryPressureWarning != nil
+					if hasDegraded || hasForced || hasPressure {
+						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+							if hasDegraded {
+								if mod.EffectivePosture != nil && mod.EffectivePosture.ContextTokens > 0 {
+									components.StatusPill(c, i18n.Tf("live.compute.badge_degraded_ctx", map[string]any{
+										"ctx": strconv.FormatInt(mod.EffectivePosture.ContextTokens, 10),
+									}), components.ToneWarning)
+								} else {
+									components.StatusPill(c, i18n.T("live.compute.badge_degraded"), components.ToneWarning)
+								}
+							}
+							if hasForced {
+								components.StatusPill(c, i18n.T("live.compute.badge_forced"), components.ToneWarning)
+							}
+							if hasPressure {
+								components.StatusPill(c, i18n.T("live.compute.badge_mem_pressure"), components.ToneDanger)
+							}
+						})
+					}
 
 					if mod.Download != nil && mod.Download.TotalBytes > 0 {
 						pct := float64(mod.Download.DoneBytes) / float64(mod.Download.TotalBytes)
@@ -369,27 +395,33 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 						})).FontSize(11.5).TextColor(t.Warning)
 					}
 
+					canForceLoad := mod.Error != nil && mod.Error.CanForce != nil && *mod.Error.CanForce
+					var errShortfall int64
+					if mod.Error != nil && mod.Error.ShortfallBytes != nil {
+						errShortfall = *mod.Error.ShortfallBytes
+					}
+
 					// Action buttons tailored to state, with explicit busy labels disabling duplicate taps!
 					ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 						switch mod.State {
 						case "absent":
 							lbl := i18n.T("live.compute.download")
-							if inFlight == "pull" {
+							if inFlight == "download" {
 								lbl = i18n.T("live.compute.downloading")
 							}
 							b := components.CompactPrimaryButton(c, lbl, nil, busy)
 							if b.Clicked() {
-								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "pull", nil)
+								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "download", nil, false)
 							}
 						case "downloading":
 							lbl := i18n.T("live.compute.cancel_download")
-							if inFlight == "cancel_pull" {
+							if inFlight == "cancel" {
 								lbl = i18n.T("live.compute.canceling")
 							}
 							b := components.DangerTouchButton(c, lbl, busy)
 							b.MinHeight(theme.TouchTarget)
 							if b.Clicked() {
-								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "cancel_pull", nil)
+								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "cancel", nil, false)
 							}
 						case "idle":
 							loadLbl := i18n.T("live.compute.load")
@@ -398,7 +430,7 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 							}
 							b := components.CompactPrimaryButton(c, loadLbl, nil, busy)
 							if b.Clicked() {
-								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "load", nil)
+								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "load", nil, false)
 							}
 							if len(loadedIDs) > 0 {
 								mrLbl := i18n.T("live.compute.make_room_load")
@@ -417,6 +449,16 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 									ctl.mu.Unlock()
 								}
 							}
+							if canForceLoad {
+								flLbl := i18n.T("live.compute.load_anyway")
+								if inFlight == "force_load" {
+									flLbl = i18n.T("live.compute.loading")
+								}
+								fl := components.CompactSecondaryButton(c, flLbl, nil, busy)
+								if fl.Clicked() {
+									ctl.openForceLoadConfirm(lm.Computer.ComputerID, mod.ID, nonEmptyOr(mod.Name, mod.ID), errShortfall)
+								}
+							}
 							rm := components.DangerTouchButton(c, i18n.T("common.remove"), busy)
 							rm.MinHeight(theme.TouchTarget)
 							if rm.Clicked() {
@@ -426,6 +468,45 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 								ctl.removeModelOpen = true
 								ctl.mu.Unlock()
 							}
+						case "failed":
+							retryAction := "download"
+							retryLbl := i18n.T("live.compute.retry_download")
+							if mod.Storage != nil && mod.Storage.FilesPresent {
+								retryAction = "load"
+								retryLbl = i18n.T("live.compute.retry_load")
+							}
+							if inFlight == retryAction {
+								if retryAction == "load" {
+									retryLbl = i18n.T("live.compute.loading")
+								} else {
+									retryLbl = i18n.T("live.compute.downloading")
+								}
+							}
+							rb := components.CompactPrimaryButton(c, retryLbl, nil, busy)
+							if rb.Clicked() {
+								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, retryAction, nil, false)
+							}
+							if canForceLoad {
+								flLbl := i18n.T("live.compute.load_anyway")
+								if inFlight == "force_load" {
+									flLbl = i18n.T("live.compute.loading")
+								}
+								fl := components.CompactSecondaryButton(c, flLbl, nil, busy)
+								if fl.Clicked() {
+									ctl.openForceLoadConfirm(lm.Computer.ComputerID, mod.ID, nonEmptyOr(mod.Name, mod.ID), errShortfall)
+								}
+							}
+							if mod.Storage != nil {
+								rm := components.DangerTouchButton(c, i18n.T("common.remove"), busy)
+								rm.MinHeight(theme.TouchTarget)
+								if rm.Clicked() {
+									ctl.mu.Lock()
+									ctl.removeModelID = mod.ID
+									ctl.removeModelName = mod.Name
+									ctl.removeModelOpen = true
+									ctl.mu.Unlock()
+								}
+							}
 						case "loaded":
 							unLbl := i18n.T("live.compute.unload")
 							if inFlight == "unload" {
@@ -433,7 +514,7 @@ func (ctl *Controller) viewCompute(c *ui.Context, snap state.Snapshot) {
 							}
 							b := components.CompactSecondaryButton(c, unLbl, nil, busy)
 							if b.Clicked() {
-								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "unload", nil)
+								ctl.actOnLocalModelAsync(lm.Computer.ComputerID, mod.ID, mod.Name, "unload", nil, false)
 							}
 							rm := components.DangerTouchButton(c, i18n.T("common.remove"), busy)
 							rm.MinHeight(theme.TouchTarget)
@@ -483,7 +564,7 @@ func (ctl *Controller) viewMakeRoomConfirm(c *ui.Context) {
 	components.ActionSheet(c, &ctl.makeRoomConfirmOpen, mobile.ActionSheetOptions{
 		Title: i18n.Tf("live.compute.make_room_title", map[string]any{"name": mName}),
 		Message: i18n.Tf("live.compute.make_room_body", map[string]any{
-			"unload": strings.Join(unloadNames, ", "),
+			"loaded": strings.Join(unloadNames, ", "),
 			"target": mName,
 		}),
 		Cancel: i18n.T("common.cancel"),
@@ -491,14 +572,56 @@ func (ctl *Controller) viewMakeRoomConfirm(c *ui.Context) {
 		Label:       i18n.T("live.compute.make_room_confirm"),
 		Destructive: true,
 		OnTap: func() {
-			ctl.actOnLocalModelAsync(compID, mID, mName, "load", unloadIDs)
+			ctl.actOnLocalModelAsync(compID, mID, mName, "load", unloadIDs, false)
 		},
 	})
 }
 
-func (ctl *Controller) actOnLocalModelAsync(computerID, modelID, modelName, action string, unloadFirst []string) {
+func (ctl *Controller) openForceLoadConfirm(computerID, modelID, modelName string, shortfallBytes int64) {
+	ctl.mu.Lock()
+	ctl.forceLoadComputerID = computerID
+	ctl.forceLoadModelID = modelID
+	ctl.forceLoadModelName = modelName
+	ctl.forceLoadShortfall = shortfallBytes
+	ctl.forceLoadConfirmOpen = true
+	ctl.mu.Unlock()
+}
+
+func (ctl *Controller) viewForceLoadConfirm(c *ui.Context) {
+	ctl.mu.Lock()
+	compID := ctl.forceLoadComputerID
+	mID := ctl.forceLoadModelID
+	mName := ctl.forceLoadModelName
+	shortfall := ctl.forceLoadShortfall
+	ctl.mu.Unlock()
+	if mID == "" {
+		ctl.forceLoadConfirmOpen = false
+		return
+	}
+	msg := i18n.T("live.compute.force_load_body")
+	if shortfall > 0 {
+		msg = i18n.Tf("live.compute.force_load_shortfall_body", map[string]any{
+			"shortfall": i18n.FormatMemorySize(shortfall),
+		})
+	}
+	components.ActionSheet(c, &ctl.forceLoadConfirmOpen, mobile.ActionSheetOptions{
+		Title:   i18n.Tf("live.compute.force_load_title", map[string]any{"name": mName}),
+		Message: msg,
+		Cancel:  i18n.T("common.cancel"),
+	}, mobile.Action{
+		Label:       i18n.T("live.compute.load_anyway"),
+		Destructive: true,
+		OnTap: func() {
+			ctl.actOnLocalModelAsync(compID, mID, mName, "load", nil, true)
+		},
+	})
+}
+
+func (ctl *Controller) actOnLocalModelAsync(computerID, modelID, modelName, action string, unloadFirst []string, force bool) {
 	key := action
-	if action == "load" && len(unloadFirst) > 0 {
+	if action == "load" && force {
+		key = "force_load"
+	} else if action == "load" && len(unloadFirst) > 0 {
 		key = "make_room_load"
 	}
 	ctl.mu.Lock()
@@ -509,7 +632,7 @@ func (ctl *Controller) actOnLocalModelAsync(computerID, modelID, modelName, acti
 	ctl.modelBusy[modelID] = key
 	ctl.mu.Unlock()
 
-	if action == "remove" || action == "cancel_pull" {
+	if action == "remove" || action == "cancel" {
 		components.HapticWarning()
 	} else {
 		components.HapticLight()
@@ -517,7 +640,15 @@ func (ctl *Controller) actOnLocalModelAsync(computerID, modelID, modelName, acti
 
 	displayName := nonEmptyOr(modelName, modelID)
 	go func() {
-		err := ctl.store.ActOnLocalModel(context.Background(), computerID, modelID, action, unloadFirst)
+		req := api.LocalModelActionRequest{
+			Action:      action,
+			UnloadFirst: unloadFirst,
+		}
+		if force {
+			f := true
+			req.Force = &f
+		}
+		err := ctl.store.ActOnLocalModelWithOptions(context.Background(), computerID, modelID, req)
 		ctl.mu.Lock()
 		delete(ctl.modelBusy, modelID)
 		ctl.mu.Unlock()
@@ -527,6 +658,19 @@ func (ctl *Controller) actOnLocalModelAsync(computerID, modelID, modelName, acti
 				"id":     displayName,
 				"action": i18n.LocalModelActionLabel(key),
 			}))
+		} else if action == "load" && !force {
+			var apiErr *api.APIError
+			if errors.As(err, &apiErr) && apiErr.IsCode("LOCAL_MODEL_NO_ROOM") && strings.EqualFold(apiErr.DetailField("can_force"), "true") {
+				var shortfall int64
+				if raw := apiErr.DetailField("shortfall_bytes"); raw != "" {
+					if parsed, pErr := strconv.ParseInt(raw, 10, 64); pErr == nil && parsed > 0 {
+						shortfall = parsed
+					}
+				}
+				ctl.store.EnqueueUI(func() {
+					ctl.openForceLoadConfirm(computerID, modelID, displayName, shortfall)
+				})
+			}
 		}
 		ctl.store.Notify()
 	}()
@@ -559,7 +703,7 @@ func (ctl *Controller) viewRemoveModelConfirm(c *ui.Context, snap state.Snapshot
 		Destructive: true,
 		OnTap: func() {
 			if snap.LocalModels != nil {
-				ctl.actOnLocalModelAsync(snap.LocalModels.Computer.ComputerID, mID, mName, "remove", nil)
+				ctl.actOnLocalModelAsync(snap.LocalModels.Computer.ComputerID, mID, mName, "remove", nil, false)
 			}
 		},
 	})
@@ -570,6 +714,8 @@ func (ctl *Controller) openPermissionsSheet(computerID string) {
 	if computerID != "" {
 		ctl.selectedComputerID = computerID
 	}
+	ctl.permAppGrants = nil
+	ctl.permAppGrantBusy = ""
 	ctl.permSheetOpen = true
 	ctl.mu.Unlock()
 	go func() {
@@ -583,8 +729,13 @@ func (ctl *Controller) openPermissionsSheet(computerID string) {
 			ctl.mu.Lock()
 			ctl.permStatus = &st
 			ctl.mu.Unlock()
-			ctl.store.Notify()
 		}
+		if grants, err := cl.ListLocalComputerAppGrants(context.Background(), tid, cid); err == nil {
+			ctl.mu.Lock()
+			ctl.permAppGrants = grants
+			ctl.mu.Unlock()
+		}
+		ctl.store.Notify()
 	}()
 }
 
@@ -593,6 +744,8 @@ func (ctl *Controller) viewPermissionsSheet(c *ui.Context, snap state.Snapshot) 
 	mobile.Sheet(c, &ctl.permSheetOpen, mobile.SheetOptions{Detents: []float32{0.65, 0.90}, Label: i18n.T("live.compute.perms_a11y")}, func() {
 		ctl.mu.Lock()
 		st := ctl.permStatus
+		appGrants := append([]api.LocalComputerAppGrant(nil), ctl.permAppGrants...)
+		grantBusy := ctl.permAppGrantBusy
 		ctl.mu.Unlock()
 		cid := ctl.activeComputerID(snap)
 		ui.Scroll(c).FillWidth().Grow(1).Basis(0).Children(func() {
@@ -639,9 +792,66 @@ func (ctl *Controller) viewPermissionsSheet(c *ui.Context, snap state.Snapshot) 
 						}
 					})
 				}
+
+				if len(appGrants) > 0 {
+					components.SectionCard(c, i18n.Tf("live.compute.app_grants_title", map[string]any{"count": len(appGrants)}), i18n.T("live.compute.app_grants_sub"), nil, func() {
+						for _, g := range appGrants {
+							g := g
+							busy := grantBusy == g.ID
+							ui.Row(c.Key("ag_" + g.ID)).FillWidth().MinHeight(48).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+									ui.Text(c, nonEmptyOr(g.AppName, g.BundleID)).FontSize(13.5).FontWeight(600).TextColor(t.Text).MaxLines(1)
+									ui.Text(c, i18n.Tf("live.compute.app_grant_meta", map[string]any{
+										"agent":  g.AgentDisplayName,
+										"bundle": g.BundleID,
+									})).FontSize(11.5).TextColor(t.TextMuted).MaxLines(1)
+								})
+								revBtn := components.DangerTouchButton(c, i18n.T("live.compute.app_grant_revoke"), busy)
+								revBtn.MinHeight(theme.TouchTarget)
+								if revBtn.Clicked() {
+									ctl.revokeAppGrantAsync(snap.TenantID, cid, g.ID)
+								}
+							})
+						}
+					})
+				}
 			})
 		})
 	})
+}
+
+func (ctl *Controller) revokeAppGrantAsync(tenantID, computerID, grantID string) {
+	ctl.mu.Lock()
+	if ctl.permAppGrantBusy != "" {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.permAppGrantBusy = grantID
+	ctl.mu.Unlock()
+	components.HapticWarning()
+	go func() {
+		cl := ctl.store.Client()
+		var err error
+		if cl != nil && tenantID != "" && computerID != "" {
+			err = cl.RevokeLocalComputerAppGrant(context.Background(), tenantID, computerID, grantID)
+		}
+		ctl.mu.Lock()
+		ctl.permAppGrantBusy = ""
+		if err == nil {
+			filtered := ctl.permAppGrants[:0]
+			for _, g := range ctl.permAppGrants {
+				if g.ID != grantID {
+					filtered = append(filtered, g)
+				}
+			}
+			ctl.permAppGrants = filtered
+		}
+		ctl.mu.Unlock()
+		if err != nil {
+			ctl.store.SetTransientError(api.PresentError(err))
+		}
+		ctl.store.Notify()
+	}()
 }
 
 func (ctl *Controller) openBrowserSheet(computerID string) {
@@ -649,6 +859,9 @@ func (ctl *Controller) openBrowserSheet(computerID string) {
 	if computerID != "" {
 		ctl.selectedComputerID = computerID
 	}
+	ctl.browserToken = ""
+	ctl.browserErr = ""
+	ctl.browserNotice = ""
 	ctl.browserSheetOpen = true
 	ctl.mu.Unlock()
 	ctl.refreshBrowserStatus(computerID)
@@ -665,63 +878,250 @@ func (ctl *Controller) refreshBrowserStatus(computerID string) {
 		if cl == nil || tid == "" || cid == "" {
 			return
 		}
-		if st, err := cl.GetLocalComputerBrowserConnectionTyped(context.Background(), tid, cid); err == nil {
-			cp := st
-			ctl.store.EnqueueUI(func() {
-				ctl.mu.Lock()
+		st, err := cl.GetLocalComputerBrowserConnectionTyped(context.Background(), tid, cid)
+		ctl.store.EnqueueUI(func() {
+			ctl.mu.Lock()
+			if err != nil {
+				ctl.browserErr = api.PresentError(err)
+			} else {
+				cp := st
 				ctl.browserStatus = &cp
+				ctl.browserErr = ""
 				if cp.Profile != nil {
 					ctl.browserProfile = *cp.Profile
 				}
-				ctl.mu.Unlock()
-			})
-		}
+			}
+			ctl.mu.Unlock()
+		})
 	}()
 }
 
 func (ctl *Controller) viewBrowserSheet(c *ui.Context, snap state.Snapshot) {
 	t := c.Theme()
-	mobile.Sheet(c, &ctl.browserSheetOpen, mobile.SheetOptions{Detents: []float32{0.58}, Label: i18n.T("live.compute.browser_a11y")}, func() {
+	ex := theme.Extra(t)
+	wasOpen := ctl.browserSheetOpen
+	mobile.Sheet(c, &ctl.browserSheetOpen, mobile.SheetOptions{Detents: []float32{0.68, 0.90}, Label: i18n.T("live.compute.browser_a11y")}, func() {
 		ctl.mu.Lock()
 		st := ctl.browserStatus
+		busy := ctl.browserBusy
+		bErr := ctl.browserErr
+		bNotice := ctl.browserNotice
 		ctl.mu.Unlock()
 		cid := ctl.activeComputerID(snap)
+		pairingActive := st != nil && st.Pairing != nil && (st.Pairing.State == "pending" || st.Pairing.State == "verifying")
+
 		ui.Scroll(c).FillWidth().Grow(1).Basis(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 16, 24, 16).Gap(10).Children(func() {
 				ui.Text(c, i18n.T("live.compute.browser_title")).FontSize(18).Bold().TextColor(t.Text)
-				if st != nil {
-					components.StatusPill(c, i18n.StatusLabel(st.State)+" ("+i18n.BrowserModeLabel(st.Mode)+")", components.ToneInfo)
+				if bErr != "" {
+					components.StatusBanner(c, components.ToneDanger, bErr, i18n.T("common.dismiss"), func() {
+						ctl.mu.Lock()
+						ctl.browserErr = ""
+						ctl.mu.Unlock()
+					})
 				}
-				components.FormField(c, i18n.T("live.compute.chrome_profile"), i18n.T("common.default"), &ctl.browserProfile, false)
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					connBtn := components.PrimaryTouchButton(c, i18n.T("live.compute.connect_chrome"), false)
-					connBtn.Grow(1).Basis(0)
-					if connBtn.Clicked() {
-						prof := strings.TrimSpace(ctl.browserProfile)
-						go func() {
-							if cl := ctl.store.Client(); cl != nil {
-								if updated, err := cl.PutLocalComputerBrowserConnectionTyped(context.Background(), snap.TenantID, cid, prof); err == nil {
-									ctl.mu.Lock()
-									ctl.browserStatus = &updated
-									ctl.mu.Unlock()
-									ctl.store.Notify()
-								}
-							}
-						}()
+				if bNotice != "" {
+					components.StatusBanner(c, components.ToneSuccess, bNotice, i18n.T("common.ok"), func() {
+						ctl.mu.Lock()
+						ctl.browserNotice = ""
+						ctl.mu.Unlock()
+					})
+				}
+				if st != nil {
+					stateTone := components.ToneInfo
+					if st.State == "connected" {
+						stateTone = components.ToneSuccess
+					} else if st.State == "token_invalid" || st.State == "browser_unavailable" || st.State == "extension_unavailable" {
+						stateTone = components.ToneWarning
 					}
-					discBtn := components.DangerTouchButton(c, i18n.T("live.compute.disconnect"), false)
-					if discBtn.Clicked() {
-						go func() {
-							if cl := ctl.store.Client(); cl != nil {
-								_ = cl.DeleteLocalComputerBrowserConnection(context.Background(), snap.TenantID, cid)
+					ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+						components.StatusDotPill(c, i18n.StatusLabel(st.State)+" ("+i18n.BrowserModeLabel(st.Mode)+")", stateTone)
+						if st.Extension != nil && *st.Extension != "" {
+							components.StatusPill(c, *st.Extension, components.ToneNeutral)
+						}
+					})
+					if st.Message != nil && strings.TrimSpace(*st.Message) != "" {
+						ui.Text(c, *st.Message).FontSize(12.5).TextColor(t.TextMuted)
+					}
+				}
+
+				if pairingActive {
+					code := "----"
+					if st.Pairing.Code != nil && strings.TrimSpace(*st.Pairing.Code) != "" {
+						code = strings.TrimSpace(*st.Pairing.Code)
+					}
+					ui.Column(c).FillWidth().Padding(12, 14).Radius(12).Background(ex.BrandTint).
+						Border(0.75, ex.Brand.Alpha(0.32)).Gap(6).Children(func() {
+						ui.Text(c, i18n.T("live.compute.browser_pairing_title")).FontSize(12).FontWeight(700).TextColor(ex.BrandText)
+						ui.Text(c, code).Font("monospace").FontSize(26).Bold().TextColor(t.Text)
+						ui.Text(c, i18n.T("live.compute.browser_pairing_hint")).FontSize(12).LineHeight(1.35).TextColor(t.TextMuted)
+						ui.Row(c).FillWidth().Gap(8).Children(func() {
+							checkBtn := components.SecondaryTouchButton(c, i18n.T("common.refresh"), busy)
+							checkBtn.Grow(1).Basis(0)
+							if checkBtn.Clicked() {
 								ctl.refreshBrowserStatus(cid)
 							}
-						}()
+							cancelBtn := components.DangerTouchButton(c, i18n.T("live.compute.browser_cancel_pairing"), busy)
+							cancelBtn.Grow(1).Basis(0)
+							if cancelBtn.Clicked() {
+								ctl.cancelBrowserPairingAsync(snap.TenantID, cid)
+							}
+						})
+					})
+				}
+
+				components.FormField(c, i18n.T("live.compute.chrome_profile"), i18n.T("common.default"), &ctl.browserProfile, false)
+
+				pairBtn := components.PrimaryTouchButton(c, func() string {
+					if busy {
+						return i18n.T("common.saving")
+					}
+					return i18n.T("live.compute.pair_chrome_btn")
+				}(), busy || pairingActive)
+				pairBtn.FillWidth()
+				if pairBtn.Clicked() {
+					ctl.startBrowserPairingAsync(snap.TenantID, cid, strings.TrimSpace(ctl.browserProfile))
+				}
+
+				components.FormField(c, i18n.T("live.compute.browser_token_label"), i18n.T("live.compute.browser_token_placeholder"), &ctl.browserToken, true)
+				ui.Row(c).FillWidth().Gap(8).Children(func() {
+					connBtn := components.SecondaryTouchButton(c, i18n.T("live.compute.connect_chrome"), busy || strings.TrimSpace(ctl.browserToken) == "")
+					connBtn.Grow(1).Basis(0)
+					if connBtn.Clicked() {
+						tok := strings.TrimSpace(ctl.browserToken)
+						prof := strings.TrimSpace(ctl.browserProfile)
+						ctl.browserToken = "" // immediately wipe token from UI buffer
+						ctl.connectBrowserWithTokenAsync(snap.TenantID, cid, tok, prof)
+					}
+					discBtn := components.DangerTouchButton(c, i18n.T("live.compute.disconnect"), busy)
+					if discBtn.Clicked() {
+						ctl.disconnectBrowserAsync(snap.TenantID, cid)
 					}
 				})
 			})
 		})
 	})
+	if wasOpen && !ctl.browserSheetOpen {
+		ctl.mu.Lock()
+		ctl.browserToken = ""
+		ctl.mu.Unlock()
+	}
+}
+
+func (ctl *Controller) startBrowserPairingAsync(tenantID, computerID, profile string) {
+	ctl.mu.Lock()
+	ctl.browserBusy = true
+	ctl.browserErr = ""
+	ctl.browserNotice = ""
+	ctl.mu.Unlock()
+	go func() {
+		cl := ctl.store.Client()
+		if cl == nil || tenantID == "" || computerID == "" {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			ctl.mu.Unlock()
+			return
+		}
+		updated, err := cl.StartLocalComputerBrowserPairing(context.Background(), tenantID, computerID, profile)
+		ctl.store.EnqueueUI(func() {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			if err != nil {
+				ctl.browserErr = api.PresentError(err)
+			} else {
+				cp := updated
+				ctl.browserStatus = &cp
+				ctl.browserNotice = i18n.T("live.compute.toast.browser_pairing_started")
+			}
+			ctl.mu.Unlock()
+		})
+	}()
+}
+
+func (ctl *Controller) cancelBrowserPairingAsync(tenantID, computerID string) {
+	ctl.mu.Lock()
+	ctl.browserBusy = true
+	ctl.browserErr = ""
+	ctl.mu.Unlock()
+	go func() {
+		cl := ctl.store.Client()
+		if cl == nil || tenantID == "" || computerID == "" {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			ctl.mu.Unlock()
+			return
+		}
+		updated, err := cl.CancelLocalComputerBrowserPairing(context.Background(), tenantID, computerID)
+		ctl.store.EnqueueUI(func() {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			if err != nil {
+				ctl.browserErr = api.PresentError(err)
+			} else {
+				cp := updated
+				ctl.browserStatus = &cp
+			}
+			ctl.mu.Unlock()
+		})
+	}()
+}
+
+func (ctl *Controller) connectBrowserWithTokenAsync(tenantID, computerID, token, profile string) {
+	ctl.mu.Lock()
+	ctl.browserBusy = true
+	ctl.browserErr = ""
+	ctl.browserNotice = ""
+	ctl.mu.Unlock()
+	go func() {
+		cl := ctl.store.Client()
+		if cl == nil || tenantID == "" || computerID == "" {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			ctl.mu.Unlock()
+			return
+		}
+		updated, err := cl.PutLocalComputerBrowserConnectionTyped(context.Background(), tenantID, computerID, token, profile)
+		ctl.store.EnqueueUI(func() {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			if err != nil {
+				ctl.browserErr = api.PresentError(err)
+			} else {
+				cp := updated
+				ctl.browserStatus = &cp
+				ctl.browserNotice = i18n.T("live.compute.toast.browser_connected")
+			}
+			ctl.mu.Unlock()
+		})
+	}()
+}
+
+func (ctl *Controller) disconnectBrowserAsync(tenantID, computerID string) {
+	ctl.mu.Lock()
+	ctl.browserBusy = true
+	ctl.browserErr = ""
+	ctl.mu.Unlock()
+	go func() {
+		cl := ctl.store.Client()
+		if cl == nil || tenantID == "" || computerID == "" {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			ctl.mu.Unlock()
+			return
+		}
+		err := cl.DeleteLocalComputerBrowserConnection(context.Background(), tenantID, computerID)
+		ctl.store.EnqueueUI(func() {
+			ctl.mu.Lock()
+			ctl.browserBusy = false
+			if err != nil {
+				ctl.browserErr = api.PresentError(err)
+			}
+			ctl.mu.Unlock()
+		})
+		if err == nil {
+			ctl.refreshBrowserStatus(computerID)
+		}
+	}()
 }
 
 func validModelSourceRuntime(rt string) bool {

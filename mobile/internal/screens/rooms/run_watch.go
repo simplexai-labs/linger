@@ -54,7 +54,9 @@ func (ctl *Controller) ViewRunWatch(c *ui.Context, snap state.Snapshot, roomID, 
 	for _, ev := range events {
 		switch ev.Type {
 		case "working_status_changed":
-			if ev.Status != "" {
+			if ev.Stage != "" {
+				statusLabel = ev.Stage
+			} else if ev.Status != "" {
 				statusLabel = ev.Status
 			}
 			statusDetail = ev.Title

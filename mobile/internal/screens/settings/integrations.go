@@ -328,13 +328,32 @@ func (s *Screen) viewAgentGrantsSheet(c *ui.Context) {
 				}
 				for _, ag := range s.grantsAgents {
 					ag := ag
-					ui.Row(c.Key(ag.AgentActorID)).FillWidth().MinHeight(48).Padding(8, 12).Radius(10).
-						Background(t.Surface).Border(1, t.Border).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, ag.AgentDisplayName).FontSize(14).FontWeight(600).TextColor(t.Text)
-						granted := ag.Granted
-						sw := mobile.Switch(c, &granted).Label(i18n.Tf("settings.integrations.grant_a11y", map[string]any{"name": ag.AgentDisplayName}))
-						if sw.Changed() {
-							s.setAgentGrantAsync(conn.ID, ag.AgentActorID, granted)
+					ui.Column(c.Key(ag.AgentActorID)).FillWidth().Padding(10, 12).Gap(8).Radius(10).
+						Background(t.Surface).Border(1, t.Border).Children(func() {
+						ui.Row(c).FillWidth().MinHeight(36).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+							ui.Text(c, ag.AgentDisplayName).FontSize(14).FontWeight(600).TextColor(t.Text)
+							granted := ag.Granted
+							sw := mobile.Switch(c, &granted).Label(i18n.Tf("settings.integrations.grant_a11y", map[string]any{"name": ag.AgentDisplayName}))
+							if sw.Changed() {
+								s.setAgentGrantAsync(conn.ID, ag.AgentActorID, granted, ag.WritePolicy)
+							}
+						})
+						if ag.Granted {
+							policies := []string{"auto", "always_allow", "always_ask"}
+							polIdx := 0
+							for i, p := range policies {
+								if strings.EqualFold(ag.WritePolicy, p) {
+									polIdx = i
+									break
+								}
+							}
+							ui.Text(c, i18n.T("settings.integrations.write_policy_label")).FontSize(11.5).FontWeight(600).TextColor(t.TextMuted)
+							if components.SegmentedControl(c.Key("wp_"+ag.AgentActorID), &polIdx,
+								i18n.T("settings.integrations.write_policy.auto"),
+								i18n.T("settings.integrations.write_policy.always_allow"),
+								i18n.T("settings.integrations.write_policy.always_ask")) {
+								s.setAgentGrantAsync(conn.ID, ag.AgentActorID, true, policies[polIdx])
+							}
 						}
 					})
 				}
@@ -343,13 +362,13 @@ func (s *Screen) viewAgentGrantsSheet(c *ui.Context) {
 	})
 }
 
-func (s *Screen) setAgentGrantAsync(connID, agentActorID string, granted bool) {
+func (s *Screen) setAgentGrantAsync(connID, agentActorID string, granted bool, writePolicy string) {
 	client := s.client()
 	if client == nil {
 		return
 	}
 	go func() {
-		updated, err := client.SetExternalConnectionAgentGrant(context.Background(), connID, agentActorID, granted)
+		updated, err := client.SetExternalConnectionAgentGrantWithPolicy(context.Background(), connID, agentActorID, granted, writePolicy)
 		s.enqueueUI(func() {
 			if err != nil {
 				s.integError = api.PresentError(err)

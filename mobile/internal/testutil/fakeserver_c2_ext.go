@@ -66,7 +66,6 @@ type C2FakeServer struct {
 	DocVersions       map[string][]api.DocumentVersion
 	DocHistory        map[string][]api.DocumentHistoryEntry
 	DocCommentThreads map[string][]api.DocumentCommentThread
-	DocLinkShares     map[string]api.DocumentLinkShare
 	MyTree            api.DocumentTree
 	SharedTree        api.DocumentTree
 	RoomDocIDs        map[string][]string
@@ -357,9 +356,6 @@ func newC2FakeServerState(useTLS bool) *C2FakeServer {
 				},
 			},
 		},
-		DocLinkShares: map[string]api.DocumentLinkShare{
-			"doc_1": {ID: "dls_1", DocumentID: "doc_1", Role: "viewer", Status: "inactive", Version: 1},
-		},
 		RoomDocIDs: map[string][]string{
 			room1: {"doc_1", "doc_2"},
 		},
@@ -482,8 +478,8 @@ func newC2FakeServerState(useTLS bool) *C2FakeServer {
 		},
 		ConnAgentGrants: map[string][]api.ExternalConnectionAgentAccess{
 			"conn_1": {
-				{AgentActorID: agent.ID, AgentManagementID: "am_1", AgentDisplayName: "Scout", TenantID: "ten_1", Granted: true, Revision: 1},
-				{AgentActorID: anotherMe.ID, AgentManagementID: "am_2", AgentDisplayName: "Another Me", TenantID: "ten_1", Granted: false, Revision: 1},
+				{AgentActorID: agent.ID, AgentManagementID: "am_1", AgentDisplayName: "Scout", TenantID: "ten_1", Granted: true, WritePolicy: "auto", Revision: 1},
+				{AgentActorID: anotherMe.ID, AgentManagementID: "am_2", AgentDisplayName: "Another Me", TenantID: "ten_1", Granted: false, WritePolicy: "auto", Revision: 1},
 			},
 		},
 		WebSearch: api.WebSearchBackendList{
@@ -788,8 +784,6 @@ func (s *C2FakeServer) ServeC2Route(w http.ResponseWriter, r *http.Request) bool
 		s.handleReplyDocCommentThread(w, r, extractMiddleSegment(p, "/v0/document-comment-threads/", "/comments"))
 	case strings.HasPrefix(p, "/v0/document-comment-threads/") && r.Method == http.MethodPatch:
 		s.handleResolveDocCommentThread(w, r, strings.TrimPrefix(p, "/v0/document-comment-threads/"))
-	case strings.HasPrefix(p, "/v0/documents/") && strings.HasSuffix(p, "/link-share"):
-		s.handleDocLinkShare(w, r, extractMiddleSegment(p, "/v0/documents/", "/link-share"))
 	case strings.HasPrefix(p, "/v0/documents/") && !strings.Contains(strings.TrimPrefix(p, "/v0/documents/"), "/"):
 		s.handleSingleDocument(w, r, strings.TrimPrefix(p, "/v0/documents/"))
 
@@ -1344,10 +1338,32 @@ func (s *C2FakeServer) waitRoutineGate() {
 	}
 }
 
+// ForceBumpTodayPocketNote simulates another device updating today's Pocket Note on TeamHub.
+func (s *C2FakeServer) ForceBumpTodayPocketNote(text string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	today := "2026-11-24"
+	updated := time.Now().UTC().Add(5 * time.Second).Truncate(time.Millisecond)
+	rec := api.PocketNoteRecord{Date: today, Text: text, UpdatedAt: updated}
+	replaced := false
+	for i := range s.PocketNotes {
+		if s.PocketNotes[i].Date == today {
+			s.PocketNotes[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.PocketNotes = append([]api.PocketNoteRecord{rec}, s.PocketNotes...)
+	}
+	return updated
+}
+
 func (s *C2FakeServer) handlePutTodayPocketNote(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Text string `json:"text"`
-		Body string `json:"body"`
+		Text              string     `json:"text"`
+		Body              string     `json:"body"`
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	txt := req.Text
@@ -1362,6 +1378,15 @@ func (s *C2FakeServer) handlePutTodayPocketNote(w http.ResponseWriter, r *http.R
 		return
 	}
 	today := "2026-11-24"
+	for i := range s.PocketNotes {
+		if s.PocketNotes[i].Date == today {
+			if req.ExpectedUpdatedAt != nil && !s.PocketNotes[i].UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+				writeJSONError(w, http.StatusConflict, "POCKET_NOTE_CONFLICT", "pocket note was updated on another device")
+				return
+			}
+			break
+		}
+	}
 	rec := api.PocketNoteRecord{Date: today, Text: txt, UpdatedAt: time.Now().UTC()}
 	replaced := false
 	for i := range s.PocketNotes {
@@ -1674,42 +1699,6 @@ func (s *C2FakeServer) handleResolveDocCommentThread(w http.ResponseWriter, r *h
 	writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "thread not found")
 }
 
-func (s *C2FakeServer) handleDocLinkShare(w http.ResponseWriter, r *http.Request, docID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ls, ok := s.DocLinkShares[docID]
-	if !ok {
-		ls = api.DocumentLinkShare{ID: s.nextID("dls"), DocumentID: docID, Role: "viewer", Status: "inactive", Version: 1}
-	}
-	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, ls)
-	case http.MethodPut:
-		var req struct {
-			Role            string `json:"role"`
-			ExpectedVersion int64  `json:"expected_version"`
-			Reset           bool   `json:"reset"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		ls.Role = req.Role
-		ls.Status = "active"
-		ls.Version++
-		tok := "share_tok_" + docID
-		u := "https://linger.example.com/shared-documents#" + tok
-		ls.Token = &tok
-		ls.URL = &u
-		s.DocLinkShares[docID] = ls
-		writeJSON(w, http.StatusOK, ls)
-	case http.MethodDelete:
-		ls.Status = "revoked"
-		ls.Token = nil
-		ls.URL = nil
-		ls.Version++
-		s.DocLinkShares[docID] = ls
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
 func (s *C2FakeServer) handleWikiGraphHTML(w http.ResponseWriter) {
 	s.mu.Lock()
 	raw, _ := json.Marshal(s.WikiGraph)
@@ -1979,13 +1968,17 @@ func (s *C2FakeServer) handleExternalConnMutation(w http.ResponseWriter, r *http
 	case len(parts) == 3 && parts[1] == "agent-grants" && r.Method == http.MethodPut:
 		actorID := parts[2]
 		var req struct {
-			Granted bool `json:"granted"`
+			Granted     bool    `json:"granted"`
+			WritePolicy *string `json:"write_policy"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		grants := s.ConnAgentGrants[connID]
 		for i := range grants {
 			if grants[i].AgentActorID == actorID {
 				grants[i].Granted = req.Granted
+				if req.WritePolicy != nil && *req.WritePolicy != "" {
+					grants[i].WritePolicy = *req.WritePolicy
+				}
 				grants[i].Revision++
 				s.ConnAgentGrants[connID] = grants
 				writeJSON(w, http.StatusOK, grants[i])

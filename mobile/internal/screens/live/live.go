@@ -57,32 +57,36 @@ type Controller struct {
 	zoomState mobile.ZoomState
 
 	// Agents & Skills sheets
-	selectedAgent    *api.TenantAgent
-	agentSheetOpen   bool
-	agentEditName    string
-	agentEditDesc    string
-	agentEditInstr   string
-	agentEditModel   string
-	agentBindings    []api.AgentSkillBinding
-	agentBusy        bool
-	deleteAgentOpen  bool
-	createAgentOpen  bool
-	newAgentName     string
-	newAgentDesc     string
-	newAgentInstr    string
-	newAgentModel    string
-	newAgentTemplate string
+	selectedAgent   *api.TenantAgent
+	agentSheetOpen  bool
+	agentEditName   string
+	agentEditDesc   string
+	agentEditInstr  string
+	agentEditModel  string
+	agentBindings   []api.AgentSkillBinding
+	agentBusy       bool
+	deleteAgentOpen bool
+	createAgentOpen bool
+	newAgentName    string
+	newAgentDesc    string
+	newAgentInstr   string
+	newAgentModel   string
 
 	// Confirmation ActionSheets for destructive/disruptive Live Ops actions
-	stopRunConfirmOpen  bool
-	stopRunTarget       api.RoomRunStatus
-	stopRunRoomName     string
-	makeRoomConfirmOpen bool
-	makeRoomComputerID  string
-	makeRoomModelID     string
-	makeRoomModelName   string
-	makeRoomUnloadIDs   []string
-	makeRoomUnloadNames []string
+	stopRunConfirmOpen   bool
+	stopRunTarget        api.RoomRunStatus
+	stopRunRoomName      string
+	makeRoomConfirmOpen  bool
+	makeRoomComputerID   string
+	makeRoomModelID      string
+	makeRoomModelName    string
+	makeRoomUnloadIDs    []string
+	makeRoomUnloadNames  []string
+	forceLoadConfirmOpen bool
+	forceLoadComputerID  string
+	forceLoadModelID     string
+	forceLoadModelName   string
+	forceLoadShortfall   int64
 
 	// Compute / Local Models / Permissions / Browser / BYOK state
 	selectedComputerID string
@@ -93,9 +97,15 @@ type Controller struct {
 	recheckBusy        bool
 	permSheetOpen      bool
 	permStatus         *api.ComputerPermissionStatus
+	permAppGrants      []api.LocalComputerAppGrant
+	permAppGrantBusy   string
 	browserSheetOpen   bool
 	browserStatus      *api.BrowserConnectionStatus
 	browserProfile     string
+	browserToken       string
+	browserBusy        bool
+	browserErr         string
+	browserNotice      string
 	scanResult         string
 
 	// Model Source & BYOK form state
@@ -253,6 +263,7 @@ func (ctl *Controller) View(c *ui.Context, snap state.Snapshot) {
 	ctl.viewZoomLightbox(c)
 	ctl.viewStopRunConfirm(c)
 	ctl.viewMakeRoomConfirm(c)
+	ctl.viewForceLoadConfirm(c)
 	ctl.viewAgentDetailSheet(c, snap)
 	ctl.viewCreateAgentSheet(c, snap)
 	ctl.viewDeleteAgentConfirm(c)

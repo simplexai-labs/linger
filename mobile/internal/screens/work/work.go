@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oldwinter/linger/mobile/internal/api"
@@ -45,6 +46,7 @@ const (
 	PocketStateSaved        PocketSaveState = "saved"
 	PocketStateSaving       PocketSaveState = "saving"
 	PocketStateSavedOffline PocketSaveState = "saved_offline"
+	PocketStateConflict     PocketSaveState = "conflict"
 	PocketStateError        PocketSaveState = "error"
 )
 
@@ -52,28 +54,29 @@ const (
 type Screen struct {
 	deps Deps
 
-	mu              sync.Mutex
-	closed          bool
-	pending         []func()
-	workItems       []api.WorkItem
-	routines        []api.Routine
-	pocketNotes     []api.PocketNoteRecord
-	pocketToday     string
-	rooms           []api.RoomListItem
-	actors          []api.Actor
-	loading         bool
-	syncError       string
-	outboxPending   int
-	memOutbox       []pocketOutboxJob
-	pocketMu        sync.Mutex // serializes all Pocket Note disk/network saves and outbox drains
-	pocketPending   *pocketSaveReq
-	pocketWake      chan struct{}
-	workerCancel    context.CancelFunc
-	pocketSaveSeq   uint64
-	pocketSavedSeq  uint64
-	pocketState     PocketSaveState
-	pocketLastErr   string
-	pocketServerTxt string
+	mu                    sync.Mutex
+	closed                bool
+	pending               []func()
+	workItems             []api.WorkItem
+	routines              []api.Routine
+	pocketNotes           []api.PocketNoteRecord
+	pocketToday           string
+	rooms                 []api.RoomListItem
+	actors                []api.Actor
+	loading               bool
+	syncError             string
+	outboxPending         int
+	memOutbox             []pocketOutboxJob
+	pocketMu              sync.Mutex // serializes all Pocket Note disk/network saves and outbox drains
+	pocketPending         *pocketSaveReq
+	pocketWake            chan struct{}
+	workerCancel          context.CancelFunc
+	pocketSaveSeq         uint64
+	pocketSavedSeq        uint64
+	pocketState           PocketSaveState
+	pocketLastErr         string
+	pocketServerTxt       string
+	pocketServerUpdatedAt *time.Time
 
 	// UI-thread-only state (never mutated directly from background goroutines).
 	segment int
@@ -315,6 +318,10 @@ func (s *Screen) Refresh(ctx context.Context) {
 		for _, it := range pocketPage.Items {
 			if it.Date == s.pocketToday || (s.pocketToday == "" && it.Date != "") {
 				s.pocketServerTxt = it.Text
+				if !it.UpdatedAt.IsZero() {
+					ts := it.UpdatedAt.UTC()
+					s.pocketServerUpdatedAt = &ts
+				}
 				break
 			}
 		}

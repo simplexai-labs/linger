@@ -85,7 +85,6 @@ type Snapshot struct {
 	Agents              []api.TenantAgent
 	AgentAvailability   map[string]api.TenantAgentAvailabilitySnapshot
 	SkillManifests      []api.SkillManifest
-	AgentTemplates      []api.AgentTemplate
 	ModelSource         *api.ModelSourceView
 	PendingDecisions    []PendingDecisionItem
 	WorkingRoomIDs      map[string]bool
@@ -159,7 +158,6 @@ type AppStore struct {
 	agents              []api.TenantAgent
 	agentAvailability   map[string]api.TenantAgentAvailabilitySnapshot
 	skillManifests      []api.SkillManifest
-	agentTemplates      []api.AgentTemplate
 	modelSource         *api.ModelSourceView
 	roomMessages        map[string][]api.Message
 	roomHasMore         map[string]bool
@@ -371,7 +369,6 @@ func (s *AppStore) Snapshot() Snapshot {
 		Agents:              append([]api.TenantAgent(nil), s.agents...),
 		AgentAvailability:   availCopy,
 		SkillManifests:      append([]api.SkillManifest(nil), s.skillManifests...),
-		AgentTemplates:      append([]api.AgentTemplate(nil), s.agentTemplates...),
 		ModelSource:         msCopy,
 		PendingDecisions:    append([]PendingDecisionItem(nil), s.pendingDecisions...),
 		WorkingRoomIDs:      workingCopy,
@@ -1154,7 +1151,6 @@ func (s *AppStore) RefreshActiveHost(ctx context.Context) error {
 	var agents []api.TenantAgent
 	var avail []api.TenantAgentAvailabilitySnapshot
 	var skills []api.SkillManifest
-	var templates []api.AgentTemplate
 
 	if tenantID != "" {
 		if rp, rErr := client.ListRooms(ctx, tenantID, 50, ""); rErr == nil {
@@ -1182,9 +1178,6 @@ func (s *AppStore) RefreshActiveHost(ctx context.Context) error {
 		}
 		if sk, sErr := client.ListSkillManifests(ctx, tenantID); sErr == nil {
 			skills = sk.Items
-		}
-		if tp, tErr := client.ListAgentTemplates(ctx, tenantID); tErr == nil {
-			templates = tp
 		}
 		if wp, wErr := client.ListWorkItems(ctx, tenantID, "", 50, ""); wErr == nil {
 			workItems = wp.Items
@@ -1240,7 +1233,6 @@ func (s *AppStore) RefreshActiveHost(ctx context.Context) error {
 		s.agentAvailability[av.ActorID] = av
 	}
 	s.skillManifests = skills
-	s.agentTemplates = templates
 	s.workItems = append([]api.WorkItem(nil), workItems...)
 	s.routines = append([]api.Routine(nil), routines...)
 	s.pocketNotes = append([]api.PocketNote(nil), notes...)

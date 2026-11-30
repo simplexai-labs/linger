@@ -440,7 +440,12 @@ func TestSettingsExternalConnectionsWebSearchAndVoiceKeysMasked(t *testing.T) {
 	clickOrScroll(t, tt, "Agent Grants")
 	waitUntil(t, 2*time.Second, func() bool {
 		settle(tt)
-		return tt.HasText("Grant Another Me")
+		return tt.HasText("Grant Another Me") && tt.HasText("Write Approval Policy")
+	})
+	clickOrScroll(t, tt, "Always Ask")
+	waitUntil(t, 2*time.Second, func() bool {
+		settle(tt)
+		return h.srv.ConnAgentGrants["conn_1"][0].WritePolicy == "always_ask"
 	})
 	clickOrScroll(t, tt, "Grant Another Me")
 	// Close agent grants sheet via Escape

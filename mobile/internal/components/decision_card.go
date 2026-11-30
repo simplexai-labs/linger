@@ -2,6 +2,7 @@ package components
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 
@@ -238,11 +239,22 @@ func renderRuntimePermissionCard(
 	if len(card.RuntimePermission) > 0 {
 		_ = json.Unmarshal(card.RuntimePermission, &v)
 	}
-	if v.Tool != "" {
+	if v.Tool != "" || (v.ComputerApp != nil && (v.ComputerApp.AppName != "" || v.ComputerApp.BundleID != "")) {
 		ui.Row(c).Wrap().Gap(6).Children(func() {
-			StatusPill(c, i18n.Tf("decision.tool", map[string]any{"name": v.Tool}), ToneNeutral)
+			if v.Tool != "" {
+				StatusPill(c, i18n.Tf("decision.tool", map[string]any{"name": v.Tool}), ToneNeutral)
+			}
 			if v.Kind != "" {
 				StatusPill(c, v.Kind, ToneNeutral)
+			}
+			if v.ComputerApp != nil {
+				appLabel := strings.TrimSpace(v.ComputerApp.AppName)
+				if appLabel == "" {
+					appLabel = strings.TrimSpace(v.ComputerApp.BundleID)
+				}
+				if appLabel != "" {
+					StatusPill(c, i18n.Tf("decision.computer_app_target", map[string]any{"name": appLabel}), ToneInfo)
+				}
 			}
 		})
 	}
@@ -281,6 +293,42 @@ func renderRuntimePermissionCard(
 		}
 	}
 	renderApproveDenyBar(c, roomID, card, st, pending, busy, busyAction, i18n.T("decision.approve"), i18n.T("decision.deny"), false, cb)
+	if pending && v.ComputerApp != nil && strings.TrimSpace(v.ComputerApp.BundleID) != "" {
+		ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+			taskLbl := i18n.T("decision.scope_task")
+			if busyAction == "approve_task" {
+				taskLbl = i18n.T("decision.approving")
+			}
+			taskBtn := SecondaryTouchButton(c, taskLbl, busy)
+			taskBtn.Grow(1).Basis(0)
+			if taskBtn.Clicked() && cb.OnDecide != nil {
+				HapticSuccess()
+				st.SetBusy("approve_task")
+				cb.OnDecide(roomID, card.DecisionID, api.DecisionRequest{
+					Decision:        "approve",
+					ExpectedVersion: card.Version,
+					ApprovalScope:   "task",
+				})
+			}
+			if v.ComputerApp.CanRemember && strings.TrimSpace(v.ComputerApp.ComputerID) != "" {
+				alwaysLbl := i18n.T("decision.scope_always")
+				if busyAction == "approve_always" {
+					alwaysLbl = i18n.T("decision.approving")
+				}
+				alwaysBtn := SecondaryTouchButton(c, alwaysLbl, busy)
+				alwaysBtn.Grow(1).Basis(0)
+				if alwaysBtn.Clicked() && cb.OnDecide != nil {
+					HapticSuccess()
+					st.SetBusy("approve_always")
+					cb.OnDecide(roomID, card.DecisionID, api.DecisionRequest{
+						Decision:        "approve",
+						ExpectedVersion: card.Version,
+						ApprovalScope:   "always",
+					})
+				}
+			}
+		})
+	}
 }
 
 func renderConnectorWriteCard(
@@ -341,6 +389,23 @@ func renderConnectorWriteCard(
 		approveLabel = i18n.T("decision.email.send_approve")
 	}
 	renderApproveDenyBar(c, roomID, card, st, pending, busy, busyAction, approveLabel, i18n.T("decision.email.dont_send"), false, cb)
+	if pending && v.CanRemember {
+		remLbl := i18n.T("decision.approve_always")
+		if busyAction == "approve_remember" {
+			remLbl = i18n.T("decision.approving")
+		}
+		remBtn := SecondaryTouchButton(c, remLbl, busy)
+		remBtn.FillWidth()
+		if remBtn.Clicked() && cb.OnDecide != nil {
+			HapticSuccess()
+			st.SetBusy("approve_remember")
+			cb.OnDecide(roomID, card.DecisionID, api.DecisionRequest{
+				Decision:        "approve",
+				ExpectedVersion: card.Version,
+				Remember:        true,
+			})
+		}
+	}
 }
 
 func renderQuestionCard(
@@ -395,24 +460,50 @@ func renderQuestionCard(
 	if !pending {
 		return
 	}
+	allAnswered := len(v.Questions) > 0
+	for _, q := range v.Questions {
+		isMulti := strings.Contains(strings.ToLower(q.Input), "multi") || strings.Contains(strings.ToLower(q.Input), "check")
+		answered := strings.TrimSpace(st.textAnswer[q.ID]) != ""
+		if !answered {
+			if isMulti {
+				for _, on := range st.multiChoice[q.ID] {
+					if on {
+						answered = true
+						break
+					}
+				}
+			} else if strings.TrimSpace(st.singleChoice[q.ID]) != "" {
+				answered = true
+			}
+		}
+		if !answered {
+			allAnswered = false
+			break
+		}
+	}
+
 	label := i18n.T("decision.question.submit")
 	if busyAction == "submit" {
 		label = i18n.T("decision.question.submitting")
 	}
-	btn := PrimaryTouchButton(c, label, busy)
+	btn := PrimaryTouchButton(c, label, busy || !allAnswered)
 	btn.FillWidth()
 	if btn.Clicked() && cb.OnDecide != nil {
 		answers := make(map[string]api.DecisionAnswerValue, len(v.Questions))
 		for _, q := range v.Questions {
-			var val api.DecisionAnswerValue
-			if sel := st.singleChoice[q.ID]; sel != "" {
-				val.Selected = []string{sel}
-			} else if multi := st.multiChoice[q.ID]; len(multi) > 0 {
-				for id, on := range multi {
-					if on {
-						val.Selected = append(val.Selected, id)
+			isMulti := strings.Contains(strings.ToLower(q.Input), "multi") || strings.Contains(strings.ToLower(q.Input), "check")
+			val := api.DecisionAnswerValue{Multi: isMulti}
+			if isMulti {
+				if multi := st.multiChoice[q.ID]; len(multi) > 0 {
+					for id, on := range multi {
+						if on {
+							val.Selected = append(val.Selected, id)
+						}
 					}
+					sort.Strings(val.Selected)
 				}
+			} else if sel := strings.TrimSpace(st.singleChoice[q.ID]); sel != "" {
+				val.Selected = []string{sel}
 			}
 			if txt := strings.TrimSpace(st.textAnswer[q.ID]); txt != "" {
 				tCopy := txt
@@ -556,6 +647,21 @@ func renderBrowserConnectionCard(
 			cb.OnOpenCompute(v.ComputerID, "browser")
 		}
 	}, cb)
+	if pending {
+		skipLbl := i18n.T("decision.browser_use_builtin")
+		if busyAction == "skipped" {
+			skipLbl = i18n.T("common.saving")
+		}
+		skipBtn := SecondaryTouchButton(c, skipLbl, busy)
+		skipBtn.FillWidth()
+		if skipBtn.Clicked() && cb.OnDecide != nil {
+			st.SetBusy("skipped")
+			cb.OnDecide(roomID, card.DecisionID, api.DecisionRequest{
+				Decision:        "skipped",
+				ExpectedVersion: card.Version,
+			})
+		}
+	}
 }
 
 func renderComputerPermissionCard(

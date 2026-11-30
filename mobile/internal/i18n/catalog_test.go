@@ -369,11 +369,14 @@ func TestLabelHelpersAndWindowTitle(t *testing.T) {
 		raw  string
 	}{
 		{"ServerURLModeLabel", ServerURLModeLabel("local"), "local"},
-		{"LocalModelActionLabel", LocalModelActionLabel("make_room_load"), "make_room_load"},
+		{"LocalModelActionLabel.download", LocalModelActionLabel("download"), "download"},
+		{"LocalModelActionLabel.cancel", LocalModelActionLabel("cancel"), "cancel"},
+		{"LocalModelActionLabel.force_load", LocalModelActionLabel("force_load"), "force_load"},
+		{"LocalModelActionLabel.make_room_load", LocalModelActionLabel("make_room_load"), "make_room_load"},
 		{"BrowserModeLabel", BrowserModeLabel("extension"), "extension"},
 		{"ReactionLabel", ReactionLabel("thumbs_up"), "thumbs_up"},
 		{"MemoryKindLabel", MemoryKindLabel("daily"), "daily"},
-		{"DocLinkRoleLabel", DocLinkRoleLabel("viewer"), "viewer"},
+		{"TerminalBlockKindLabel", TerminalBlockKindLabel("permission"), "permission"},
 		{"DocVersionSourceLabel", DocVersionSourceLabel("editor"), "editor"},
 		{"DocHistoryTriggerLabel", DocHistoryTriggerLabel("checkpoint"), "checkpoint"},
 		{"WorkActivityKindLabel", WorkActivityKindLabel("state_transitioned"), "state_transitioned"},
@@ -382,7 +385,8 @@ func TestLabelHelpersAndWindowTitle(t *testing.T) {
 		{"BiometricKindLabel", BiometricKindLabel("face"), "face"},
 		{"AgentActionLabel", AgentActionLabel("update"), "update"},
 		{"SearchSourceLabel", SearchSourceLabel("work_item"), "work_item"},
-		{"StatusLabel", StatusLabel("browser_unavailable"), "browser_unavailable"},
+		{"StatusLabel.browser_unavailable", StatusLabel("browser_unavailable"), "browser_unavailable"},
+		{"StatusLabel.loading_local_model", StatusLabel("loading_local_model"), "loading_local_model"},
 	}
 	for _, tc := range checks {
 		if tc.got == "" || tc.got == tc.raw {

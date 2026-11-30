@@ -26,16 +26,24 @@ type RuntimePermissionScript struct {
 	SHA256 *string `json:"sha256,omitempty"`
 }
 
+type RuntimePermissionComputerApp struct {
+	BundleID    string `json:"bundle_id"`
+	AppName     string `json:"app_name"`
+	ComputerID  string `json:"computer_id,omitempty"`
+	CanRemember bool   `json:"can_remember"`
+}
+
 type RuntimePermissionDecisionView struct {
-	Kind       string                       `json:"kind"` // "code" | "gui"
-	Tool       string                       `json:"tool"`
-	Title      string                       `json:"title"`
-	Rationale  string                       `json:"rationale"`
-	Input      string                       `json:"input"`
-	Patch      *string                      `json:"patch,omitempty"`
-	Page       *RuntimePermissionPage       `json:"page,omitempty"`
-	Screenshot *RuntimePermissionScreenshot `json:"screenshot,omitempty"`
-	Script     *RuntimePermissionScript     `json:"script,omitempty"`
+	Kind        string                        `json:"kind"` // "code" | "gui"
+	Tool        string                        `json:"tool"`
+	Title       string                        `json:"title"`
+	Rationale   string                        `json:"rationale"`
+	Input       string                        `json:"input"`
+	Patch       *string                       `json:"patch,omitempty"`
+	Page        *RuntimePermissionPage        `json:"page,omitempty"`
+	Screenshot  *RuntimePermissionScreenshot  `json:"screenshot,omitempty"`
+	Script      *RuntimePermissionScript      `json:"script,omitempty"`
+	ComputerApp *RuntimePermissionComputerApp `json:"computer_app,omitempty"`
 }
 
 type ConnectorConfirmationField struct {
@@ -55,14 +63,15 @@ type ConnectorConfirmationMessage struct {
 }
 
 type ConnectorWriteDecisionView struct {
-	Kind    string                        `json:"kind"` // "message" | "change"
-	App     string                        `json:"app"`
-	Account string                        `json:"account"`
-	Tool    string                        `json:"tool"`
-	Title   string                        `json:"title"`
-	Input   string                        `json:"input"`
-	Fields  []ConnectorConfirmationField  `json:"fields,omitempty"`
-	Message *ConnectorConfirmationMessage `json:"message,omitempty"`
+	Kind        string                        `json:"kind"` // "message" | "change"
+	App         string                        `json:"app"`
+	Account     string                        `json:"account"`
+	Tool        string                        `json:"tool"`
+	Title       string                        `json:"title"`
+	Input       string                        `json:"input"`
+	CanRemember bool                          `json:"can_remember,omitempty"`
+	Fields      []ConnectorConfirmationField  `json:"fields,omitempty"`
+	Message     *ConnectorConfirmationMessage `json:"message,omitempty"`
 }
 
 type DecisionQuestionOption struct {
@@ -226,6 +235,7 @@ type ParsedPresentationEvent struct {
 	Ordinal             int64
 	Type                string // working_status_changed | stopped_status_changed | plan_updated | activity_started | activity_updated | activity_finished | presentation_output_created
 	Status              string
+	Stage               string
 	Outcome             string
 	Title               string
 	Kind                string
@@ -263,6 +273,7 @@ func ParsePresentationEvent(ev RuntimePresentationEvent) ParsedPresentationEvent
 		Type                string                             `json:"type"`
 		EventType           string                             `json:"event_type"`
 		Status              string                             `json:"status"`
+		Stage               string                             `json:"stage"`
 		Outcome             string                             `json:"outcome"`
 		Title               string                             `json:"title"`
 		Summary             string                             `json:"summary"`
@@ -322,6 +333,9 @@ func ParsePresentationEvent(ev RuntimePresentationEvent) ParsedPresentationEvent
 		}
 		if wire.Status != "" {
 			out.Status = wire.Status
+		}
+		if wire.Stage != "" {
+			out.Stage = wire.Stage
 		}
 		out.Outcome = wire.Outcome
 		if wire.Title != "" {
@@ -394,15 +408,43 @@ type ComputerPermissionStatus struct {
 	Subjects []ComputerPermissionSubjectStatus `json:"subjects"`
 }
 
+type LocalComputerAppGrant struct {
+	ID               string    `json:"id"`
+	ComputerID       string    `json:"computer_id"`
+	AgentActorID     string    `json:"agent_actor_id"`
+	AgentDisplayName string    `json:"agent_display_name"`
+	BundleID         string    `json:"bundle_id"`
+	AppName          string    `json:"app_name"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type LocalComputerAppGrantList struct {
+	Items []LocalComputerAppGrant `json:"items"`
+}
+
+type BrowserPairingState struct {
+	State     string     `json:"state"` // "pending" | "verifying" | "failed" | "expired" | "canceled"
+	RequestID *string    `json:"request_id,omitempty"`
+	Code      *string    `json:"code,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	ErrorCode *string    `json:"error_code,omitempty"`
+	Message   *string    `json:"message,omitempty"`
+}
+
 type BrowserConnectionStatus struct {
-	Mode         string     `json:"mode"`
-	Platform     string     `json:"platform"`
-	State        string     `json:"state"`
-	Browser      *string    `json:"browser,omitempty"`
-	Profile      *string    `json:"profile,omitempty"`
-	Message      *string    `json:"message,omitempty"`
-	ConfiguredAt *time.Time `json:"configured_at,omitempty"`
-	VerifiedAt   *time.Time `json:"verified_at,omitempty"`
+	Mode               string               `json:"mode"`
+	Platform           string               `json:"platform"`
+	State              string               `json:"state"`
+	Browser            *string              `json:"browser,omitempty"`
+	Extension          *string              `json:"extension,omitempty"`
+	Profile            *string              `json:"profile,omitempty"`
+	Message            *string              `json:"message,omitempty"`
+	ConfiguredAt       *time.Time           `json:"configured_at,omitempty"`
+	VerifiedAt         *time.Time           `json:"verified_at,omitempty"`
+	PairingSupported   bool                 `json:"pairing_supported"`
+	ExtensionInstalled bool                 `json:"extension_installed"`
+	FileAccessAllowed  *bool                `json:"file_access_allowed,omitempty"`
+	Pairing            *BrowserPairingState `json:"pairing,omitempty"`
 }
 
 type ByokEndpointInput struct {

@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/oldwinter/linger/mobile/internal/cache"
 	"github.com/oldwinter/linger/mobile/internal/screens/work"
 	"github.com/oldwinter/linger/mobile/internal/testutil"
+	"github.com/oldwinter/linger/mobile/internal/theme"
 )
 
 func TestSyncPocketOutboxPreservesMessagesAndSerializesConcurrentSaves(t *testing.T) {
@@ -92,5 +94,77 @@ func TestSyncPocketOutboxPreservesMessagesAndSerializesConcurrentSaves(t *testin
 	}
 	if !foundChat {
 		t.Fatalf("SyncPocketOutbox destroyed queued message.create outbox entry! remaining=%+v", remaining)
+	}
+}
+
+func TestPocketNoteOptimisticConflictResolution(t *testing.T) {
+	srv, err := testutil.NewC2FakeServer(false)
+	if err != nil {
+		t.Fatalf("NewC2FakeServer: %v", err)
+	}
+	defer srv.Close()
+
+	cl, err := srv.NewClient()
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	cs, err := cache.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("cache.Open: %v", err)
+	}
+	defer func() { _ = cs.Close() }()
+
+	scr := work.New(work.Deps{
+		Client:   cl,
+		Cache:    cs,
+		TenantID: srv.TenantID,
+		Online:   func() bool { return true },
+	})
+	defer scr.Close()
+	scr.Refresh(context.Background())
+
+	// Simulate Desktop updating today's Pocket Note while mobile holds an older updated_at.
+	srv.ForceBumpTodayPocketNote("Desktop updated version")
+
+	// Mobile saves -> server returns 409 POCKET_NOTE_CONFLICT -> PocketStateConflict!
+	scr.SavePocketNoteDraft("Mobile edited version")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st, _ := scr.CurrentPocketState()
+		if st == work.PocketStateConflict {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st, _ := scr.CurrentPocketState(); st != work.PocketStateConflict {
+		t.Fatalf("expected PocketStateConflict on stale expected_updated_at, got %v", st)
+	}
+
+	// Render Pocket tab and verify conflict resolution controls ("Reload Latest" / "Keep My Version").
+	scr.SelectSegment(work.SegmentPocket)
+	tt := testutil.NewPhoneTester(func(c *ui.Context) {
+		c.SetTheme(theme.TownLight())
+		scr.View(c)
+	}, testutil.StandardMobileViewports[1])
+	tt.Frame()
+	if !tt.HasText("Reload Latest") || !tt.HasText("Keep My Version") {
+		t.Fatalf("expected conflict banner controls, texts=%v", tt.Texts())
+	}
+
+	// Clicking "Keep My Version" overwrites cleanly without expected_updated_at and transitions to Saved.
+	if err := tt.Click("Keep My Version"); err != nil {
+		t.Fatalf("click Keep My Version: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		st, pending := scr.CurrentPocketState()
+		if st == work.PocketStateSaved && pending == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st, pending := scr.CurrentPocketState(); st != work.PocketStateSaved || pending != 0 {
+		t.Fatalf("expected PocketStateSaved with 0 pending after Keep My Version, got state=%v pending=%d", st, pending)
 	}
 }

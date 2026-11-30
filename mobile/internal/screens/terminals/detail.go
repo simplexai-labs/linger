@@ -250,6 +250,7 @@ func (s *Screen) viewDetail(c *ui.Context) {
 	detailNoticeTone := s.detailNoticeTone
 	attMode := s.attachMode
 	attActive := s.attach != nil
+	attObserve := s.attach != nil && s.attach.Observe()
 	wantBottom := s.detailScrollBottom
 	s.detailScrollBottom = false
 	s.mu.Unlock()
@@ -349,7 +350,12 @@ func (s *Screen) viewDetail(c *ui.Context) {
 					}
 					ui.Column(c).FillWidth().Padding(9, 11).Radius(11).Background(ex.BrandTint).
 						Border(0.75, ex.Brand.Alpha(0.30)).Gap(2).Children(func() {
-						ui.Text(c, i18n.T("terminals.detail.blocked_label")).FontSize(11).FontWeight(600).TextColor(ex.BrandText)
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Text(c, i18n.T("terminals.detail.blocked_label")).FontSize(11).FontWeight(600).TextColor(ex.BrandText)
+							if kind := strings.TrimSpace(st.Kind); kind != "" {
+								components.StatusPill(c, i18n.TerminalBlockKindLabel(kind), components.ToneInfo)
+							}
+						})
 						ui.Text(c, msg).FontSize(13).FontWeight(600).LineHeight(1.35).TextColor(t.Text).MaxLines(3)
 					})
 				} else if pct, hasProg := st.ProgressPercent(); hasProg && !term.IsFinished() {
@@ -411,6 +417,41 @@ func (s *Screen) viewDetail(c *ui.Context) {
 					}
 					ui.Spacer(c)
 
+					if attActive && attMode == herdr.AttachModeWebSocket {
+						modeLbl := i18n.T("terminals.detail.mode_interactive")
+						if attObserve {
+							modeLbl = i18n.T("terminals.detail.mode_observe")
+						}
+						modeBtn := ui.Row(c.Key("plate_mode_toggle")).MinHeight(28).Padding(4, 9).Radius(999).
+							Background(plateCol.PillBg).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
+							Role(ui.RoleButton).Label(modeLbl).Checked(attObserve)
+						if modeBtn.Pressed() {
+							modeBtn.Scale(0.96, 0.96)
+						}
+						modeBtn.Children(func() {
+							ui.Text(c, modeLbl).FontSize(11).FontWeight(600).TextColor(plateCol.Ink).NoWrap()
+						})
+						if modeBtn.Clicked() {
+							components.HapticLight()
+							nextObserve := !attObserve
+							go func() {
+								s.mu.Lock()
+								att := s.attach
+								s.mu.Unlock()
+								if att != nil {
+									if err := att.SetMode(context.Background(), nextObserve); err != nil {
+										s.mu.Lock()
+										if s.attachAddr == addr {
+											s.detailError = presentHerdrError(err)
+										}
+										s.mu.Unlock()
+									}
+									s.notify()
+								}
+							}()
+						}
+					}
+
 					// Wrap vs horizontal-pan toggle.
 					wrapLbl := i18n.T("terminals.detail.wrap_off")
 					if s.detailWrap {
@@ -455,13 +496,13 @@ func (s *Screen) viewDetail(c *ui.Context) {
 						ui.Text(c, i18n.T("terminals.detail.screen_empty")).Font("monospace").FontSize(11.5).TextColor(plateCol.Muted)
 					})
 				} else if s.detailWrap {
-					ui.Scroll(c.Key("term_screen_wrap_"+addr)).FillWidth().Grow(1).Basis(0).TrackScroll(&s.detailScroll).Children(func() {
+					ui.Scroll(c.Key("term_screen_wrap_" + addr)).FillWidth().Grow(1).Basis(0).TrackScroll(&s.detailScroll).Children(func() {
 						ui.Column(c).FillWidth().Padding(10, 12, 14, 12).Children(func() {
 							ui.Text(c, output).Font("monospace").FontSize(11.5).LineHeight(1.48).TextColor(plateCol.Ink)
 						})
 					})
 				} else {
-					scrollBox := ui.ScrollBoth(c.Key("term_screen_both_"+addr)).FillWidth().Grow(1).Basis(0).TrackScroll(&s.detailScroll)
+					scrollBox := ui.ScrollBoth(c.Key("term_screen_both_" + addr)).FillWidth().Grow(1).Basis(0).TrackScroll(&s.detailScroll)
 					if s.detailScroll.MaxX > 2 && s.detailScroll.X < s.detailScroll.MaxX-2 {
 						bgCol := plateCol.Bg
 						scrollBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -659,7 +700,9 @@ func (s *Screen) detailSendPromptAsync(term herdr.Terminal, text string) {
 		} else {
 			s.toast(i18n.Tf("terminals.toast.sent", map[string]any{"name": displayName}))
 		}
-		s.refreshDetailSnapshot(context.Background(), address)
+		if forceBlocked || attMode != herdr.AttachModeWebSocket {
+			s.refreshDetailSnapshot(context.Background(), address)
+		}
 		if forceBlocked {
 			s.Refresh(context.Background())
 		}

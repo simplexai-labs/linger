@@ -15,6 +15,7 @@ import (
 // plain JSON status string ("blocked", "working", "idle", etc.).
 type OSCStatus struct {
 	State    string   `json:"state,omitempty"`
+	Kind     string   `json:"kind,omitempty"` // "permission" | "question" | "auth"
 	Msg      string   `json:"msg,omitempty"`
 	App      string   `json:"app,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
@@ -113,6 +114,9 @@ func (t Terminal) EffectiveStatus() OSCStatus {
 	if t.OSCStatus != nil {
 		if out.State == "" {
 			out.State = t.OSCStatus.State
+		}
+		if out.Kind == "" {
+			out.Kind = t.OSCStatus.Kind
 		}
 		if out.Msg == "" {
 			out.Msg = t.OSCStatus.Msg

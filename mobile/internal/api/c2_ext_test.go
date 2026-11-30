@@ -3,8 +3,9 @@ package api_test
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/oldwinter/linger/mobile/internal/api"
 	"github.com/oldwinter/linger/mobile/internal/testutil"
@@ -88,17 +89,24 @@ func TestC2ExtendedEndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("DeleteWorkItemComment: %v", err)
 	}
 
-	// Document upload multipart + link share + preview session
+	// Document upload multipart
 	uploaded, err := client.UploadTenantDocument(ctx, srv.TenantID, "notes.txt", "file", "text/plain", nil, []byte("hello upload"), "")
 	if err != nil || uploaded.Title != "notes.txt" {
 		t.Fatalf("UploadTenantDocument: %+v (%v)", uploaded, err)
 	}
-	ls, err := client.SetDocumentLinkShare(ctx, "doc_1", "viewer", 1, true)
-	if err != nil || ls.URL == nil || !strings.Contains(*ls.URL, "share_tok_") {
-		t.Fatalf("SetDocumentLinkShare: %+v (%v)", ls, err)
+
+	// Pocket note optimistic concurrency conflict detection
+	stale := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, conflictErr := client.PutTodayPocketNoteWithExpected(ctx, srv.TenantID, "stale write", &stale)
+	var apiErr *api.APIError
+	if !errors.As(conflictErr, &apiErr) || !apiErr.IsCode("POCKET_NOTE_CONFLICT") {
+		t.Fatalf("expected POCKET_NOTE_CONFLICT on stale expected_updated_at, got %v", conflictErr)
 	}
-	if err := client.RevokeDocumentLinkShare(ctx, "doc_1", ls.Version); err != nil {
-		t.Fatalf("RevokeDocumentLinkShare: %v", err)
+
+	// External connection agent write_policy grant
+	updatedGrant, err := client.SetExternalConnectionAgentGrantWithPolicy(ctx, "conn_1", "act_agent_1", true, "always_ask")
+	if err != nil || !updatedGrant.Granted || updatedGrant.WritePolicy != "always_ask" {
+		t.Fatalf("SetExternalConnectionAgentGrantWithPolicy: %+v (%v)", updatedGrant, err)
 	}
 
 	// Wiki graph

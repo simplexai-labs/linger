@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -300,9 +302,88 @@ type MessageCardActorRef struct {
 }
 
 // DecisionAnswerValue represents an answer to one question in a Question card.
+// TeamHub's OpenAPI contract encodes radio answers as a JSON string and
+// checkbox answers as a JSON array of strings (oneOf: [string, array<string>]).
 type DecisionAnswerValue struct {
 	Selected []string `json:"selected,omitempty"`
 	Text     *string  `json:"text,omitempty"`
+	Multi    bool     `json:"-"`
+}
+
+// MarshalJSON encodes radio answers as a JSON string and checkbox answers as a
+// deduplicated JSON array of strings, matching TeamHub's DecisionAnswerValue schema.
+func (v DecisionAnswerValue) MarshalJSON() ([]byte, error) {
+	if v.Multi || len(v.Selected) > 1 {
+		seen := make(map[string]struct{}, len(v.Selected)+1)
+		out := make([]string, 0, len(v.Selected)+1)
+		for _, item := range v.Selected {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				out = append(out, trimmed)
+			}
+		}
+		if v.Text != nil {
+			if trimmed := strings.TrimSpace(*v.Text); trimmed != "" {
+				if _, ok := seen[trimmed]; !ok {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return json.Marshal(out)
+	}
+	if v.Text != nil {
+		if trimmed := strings.TrimSpace(*v.Text); trimmed != "" {
+			return json.Marshal(trimmed)
+		}
+	}
+	if len(v.Selected) == 1 {
+		return json.Marshal(strings.TrimSpace(v.Selected[0]))
+	}
+	return json.Marshal("")
+}
+
+// UnmarshalJSON accepts TeamHub's string or string-array wire format as well as
+// legacy cached {selected, text} objects.
+func (v *DecisionAnswerValue) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*v = DecisionAnswerValue{}
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*v = DecisionAnswerValue{Selected: []string{s}, Multi: false}
+		return nil
+	case '[':
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		*v = DecisionAnswerValue{Selected: list, Multi: true}
+		return nil
+	default:
+		var legacy struct {
+			Selected []string `json:"selected,omitempty"`
+			Text     *string  `json:"text,omitempty"`
+		}
+		if err := json.Unmarshal(trimmed, &legacy); err != nil {
+			return err
+		}
+		*v = DecisionAnswerValue{
+			Selected: legacy.Selected,
+			Text:     legacy.Text,
+			Multi:    len(legacy.Selected) > 1,
+		}
+		return nil
+	}
 }
 
 // DecisionAnswer records the human's decision on a card.
@@ -310,6 +391,8 @@ type DecisionAnswer struct {
 	Decision            string                         `json:"decision"`
 	Comment             *string                        `json:"comment,omitempty"`
 	ConnectionID        *string                        `json:"connection_id,omitempty"`
+	Remember            bool                           `json:"remember,omitempty"`
+	ApprovalScope       string                         `json:"approval_scope,omitempty"`
 	Backend             *string                        `json:"backend,omitempty"`
 	Answers             map[string]DecisionAnswerValue `json:"answers,omitempty"`
 	AttachmentUploadIDs []string                       `json:"attachment_upload_ids,omitempty"`
@@ -322,6 +405,8 @@ type DecisionRequest struct {
 	ExpectedVersion     int64                          `json:"expected_version"`
 	Comment             *string                        `json:"comment,omitempty"`
 	ConnectionID        *string                        `json:"connection_id,omitempty"`
+	Remember            bool                           `json:"remember,omitempty"`
+	ApprovalScope       string                         `json:"approval_scope,omitempty"`
 	Answers             map[string]DecisionAnswerValue `json:"answers,omitempty"`
 	AttachmentUploadIDs []string                       `json:"attachment_upload_ids,omitempty"`
 	Links               []string                       `json:"links,omitempty"`

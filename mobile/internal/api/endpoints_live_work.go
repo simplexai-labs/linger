@@ -68,12 +68,6 @@ func (c *Client) ListSkillManifests(ctx context.Context, tenantID string) (Skill
 	return out, err
 }
 
-func (c *Client) ListAgentTemplates(ctx context.Context, tenantID string) ([]AgentTemplate, error) {
-	var out AgentTemplatePage
-	err := c.DoJSON(ctx, http.MethodGet, fmt.Sprintf("/v0/tenants/%s/agent-templates", url.PathEscape(tenantID)), nil, &out)
-	return out.Items, err
-}
-
 // --- Local Computers, Local Models, BYOK, Permissions & Browser Connection ---
 
 func (c *Client) ListLocalComputers(ctx context.Context, tenantID string) ([]LocalComputer, error) {
@@ -92,7 +86,7 @@ func (c *Client) RefreshLocalComputerModels(ctx context.Context, tenantID, compu
 	return c.DoJSON(ctx, http.MethodPost, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/local-models", url.PathEscape(tenantID), url.PathEscape(computerID)), struct{}{}, nil)
 }
 
-// ActOnLocalComputerModel executes pull, cancel_pull, load, unload, or remove on a local model.
+// ActOnLocalComputerModel executes download, cancel, load, unload, or remove on a local model.
 func (c *Client) ActOnLocalComputerModel(ctx context.Context, tenantID, computerID, modelID, action string) error {
 	return c.DoJSON(ctx, http.MethodPost, fmt.Sprintf("/v0/tenants/%s/local-computers/%s/local-models/%s/actions", url.PathEscape(tenantID), url.PathEscape(computerID), url.PathEscape(modelID)), map[string]string{
 		"action": action,

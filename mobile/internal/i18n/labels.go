@@ -180,6 +180,8 @@ func StatusLabel(raw string) string {
 		return T("status.loaded")
 	case "loading":
 		return T("status.loading")
+	case "loading_local_model":
+		return T("status.loading_local_model")
 	case "downloading":
 		return T("status.downloading")
 	case "idle":
@@ -462,12 +464,14 @@ func ServerURLModeLabel(mode string) string {
 // LocalModelActionLabel translates local model action identifiers for status toasts.
 func LocalModelActionLabel(action string) string {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "pull":
-		return T("live.compute.model_action.pull")
-	case "cancel_pull":
-		return T("live.compute.model_action.cancel_pull")
+	case "download", "pull":
+		return T("live.compute.model_action.download")
+	case "cancel", "cancel_pull":
+		return T("live.compute.model_action.cancel")
 	case "load":
 		return T("live.compute.model_action.load")
+	case "force_load":
+		return T("live.compute.model_action.force_load")
 	case "make_room_load", "make_room":
 		return T("live.compute.model_action.make_room_load")
 	case "unload":
@@ -478,6 +482,21 @@ func LocalModelActionLabel(action string) string {
 		return T("live.compute.model_action.recheck")
 	default:
 		return action
+	}
+}
+
+// TerminalBlockKindLabel translates structured herdr-core blocked sub-kinds
+// ("permission", "question", "auth") into compact pill labels.
+func TerminalBlockKindLabel(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "permission":
+		return T("terminals.block_kind.permission")
+	case "question":
+		return T("terminals.block_kind.question")
+	case "auth":
+		return T("terminals.block_kind.auth")
+	default:
+		return ""
 	}
 }
 
@@ -526,18 +545,6 @@ func MemoryKindLabel(kind string) string {
 		return T("library.memory.kind.meeting")
 	default:
 		return kind
-	}
-}
-
-// DocLinkRoleLabel translates Document link-share roles ("viewer", "editor").
-func DocLinkRoleLabel(role string) string {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "viewer":
-		return T("library.docs.role_viewer")
-	case "editor":
-		return T("library.docs.role_editor")
-	default:
-		return role
 	}
 }
 

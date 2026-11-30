@@ -307,6 +307,7 @@ func TestHerdrErrorEnvelopeClassification(t *testing.T) {
 func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 	var (
 		mu          sync.Mutex
+		gotBinaries []string
 		gotControls []herdr.ControlFrame
 		gotQuery    string
 		gotOrigin   string
@@ -345,28 +346,33 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 			"Sec-WebSocket-Accept: " + accept + "\r\n\r\n")
 		_ = rw.Flush()
 
-		// Send one JSON snapshot frame, one binary output frame, and one status frame.
+		// Send real herdr-core protocol frames: attached, screen snapshot, binary PTY output, and flat FACTS status with kind.
+		writeServerWSFrame(rw, 0x1, []byte(`{"type":"attached","cols":100,"rows":30,"observe":true,"terminal":{"address":"vps/t7","state":"live","status":{"state":"working","msg":"Building","app":"claude"}}}`))
 		writeServerWSFrame(rw, 0x1, []byte(`{"type":"screen","text":"$ ls\nREADME.md\n","complete":true}`))
 		writeServerWSFrame(rw, 0x2, []byte("go.mod\n"))
-		writeServerWSFrame(rw, 0x1, []byte(`{"type":"status","status":{"state":"blocked","msg":"Approve push?","app":"claude"}}`))
+		writeServerWSFrame(rw, 0x1, []byte(`{"type":"status","state":"blocked","kind":"permission","msg":"Approve push?","app":"claude"}`))
 		_ = rw.Flush()
 
-		// Read 4 client-masked control frames: send, keys, resize, mode.
+		// Read 4 client-masked frames: 2 binary PTY inputs (Send + Keys) and 2 text control frames (resize + mode).
 		for i := 0; i < 4; i++ {
-			payload, err := readServerMaskedWSFrame(rw.Reader)
+			opcode, payload, err := readServerMaskedWSFrame(rw.Reader)
 			if err != nil {
 				return
 			}
-			var cf herdr.ControlFrame
-			if json.Unmarshal(payload, &cf) == nil {
-				mu.Lock()
-				gotControls = append(gotControls, cf)
-				mu.Unlock()
+			mu.Lock()
+			if opcode == 0x2 {
+				gotBinaries = append(gotBinaries, string(payload))
+			} else {
+				var cf herdr.ControlFrame
+				if json.Unmarshal(payload, &cf) == nil {
+					gotControls = append(gotControls, cf)
+				}
 			}
+			mu.Unlock()
 		}
 		close(receivedAll)
 		// Keep connection open briefly until client closes.
-		_, _ = readServerMaskedWSFrame(rw.Reader)
+		_, _, _ = readServerMaskedWSFrame(rw.Reader)
 	}))
 	defer srv.Close()
 
@@ -382,11 +388,11 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 	}
 
 	var (
-		outMu     sync.Mutex
-		outputs   []herdr.AttachOutput
-		statuses  []herdr.OSCStatus
-		modes     []herdr.AttachMode
-		gotStatus = make(chan struct{}, 1)
+		outMu      sync.Mutex
+		outputs    []herdr.AttachOutput
+		statuses   []herdr.OSCStatus
+		modes      []herdr.AttachMode
+		gotBlocked = make(chan struct{}, 1)
 	)
 
 	attach := cl.NewAttachClient("vps/t7", herdr.AttachOptions{
@@ -403,9 +409,11 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 			outMu.Lock()
 			statuses = append(statuses, st)
 			outMu.Unlock()
-			select {
-			case gotStatus <- struct{}{}:
-			default:
+			if st.State == "blocked" {
+				select {
+				case gotBlocked <- struct{}{}:
+				default:
+				}
 			}
 		},
 		OnModeChanged: func(mode herdr.AttachMode) {
@@ -423,7 +431,13 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 		t.Fatalf("Mode = %q, want websocket", attach.Mode())
 	}
 
-	// Send all 4 control frame kinds.
+	// Switch from Observe to Interactive mode first, then send interactive PTY inputs (binary frames) + resize.
+	if err := attach.SetMode(ctx, false); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if attach.Observe() {
+		t.Fatal("expected Observe() == false after SetMode(false)")
+	}
 	if err := attach.Send(ctx, "hello agent"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -433,19 +447,16 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 	if err := attach.Resize(ctx, 120, 40); err != nil {
 		t.Fatalf("Resize: %v", err)
 	}
-	if err := attach.SetMode(ctx, false); err != nil {
-		t.Fatalf("SetMode: %v", err)
-	}
 
 	select {
 	case <-receivedAll:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for server to receive all 4 control frames")
+		t.Fatal("timed out waiting for server to receive all 4 client frames")
 	}
 	select {
-	case <-gotStatus:
+	case <-gotBlocked:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for status frame")
+		t.Fatal("timed out waiting for blocked status frame")
 	}
 	_ = attach.Close()
 
@@ -457,11 +468,14 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 	if !strings.Contains(gotQuery, "address=vps%2Ft7") || !strings.Contains(gotQuery, "cols=100") || !strings.Contains(gotQuery, "rows=30") || !strings.Contains(gotQuery, "observe=true") {
 		t.Fatalf("unexpected attach query: %q", gotQuery)
 	}
-	if len(gotControls) != 4 || gotControls[0].Type != "send" || gotControls[1].Type != "keys" || gotControls[2].Type != "resize" || gotControls[3].Type != "mode" {
+	if len(gotBinaries) != 2 || gotBinaries[0] != "hello agent\r" || gotBinaries[1] != "\x03\r" {
+		t.Fatalf("expected binary PTY frames [hello agent\\r, \\x03\\r], got %q", gotBinaries)
+	}
+	if len(gotControls) != 2 || gotControls[0].Type != "mode" || gotControls[1].Type != "resize" {
 		t.Fatalf("unexpected control frames: %+v", gotControls)
 	}
-	if gotControls[3].Observe == nil || *gotControls[3].Observe != false {
-		t.Fatalf("expected mode observe=false, got %+v", gotControls[3])
+	if gotControls[0].Observe == nil || *gotControls[0].Observe != false {
+		t.Fatalf("expected mode observe=false, got %+v", gotControls[0])
 	}
 
 	outMu.Lock()
@@ -469,11 +483,150 @@ func TestAttachClientWebSocketFramesAndControls(t *testing.T) {
 	if len(outputs) < 2 || !outputs[0].Replace || outputs[1].Text != "go.mod\n" {
 		t.Fatalf("unexpected outputs: %+v", outputs)
 	}
-	if len(statuses) != 1 || statuses[0].State != "blocked" || statuses[0].Msg != "Approve push?" {
-		t.Fatalf("unexpected statuses: %+v", statuses)
+	if len(statuses) < 2 || statuses[0].State != "working" || statuses[1].State != "blocked" || statuses[1].Kind != "permission" || statuses[1].Msg != "Approve push?" {
+		t.Fatalf("unexpected statuses (expected attached working + flat FACTS blocked permission): %+v", statuses)
 	}
 	if len(modes) == 0 || modes[0] != herdr.AttachModeWebSocket {
 		t.Fatalf("unexpected modes: %+v", modes)
+	}
+}
+
+func TestAttachClientAutoReUpgradesAfterTransientWSDisconnect(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		attachAttempts int
+		secondQuery    string
+	)
+	reUpgraded := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/herdr-core/attach"):
+			mu.Lock()
+			attachAttempts++
+			attempt := attachAttempts
+			if attempt == 2 {
+				secondQuery = r.URL.RawQuery
+			}
+			mu.Unlock()
+
+			key := r.Header.Get("Sec-WebSocket-Key")
+			h := sha1.New() //nolint:gosec // RFC 6455 test server handshake
+			_, _ = io.WriteString(h, key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+			accept := base64.StdEncoding.EncodeToString(h.Sum(nil))
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n" +
+				"Upgrade: websocket\r\n" +
+				"Connection: Upgrade\r\n" +
+				"Sec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = rw.Flush()
+			if attempt == 1 {
+				// Simulate transient network drop right after initial frame.
+				writeServerWSFrame(rw, 0x2, []byte("first stream\n"))
+				_ = rw.Flush()
+				return
+			}
+			writeServerWSFrame(rw, 0x2, []byte("resumed stream\n"))
+			_ = rw.Flush()
+			select {
+			case reUpgraded <- struct{}{}:
+			default:
+			}
+			_, _, _ = readServerMaskedWSFrame(rw.Reader)
+
+		case strings.HasSuffix(r.URL.Path, "/herdr-core/terminal/read"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(herdr.ReadResult{Text: "polling interim", Complete: true, How: "screen"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cl, err := herdr.NewClient(herdr.ClientConfig{
+		BaseURL:        srv.URL,
+		AllowPlainHTTP: true,
+		ComputerID:     "comp_1",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	var (
+		modeMu          sync.Mutex
+		modes           []herdr.AttachMode
+		clientReUpgrade = make(chan struct{}, 1)
+	)
+	attach := cl.NewAttachClient("t1", herdr.AttachOptions{
+		PollInterval: 30 * time.Millisecond,
+	}, herdr.AttachCallbacks{
+		OnModeChanged: func(m herdr.AttachMode) {
+			modeMu.Lock()
+			modes = append(modes, m)
+			sawPoll := false
+			for _, prev := range modes {
+				if prev == herdr.AttachModePolling {
+					sawPoll = true
+				}
+			}
+			reUp := sawPoll && m == herdr.AttachModeWebSocket
+			modeMu.Unlock()
+			if reUp {
+				select {
+				case clientReUpgrade <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	if err := attach.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = attach.Close() }()
+
+	select {
+	case <-reUpgraded:
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for server to receive re-upgraded WebSocket")
+	}
+	select {
+	case <-clientReUpgrade:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for client OnModeChanged(websocket) after re-upgrade")
+	}
+
+	mu.Lock()
+	q := secondQuery
+	mu.Unlock()
+	if !strings.Contains(q, "resumed=true") {
+		t.Fatalf("expected resumed=true on re-upgraded WS attach, got query %q", q)
+	}
+
+	modeMu.Lock()
+	defer modeMu.Unlock()
+	sawPoll, sawSecondWS := false, false
+	wsCount := 0
+	for _, m := range modes {
+		if m == herdr.AttachModePolling {
+			sawPoll = true
+		}
+		if m == herdr.AttachModeWebSocket {
+			wsCount++
+			if sawPoll {
+				sawSecondWS = true
+			}
+		}
+	}
+	if !sawPoll || !sawSecondWS || wsCount < 2 {
+		t.Fatalf("expected ws -> polling -> ws mode transitions, got %v", modes)
 	}
 }
 
@@ -710,30 +863,31 @@ func writeServerWSFrame(w io.Writer, opcode byte, payload []byte) {
 	_, _ = w.Write(payload)
 }
 
-func readServerMaskedWSFrame(r *bufio.Reader) ([]byte, error) {
+func readServerMaskedWSFrame(r *bufio.Reader) (byte, []byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
+	opcode := hdr[0] & 0x0f
 	masked := (hdr[1] & 0x80) != 0
 	n := int(hdr[1] & 0x7f)
 	if n == 126 {
 		var ext [2]byte
 		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		n = int(binary.BigEndian.Uint16(ext[:]))
 	}
 	var mask [4]byte
 	if masked {
 		if _, err := io.ReadFull(r, mask[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	payload := make([]byte, n)
 	if n > 0 {
 		if _, err := io.ReadFull(r, payload); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	if masked {
@@ -741,5 +895,5 @@ func readServerMaskedWSFrame(r *bufio.Reader) ([]byte, error) {
 			payload[i] ^= mask[i%4]
 		}
 	}
-	return payload, nil
+	return opcode, payload, nil
 }

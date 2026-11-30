@@ -627,10 +627,10 @@ func TestCrossStackGoMobileWithRealNodeCompanionGateway(t *testing.T) {
 		t.Fatalf("expected 403 INVALID_HOST for bogus Host header, got %d", respHost.StatusCode)
 	}
 
-	// 9c. Forbidden /v0/local/identity and /v0/auth/login rejected with 403
-	for _, blockedPath := range []string{"/v0/local/identity", "/v0/auth/login"} {
+	// 9c. Forbidden /v0/local/identity, /v0/local/session, and /v0/auth/login rejected with 403
+	for _, blockedPath := range []string{"/v0/local/identity", "/v0/local/session", "/v0/auth/login"} {
 		method := http.MethodGet
-		if blockedPath == "/v0/auth/login" {
+		if blockedPath == "/v0/auth/login" || blockedPath == "/v0/local/session" {
 			method = http.MethodPost
 		}
 		err := secClient.DoJSON(ctx, method, blockedPath, nil, nil)

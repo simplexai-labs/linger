@@ -211,6 +211,10 @@ func (w *wsConn) WriteText(payload []byte) error {
 	return w.WriteFrame(wsOpText, payload)
 }
 
+func (w *wsConn) WriteBinary(payload []byte) error {
+	return w.WriteFrame(wsOpBinary, payload)
+}
+
 func (w *wsConn) ReadMessage() (byte, []byte, error) {
 	var msgOp byte
 	var assembled []byte

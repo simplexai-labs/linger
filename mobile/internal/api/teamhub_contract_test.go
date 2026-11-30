@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -472,9 +473,9 @@ func TestRealTeamHubWireContractsStrict(t *testing.T) {
 }
 
 // TestAuthenticatedHTTPClientOriginGuardAndRedirectDefense proves P0-2:
-// 1. Credentials are attached ONLY on same-origin requests, never cross-origin.
-// 2. HTTPS->HTTP downgrade redirects and cross-origin redirects are blocked across
-//    Client API requests, AuthenticatedHTTPClient, and ProbeCompanionTOFU.
+//  1. Credentials are attached ONLY on same-origin requests, never cross-origin.
+//  2. HTTPS->HTTP downgrade redirects and cross-origin redirects are blocked across
+//     Client API requests, AuthenticatedHTTPClient, and ProbeCompanionTOFU.
 func TestAuthenticatedHTTPClientOriginGuardAndRedirectDefense(t *testing.T) {
 	var thirdPartyAuth, thirdPartyCookie string
 	var thirdPartyHits int
@@ -584,6 +585,167 @@ func TestAuthenticatedHTTPClientOriginGuardAndRedirectDefense(t *testing.T) {
 	}
 }
 
+func TestTeamHubLatestWireContracts(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Verify DecisionAnswerValue wire serialization matches TeamHub oneOf: [string, []string]
+	//    while still decoding legacy object fixtures cleanly.
+	radioVal := api.DecisionAnswerValue{Selected: []string{"beta"}}
+	rawRadio, err := json.Marshal(radioVal)
+	if err != nil || string(rawRadio) != `"beta"` {
+		t.Fatalf("radio DecisionAnswerValue JSON = %s (%v), want %q", rawRadio, err, "beta")
+	}
+	checkboxVal := api.DecisionAnswerValue{Selected: []string{"ios", "android"}, Multi: true}
+	rawCheckbox, err := json.Marshal(checkboxVal)
+	if err != nil || string(rawCheckbox) != `["ios","android"]` {
+		t.Fatalf("checkbox DecisionAnswerValue JSON = %s (%v), want %s", rawCheckbox, err, `["ios","android"]`)
+	}
+	var decRadio, decCheckbox, decLegacy api.DecisionAnswerValue
+	if err := json.Unmarshal(rawRadio, &decRadio); err != nil || len(decRadio.Selected) != 1 || decRadio.Selected[0] != "beta" || decRadio.Multi {
+		t.Fatalf("unmarshal radio: %+v (%v)", decRadio, err)
+	}
+	if err := json.Unmarshal(rawCheckbox, &decCheckbox); err != nil || !decCheckbox.Multi || len(decCheckbox.Selected) != 2 {
+		t.Fatalf("unmarshal checkbox: %+v (%v)", decCheckbox, err)
+	}
+	if err := json.Unmarshal([]byte(`{"selected":["legacy_opt"],"text":"note"}`), &decLegacy); err != nil || len(decLegacy.Selected) != 1 || decLegacy.Selected[0] != "legacy_opt" || decLegacy.Text == nil || *decLegacy.Text != "note" {
+		t.Fatalf("unmarshal legacy object: %+v (%v)", decLegacy, err)
+	}
+
+	// 2. Verify ParsePresentationEvent preserves stage (e.g. loading_local_model).
+	stageRaw := json.RawMessage(`{"event_ordinal":7,"segment_id":"seg_2","event":{"type":"working_status_changed","status":"working","stage":"loading_local_model","title":"Warming Qwen3"}}`)
+	var stageEv api.RuntimePresentationEvent
+	if err := json.Unmarshal(stageRaw, &stageEv); err != nil {
+		t.Fatalf("unmarshal stage event: %v", err)
+	}
+	stageEv.Raw = stageRaw
+	parsedStage := api.ParsePresentationEvent(stageEv)
+	if parsedStage.Type != "working_status_changed" || parsedStage.Stage != "loading_local_model" {
+		t.Fatalf("unexpected parsed stage event: %+v", parsedStage)
+	}
+
+	// 3. Strict server validation for decision scope/remember, local-model actions + 409 force details,
+	//    Chrome 4-digit pairing, strict extension_token PUT, and per-app grants.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v0/decisions/dec_perm_1":
+			var req struct {
+				Decision        string                     `json:"decision"`
+				ExpectedVersion int64                      `json:"expected_version"`
+				Remember        bool                       `json:"remember"`
+				ApprovalScope   string                     `json:"approval_scope"`
+				Answers         map[string]json.RawMessage `json:"answers"`
+			}
+			decodeStrict(t, r, &req)
+			if req.Decision != "approve" || req.ApprovalScope != "always" || !req.Remember {
+				t.Fatalf("unexpected decision request: %+v", req)
+			}
+			_, _ = w.Write([]byte(`{"id":"msg_1","tenant_id":"ten_1","room_id":"room_1","card":{"card_type":"decision_requested","decision_id":"dec_perm_1","kind":"runtime_permission","status":"approved","version":2,"answer":{"decision":"approve","remember":true,"approval_scope":"always"}}}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/local-models/qwen3-4b/actions":
+			var req api.LocalModelActionRequest
+			decodeStrict(t, r, &req)
+			if req.Action == "load" && (req.Force == nil || !*req.Force) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"LOCAL_MODEL_NO_ROOM","message":"insufficient memory","request_id":"req_nr","details":[{"field":"pool","reason":"unified"},{"field":"shortfall_bytes","reason":"2147483648"},{"field":"can_force","reason":"true"}]}}`))
+				return
+			}
+			if req.Action != "download" && req.Action != "cancel" && req.Action != "load" {
+				t.Fatalf("unexpected action %q", req.Action)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/browser-connection/pairing":
+			var req struct {
+				Profile *string `json:"profile"`
+			}
+			decodeStrict(t, r, &req)
+			_, _ = w.Write([]byte(`{"mode":"extension","extension":"linger","platform":"darwin","state":"not_connected","pairing_supported":true,"pairing":{"state":"pending","code":"4829","profile":"Default"}}`))
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/browser-connection/pairing":
+			_, _ = w.Write([]byte(`{"mode":"extension","extension":"linger","platform":"darwin","state":"not_connected","pairing_supported":true}`))
+
+		case r.Method == http.MethodPut && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/browser-connection":
+			var req struct {
+				ExtensionToken string  `json:"extension_token"`
+				Profile        *string `json:"profile"`
+			}
+			decodeStrict(t, r, &req)
+			if req.ExtensionToken != "pw_ext_tok_123" {
+				t.Fatalf("expected extension_token=pw_ext_tok_123, got %q", req.ExtensionToken)
+			}
+			_, _ = w.Write([]byte(`{"mode":"extension","extension":"playwright","platform":"darwin","state":"connected","profile":"Work"}`))
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/app-grants":
+			_, _ = w.Write([]byte(`{"items":[{"id":"ag_1","agent_actor_id":"act_1","agent_display_name":"Scout","bundle_id":"com.apple.finder","app_name":"Finder","created_at":"2026-11-24T12:00:00Z"}]}`))
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/v0/tenants/ten_1/local-computers/comp_1/app-grants/ag_1":
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	cl, err := api.NewClient(api.ClientConfig{
+		BaseURL:        srv.URL,
+		Mode:           api.AuthModeCompanion,
+		Token:          "lmc_latest_tok",
+		AllowPlainHTTP: true,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	if _, err := cl.DecideDecision(ctx, "dec_perm_1", api.DecisionRequest{
+		Decision:        "approve",
+		ExpectedVersion: 1,
+		Remember:        true,
+		ApprovalScope:   "always",
+	}); err != nil {
+		t.Fatalf("DecideDecision with scope+remember: %v", err)
+	}
+
+	if err := cl.ActOnLocalComputerModel(ctx, "ten_1", "comp_1", "qwen3-4b", "download"); err != nil {
+		t.Fatalf("ActOnLocalComputerModel download: %v", err)
+	}
+	if err := cl.ActOnLocalComputerModel(ctx, "ten_1", "comp_1", "qwen3-4b", "cancel"); err != nil {
+		t.Fatalf("ActOnLocalComputerModel cancel: %v", err)
+	}
+	noRoomErr := cl.ActOnLocalComputerModelWithOptions(ctx, "ten_1", "comp_1", "qwen3-4b", api.LocalModelActionRequest{Action: "load"})
+	var apiErr *api.APIError
+	if !errors.As(noRoomErr, &apiErr) || !apiErr.IsCode("LOCAL_MODEL_NO_ROOM") || apiErr.DetailField("can_force") != "true" || apiErr.DetailField("shortfall_bytes") != "2147483648" {
+		t.Fatalf("expected LOCAL_MODEL_NO_ROOM with can_force=true, got %v", noRoomErr)
+	}
+	forceTrue := true
+	if err := cl.ActOnLocalComputerModelWithOptions(ctx, "ten_1", "comp_1", "qwen3-4b", api.LocalModelActionRequest{Action: "load", Force: &forceTrue}); err != nil {
+		t.Fatalf("ActOnLocalComputerModelWithOptions force load: %v", err)
+	}
+
+	paired, err := cl.StartLocalComputerBrowserPairing(ctx, "ten_1", "comp_1", "Default")
+	if err != nil || paired.Pairing == nil || paired.Pairing.Code == nil || *paired.Pairing.Code != "4829" {
+		t.Fatalf("StartLocalComputerBrowserPairing: %+v (%v)", paired, err)
+	}
+	canceled, err := cl.CancelLocalComputerBrowserPairing(ctx, "ten_1", "comp_1")
+	if err != nil || canceled.Pairing != nil {
+		t.Fatalf("CancelLocalComputerBrowserPairing: %+v (%v)", canceled, err)
+	}
+	connStatus, err := cl.PutLocalComputerBrowserConnectionTyped(ctx, "ten_1", "comp_1", "pw_ext_tok_123", "Work")
+	if err != nil || connStatus.State != "connected" {
+		t.Fatalf("PutLocalComputerBrowserConnectionTyped: %+v (%v)", connStatus, err)
+	}
+
+	grants, err := cl.ListLocalComputerAppGrants(ctx, "ten_1", "comp_1")
+	if err != nil || len(grants) != 1 || grants[0].BundleID != "com.apple.finder" {
+		t.Fatalf("ListLocalComputerAppGrants: %+v (%v)", grants, err)
+	}
+	if err := cl.RevokeLocalComputerAppGrant(ctx, "ten_1", "comp_1", "ag_1"); err != nil {
+		t.Fatalf("RevokeLocalComputerAppGrant: %v", err)
+	}
+}
+
 func newTestSelfSignedTLS(t *testing.T) (tls.Certificate, string) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -613,8 +775,8 @@ func newTestSelfSignedTLS(t *testing.T) (tls.Certificate, string) {
 }
 
 var (
-	contractByokPathPattern    = regexp.MustCompile(`^(/[^/?#\s\\]+)*$`)
-	contractLocalModelPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	contractByokPathPattern   = regexp.MustCompile(`^(/[^/?#\s\\]+)*$`)
+	contractLocalModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
 )
 
 func strictValidByokAddress(baseURL, path, endpoint, protocol string) bool {

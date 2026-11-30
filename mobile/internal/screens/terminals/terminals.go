@@ -487,7 +487,7 @@ func (s *Screen) View(c *ui.Context) {
 					ui.Column(c.Key("terms_grid")).FillWidth().Gap(10).Children(func() {
 						layout.TwoColumnCards(c, m.GridColumns, 10, len(groups), func(i int) {
 							grp := groups[i]
-							ui.Column(c.Key("grp_"+grp[0].term.Address)).FillWidth().Gap(8).Children(func() {
+							ui.Column(c.Key("grp_" + grp[0].term.Address)).FillWidth().Gap(8).Children(func() {
 								for _, entry := range grp {
 									s.viewTerminalCard(c, entry.term, entry.isChild)
 								}
@@ -752,6 +752,9 @@ func (s *Screen) viewBlockedInbox(c *ui.Context, blocked []herdr.Terminal, m lay
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 							ui.Text(c, term.DisplayName()).FontSize(15.5).FontWeight(700).LetterSpacing(-0.15).TextColor(t.Text).MaxLines(1)
 							components.StatusDotPill(c, i18n.StatusLabel("blocked"), components.ToneBrand)
+							if kind := strings.TrimSpace(st.Kind); kind != "" {
+								components.StatusPill(c, i18n.TerminalBlockKindLabel(kind), components.ToneInfo)
+							}
 						})
 						meta := term.EffectiveApp() + " · " + s.machineLabel(term.EffectiveMachine())
 						if term.Name != "" && term.Name != term.Address {

@@ -83,24 +83,6 @@ type AgentSkillBinding struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type AgentTemplate struct {
-	TemplateID        string                   `json:"template_id"`
-	Name              string                   `json:"name"`
-	Description       string                   `json:"description"`
-	Instructions      string                   `json:"instructions"`
-	Origin            string                   `json:"origin"`
-	AvatarKey         *string                  `json:"avatar_key,omitempty"`
-	ConnectorBindings []string                 `json:"connector_bindings"`
-	SkillBindings     []AgentSkillRegistration `json:"skill_bindings"`
-	PublishedBy       *ActorRef                `json:"published_by,omitempty"`
-	CreatedAt         time.Time                `json:"created_at"`
-	UpdatedAt         time.Time                `json:"updated_at"`
-}
-
-type AgentTemplatePage struct {
-	Items []AgentTemplate `json:"items"`
-}
-
 type AgentSkillBindingPutRequest struct {
 	Config                 map[string]any `json:"config"`
 	Enabled                bool           `json:"enabled"`
@@ -159,10 +141,55 @@ type LocalModelDownloadProgress struct {
 }
 
 type LocalModelError struct {
+	Code           string  `json:"code"`
+	Detail         *string `json:"detail,omitempty"`
+	Cause          *string `json:"cause,omitempty"`
+	Path           *string `json:"path,omitempty"`
+	Pool           *string `json:"pool,omitempty"`
+	NeedBytes      *int64  `json:"need_bytes,omitempty"`
+	FreeBytes      *int64  `json:"free_bytes,omitempty"`
+	ShortfallBytes *int64  `json:"shortfall_bytes,omitempty"`
+	CanForce       *bool   `json:"can_force,omitempty"`
+}
+
+type LocalModelPosture struct {
+	ContextTokens int64   `json:"context_tokens"`
+	Slots         int     `json:"slots"`
+	KvCacheQuant  *string `json:"kv_cache_quant,omitempty"`
+}
+
+type LocalModelMemoryPressureWarning struct {
+	Level       string `json:"level"`
+	FreeBytes   *int64 `json:"free_bytes,omitempty"`
+	BudgetBytes *int64 `json:"budget_bytes,omitempty"`
+}
+
+type LocalModelNote struct {
 	Code   string  `json:"code"`
 	Detail *string `json:"detail,omitempty"`
-	Cause  *string `json:"cause,omitempty"`
-	Path   *string `json:"path,omitempty"`
+}
+
+type LocalModelStorageFile struct {
+	Path      string `json:"path"`
+	Role      string `json:"role"`
+	SizeBytes int64  `json:"size_bytes"`
+	Present   bool   `json:"present"`
+	Shared    bool   `json:"shared,omitempty"`
+}
+
+type LocalModelStorage struct {
+	Dir          string                  `json:"dir"`
+	PrimaryPath  string                  `json:"primary_path"`
+	DedicatedDir bool                    `json:"dedicated_dir,omitempty"`
+	DiskBytes    int64                   `json:"disk_bytes"`
+	FilesPresent bool                    `json:"files_present"`
+	Files        []LocalModelStorageFile `json:"files"`
+}
+
+type LocalModelActionRequest struct {
+	Action      string   `json:"action"` // "download" | "cancel" | "load" | "unload" | "remove"
+	UnloadFirst []string `json:"unload_first,omitempty"`
+	Force       *bool    `json:"force,omitempty"`
 }
 
 type LocalModelAvailabilityReason struct {
@@ -200,28 +227,38 @@ type LocalModelPool struct {
 }
 
 type LocalModel struct {
-	ID                    string                      `json:"id"`
-	Name                  string                      `json:"name"`
-	Description           string                      `json:"description"`
-	Quant                 string                      `json:"quant"`
-	Fit                   string                      `json:"fit"`
-	State                 string                      `json:"state"` // "absent" | "idle" | "loading" | "loaded" | "downloading"
-	Parameters            *string                     `json:"parameters,omitempty"`
-	ActiveParameters      *string                     `json:"active_parameters,omitempty"`
-	Publisher             *string                     `json:"publisher,omitempty"`
-	Family                *string                     `json:"family,omitempty"`
-	Pool                  *string                     `json:"pool,omitempty"`
-	PiModel               *string                     `json:"pi_model,omitempty"`
-	ContextTokens         int64                       `json:"context_tokens"`
-	DownloadBytes         int64                       `json:"download_bytes"`
-	MemoryBytes           int64                       `json:"memory_bytes"`
-	Vision                bool                        `json:"vision"`
-	Recommended           bool                        `json:"recommended"`
-	TokensPerSecond       *float32                    `json:"tokens_per_second,omitempty"`
-	PromptTokensPerSecond *float32                    `json:"prompt_tokens_per_second,omitempty"`
-	Availability          LocalModelAvailability      `json:"availability"`
-	Download              *LocalModelDownloadProgress `json:"download,omitempty"`
-	Error                 *LocalModelError            `json:"error,omitempty"`
+	ID                    string                           `json:"id"`
+	Name                  string                           `json:"name"`
+	Description           string                           `json:"description"`
+	Quant                 string                           `json:"quant"`
+	Fit                   string                           `json:"fit"`
+	State                 string                           `json:"state"` // "absent" | "idle" | "loading" | "loaded" | "downloading" | "failed"
+	Parameters            *string                          `json:"parameters,omitempty"`
+	ActiveParameters      *string                          `json:"active_parameters,omitempty"`
+	Publisher             *string                          `json:"publisher,omitempty"`
+	Family                *string                          `json:"family,omitempty"`
+	Pool                  *string                          `json:"pool,omitempty"`
+	PiModel               *string                          `json:"pi_model,omitempty"`
+	ContextTokens         int64                            `json:"context_tokens"`
+	DownloadBytes         int64                            `json:"download_bytes"`
+	MemoryBytes           int64                            `json:"memory_bytes"`
+	MinimumMemoryBytes    *int64                           `json:"minimum_memory_bytes,omitempty"`
+	Degraded              *bool                            `json:"degraded,omitempty"`
+	RequestedPosture      *LocalModelPosture               `json:"requested_posture,omitempty"`
+	EffectivePosture      *LocalModelPosture               `json:"effective_posture,omitempty"`
+	DegradationReason     *string                          `json:"degradation_reason,omitempty"`
+	MemoryPressureWarning *LocalModelMemoryPressureWarning `json:"memory_pressure_warning,omitempty"`
+	OomRetries            *int                             `json:"oom_retries,omitempty"`
+	Forced                *bool                            `json:"forced,omitempty"`
+	Vision                bool                             `json:"vision"`
+	Recommended           bool                             `json:"recommended"`
+	TokensPerSecond       *float32                         `json:"tokens_per_second,omitempty"`
+	PromptTokensPerSecond *float32                         `json:"prompt_tokens_per_second,omitempty"`
+	Availability          LocalModelAvailability           `json:"availability"`
+	Download              *LocalModelDownloadProgress      `json:"download,omitempty"`
+	Storage               *LocalModelStorage               `json:"storage,omitempty"`
+	Error                 *LocalModelError                 `json:"error,omitempty"`
+	Note                  *LocalModelNote                  `json:"note,omitempty"`
 }
 
 type LocalModelUser struct {

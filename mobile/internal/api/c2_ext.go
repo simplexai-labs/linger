@@ -412,13 +412,23 @@ func (c *Client) ListPocketNotesC2(ctx context.Context, tenantID string, limit i
 	return out, err
 }
 
+// PutTodayPocketNoteWithExpected updates today's Pocket Note via PUT /v0/tenants/:tenantId/me/pocket-notes/today,
+// sending expected_updated_at when provided so TeamHub returns 409 POCKET_NOTE_CONFLICT on stale writes.
+func (c *Client) PutTodayPocketNoteWithExpected(ctx context.Context, tenantID, text string, expectedUpdatedAt *time.Time) (PocketNoteRecord, error) {
+	body := map[string]string{
+		"text": text,
+	}
+	if expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() {
+		body["expected_updated_at"] = expectedUpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	var out PocketNoteRecord
+	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/tenants/%s/me/pocket-notes/today", url.PathEscape(tenantID)), body, &out)
+	return out, err
+}
+
 // PutTodayPocketNoteC2 updates today's Pocket Note via PUT /v0/tenants/:tenantId/me/pocket-notes/today.
 func (c *Client) PutTodayPocketNoteC2(ctx context.Context, tenantID, text string) (PocketNoteRecord, error) {
-	var out PocketNoteRecord
-	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/tenants/%s/me/pocket-notes/today", url.PathEscape(tenantID)), map[string]string{
-		"text": text,
-	}, &out)
-	return out, err
+	return c.PutTodayPocketNoteWithExpected(ctx, tenantID, text, nil)
 }
 
 // --- Library Documents, Trees, History, Comments, Link Share & Preview ---
@@ -463,17 +473,6 @@ type DocumentHistoryEntry struct {
 type DocumentHistoryPage struct {
 	Items []DocumentHistoryEntry `json:"items"`
 	Page  PageMeta               `json:"page"`
-}
-
-// DocumentLinkShare represents GET/PUT /v0/documents/:documentId/link-share.
-type DocumentLinkShare struct {
-	ID         string  `json:"id"`
-	DocumentID string  `json:"document_id"`
-	Role       string  `json:"role"`   // "viewer" | "editor"
-	Status     string  `json:"status"` // "active" | "inactive" | "revoked"
-	Token      *string `json:"token,omitempty"`
-	URL        *string `json:"url,omitempty"`
-	Version    int64   `json:"version"`
 }
 
 // DocumentPreviewSession is returned by POST /v0/document-versions/:documentVersionId/preview-sessions.
@@ -645,34 +644,6 @@ func (c *Client) SetDocumentCommentThreadResolved(ctx context.Context, threadID 
 		"resolved": resolved,
 	}, &out)
 	return out, err
-}
-
-// GetDocumentLinkShare fetches GET /v0/documents/:documentId/link-share.
-func (c *Client) GetDocumentLinkShare(ctx context.Context, docID string) (DocumentLinkShare, error) {
-	var out DocumentLinkShare
-	err := c.DoJSON(ctx, http.MethodGet, fmt.Sprintf("/v0/documents/%s/link-share", url.PathEscape(docID)), nil, &out)
-	return out, err
-}
-
-// SetDocumentLinkShare updates or resets a Document's link share policy.
-func (c *Client) SetDocumentLinkShare(ctx context.Context, docID, role string, expectedVersion int64, reset bool) (DocumentLinkShare, error) {
-	body := map[string]any{
-		"role":             role,
-		"expected_version": expectedVersion,
-	}
-	if reset {
-		body["reset"] = true
-	}
-	var out DocumentLinkShare
-	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/documents/%s/link-share", url.PathEscape(docID)), body, &out)
-	return out, err
-}
-
-// RevokeDocumentLinkShare revokes a Document's link share.
-func (c *Client) RevokeDocumentLinkShare(ctx context.Context, docID string, expectedVersion int64) error {
-	return c.DoJSON(ctx, http.MethodDelete, fmt.Sprintf("/v0/documents/%s/link-share", url.PathEscape(docID)), map[string]int64{
-		"expected_version": expectedVersion,
-	}, nil)
 }
 
 // --- Personal Wiki, Knowledge Graph & Memory ---
@@ -881,6 +852,7 @@ type ExternalConnectionAgentAccess struct {
 	AgentDisplayName  string `json:"agent_display_name"`
 	TenantID          string `json:"tenant_id"`
 	Granted           bool   `json:"granted"`
+	WritePolicy       string `json:"write_policy,omitempty"` // "auto" | "always_allow" | "always_ask"
 	Revision          int64  `json:"revision"`
 }
 
@@ -1027,13 +999,22 @@ func (c *Client) ListExternalConnectionAgentGrants(ctx context.Context, connID s
 	return out.Agents, err
 }
 
+// SetExternalConnectionAgentGrantWithPolicy updates an agent's access grant and optional write_policy on connID.
+func (c *Client) SetExternalConnectionAgentGrantWithPolicy(ctx context.Context, connID, agentActorID string, granted bool, writePolicy string) (ExternalConnectionAgentAccess, error) {
+	body := map[string]any{
+		"granted": granted,
+	}
+	if strings.TrimSpace(writePolicy) != "" {
+		body["write_policy"] = strings.TrimSpace(writePolicy)
+	}
+	var out ExternalConnectionAgentAccess
+	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/external-connections/%s/agent-grants/%s", url.PathEscape(connID), url.PathEscape(agentActorID)), body, &out)
+	return out, err
+}
+
 // SetExternalConnectionAgentGrant toggles an agent's access grant on connID.
 func (c *Client) SetExternalConnectionAgentGrant(ctx context.Context, connID, agentActorID string, granted bool) (ExternalConnectionAgentAccess, error) {
-	var out ExternalConnectionAgentAccess
-	err := c.DoJSON(ctx, http.MethodPut, fmt.Sprintf("/v0/external-connections/%s/agent-grants/%s", url.PathEscape(connID), url.PathEscape(agentActorID)), map[string]bool{
-		"granted": granted,
-	}, &out)
-	return out, err
+	return c.SetExternalConnectionAgentGrantWithPolicy(ctx, connID, agentActorID, granted, "")
 }
 
 // SetExternalConnectionAutoRemindersC2 toggles auto-reminders using TeamHub's {"enabled": bool} field.

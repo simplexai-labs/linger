@@ -276,7 +276,7 @@ func TestLibraryDocsReaderFormatsCommentsShareUploadAndHTMLPreview(t *testing.T)
 	}
 	defer srv.Close()
 
-	scr, _, _, shared := newTestLibraryScreen(t, srv)
+	scr, _, _, _ := newTestLibraryScreen(t, srv)
 	scr.SelectSegment(library.SegmentDocs)
 
 	tt := testutil.NewPhoneTester(func(c *ui.Context) {
@@ -310,7 +310,7 @@ func TestLibraryDocsReaderFormatsCommentsShareUploadAndHTMLPreview(t *testing.T)
 	})
 	clickOrScroll(t, tt, "Close")
 
-	// 3. Open Markdown doc -> Comments & Link Share
+	// 3. Open Markdown doc -> Comments
 	scr.OpenDocumentForTest("doc_1")
 	waitUntil(t, 2*time.Second, func() bool {
 		settle(tt)
@@ -328,19 +328,6 @@ func TestLibraryDocsReaderFormatsCommentsShareUploadAndHTMLPreview(t *testing.T)
 	})
 	tt.Key(0, ui.KeyEscape)
 	settle(tt)
-
-	// Link Share enable & Share
-	clickOrScroll(t, tt, "Share Link")
-	clickOrScroll(t, tt, "Enable Viewer Link")
-	waitUntil(t, 2*time.Second, func() bool {
-		settle(tt)
-		return tt.HasText("Share URL")
-	})
-	clickOrScroll(t, tt, "Share URL")
-	waitUntil(t, 2*time.Second, func() bool {
-		tt.Frame()
-		return len(*shared) == 1
-	})
 
 	// 4. Upload Photo (PNG) and open inside Zoomable image preview
 	scr2, _, _, _ := newTestLibraryScreen(t, srv)

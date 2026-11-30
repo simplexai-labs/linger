@@ -242,6 +242,16 @@ func (f *FakeServer) SeedWaveC1Fixtures() {
 			Availability:  api.LocalModelAvailability{Downloadable: true},
 		},
 	})
+	f.AppGrants = []api.LocalComputerAppGrant{
+		{
+			ID:               "ag_1",
+			AgentActorID:     scout.ID,
+			AgentDisplayName: scout.DisplayName,
+			BundleID:         "com.apple.finder",
+			AppName:          "Finder",
+			CreatedAt:        now,
+		},
+	}
 }
 
 func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bool {
@@ -287,11 +297,17 @@ func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bo
 						card.Status = req.Decision
 					}
 					card.Version++
+					if f.LastDecisionReq == nil {
+						f.LastDecisionReq = map[string]api.DecisionRequest{}
+					}
+					f.LastDecisionReq[decisionID] = req
 					card.Answer = &api.DecisionAnswer{
-						Decision:     req.Decision,
-						Comment:      req.Comment,
-						ConnectionID: req.ConnectionID,
-						Answers:      req.Answers,
+						Decision:      req.Decision,
+						Comment:       req.Comment,
+						ConnectionID:  req.ConnectionID,
+						Answers:       req.Answers,
+						Remember:      req.Remember,
+						ApprovalScope: req.ApprovalScope,
 					}
 					msgs[i].Card = card
 					f.MessagesByRoom[roomID] = msgs
@@ -706,15 +722,7 @@ func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bo
 		writeJSON(w, http.StatusOK, api.AgentSkillBinding{ID: "bind_1", BindingVersion: req.ExpectedBindingVersion + 1, Enabled: req.Enabled})
 		return true
 
-	case strings.HasSuffix(path, "/agent-templates") && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, api.AgentTemplatePage{
-			Items: []api.AgentTemplate{
-				{TemplateID: "tpl_reviewer", Name: "Code Reviewer", Description: "Reviews PRs for security and style", Instructions: "Review diffs carefully.", Origin: "builtin"},
-			},
-		})
-		return true
-
-	// Local Computer Permissions, Browser Connection, Skill Scan, Local Models Actions, Model Source/BYOK
+	// Local Computer Permissions, App Grants, Browser Connection & Pairing, Skill Scan, Local Models Actions, Model Source/BYOK
 	case strings.HasSuffix(path, "/permissions") && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		writeJSON(w, http.StatusOK, api.ComputerPermissionStatus{
 			Host: "desktop", Platform: "darwin",
@@ -727,15 +735,99 @@ func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bo
 		})
 		return true
 
+	case strings.HasSuffix(path, "/app-grants") && r.Method == http.MethodGet:
+		f.mu.Lock()
+		items := append([]api.LocalComputerAppGrant(nil), f.AppGrants...)
+		f.mu.Unlock()
+		if items == nil {
+			items = []api.LocalComputerAppGrant{}
+		}
+		writeJSON(w, http.StatusOK, api.LocalComputerAppGrantList{Items: items})
+		return true
+
+	case strings.Contains(path, "/app-grants/") && r.Method == http.MethodDelete:
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		grantID := parts[len(parts)-1]
+		f.mu.Lock()
+		filtered := f.AppGrants[:0]
+		for _, g := range f.AppGrants {
+			if g.ID != grantID {
+				filtered = append(filtered, g)
+			}
+		}
+		f.AppGrants = filtered
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return true
+
+	case strings.HasSuffix(path, "/browser-connection/pairing") && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		f.mu.Lock()
+		profile := "Default"
+		browser := "chrome"
+		ext := "linger"
+		if r.Method == http.MethodPost {
+			var body struct {
+				Profile *string `json:"profile"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Profile != nil && strings.TrimSpace(*body.Profile) != "" {
+				profile = strings.TrimSpace(*body.Profile)
+			}
+			code := "4829"
+			f.BrowserPairing = &api.BrowserPairingState{
+				State: "pending",
+				Code:  &code,
+			}
+		} else {
+			f.BrowserPairing = nil
+		}
+		pairing := f.BrowserPairing
+		f.mu.Unlock()
+		writeJSON(w, http.StatusOK, api.BrowserConnectionStatus{
+			Mode: "extension", Extension: &ext, Platform: "darwin", State: "not_connected",
+			Browser: &browser, Profile: &profile, PairingSupported: true, Pairing: pairing,
+		})
+		return true
+
 	case strings.HasSuffix(path, "/browser-connection") && (r.Method == http.MethodGet || r.Method == http.MethodPut || r.Method == http.MethodDelete):
+		f.mu.Lock()
 		if r.Method == http.MethodDelete {
+			f.BrowserToken = ""
+			f.BrowserPairing = nil
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 			return true
 		}
 		profile := "Default"
 		browser := "chrome"
+		ext := "playwright"
+		if r.Method == http.MethodPut {
+			var body struct {
+				ExtensionToken string  `json:"extension_token"`
+				Profile        *string `json:"profile"`
+			}
+			dec := json.NewDecoder(r.Body)
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&body); err != nil || strings.TrimSpace(body.ExtensionToken) == "" {
+				f.mu.Unlock()
+				writeJSONError(w, http.StatusBadRequest, "INVALID_REQUEST", "extension_token is required")
+				return true
+			}
+			f.BrowserToken = strings.TrimSpace(body.ExtensionToken)
+			f.BrowserPairing = nil
+			if body.Profile != nil && strings.TrimSpace(*body.Profile) != "" {
+				profile = strings.TrimSpace(*body.Profile)
+			}
+		}
+		state := "connected"
+		if f.BrowserPairing != nil {
+			state = "not_connected"
+		}
+		pairing := f.BrowserPairing
+		f.mu.Unlock()
 		writeJSON(w, http.StatusOK, api.BrowserConnectionStatus{
-			Mode: "extension", Platform: "darwin", State: "connected", Browser: &browser, Profile: &profile,
+			Mode: "extension", Extension: &ext, Platform: "darwin", State: state,
+			Browser: &browser, Profile: &profile, PairingSupported: true, Pairing: pairing,
 		})
 		return true
 
@@ -753,12 +845,37 @@ func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bo
 		if len(parts) >= 2 {
 			modelID = parts[len(parts)-2]
 		}
-		var body struct {
-			Action      string   `json:"action"`
-			UnloadFirst []string `json:"unload_first"`
+		var body api.LocalModelActionRequest
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid local model action payload")
+			return true
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch body.Action {
+		case "download", "cancel", "load", "unload", "remove":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "INVALID_REQUEST", "unsupported local model action: "+body.Action)
+			return true
+		}
+		force := body.Force != nil && *body.Force
 		f.mu.Lock()
+		if body.Action == "load" && !force && f.ForceLoadModels != nil && f.ForceLoadModels[modelID] {
+			f.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":       "LOCAL_MODEL_NO_ROOM",
+					"message":    "Not enough free memory to load model without forcing.",
+					"request_id": "req_no_room_1",
+					"details": []api.ErrorDetail{
+						{Field: "pool", Reason: "unified"},
+						{Field: "shortfall_bytes", Reason: "1073741824"},
+						{Field: "can_force", Reason: "true"},
+					},
+				},
+			})
+			return true
+		}
 		for i := range f.LocalModels.Models {
 			m := &f.LocalModels.Models[i].Model
 			for _, u := range body.UnloadFirst {
@@ -770,14 +887,21 @@ func (f *FakeServer) serveWaveC1Route(w http.ResponseWriter, r *http.Request) bo
 				switch body.Action {
 				case "load":
 					m.State = "loaded"
+					fVal := force
+					m.Forced = &fVal
+					m.Error = nil
 				case "unload":
 					m.State = "idle"
-				case "pull":
+					fFalse := false
+					m.Forced = &fFalse
+				case "download":
 					m.State = "downloading"
+					m.Error = nil
 					m.Download = &api.LocalModelDownloadProgress{DoneBytes: m.DownloadBytes / 2, TotalBytes: m.DownloadBytes, Step: "downloading"}
-				case "cancel_pull", "remove":
+				case "cancel", "remove":
 					m.State = "absent"
 					m.Download = nil
+					m.Error = nil
 				}
 			}
 		}

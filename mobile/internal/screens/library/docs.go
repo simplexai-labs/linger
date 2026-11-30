@@ -296,7 +296,6 @@ func (s *Screen) openDocument(doc api.Document) {
 	s.readerBusy = true
 	s.commentsSheetOpen = false
 	s.versionsSheetOpen = false
-	s.linkShareSheetOpen = false
 	s.renameSheetOpen = false
 	s.deleteConfirmOpen = false
 	s.closeHTMLPreview()
@@ -309,7 +308,6 @@ func (s *Screen) openDocument(doc api.Document) {
 	s.readerVersions = nil
 	s.readerHistory = nil
 	s.readerThreads = nil
-	s.readerLinkShare = nil
 	s.readerImgZoom.Reset()
 
 	client := s.client()
@@ -326,7 +324,6 @@ func (s *Screen) openDocument(doc api.Document) {
 		vers, _ := client.ListDocumentVersions(ctx, doc.ID)
 		hist, _ := client.ListDocumentHistory(ctx, doc.ID, 20)
 		threads, _ := client.ListDocumentCommentThreads(ctx, doc.ID)
-		ls, lsErr := client.GetDocumentLinkShare(ctx, doc.ID)
 
 		var imgSrc ui.ImageSource
 		var codeSt *editor.State
@@ -377,10 +374,6 @@ func (s *Screen) openDocument(doc api.Document) {
 			s.readerVersions = vers
 			s.readerHistory = hist.Items
 			s.readerThreads = threads
-			if lsErr == nil {
-				lsCopy := ls
-				s.readerLinkShare = &lsCopy
-			}
 		})
 	}()
 }
@@ -425,10 +418,6 @@ func (s *Screen) viewDocumentReaderSheet(c *ui.Context) {
 					cBtn := components.SecondaryTouchButton(c, i18n.Tf("library.docs.comments_btn", map[string]any{"count": len(s.readerThreads)}), false)
 					if cBtn.Clicked() {
 						s.commentsSheetOpen = true
-					}
-					sBtn := components.SecondaryTouchButton(c, i18n.T("library.docs.share_link"), false)
-					if sBtn.Clicked() {
-						s.linkShareSheetOpen = true
 					}
 					dlBtn := components.SecondaryTouchButton(c, i18n.T("library.docs.save_copy"), len(s.readerBytes) == 0)
 					if dlBtn.Clicked() {
@@ -950,111 +939,6 @@ func (s *Screen) resolveDocThreadAsync(threadID string, resolved bool) {
 					s.readerThreads[i] = updated
 				}
 			}
-		})
-	}()
-}
-
-func (s *Screen) viewLinkShareSheet(c *ui.Context) {
-	t := c.Theme()
-	mobile.Sheet(c, &s.linkShareSheetOpen, mobile.SheetOptions{
-		Detents: []float32{0.58, 0.82},
-		Label:   i18n.T("library.docs.link_share_a11y"),
-	}, func() {
-		doc := s.readerDoc
-		if doc == nil {
-			return
-		}
-		ui.Scroll(c).FillWidth().Grow(1).Basis(0).Children(func() {
-			ui.Column(c).FillWidth().Padding(12, 16, 24, 16).Gap(12).Children(func() {
-				ui.Text(c, i18n.T("library.docs.link_share_title")).FontSize(18).Bold().TextColor(t.Text)
-				ls := s.readerLinkShare
-				var ver int64 = 1
-				status := "inactive"
-				role := "viewer"
-				shareURL := ""
-				if ls != nil {
-					ver = ls.Version
-					status = ls.Status
-					role = ls.Role
-					if ls.URL != nil {
-						shareURL = *ls.URL
-					}
-				}
-				ui.Row(c).Gap(6).Children(func() {
-					components.StatusPill(c, i18n.Tf("library.docs.link_status", map[string]any{"status": i18n.StatusLabel(status)}), components.ToneInfo)
-					components.StatusPill(c, i18n.Tf("library.docs.link_role", map[string]any{"role": i18n.DocLinkRoleLabel(role)}), components.ToneNeutral)
-				})
-				if shareURL != "" {
-					ui.Text(c, shareURL).FontSize(12).TextColor(t.TextMuted)
-				}
-				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-					viewBtn := components.PrimaryTouchButton(c, i18n.T("library.docs.enable_viewer"), false)
-					if viewBtn.Clicked() {
-						s.updateLinkShareAsync(doc.ID, "viewer", ver, true)
-					}
-					editBtn := components.SecondaryTouchButton(c, i18n.T("library.docs.enable_editor"), false)
-					if editBtn.Clicked() {
-						s.updateLinkShareAsync(doc.ID, "editor", ver, true)
-					}
-					if shareURL != "" {
-						shBtn := components.SecondaryTouchButton(c, i18n.T("library.docs.share_url_btn"), false)
-						if shBtn.Clicked() {
-							go func() {
-								err := s.share(mygo.ShareOptions{Text: doc.Title, URL: shareURL})
-								if err != nil && !errors.Is(err, errors.ErrUnsupported) {
-									s.enqueueUI(func() { s.readerErr = api.PresentError(err) })
-								}
-							}()
-						}
-					}
-					if status == "active" {
-						revBtn := components.DangerTouchButton(c, i18n.T("library.docs.revoke"), false)
-						if revBtn.Clicked() {
-							s.revokeLinkShareAsync(doc.ID, ver)
-						}
-					}
-				})
-			})
-		})
-	})
-}
-
-func (s *Screen) updateLinkShareAsync(docID, role string, ver int64, reset bool) {
-	client := s.client()
-	if client == nil {
-		return
-	}
-	go func() {
-		ls, err := client.SetDocumentLinkShare(context.Background(), docID, role, ver, reset)
-		s.enqueueUI(func() {
-			if err != nil {
-				s.readerErr = api.PresentError(err)
-				return
-			}
-			cp := ls
-			s.readerLinkShare = &cp
-			s.readerNotice = i18n.T("library.docs.toast.share_updated")
-		})
-	}()
-}
-
-func (s *Screen) revokeLinkShareAsync(docID string, ver int64) {
-	client := s.client()
-	if client == nil {
-		return
-	}
-	go func() {
-		if err := client.RevokeDocumentLinkShare(context.Background(), docID, ver); err != nil {
-			s.enqueueUI(func() { s.readerErr = api.PresentError(err) })
-			return
-		}
-		s.enqueueUI(func() {
-			if s.readerLinkShare != nil {
-				s.readerLinkShare.Status = "revoked"
-				s.readerLinkShare.URL = nil
-				s.readerLinkShare.Version++
-			}
-			s.readerNotice = i18n.T("library.docs.toast.share_revoked")
 		})
 	}()
 }
