@@ -11,6 +11,7 @@ import {
   COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   STATIC_PREFIX_END_MARKER,
   renderStaticPrefixBundle,
+  type ShellDialect,
 } from "../../../src/agent/prompt/index.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
 import { makeTestFeatureContext } from "./fixtures.js";
@@ -25,6 +26,7 @@ interface PrefixCase {
   readonly compact: boolean;
   readonly connectedApps: boolean;
   readonly permissionReview: boolean;
+  readonly shellDialect?: ShellDialect;
 }
 
 const cases: readonly PrefixCase[] = (["meta", "alter_ego"] as const).flatMap(
@@ -132,6 +134,7 @@ function renderComposedStaticPrefix(entry: PrefixCase): string {
       connectedAppKeys: [],
       connectableAppKeys: [],
       compactInstructions: entry.compact,
+      ...(entry.shellDialect ? { shellDialect: entry.shellDialect } : {}),
     });
   if (!composed) {
     throw new Error("Expected composed context instructions");
@@ -186,4 +189,31 @@ describe("renderStaticPrefixBundle", () => {
       }
     },
   );
+
+  it("renders Windows static prefixes matching feature composition byte-for-byte", () => {
+    const bundle = renderStaticPrefixBundle({
+      connectedApps: true,
+      permissionReview: true,
+      shellDialect: "windows",
+    });
+    for (const contextKind of ["meta", "alter_ego"] as const) {
+      for (const compact of [false, true] as const) {
+        const variant = compact ? "compact" : "full";
+        expect(bundle.prefixes[contextKind][variant]).toBe(
+          renderComposedStaticPrefix({
+            contextKind,
+            compact,
+            connectedApps: true,
+            permissionReview: true,
+            shellDialect: "windows",
+          }),
+        );
+      }
+    }
+    expect(bundle.prefixes.meta.full).toContain("$env:NODE_PATH");
+    expect(bundle.prefixes.meta.full).not.toContain('NODE_PATH="$(pwd)');
+    expect(bundle.prefixes.meta.full).not.toContain("<<'EOF'");
+    expect(bundle.prefixes.meta.full).not.toContain("find -L");
+    expect(bundle.prefixes.meta.full).toContain("Get-ChildItem -LiteralPath");
+  });
 });

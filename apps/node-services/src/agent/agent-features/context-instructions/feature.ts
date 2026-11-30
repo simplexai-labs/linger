@@ -38,6 +38,7 @@ export const createContextInstructionsFeature = (): FeatureDeclaration =>
             connectedAppKeys: facts.connectedAppKeys,
             connectableAppKeys: facts.connectableAppKeys,
             compactInstructions: facts.compactInstructions,
+            shellDialect: facts.shellDialect,
             ...contextPromptInput,
           });
         },

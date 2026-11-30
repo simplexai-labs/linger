@@ -6,7 +6,11 @@ import {
   createContextInstructionsFeature,
   type ExecutionContextDeveloperInstructionsInput,
 } from "../../../src/agent/agent-features/context-instructions/index.js";
-import { STATIC_PREFIX_END_MARKER } from "../../../src/agent/prompt/index.js";
+import {
+  STATIC_PREFIX_END_MARKER,
+  shellDialectFromPlatform,
+  type ShellDialect,
+} from "../../../src/agent/prompt/index.js";
 import { createToolApprovalFeature } from "../../../src/agent/agent-features/tool-approval/index.js";
 import type { AgentCapability } from "../../../src/agent/executor/types.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
@@ -59,6 +63,8 @@ interface Deployment {
   readonly connectableAppKeys: readonly string[];
   /** The placed model's context window is at most 128K tokens. */
   readonly compactInstructions?: boolean;
+  /** Prompt shell syntax dialect for the connected Computer OS. */
+  readonly shellDialect?: ShellDialect;
 }
 
 /** `.env.example`: a permission judge and no Composio key. */
@@ -116,6 +122,9 @@ const renderComposed = (
     connectedAppKeys: deployment.connectedAppKeys,
     connectableAppKeys: deployment.connectableAppKeys,
     compactInstructions: deployment.compactInstructions === true,
+    ...(deployment.shellDialect
+      ? { shellDialect: deployment.shellDialect }
+      : {}),
   });
 };
 
@@ -318,6 +327,7 @@ describe("static prompt prefix stability", () => {
     readonly connectedAppKeys: readonly string[];
     readonly connectableAppKeys: readonly string[];
     readonly compactInstructions: boolean;
+    readonly shellDialect?: ShellDialect;
   }): string => {
     const ref: ExecutionContextRef =
       input.contextKind === "meta"
@@ -371,6 +381,7 @@ describe("static prompt prefix stability", () => {
       connectedAppKeys: input.connectedAppKeys,
       connectableAppKeys: input.connectableAppKeys,
       compactInstructions: input.compactInstructions,
+      ...(input.shellDialect ? { shellDialect: input.shellDialect } : {}),
     })!;
   };
 
@@ -526,6 +537,111 @@ describe("static prompt prefix stability", () => {
       expect(prompt).toContain("teamhub computer permissions request");
       expect(prompt).toMatch(/authorization and connection cards/i);
       expect(prompt).toMatch(/not chat messages|not chatting with people/i);
+    },
+  );
+
+  it("keeps static prefixes stable across Windows Meta variants", () => {
+    const windowsBase = composedFor({
+      contextKind: "meta",
+      agentType: "anotherme",
+      agentName: "Alpha",
+      agentActorId: "actor:alpha",
+      roomId: "room-alpha",
+      roomKind: "direct",
+      humanActorId: "human-1",
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      compactInstructions: false,
+      shellDialect: "windows",
+    });
+    const windowsCollab = composedFor({
+      contextKind: "meta",
+      agentType: "general",
+      agentName: "Reviewer",
+      agentActorId: "actor:reviewer",
+      roomId: "room-beta",
+      roomKind: "collaboration",
+      connectedAppKeys: ["outlook"],
+      connectableAppKeys: [],
+      compactInstructions: false,
+      shellDialect: "windows",
+    });
+    const posixBase = composedFor({
+      contextKind: "meta",
+      agentType: "anotherme",
+      agentName: "Alpha",
+      agentActorId: "actor:alpha",
+      roomId: "room-alpha",
+      roomKind: "direct",
+      humanActorId: "human-1",
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      compactInstructions: false,
+      shellDialect: "posix",
+    });
+    expect(staticPrefixBeforeMarker(windowsBase)).toBe(
+      staticPrefixBeforeMarker(windowsCollab),
+    );
+    expect(staticPrefixBeforeMarker(windowsBase)).not.toBe(
+      staticPrefixBeforeMarker(posixBase),
+    );
+  });
+});
+
+describe("Windows shell dialect and Meta-AlterEgo path guardrails", () => {
+  it("maps Local Computer platforms and runtime types to prompt shell dialects", () => {
+    expect(shellDialectFromPlatform("win32")).toBe("windows");
+    expect(shellDialectFromPlatform("windows")).toBe("windows");
+    expect(shellDialectFromPlatform("win32", "pi")).toBe("windows");
+    expect(shellDialectFromPlatform("windows", "codex")).toBe("windows");
+    expect(shellDialectFromPlatform("win32", "claude")).toBe("posix");
+    expect(shellDialectFromPlatform("windows", "claude")).toBe("posix");
+    expect(shellDialectFromPlatform("darwin", "pi")).toBe("posix");
+    expect(shellDialectFromPlatform("linux", "codex")).toBe("posix");
+    expect(shellDialectFromPlatform(undefined, "pi")).toBe("posix");
+    expect(shellDialectFromPlatform(undefined)).toBe("posix");
+  });
+
+  it.each(scenes)(
+    "omits Unix-only examples and enforces Meta-AlterEgo guardrails for %s on Windows",
+    (_, scene) => {
+      const full = renderComposed(scene, {
+        ...fullDeployment,
+        shellDialect: "windows",
+      })!;
+      const compact = renderComposed(scene, {
+        ...compactDeployment,
+        shellDialect: "windows",
+      })!;
+      expect(compact.length).toBeLessThan(full.length / 2);
+
+      for (const prompt of [full, compact]) {
+        expect(prompt).not.toContain("find -L");
+        expect(prompt).not.toContain("<<'EOF'");
+        expect(prompt).not.toContain('NODE_PATH="$(pwd)');
+        expect(prompt).not.toContain("bash -lc");
+        expect(prompt).not.toContain("command -v");
+        expect(prompt).not.toContain("./agent/node_modules/.bin/");
+        expect(prompt).not.toContain("tar --no-same-owner");
+        expect(prompt).toContain("Get-Command");
+        if (scene.contextKind === "meta" || scene.contextKind === "document") {
+          expect(prompt).toContain("Get-ChildItem -LiteralPath");
+        }
+        if (scene.contextKind === "meta") {
+          expect(prompt).toContain("--file <path>");
+          expect(prompt).toContain("./playground/<room-id>/");
+          expect(prompt).toContain("never create ./playground/<task-id>");
+        } else if (scene.contextKind === "alter_ego") {
+          expect(prompt).toContain(`./playground/${scene.taskId}/`);
+          expect(prompt).toContain("./playground/room_.../");
+        }
+      }
+      if (
+        scene.contextKind !== "document" ||
+        full.includes("agent/node_modules")
+      ) {
+        expect(full).toContain("$env:NODE_PATH");
+      }
     },
   );
 });

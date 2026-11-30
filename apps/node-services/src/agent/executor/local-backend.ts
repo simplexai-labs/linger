@@ -40,7 +40,10 @@ import type {
   ContextRuntimeSkillDescriptor,
 } from "./activation.js";
 import type { RuntimeViewPlan } from "./workspace.js";
-import { COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW } from "../prompt/index.js";
+import {
+  COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+  shellDialectFromPlatform,
+} from "../prompt/index.js";
 
 type CliRunContextScope = CliRunContext["scope"];
 
@@ -183,6 +186,7 @@ export interface LocalContextRuntimeGateway
       "ensureReadyLocalAgentRunner" | "requireLocalPlacement"
     > {
   readonly readReadyLocalAgentRunnerRevision?: RunnerGateway["readReadyLocalAgentRunnerRevision"];
+  readonly localComputerPlatform?: RunnerGateway["localComputerPlatform"];
   readonly contextViewContent?: ContextViewContent;
   readonly awaitLocalComputerReconnect?: RunnerGateway["awaitLocalComputerReconnect"];
   readonly inspectDetachedLocalHistory?: RunnerContextDebugInspector["inspectDetachedLocalHistory"];
@@ -221,10 +225,17 @@ export function createLocalContextRuntimeBackend(
         modelId,
         request.runtime.reasoningEffort,
       );
+      const shellDialect = shellDialectFromPlatform(
+        options.gateway.localComputerPlatform?.(
+          request.runtime.placement.computerId,
+        ),
+        request.runtime.placement.runtimeType,
+      );
       return {
         compactInstructions:
           model.contextWindow !== undefined &&
           model.contextWindow <= COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+        ...(shellDialect === "windows" ? { shellDialect } : {}),
       };
     },
     activate: (request) => activateLocalContextRuntime(options, request),

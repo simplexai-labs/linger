@@ -34,7 +34,10 @@ import {
   createContextViewContent,
   type ContextViewContent,
 } from "./context-view-content.js";
-import { renderStaticPrefixBundle } from "../prompt/static-prefixes.js";
+import {
+  renderStaticPrefixBundle,
+  shellDialectFromPlatform,
+} from "../prompt/index.js";
 import { RunnerDebugInspection } from "./runner-debug-inspection.js";
 import type {
   AgentCliCredentialEnsure,
@@ -234,8 +237,14 @@ export class RunnerGateway
         ...options.contextContent,
         isCurrentConnection: (computerId, connectionEpoch) =>
           this.#connections.isCurrentConnection(computerId, connectionEpoch),
-        staticPrefixes: () =>
-          renderStaticPrefixBundle(context.deploymentFeatures),
+        staticPrefixes: (computerId) =>
+          renderStaticPrefixBundle({
+            ...context.deploymentFeatures,
+            shellDialect: shellDialectFromPlatform(
+              this.#connections.localComputerPlatform(computerId),
+              "pi",
+            ),
+          }),
       });
     }
   }
@@ -421,6 +430,10 @@ export class RunnerGateway
       modelId,
       reasoningEffort,
     );
+  }
+
+  localComputerPlatform(computerId: string): string | undefined {
+    return this.#connections.localComputerPlatform(computerId);
   }
 
   /** The models a connected Computer reports for a Runtime; undefined while

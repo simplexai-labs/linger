@@ -46,6 +46,7 @@ import type {
   McpContextResolver,
 } from "./teamhub-context-resolvers.js";
 import type { ExecutionResources } from "./context-runtime-state.js";
+import type { ShellDialect } from "../prompt/index.js";
 
 /** Cleanup did not prove that the old Runtime resources are safely retired. */
 export class ContextRuntimeCleanupError extends AggregateError {
@@ -101,10 +102,12 @@ export interface ContextRuntimeBackendPreflightRequest<TRuntimeSettings> {
   readonly signal: AbortSignal;
 }
 
-/** What preflight learned about the placed Runtime model. */
+/** What preflight learned about the placed Runtime model and Computer OS. */
 export interface ContextRuntimeBackendPreflight {
   /** The model's context window calls for the compact instructions. */
   readonly compactInstructions: boolean;
+  /** Prompt shell syntax dialect for the placed Local Computer OS. */
+  readonly shellDialect?: ShellDialect;
 }
 
 export interface ContextRuntimeBackendActivation {
@@ -405,6 +408,7 @@ async function activateContextRuntime<TRuntimeSettings>(
       signal,
     });
     const compactInstructions = preflight?.compactInstructions === true;
+    const shellDialect = preflight?.shellDialect;
     signal.throwIfAborted();
     // A-class activation features own memory.md resolution and
     // Agent Memory projection. They do not depend on the resource,
@@ -464,6 +468,7 @@ async function activateContextRuntime<TRuntimeSettings>(
         connectedAppKeys,
         connectableAppKeys,
         compactInstructions,
+        shellDialect,
       ),
       executionResources,
       signal,
@@ -684,15 +689,19 @@ const instructedAgent = <TRuntimeSettings>(
   connectedAppKeys: readonly string[],
   connectableAppKeys: readonly string[],
   compactInstructions: boolean,
+  shellDialect?: ShellDialect,
 ): AgentDefinition => {
   const instructed =
     request.renderDeveloperInstructions &&
-    (connectedApps !== undefined || compactInstructions)
+    (connectedApps !== undefined ||
+      compactInstructions ||
+      shellDialect === "windows")
       ? request.renderDeveloperInstructions({
           connectedApps: connectedApps ?? true,
           connectedAppKeys,
           connectableAppKeys,
           compactInstructions,
+          ...(shellDialect === "windows" ? { shellDialect } : {}),
         })
       : request.agent.developerInstructions;
   return {

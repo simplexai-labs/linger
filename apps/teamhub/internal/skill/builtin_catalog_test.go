@@ -100,6 +100,33 @@ func TestBuiltinCatalogLoadsVersionedPackages(t *testing.T) {
 		}
 	})
 
+	t.Run("platform CLI skills separate unix and windows guides", func(t *testing.T) {
+		for _, tc := range []struct {
+			skillID, version, unixText, winText string
+		}{
+			{"simplexai_builtin_pptx", "1.0.7", "command -v soffice", "Get-Command soffice"},
+			{"simplexai_canvas", "1.0.8", "command -v magick", "Get-Command magick"},
+		} {
+			skill := findBuiltinSkill(t, catalog, tc.skillID)
+			current := findBuiltinManifest(t, skill, skill.BootstrapManifestID)
+			if current.Version != tc.version {
+				t.Fatalf("%s bootstrap version=%s, want %s", tc.skillID, current.Version, tc.version)
+			}
+			skillMD := string(readBuiltinFile(t, current, "SKILL.md"))
+			if !strings.Contains(skillMD, "unix/cli.md") || !strings.Contains(skillMD, "windows/cli.md") {
+				t.Fatalf("%s/SKILL.md must reference unix/cli.md and windows/cli.md", tc.skillID)
+			}
+			unixGuide := string(readBuiltinFile(t, current, "unix/cli.md"))
+			winGuide := string(readBuiltinFile(t, current, "windows/cli.md"))
+			if !strings.Contains(unixGuide, tc.unixText) {
+				t.Fatalf("%s/unix/cli.md missing %q", tc.skillID, tc.unixText)
+			}
+			if !strings.Contains(winGuide, tc.winText) {
+				t.Fatalf("%s/windows/cli.md missing %q", tc.skillID, tc.winText)
+			}
+		}
+	})
+
 	var paths, wantPaths []string
 	meetingMinutes := findBuiltinSkill(t, catalog, "simplexai_create_meeting_minutes")
 	if meetingMinutes.Name != "create-meeting-minutes" ||
@@ -199,7 +226,7 @@ func assertImportedBuiltinSkillDefaults(t *testing.T, catalog builtinCatalog) {
 	adapted := map[string]string{
 		"simplexai_builtin_docx":            "1.0.0",
 		"simplexai_builtin_pdf":             "1.0.1",
-		"simplexai_builtin_pptx":            "1.0.6",
+		"simplexai_builtin_pptx":            "1.0.7",
 		"simplexai_builtin_xlsx":            "1.0.0",
 		"simplexai_builtin_skill_installer": "1.0.0",
 	}

@@ -10,6 +10,7 @@ import { renderCompactMetaInstructions } from "../../prompt/compact-meta-instruc
 import {
   renderAlterEgoTaskContext,
   renderEnvironmentKnowledgeStatic,
+  type ShellDialect,
 } from "../../prompt/environment-knowledge.js";
 import { renderMetaInstructions } from "../../prompt/meta-instructions.js";
 import {
@@ -40,6 +41,8 @@ interface ExecutionContextDeveloperInstructionsCommonInput {
   readonly connectableAppKeys: readonly string[];
   /** The Runtime model's context window is small: use the compact recipe. */
   readonly compactInstructions: boolean;
+  /** Shell syntax dialect matching the connected Local Computer OS. */
+  readonly shellDialect?: ShellDialect;
 }
 
 export type ExecutionContextDeveloperInstructionsInput =
@@ -74,6 +77,7 @@ export function assembleExecutionContextDeveloperInstructions(
 ): SplitInstructions {
   const representedHuman = input.representedHuman ?? input.sponsor;
   const compact = input.compactInstructions;
+  const shellDialect = input.shellDialect ?? "posix";
   if (input.contextKind === "meta")
     return (compact ? renderCompactMetaInstructions : renderMetaInstructions)({
       agentName: input.agentName,
@@ -85,6 +89,7 @@ export function assembleExecutionContextDeveloperInstructions(
       connectedApps: input.connectedApps,
       connectedAppKeys: input.connectedAppKeys,
       connectableAppKeys: input.connectableAppKeys,
+      shellDialect,
     });
   const staticParts: string[] = [
     compact ? PERSONALITY_SPEC_COMPACT : PERSONALITY_SPEC,
@@ -97,7 +102,7 @@ export function assembleExecutionContextDeveloperInstructions(
     );
   }
   staticParts.push(
-    renderEnvironmentKnowledgeStatic(input.contextKind, compact),
+    renderEnvironmentKnowledgeStatic(input.contextKind, compact, shellDialect),
     renderBehaviorPattern({ contextKind: input.contextKind, compact }),
   );
   const dynamicParts: string[] = [

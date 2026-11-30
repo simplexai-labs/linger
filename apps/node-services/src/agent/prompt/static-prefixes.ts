@@ -6,6 +6,7 @@ import type { FeatureContext } from "../agent-features/contracts.js";
 import type { BuiltinFeatureHost } from "../agent-features/host-ports.js";
 import type { ExecutionContextRef } from "../executor/context-ref.js";
 import type { AgentLogger } from "../observability/agent-log.js";
+import type { ShellDialect } from "./environment-knowledge.js";
 import { STATIC_PREFIX_END_MARKER } from "./prefix-boundary.js";
 
 // Models with at most a 128K-token context window, such as local models, get
@@ -30,6 +31,7 @@ export interface StaticPrefixBundle {
 export interface RenderStaticPrefixBundleOptions {
   readonly connectedApps: boolean;
   readonly permissionReview: boolean;
+  readonly shellDialect?: ShellDialect;
 }
 
 const STATIC_WARMUP_SPONSOR = {
@@ -102,6 +104,9 @@ function renderStaticPrefixVariant(
       connectedAppKeys: [],
       connectableAppKeys: [],
       compactInstructions: compact,
+      ...(options.shellDialect === "windows"
+        ? { shellDialect: options.shellDialect }
+        : {}),
     });
   const delimiter = `\n\n${STATIC_PREFIX_END_MARKER}`;
   const markerIndex = composed?.indexOf(delimiter) ?? -1;

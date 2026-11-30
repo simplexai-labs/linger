@@ -1248,5 +1248,21 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     expect(second.prefixes.meta.full).not.toContain("<tool-approval-protocol>");
     expect(second.prefixes.meta.full).not.toBe(first.prefixes.meta.full);
     conn2.disconnect();
+
+    const winConn = await acceptReadyConnection(gateway, new RecordingPeer(), {
+      ...hello(),
+      platform: "win32",
+    });
+    const windows = await fetchPrefixes(3);
+    expect(windows.prefixes.meta.full).toBe(
+      renderStaticPrefixBundle({
+        connectedApps: true,
+        permissionReview: false,
+        shellDialect: "windows",
+      }).prefixes.meta.full,
+    );
+    expect(windows.prefixes.meta.full).toContain("$env:NODE_PATH");
+    expect(windows.prefixes.meta.full).not.toContain('NODE_PATH="$(pwd)');
+    winConn.disconnect();
   });
 });

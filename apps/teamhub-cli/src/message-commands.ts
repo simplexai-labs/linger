@@ -214,7 +214,7 @@ const bodyOptions: Record<string, CommandOption> = {
   },
   "--file": {
     description:
-      "Read a UTF-8 body file; - consumes stdin. Pass text through a quoted heredoc (<<'EOF'), which keeps $ and backticks literal; shell double quotes expand them.",
+      "Read a UTF-8 body file (--file <path>); - consumes stdin. Keeps $, backticks, quotes, and newlines literal without shell expansion.",
   },
 };
 const completeOptions = {
@@ -691,7 +691,7 @@ export const messageCommandDefinitions: readonly CommandDefinition[] = [
     ],
     examples: [
       'teamhub message send --content "Done."',
-      "teamhub message send --file - <<'EOF'\nDone: $180/store/month, as agreed.\nEOF",
+      "teamhub message send --file ./reply.md",
       'teamhub message send --content "[@Reviewer](agent:actor_reviewer) Please review this result."',
       `teamhub message send --message '{"segments":[{"type":"fragment","title":"Weekly sales","content-path":"./playground/weekly-sales.html"}]}'`,
     ],

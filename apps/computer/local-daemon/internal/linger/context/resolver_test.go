@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -779,6 +780,114 @@ func TestExecutionResolverPlacesHostEnvironmentGuideInStaticPrefix(t *testing.T)
 	}
 	if strings.Contains(withoutGuide.SystemPrompt, WindowsHostEnvironmentGuide) {
 		t.Fatalf("empty HostEnvironmentGuide still emitted WindowsHostEnvironmentGuide: %q", withoutGuide.SystemPrompt)
+	}
+	for _, want := range []string{
+		`$env:USERPROFILE\miniconda3\python.exe`,
+		"find -L",
+		"Get-ChildItem -LiteralPath",
+		"Get-Command",
+		`$env:NODE_PATH`,
+	} {
+		if !strings.Contains(WindowsHostEnvironmentGuide, want) {
+			t.Errorf("WindowsHostEnvironmentGuide missing %q", want)
+		}
+	}
+	if strings.Contains(WindowsHostEnvironmentGuide, "%USERPROFILE%") {
+		t.Errorf("WindowsHostEnvironmentGuide still uses cmd env var %%USERPROFILE%%: %q", WindowsHostEnvironmentGuide)
+	}
+}
+
+func TestWindowsHostEnvironmentGuideFollowsRuntimeShell(t *testing.T) {
+	root := t.TempDir()
+	resolver := ExecutionResolver{
+		ToolGuide:            "StaticToolGuide",
+		HostEnvironmentGuide: WindowsHostEnvironmentGuide,
+		Providers: map[string]ProviderInstallation{
+			"claude": {Type: "claude", ExecutablePath: `/local/bin/claude`},
+			"pi":     {Type: "pi", ExecutablePath: `/local/bin/pi`},
+			"codex":  {Type: "codex", ExecutablePath: `/local/bin/codex`},
+		},
+		WorkspaceGrants: map[string]WorkspaceGrant{
+			"grant-local": {GrantID: "grant-local", TenantID: "tenant", Path: root},
+		},
+		Views: testContextViews{root: root},
+		Registrations: map[string]RegistrationBinding{
+			"registration-claude": {RegistrationID: "registration-claude", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "claude", Status: registration.StatusOnline},
+			"registration-pi":     {RegistrationID: "registration-pi", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "pi", Status: registration.StatusOnline},
+			"registration-codex":  {RegistrationID: "registration-codex", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "codex", Status: registration.StatusOnline},
+		},
+		goos: "windows",
+	}
+
+	resolveFor := func(runtimeType, sessionJSON string) provider.OperationSpec {
+		t.Helper()
+		cmd := protocol.Command{
+			TenantID: "tenant", AgentID: "agent", RegistrationID: "registration-" + runtimeType, AssignmentRevision: 1,
+			WorkspaceGrantID: "grant-local", RuntimeType: runtimeType,
+			ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+		}
+		req := json.RawMessage(fmt.Sprintf(`{
+			"kind":"run.start",
+			"runtime":{"type":%q,"model":"m"},
+			"session_options":{"thread_name":"Agent","base_instructions":"StaticCore\n\n%s\n\nDynamicTail"},
+			"session":%s,
+			"input":{"type":"text","text":"Hi"}
+		}`, runtimeType, StaticPrefixEndMarker, sessionJSON))
+		spec, err := resolver.Resolve(context.Background(), cmd, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+
+	claudeSpec := resolveFor("claude", `{}`)
+	if !strings.Contains(claudeSpec.SystemPrompt, windowsBashHostEnvironmentGuide) {
+		t.Fatalf("Windows Claude SystemPrompt missing windowsBashHostEnvironmentGuide: %q", claudeSpec.SystemPrompt)
+	}
+	if strings.Contains(claudeSpec.SystemPrompt, WindowsHostEnvironmentGuide) {
+		t.Fatalf("Windows Claude SystemPrompt unexpectedly included PowerShell WindowsHostEnvironmentGuide: %q", claudeSpec.SystemPrompt)
+	}
+	for _, forbidden := range []string{"Get-Command", "Get-ChildItem", "$env:"} {
+		if strings.Contains(windowsBashHostEnvironmentGuide, forbidden) {
+			t.Errorf("windowsBashHostEnvironmentGuide must not include PowerShell syntax %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		"python",
+		"py -3",
+		`%USERPROFILE%\miniconda3\python.exe`,
+		`/c/Users/<user>/miniconda3/python.exe`,
+		"command -v",
+		`NODE_PATH="$(pwd)/agent/node_modules"`,
+		"| head",
+		"| tail",
+	} {
+		if !strings.Contains(windowsBashHostEnvironmentGuide, want) {
+			t.Errorf("windowsBashHostEnvironmentGuide missing %q", want)
+		}
+	}
+
+	for _, runtimeType := range []string{"pi", "codex"} {
+		sessionJSON := `{}`
+		if runtimeType == "codex" {
+			sessionJSON = `{"threadId":""}`
+		}
+		spec := resolveFor(runtimeType, sessionJSON)
+		if !strings.Contains(spec.SystemPrompt, WindowsHostEnvironmentGuide) {
+			t.Fatalf("Windows %s SystemPrompt missing WindowsHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
+		}
+		if strings.Contains(spec.SystemPrompt, windowsBashHostEnvironmentGuide) {
+			t.Fatalf("Windows %s SystemPrompt unexpectedly got windowsBashHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
+		}
+	}
+
+	piDirect := daemonStaticGuidesFor("trusted", "pi", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, false)
+	if !slices.Contains(piDirect, WindowsHostEnvironmentGuide) {
+		t.Fatalf("daemonStaticGuidesFor(pi, windows) = %v, want WindowsHostEnvironmentGuide", piDirect)
+	}
+	customClaude := daemonStaticGuidesFor("trusted", "claude", "windows", nil, "Tool", "CustomGuide", false, false, false)
+	if !slices.Contains(customClaude, "CustomGuide") {
+		t.Fatalf("daemonStaticGuidesFor(claude, windows, custom) = %v, want CustomGuide", customClaude)
 	}
 }
 

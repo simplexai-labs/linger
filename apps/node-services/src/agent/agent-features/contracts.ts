@@ -14,7 +14,7 @@ import type {
 import type { CanonicalInboxMessage } from "./inbox-source/types.js";
 import type { AgentInput, RunEvent } from "../executor/provider.js";
 import type { RuntimeStatusUpdate } from "../executor/runtime-status.js";
-import type { SplitInstructions } from "../prompt/index.js";
+import type { ShellDialect, SplitInstructions } from "../prompt/index.js";
 
 /** A type that may be returned directly or as a Promise. */
 export type MaybePromise<T> = T | Promise<T>;
@@ -94,6 +94,8 @@ export interface ContextInstructionFacts {
    * every section uses its compact version.
    */
   readonly compactInstructions: boolean;
+  /** Shell syntax dialect matching the connected Local Computer OS. */
+  readonly shellDialect?: ShellDialect;
 }
 
 /**
