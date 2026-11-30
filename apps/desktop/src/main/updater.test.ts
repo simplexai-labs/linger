@@ -1973,8 +1973,11 @@ describe("UpdaterModule deferred startup cleanup", () => {
       defaultFetch,
       createProxySession: () => ({
         setProxy,
-        fetch: async (input) => {
+        fetch: async (input, init) => {
           expect(typeof input).toBe("string");
+          // Electron's net.fetch / session.fetch rejects 3xx under redirect:"manual".
+          if (init?.redirect === "manual")
+            throw new Error("Redirect was cancelled");
           requestedViaProxy.push(String(input));
           return feed.fetch(new URL(String(input)));
         },
@@ -2007,8 +2010,10 @@ describe("UpdaterModule deferred startup cleanup", () => {
     const systemProxiedFetch = createProxiedFetch({
       env: {},
       loginShellEnv: Promise.resolve({}),
-      defaultFetch: async (input) => {
+      defaultFetch: async (input, init) => {
         expect(typeof input).toBe("string");
+        if (init?.redirect === "manual")
+          throw new Error("Redirect was cancelled");
         requestedViaSystem.push(String(input));
         return directFeed.fetch(new URL(String(input)));
       },

@@ -474,10 +474,6 @@ export interface LocalServerOptions {
   readonly loginShellEnv?: Promise<
     Readonly<Record<string, string>> | undefined
   >;
-  // Proxy-aware fetcher for external HTTPS downloads (Node runtime,
-  // localmodels tool); falls back to `fetch` when omitted. Loopback probes keep
-  // using `fetch` directly.
-  readonly downloadFetch?: typeof fetch;
   // How often the running server the window shows is checked, and how long
   // one that does not answer gets to come back by itself before a resume;
   // WATCH_MS and UNREACHABLE_GRACE_MS by default.
@@ -921,9 +917,7 @@ export class LocalServerModule implements Module {
         {
           source,
           bundledArchivePath: bundledToolArchivePath(distributionFile),
-          fetcher: followHttps(
-            this.#options.downloadFetch ?? this.#options.fetch ?? fetch,
-          ),
+          fetcher: followHttps(this.#options.fetch ?? fetch),
         },
       );
       this.#ctx?.log.info("local_server.update_tool_prepared", {
@@ -3874,9 +3868,7 @@ export class LocalServerModule implements Module {
           onProgress: (completed, total) =>
             total && onBytes?.({ completed, total }),
         },
-        followHttps(
-          this.#options.downloadFetch ?? this.#options.fetch ?? fetch,
-        ),
+        followHttps(this.#options.fetch ?? fetch),
       );
       await this.#unpackInto(file, unpacked, signal);
       await this.#publish(unpacked, directory, marker, signal);
