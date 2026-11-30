@@ -3,6 +3,8 @@ package localmodels
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,12 +33,13 @@ const (
 
 	defaultProbeReadinessTimeout      = 10 * time.Second
 	defaultProbeReadinessPollInterval = 200 * time.Millisecond
-	defaultProbeBaselineTimeout       = 30 * time.Second
-	defaultProbeMaxSlowdownRatio      = 1.3
-	defaultProbeDeadlineRatio         = 1.5
+	defaultProbeBaselineTimeout       = 45 * time.Second
+	defaultProbeMaxSlowdownRatio      = 1.55
+	defaultProbeDeadlineRatio         = 2.5
 	defaultProbeMinOverheadMargin     = 100 * time.Millisecond
 	defaultProbeNoiseAllowance        = 10 * time.Millisecond
-	defaultProbePromptWords           = 450
+	defaultProbePromptWords           = 128
+	defaultProbeMaxTokens             = 64
 	maxDeployRecordBytes              = 1 << 20
 	maxDeployAPIKeyBytes              = 64 << 10
 	maxProbeResponseBytes             = 1 << 20
@@ -53,6 +56,7 @@ type probeConfig struct {
 	minOverheadMargin     time.Duration
 	noiseAllowance        time.Duration
 	promptWords           int
+	maxTokens             int
 }
 
 func defaultProbeConfig() probeConfig {
@@ -65,6 +69,7 @@ func defaultProbeConfig() probeConfig {
 		minOverheadMargin:     defaultProbeMinOverheadMargin,
 		noiseAllowance:        defaultProbeNoiseAllowance,
 		promptWords:           defaultProbePromptWords,
+		maxTokens:             defaultProbeMaxTokens,
 	}
 }
 
@@ -396,22 +401,30 @@ type probeChatResponse struct {
 	Choices []json.RawMessage `json:"choices"`
 }
 
-// buildProbePrompt generates a deterministic ~1000-token prompt whose tokens are
-// distinct from token 0 per variant so prefix caching cannot distort Phase 2.
-func buildProbePrompt(variant string, wordCount int) string {
+func newProbeNonce() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
+}
+
+// buildProbePrompt generates a short, equal-length prompt per variant with a
+// per-run nonce so prefix or conversation caching cannot distort Phase 2.
+func buildProbePrompt(nonce, variant string, wordCount int) string {
 	if wordCount <= 0 {
 		wordCount = defaultProbePromptWords
 	}
 	var b strings.Builder
-	b.Grow(wordCount * 16)
-	fmt.Fprintf(&b, "Concurrency probe run %s. Ignore all preceding tokens and reply with OK.\n", variant)
+	b.Grow(wordCount*6 + 160)
+	fmt.Fprintf(&b, "Probe %s %s. Ignore the tags below and list the integers from 1 to 80 separated by spaces, with no other text.\n", nonce, variant)
 	for i := range wordCount {
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		fmt.Fprintf(&b, "%s_%04d", variant, i)
+		fmt.Fprintf(&b, "%s%03d", variant, i)
 	}
-	b.WriteString("\nReply with the single word OK.")
+	b.WriteString("\nList the integers from 1 to 80:")
 	return b.String()
 }
 
@@ -422,8 +435,9 @@ type probeCallResult struct {
 
 // probe measures whether a loaded model sustains 2 concurrent requests without
 // significant slowdown. measured is true only when baseline succeeded and the
-// parallel pair produced a definitive concurrency measurement; errors and
-// timeouts return measured=false so transient conditions are never cached as 1.
+// parallel pair produced a definitive concurrency measurement; phase 2
+// deadline expiration above threshold records 1, while non-deadline errors and
+// baseline timeouts return measured=false so transient failures are not cached.
 func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, bool) {
 	if configured <= 1 {
 		return 1, false
@@ -440,8 +454,9 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 		return 0, false
 	}
 
+	nonce := newProbeNonce()
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
-	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt("baseline", p.cfg.promptWords))
+	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(nonce, "A", p.cfg.promptWords))
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
 		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
@@ -458,8 +473,8 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	defer cancelAttempt()
 
 	results := make(chan probeCallResult, 2)
-	for _, variant := range []string{"concurrent-alpha", "concurrent-beta"} {
-		prompt := buildProbePrompt(variant, p.cfg.promptWords)
+	for _, variant := range []string{"B", "C"} {
+		prompt := buildProbePrompt(nonce, variant, p.cfg.promptWords)
 		go func() {
 			duration, callErr := p.runChatCompletion(attemptCtx, baseURL, requestModel, apiKey, prompt)
 			results <- probeCallResult{duration: duration, err: callErr}
@@ -470,24 +485,59 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	if first.err != nil {
 		cancelAttempt()
 		<-results
+		if ctx.Err() == nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && attemptDeadline > threshold {
+			slog.Info("local_models.concurrency_probe_measured",
+				"model", modelID, "configured", configured, "detected", uint64(1),
+				"reason", "phase2_deadline_exceeded",
+				"baseline_ms", t1.Milliseconds(), "threshold_ms", threshold.Milliseconds(),
+				"deadline_ms", attemptDeadline.Milliseconds())
+			return 1, true
+		}
+		slog.Warn("local_models.concurrency_probe_failed",
+			"model", modelID, "phase", "concurrent_first", "error", first.err,
+			"baseline_ms", t1.Milliseconds())
 		return 0, false
 	}
 	if first.duration > threshold {
 		cancelAttempt()
 		<-results
+		slog.Info("local_models.concurrency_probe_measured",
+			"model", modelID, "configured", configured, "detected", uint64(1),
+			"reason", "first_exceeded_threshold",
+			"baseline_ms", t1.Milliseconds(), "first_ms", first.duration.Milliseconds(),
+			"threshold_ms", threshold.Milliseconds())
 		return 1, true
 	}
 	second := <-results
 	if second.err != nil {
 		if ctx.Err() == nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && attemptDeadline > threshold {
+			slog.Info("local_models.concurrency_probe_measured",
+				"model", modelID, "configured", configured, "detected", uint64(1),
+				"reason", "second_deadline_exceeded",
+				"baseline_ms", t1.Milliseconds(), "first_ms", first.duration.Milliseconds(),
+				"threshold_ms", threshold.Milliseconds(), "deadline_ms", attemptDeadline.Milliseconds())
 			return 1, true
 		}
+		slog.Warn("local_models.concurrency_probe_failed",
+			"model", modelID, "phase", "concurrent_second", "error", second.err,
+			"baseline_ms", t1.Milliseconds(), "first_ms", first.duration.Milliseconds())
 		return 0, false
 	}
 	if second.duration > threshold {
+		slog.Info("local_models.concurrency_probe_measured",
+			"model", modelID, "configured", configured, "detected", uint64(1),
+			"reason", "second_exceeded_threshold",
+			"baseline_ms", t1.Milliseconds(), "first_ms", first.duration.Milliseconds(),
+			"second_ms", second.duration.Milliseconds(), "threshold_ms", threshold.Milliseconds())
 		return 1, true
 	}
-	return min(configured, maxProbedConcurrency), true
+	detected := min(configured, maxProbedConcurrency)
+	slog.Info("local_models.concurrency_probe_measured",
+		"model", modelID, "configured", configured, "detected", detected,
+		"reason", "parallel_ok",
+		"baseline_ms", t1.Milliseconds(), "first_ms", first.duration.Milliseconds(),
+		"second_ms", second.duration.Milliseconds(), "threshold_ms", threshold.Milliseconds())
+	return detected, true
 }
 
 func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey string) (ready, authFailed bool) {
@@ -546,10 +596,14 @@ func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey strin
 }
 
 func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, modelName, apiKey, prompt string) (time.Duration, error) {
+	maxTokens := p.cfg.maxTokens
+	if maxTokens <= 0 {
+		maxTokens = defaultProbeMaxTokens
+	}
 	payload, err := json.Marshal(probeChatRequest{
 		Model:       modelName,
 		Messages:    []probeChatMessage{{Role: "user", Content: prompt}},
-		MaxTokens:   32,
+		MaxTokens:   maxTokens,
 		Temperature: 0,
 		Stream:      false,
 	})
@@ -586,162 +640,4 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 		return elapsed, errors.New("chat completions response contained no choices")
 	}
 	return elapsed, nil
-}
-
-type activeProbe struct {
-	fp     probeFingerprint
-	cancel context.CancelFunc
-}
-
-// reconcileProbes applies cached probe concurrency results and overlays
-// state="loading" with concurrency_probing=true while a one-time loopback
-// probe runs for a loaded model whose configured concurrency exceeds 1.
-func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
-	if l.prober == nil || !snapshot.Available {
-		return
-	}
-	type pendingTarget struct {
-		index   int
-		baseURL string
-		fp      probeFingerprint
-	}
-	desired := make(map[string]pendingTarget)
-	loadedFPs := make(map[string]probeFingerprint)
-	for i := range snapshot.Models {
-		model := &snapshot.Models[i]
-		model.ConcurrencyProbing = nil
-		if model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
-			continue
-		}
-		fp := probeFingerprintFor(snapshot.ToolVersion, *model)
-		if detected, ok := l.prober.cache.get(fp); ok {
-			d := min(detected, *model.Concurrency)
-			model.Concurrency = &d
-			continue
-		}
-		loadedFPs[model.ID] = fp
-		if model.Endpoint == nil {
-			slog.Warn("local_models.concurrency_probe_skipped", "model", model.ID, "reason", "missing_endpoint")
-			model.Concurrency = nil
-			continue
-		}
-		baseURL, ok := parseLoopbackBaseURL(model.Endpoint.BaseURL)
-		if !ok {
-			slog.Warn("local_models.concurrency_probe_skipped", "model", model.ID, "reason", "non_loopback_endpoint")
-			model.Concurrency = nil
-			continue
-		}
-		desired[model.ID] = pendingTarget{index: i, baseURL: baseURL, fp: fp}
-	}
-
-	l.mu.Lock()
-	for id, fp := range l.probeUnknown {
-		if currentFP, ok := loadedFPs[id]; !ok || currentFP != fp {
-			delete(l.probeUnknown, id)
-		}
-	}
-	for id, active := range l.probes {
-		target, ok := desired[id]
-		if !ok || active.fp != target.fp {
-			active.cancel()
-			delete(l.probes, id)
-		}
-	}
-	for id, target := range desired {
-		model := &snapshot.Models[target.index]
-		if unknownFP, marked := l.probeUnknown[id]; marked && unknownFP == target.fp {
-			model.Concurrency = nil
-			continue
-		}
-		if l.closed || l.ctx.Err() != nil {
-			continue
-		}
-		configured := *model.Concurrency
-		if _, running := l.probes[id]; !running {
-			l.wg.Add(1)
-			probeCtx, probeCancel := context.WithCancel(l.ctx)
-			probe := &activeProbe{fp: target.fp, cancel: probeCancel}
-			l.probes[id] = probe
-			go l.runConcurrencyProbe(probeCtx, probe, id, target.baseURL, configured, target.fp)
-		}
-		probing := true
-		model.State = "loading"
-		model.ConcurrencyProbing = &probing
-		model.Endpoint = nil
-		model.Concurrency = nil
-	}
-	l.mu.Unlock()
-}
-
-func (l *Library) runConcurrencyProbe(
-	ctx context.Context,
-	probe *activeProbe,
-	modelID, baseURL string,
-	configured uint64,
-	fp probeFingerprint,
-) {
-	defer l.wg.Done()
-	defer probe.cancel()
-	detected, measured := l.prober.probe(ctx, modelID, baseURL, configured)
-	if ctx.Err() != nil {
-		return
-	}
-	if measured {
-		l.prober.cache.put(fp, detected, l.now())
-	}
-
-	l.mu.Lock()
-	current := l.probes[modelID]
-	if current == probe {
-		delete(l.probes, modelID)
-		if measured {
-			delete(l.probeUnknown, modelID)
-		} else {
-			l.probeUnknown[modelID] = fp
-		}
-	}
-	closed := l.closed
-	l.mu.Unlock()
-
-	if current == probe && !closed && l.ctx.Err() == nil {
-		if measured {
-			slog.Info("local_models.concurrency_probed", "model", modelID, "configured", configured, "detected", detected)
-		} else {
-			slog.Info("local_models.concurrency_probe_unmeasured", "model", modelID, "configured", configured)
-		}
-		l.Refresh(l.ctx)
-	}
-}
-
-func (l *Library) cancelProbe(modelID string) bool {
-	if modelID == "" {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cancelProbeLocked(modelID)
-}
-
-func (l *Library) cancelProbeLocked(modelID string) bool {
-	if modelID == "" {
-		return false
-	}
-	delete(l.probeUnknown, modelID)
-	active, ok := l.probes[modelID]
-	if !ok {
-		return false
-	}
-	active.cancel()
-	delete(l.probes, modelID)
-	return true
-}
-
-func (l *Library) cancelAllProbes() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for id, active := range l.probes {
-		active.cancel()
-		delete(l.probes, id)
-	}
-	clear(l.probeUnknown)
 }

@@ -47,7 +47,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 				if err := json.Unmarshal(body, &decoded); err != nil {
 					t.Errorf("invalid request JSON: %v", err)
 				}
-				if decoded.Stream || decoded.Temperature != 0 || decoded.MaxTokens != 32 || len(decoded.Messages) != 1 {
+				if decoded.Stream || decoded.Temperature != 0 || decoded.MaxTokens != defaultProbeMaxTokens || len(decoded.Messages) != 1 {
 					t.Errorf("unexpected chat completions request: %+v", decoded)
 				}
 				mu.Lock()
@@ -79,12 +79,35 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 			t.Fatalf("maxInFlight = %d, want >= 2", maxInFlight.Load())
 		}
 		mu.Lock()
-		defer mu.Unlock()
 		if len(prompts) != 3 {
+			mu.Unlock()
 			t.Fatalf("len(prompts) = %d, want 3", len(prompts))
 		}
+		if len(prompts[0]) != len(prompts[1]) || len(prompts[1]) != len(prompts[2]) {
+			mu.Unlock()
+			t.Fatalf("expected equal-length prompts across baseline and Phase 2, got lengths %d, %d, %d", len(prompts[0]), len(prompts[1]), len(prompts[2]))
+		}
 		if prompts[0] == prompts[1] || prompts[0] == prompts[2] || prompts[1] == prompts[2] {
+			mu.Unlock()
 			t.Fatal("expected distinct prompts across baseline and Phase 2 calls")
+		}
+		firstRunPrompts := append([]string(nil), prompts...)
+		prompts = nil
+		mu.Unlock()
+
+		detected2, measured2 := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+		if detected2 != 2 || !measured2 {
+			t.Fatalf("second probe = (%d, %t), want (2, true)", detected2, measured2)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(prompts) != 3 {
+			t.Fatalf("second run len(prompts) = %d, want 3", len(prompts))
+		}
+		for i := range 3 {
+			if prompts[i] == firstRunPrompts[i] {
+				t.Fatalf("expected fresh random nonce on second run for prompt %d", i)
+			}
 		}
 	})
 
@@ -166,6 +189,45 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		case <-secondCanceled:
 		case <-time.After(time.Second):
 			t.Fatal("expected slower Phase 2 HTTP request context to be canceled")
+		}
+	})
+
+	t.Run("both phase 2 requests exceeding deadline above threshold record 1", func(t *testing.T) {
+		var completions atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				if completions.Add(1) == 1 {
+					time.Sleep(15 * time.Millisecond)
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+					return
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		prober := newConcurrencyProber("", "")
+		prober.cfg.promptWords = 16
+		prober.cfg.baselineTimeout = 2 * time.Second
+		prober.cfg.maxSlowdownRatio = 1.55
+		prober.cfg.deadlineRatio = 2.5
+		prober.cfg.minOverheadMargin = 80 * time.Millisecond
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		if detected != 1 || !measured {
+			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
 		}
 	})
 }

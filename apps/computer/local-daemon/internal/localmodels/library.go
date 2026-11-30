@@ -161,18 +161,17 @@ type Library struct {
 	// status read (catalogKey); nil before the first one.
 	catalog *string
 	// unreadable is whether the last status read failed.
-	unreadable    bool
-	piExecutable  string
-	piEnsuring    bool
-	piFailures    int
-	piRetryAt     time.Time
-	jobs          map[string]*job
-	probes        map[string]*activeProbe
-	probeUnknown  map[string]probeFingerprint
-	prober        *concurrencyProber
-	warmupPrefix  func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	prefixWarmups map[string]*activePrefixWarmup
-	prefixWarmed  map[string]prefixWarmupFingerprint
+	unreadable   bool
+	piExecutable string
+	piEnsuring   bool
+	piFailures   int
+	piRetryAt    time.Time
+	jobs         map[string]*job
+	postLoads    map[string]*activePostLoad
+	probeUnknown map[string]probeFingerprint
+	prober       *concurrencyProber
+	warmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	prefixWarmed map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -243,8 +242,8 @@ func New(options Options) *Library {
 		ensureLoadTimeout: options.EnsureLoadTimeout,
 		warmupPrefix:      options.WarmupPrefix,
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
-		now: nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
-		prefixWarmups: make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
+		now: nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), postLoads: make(map[string]*activePostLoad), probeUnknown: make(map[string]probeFingerprint),
+		prefixWarmed:      make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
@@ -313,7 +312,7 @@ func (l *Library) Close() {
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()
 	}
-	l.cancelAllPrefixWarmupsLocked()
+	l.cancelAllPostLoadsLocked()
 	l.mu.Unlock()
 	l.wg.Wait()
 }
@@ -433,11 +432,9 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		return snapshot
 	}
 	if snapshot.Available {
-		l.reconcileProbes(&snapshot)
-		l.reconcilePrefixWarmups(&snapshot)
+		l.reconcilePostLoad(&snapshot)
 	} else {
-		l.cancelAllProbes()
-		l.cancelAllPrefixWarmups()
+		l.cancelAllPostLoads()
 	}
 	changed := false
 	catalogChanged := false
@@ -642,8 +639,7 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		defer l.wg.Done()
 		cancelledProbe := false
 		if action.Name == ActionUnload || action.Name == ActionRemove {
-			cancelledProbe = l.cancelProbe(action.Model)
-			l.cancelPrefixWarmup(action.Model)
+			cancelledProbe = l.cancelPostLoad(action.Model)
 		}
 		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 		defer cancel()
@@ -906,11 +902,9 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			if accepted {
 				l.mu.Lock()
 				if action.Name == ActionLoad {
-					l.cancelProbeLocked(action.Model)
-					l.cancelPrefixWarmupLocked(action.Model)
+					l.cancelPostLoadLocked(action.Model)
 					for _, unloadModel := range action.UnloadFirst {
-						l.cancelProbeLocked(unloadModel)
-						l.cancelPrefixWarmupLocked(unloadModel)
+						l.cancelPostLoadLocked(unloadModel)
 					}
 				}
 				l.jobs[action.Model] = &job{action: action}
@@ -1024,7 +1018,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		return
 	}
 	applyProgress(&snapshot, event)
-	l.reconcileProbes(&snapshot)
+	l.reconcilePostLoad(&snapshot)
 	l.publishMu.Lock()
 	l.mu.Lock()
 	key := loadedKey(snapshot)
@@ -1188,7 +1182,7 @@ func (l *Library) hasAdoptedJobLocked(snapshot wire.LocalModelsSnapshot) bool {
 		if model.State != "downloading" && model.State != "loading" {
 			continue
 		}
-		if _, probing := l.probes[model.ID]; probing {
+		if active, ok := l.postLoads[model.ID]; ok && active.overlaysLoading {
 			continue
 		}
 		if _, supervised := l.jobs[model.ID]; !supervised {
@@ -1785,10 +1779,7 @@ func (l *Library) sweepIdleModels() {
 		if _, running := l.jobs[model.ID]; running {
 			continue
 		}
-		if _, probing := l.probes[model.ID]; probing {
-			continue
-		}
-		if _, warming := l.prefixWarmups[model.ID]; warming {
+		if _, active := l.postLoads[model.ID]; active {
 			continue
 		}
 		act := l.activity[model.ID]
@@ -1827,10 +1818,9 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
 	_, running := l.jobs[id]
-	_, probing := l.probes[id]
-	_, warming := l.prefixWarmups[id]
+	_, active := l.postLoads[id]
 	act := l.activity[id]
-	if row == nil || row.State != "loaded" || running || probing || warming || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
+	if row == nil || row.State != "loaded" || running || active || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
 		l.mu.Unlock()
 		return
 	}
@@ -1839,7 +1829,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 		l.mu.Unlock()
 		return
 	}
-	l.cancelPrefixWarmupLocked(id)
+	l.cancelPostLoadLocked(id)
 	l.unloading[id] = struct{}{}
 	l.mu.Unlock()
 	defer func() {

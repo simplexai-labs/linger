@@ -83,13 +83,13 @@ func TestPrefixWarmupSelectionStateAndDedup(t *testing.T) {
 	waitFor(t, "warmup goroutines to settle", func() bool {
 		library.mu.Lock()
 		defer library.mu.Unlock()
-		return len(library.prefixWarmups) == 0 && len(library.prefixWarmed) == 2
+		return len(library.postLoads) == 0 && len(library.prefixWarmed) == 2
 	})
 
 	// Repeated refresh deduplicates identical loaded models; llama.cpp stays ignored.
 	library.Refresh(context.Background())
 	library.mu.Lock()
-	inFlight := len(library.prefixWarmups)
+	inFlight := len(library.postLoads)
 	_, polyWarmed := library.prefixWarmed["poly-one"]
 	_, strataWarmed := library.prefixWarmed["strata-nil"]
 	_, llamaWarmed := library.prefixWarmed["llama-ignored"]
@@ -277,72 +277,227 @@ func TestPrefixWarmupCancelsOnLifecycleEvents(t *testing.T) {
 	})
 }
 
-func TestPrefixWarmupWaitsForConcurrencyProbeOverlay(t *testing.T) {
-	fake := newFakeTool(t)
-	probeGate := make(chan struct{})
-	probeEntered := make(chan struct{}, 1)
-	var closeProbeOnce sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/models":
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, `{"data":[]}`)
-		case "/v1/chat/completions":
-			_, _ = io.Copy(io.Discard, r.Body)
-			select {
-			case probeEntered <- struct{}{}:
+func TestPostLoadRunsPrefixWarmupBeforeConcurrencyProbe(t *testing.T) {
+	t.Run("runs prefix warm-up before concurrency probe", func(t *testing.T) {
+		fake := newFakeTool(t)
+		warmupEntered := make(chan struct{}, 1)
+		warmupGate := make(chan struct{})
+		var closeWarmupOnce sync.Once
+		releaseWarmup := func() { closeWarmupOnce.Do(func() { close(warmupGate) }) }
+		defer releaseWarmup()
+
+		var probeCalls atomic.Int32
+		probeEntered := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"data":[]}`)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				probeCalls.Add(1)
+				select {
+				case probeEntered <- struct{}{}:
+				default:
+				}
+				time.Sleep(15 * time.Millisecond)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
 			default:
+				http.NotFound(w, r)
 			}
-			<-probeGate
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
-		default:
-			http.NotFound(w, r)
+		}))
+		defer server.Close()
+
+		mPoly := model("poly-probed", "loaded")
+		mPoly["engine"] = "polystrata"
+		mPoly["concurrency"] = 2
+		mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/poly-probed"}
+		fake.write("status.json", status(mPoly))
+
+		var warmedCount atomic.Int32
+		record := &recorder{}
+		library := New(Options{
+			Tool:                &fake.tool,
+			Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+			JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
+			ProbeCacheDirectory: t.TempDir(),
+			Publish:             record.publish,
+			RuntimeChanged:      record.runtimeChanged,
+			ProgressInterval:    time.Hour,
+			WarmupPrefix: func(ctx context.Context, _ PrefixWarmupTarget) (bool, error) {
+				select {
+				case warmupEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-warmupGate:
+					warmedCount.Add(1)
+					return true, nil
+				case <-ctx.Done():
+					return false, ctx.Err()
+				}
+			},
+		})
+		t.Cleanup(library.Close)
+		library.prober.cfg.promptWords = 16
+		library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+
+		snap := library.Refresh(context.Background())
+		if got := modelState(snap, "poly-probed"); got == nil || got.State != "loading" || got.ConcurrencyProbing == nil || !*got.ConcurrencyProbing {
+			t.Fatalf("expected concurrency_probing to overlay state=loading, got %+v", got)
 		}
-	}))
-	defer server.Close()
-	defer closeProbeOnce.Do(func() { close(probeGate) })
+		select {
+		case <-warmupEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for prefix warm-up start")
+		}
+		// Refresh while Stage 1 is running must not cancel the job or start Stage 2 early.
+		library.Refresh(context.Background())
+		time.Sleep(40 * time.Millisecond)
+		if probeCalls.Load() != 0 {
+			t.Fatalf("probeCalls = %d while prefix warm-up was still gated, want 0", probeCalls.Load())
+		}
 
-	mPoly := model("poly-probed", "loaded")
-	mPoly["engine"] = "polystrata"
-	mPoly["concurrency"] = 2
-	mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/poly-probed"}
-	fake.write("status.json", status(mPoly))
-
-	var warmedCount atomic.Int32
-	record := &recorder{}
-	library := New(Options{
-		Tool:                &fake.tool,
-		Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
-		JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
-		ProbeCacheDirectory: t.TempDir(),
-		Publish:             record.publish,
-		RuntimeChanged:      record.runtimeChanged,
-		ProgressInterval:    time.Second,
-		WarmupPrefix: func(context.Context, PrefixWarmupTarget) (bool, error) {
-			warmedCount.Add(1)
-			return true, nil
-		},
+		releaseWarmup()
+		select {
+		case <-probeEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for concurrency probe after prefix warm-up")
+		}
+		waitFor(t, "post-load finishes with detected concurrency 2", func() bool {
+			row := modelState(record.last(), "poly-probed")
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil && row.Concurrency != nil && *row.Concurrency == 2
+		})
+		if warmedCount.Load() != 1 {
+			t.Fatalf("warmedCount = %d, want 1", warmedCount.Load())
+		}
 	})
-	t.Cleanup(library.Close)
-	library.prober.cfg.promptWords = 16
 
-	snap := library.Refresh(context.Background())
-	if got := modelState(snap, "poly-probed"); got == nil || got.State != "loading" || got.ConcurrencyProbing == nil || !*got.ConcurrencyProbing {
-		t.Fatalf("expected concurrency_probing to overlay state=loading, got %+v", got)
-	}
-	select {
-	case <-probeEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for concurrency probe request")
-	}
-	if warmedCount.Load() != 0 {
-		t.Fatalf("warmedCount = %d while concurrency probe still running, want 0", warmedCount.Load())
-	}
+	t.Run("continues to concurrency probe when warm-up errors", func(t *testing.T) {
+		fake := newFakeTool(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				time.Sleep(15 * time.Millisecond)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
 
-	closeProbeOnce.Do(func() { close(probeGate) })
-	waitFor(t, "warmup after concurrency probe finishes", func() bool {
-		return warmedCount.Load() == 1
+		mPoly := model("poly-err-probe", "loaded")
+		mPoly["engine"] = "polystrata"
+		mPoly["concurrency"] = 2
+		mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/poly-err-probe"}
+		fake.write("status.json", status(mPoly))
+
+		var warmupCalls atomic.Int32
+		record := &recorder{}
+		library := New(Options{
+			Tool:                &fake.tool,
+			Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+			JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
+			ProbeCacheDirectory: t.TempDir(),
+			Publish:             record.publish,
+			RuntimeChanged:      record.runtimeChanged,
+			ProgressInterval:    time.Hour,
+			WarmupPrefix: func(context.Context, PrefixWarmupTarget) (bool, error) {
+				warmupCalls.Add(1)
+				return false, errors.New("boom")
+			},
+		})
+		t.Cleanup(library.Close)
+		library.prober.cfg.promptWords = 16
+		library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+
+		library.Refresh(context.Background())
+		waitFor(t, "probe completes after warmup error", func() bool {
+			row := modelState(record.last(), "poly-err-probe")
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil && row.Concurrency != nil && *row.Concurrency == 2
+		})
+		if warmupCalls.Load() != 1 {
+			t.Fatalf("warmupCalls = %d, want 1", warmupCalls.Load())
+		}
+	})
+
+	t.Run("continues to concurrency probe when warm-up unready then retries warm-up once ready", func(t *testing.T) {
+		fake := newFakeTool(t)
+		var probeCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				probeCalls.Add(1)
+				time.Sleep(15 * time.Millisecond)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		mPoly := model("poly-unready-probe", "loaded")
+		mPoly["engine"] = "polystrata"
+		mPoly["concurrency"] = 2
+		mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/poly-unready-probe"}
+		fake.write("status.json", status(mPoly))
+
+		var warmupReady atomic.Bool
+		var warmupSuccesses atomic.Int32
+		record := &recorder{}
+		library := New(Options{
+			Tool:                &fake.tool,
+			Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+			JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
+			ProbeCacheDirectory: t.TempDir(),
+			Publish:             record.publish,
+			RuntimeChanged:      record.runtimeChanged,
+			ProgressInterval:    time.Hour,
+			WarmupPrefix: func(context.Context, PrefixWarmupTarget) (bool, error) {
+				if !warmupReady.Load() {
+					return false, nil
+				}
+				warmupSuccesses.Add(1)
+				return true, nil
+			},
+		})
+		t.Cleanup(library.Close)
+		library.prober.cfg.promptWords = 16
+		library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+
+		library.Refresh(context.Background())
+		waitFor(t, "probe completes while warmup unready", func() bool {
+			row := modelState(record.last(), "poly-unready-probe")
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil && row.Concurrency != nil && *row.Concurrency == 2
+		})
+		if warmupSuccesses.Load() != 0 {
+			t.Fatalf("warmupSuccesses = %d before ready, want 0", warmupSuccesses.Load())
+		}
+		probeCallsAfterFirstLoad := probeCalls.Load()
+
+		warmupReady.Store(true)
+		snap := library.Refresh(context.Background())
+		if got := modelState(snap, "poly-unready-probe"); got == nil || got.State != "loaded" || got.ConcurrencyProbing != nil {
+			t.Fatalf("snapshot during background warmup retry = %+v, want loaded without ConcurrencyProbing", got)
+		}
+		waitFor(t, "warmup succeeds after prerequisites become ready", func() bool {
+			library.mu.Lock()
+			defer library.mu.Unlock()
+			_, warmed := library.prefixWarmed["poly-unready-probe"]
+			return warmupSuccesses.Load() == 1 && len(library.postLoads) == 0 && warmed
+		})
+		if probeCalls.Load() != probeCallsAfterFirstLoad {
+			t.Fatalf("unexpected probe calls on background warmup retry: %d -> %d", probeCallsAfterFirstLoad, probeCalls.Load())
+		}
 	})
 }
 
@@ -372,11 +527,11 @@ func TestPrefixWarmupDoesNotSpinAfterErrorUntilReload(t *testing.T) {
 		library.mu.Lock()
 		defer library.mu.Unlock()
 		_, warmed := library.prefixWarmed["poly-err"]
-		return calls.Load() == 1 && len(library.prefixWarmups) == 0 && warmed
+		return calls.Load() == 1 && len(library.postLoads) == 0 && warmed
 	})
 	library.Refresh(context.Background())
 	library.mu.Lock()
-	inFlight := len(library.prefixWarmups)
+	inFlight := len(library.postLoads)
 	_, warmed := library.prefixWarmed["poly-err"]
 	library.mu.Unlock()
 	if inFlight != 0 || !warmed {

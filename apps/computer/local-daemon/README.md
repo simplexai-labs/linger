@@ -366,34 +366,39 @@ downloaded model that Run's Agent names.
   compatibly (unknown `engine` or out-of-range `concurrency` is omitted,
   `engine_label` is clipped) and sent only when `runner.welcome`'s
   `service_features` names `local_models_engine` (Computer 0.61.0 or later).
-  When `localmodels` reports a `loaded` model with configured
-  `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
-  (persisting only measured results atomically in `concurrency-probes.json`
-  under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, and tool version;
-  looking up deploy auth bearer tokens and endpoint model names in
-  `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
-  probing runs, the row is overlaid as `state: "loading"` with
-  `concurrency_probing: true` (sent only when `runner.welcome`'s
-  `service_features` names `local_models_concurrency_probe`, Computer 0.64.0
-  or later) and `EnsureLoaded` waits for probing to finish. A measured result
-  sets `concurrency` (`1` or `2`); transient probe errors or timeouts are not
-  cached, omit `concurrency` for that load so scheduling falls back to
-  adaptive limits, and retry on the next load. Models with omitted or `<= 1`
-  configured concurrency skip probing.
-  After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
-  `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
-  prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens a
-  temporary schema-only `computer` MCP server when computer UI tools are
+  When `localmodels` reports a `loaded` model, a single post-load calibrator
+  coordinates prefix warm-up first and concurrency probing second under one
+  lifecycle per model (`internal/localmodels/post_load.go`).
+  For PolyStrata models (`engine` `"polystrata"` or `"strata"`), Stage 1 runs
+  static prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens
+  a temporary schema-only `computer` MCP server when computer UI tools are
   enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
   to prefill and pin RAM-resident KV prefixes (`linger-meta` and
   `linger-alter-ego`, selecting compact or full instructions from the model's
   context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
-  4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
-  non-PolyStrata engines, defers cleanly when runtime prerequisites
-  (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
-  404 (unsupported), or failed warm-ups as settled so a failed attempt does not
-  retry until the model unloads and reloads.
+  4B-9B models). Warm-up skips non-PolyStrata engines, defers cleanly when
+  runtime prerequisites (`contentURL` or Pi installation) are not ready yet,
+  and marks completed, HTTP 404 (unsupported), or failed warm-ups as settled so
+  a failed attempt does not retry until the model unloads and reloads.
+  When configured `concurrency > 1`, Stage 2 runs a one-time loopback
+  concurrency probe after Stage 1 finishes (persisting measured results
+  atomically in `concurrency-probes.json` under the local models cache
+  directory, keyed by model ID, engine, engine label, pool, context tokens,
+  configured concurrency, and tool version; looking up deploy auth bearer
+  tokens and endpoint model names in `<LOCALMODELS_STATE>/library/models/*.json`
+  + `<deploy_dir>/api-key`). The probe uses equal-length, nonce-isolated,
+  decode-oriented prompts so prefix or conversation caching cannot distort
+  comparison against the single-request baseline. While Stage 2 probing is
+  pending, the row is overlaid as `state: "loading"` with
+  `concurrency_probing: true` (sent only when `runner.welcome`'s
+  `service_features` names `local_models_concurrency_probe`, Computer 0.64.0
+  or later) and `EnsureLoaded` waits for calibration to finish; warm-up-only
+  models keep `state: "loaded"`. A measured result sets `concurrency` (`1` or
+  `2`), including Phase 2 deadline expiration above threshold (`1`); baseline
+  timeouts, capped deadlines below threshold, and transport/HTTP errors are not
+  cached, omit `concurrency` for that load so scheduling falls back to
+  adaptive limits, and retry on the next load. Models with omitted or `<= 1`
+  configured concurrency skip probing.
   Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
   `requested_posture`, `effective_posture`, `degradation_reason`,
   `memory_pressure_warning`, `oom_retries`, `forced` on `LocalModel`, plus
