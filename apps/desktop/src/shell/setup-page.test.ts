@@ -2398,7 +2398,7 @@ describe("setup page model picker", () => {
   const option = (
     fields: Partial<SetupModelOption> & { library: string },
   ): SetupModelOption => ({
-    name: "Inkling 2 Mini",
+    name: "Inkling 2 Mini (UD-Q4_K_M)",
     publisher: "Thinking Machines",
     quant: "UD-Q4_K_M",
     family: "other",
@@ -2414,7 +2414,7 @@ describe("setup page model picker", () => {
     totalMemoryBytes: 36 * GB,
     availableMemoryBytes: 27 * GB,
     model: {
-      name: "Inkling 2 Mini",
+      name: "Inkling 2 Mini (UD-Q4_K_M)",
       library: "inkling-2-mini:UD-Q4_K_M",
       downloadBytes: 16 * GB,
       diskBytes: 17 * GB,
@@ -2430,6 +2430,7 @@ describe("setup page model picker", () => {
       }),
       option({
         library: "inkling-2-mini:IQ3_XXS",
+        name: "Inkling 2 Mini (IQ3_XXS)",
         quant: "IQ3_XXS",
         downloadBytes: 11 * GB,
         memoryBytes: 13 * GB,
@@ -2438,7 +2439,7 @@ describe("setup page model picker", () => {
       }),
       option({
         library: "spark-x2.6-4b-q4km:Q4_K_M",
-        name: "Spark X2.6 4B",
+        name: "Spark X2.6 4B (Q4_K_M)",
         publisher: "XHToken",
         featured: undefined,
         downloadBytes: 3 * GB,
@@ -2449,7 +2450,7 @@ describe("setup page model picker", () => {
       }),
       option({
         library: "qwen3.8-flash-next-iq2xs:IQ2_XS",
-        name: "Qwen 3.8 Flash Next",
+        name: "Qwen 3.8 Flash Next (IQ2_XS)",
         publisher: "Qwen",
         family: "qwen",
         featured: undefined,
@@ -2470,8 +2471,10 @@ describe("setup page model picker", () => {
   it("shows the kit's pick on the card with its estimates", async () => {
     await openPage(onMac(), "welcome");
     open("local");
-    // Two builds of one model: the build follows the name.
-    expect($("local-model-name").textContent).toBe("Inkling 2 Mini · Standard");
+    // Shows the kit's model name verbatim without synthesized suffixes.
+    expect($("local-model-name").textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_M)",
+    );
     // Who makes it, and nothing more: no parameter counts.
     expect($("local-model-sub").textContent).toBe("Thinking Machines");
     // Its maker's logo before the name, as on the Local models page.
@@ -2500,7 +2503,7 @@ describe("setup page model picker", () => {
       [...document.querySelectorAll("#local-model-memory .memkey > span")].map(
         (key) => key.textContent,
       ),
-    ).toEqual(["System & apps", "Inkling 2 Mini · Standard", "Free"]);
+    ).toEqual(["System & apps", "Inkling 2 Mini (UD-Q4_K_M)", "Free"]);
     expect($("model-change").hidden).toBe(false);
     expect($("model-sheet").hidden).toBe(true);
   });
@@ -2523,7 +2526,7 @@ describe("setup page model picker", () => {
     expect(best.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(best);
     expect(best.querySelector(".nm")!.textContent).toBe(
-      "Inkling 2 Mini · Standard",
+      "Inkling 2 Mini (UD-Q4_K_M)",
     );
     expect(best.querySelector(".tg")!.textContent).toBe("Thinking Machines");
     // Each row leads with its maker's logo: Inkling's, XHToken's for its
@@ -2544,8 +2547,8 @@ describe("setup page model picker", () => {
       "model-logo/qwen.svg",
     ]);
     expect(
-      [...rows].some((row) => /\d+(\.\d+)?B\b/.test(row.textContent ?? "")),
-    ).toBe(false);
+      [...rows].map((row) => row.querySelector(".tg")!.textContent),
+    ).toEqual(["Thinking Machines", "Thinking Machines", "XHToken", "Qwen"]);
     expect([...best.querySelectorAll(".mc")].map((c) => c.textContent)).toEqual(
       ["16.0 GB", "Best fit"],
     );
@@ -2554,7 +2557,7 @@ describe("setup page model picker", () => {
     ).toEqual(["≈ Sonnet 4.6", "~63 tok/s"]);
     expect(
       rowFor("inkling-2-mini:IQ3_XXS").querySelector(".nm")!.textContent,
-    ).toBe("Inkling 2 Mini · Compact");
+    ).toBe("Inkling 2 Mini (IQ3_XXS)");
     // Fastest only where the kit says so.
     expect(
       [...rowFor("spark-x2.6-4b-q4km:Q4_K_M").querySelectorAll(".mc")].map(
@@ -2630,7 +2633,7 @@ describe("setup page model picker", () => {
     $("model-change").click();
     rowFor("spark-x2.6-4b-q4km:Q4_K_M").click();
     await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
-    expect($("local-model-name").textContent).toBe("Spark X2.6 4B");
+    expect($("local-model-name").textContent).toBe("Spark X2.6 4B (Q4_K_M)");
     expect($("local-model-sub").textContent).toBe("XHToken");
     expect($("local-model-icon").dataset.brand).toBe("xhtoken");
     expect($("local-model-icon").dataset.fullBleed).toBe("false");
@@ -2689,6 +2692,41 @@ describe("setup page model picker", () => {
     open("local");
     expect($("model-change").hidden).toBe(true);
     expect($("local-model-name").textContent).toBe("qwen3-8b");
+  });
+
+  it("keeps duplicate kit-returned names verbatim without Standard or Compact labels", async () => {
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            option({
+              library: "inkling-2-mini:UD-Q4_K_M",
+              name: "Inkling 2 Mini",
+              downloadBytes: 16 * GB,
+              recommended: true,
+            }),
+            option({
+              library: "inkling-2-mini:IQ3_XXS",
+              name: "Inkling 2 Mini",
+              quant: "IQ3_XXS",
+              downloadBytes: 11 * GB,
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    expect($("local-model-name").textContent).toBe("Inkling 2 Mini");
+    expect($("local-model-key").textContent).toBe("Inkling 2 Mini");
+    $("model-change").click();
+    expect(
+      [...document.querySelectorAll("#model-list .mrow .nm")].map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["Inkling 2 Mini", "Inkling 2 Mini"]);
   });
 });
 
@@ -2861,7 +2899,7 @@ describe("setup page install location and free space", () => {
     path: "~/.linger",
     custom: false,
     freeBytes: 80 * GB,
-    minFreeBytes: 20 * GB,
+    minFreeBytes: 6 * GB,
   };
 
   const calm = () => {
@@ -2893,7 +2931,7 @@ describe("setup page install location and free space", () => {
         path: "/Volumes/Data/Linger",
         custom: true,
         freeBytes: 120 * GB,
-        minFreeBytes: 20 * GB,
+        minFreeBytes: 6 * GB,
       }),
     );
     calm();
@@ -2916,7 +2954,7 @@ describe("setup page install location and free space", () => {
           path: long,
           custom: true,
           freeBytes: 200 * GB,
-          minFreeBytes: 20 * GB,
+          minFreeBytes: 6 * GB,
         }),
         platform: "win32",
       },
@@ -2937,8 +2975,8 @@ describe("setup page install location and free space", () => {
     const low = {
       path: "C:\\Users\\demo\\.linger",
       custom: false,
-      freeBytes: 10 * GB,
-      minFreeBytes: 20 * GB,
+      freeBytes: 3 * GB,
+      minFreeBytes: 6 * GB,
     };
     const { run } = await openPage(withLocation(small, low), "welcome");
     open("byok");
@@ -2946,7 +2984,7 @@ describe("setup page install location and free space", () => {
     expect($("location-row").dataset.warn).toBe("true");
     expect($("location-path").textContent).toBe("C:\\Users\\demo\\.linger");
     expect($("location-sub").textContent).toBe(
-      "Needs 20 GB free; this disk has 10 GB.",
+      "Needs 6 GB free; this disk has 3 GB.",
     );
     type("byok-url", "https://api.example.com");
     type("byok-key", "sk-test");
@@ -2961,7 +2999,7 @@ describe("setup page install location and free space", () => {
     await openPage(withLocation(small, low), "welcome", "zh-CN");
     open("byok");
     expect($("location-sub").textContent).toBe(
-      fill(zhCN.setup.locationSpaceLow, { needed: "20", free: "10" }),
+      fill(zhCN.setup.locationSpaceLow, { needed: "6", free: "3" }),
     );
   });
 
@@ -2969,15 +3007,15 @@ describe("setup page install location and free space", () => {
     const roomForServices = {
       path: "~/.linger",
       custom: false,
-      freeBytes: 25 * GB,
-      minFreeBytes: 20 * GB,
+      freeBytes: 10 * GB,
+      minFreeBytes: 6 * GB,
     };
     await openPage(withLocation(capable, roomForServices), "welcome");
     open("local");
-    // 25 GB covers the 20 GB the services need, not 20 + 8 for the model.
+    // 10 GB covers the 6 GB the services need, not 6 + 8 for the model.
     expect($("location-row").hidden).toBe(false);
     expect($("location-sub").textContent).toBe(
-      "Needs 28 GB free; this disk has 25 GB.",
+      "Needs 14 GB free; this disk has 10 GB.",
     );
     expect(button("local-install").disabled).toBe(true);
 
@@ -2996,7 +3034,7 @@ describe("setup page install location and free space", () => {
     const { run, push } = await openPage(
       withLocation(capable, {
         ...roomy,
-        freeBytes: 5 * GB,
+        freeBytes: 2 * GB,
         error: errorMessage,
         rejectedPath: "/Volumes/ReadOnly/Linger",
       }),
@@ -3029,7 +3067,7 @@ describe("setup page install location and free space", () => {
         path: "/Volumes/Data/Linger",
         custom: true,
         freeBytes: 0,
-        minFreeBytes: 20 * GB,
+        minFreeBytes: 6 * GB,
       }),
       "welcome",
       "zh-CN",
@@ -3039,7 +3077,7 @@ describe("setup page install location and free space", () => {
     expect($("location-reset").hidden).toBe(false);
     expect($("location-reset").textContent).toBe(zhCN.setup.resetLocation);
     expect($("location-sub").textContent).toBe(
-      fill(zhCN.setup.locationSpaceLow, { needed: "20", free: "0" }),
+      fill(zhCN.setup.locationSpaceLow, { needed: "6", free: "0" }),
     );
   });
 
