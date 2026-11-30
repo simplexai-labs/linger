@@ -230,6 +230,26 @@ function errorEvent(text: string): ParsedErrorEvent | undefined {
   return undefined;
 }
 
+/**
+ * The kit's reason from a stderr-only failure: its last non-empty lines,
+ * redacted and capped, or undefined when stderr is silent. Kit failures can
+ * reach only stderr with empty stdout — most notably a runtime state file
+ * written from an elevated Windows shell, whose owner is the elevated
+ * token's BUILTIN\Administrators group while Linger.exe runs asInvoker as
+ * the interactive user, which the kit refuses as "Runtime state has a
+ * foreign or unreadable owner".
+ */
+export function kitStderrCause(stderr: string): string | undefined {
+  const tail = stderr
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(-3)
+    .join(" ");
+  // A traceback ends with its cause.
+  return line(tail, true);
+}
+
 export function localmodelsFailure(
   args: string[],
   result: { code: number; stdout: string; stderr: string },
@@ -238,16 +258,7 @@ export function localmodelsFailure(
   let cause = event?.message ? line(event.message) : undefined;
   if (!cause && event?.reason)
     cause = line(event.host ? `${event.host}: ${event.reason}` : event.reason);
-  if (!cause) {
-    const tail = result.stderr
-      .split("\n")
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .slice(-3)
-      .join(" ");
-    // A traceback ends with its cause.
-    cause = line(tail, true);
-  }
+  if (!cause) cause = kitStderrCause(result.stderr);
   // Byte progress repeats thousands of times and says nothing about the cause.
   const stdout = result.stdout
     .split("\n")

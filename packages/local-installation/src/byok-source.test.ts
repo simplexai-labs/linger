@@ -325,6 +325,122 @@ describe("BYOK localmodels integration", () => {
     });
   });
 
+  it("surfaces the kit's stderr reason when stdout is silent, keeping the generic copy only when stderr is empty", async () => {
+    // The kit writes this failure only to stderr with empty stdout: a
+    // runtime state file written from an elevated shell is owned by
+    // BUILTIN\Administrators, which the asInvoker app must refuse.
+    const stderr = "error: Runtime state has a foreign or unreadable owner\n";
+    const endpoint = {
+      baseUrl: "https://api.example.com",
+      path: "/v1",
+      endpoint: "/responses",
+      protocol: "openai-responses",
+      apiKey: "sk-list-secret",
+    } as const;
+    const config = { ...endpoint, modelId: "gpt-5.4" } as const;
+    const failure = { code: 1, stdout: "", stderr };
+    await expect(
+      checkByokEndpoint(
+        await makeHome(),
+        config,
+        new AbortController().signal,
+        { localmodels: async () => failure },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_CHECK_FAILED",
+      message: expect.stringContaining(
+        "Runtime state has a foreign or unreadable owner",
+      ),
+    });
+    await expect(
+      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+        localmodels: async () => failure,
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message: expect.stringContaining(
+        "Runtime state has a foreign or unreadable owner",
+      ),
+    });
+    await expect(
+      applyNativeSource(
+        await makeHome(),
+        "subscription",
+        "codex",
+        {
+          signal: new AbortController().signal,
+        },
+        {
+          localmodels: async () => failure,
+        },
+      ),
+    ).resolves.toMatchObject({
+      code: 1,
+      state: "failed",
+      message: expect.stringContaining(
+        "Runtime state has a foreign or unreadable owner",
+      ),
+      details: { code: "MODEL_SOURCE_FAILED" },
+    });
+
+    const silent = { code: 1, stdout: "", stderr: "" };
+    await expect(
+      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+        localmodels: async () => silent,
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message:
+        "Could not list the endpoint's models. Check the URL, API key and network.",
+    });
+    await expect(
+      applyNativeSource(
+        await makeHome(),
+        "subscription",
+        "codex",
+        {
+          signal: new AbortController().signal,
+        },
+        {
+          localmodels: async () => silent,
+        },
+      ),
+    ).resolves.toMatchObject({
+      message: "Could not set the model source. Retry setup.",
+      details: { code: "MODEL_SOURCE_FAILED" },
+    });
+  });
+
+  it("keeps the stdout error message ahead of stderr noise", async () => {
+    await expect(
+      listByokModels(
+        await makeHome(),
+        {
+          baseUrl: "https://open.bigmodel.cn",
+          path: "/api/paas/v4",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+        },
+        new AbortController().signal,
+        {
+          localmodels: async () => ({
+            code: 1,
+            stdout: JSON.stringify({
+              ok: false,
+              code: "BYOK_NOT_FOUND",
+              message:
+                "https://open.bigmodel.cn/api/paas/v4/models returned HTTP 404.",
+            }),
+            stderr: "warning: mirror probe delay\n",
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "BYOK_NOT_FOUND",
+      message: "https://open.bigmodel.cn/api/paas/v4/models returned HTTP 404.",
+    });
+  });
+
   it("reads the runtime environment overrides localmodels recorded", async () => {
     const home = await makeHome();
     const state = path.join(home, "runtime", "localmodels", "state");

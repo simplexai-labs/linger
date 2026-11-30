@@ -7,6 +7,7 @@ import {
   type ByokProtocol,
 } from "@linger/service-kit/byok-endpoint";
 import { atomicPrivate, readPrivate } from "./instance.js";
+import { kitStderrCause } from "./localmodels-failure.js";
 import {
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
@@ -221,11 +222,12 @@ function endpointFailure(
   parsed: Record<string, unknown> | undefined,
   fallback: string,
   fallbackCode: string,
+  stderr = "",
 ): Error {
   const message =
-    typeof parsed?.message === "string" && parsed.message
-      ? parsed.message
-      : fallback;
+    (typeof parsed?.message === "string" && parsed.message) ||
+    kitStderrCause(stderr) ||
+    fallback;
   const code = typeof parsed?.code === "string" ? parsed.code : fallbackCode;
   return Object.assign(new Error(message), { code });
 }
@@ -320,6 +322,7 @@ export async function checkByokEndpoint(
       parsed,
       "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
       "BYOK_CHECK_FAILED",
+      result.stderr,
     );
   return {
     ok: true,
@@ -359,6 +362,7 @@ export async function listByokModels(
       parsed,
       "Could not list the endpoint's models. Check the URL, API key and network.",
       "BYOK_MODELS_FAILED",
+      result.stderr,
     );
   const models: ByokModelListing["models"] = [];
   for (const row of parsed.models as unknown[]) {
@@ -598,8 +602,9 @@ function sourceApplyFailure(
   stdout: string,
   message: string,
   code: string,
+  stderr = "",
 ): InstallOutcome {
-  let detail = message;
+  let detail = kitStderrCause(stderr) ?? message;
   let detailCode = code;
   const errDoc = lastJsonObject(stdout);
   if (typeof errDoc?.message === "string" && errDoc.message)
@@ -768,6 +773,7 @@ export async function prepareByokRuntime(
       result.stdout,
       "BYOK gateway configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
+      result.stderr,
     );
   options.onEvent({
     kind: "stage",
@@ -816,6 +822,7 @@ export async function applyNativeSource(
         result.stdout,
         "Could not set the model source. Retry setup.",
         "MODEL_SOURCE_FAILED",
+        result.stderr,
       );
 }
 
@@ -962,6 +969,7 @@ export async function mountSavedByokSource(
         result.stdout,
         fallback,
         "BYOK_GATEWAY_FAILED",
+        result.stderr,
       );
   } catch (error) {
     options.signal.throwIfAborted();
