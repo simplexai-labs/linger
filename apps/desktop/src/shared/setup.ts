@@ -81,12 +81,13 @@ export interface SetupLocalServer {
   // (Windows): its code and reason, for the page to say what to do.
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself: checking the AI
-  // runtime did not finish in time, or the installer stopped answering
-  // while it ran or while the job ran.
+  // runtime did not finish in time, the installer stopped answering while it
+  // ran or while the job ran, or elevated Windows services blocked verification.
   readonly failure?:
     | "runtime_lookup_timed_out"
     | "runtime_lookup_unreachable"
-    | "installer_unreachable";
+    | "installer_unreachable"
+    | "elevated_native_services";
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left

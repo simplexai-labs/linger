@@ -93,6 +93,9 @@ vi.mock("./instance.js", async (original) => ({
   readPrivate: (file: string) => readFile(file, "utf8").catch(() => undefined),
 }));
 import {
+  assertWindowsRecordedServicesVerifiable,
+  NATIVE_PROCESS_IDENTITY_ELEVATED,
+  NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH,
   NATIVE_PROCESS_IDENTITY_UNVERIFIED,
   inspectNativeListeners,
   inspectNativeProcess,
@@ -862,4 +865,192 @@ test("stopNativeProcesses refreshes each subsequent service snapshot at deadline
     row(1, 0, 1, "wininit.exe"),
     row(20, 1, 999, "notepad.exe"),
   ]);
+});
+
+test("stopNativeProcess classifies birth-matched unreadable command line as an elevated process with service and PID", async () => {
+  await record("postgres", 73932);
+  host.processes.push(row(73932, 1, 100, ""), row(73933, 73932, 101, ""));
+
+  await expect(stopNativeProcess(root, "postgres")).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: "ELEVATED_PROCESS",
+    service: "postgres",
+    pid: 73932,
+    services: [{ name: "postgres", pid: 73932, causeCode: "ELEVATED_PROCESS" }],
+    message: expect.stringMatching(
+      /postgres \(PID 73932\).*identity cannot be verified.*elevated.*record retained/i,
+    ),
+  });
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([
+    "postgres.json",
+  ]);
+});
+
+test("stopNativeProcesses reports all elevated services together when unreadable command lines block batch stop", async () => {
+  const entries: Array<[NativeService, number, string]> = [
+    ["web", 100, "1".repeat(64)],
+    ["node-services", 200, "2".repeat(64)],
+    ["teamhub", 300, "3".repeat(64)],
+    ["livekit", 400, "4".repeat(64)],
+    ["postgres", 500, "5".repeat(64)],
+  ];
+  for (const [name, pid, key] of entries) {
+    await record(name, pid, key);
+    host.processes.push(row(pid, 1, 100, ""));
+  }
+
+  let caught: unknown;
+  try {
+    await stopNativeProcesses(
+      root,
+      entries.map(([name]) => name),
+    );
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(caught).toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: "ELEVATED_PROCESS",
+    service: "web",
+    pid: 100,
+    services: entries.map(([name, pid]) => ({
+      name,
+      pid,
+      causeCode: "ELEVATED_PROCESS",
+    })),
+  });
+  const message = (caught as Error).message;
+  for (const [name, pid] of entries) {
+    expect(message).toContain(`${name} (PID ${pid})`);
+  }
+  expect(message).not.toMatch(/run Linger once as Administrator/i);
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+});
+
+test("stopNativeProcess classifies readable mismatched lease separately from elevated process", async () => {
+  await record("web", 10);
+  host.processes.push(worker(10, "web", "c".repeat(64)));
+
+  let caught: unknown;
+  try {
+    await stopNativeProcess(root, "web");
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(caught).toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: "LEASE_MISMATCH",
+    service: "web",
+    pid: 10,
+    services: [{ name: "web", pid: 10, causeCode: "LEASE_MISMATCH" }],
+  });
+  expect((caught as Error).message).toMatch(
+    /web \(PID 10\).*identity cannot be verified.*lease.*record retained/i,
+  );
+  expect((caught as Error).message).not.toMatch(/elevated|administrator/i);
+  expect(host.ended).toEqual([]);
+});
+
+test("assertWindowsRecordedServicesVerifiable skips scans without records, clears exited or reused PIDs, retries transient empty rows, and fails fast on elevated services", async () => {
+  await assertWindowsRecordedServicesVerifiable(root);
+  expect(host.processScans).toBe(0);
+
+  // Exited service whose PID Windows reused for another process passes preflight.
+  await record("postgres", 73932);
+  host.processes.push(row(73932, 1, 999, "notepad.exe"));
+  await assertWindowsRecordedServicesVerifiable(root);
+  expect(host.processScans).toBe(1);
+
+  // A process exiting mid-CIM enumeration disappears on the retry snapshot.
+  host.processScans = 0;
+  host.processes = [row(1, 0, 1, "wininit.exe")];
+  host.snapshots = [
+    [row(1, 0, 1, "wininit.exe"), row(73932, 1, 100, "")],
+    [row(1, 0, 1, "wininit.exe")],
+  ];
+  await assertWindowsRecordedServicesVerifiable(root);
+  expect(host.processScans).toBe(2);
+
+  // Live elevated services with exact birth match and unreadable command line fail fast with all PIDs.
+  host.processScans = 0;
+  await record("livekit", 74000, "2".repeat(64));
+  host.processes = [
+    row(1, 0, 1, "wininit.exe"),
+    row(73932, 1, 100, ""),
+    row(74000, 1, 100, ""),
+  ];
+  await expect(
+    assertWindowsRecordedServicesVerifiable(root),
+  ).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+    service: "postgres",
+    pid: 73932,
+    services: [
+      {
+        name: "postgres",
+        pid: 73932,
+        causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+      },
+      {
+        name: "livekit",
+        pid: 74000,
+        causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+      },
+    ],
+  });
+  expect(host.processScans).toBe(2);
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(
+    (await readdir(path.join(root, "native", "processes"))).sort(),
+  ).toEqual(["livekit.json", "postgres.json"]);
+
+  // Verify readable lease mismatch still reports LEASE_MISMATCH cleanly.
+  host.processes = [
+    row(1, 0, 1, "wininit.exe"),
+    worker(73932, "postgres", "f".repeat(64)),
+  ];
+  await expect(
+    assertWindowsRecordedServicesVerifiable(root, ["postgres"]),
+  ).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH,
+    pid: 73932,
+  });
+});
+
+test("mixed LEASE_MISMATCH and ELEVATED_PROCESS batch attributes primary service and PID to the elevated entry", async () => {
+  await record("postgres", 100, "1".repeat(64));
+  await record("livekit", 200, "2".repeat(64));
+  host.processes.push(
+    worker(100, "postgres", "f".repeat(64)),
+    row(200, 1, 100, ""),
+  );
+
+  await expect(
+    assertWindowsRecordedServicesVerifiable(root, ["postgres", "livekit"]),
+  ).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+    service: "livekit",
+    pid: 200,
+    services: [
+      {
+        name: "postgres",
+        pid: 100,
+        causeCode: NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH,
+      },
+      {
+        name: "livekit",
+        pid: 200,
+        causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+      },
+    ],
+  });
 });

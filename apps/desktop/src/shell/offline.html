@@ -300,7 +300,13 @@
       } else if (local === "failed") {
         document.body.dataset.mode = "failed";
         $("title").textContent = t("failedTitle");
-        $("reason").textContent = params.get("failed");
+        const detail = params.get("failed");
+        $("reason").textContent =
+          params.get("failure") === "elevated_native_services"
+            ? detail
+              ? `${t("elevatedNativeServices")}\n${detail}`
+              : t("elevatedNativeServices")
+            : detail;
       } else if (!server) {
         document.body.dataset.mode = "setup";
         $("title").textContent = t("setupTitle");

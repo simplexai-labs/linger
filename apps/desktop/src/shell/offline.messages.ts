@@ -24,6 +24,8 @@ export const offlineMessages = defineMessages("offline", {
   startingTitle: "Starting Linger",
   starting: "Linger is starting on this computer. This takes about a minute.",
   failedTitle: "Linger couldn't start on this computer",
+  elevatedNativeServices:
+    "Linger's background services were started by an Administrator launch and can't be verified or stopped from a normal launch. Quit Linger, stop the elevated Linger service processes in Task Manager or an Administrator terminal, then reopen Linger normally.",
   setupTitle: "Connect to Linger",
   setup: "Enter your team's server address, then sign in.",
   backToSetup: "Back to Setup",

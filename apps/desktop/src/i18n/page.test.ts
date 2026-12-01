@@ -120,4 +120,37 @@ describe("localizePage", () => {
     expect(document.querySelector(".mark img")).not.toBeNull();
     expect(document.querySelector(".mark .badge")).toBeNull();
   });
+
+  it("renders localized elevated native service guidance alongside PID details on offline.html", () => {
+    const offline = readFileSync(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../shell/offline.html",
+      ),
+      "utf8",
+    );
+    const detail =
+      "Native postgres (PID 4242) process identity cannot be verified.";
+    for (const [language, expectedLead] of [
+      [
+        "en",
+        "Linger's background services were started by an Administrator launch and can't be verified or stopped from a normal launch. Quit Linger, stop the elevated Linger service processes in Task Manager or an Administrator terminal, then reopen Linger normally.",
+      ],
+      ["zh-CN", zhCN.offline.elevatedNativeServices],
+    ] as const) {
+      window.history.replaceState(
+        {},
+        "",
+        `/?failed=${encodeURIComponent(detail)}&failure=elevated_native_services`,
+      );
+      const html = localizePage(offline, runtime, offlineMessages, language);
+      document.documentElement.innerHTML = html;
+      const scripts = [...document.querySelectorAll("script:not([type])")];
+      for (const script of scripts) new Function(script.textContent!)();
+      expect(document.body.dataset.mode).toBe("failed");
+      expect(document.getElementById("reason")?.textContent).toBe(
+        `${expectedLead}\n${detail}`,
+      );
+    }
+  });
 });

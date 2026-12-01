@@ -367,7 +367,8 @@ export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 export type LocalServerFailure =
   | "runtime_lookup_timed_out"
   | "runtime_lookup_unreachable"
-  | "installer_unreachable";
+  | "installer_unreachable"
+  | "elevated_native_services";
 
 // What a running step still waits on once it has taken a while; the page
 // says so, since the bar does not move meanwhile.
@@ -4716,8 +4717,12 @@ export class LocalServerModule implements Module {
         total_ms: Date.now() - startedAt,
         error: this.#formatResumeError(message),
       });
-      this.#set("failed", message);
-      windows?.showStartFailed(message);
+      const failure = localServerFailure(
+        (error as { code?: unknown } | null)?.code,
+      );
+      this.#set("failed", message, undefined, failure);
+      if (failure) windows?.showStartFailed(message, failure);
+      else windows?.showStartFailed(message);
     } finally {
       this.#releaseBusy();
       this.#resuming = false;
@@ -5023,10 +5028,17 @@ export class LocalServerModule implements Module {
             ? RESUME_ACTIONS[code]
             : undefined;
       const notReady = localModelNotReadyMessage(reasons);
-      throw new Error(
-        [notReady, outcome.message || "The installation stopped", action]
-          .filter(Boolean)
-          .join(" "),
+      const failureCode = installJobFailureCode({
+        errorCode: typeof code === "string" ? code : undefined,
+        errorCauseCode: typeof causeCode === "string" ? causeCode : undefined,
+      });
+      throw Object.assign(
+        new Error(
+          [notReady, outcome.message || "The installation stopped", action]
+            .filter(Boolean)
+            .join(" "),
+        ),
+        { ...(failureCode ? { code: failureCode } : {}) },
       );
     }
     // The services run without the BYOK gateway; the Computer mounts it
@@ -5906,10 +5918,18 @@ const FAILURES: ReadonlySet<string> = new Set<LocalServerFailure>([
   "runtime_lookup_timed_out",
   "runtime_lookup_unreachable",
   "installer_unreachable",
+  "elevated_native_services",
 ]);
 const localServerFailure = (code: unknown): LocalServerFailure | undefined =>
   typeof code === "string" && FAILURES.has(code)
     ? (code as LocalServerFailure)
+    : undefined;
+const installJobFailureCode = (
+  job: Pick<Job, "errorCode" | "errorCauseCode">,
+): LocalServerFailure | undefined =>
+  job.errorCode === "NATIVE_PROCESS_IDENTITY_UNVERIFIED" &&
+  job.errorCauseCode === "ELEVATED_PROCESS"
+    ? "elevated_native_services"
     : undefined;
 
 const TRANSIENT_CODES = new Set([
@@ -6212,8 +6232,12 @@ export class InstallerApi {
           continue;
         }
       }
-      if (!["queued", "running"].includes(job.state))
-        throw new Error(formatInstallJobFailure(job));
+      if (!["queued", "running"].includes(job.state)) {
+        const failureCode = installJobFailureCode(job);
+        throw Object.assign(new Error(formatInstallJobFailure(job)), {
+          ...(failureCode ? { code: failureCode } : {}),
+        });
+      }
       await delay(pollDelayMs(pollStartedAt, this.#pollMs), undefined, {
         signal,
       });

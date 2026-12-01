@@ -19,6 +19,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { createSocket } from "node:dgram";
 import net from "node:net";
 import path from "node:path";
 import os from "node:os";
@@ -29,6 +30,7 @@ import {
   createVoiceToolsBackgroundLauncher,
   hasVoiceProviderKey,
   installNativeSource,
+  prepareNativeConfiguration,
   prepareVoiceToolsAndStartLiveKit,
   stopNativeSource,
 } from "./native-source.js";
@@ -83,8 +85,11 @@ import {
   writeResumeLocalModels,
 } from "./localmodels-tool.js";
 import {
+  assertWindowsRecordedServicesVerifiable,
   inspectNativeListeners,
   inspectNativeProcess,
+  NATIVE_PROCESS_IDENTITY_ELEVATED,
+  NATIVE_PROCESS_IDENTITY_UNVERIFIED,
   nativeConfigurationChanged,
   reclaimNativeOrphans,
   SERVICE_RESTART_POLICY,
@@ -140,6 +145,9 @@ vi.mock("./native-process.js", () => {
   const inspectNativeProcess = vi.fn();
   const stopNativeProcess = vi.fn();
   return {
+    assertWindowsRecordedServicesVerifiable: vi.fn(async () => undefined),
+    NATIVE_PROCESS_IDENTITY_UNVERIFIED: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+    NATIVE_PROCESS_IDENTITY_ELEVATED: "ELEVATED_PROCESS",
     inspectNativeProcess,
     inspectNativeProcesses: async (root: string, names: readonly string[]) =>
       Promise.all(names.map((name) => inspectNativeProcess(root, name))),
@@ -7247,4 +7255,212 @@ test("cross-version update passes reuseInstalledIfCompatible and lazy resolveEnv
   expect(vi.mocked(prepareRuntime).mock.calls[0]![1]).not.toHaveProperty(
     "reuseInstalled",
   );
+});
+
+test("installNativeSource fails fast before runtime or dependency prep when elevated Windows services block verification", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockClear();
+  vi.mocked(prepareNativeDependencies).mockClear();
+  vi.mocked(prepareNativeDatabase).mockClear();
+  vi.mocked(assertWindowsRecordedServicesVerifiable).mockRejectedValueOnce(
+    Object.assign(
+      new Error(
+        "Native postgres (PID 73932) process identity cannot be verified because its command line is unreadable (likely started by an elevated Administrator launch of Linger); identity record retained.",
+      ),
+      {
+        code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+        causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+        service: "postgres",
+        pid: 73932,
+        services: [
+          {
+            name: "postgres",
+            pid: 73932,
+            causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+          },
+          {
+            name: "livekit",
+            pid: 74000,
+            causeCode: "LEASE_MISMATCH",
+          },
+        ],
+      },
+    ),
+  );
+
+  const outcome = await installNativeSource({
+    ...f,
+    name: "native-flow-elevated-preflight",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  expect(outcome).toMatchObject({
+    code: 1,
+    state: "failed",
+    details: {
+      code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+      causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+      unverifiedServices: [
+        {
+          name: "postgres",
+          pid: 73932,
+          causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+        },
+        {
+          name: "livekit",
+          pid: 74000,
+          causeCode: "LEASE_MISMATCH",
+        },
+      ],
+      stage: "preflight",
+    },
+  });
+  expect(outcome.details).not.toHaveProperty("services");
+  expect(outcome.message).toContain("PID 73932");
+  expect(outcome.message).toContain("Data is retained.");
+  expect(outcome.message).not.toContain("Retry the installation.");
+  expect(vi.mocked(prepareRuntime)).not.toHaveBeenCalled();
+  expect(vi.mocked(prepareNativeDependencies)).not.toHaveBeenCalled();
+  expect(vi.mocked(prepareNativeDatabase)).not.toHaveBeenCalled();
+});
+
+test("elevated Windows service preflight leaves existing instance.json, livekit.env, and native.env untouched even when ports are bound", async () => {
+  const f = await fixture();
+  const actualLiveKit = await vi.importActual<
+    typeof import("./native-livekit.js")
+  >("./native-livekit.js");
+  vi.mocked(prepareLiveKitSettings).mockImplementation(
+    actualLiveKit.prepareLiveKitSettings,
+  );
+  vi.mocked(readLiveKitSettings).mockImplementation(
+    actualLiveKit.readLiveKitSettings,
+  );
+
+  const name = "native-flow-elevated-preserves-config";
+  const initial = await prepareNativeConfiguration(f.repo, {
+    home: f.home,
+    name,
+    externalComputer: true,
+  });
+  const root = initial.instance.root;
+  const ports = initial.instance.source!.ports;
+  const livekit = (await actualLiveKit.readLiveKitSettings(root))!;
+  expect(livekit).toBeDefined();
+
+  const instanceBefore = await readFile(
+    path.join(root, "instance.json"),
+    "utf8",
+  );
+  const livekitBefore = await readFile(path.join(root, "livekit.env"), "utf8");
+  const nativeBefore = await readFile(path.join(root, "native.env"), "utf8");
+
+  const closers: (() => Promise<void>)[] = [];
+  const bindPort = async (port: number, protocol: "tcp" | "udp" = "tcp") => {
+    for (const host of ["127.0.0.1", "::1"]) {
+      try {
+        if (protocol === "udp") {
+          const socket = createSocket(host === "::1" ? "udp6" : "udp4");
+          await new Promise<void>((resolve, reject) => {
+            socket.once("error", reject);
+            socket.bind(port, host, resolve);
+          });
+          closers.push(
+            () => new Promise<void>((resolve) => socket.close(() => resolve())),
+          );
+        } else {
+          const server = net.createServer((socket) => socket.end());
+          await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen({ port, host }, resolve);
+          });
+          closers.push(
+            () => new Promise<void>((resolve) => server.close(() => resolve())),
+          );
+        }
+        return;
+      } catch {
+        // Try the alternate loopback address family.
+      }
+    }
+    throw new Error(`Cannot bind test port ${port} (${protocol})`);
+  };
+
+  try {
+    // Simulate live elevated services holding their recorded ports while
+    // unelevated process inspection reports them as running: false.
+    await bindPort(ports.web);
+    await bindPort(ports.teamhub);
+    await bindPort(ports.postgres);
+    await bindPort(livekit.httpPort);
+    await bindPort(livekit.rtcPort, "udp");
+
+    vi.mocked(reclaimNativeOrphans).mockClear();
+    vi.mocked(prepareLiveKitSettings).mockClear();
+    vi.mocked(prepareRuntime).mockClear();
+    vi.mocked(prepareNativeDependencies).mockClear();
+    vi.mocked(prepareNativeDatabase).mockClear();
+    vi.mocked(assertWindowsRecordedServicesVerifiable).mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Native postgres (PID 73932) process identity cannot be verified because its command line is unreadable (likely started by an elevated Administrator launch of Linger); identity record retained.",
+        ),
+        {
+          code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+          causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+          service: "postgres",
+          pid: 73932,
+          services: [
+            {
+              name: "postgres",
+              pid: 73932,
+              causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+            },
+            {
+              name: "teamhub",
+              pid: 73933,
+              causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+            },
+          ],
+        },
+      ),
+    );
+
+    const outcome = await installNativeSource({
+      ...f,
+      name,
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    });
+
+    expect(outcome).toMatchObject({
+      code: 1,
+      state: "failed",
+      details: {
+        code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+        causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+        stage: "preflight",
+      },
+    });
+    expect(await readFile(path.join(root, "instance.json"), "utf8")).toBe(
+      instanceBefore,
+    );
+    expect(await readFile(path.join(root, "livekit.env"), "utf8")).toBe(
+      livekitBefore,
+    );
+    expect(await readFile(path.join(root, "native.env"), "utf8")).toBe(
+      nativeBefore,
+    );
+    expect(vi.mocked(reclaimNativeOrphans)).not.toHaveBeenCalled();
+    expect(vi.mocked(prepareLiveKitSettings)).not.toHaveBeenCalled();
+    expect(vi.mocked(prepareRuntime)).not.toHaveBeenCalled();
+    expect(vi.mocked(prepareNativeDependencies)).not.toHaveBeenCalled();
+    expect(vi.mocked(prepareNativeDatabase)).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all(closers.map((close) => close()));
+  }
 });

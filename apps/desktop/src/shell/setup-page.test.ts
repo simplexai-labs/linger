@@ -2305,6 +2305,31 @@ describe("setup page installing", () => {
       expect(shown).toEqual(["install-back", "report-issue"]);
     }
   });
+
+  it("explains elevated Windows native services in English and zh-CN alongside the service PID detail", async () => {
+    const detail =
+      "Native postgres (PID 73932) process identity cannot be verified because its command line is unreadable.";
+    for (const [language, headline] of [
+      [
+        "en",
+        "Linger's background services were started by an Administrator launch and can't be verified or stopped from a normal launch. Quit Linger, stop the elevated Linger service processes in Task Manager or an Administrator terminal, then reopen Linger normally.",
+      ],
+      ["zh-CN", zhCN.setup.elevatedNativeServices],
+    ] as const) {
+      const { push } = await openPage(
+        withLocal("installing"),
+        "installing",
+        language,
+      );
+      push(
+        withLocal("failed", {
+          message: detail,
+          failure: "elevated_native_services",
+        }),
+      );
+      expect($("installing-error").textContent).toBe(`${headline}\n${detail}`);
+    }
+  });
 });
 
 describe("setup page Report issue", () => {

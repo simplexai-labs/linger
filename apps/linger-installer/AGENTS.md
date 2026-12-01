@@ -98,11 +98,13 @@ loaded before quit, crash, reboot, or upgrade stop (without switching
 A failed installation records the stage that caused it, even when native
 checkout preparation and runtime setup ran in parallel. A BYOK mount failure
 belongs to runtime and keeps the redacted provider error in the job.
-A failed job's `errorCode` is the runtime's cause when it
-has one (`RUNTIME_PLAN_REFUSED`, a harness plan refused before anything
+A failed job's `errorCode` is the runtime's or native process identity cause
+when it has one (`RUNTIME_PLAN_REFUSED`, a harness plan refused before anything
 changed, such as an unusable `SIMPLEX_PI_PATH` or a Windows runtime root too
 long for Pi without long paths; `RUNTIME_ACTION_FAILED`;
-`RUNTIME_EXTENSIONS_FAILED`), otherwise `INSTALL_FAILED`. With
+`RUNTIME_EXTENSIONS_FAILED`; `NATIVE_PROCESS_IDENTITY_UNVERIFIED`, carrying
+`details.causeCode` such as `ELEVATED_PROCESS` as `errorCauseCode`), otherwise
+`INSTALL_FAILED`. With
 `--external-computer`, a successful outcome carries `runtime`, the same instance runtime as
 `GET /api/instances/{name}/runtime` (runtime and localmodels tool paths), so
 the desktop's Computer follows them. The HTTP lookup writes one JSON line to

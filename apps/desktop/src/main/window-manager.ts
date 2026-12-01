@@ -27,6 +27,7 @@ import {
   type TitlebarState,
 } from "../shared/shell.js";
 import { IPC } from "../shared/api.js";
+import type { LocalServerFailure } from "./local-server.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -787,17 +788,24 @@ export class WindowManagerModule implements Module {
   }
 
   // The services on this computer did not start; Try Again starts them again.
-  showStartFailed(reason: string): void {
-    this.#loadLocal("failed", reason);
+  showStartFailed(reason: string, failure?: LocalServerFailure): void {
+    this.#loadLocal("failed", reason, failure);
   }
 
-  #loadLocal(mode: "updating" | "starting" | "failed", value: string): void {
+  #loadLocal(
+    mode: "updating" | "starting" | "failed",
+    value: string,
+    failure?: LocalServerFailure,
+  ): void {
     this.#loadFailureSeq += 1;
     this.#pendingTargetOrigin = undefined;
     this.#showingShellPage = mode === "failed" ? "start-failed" : "starting";
     this.#loadFailed = mode === "failed";
     const url = new URL(`${OFFLINE_ORIGIN}/`);
     url.searchParams.set(mode, value);
+    if (mode === "failed" && failure) {
+      url.searchParams.set("failure", failure);
+    }
     // Send Diagnostics shows only while a diagnostics server is set up.
     if (
       mode === "failed" &&

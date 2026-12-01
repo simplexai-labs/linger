@@ -571,7 +571,19 @@ async function endUnreapedGroup(child: ChildProcess): Promise<void> {
 export const NATIVE_PROCESS_REPLACED = "NATIVE_PROCESS_REPLACED";
 export const NATIVE_PROCESS_IDENTITY_UNVERIFIED =
   "NATIVE_PROCESS_IDENTITY_UNVERIFIED";
+export const NATIVE_PROCESS_IDENTITY_ELEVATED = "ELEVATED_PROCESS";
+export const NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH = "LEASE_MISMATCH";
 export const NATIVE_PROCESS_SIGNAL_DENIED = "NATIVE_PROCESS_SIGNAL_DENIED";
+
+export type NativeProcessIdentityCause =
+  | typeof NATIVE_PROCESS_IDENTITY_ELEVATED
+  | typeof NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH;
+
+export interface UnverifiedNativeProcess {
+  readonly name: NativeService;
+  readonly pid: number;
+  readonly causeCode: NativeProcessIdentityCause;
+}
 
 async function signalLeasedProcess(
   name: NativeService,
@@ -892,6 +904,93 @@ function toError(error: unknown): Error {
     : new Error(String(error), { cause: error });
 }
 
+function windowsUnverifiedCause(
+  unverified: Pick<WindowsProcess, "command">,
+): NativeProcessIdentityCause {
+  return unverified.command === ""
+    ? NATIVE_PROCESS_IDENTITY_ELEVATED
+    : NATIVE_PROCESS_IDENTITY_LEASE_MISMATCH;
+}
+
+function windowsUnverifiedProcessError(
+  unverified: readonly UnverifiedNativeProcess[],
+): Error {
+  const first = unverified[0]!;
+  const elevated = unverified.filter(
+    (entry) => entry.causeCode === NATIVE_PROCESS_IDENTITY_ELEVATED,
+  );
+  const primary = elevated[0] ?? first;
+  const causeCode: NativeProcessIdentityCause = elevated.length
+    ? NATIVE_PROCESS_IDENTITY_ELEVATED
+    : first.causeCode;
+  let message: string;
+  if (elevated.length === 1) {
+    const target = elevated[0]!;
+    message = `Native ${target.name} (PID ${target.pid}) process identity cannot be verified because its command line is unreadable (it was likely started by an elevated Administrator launch of Linger); identity record retained. Quit Linger, stop the elevated ${target.name} process (PID ${target.pid}) in Task Manager or an Administrator terminal, then start Linger normally and try again.`;
+  } else if (elevated.length > 1) {
+    const summary = elevated
+      .map((entry) => `${entry.name} (PID ${entry.pid})`)
+      .join(", ");
+    message = `Native ${primary.name} (PID ${primary.pid}) process identity cannot be verified because its command line is unreadable (likely started by an elevated Administrator launch of Linger); identity record retained. Elevated services still running: ${summary}. Quit Linger, stop those processes in Task Manager or an Administrator terminal, then start Linger normally and try again.`;
+  } else {
+    message = `Native ${first.name} (PID ${first.pid}) process identity cannot be verified because the live process command line does not match the recorded lease; identity record retained.`;
+  }
+  return Object.assign(new Error(message), {
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    causeCode,
+    service: primary.name,
+    pid: primary.pid,
+    services: unverified.map(({ name, pid, causeCode: cause }) => ({
+      name,
+      pid,
+      causeCode: cause,
+    })),
+  });
+}
+
+/**
+ * Windows: verifies before a long installation pass begins that no recorded
+ * native service is still running with an unverifiable identity (such as one
+ * left behind by an earlier elevated Administrator launch). Skips enumeration
+ * when no records exist and never signals processes or modifies records.
+ */
+export async function assertWindowsRecordedServicesVerifiable(
+  root: string,
+  names: readonly NativeService[] = [
+    "postgres",
+    "livekit",
+    "teamhub",
+    "node-services",
+    "web",
+  ],
+): Promise<void> {
+  if (process.platform !== "win32") return;
+  const loaded: Array<{ name: NativeService; record: Lease }> = [];
+  for (const name of names) {
+    let record: Lease | undefined;
+    try {
+      record = await stored(root, name);
+    } catch {
+      // Corrupted or unreadable records follow the normal service lifecycle path.
+      continue;
+    }
+    if (record) loaded.push({ name, record });
+  }
+  if (!loaded.length) return;
+  const { inspected } = await readWindowsBatchSnapshot(loaded);
+  const unverified: UnverifiedNativeProcess[] = [];
+  for (const item of loaded) {
+    const entry = inspected.get(item)!.unverified;
+    if (!entry) continue;
+    unverified.push({
+      name: item.name,
+      pid: item.record.pid,
+      causeCode: windowsUnverifiedCause(entry),
+    });
+  }
+  if (unverified.length) throw windowsUnverifiedProcessError(unverified);
+}
+
 async function windowsStopSnapshot(
   name: NativeService,
   lease: string,
@@ -908,12 +1007,13 @@ async function windowsStopSnapshot(
   if (current.unverified?.command === "")
     current = inspectWindowsStopEntry(await windowsProcesses(), lease, record);
   if (current.unverified) {
-    throw Object.assign(
-      new Error(
-        `Native ${name} process identity cannot be verified; identity record retained.`,
-      ),
-      { code: NATIVE_PROCESS_IDENTITY_UNVERIFIED },
-    );
+    throw windowsUnverifiedProcessError([
+      {
+        name,
+        pid: record.pid,
+        causeCode: windowsUnverifiedCause(current.unverified),
+      },
+    ]);
   }
   return current;
 }
@@ -964,13 +1064,13 @@ interface WindowsBatchEntry {
   finishedAt?: number;
 }
 
-async function readWindowsBatchSnapshot(
-  active: readonly (WindowsBatchEntry & { record: Lease })[],
+async function readWindowsBatchSnapshot<T extends { record: Lease }>(
+  active: readonly T[],
 ): Promise<{
   snapshot: WindowsProcess[];
-  inspected: Map<WindowsBatchEntry, ReturnType<typeof inspectWindowsStopEntry>>;
+  inspected: Map<T, ReturnType<typeof inspectWindowsStopEntry>>;
 }> {
-  const retriedEmpty = new Set<WindowsBatchEntry>();
+  const retriedEmpty = new Set<T>();
   for (;;) {
     const snapshot = await windowsProcesses();
     const inspected = new Map(
@@ -1100,29 +1200,38 @@ async function stopWindowsBatch(
       // Truncate at the first service that fails identity verification so
       // earlier services finish and the error surfaces at that service; on
       // Pass 1 this leaves it and all downstream services untouched.
-      for (let index = 0; index < limit; index++) {
-        const entry = entries[index]!;
-        if (entry.done || !entry.record) continue;
+      for (let activeIndex = 0; activeIndex < active.length; activeIndex++) {
+        const entry = active[activeIndex]!;
         const result = inspected.get(entry)!;
         if (result.unverified) {
-          entry.error = Object.assign(
-            new Error(
-              `Native ${entry.name} process identity cannot be verified; identity record retained.`,
-            ),
-            { code: NATIVE_PROCESS_IDENTITY_UNVERIFIED },
-          );
+          const firstCause = windowsUnverifiedCause(result.unverified);
+          const blocked: UnverifiedNativeProcess[] = [
+            { name: entry.name, pid: entry.record.pid, causeCode: firstCause },
+          ];
+          if (firstCause === NATIVE_PROCESS_IDENTITY_ELEVATED) {
+            for (const other of active.slice(activeIndex + 1)) {
+              const otherResult = inspected.get(other);
+              if (otherResult?.unverified?.command === "") {
+                blocked.push({
+                  name: other.name,
+                  pid: other.record.pid,
+                  causeCode: NATIVE_PROCESS_IDENTITY_ELEVATED,
+                });
+              }
+            }
+          }
+          entry.error = windowsUnverifiedProcessError(blocked);
           entry.finishedAt = Date.now();
-          limit = index;
+          limit = entries.indexOf(entry);
           break;
         }
       }
 
       const cleared: Array<WindowsBatchEntry & { record: Lease }> = [];
-      for (const entry of entries.slice(0, limit)) {
-        if (entry.done || !entry.record) continue;
+      for (const entry of active) {
+        if (entries.indexOf(entry) >= limit) break;
         const result = inspected.get(entry)!;
-        if (!result.tree.length)
-          cleared.push(entry as WindowsBatchEntry & { record: Lease });
+        if (!result.tree.length) cleared.push(entry);
       }
 
       if (cleared.length) {

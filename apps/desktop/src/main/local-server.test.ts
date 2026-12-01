@@ -3047,6 +3047,50 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("maps elevated native service verification failures to elevated_native_services while keeping non-elevated mismatches unmapped", async () => {
+    const detail =
+      "Native postgres (PID 73932) process identity cannot be verified because its command line is unreadable; identity record retained.";
+    const elevated = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi([], {
+        state: "failed",
+        errorCode: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+        errorCauseCode: "ELEVATED_PROCESS",
+        message: detail,
+      }),
+    );
+    await elevated.host.start();
+    await expect(elevated.module.begin({ runtime: "pi" })).rejects.toThrow(
+      detail,
+    );
+    expect(elevated.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "elevated_native_services",
+      message: detail,
+    });
+    await elevated.host.stop("quit");
+
+    const leaseMismatch = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi([], {
+        state: "failed",
+        errorCode: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+        errorCauseCode: "LEASE_MISMATCH",
+        message: "Native web (PID 10) process identity cannot be verified.",
+      }),
+    );
+    await leaseMismatch.host.start();
+    await expect(leaseMismatch.module.begin({ runtime: "pi" })).rejects.toThrow(
+      "Native web (PID 10) process identity cannot be verified.",
+    );
+    expect(leaseMismatch.module.status().failure).toBeUndefined();
+    await leaseMismatch.host.stop("quit");
+  });
+
   it("reports a repairable setup or verification error without double periods for LOCAL_MODELS_RECOVERY_REQUIRED", () => {
     const formatted = formatInstallJobFailure({
       errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
@@ -5699,6 +5743,38 @@ describe("LocalServerModule after a restart", () => {
     );
     expect(f.showStartFailed).toHaveBeenCalledWith(
       "The local model's Pi can't load extensions, which every Linger run needs. The upstream tool could not verify the local stack binding. Try Again to apply the approved local model plan again, or Set Up Again to review a new plan or choose another AI runtime.",
+    );
+    await f.host.stop("quit");
+  });
+
+  it("maps elevated native service failures on resume to elevated_native_services", async () => {
+    const detail =
+      "Native postgres (PID 4242) process identity cannot be verified because its command line is unreadable (it was likely started by an elevated Administrator launch of Linger); identity record retained.";
+    const f = fixture({}, enrolled, (home) => {
+      record(home);
+      writeFileSync(
+        path.join(home, "resume-fails"),
+        JSON.stringify({
+          message: `${detail}\nData is retained.`,
+          details: {
+            code: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+            causeCode: "ELEVATED_PROCESS",
+          },
+        }),
+      );
+    });
+    await f.host.start();
+    await waitForInstaller(() =>
+      expect(f.module.status().phase).toBe("failed"),
+    );
+    expect(f.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "elevated_native_services",
+      message: `${detail}\nData is retained.`,
+    });
+    expect(f.showStartFailed).toHaveBeenCalledWith(
+      `${detail}\nData is retained.`,
+      "elevated_native_services",
     );
     await f.host.stop("quit");
   });

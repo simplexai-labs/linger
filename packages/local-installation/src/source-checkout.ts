@@ -19,6 +19,7 @@ import { readUserEnvironment } from "./user-environment.js";
 import { localAccountProvisioned } from "./account.js";
 import { latestLegacyBackup } from "./legacy-database.js";
 import {
+  assertWindowsRecordedServicesVerifiable,
   inspectNativeProcesses,
   reclaimNativeOrphans,
   type NativeService,
@@ -267,6 +268,10 @@ export async function prepareSourceConfiguration(
       throw new Error(
         "Instance is already bound to another release or checkout; select a new instance.",
       );
+    // Fail fast on Windows before port checks, orphan reclamation, or config
+    // writes when an earlier elevated launch left live services this launch
+    // cannot verify.
+    await assertWindowsRecordedServicesVerifiable(instance.root);
     // The ports every other instance of this home keeps, Native LiveKit's too.
     const reservedPorts = async () => {
       const reserved = new Set<number>([

@@ -534,6 +534,7 @@ test.each([
   ["RUNTIME_PLAN_REFUSED", "RUNTIME_PLAN_REFUSED"],
   ["RUNTIME_ACTION_FAILED", "RUNTIME_ACTION_FAILED"],
   ["RUNTIME_EXTENSIONS_FAILED", "RUNTIME_EXTENSIONS_FAILED"],
+  ["NATIVE_PROCESS_IDENTITY_UNVERIFIED", "NATIVE_PROCESS_IDENTITY_UNVERIFIED"],
   ["NATIVE_SOURCE_INSTALLATION_FAILED", "INSTALL_FAILED"],
 ])(
   "a failed installation with runtime cause %s reports it as %s",
@@ -549,6 +550,66 @@ test.each([
     expect(jobs.get(job.id)).toMatchObject({ state: "failed", errorCode });
   },
 );
+
+test("a failed installation with elevated native services preserves errorCode and errorCauseCode without corrupting job.services", async () => {
+  const { jobs } = await setup(async () => ({
+    code: 1,
+    state: "failed",
+    message:
+      "Native postgres (PID 73932) process identity cannot be verified because its command line is unreadable.",
+    details: {
+      code: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+      causeCode: "ELEVATED_PROCESS",
+      unverifiedServices: [
+        { name: "postgres", pid: 73932, causeCode: "ELEVATED_PROCESS" },
+      ],
+      stage: "preflight",
+    },
+  }));
+  const job = await jobs.start({ instance: "default" });
+  await jobs.wait(job.id);
+  const completed = jobs.get(job.id);
+  expect(completed).toMatchObject({
+    state: "failed",
+    errorCode: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+    errorCauseCode: "ELEVATED_PROCESS",
+  });
+  expect(completed?.services).toBeUndefined();
+});
+
+test("JobManager ignores malformed details.services entries and maps valid ServiceStatus entries", async () => {
+  const { jobs: malformedJobs } = await setup(async () => ({
+    code: 1,
+    state: "failed",
+    message: "Identity verification failed.",
+    details: {
+      code: "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
+      causeCode: "ELEVATED_PROCESS",
+      services: [{ name: "postgres", pid: 73932 }],
+      stage: "preflight",
+    },
+  }));
+  const badJob = await malformedJobs.start({ instance: "default" });
+  await malformedJobs.wait(badJob.id);
+  expect(malformedJobs.get(badJob.id)?.services).toBeUndefined();
+
+  const { jobs: validJobs } = await setup(async () => ({
+    code: 0,
+    state: "ready",
+    message: "Ready",
+    details: {
+      services: [
+        { service: "teamhub", ready: true },
+        { name: "not-a-service-status", pid: 123 },
+      ],
+    },
+  }));
+  const goodJob = await validJobs.start({ instance: "default" });
+  await validJobs.wait(goodJob.id);
+  expect(validJobs.get(goodJob.id)?.services).toEqual([
+    { service: "teamhub", ready: true },
+  ]);
+});
 
 test("a runtime failure stays on the persisted job after checkout cleanup logs", async () => {
   const { jobs, dir } = await setup(async (_input, _signal, emit) => {

@@ -527,7 +527,11 @@ Gateway and runs Agents. The daemon exits with the app.
   start or couldn't be verified and ends with
   `Details (<errorCauseCode>): <job message>`, which carries the localmodels
   tool's own reason; only `INSUFFICIENT_VRAM` (or `VRAM_INSUFFICIENT`) blames
-  GPU memory. While installing or resuming, `LocalServer`
+  GPU memory. When an install or resume fails with
+  `NATIVE_PROCESS_IDENTITY_UNVERIFIED` and `ELEVATED_PROCESS`, `LocalServer`
+  maps the structured failure to `elevated_native_services` so setup and the
+  start-failed offline page show localized recovery guidance alongside the
+  service and PID details. While installing or resuming, `LocalServer`
   emits `local-server.busy` so `PowerGuard` keeps the system from suspending
   mid-download without toggling the saved `preventSleep` preference. An install that stopped
   before the computer enrolled is not resumed: setup shows again and Install

@@ -479,9 +479,18 @@ program name alone, and never the installer or what started it. If the
 recorded PID and creation time still exist but the command line is missing,
 stop checks a fresh process listing: CIM can report that incomplete row once
 for an exiting process. If the same process remains without a matching lease,
-stop fails without signalling it and keeps the record. A start cannot replace
-it, and a PID reused by another process does not prevent discarding a stale
-record. Readiness on Windows also needs each
+stop fails with `NATIVE_PROCESS_IDENTITY_UNVERIFIED` without signalling it and
+keeps the record, classifying a persistent unreadable command line as
+`causeCode: "ELEVATED_PROCESS"` (listing all affected services and PIDs across a
+batch) and a readable mismatched command line as `causeCode: "LEASE_MISMATCH"`.
+`prepareSourceConfiguration` checks recorded services with
+`assertWindowsRecordedServicesVerifiable` at the start of its instance lock so
+an unelevated run fails fast in `preflight` before checking ports, rewriting
+`instance.json`, `livekit.env`, or `native.env`, or preparing runtimes and
+tools, and `installNativeSource` carries `details.code`, `details.causeCode`,
+and `details.unverifiedServices`. A start
+cannot replace an unverified process, and a PID reused by another process does
+not prevent discarding a stale record. Readiness on Windows also needs each
 port's listener inside that service's tree: an
 earlier release's TeamHub or web still on the port would otherwise pass the
 health check for a service that could not bind, and a port held by another

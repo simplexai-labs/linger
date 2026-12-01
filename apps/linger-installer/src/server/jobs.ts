@@ -465,7 +465,7 @@ export class JobManager {
       if (outcome?.details && typeof outcome.details === "object") {
         const details = outcome.details as {
           origin?: string;
-          services?: Job["services"];
+          services?: unknown;
           computer?: Job["computer"];
           knowledge?: string;
           code?: unknown;
@@ -499,6 +499,7 @@ export class JobManager {
               "RUNTIME_PLAN_REFUSED",
               "RUNTIME_ACTION_FAILED",
               "RUNTIME_EXTENSIONS_FAILED",
+              "NATIVE_PROCESS_IDENTITY_UNVERIFIED",
             ].includes(String(details.code)))
         ) {
           record.job.errorCode = String(details.code);
@@ -536,11 +537,25 @@ export class JobManager {
           };
         }
         if (details.origin) record.job.origin = details.origin;
-        if (details.services)
-          record.job.services = details.services.map((item) => ({
-            service: item.service,
-            ready: item.ready,
-          }));
+        if (Array.isArray(details.services)) {
+          const services = details.services.flatMap((item) => {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              typeof (item as { service?: unknown }).service !== "string" ||
+              typeof (item as { ready?: unknown }).ready !== "boolean"
+            ) {
+              return [];
+            }
+            return [
+              {
+                service: (item as { service: string }).service,
+                ready: (item as { ready: boolean }).ready,
+              },
+            ];
+          });
+          if (services.length) record.job.services = services;
+        }
         if (details.computer)
           record.job.computer = publicComputer({
             ...details.computer,

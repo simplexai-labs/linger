@@ -234,6 +234,8 @@ export const setupMessages = defineMessages("setup", {
   runtimeLookupTimedOut: "Checking the AI runtime took too long.",
   runtimeLookupUnreachable: "Lost the connection to the installer.",
   installerUnreachable: "Couldn't reconnect to the installation.",
+  elevatedNativeServices:
+    "Linger's background services were started by an Administrator launch and can't be verified or stopped from a normal launch. Quit Linger, stop the elevated Linger service processes in Task Manager or an Administrator terminal, then reopen Linger normally.",
   backToChoices: "Back to choices",
   reportIssue: "Report issue",
   showLogs: "Show Logs",

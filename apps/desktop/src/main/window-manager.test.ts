@@ -554,6 +554,11 @@ describe("WindowManagerModule", () => {
       "app://offline/?failed=broken",
     );
 
+    manager.showStartFailed("PID 4242", "elevated_native_services");
+    expect(content.loadURL).toHaveBeenLastCalledWith(
+      "app://offline/?failed=PID+4242&failure=elevated_native_services",
+    );
+
     manager.loadServer("retry");
     expect(content.loadURL).toHaveBeenLastCalledWith(remote);
     await host.stop("quit");

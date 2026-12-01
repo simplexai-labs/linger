@@ -1071,6 +1071,7 @@
         color: var(--error);
         font-size: 12px;
         text-align: left;
+        white-space: pre-line;
         user-select: text;
         -webkit-user-select: text;
       }
@@ -4557,7 +4558,11 @@
             ? t("runtimeLookupUnreachable")
             : local.failure === "installer_unreachable"
               ? t("installerUnreachable")
-              : local.message;
+              : local.failure === "elevated_native_services"
+                ? local.message
+                  ? `${t("elevatedNativeServices")}\n${local.message}`
+                  : t("elevatedNativeServices")
+                : local.message;
       // What step 1 offers first: the local model when the localmodels tool
       // picked it for this computer and no subscription runtime is signed
       // in already; else the subscription, also while the check runs. BYOK

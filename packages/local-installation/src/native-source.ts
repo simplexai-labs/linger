@@ -51,6 +51,8 @@ import {
   inspectNativeListeners,
   inspectNativeProcess,
   inspectNativeProcesses,
+  NATIVE_PROCESS_IDENTITY_ELEVATED,
+  NATIVE_PROCESS_IDENTITY_UNVERIFIED,
   nativeConfigurationChanged,
   reclaimNativeOrphans,
   SERVICE_RESTART_POLICY,
@@ -2661,6 +2663,7 @@ async function runNativeSource(
   } catch (error) {
     const interrupted = options.signal.aborted;
     const versionFailure = runtimeVersionFailure(error);
+    const identityFailure = nativeProcessIdentityFailure(error);
     // An abort nobody asked for has no cause of its own to show; name the
     // step instead of the bare "This operation was aborted".
     const unexplained =
@@ -2685,12 +2688,25 @@ async function runNativeSource(
         }\n`,
       });
     emit({ kind: "stage", stage, state: "failed", message: detail });
+    const footer =
+      identityFailure?.causeCode === NATIVE_PROCESS_IDENTITY_ELEVATED
+        ? "Data is retained."
+        : "Data is retained. Retry the installation.";
     return {
       code: interrupted ? 130 : 1,
       state: interrupted ? "cancelled" : "failed",
-      message: `${detail}\nData is retained. Retry the installation.`,
+      message: `${detail}\n${footer}`,
       details: {
-        code: versionFailure?.code ?? "NATIVE_SOURCE_INSTALLATION_FAILED",
+        code:
+          versionFailure?.code ??
+          identityFailure?.code ??
+          "NATIVE_SOURCE_INSTALLATION_FAILED",
+        ...(identityFailure?.causeCode
+          ? { causeCode: identityFailure.causeCode }
+          : {}),
+        ...(identityFailure?.unverifiedServices
+          ? { unverifiedServices: identityFailure.unverifiedServices }
+          : {}),
         stage,
         ...(instance ? { origin: instance.origin } : {}),
       },
@@ -2698,6 +2714,58 @@ async function runNativeSource(
   } finally {
     output.flush();
   }
+}
+
+function nativeProcessIdentityFailure(error: unknown):
+  | {
+      readonly code: typeof NATIVE_PROCESS_IDENTITY_UNVERIFIED;
+      readonly causeCode?: string;
+      readonly unverifiedServices?: Array<{
+        readonly name: string;
+        readonly pid: number;
+        readonly causeCode?: string;
+      }>;
+    }
+  | undefined {
+  if (
+    !error ||
+    typeof error !== "object" ||
+    (error as { code?: unknown }).code !== NATIVE_PROCESS_IDENTITY_UNVERIFIED
+  ) {
+    return undefined;
+  }
+  const fields = error as { causeCode?: unknown; services?: unknown };
+  const causeCode =
+    typeof fields.causeCode === "string" && fields.causeCode
+      ? fields.causeCode
+      : undefined;
+  const unverifiedServices = Array.isArray(fields.services)
+    ? fields.services.flatMap((entry) => {
+        if (
+          !entry ||
+          typeof entry !== "object" ||
+          typeof (entry as { name?: unknown }).name !== "string" ||
+          typeof (entry as { pid?: unknown }).pid !== "number"
+        ) {
+          return [];
+        }
+        const entryCause = (entry as { causeCode?: unknown }).causeCode;
+        return [
+          {
+            name: (entry as { name: string }).name,
+            pid: (entry as { pid: number }).pid,
+            ...(typeof entryCause === "string" && entryCause
+              ? { causeCode: entryCause }
+              : {}),
+          },
+        ];
+      })
+    : undefined;
+  return {
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    ...(causeCode ? { causeCode } : {}),
+    ...(unverifiedServices?.length ? { unverifiedServices } : {}),
+  };
 }
 /**
  * Ends the processes of this instance an earlier run lost track of (an
@@ -2781,7 +2849,12 @@ export async function stopNativeSource(
         });
       } catch (error) {
         if (!failedService) throw error;
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const fields = error as {
+          code?: unknown;
+          causeCode?: unknown;
+          pid?: unknown;
+          services?: unknown;
+        } | null;
         throw Object.assign(
           new Error(
             error instanceof Error
@@ -2790,8 +2863,18 @@ export async function stopNativeSource(
             { cause: error },
           ),
           {
-            code: code ?? NATIVE_SERVICE_STOP_FAILED,
+            code:
+              typeof fields?.code === "string"
+                ? fields.code
+                : NATIVE_SERVICE_STOP_FAILED,
             nativeService: failedService,
+            ...(typeof fields?.causeCode === "string"
+              ? { causeCode: fields.causeCode }
+              : {}),
+            ...(typeof fields?.pid === "number" ? { pid: fields.pid } : {}),
+            ...(Array.isArray(fields?.services)
+              ? { services: fields.services }
+              : {}),
           },
         );
       }
