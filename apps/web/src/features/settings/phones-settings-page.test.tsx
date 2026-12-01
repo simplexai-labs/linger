@@ -309,4 +309,73 @@ describe("Settings › Phones", () => {
       await within(list).findByText("203.0.113.7:7787"),
     ).toBeInTheDocument();
   });
+
+  it("shows coming soon without querying mobile APIs when mobile_enabled is false", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/session", () => ({
+      account_id: runtime.seed.identity.account.id,
+      created_at: "2026-10-15T00:00:00Z",
+      expires_at: "2026-10-16T00:00:00Z",
+      id: "session-test",
+      identity: runtime.seed.identity,
+      mobile_enabled: false,
+    }));
+    const listPhones = vi.fn(() => ({ items: [] }));
+    const listRelays = vi.fn(() => ({
+      items: officialNodes,
+      links_off: false,
+    }));
+    runtime.server.on("GET", "/v0/me/phones", listPhones);
+    runtime.server.on("GET", "/v0/mobile/relays", listRelays);
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <PhonesSettingsPage />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Relay nodes" })).toBeNull();
+    expect(listPhones).not.toHaveBeenCalled();
+    expect(listRelays).not.toHaveBeenCalled();
+  });
+
+  it("falls back to coming soon when /v0/me/phones answers MOBILE_NOT_AVAILABLE", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/me/phones", () =>
+      teamHubErrorResponse(
+        503,
+        "MOBILE_NOT_AVAILABLE",
+        "Mobile app support is not enabled on this deployment",
+      ),
+    );
+    const listRelays = vi.fn(() => ({
+      items: officialNodes,
+      links_off: false,
+    }));
+    runtime.server.on("GET", "/v0/mobile/relays", listRelays);
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <PhonesSettingsPage />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
+    expect(listRelays).not.toHaveBeenCalled();
+  });
 });

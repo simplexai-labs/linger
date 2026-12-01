@@ -177,6 +177,7 @@ type App struct {
 	collaboration                  *collaboration.Service
 	sessions                       *account.Sessions
 	pairedPhones                   *pairedphone.Service
+	mobileEnabled                  bool
 	mobileGateway                  *mobilegateway.Gateway
 	mobileRelays                   *mobilerelay.Service
 	mobileRelayEnvironment         string

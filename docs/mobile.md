@@ -11,6 +11,14 @@ also runs the Push Service, which holds the push provider credentials.
 Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
 `docs/adr/0005`.
 
+## Feature flag
+
+Mobile support is gated by `TEAMHUB_MOBILE_ENABLED` (default `false`). When off,
+TeamHub starts no Mobile Gateway LAN listener, opens no Relay links, registers
+no mobile push worker, reports `mobile_enabled: false` on `GET /v0/session`, and
+answers `503 MOBILE_NOT_AVAILABLE` on `/v0/me/phone*` and `/v0/mobile/relays*`.
+Web/Desktop Settings › Phones renders a Coming soon placeholder until enabled.
+
 ## Parts
 
 | Part                   | Where                                                                                   | Owns                                                                                                                                            |

@@ -151,6 +151,8 @@ type PermissionReviewConfig struct {
 // VoiceConfig configures voice media.
 // MobileConfig configures the Mobile Gateway that Paired Phones reach.
 type MobileConfig struct {
+	// Enabled is TEAMHUB_MOBILE_ENABLED; unset or empty keeps mobile support off.
+	Enabled bool
 	// StaticKeySecret is the computer's X25519 private key, derived from
 	// LINGER_SECRET_SEED; the Gateway is off without it.
 	StaticKeySecret []byte
@@ -219,6 +221,9 @@ func Load() (Config, error) {
 	cfg := Default()
 	applyEnvironment(&cfg)
 	if err := applyPermissionReview(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := applyMobileEnabled(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := applyVoiceMedia(&cfg); err != nil {
@@ -545,6 +550,21 @@ func applyPermissionReview(cfg *Config) error {
 		return errors.New("TEAMHUB_PERMISSION_REVIEW must be true or false")
 	}
 	cfg.PermissionReview.Enabled = enabled
+	return nil
+}
+
+// applyMobileEnabled reads TEAMHUB_MOBILE_ENABLED; unset or empty keeps mobile
+// support off.
+func applyMobileEnabled(cfg *Config) error {
+	value := strings.TrimSpace(os.Getenv("TEAMHUB_MOBILE_ENABLED"))
+	if value == "" {
+		return nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return errors.New("TEAMHUB_MOBILE_ENABLED must be true or false")
+	}
+	cfg.Mobile.Enabled = enabled
 	return nil
 }
 

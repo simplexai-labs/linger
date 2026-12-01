@@ -13,6 +13,8 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusDot } from "@/features/local-computer/computer-row";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
+import { teamHubSessionQueryOptions } from "@/features/rooms/room-queries";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
@@ -37,7 +39,13 @@ export function PhonesSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const phones = useQuery(pairedPhonesQueryOptions(client));
+  const session = useQuery(teamHubSessionQueryOptions(client));
+  const mobileEnabled =
+    session.data !== undefined && session.data.mobile_enabled !== false;
+  const phones = useQuery({
+    ...pairedPhonesQueryOptions(client),
+    enabled: mobileEnabled,
+  });
   const [pairing, setPairing] = useState(false);
   const [removing, setRemoving] = useState<PairedPhone>();
   const [pairedName, setPairedName] = useState<string>();
@@ -47,6 +55,54 @@ export function PhonesSettingsPage() {
     const timer = window.setTimeout(() => setPairedName(undefined), toastMs);
     return () => window.clearTimeout(timer);
   }, [pairedName]);
+
+  const mobileDisabled =
+    session.data?.mobile_enabled === false ||
+    (phones.isError &&
+      phones.error instanceof TeamHubError &&
+      phones.error.code === "MOBILE_NOT_AVAILABLE");
+
+  if (session.isPending) {
+    return (
+      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
+        <SettingsPageHeading title={t(settingsMessages.phones)} />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
+  }
+
+  if (session.isError) {
+    return (
+      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
+        <SettingsPageHeading title={t(settingsMessages.phones)} />
+        <div className="flex flex-col items-start gap-3">
+          <FormFeedback tone="danger">{session.error.message}</FormFeedback>
+          <Button onClick={() => void session.refetch()}>
+            {t(commonMessages.retry)}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (mobileDisabled) {
+    return (
+      <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
+        <SettingsPageHeading title={t(settingsMessages.phones)} />
+        <section className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-background px-6 py-12 text-center">
+          <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+            <Icon icon={SmartPhone01Icon} size={20} />
+          </span>
+          <h2 className="text-sm font-medium text-foreground">
+            {t(m.comingSoonTitle)}
+          </h2>
+          <p className="max-w-md text-sm text-muted-foreground">
+            {t(m.comingSoonDescription)}
+          </p>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">

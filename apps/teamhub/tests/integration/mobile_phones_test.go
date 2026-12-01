@@ -200,7 +200,7 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	settings := config.ForTest()
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
-	settings.Mobile = config.MobileConfig{StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
+	settings.Mobile = config.MobileConfig{Enabled: true, StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
 	env := newPersistentSessionEnvWithConfig(t, settings)
 	alice := env.login("alice", alicePassword)
 
@@ -333,5 +333,42 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	again := dialMobilePhone(t, code.LAN[0], hostKey, static, map[string]any{"type": "resume"})
 	if again.hello["code"] != "PHONE_REMOVED" {
 		t.Fatalf("removed phone resume = %v", again.hello)
+	}
+}
+
+func TestMobileDisabledBlocksEndpointsAndReportsSessionFlag(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	settings := config.ForTest()
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	settings.Mobile = config.MobileConfig{Enabled: false, StaticKeySecret: secret, LANAddress: "127.0.0.1:0", PushServiceURL: "https://push.example.com"}
+	env := newPersistentSessionEnvWithConfig(t, settings)
+	alice := env.login("alice", alicePassword)
+
+	status, _, body := env.request(alice, http.MethodGet, "/v0/session", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /v0/session status=%d body=%s", status, body)
+	}
+	var session struct {
+		MobileEnabled *bool `json:"mobile_enabled"`
+	}
+	decode(t, body, &session)
+	if session.MobileEnabled == nil || *session.MobileEnabled {
+		t.Fatalf("session.mobile_enabled = %v, want false", session.MobileEnabled)
+	}
+
+	checks := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v0/me/phone-pairings"},
+		{http.MethodGet, "/v0/me/phones"},
+		{http.MethodGet, "/v0/mobile/relays"},
+	}
+	for _, check := range checks {
+		status, _, body := env.request(alice, check.method, check.path, nil, "")
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "MOBILE_NOT_AVAILABLE") {
+			t.Fatalf("%s %s = %d %s, want 503 MOBILE_NOT_AVAILABLE", check.method, check.path, status, body)
+		}
 	}
 }

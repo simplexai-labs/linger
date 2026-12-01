@@ -910,6 +910,8 @@
     "microphoneOtherTab": "麦克风正在另一个标签页中使用"
   },
   "phones": {
+    "comingSoonTitle": "手机版即将推出",
+    "comingSoonDescription": "Linger 手机端尚未公开发布。上线后，你可以在这里扫码配对手机。",
     "pairPhone": "配对手机",
     "listLabel": "已配对的手机",
     "empty": "还没有手机。",

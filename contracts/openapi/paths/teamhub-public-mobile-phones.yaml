@@ -5,8 +5,8 @@ phonePairings:
     summary: Create a one-time code a Mobile App scans to pair with this computer.
     description: >-
       The invite inside the code works once and for ten minutes. Answers 503
-      MOBILE_UNAVAILABLE when the deployment has no secret seed, so it has no
-      computer key.
+      MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503
+      MOBILE_UNAVAILABLE when enabled without a secret seed.
     responses:
       "201":
         description: Pairing code created.
@@ -21,7 +21,7 @@ phonePairings:
       "403":
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
       "503":
-        description: The Mobile Gateway is not configured.
+        description: Mobile support is disabled or the Mobile Gateway is not configured.
         content:
           application/json:
             schema:
@@ -31,6 +31,8 @@ phones:
     tags: [Mobile]
     operationId: listPairedPhones
     summary: List the phones paired with this computer.
+    description: >-
+      Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
     responses:
       "200":
         description: Paired phones, newest first; removed phones are not listed.
@@ -42,6 +44,12 @@ phones:
         {
           $ref: "../components/common.yaml#/components/responses/Unauthenticated",
         }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
 phone:
   delete:
     tags: [Mobile]
@@ -49,7 +57,8 @@ phone:
     summary: Remove a paired phone.
     description: >-
       Revokes the phone's device Session and closes its live sessions at once.
-      The phone must pair again with a new code.
+      The phone must pair again with a new code. Answers 503
+      MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
     responses:
       "204":
         description: The phone was removed, or was already gone.
@@ -61,6 +70,12 @@ phone:
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
       "404":
         { $ref: "../components/common.yaml#/components/responses/NotFound" }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
 phoneApproval:
   post:
     tags: [Mobile]
@@ -69,7 +84,8 @@ phoneApproval:
     description: >-
       Creates the phone's device Session and lets its live sessions work.
       Answers 404 when the phone is not pending, for example because it waited
-      longer than ten minutes.
+      longer than ten minutes, and 503 MOBILE_NOT_AVAILABLE when
+      TEAMHUB_MOBILE_ENABLED is off.
     responses:
       "204":
         description: The phone was approved.
@@ -79,6 +95,12 @@ phoneApproval:
         }
       "404":
         { $ref: "../components/common.yaml#/components/responses/NotFound" }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
 phonePushGrant:
   put:
     tags: [Mobile]
@@ -90,7 +112,8 @@ phonePushGrant:
       the phone's push token in readable form. Pushes carry an event kind and
       IDs, never content. A service_url other than the Push Service this
       computer trusts (TEAMHUB_MOBILE_PUSH_SERVICE_URL) gets 400
-      PUSH_SERVICE_NOT_ALLOWED.
+      PUSH_SERVICE_NOT_ALLOWED. Answers 503 MOBILE_NOT_AVAILABLE when
+      TEAMHUB_MOBILE_ENABLED is off.
     requestBody:
       required: true
       content:
@@ -108,10 +131,18 @@ phonePushGrant:
         }
       "403":
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
   delete:
     tags: [Mobile]
     operationId: deletePhonePushGrant
     summary: Stop pushes to the calling phone.
+    description: >-
+      Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
     responses:
       "204":
         description: Grant cleared.
@@ -121,6 +152,12 @@ phonePushGrant:
         }
       "403":
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
 phonePushPreferences:
   put:
     tags: [Mobile]
@@ -131,7 +168,8 @@ phonePushPreferences:
       403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's
       direct chat, or a group message that mentions them, has waited 30
       seconds unread; decisions alert at once. Neither alerts while the Human
-      looks at the Room on any device unless when_active is true.
+      looks at the Room on any device unless when_active is true. Answers 503
+      MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off.
     requestBody:
       required: true
       content:
@@ -149,13 +187,20 @@ phonePushPreferences:
         }
       "403":
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
+      "503":
+        description: Mobile support is disabled on this deployment.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
 relays:
   get:
     tags: [Mobile]
     operationId: listMobileRelayNodes
     summary: List the Relay nodes this computer keeps links to.
     description: >-
-      Answers 503 MOBILE_UNAVAILABLE when the deployment has no secret seed.
+      Answers 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or
+      503 MOBILE_UNAVAILABLE when enabled without a secret seed.
     responses:
       "200":
         description: Official nodes first, then custom ones in the order they were added.
@@ -168,7 +213,7 @@ relays:
           $ref: "../components/common.yaml#/components/responses/Unauthenticated",
         }
       "503":
-        description: The Mobile Gateway is not configured.
+        description: Mobile support is disabled or the Mobile Gateway is not configured.
         content:
           application/json:
             schema:
@@ -182,7 +227,9 @@ relays:
       without path, query or credentials, 409 RELAY_EXISTS when the list
       already has the URL, 409 TOO_MANY_RELAYS when it already has eight
       custom nodes, 403 RELAY_PRIVATE_FROM_PHONE when a Paired Phone names a
-      host on a loopback, private or link-local address, and 503 MOBILE_UNAVAILABLE without a secret seed.
+      host on a loopback, private or link-local address, 503
+      MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, and 503
+      MOBILE_UNAVAILABLE without a secret seed.
     requestBody:
       required: true
       content:
@@ -211,7 +258,7 @@ relays:
             schema:
               $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
       "503":
-        description: The Mobile Gateway is not configured.
+        description: Mobile support is disabled or the Mobile Gateway is not configured.
         content:
           application/json:
             schema:
@@ -223,7 +270,9 @@ relay:
     summary: Turn a Relay node on or off.
     description: >-
       The computer links to an enabled node and drops its link to a disabled
-      one at once; phones stop using a node they can no longer reach.
+      one at once; phones stop using a node they can no longer reach. Answers
+      503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off, or 503
+      MOBILE_UNAVAILABLE without a secret seed.
     requestBody:
       required: true
       content:
@@ -246,7 +295,7 @@ relay:
       "404":
         { $ref: "../components/common.yaml#/components/responses/NotFound" }
       "503":
-        description: The Mobile Gateway is not configured.
+        description: Mobile support is disabled or the Mobile Gateway is not configured.
         content:
           application/json:
             schema:
@@ -257,7 +306,8 @@ relay:
     summary: Remove a custom Relay node.
     description: >-
       Answers 409 RELAY_OFFICIAL for an official node, which can only be
-      turned off.
+      turned off, 503 MOBILE_NOT_AVAILABLE when TEAMHUB_MOBILE_ENABLED is off,
+      or 503 MOBILE_UNAVAILABLE without a secret seed.
     responses:
       "204":
         description: The node was removed, or was already gone.
@@ -272,7 +322,7 @@ relay:
             schema:
               $ref: "../components/common.yaml#/components/schemas/ErrorResponse"
       "503":
-        description: The Mobile Gateway is not configured.
+        description: Mobile support is disabled or the Mobile Gateway is not configured.
         content:
           application/json:
             schema:

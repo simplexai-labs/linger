@@ -10056,6 +10056,9 @@ type Session struct {
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id       Id              `json:"id"`
 	Identity CurrentIdentity `json:"identity"`
+
+	// MobileEnabled Whether TEAMHUB_MOBILE_ENABLED is enabled on this deployment. Older servers omit this field; clients treat absence as enabled.
+	MobileEnabled *bool `json:"mobile_enabled,omitempty"`
 }
 
 // SetExternalConnectionAgentAccessRequest defines model for SetExternalConnectionAgentAccessRequest.
