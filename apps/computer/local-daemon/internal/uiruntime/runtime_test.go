@@ -1954,6 +1954,7 @@ return { wid: app.windowId, img: shot.content[0].image_id };
 
 func TestWindowClickDeliveryModeLayerZeroPreferenceAndPageURLTitle(t *testing.T) {
 	var calls []string
+	snapCount := 0
 	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
 		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
 		switch c.Namespace + "." + c.Method {
@@ -1965,7 +1966,20 @@ func TestWindowClickDeliveryModeLayerZeroPreferenceAndPageURLTitle(t *testing.T)
 		case "computer.click":
 			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7283 pid=59955 snapshot_id=s02\n- [1] AXButton \"Save\""}]}`), nil
 		case "browser.snapshot":
-			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://news.ycombinator.com/\n- Page Title: Hacker News\n### Snapshot\n` + "```yaml\\n- link \\\"Top\\\" [ref=e1]\\n```" + `"}]}`), nil
+			snapCount++
+			switch snapCount {
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://news.ycombinator.com/\n- Page Title: Hacker News\n### Snapshot\n` + "```yaml\\n- link \\\"Top\\\" [ref=e1]\\n```" + `"}]}`), nil
+			case 2:
+				// Empty Page Title immediately followed by ### Snapshot must stay empty (not cross newline).
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n- Page Title:\n### Snapshot\n` + "```yaml\\n- link \\\"More\\\" [ref=e1]\\n```" + `"}]}`), nil
+			case 3:
+				// Empty Page URL followed by Page Title must stay empty.
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL:\n- Page Title: Blank URL\n### Snapshot\n` + "```yaml\\n- link \\\"X\\\" [ref=e1]\\n```" + `"}]}`), nil
+			default:
+				// Explicit empty structuredContent metadata must take precedence over non-empty text headers.
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://stale.invalid/\n- Page Title: Stale Header\n### Snapshot\n` + "```yaml\\n- link \\\"Y\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"","title":""}}`), nil
+			}
 		default:
 			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
 		}
@@ -1979,12 +1993,32 @@ try { await v.click({x: 10, y: 20}, {delivery_mode: "invalid"}); } catch (e) { b
 v = await v.click({x: 1142, y: 49}, {delivery_mode: "foreground", visual: "always"});
 v = await v.click("AXButton", "Save", {delivery_mode: "background"});
 const p = await ui.page();
-return { wid: app.windowId, badModeErr, pageUrl: p.url, pageTitle: p.title };
+const pEmptyTitle = await ui.page();
+const pEmptyURL = await ui.page();
+const pStructuredEmpty = await ui.page();
+return {
+  wid: app.windowId,
+  badModeErr,
+  pageUrl: p.url,
+  pageTitle: p.title,
+  emptyTitleUrl: pEmptyTitle.url,
+  emptyTitle: pEmptyTitle.title,
+  emptyUrl: pEmptyURL.url,
+  emptyUrlTitle: pEmptyURL.title,
+  structuredEmptyUrl: pStructuredEmpty.url,
+  structuredEmptyTitle: pStructuredEmpty.title,
+};
 `)
 	if !strings.Contains(string(res.Value), `"wid":7283`) ||
 		!strings.Contains(string(res.Value), `Unsupported window delivery_mode`) ||
 		!strings.Contains(string(res.Value), `"pageUrl":"https://news.ycombinator.com/"`) ||
-		!strings.Contains(string(res.Value), `"pageTitle":"Hacker News"`) {
+		!strings.Contains(string(res.Value), `"pageTitle":"Hacker News"`) ||
+		!strings.Contains(string(res.Value), `"emptyTitleUrl":"https://example.com/"`) ||
+		!strings.Contains(string(res.Value), `"emptyTitle":""`) ||
+		!strings.Contains(string(res.Value), `"emptyUrl":""`) ||
+		!strings.Contains(string(res.Value), `"emptyUrlTitle":"Blank URL"`) ||
+		!strings.Contains(string(res.Value), `"structuredEmptyUrl":""`) ||
+		!strings.Contains(string(res.Value), `"structuredEmptyTitle":""`) {
 		t.Fatalf("unexpected result: %s (calls=%v)", res.Value, calls)
 	}
 	joined := strings.Join(calls, "\n")

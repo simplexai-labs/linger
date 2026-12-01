@@ -100,12 +100,12 @@ const bridgeBytecode = compiler.compile(`(() => {
   let lastPageURL = '';
   const extractPageURL = text => {
     if (typeof text !== 'string' || !text) return '';
-    const match = /^- Page URL:\\s*(\\S+)/m.exec(text);
+    const match = /^- Page URL:[ \\t]*(\\S+)/m.exec(text);
     return match ? match[1].trim() : '';
   };
   const extractPageTitle = text => {
     if (typeof text !== 'string' || !text) return '';
-    const match = /^- Page Title:\\s*(.+)/m.exec(text);
+    const match = /^- Page Title:[ \\t]*([^\\r\\n]+)/m.exec(text);
     return match ? match[1].trim() : '';
   };
   const call = (owner, namespace, method, args) => {
@@ -350,8 +350,12 @@ const bridgeBytecode = compiler.compile(`(() => {
         return buildPageView(await pending, nextRevision, ui);
       };
       const snapshotText = ui.text(snapshot);
-      const pageURL = extractPageURL(snapshotText);
-      const pageTitle = extractPageTitle(snapshotText);
+      const pageURL = typeof snapshot?.structuredContent?.url === 'string'
+        ? snapshot.structuredContent.url.trim()
+        : extractPageURL(snapshotText);
+      const pageTitle = typeof snapshot?.structuredContent?.title === 'string'
+        ? snapshot.structuredContent.title.trim()
+        : extractPageTitle(snapshotText);
       if (snapshot._meta?.bot_wall?.detected) {
         lastPageURL = '';
       } else if (pageURL) {

@@ -932,9 +932,18 @@ also captures a display-only screenshot directly without requiring a prior
 logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
 `view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
 with one final readback (pass `{screenshot: true}` for a final image). On both
-macOS and Windows, post-input unchanged/reindexed/unavailable readbacks probe
-for newly opened same-PID windows (including named macOS layer-3 floating
-panels, and surfacing titled layer-0 dialogs via `_meta.modal_window_ids`). `observe({screenshot: true})` attaches
+macOS and Windows, post-input unchanged/reindexed/unavailable readbacks (on both
+single inputs and `run_actions` batches — including explicit-screenshot full
+readbacks — seeded from `list_windows` and `launch_app`, including `agent_browser`)
+probe for newly opened same-PID windows (including named non-helper macOS
+layer-3 floating panels, tracked independently from unfiltered window lists;
+newly opened layer-0 windows enter `_meta.modal_window_ids` only when macOS
+Accessibility uniquely confirms modal/sheet semantics, failing closed on
+ambiguity, and confirmed layer-8 modal panels always take precedence). Filtered
+macOS `list_windows` records known ordinary windows (including minimized ones)
+and merges visible floating panels before off-screen filtering, and
+`bring_to_front` overlay recovery fails closed if modal panel probing fails or
+no verified overlay/floating panel sits above the target window. `observe({screenshot: true})` attaches
 both the accessibility tree and screenshot; after an unfiltered read within the
 same `ui_exec` turn, subsequent unfiltered `observe()` calls automatically pass
 `since: "latest"` (pass `{full: true}` to force a full tree). Returning an

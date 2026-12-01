@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -146,26 +147,266 @@ func panelIsOverlay(panel modalPanel) bool {
 	return panel.Layer == 0 || panel.Layer == modalPanelLayer || panel.Layer == floatingPanelLayer
 }
 
-// modalPanels lists an app's visible floating and modal panels. Cua
+// modalPanels lists an app's visible floating and modal panels and distinguishes
+// a lookup failure (non-nil error) from a confirmed empty panel list. Cua
 // list_windows lists only layer-0 windows and a window's screenshot shows only
 // that window, so a dialog an input opened is in neither: Bambu Studio's Send
 // print job dialog was open while the Agent, seeing the main window unchanged,
-// clicked the button that opens it again. A failed lookup lists none.
-var modalPanels = func(ctx context.Context, pid int) []modalPanel {
-	if runtime.GOOS != "darwin" || pid <= 0 {
-		return nil
+// clicked the button that opens it again.
+var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	if pid <= 0 {
+		return nil, fmt.Errorf("invalid pid %d", pid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", modalPanelScript, strconv.Itoa(pid), strconv.Itoa(modalPanelLayer), strconv.Itoa(floatingPanelLayer)).Output()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var panels []modalPanel
-	if json.Unmarshal(out, &panels) != nil {
-		return nil
+	if err := json.Unmarshal(out, &panels); err != nil {
+		return nil, err
 	}
-	return panels
+	return panels, nil
+}
+
+const axGeometryTol = 4.0
+
+// axWindowInfo captures the Accessibility identity and modal attributes of one
+// macOS window or attached sheet returned by System Events.
+type axWindowInfo struct {
+	Title    string  `json:"title"`
+	HasTitle bool    `json:"has_title"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	HasPos   bool    `json:"has_pos"`
+	Width    float64 `json:"width"`
+	Height   float64 `json:"height"`
+	HasSize  bool    `json:"has_size"`
+	Role     string  `json:"role"`
+	Subrole  string  `json:"subrole"`
+	Modal    bool    `json:"modal"`
+	IsSheet  bool    `json:"is_sheet"`
+}
+
+const axWindowListScript = `function run(argv) {
+	const pid = Number(argv[0]);
+	const se = Application('System Events');
+	const procs = se.applicationProcesses.whose({unixId: pid});
+	if (!procs.length) return '[]';
+	const proc = procs[0];
+	const readElem = (elem, isSheet) => {
+		const out = {
+			title: '',
+			has_title: false,
+			x: 0,
+			y: 0,
+			has_pos: false,
+			width: 0,
+			height: 0,
+			has_size: false,
+			role: '',
+			subrole: '',
+			modal: false,
+			is_sheet: isSheet
+		};
+		try {
+			const name = elem.name();
+			out.title = name === null || name === undefined ? '' : String(name);
+			out.has_title = true;
+		} catch (e) {}
+		try {
+			const pos = elem.position();
+			if (pos && pos.length >= 2) {
+				const x = Number(pos[0]), y = Number(pos[1]);
+				if (Number.isFinite(x) && Number.isFinite(y)) {
+					out.x = x;
+					out.y = y;
+					out.has_pos = true;
+				}
+			}
+		} catch (e) {}
+		try {
+			const sz = elem.size();
+			if (sz && sz.length >= 2) {
+				const w = Number(sz[0]), h = Number(sz[1]);
+				if (Number.isFinite(w) && Number.isFinite(h)) {
+					out.width = w;
+					out.height = h;
+					out.has_size = true;
+				}
+			}
+		} catch (e) {}
+		try { out.role = String(elem.attributes.byName('AXRole').value() || ''); } catch (e) {}
+		try { out.subrole = String(elem.attributes.byName('AXSubrole').value() || ''); } catch (e) {}
+		try { out.modal = Boolean(elem.attributes.byName('AXModal').value()); } catch (e) {}
+		return out;
+	};
+	const out = [];
+	const wins = proc.windows();
+	for (let i = 0; i < wins.length; i++) {
+		const w = wins[i];
+		out.push(readElem(w, false));
+		try {
+			const sheets = w.sheets();
+			for (let j = 0; j < sheets.length; j++) {
+				out.push(readElem(sheets[j], true));
+			}
+		} catch (e) {}
+	}
+	return JSON.stringify(out);
+}`
+
+// axWindows queries macOS Accessibility windows and attached sheets for pid so
+// callers can disambiguate layer-0 modal dialogs from ordinary documents.
+var axWindows = func(ctx context.Context, pid int) ([]axWindowInfo, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	if pid <= 0 {
+		return nil, fmt.Errorf("invalid pid %d", pid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(
+		ctx,
+		"/usr/bin/osascript", "-l", "JavaScript", "-e", axWindowListScript,
+		strconv.Itoa(pid),
+	).Output()
+	if err != nil {
+		return nil, err
+	}
+	var windows []axWindowInfo
+	if err := json.Unmarshal(out, &windows); err != nil {
+		return nil, err
+	}
+	return windows, nil
+}
+
+func isAxModalCandidate(cand axWindowInfo) bool {
+	return cand.Modal || cand.IsSheet || cand.Role == "AXSheet" || cand.Subrole == "AXDialog" || cand.Subrole == "AXSystemDialog" || cand.Subrole == "AXSheet"
+}
+
+// isUniqueAxModalWindow confirms that item uniquely identifies one macOS AX
+// window/sheet among candidates and that single match carries modal/sheet
+// semantics. Any duplicate match or unreadable sibling geometry/title fails
+// closed so ordinary document windows never enter modal_window_ids.
+func isUniqueAxModalWindow(candidates []axWindowInfo, item listedWindow) bool {
+	wantTitle := item.Title
+	if strings.TrimSpace(wantTitle) == "" || len(candidates) == 0 {
+		return false
+	}
+	wantSize := item.Bounds.Width > 0 && item.Bounds.Height > 0
+	wantPos := item.Bounds.X != nil && item.Bounds.Y != nil
+	matchedCount := 0
+	matchedModal := false
+	for _, cand := range candidates {
+		if cand.HasTitle && cand.Title != wantTitle {
+			continue
+		}
+		if wantSize {
+			if !cand.HasSize {
+				return false
+			}
+			if math.Abs(cand.Width-item.Bounds.Width) > axGeometryTol || math.Abs(cand.Height-item.Bounds.Height) > axGeometryTol {
+				continue
+			}
+		}
+		if wantPos {
+			if !cand.HasPos {
+				return false
+			}
+			if math.Abs(cand.X-*item.Bounds.X) > axGeometryTol || math.Abs(cand.Y-*item.Bounds.Y) > axGeometryTol {
+				continue
+			}
+		}
+		if !cand.HasTitle {
+			return false
+		}
+		matchedCount++
+		matchedModal = isAxModalCandidate(cand)
+	}
+	return matchedCount == 1 && matchedModal
+}
+
+// hasAmbiguousListedSibling reports whether another visible, non-helper
+// layer-0 window of pid in all shares item's title and indistinguishable
+// bounds, making CGWindow->AX identity confirmation ambiguous.
+func hasAmbiguousListedSibling(item listedWindow, all []listedWindow, pid int) bool {
+	wantTitle := item.Title
+	if strings.TrimSpace(wantTitle) == "" {
+		return true
+	}
+	wantSize := item.Bounds.Width > 0 && item.Bounds.Height > 0
+	wantPos := item.Bounds.X != nil && item.Bounds.Y != nil
+	for _, other := range all {
+		if other.WindowID <= 0 || other.WindowID == item.WindowID || !other.IsOnScreen || other.Layer != 0 {
+			continue
+		}
+		if other.PID > 0 && int(other.PID) != pid {
+			continue
+		}
+		if isHelperMacWindow(other) || other.Title != wantTitle {
+			continue
+		}
+		if wantSize && other.Bounds.Width > 0 && other.Bounds.Height > 0 {
+			if math.Abs(other.Bounds.Width-item.Bounds.Width) > axGeometryTol || math.Abs(other.Bounds.Height-item.Bounds.Height) > axGeometryTol {
+				continue
+			}
+		}
+		if wantPos && other.Bounds.X != nil && other.Bounds.Y != nil {
+			if math.Abs(*other.Bounds.X-*item.Bounds.X) > axGeometryTol || math.Abs(*other.Bounds.Y-*item.Bounds.Y) > axGeometryTol {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// macWindowIsModal confirms through macOS Accessibility whether a newly opened
+// layer-0 window uniquely matches a modal dialog or attached sheet (AXModal,
+// AXSheet, AXDialog, or AXSystemDialog) rather than an ordinary document window.
+// Lookup failures and ambiguous matches fail closed (false) so ui.app() never
+// diverts input to an unconfirmed sibling document.
+var macWindowIsModal = func(ctx context.Context, pid int, item listedWindow) bool {
+	if runtime.GOOS != "darwin" || pid <= 0 || strings.TrimSpace(item.Title) == "" {
+		return false
+	}
+	candidates, err := axWindows(ctx, pid)
+	if err != nil {
+		return false
+	}
+	return isUniqueAxModalWindow(candidates, item)
+}
+
+func hasVisibleFloatingPanel(panels []modalPanel) bool {
+	for _, panel := range panels {
+		if panel.Layer == floatingPanelLayer && panelVisible(panel) {
+			return true
+		}
+	}
+	return false
+}
+
+func isListableMacFloatingPanel(panel modalPanel, pid int, appName string) bool {
+	if panel.Layer != floatingPanelLayer || !panelVisible(panel) || strings.TrimSpace(panel.Title) == "" || panel.WindowID <= 0 {
+		return false
+	}
+	candidate := listedWindow{
+		WindowID:   panel.WindowID,
+		PID:        float64(pid),
+		AppName:    appName,
+		Title:      panel.Title,
+		Layer:      floatingPanelLayer,
+		IsOnScreen: true,
+	}
+	candidate.Bounds.Width = panel.Width
+	candidate.Bounds.Height = panel.Height
+	return !isHelperMacWindow(candidate)
 }
 
 // isModalPanel reports whether window is a visible floating or modal panel of
@@ -177,7 +418,11 @@ func isModalPanel(ctx context.Context, pid, window any) bool {
 	if !ok || !named {
 		return false
 	}
-	for _, panel := range modalPanels(ctx, int(number)) {
+	panels, err := modalPanels(ctx, int(number))
+	if err != nil {
+		return false
+	}
+	for _, panel := range panels {
 		if panel.WindowID == id && panelVisible(panel) && panelIsOverlay(panel) {
 			return true
 		}
@@ -203,7 +448,11 @@ func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
 	if !ok {
 		return "", nil
 	}
-	return modalPanelInfoFrom(modalPanels(ctx, int(number)), window)
+	panels, err := modalPanels(ctx, int(number))
+	if err != nil {
+		return "", nil
+	}
+	return modalPanelInfoFrom(panels, window)
 }
 
 func modalPanelInfoFrom(panels []modalPanel, window any) (string, []uint32) {
@@ -263,7 +512,7 @@ func singleListedPID(result json.RawMessage, arguments map[string]any) int {
 	}
 	pid := 0
 	for _, w := range parsed.Structured.Windows {
-		if w.PID <= 0 {
+		if w.PID <= 0 || isHelperMacWindow(w) {
 			continue
 		}
 		if pid == 0 {
@@ -275,10 +524,10 @@ func singleListedPID(result json.RawMessage, arguments map[string]any) int {
 	return pid
 }
 
-// appendMacFloatingPanels merges visible, named layer-3 floating utility panels
-// (such as Preview's Adjust Color or Inspector panels) into a filtered macOS
-// list_windows reply so callers can discover and target them without confusing
-// them with blocking layer-8 modal dialogs.
+// appendMacFloatingPanels merges visible, named non-helper layer-3 floating
+// utility panels (such as Preview's Adjust Color or Inspector panels) into a
+// filtered macOS list_windows reply so callers can discover and target them
+// without confusing them with blocking layer-8 modal dialogs.
 func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPanel) json.RawMessage {
 	if pid <= 0 || len(panels) == 0 {
 		return result
@@ -309,16 +558,13 @@ func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPane
 		if meta.WindowID > 0 {
 			existing[meta.WindowID] = true
 		}
-		if appName == "" && strings.TrimSpace(meta.AppName) != "" {
+		if appName == "" && !isHelperMacWindow(meta) && strings.TrimSpace(meta.AppName) != "" {
 			appName = meta.AppName
 		}
 	}
 	added := 0
 	for _, panel := range panels {
-		if panel.Layer != floatingPanelLayer || !panelVisible(panel) || strings.TrimSpace(panel.Title) == "" {
-			continue
-		}
-		if panel.WindowID <= 0 || existing[panel.WindowID] {
+		if !isListableMacFloatingPanel(panel, pid, appName) || existing[panel.WindowID] {
 			continue
 		}
 		entry := map[string]any{
@@ -533,8 +779,12 @@ func filterMacListWindows(result json.RawMessage, arguments map[string]any) (jso
 		kept = filtered
 	}
 	outWindows := make([]json.RawMessage, len(kept))
+	floatingCount := 0
 	for i, entry := range kept {
 		outWindows[i] = entry.raw
+		if entry.meta.Layer == floatingPanelLayer && entry.meta.IsOnScreen {
+			floatingCount++
+		}
 	}
 	sc["windows"], _ = json.Marshal(outWindows)
 	reply["structuredContent"], _ = json.Marshal(sc)
@@ -543,10 +793,14 @@ func filterMacListWindows(result json.RawMessage, arguments map[string]any) (jso
 		summary := fmt.Sprintf("Listed %d visible window(s).", len(kept))
 		if len(kept) == 0 && droppedOffscreen > 0 {
 			summary = fmt.Sprintf("Listed 0 visible windows (%d off-screen window(s) omitted; pass on_screen_only: false to inspect hidden windows).", droppedOffscreen)
-		} else if droppedOffscreen > 0 {
-			summary = fmt.Sprintf("Listed %d visible window(s) (%d off-screen ghost/hidden window(s) omitted).", len(kept), droppedOffscreen)
 		} else if len(kept) > 0 && visibleCount == 0 {
 			summary = fmt.Sprintf("Listed %d window(s), all currently off-screen (hidden or minimized).", len(kept))
+		} else if floatingCount > 0 && droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s); %d off-screen ghost/hidden window(s) omitted).", len(kept), floatingCount, droppedOffscreen)
+		} else if floatingCount > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s)).", len(kept), floatingCount)
+		} else if droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (%d off-screen ghost/hidden window(s) omitted).", len(kept), droppedOffscreen)
 		}
 		if textPart, err := json.Marshal(map[string]string{"type": "text", "text": summary}); err == nil {
 			content[0] = textPart
