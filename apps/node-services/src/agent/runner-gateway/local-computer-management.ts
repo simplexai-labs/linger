@@ -13,6 +13,12 @@ import type {
   LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
 import type {
+  LocalTtsActionAck,
+  LocalTtsActionCommand,
+  LocalTtsSynthesizeCommand,
+  LocalTtsSynthesizeResult,
+} from "./runner-local-tts.js";
+import type {
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -124,6 +130,11 @@ export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 // The first release that accepts start_pairing and cancel_pairing browser
 // connection commands and emits optional pairing fields on status.
 export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
+
+// The first release that understands the `local_voice_tts` welcome feature and
+// handles `runner.local_tts`, `execute:local_tts_action`, and
+// `execute:local_tts_synthesize`.
+export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.72.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -245,6 +256,12 @@ export interface LocalComputerManagement {
   transcribeLocalAsr?(
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult>;
+
+  actOnLocalTts?(command: LocalTtsActionCommand): Promise<LocalTtsActionAck>;
+
+  synthesizeLocalTts?(
+    command: LocalTtsSynthesizeCommand,
+  ): Promise<LocalTtsSynthesizeResult>;
 
   modelSource?(command: LocalModelSourceCommand): Promise<{
     readonly status?: ModelSourceStatus;

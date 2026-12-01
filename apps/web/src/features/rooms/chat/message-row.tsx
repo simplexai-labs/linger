@@ -8,8 +8,10 @@ import {
   MoreHorizontalIcon,
   SentIcon,
   SmilePlusIcon,
+  StopIcon,
   Tick02Icon,
   Undo03Icon,
+  VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "motion/react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
@@ -149,6 +151,8 @@ interface MessageRowProps {
     message: TeamHubMessage,
     reactionId: TeamHubMessageReactionId,
   ) => Promise<void>;
+  onToggleReadAloud?: (message: TeamHubMessage) => void;
+  readingAloud?: boolean;
   actorKinds?: Readonly<Record<string, "human" | "agent">>;
   presentation?: TeamHubMessagePresentation;
   tenantId: string;
@@ -245,6 +249,8 @@ function ConversationMessageRow({
   onForwardMessage,
   onReply,
   onToggleReaction,
+  onToggleReadAloud,
+  readingAloud = false,
   actorKinds = EMPTY_ACTOR_KINDS,
   presentation,
   tenantId,
@@ -345,6 +351,8 @@ function ConversationMessageRow({
       hasCardPayload={hasCardPayload}
       message={message}
       onToggleReaction={toggleReaction}
+      onToggleReadAloud={onToggleReadAloud}
+      readingAloud={readingAloud}
       onOpenThread={onOpenThread}
       onForwardMessage={onForwardMessage}
       onReply={onReply}
@@ -811,9 +819,17 @@ function ConversationMessageActions({
   onForwardMessage,
   onReply,
   onToggleReaction,
+  onToggleReadAloud,
+  readingAloud = false,
 }: Pick<
   MessageRowProps,
-  "message" | "currentActorId" | "onOpenThread" | "onForwardMessage" | "onReply"
+  | "message"
+  | "currentActorId"
+  | "onOpenThread"
+  | "onForwardMessage"
+  | "onReply"
+  | "onToggleReadAloud"
+  | "readingAloud"
 > & {
   hasCardPayload: boolean;
   onToggleReaction?: (reactionId: TeamHubMessageReactionId) => void;
@@ -882,6 +898,30 @@ function ConversationMessageActions({
           }
           onSelect={onToggleReaction}
         />
+      ) : null}
+      {onToggleReadAloud &&
+      message.author.kind === "agent" &&
+      message.raw_message.trim().length > 0 ? (
+        <MessageActionButton
+          aria-label={
+            readingAloud
+              ? t(chatMessages.stopReadingAloud)
+              : t(chatMessages.readAloudMessage)
+          }
+          aria-pressed={readingAloud}
+          onClick={() => onToggleReadAloud(message)}
+          tooltip={
+            readingAloud
+              ? t(chatMessages.stopReadingAloud)
+              : t(chatMessages.readAloudMessage)
+          }
+        >
+          {readingAloud ? (
+            <Icon icon={StopIcon} size={16} />
+          ) : (
+            <Icon icon={VolumeHighIcon} size={16} />
+          )}
+        </MessageActionButton>
       ) : null}
       <MessageActionButton
         aria-label={t(chatMessages.copyMessage)}

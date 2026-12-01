@@ -37,6 +37,7 @@ import {
   FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
+  FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
@@ -65,6 +66,10 @@ import {
   isLocalAsrTranscribeOutcome,
   isLocalSpeechActionOutcome,
 } from "./runner-local-speech.js";
+import {
+  isLocalTtsActionOutcome,
+  isLocalTtsSynthesizeOutcome,
+} from "./runner-local-tts.js";
 import {
   RunnerGatewayError,
   RunnerGatewayProtocolError,
@@ -105,6 +110,7 @@ export class RunnerConnections {
       | "computerTools"
       | "localModels"
       | "localSpeech"
+      | "localTts"
       | "operations"
       | "preparation"
       | "queue"
@@ -443,12 +449,14 @@ export class RunnerConnections {
       runtimeDiagnosticsRevision: 0,
       localModelsRevision: 0,
       localSpeechRevision: 0,
+      localTtsRevision: 0,
     };
     this.#connections.set(hello.runner_id, connection);
     if (previous?.connected) {
       this.owners.capabilities().rejectConnectionWaiters(previous);
       this.owners.localModels().disconnected(previous);
       this.owners.localSpeech().disconnected(previous);
+      this.owners.localTts().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
       previous.peer.close(1012, "Runner connection replaced");
@@ -527,6 +535,13 @@ export class RunnerConnections {
                 FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
               )
                 ? (["local_voice_asr"] as const)
+                : []),
+              ...(this.context.options.localSpeech &&
+              isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
+              )
+                ? (["local_voice_tts"] as const)
                 : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
@@ -831,6 +846,18 @@ export class RunnerConnections {
     }
     if (isLocalAsrTranscribeOutcome(envelope)) {
       this.owners.localSpeech().receiveTranscribeOutcome(connection, envelope);
+      return;
+    }
+    if (envelope.type === "runner.local_tts") {
+      this.owners.localTts().receiveSnapshot(connection, envelope);
+      return;
+    }
+    if (isLocalTtsActionOutcome(envelope)) {
+      this.owners.localTts().receiveActionOutcome(connection, envelope);
+      return;
+    }
+    if (isLocalTtsSynthesizeOutcome(envelope)) {
+      this.owners.localTts().receiveSynthesizeOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "prepared" && envelope.target === "provider") {
@@ -1145,6 +1172,7 @@ export class RunnerConnections {
     this.owners.capabilities().rejectConnectionWaiters(connection);
     this.owners.localModels().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
+    this.owners.localTts().disconnected(connection);
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();
