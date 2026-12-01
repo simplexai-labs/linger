@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
 func nodeRuntime(t *testing.T, dispatch func(context.Context, Call) (json.RawMessage, error), limits Limits) *Runtime {
@@ -38,6 +44,79 @@ func nodeRuntime(t *testing.T, dispatch func(context.Context, Call) (json.RawMes
 			t.Error(err)
 		}
 	})
+	return r
+}
+
+func nodeRuntimeForPlatform(t *testing.T, platform string, dispatch func(context.Context, Call) (json.RawMessage, error), limits Limits) *Runtime {
+	t.Helper()
+	r := nodeRuntime(t, dispatch, limits)
+	engineDir, err := finalpath.Resolve(r.opts.QuickJSDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptDir, err := os.MkdirTemp("", "linger-ui-runtime-platform-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptFile := filepath.Join(scriptDir, "runtime.mjs")
+	if err := os.WriteFile(scriptFile, []byte(script), 0o600); err != nil {
+		_ = os.RemoveAll(scriptDir)
+		t.Fatal(err)
+	}
+	scriptPath, err := finalpath.Resolve(scriptFile)
+	if err != nil {
+		_ = os.RemoveAll(scriptDir)
+		t.Fatal(err)
+	}
+	cfg, _ := json.Marshal(map[string]any{
+		"engineDirectory":  engineDir,
+		"platform":         platform,
+		"heapBytes":        r.opts.Limits.HeapMiB * 1024 * 1024,
+		"maxProtocolBytes": r.opts.Limits.MaxProtocolBytes,
+		"maxOutputBytes":   r.opts.Limits.MaxOutputBytes,
+		"maxCalls":         r.opts.Limits.MaxCalls,
+		"rssBytes":         r.opts.Limits.RSSMiB * 1024 * 1024,
+		"pumpMs":           r.opts.Limits.PumpTimeout.Milliseconds(),
+	})
+	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath, string(cfg))
+	cmd.Env = []string{}
+	cmd.Stderr = io.Discard
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = os.RemoveAll(scriptDir)
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = os.RemoveAll(scriptDir)
+		t.Fatal(err)
+	}
+	childCtx, cancel := context.WithCancel(r.life)
+	c := &child{cmd: cmd, stdin: stdin, stdout: stdout, messages: make(chan message, 2), readError: make(chan error, 1), exited: make(chan struct{}), cancel: cancel, ctx: childCtx}
+	r.mu.Lock()
+	r.child = c
+	r.mu.Unlock()
+	go c.read(r.opts.Limits.MaxProtocolBytes)
+	go func() {
+		c.err = process.Run(childCtx, cmd, time.Second)
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = os.RemoveAll(scriptDir)
+		close(c.exited)
+	}()
+	select {
+	case msg := <-c.messages:
+		if msg.Type != "ready" {
+			t.Fatalf("unexpected child handshake: %+v", msg)
+		}
+	case err := <-c.readError:
+		t.Fatalf("child read error: %v", err)
+	case <-c.exited:
+		t.Fatalf("child exited during startup: %v", c.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for child ready")
+	}
 	return r
 }
 func noCalls(t *testing.T) func(context.Context, Call) (json.RawMessage, error) {
@@ -669,6 +748,11 @@ func TestWindowClickMatchesNonAXAndAXRoles(t *testing.T) {
 				return nil, errors.New("unexpected third token: " + args.Token)
 			}
 			view = "window_id=8 pid=42 snapshot_id=s04\n- [8] Button \"Done\""
+		case 5:
+			if args.Token != "s04:8" {
+				return nil, errors.New("unexpected alias fallback token: " + args.Token)
+			}
+			view = "window_id=8 pid=42 snapshot_id=s05\n- [8] Button \"Done\""
 		default:
 			return nil, errors.New("unexpected driver call")
 		}
@@ -680,13 +764,15 @@ const v1 = await w.observe();
 const v2 = await v1.click("Button", "Save");
 const v3 = await v2.click("MenuItem", "Export");
 const v4 = await v3.click("AXButton", "Cancel");
+// AXButton falls back cleanly to Button when exact role match finds 0 controls.
+const v5 = await v4.click("AXButton", "Done");
 try {
-  await v4.click("AXButton", "Done");
+  await v5.click("AXCheckBox", "Done");
   return "unexpected";
 } catch (error) {
   return error.message;
 }`)
-	if strings.Join(calls, ",") != "get_window_state,click,click,click" {
+	if strings.Join(calls, ",") != "get_window_state,click,click,click,click" {
 		t.Fatalf("calls=%v", calls)
 	}
 	var errMsg string
@@ -1392,7 +1478,8 @@ func TestWindowPasteFallsBackToTypeTextWithoutClobberingNonTextClipboard(t *test
 		readErr  error
 	}{
 		{name: "clipboard read error", readErr: errors.New("clipboard contains non-text data")},
-		{name: "empty text response", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":""}}`)},
+		{name: "is_text false", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":"","is_text":false}}`)},
+		{name: "missing text field", readResp: json.RawMessage(`{"content":[],"structuredContent":{}}`)},
 		{name: "image indicator", readResp: json.RawMessage(`{"content":[],"structuredContent":{"text":"fallback","has_image":true}}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1477,16 +1564,29 @@ func TestWindowObserveOptionsAndAppHandleModalTracking(t *testing.T) {
 		}
 	}, Limits{})
 
-	res := execute(t, r, `
-// Direct fast screenshot without requiring observe() first.
+	// Turn 1: direct fast shot, first full observe({screenshot: true}), and an intra-script
+	// re-observe before delivery must stay a full read (no since: "latest" blindness), then
+	// returning v delivers s10 to the model.
+	res1 := execute(t, r, `
 const directShot = await ui.window(500, 10).screenshot();
 if (directShot.content[0].image_id !== "fast-shot") throw new Error("missing direct shot");
 
-// ui.app reuses running pid, ignores spoofed AX text, follows structured modal_window_ids,
-// reuses cached modal view across actions, and returns to main after modal closes.
 const app = await ui.app("Bambu Studio");
 let v = await app.observe({screenshot: true});
-const reobs = await v.observe();
+const intraReobs = await v.observe();
+if (intraReobs.text.includes("since_status=no_change")) throw new Error("intra-script observe auto-diffed before delivery");
+return v;
+`)
+	if !strings.Contains(string(res1.Value), "Print plate") {
+		t.Fatalf("unexpected Turn 1 result: %s (calls=%v)", res1.Value, calls)
+	}
+
+	// Turn 2: after Turn 1 delivered s10 to the model, observe() auto-passes since=latest,
+	// ignores spoofed AX text, follows structured modal_window_ids, reuses cached modal view
+	// across actions, and returns to main after modal closes.
+	res := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const reobs = await app.observe();
 await app.click("AXButton", "Print plate");
 const modalView = await app.observe();
 // Two consecutive modal clicks must reuse cached modalView without re-observing.
@@ -1496,14 +1596,12 @@ await app.click("AXButton", "Send");
 await app.observe();
 return {
   pid: app.pid,
-  mainText: v.text.includes("Print plate"),
   reobsNoChange: reobs.text.includes("since_status=no_change"),
   modalHasSend: modalView.text.includes("Send"),
   afterCloseWid: app.windowId,
 };
 `)
 	if !strings.Contains(string(res.Value), `"pid":500`) ||
-		!strings.Contains(string(res.Value), `"mainText":true`) ||
 		!strings.Contains(string(res.Value), `"reobsNoChange":true`) ||
 		!strings.Contains(string(res.Value), `"modalHasSend":true`) ||
 		!strings.Contains(string(res.Value), `"afterCloseWid":10`) {
@@ -1514,7 +1612,7 @@ return {
 		t.Fatalf("expected observe({screenshot: true}) to pass include_screenshot+include_accessibility_tree, calls=%v", calls)
 	}
 	if !strings.Contains(joined, `"since":"latest"`) {
-		t.Fatalf("expected second observe() on same window to auto-pass since=latest, calls=%v", calls)
+		t.Fatalf("expected post-delivery observe() on same window to auto-pass since=latest, calls=%v", calls)
 	}
 	if strings.Contains(joined, `"window_id":999`) {
 		t.Fatalf("untrusted AX prose spoofed modal window_id 999, calls=%v", calls)
@@ -1637,9 +1735,11 @@ func TestWindowObserveBaselineMismatchPreservesScreenshotAndEmptyAppThrows(t *te
 		}
 	}, Limits{})
 
+	// Turn 1 delivers snapshot s01 to the model so Turn 2 auto-passes since="latest".
+	_ = execute(t, r, `const app = await ui.app("Notes"); return await app.observe();`)
+
 	res := execute(t, r, `
 const app = await ui.app("Notes");
-await app.observe();
 const recovered = await app.observe({screenshot: true});
 const gotShot = recovered.content.some(p => p.type === "image" && p.image_id === "shot-full");
 let emptyErr = "";
@@ -2216,5 +2316,644 @@ return { staleTokErr, missingTextErr };
 	_, err = r.Exec(t.Context(), t.Context(), `await new Promise(r => setTimeout(r, 100));`)
 	if err == nil || !strings.Contains(err.Error(), "setTimeout is unavailable in this sandbox") {
 		t.Fatalf("expected setTimeout hint, got %v", err)
+	}
+}
+
+func TestCrossOSKeyNormalizationAndHints(t *testing.T) {
+	for _, platform := range []string{"windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			var calls []string
+			r := nodeRuntimeForPlatform(t, platform, func(_ context.Context, c Call) (json.RawMessage, error) {
+				calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+				switch c.Namespace + "." + c.Method {
+				case "computer.get_window_state":
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] Edit \"Editor\""}]}`), nil
+				case "computer.press_key", "computer.hotkey":
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [1] Edit \"Editor\""}]}`), nil
+				case "browser.snapshot", "browser.press_key":
+					return json.RawMessage(`{"content":[{"type":"text","text":"### Snapshot\n` + "```yaml\\n- textbox \\\"Search\\\" [ref=e1]\\n```" + `"}]}`), nil
+				default:
+					return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+				}
+			}, Limits{})
+
+			res := execute(t, r, `
+let w = await ui.window(55, 90).observe();
+await w.press("cmd+l");
+await w.press("Command+S");
+await w.press("super+c");
+await w.press("option+f4");
+await w.press("opt+Left");
+await w.press("meta+a");
+await w.press("a", ["cmd", "opt"]);
+await w.press({key: "a", modifiers: ["command", "option"]});
+await w.press("Backspace");
+await w.press("Delete");
+await w.press("Return");
+await w.hotkey(["cmd", "shift", "n"]);
+await w.hotkey("super+v");
+await w.hotkey({key: "command+opt+f"});
+let badPressErr = "";
+try { await w.press(123); } catch (e) { badPressErr = e.message; }
+let p = await ui.page();
+p = await p.press("cmd+a");
+p = await p.press("option+ArrowLeft");
+p = await p.press("Meta+s");
+p = await p.press("super+l");
+return { badPressErr };
+`)
+			if !strings.Contains(string(res.Value), "ctrl+a") || strings.Contains(string(res.Value), "cmd+a") {
+				t.Fatalf("%s invalid press error must hint ctrl+a, not cmd+a: %s", platform, res.Value)
+			}
+			joined := strings.Join(calls, "\n")
+			for _, want := range []string{
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","l"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","s"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","c"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["alt","f4"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["alt","left"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","a"]}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"a","modifiers":["ctrl","alt"]}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"backspace"}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"delete"}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"return"}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","shift","n"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","v"]}`,
+				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","alt","f"]}`,
+				`browser.press_key:{"key":"Control+a"}`,
+				`browser.press_key:{"key":"Alt+ArrowLeft"}`,
+				`browser.press_key:{"key":"Control+s"}`,
+				`browser.press_key:{"key":"Control+l"}`,
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("%s missing expected call %s in:\n%s", platform, want, joined)
+				}
+			}
+			if strings.Contains(joined, `"cmd"`) || strings.Contains(joined, `"super"`) || strings.Contains(joined, `"option"`) {
+				t.Fatalf("%s leaked macOS/super modifier in dispatched calls:\n%s", platform, joined)
+			}
+
+			// Error hints on Windows/Linux must use ctrl, never cmd.
+			_, err := r.Exec(t.Context(), t.Context(), `const w = await ui.window(55, 90).observe(); await w.press_key({key: "a"});`)
+			if err == nil || !strings.Contains(err.Error(), `['ctrl','s']`) || strings.Contains(err.Error(), `['cmd','s']`) {
+				t.Fatalf("%s expected ctrl hint for w.press_key, got %v", platform, err)
+			}
+			_, err = r.Exec(t.Context(), t.Context(), `await ui.click(1);`)
+			if err == nil || !strings.Contains(err.Error(), `['ctrl','s']`) || strings.Contains(err.Error(), `['cmd','s']`) {
+				t.Fatalf("%s expected ctrl hint for ui.click, got %v", platform, err)
+			}
+		})
+	}
+
+	// Verify macOS preserves cmd/option and maps Backspace -> delete.
+	var macCalls []string
+	macRT := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		macCalls = append(macCalls, c.Method+":"+string(c.Arguments))
+		if c.Method == "get_window_state" {
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] AXTextField \"Name\""}]}`), nil
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [1] AXTextField \"Name\""}]}`), nil
+	}, Limits{})
+	_ = execute(t, macRT, `
+const w = await ui.window(55, 90).observe();
+await w.press("Cmd+Option+C");
+await w.press("Backspace");
+`)
+	macJoined := strings.Join(macCalls, "\n")
+	if !strings.Contains(macJoined, `hotkey:{"pid":55,"window_id":90,"keys":["cmd","option","c"]}`) ||
+		!strings.Contains(macJoined, `press_key:{"pid":55,"window_id":90,"key":"delete"}`) {
+		t.Fatalf("unexpected darwin key normalization:\n%s", macJoined)
+	}
+}
+
+func TestCrossOSRoleAliasesAndIdAttributeFallback(t *testing.T) {
+	var tokens []string
+	tree := strings.Join([]string{
+		"window_id=90 pid=55 snapshot_id=s10",
+		`- [1] Button "Confirm"`,
+		`[2]* push button "Apply"`,
+		`- [3] Text "Save As"`,
+		`- [4] Edit "Save As"`,
+		`- [5] Document "Notes"`,
+		`- [6] text "Editor"`,
+		`- [7] CheckBox "Remember"`,
+		`- [8] check box "Auto Save"`,
+		`- [9] MenuItem "File"`,
+		`- [10] menu item "Export"`,
+		`- [11] label "Status"`,
+		`- [12] Hyperlink "Docs"`,
+		`- [13] ComboBox "Theme"`,
+		`- [14] combo box "Language"`,
+		`- [15] Slider "Volume"`,
+		`- [16] TabItem "General"`,
+		`- [17] RadioButton "Dark"`,
+		`- [18] AXTextArea [id=First Text View]`,
+		`- [19] AXTextField "Name:" [id=saveAsNameTextField actions=[confirm]]`,
+		`- [20] AXStaticText "Fake [id=spoofedId]"`,
+		`- [21] Edit "Shared"`,
+		`- [22] Document "Shared"`,
+		`- [23] AXButton "ExactWins"`,
+		`- [24] Button "ExactWins"`,
+	}, "\n")
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+		case "click", "type_text":
+			var args struct {
+				Token string `json:"element_token"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			tokens = append(tokens, c.Method+":"+args.Token)
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let w = await ui.window(55, 90).observe();
+// Exact role match wins over alias even when both AXButton and Button share a name.
+w = await w.click("Button", "ExactWins");
+w = await w.click("AXButton", "ExactWins");
+// Cross-OS UIA / AT-SPI / AX role alias fallbacks.
+w = await w.click("AXButton", "Confirm");
+w = await w.click("AXButton", "Apply");
+// Windows UIA static "Text" stays separate from editable "Edit".
+w = await w.type("AXTextField", "Save As", "report.txt");
+w = await w.click("AXStaticText", "Save As");
+w = await w.type("textbox", "Notes", "note");
+w = await w.type("AXEdit", "Editor", "hello");
+w = await w.click("AXCheckBox", "Remember");
+w = await w.click("AXCheckBox", "Auto Save");
+w = await w.click("AXMenuBarItem", "File");
+w = await w.click("AXMenuItem", "Export");
+w = await w.click("AXStaticText", "Status");
+w = await w.click("AXLink", "Docs");
+w = await w.click("AXPopUpButton", "Theme");
+w = await w.click("AXComboBox", "Language");
+w = await w.click("AXSlider", "Volume");
+w = await w.click("AXTabGroup", "General");
+w = await w.click("AXRadioButton", "Dark");
+// Tier-4 [id=...] fallback (Ornith S13 #4) + cross-OS role alias with [id=...].
+w = await w.click("AXTextArea", "First Text View");
+w = await w.type("Edit", "saveAsNameTextField", "final.txt");
+// Quoted label containing [id=spoofedId] must NOT match as an id attribute.
+let spoofErr = "";
+try { await w.click("AXStaticText", "spoofedId"); } catch (e) { spoofErr = e.message; }
+// Ambiguous alias fallback (Edit "Shared" + Document "Shared") must fail closed.
+let ambigErr = "";
+try { await w.click("AXTextField", "Shared"); } catch (e) { ambigErr = e.message; }
+return { spoofErr, ambigErr };
+`)
+	if !strings.Contains(string(res.Value), "No control matches AXStaticText") ||
+		!strings.Contains(string(res.Value), "Several controls match AXTextField") {
+		t.Fatalf("unexpected error diagnostics: %s", res.Value)
+	}
+	wantTokens := []string{
+		"click:s10:24",
+		"click:s10:23",
+		"click:s10:1",
+		"click:s10:2",
+		"type_text:s10:4",
+		"click:s10:3",
+		"type_text:s10:5",
+		"type_text:s10:6",
+		"click:s10:7",
+		"click:s10:8",
+		"click:s10:9",
+		"click:s10:10",
+		"click:s10:11",
+		"click:s10:12",
+		"click:s10:13",
+		"click:s10:14",
+		"click:s10:15",
+		"click:s10:16",
+		"click:s10:17",
+		"click:s10:18",
+		"type_text:s10:19",
+	}
+	if strings.Join(tokens, "\n") != strings.Join(wantTokens, "\n") {
+		t.Fatalf("tokens:\n%s\nwant:\n%s", strings.Join(tokens, "\n"), strings.Join(wantTokens, "\n"))
+	}
+}
+
+func TestCrossOSAppDiscoveryHandlesInvokeMenuAndBringToFront(t *testing.T) {
+	t.Run("windows title fallback exe strip capture and bringToFront degrade", func(t *testing.T) {
+		var calls []string
+		bringMode := "unavailable"
+		r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+			calls = append(calls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "list_windows":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				if args["app"] != nil {
+					return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+				}
+				if pidVal, ok := args["pid"].(float64); ok && int(pidVal) == 202 {
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":202,"window_id":2002,"app_name":"powershell.exe","title":"Linger test panel","is_on_screen":true,"z_index":80}]}}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"windows":[
+					{"pid":101,"window_id":1001,"app_name":"Notepad","title":"draft.txt - Notepad","is_on_screen":true,"z_index":90},
+					{"pid":202,"window_id":2002,"app_name":"powershell.exe","title":"Linger test panel","is_on_screen":true,"z_index":80},
+					{"pid":303,"window_id":3003,"app_name":"ApplicationFrameHost","title":"Calculator","is_on_screen":true,"z_index":70}
+				]}}`), nil
+			case "get_window_state":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				if args["include_accessibility_tree"] == false {
+					return json.RawMessage(`{"content":[{"type":"image","image_id":"win-cap"}]}`), nil
+				}
+				return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s01\n- [1] Button \"OK\""}]}`, int(args["window_id"].(float64)), int(args["pid"].(float64)))), nil
+			case "bring_to_front":
+				if bringMode == "locked" {
+					return nil, errors.New("COMPUTER_DESKTOP_LOCKED: workstation is locked")
+				}
+				return nil, errors.New("UI method is unavailable; read this namespace's help")
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		res := execute(t, r, `
+const notepad = await ui.app("notepad.exe");
+const panel = await ui.app("Linger test panel");
+const panelSub = await ui.app("test panel");
+const calc = await ui.app("Calculator");
+const v = await panel.observe();
+const capApp = await panel.capture();
+const capView = await v.capture();
+const capWin = await ui.window(panel.pid, panel.window_id).capture();
+const btf = await panel.bringToFront();
+const rtf = await v.raiseToFront();
+return {
+  notepadPid: notepad.pid,
+  panelPid: panel.pid,
+  panelSubWid: panelSub.window_id,
+  calcPid: calc.pid,
+  sameAppWid: panel.window_id === panel.windowId && panel.window_id === 2002,
+  sameViewWid: v.window_id === v.windowId && v.window_id === 2002,
+  capsOk: capApp.content[0].image_id === "win-cap" && capView.content[0].image_id === "win-cap" && capWin.content[0].image_id === "win-cap",
+  btfBg: btf.background_only === true && rtf.background_only === true,
+};
+`)
+		if !strings.Contains(string(res.Value), `"notepadPid":101`) ||
+			!strings.Contains(string(res.Value), `"panelPid":202`) ||
+			!strings.Contains(string(res.Value), `"panelSubWid":2002`) ||
+			!strings.Contains(string(res.Value), `"calcPid":303`) ||
+			!strings.Contains(string(res.Value), `"sameAppWid":true`) ||
+			!strings.Contains(string(res.Value), `"sameViewWid":true`) ||
+			!strings.Contains(string(res.Value), `"capsOk":true`) ||
+			!strings.Contains(string(res.Value), `"btfBg":true`) {
+			t.Fatalf("unexpected Windows app parity result: %s (calls=%v)", res.Value, calls)
+		}
+
+		// Real errors (like COMPUTER_DESKTOP_LOCKED) must NOT be swallowed by bringToFront().
+		bringMode = "locked"
+		_, err := r.Exec(t.Context(), t.Context(), `await ui.window(202, 2002).bringToFront();`)
+		if err == nil || !strings.Contains(err.Error(), "COMPUTER_DESKTOP_LOCKED") {
+			t.Fatalf("expected COMPUTER_DESKTOP_LOCKED to propagate, got %v", err)
+		}
+	})
+
+	t.Run("linux bringToFront prefers focus_window and falls back safely", func(t *testing.T) {
+		var calls []string
+		mode := "focus_window"
+		r := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+			calls = append(calls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "focus_window":
+				if mode == "focus_window" {
+					return json.RawMessage(`{"content":[{"type":"text","text":"focused"}]}`), nil
+				}
+				return nil, errors.New("UI method is unavailable; read this namespace's help")
+			case "bring_to_front":
+				if mode == "bring_to_front" {
+					return json.RawMessage(`{"content":[{"type":"text","text":"raised"}]}`), nil
+				}
+				return nil, errors.New("UI method is unavailable; read this namespace's help")
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		res1 := execute(t, r, `return await ui.window(77, 888).bringToFront();`)
+		if !strings.Contains(string(res1.Value), "focused") || len(calls) != 1 || calls[0] != `focus_window:{"window_id":888}` {
+			t.Fatalf("expected Linux focus_window first: val=%s calls=%v", res1.Value, calls)
+		}
+
+		calls, mode = nil, "bring_to_front"
+		res2 := execute(t, r, `return await ui.window(77, 888).raiseToFront();`)
+		if !strings.Contains(string(res2.Value), "raised") || len(calls) != 2 || calls[1] != `bring_to_front:{"pid":77,"window_id":888}` {
+			t.Fatalf("expected Linux fallback to bring_to_front: val=%s calls=%v", res2.Value, calls)
+		}
+
+		calls, mode = nil, "neither"
+		res3 := execute(t, r, `const out = await ui.window(77, 888).bring_to_front(); return out.supported;`)
+		if string(res3.Value) != "false" {
+			t.Fatalf("expected Linux safe degrade when neither focus tool exists: val=%s calls=%v", res3.Value, calls)
+		}
+	})
+
+	t.Run("invokeMenu and invoke_menu on view window and app handle", func(t *testing.T) {
+		var calls []string
+		r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			calls = append(calls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "list_windows":
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"TextEdit","title":"Doc.txt","is_on_screen":true}]}}`), nil
+			case "get_window_state":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				wid := int(args["window_id"].(float64))
+				if wid == 91 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=91 pid=55 snapshot_id=s30\n- [1] AXButton \"Save\""}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] AXTextArea [id=First Text View]"}]}`), nil
+			case "invoke_menu":
+				var args struct {
+					Path []string `json:"path"`
+				}
+				_ = json.Unmarshal(c.Arguments, &args)
+				if len(args.Path) >= 2 && args.Path[1] == "Save" {
+					return json.RawMessage(`{"_meta":{"modal_window_ids":[91]},"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s20\n- [1] AXTextArea [id=First Text View]"}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [2] AXTextField \"Find\""}]}`), nil
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		res := execute(t, r, `
+const app = await ui.app("TextEdit");
+let v = await app.invokeMenu(["Edit", "Find", "Find and Replace"]);
+const foundBar = v.text.includes("Find");
+v = await v.invoke_menu({path: ["File", "New"]});
+let badErr = "";
+try { await v.invokeMenu([]); } catch (e) { badErr = e.message; }
+await app.invoke_menu("File", "Save");
+const sheet = await app.observe();
+return { foundBar, badErr, sheetWid: app.window_id, hasSave: sheet.text.includes("Save") };
+`)
+		if !strings.Contains(string(res.Value), `"foundBar":true`) ||
+			!strings.Contains(string(res.Value), `invokeMenu requires a non-empty array`) ||
+			!strings.Contains(string(res.Value), `"sheetWid":91`) ||
+			!strings.Contains(string(res.Value), `"hasSave":true`) {
+			t.Fatalf("unexpected invokeMenu result: %s (calls=%v)", res.Value, calls)
+		}
+		joined := strings.Join(calls, "\n")
+		for _, want := range []string{
+			`invoke_menu:{"pid":55,"window_id":90,"path":["Edit","Find","Find and Replace"]}`,
+			`invoke_menu:{"pid":55,"window_id":90,"path":["File","New"]}`,
+			`invoke_menu:{"pid":55,"window_id":90,"path":["File","Save"]}`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing invoke_menu call %s in:\n%s", want, joined)
+			}
+		}
+
+		// First-call app.invokeMenu opening a modal must NEVER replay invoke_menu on the new modal window.
+		if err := r.Reset(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		calls = nil
+		resFresh := execute(t, r, `
+const app = await ui.app("TextEdit");
+await app.invokeMenu(["File", "Save"]);
+const sheet = await app.observe();
+return { sheetWid: app.window_id, hasSave: sheet.text.includes("Save") };
+`)
+		if !strings.Contains(string(resFresh.Value), `"sheetWid":91`) || !strings.Contains(string(resFresh.Value), `"hasSave":true`) {
+			t.Fatalf("unexpected fresh invokeMenu modal result: %s (calls=%v)", resFresh.Value, calls)
+		}
+		invokeCount := 0
+		for _, call := range calls {
+			if strings.HasPrefix(call, "invoke_menu:") {
+				invokeCount++
+				if strings.Contains(call, `"window_id":91`) {
+					t.Fatalf("invokeMenu replayed mutating menu call on newly opened modal 91: %v", calls)
+				}
+			}
+		}
+		if invokeCount != 1 {
+			t.Fatalf("expected exactly 1 invoke_menu call on fresh app.invokeMenu, got %d (%v)", invokeCount, calls)
+		}
+	})
+}
+
+func TestWindowPasteUsesClipboardForEmptyPlainTextAndRestores(t *testing.T) {
+	for _, tc := range []struct {
+		platform string
+		mod      string
+	}{
+		{platform: "darwin", mod: "cmd"},
+		{platform: "windows", mod: "ctrl"},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			var calls []string
+			clip := ""
+			r := nodeRuntimeForPlatform(t, tc.platform, func(_ context.Context, c Call) (json.RawMessage, error) {
+				calls = append(calls, c.Method+":"+string(c.Arguments))
+				switch c.Method {
+				case "get_window_state":
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s01\n- [1] Edit \"Notes\""}]}`), nil
+				case "clipboard_read":
+					return json.Marshal(map[string]any{"structuredContent": map[string]any{"text": clip, "has_image": false, "is_text": true}})
+				case "clipboard_write":
+					var args struct {
+						Text string `json:"text"`
+					}
+					_ = json.Unmarshal(c.Arguments, &args)
+					clip = args.Text
+					return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+				case "hotkey":
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s02\n- [1] Edit \"Notes\" = \"Line1\\nLine2\""}]}`), nil
+				default:
+					return nil, errors.New("unexpected call: " + c.Method)
+				}
+			}, Limits{})
+
+			res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+v = await v.paste("Line1\nLine2");
+return v.text.includes("Line1");
+`)
+			if string(res.Value) != "true" || clip != "" {
+				t.Fatalf("%s paste result=%s clip=%q calls=%v", tc.platform, res.Value, clip, calls)
+			}
+			want := []string{
+				`get_window_state:{"pid":42,"window_id":8}`,
+				`clipboard_read:{}`,
+				`clipboard_write:{"text":"Line1\nLine2"}`,
+				fmt.Sprintf(`hotkey:{"pid":42,"window_id":8,"keys":[%q,"v"]}`, tc.mod),
+				`clipboard_read:{}`,
+				`clipboard_write:{"text":""}`,
+			}
+			if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("%s calls:\n%s\nwant:\n%s", tc.platform, strings.Join(calls, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+func TestSmallModelPressRepeatTypeObjectHelpAutoReturnIntraScriptObserveAndErrorHints(t *testing.T) {
+	var calls []string
+	var batchLens []int
+	obsCalls := 0
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "help.computer":
+			return json.RawMessage(`{"topic":"computer","methods":["get_window_state"]}`), nil
+		case "browser.click":
+			return json.RawMessage(`{"ok":true}`), nil
+		case "computer.list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"TextEdit","title":"WindowB.txt","is_on_screen":true}]}}`), nil
+		case "computer.get_window_state":
+			obsCalls++
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if args["since"] == "latest" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s99 since=s10 since_status=no_change"}]}`), nil
+			}
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s%02d\n- [1] AXTextArea \"Doc\" = \"UPDATED_%d\""}]}`, obsCalls, obsCalls)), nil
+		case "computer.type_text":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s50\n- [1] AXTextArea \"Doc\" = \"TYPED\""}]}`), nil
+		case "computer.press_key", "computer.hotkey":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s51\n- [1] AXTextArea \"Doc\""}]}`), nil
+		case "computer.run_actions":
+			var args struct {
+				Actions []map[string]any `json:"actions"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			batchLens = append(batchLens, len(args.Actions))
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s52\n- [1] AXTextArea \"Doc\""}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	// 1. Awaiting ui.help(...) without return auto-returns the help value.
+	helpAuto := execute(t, r, `await ui.help("computer");`)
+	if !strings.Contains(string(helpAuto.Value), `"topic":"computer"`) {
+		t.Fatalf("expected auto-returned ui.help value, got %s", helpAuto.Value)
+	}
+	// Explicit return null keeps null; non-help action after ui.help clears lastHelpValue.
+	helpExplicitNull := execute(t, r, `await ui.help("computer"); return null;`)
+	if string(helpExplicitNull.Value) != "null" {
+		t.Fatalf("explicit return null must stay null, got %s", helpExplicitNull.Value)
+	}
+	helpThenAction := execute(t, r, `await ui.help("computer"); await ui.browser.click({target:"e1"});`)
+	if string(helpThenAction.Value) != "null" {
+		t.Fatalf("non-help action after ui.help must clear lastHelpValue, got %s", helpThenAction.Value)
+	}
+
+	// 2. Intra-script observe() after v.type() MUST NOT send since="latest" (Ornith S14 #3),
+	// even after an earlier turn delivered a snapshot to the model.
+	calls = nil
+	_ = execute(t, r, `const app = await ui.app("TextEdit"); return await app.observe();`)
+	calls = nil
+	afterType := execute(t, r, `
+const app = await ui.app("TextEdit");
+let v = await app.observe();
+await v.type(1, "hello");
+v = await app.observe();
+return v;
+`)
+	if strings.Contains(string(afterType.Value), "since_status=no_change") || !strings.Contains(string(afterType.Value), "UPDATED_") {
+		t.Fatalf("intra-script observe() after v.type() returned no_change blindness: %s (calls=%v)", afterType.Value, calls)
+	}
+
+	// 3. Bare `return app;` serializes latest observed view instead of empty handle metadata.
+	bareApp := execute(t, r, `const app = await ui.app("TextEdit"); await app.observe(); return app;`)
+	if !strings.Contains(string(bareApp.Value), "UPDATED_") {
+		t.Fatalf("returning bare app handle should serialize latest view, got %s", bareApp.Value)
+	}
+
+	// 4. v.press unwraps leading index/object, splits Shift+Left inside {key}, caps repeat 1..50,
+	// preserves standalone press("1") and press("1", ["cmd"]), and v.type({pid}, text) validates bound target.
+	calls, batchLens = nil, nil
+	res := execute(t, r, `
+let w = await ui.window(55, 90).observe();
+await w.press(1, {key: "Shift+Left", n: 19});
+await w.press({key: "Left", repeat: 99});
+await w.press({pid: 55}, "Return");
+await w.press("1");
+await w.press("1", ["cmd"]);
+await w.type({pid: 55}, "ProjectAlpha");
+await w.type({pid: 55, window_id: 90}, "Scoped");
+let wrongPidErr = "";
+try { await w.type({pid: 999}, "evil"); } catch (e) { wrongPidErr = e.message; }
+let badRepeatErr = "";
+try { await w.press({key: "Left", n: "bad"}); } catch (e) { badRepeatErr = e.message; }
+return { wrongPidErr, badRepeatErr };
+`)
+	if !strings.Contains(string(res.Value), "does not match window pid 55") ||
+		!strings.Contains(string(res.Value), "press repeat count must be a finite number") {
+		t.Fatalf("unexpected press/type validation result: %s", res.Value)
+	}
+	// 19 -> [19]; 99 capped to 50 -> [20, 20, 10].
+	if len(batchLens) != 4 || batchLens[0] != 19 || batchLens[1] != 20 || batchLens[2] != 20 || batchLens[3] != 10 {
+		t.Fatalf("unexpected run_actions repeat batches: %v (calls=%v)", batchLens, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		`"tool":"hotkey","pid":55,"window_id":90,"keys":["shift","left"]`,
+		`"tool":"press_key","pid":55,"window_id":90,"key":"left"`,
+		`computer.press_key:{"pid":55,"window_id":90,"key":"return"}`,
+		`computer.press_key:{"pid":55,"window_id":90,"key":"1"}`,
+		`computer.press_key:{"pid":55,"window_id":90,"key":"1","modifiers":["cmd"]}`,
+		`computer.type_text:{"pid":55,"window_id":90,"text":"ProjectAlpha"}`,
+		`computer.type_text:{"pid":55,"window_id":90,"text":"Scoped"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected call %s in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "evil") {
+		t.Fatalf("mismatched pid in v.type({pid}, text) must not dispatch: %s", joined)
+	}
+
+	// 5. Linux repeated v.press loops individual hotkey calls (respecting Linux run_actions schema).
+	var linuxCalls []string
+	linuxRT := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		linuxCalls = append(linuxCalls, c.Method+":"+string(c.Arguments))
+		return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] text \"Notes\""}]}`), nil
+	}, Limits{})
+	_ = execute(t, linuxRT, `const w = await ui.window(55, 90).observe(); await w.press(1, {key: "Shift+Left", n: 3});`)
+	hotkeyCount := 0
+	for _, call := range linuxCalls {
+		if call == `hotkey:{"pid":55,"window_id":90,"keys":["shift","left"]}` {
+			hotkeyCount++
+		}
+		if strings.HasPrefix(call, "run_actions:") {
+			t.Fatalf("linux repeat must not dispatch cua run_actions: %v", linuxCalls)
+		}
+	}
+	if hotkeyCount != 3 {
+		t.Fatalf("expected 3 linux hotkey calls, got %d (%v)", hotkeyCount, linuxCalls)
+	}
+
+	// 6. Targeted zero-cost error hints in annotateGuestError.
+	_, err := r.Exec(t.Context(), t.Context(), `return await v.click(1);`)
+	if err == nil || !strings.Contains(err.Error(), "local variables do not persist across ui_exec calls") {
+		t.Fatalf("expected ReferenceError persistence hint for v, got %v", err)
+	}
+	_, err = r.Exec(t.Context(), t.Context(), `let v = await app.observe(); return v;`)
+	if err == nil || !strings.Contains(err.Error(), "local variables do not persist across ui_exec calls") {
+		t.Fatalf("expected ReferenceError persistence hint for app, got %v", err)
+	}
+	_, err = r.Exec(t.Context(), t.Context(), `let v = await v.click(1); return v;`)
+	if err == nil || !strings.Contains(err.Error(), "local variables do not persist across ui_exec calls") {
+		t.Fatalf("expected ReferenceError TDZ hint for v, got %v", err)
+	}
+	_, err = r.Exec(t.Context(), t.Context(), `await ui.type_text({pid: 55}, "hello");`)
+	if err == nil || !strings.Contains(err.Error(), "ui has no such direct method") {
+		t.Fatalf("expected ui.<method> hint, got %v", err)
+	}
+	_, err = r.Exec(t.Context(), t.Context(), `const wins = await ui.computer.list_windows({}); return wins.find(w => w.pid === 55);`)
+	if err == nil || !strings.Contains(err.Error(), "res.structuredContent.windows") {
+		t.Fatalf("expected list_windows .find hint, got %v", err)
 	}
 }
