@@ -679,7 +679,6 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
       "AGENT_HOME",
       "AGENT_RUNNER_PUBLIC_GATEWAY_URL",
       "COMPUTER_RELEASE_DIR",
-      "LINGER_LOCAL_SPEECH",
       "LINGER_SECRET_SEED",
       "TEAMHUB_DATABASE_URL",
       "TEAMHUB_SECRET_ENCRYPTION_KEY",
@@ -822,5 +821,15 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
       );
       expect(compose, composeFile).not.toContain("pg_textsearch");
     }
+
+    const testCompose = await readRepositoryFile(
+      "apps/teamhub/deployments/compose/docker-compose.test.yml",
+    );
+    const testComposeImage = testCompose.match(
+      /^\s*image:\s*"?(pgvector\/pgvector:[^\s"]+)"?/m,
+    )?.[1];
+    expect(testComposeImage).toBeTruthy();
+    const ciWorkflow = await readRepositoryFile(".github/workflows/ci.yml");
+    expect(ciWorkflow).toContain(`image: ${testComposeImage}`);
   });
 });
