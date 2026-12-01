@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"time"
@@ -102,6 +104,18 @@ func (m *Manager) closeIdleLinux(final bool) error {
 	return entry.client.close()
 }
 
+func linuxPythonPath() string {
+	// Prefer system /usr/bin/python3 because distro python3-pyatspi packages
+	// install into system site-packages rather than user virtualenvs.
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		return "/usr/bin/python3"
+	}
+	if path, err := exec.LookPath("python3"); err == nil {
+		return path
+	}
+	return "/usr/bin/python3"
+}
+
 func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	op.cuaMu.Lock()
 	defer op.cuaMu.Unlock()
@@ -127,7 +141,7 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	if op.manager != nil && op.manager.options.StateDirectory != "" {
 		cwd = op.manager.options.StateDirectory
 	}
-	client, err := startClient(ctx, "/usr/bin/python3", []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
+	client, err := startClient(ctx, linuxPythonPath(), []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
 	// Retain even a failed launch until its owned process cleanup is confirmed.
 	op.linux = client
 	if err != nil {
@@ -141,7 +155,7 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 
 func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
 	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
-	readOnly := command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "accessibility" || command == "launch-error"
+	readOnly := command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "accessibility" || command == "launch-error" || command == "list-windows"
 	if command == "semantic-ui" && len(args) == 1 {
 		var request struct {
 			Kind string `json:"kind"`

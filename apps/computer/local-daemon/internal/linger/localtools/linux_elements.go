@@ -43,6 +43,7 @@ type windowElement struct {
 type windowState struct {
 	Window   string          `json:"window"`
 	App      string          `json:"app"`
+	PID      int             `json:"pid"`
 	Focused  json.RawMessage `json:"focused"`
 	Elements []windowElement `json:"elements"`
 	Omitted  int             `json:"omitted"`
@@ -72,19 +73,43 @@ const minReadableElements = 5
 // without a readable tree, such as Chrome, is still named by its title; a nil
 // state means not even the title could be read.
 func readWindowState(lease *localLinuxLease) *windowState {
-	data, err := lease.Action("semantic-ui", `{"kind":"state","target":"atspi:active"}`)
+	return readWindowStateFor(lease, 0, 0)
+}
+
+// readWindowStateFor reads either the active window or an explicitly targeted
+// pid/window_id's accessibility tree without moving focus.
+func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) *windowState {
+	req := map[string]any{"kind": "state", "target": "atspi:active"}
+	if pid > 0 {
+		req["target"] = "atspi:" + strconv.Itoa(pid)
+	}
+	if windowID > 0 {
+		req["window_id"] = strconv.FormatInt(windowID, 10)
+	}
+	encoded, _ := json.Marshal(req)
+	data, err := lease.Action("semantic-ui", string(encoded))
 	state := &windowState{}
 	if err != nil || json.Unmarshal(data, state) != nil || state.Error != "" {
-		title, _ := lease.Action("window-title")
+		var title []byte
+		if windowID > 0 {
+			title, _ = lease.Action("window-title", strconv.FormatInt(windowID, 10))
+		} else {
+			title, _ = lease.Action("window-title")
+		}
 		name := strings.TrimSpace(string(title))
 		if name == "" {
 			return nil
 		}
-		state = &windowState{Window: name}
+		state = &windowState{Window: name, PID: pid}
+		if windowID > 0 {
+			state.InlineWindowID = strconv.FormatInt(windowID, 10)
+		}
 	}
 	// A failed read leaves no id, and the next input goes unchecked.
 	if state.InlineWindowID != "" {
 		state.windowID = []byte(state.InlineWindowID)
+	} else if windowID > 0 {
+		state.windowID = []byte(strconv.FormatInt(windowID, 10))
 	} else {
 		state.windowID, _ = lease.Action("active-window")
 	}
@@ -125,7 +150,8 @@ func (s *windowState) browserTitle() bool {
 
 func (s *windowState) allNamed() bool {
 	for _, el := range s.Elements {
-		if strings.TrimSpace(el.Name) == "" {
+		name := strings.TrimSpace(el.Name)
+		if name == "" || strings.HasPrefix(name, "(unnamed ") {
 			return false
 		}
 	}

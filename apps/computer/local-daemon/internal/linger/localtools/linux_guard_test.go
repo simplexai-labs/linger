@@ -44,7 +44,7 @@ func (f *fakeLinuxDriver) inputCalls() []fakeDriverCall {
 	var inputs []fakeDriverCall
 	for _, call := range f.calls {
 		switch call.Command {
-		case "active-window", "window-title", "screenshot", "accessibility":
+		case "active-window", "window-title", "screenshot", "accessibility", "list-windows":
 			continue
 		case "semantic-ui":
 			if len(call.Args) == 1 && (strings.Contains(call.Args[0], `"kind":"state"`) || strings.Contains(call.Args[0], `"kind":"observe"`)) {
@@ -981,5 +981,318 @@ func TestLinuxLaunchAppAcquiresDesktopLeaseAndJournal(t *testing.T) {
 	}
 	if launched {
 		t.Fatal("linuxAgentBrowserLaunch ran while desktop journal was blocked")
+	}
+}
+
+func TestLinuxListWindowsFiltersAndStaysReadOnly(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	driver.onAction = func(command string, _ []string) ([]byte, string) {
+		if command == "list-windows" {
+			return []byte(`[
+				{"window_id":1001,"pid":200,"title":"Window Alpha","app_name":"Linger Suite3OS Fixture","is_on_screen":true,"active":true,"z_index":3,"bounds":{"x":40,"y":60,"width":360,"height":140}},
+				{"window_id":1002,"pid":200,"title":"Window Beta","app_name":"Linger Suite3OS Fixture","is_on_screen":true,"active":false,"z_index":2,"bounds":{"x":440,"y":60,"width":400,"height":180}},
+				{"window_id":2001,"pid":300,"title":"notes.txt - gedit","app_name":"gedit","is_on_screen":true,"active":false,"z_index":1}
+			]`), ""
+		}
+		return nil, ""
+	}
+
+	// Hold browser focus to prove list_windows does NOT wait on focusGate.
+	_, releaseBrowser, err := manager.holdBrowserFocus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseBrowser()
+
+	// Unfiltered list returns all 3 windows in structuredContent.windows.
+	raw, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("list_windows({}) failed: %v", err)
+	}
+	var parsed struct {
+		Content           []struct{ Type, Text string } `json:"content"`
+		StructuredContent struct {
+			Windows []linuxWindowInfo `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal list_windows: %v (%s)", err, raw)
+	}
+	if len(parsed.StructuredContent.Windows) != 3 || parsed.StructuredContent.Windows[0].WindowID != 1001 {
+		t.Fatalf("unexpected windows: %+v", parsed.StructuredContent.Windows)
+	}
+	if len(parsed.Content) != 1 || !strings.Contains(parsed.Content[0].Text, "Window Alpha") || !strings.Contains(parsed.Content[0].Text, "Window Beta") {
+		t.Fatalf("unexpected text summary: %+v", parsed.Content)
+	}
+
+	// Filter by pid and by normalized app name.
+	rawByPID, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"pid":200}`))
+	if err != nil {
+		t.Fatalf("list_windows({pid}) failed: %v", err)
+	}
+	parsed.StructuredContent.Windows = nil
+	if err := json.Unmarshal(rawByPID, &parsed); err != nil || len(parsed.StructuredContent.Windows) != 2 {
+		t.Fatalf("pid filter got %+v, err=%v", parsed.StructuredContent.Windows, err)
+	}
+
+	rawByApp, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"app":"gedit"}`))
+	if err != nil {
+		t.Fatalf("list_windows({app}) failed: %v", err)
+	}
+	parsed.StructuredContent.Windows = nil
+	if err := json.Unmarshal(rawByApp, &parsed); err != nil || len(parsed.StructuredContent.Windows) != 1 || parsed.StructuredContent.Windows[0].WindowID != 2001 {
+		t.Fatalf("app filter got %+v, err=%v", parsed.StructuredContent.Windows, err)
+	}
+
+	// Empty match must serialize as [] rather than null.
+	rawEmpty, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"app":"no-such-app"}`))
+	if err != nil {
+		t.Fatalf("list_windows empty failed: %v", err)
+	}
+	if !strings.Contains(string(rawEmpty), `"windows":[]`) {
+		t.Fatalf("expected empty JSON array for windows, got %s", rawEmpty)
+	}
+
+	// A failed list-windows read must NOT block the action journal.
+	driver.onAction = func(command string, _ []string) ([]byte, string) {
+		if command == "list-windows" {
+			return nil, "X11 query failed"
+		}
+		return nil, ""
+	}
+	if _, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{}`)); err == nil || errors.Is(err, errOutcomeUnknown) {
+		t.Fatalf("expected clean read error without errOutcomeUnknown, got %v", err)
+	}
+	if manager.journal.blocked() {
+		t.Fatal("failed list_windows read blocked the action journal")
+	}
+}
+
+func TestLinuxFocusWindowBringToFrontAndHotkeyRespectFocusGateAndJournal(t *testing.T) {
+	t.Run("multi-window-switch-and-hotkey-dispatch", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+		op.linuxWindow = []byte("1001")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			switch command {
+			case "list-windows":
+				return []byte(`[
+					{"window_id":1001,"pid":200,"title":"Window Alpha","app_name":"Fixture","is_on_screen":true,"active":true,"z_index":2},
+					{"window_id":1002,"pid":200,"title":"Window Beta","app_name":"Fixture","is_on_screen":true,"active":false,"z_index":1}
+				]`), ""
+			case "focus-window":
+				if len(args) >= 1 && args[0] == "1002" {
+					driver.setActive("1002", "Window Beta")
+					return []byte("1002"), ""
+				}
+				if len(args) >= 1 && args[0] == "1001" {
+					driver.setActive("1001", "Window Alpha")
+					return []byte("1001"), ""
+				}
+				return nil, "window_id not found"
+			}
+			return nil, ""
+		}
+
+		// Switch from Alpha to Beta by title even though Alpha was previously observed.
+		raw, err := op.linuxComputerCall(t.Context(), "focus_window", json.RawMessage(`{"title":"Window Beta"}`))
+		if err != nil {
+			t.Fatalf("focus_window by title failed: %v", err)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError {
+			t.Fatalf("focus_window errored: %s", raw)
+		}
+		report := parseReportMap(t, res)
+		if report["window"] != "Window Beta" || report["window_id"] != float64(1002) {
+			t.Fatalf("unexpected focus_window report: %v", report)
+		}
+		if string(op.linuxWindow) != "1002" {
+			t.Fatalf("op.linuxWindow = %q, want 1002", string(op.linuxWindow))
+		}
+
+		// Follow-up hotkey on newly focused Beta dispatches key chord cleanly.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["cmd","v"],"window_id":1002}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("hotkey failed: %s %v", raw, err)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "key" || !slices.Equal(inputs[0].Args, []string{"cmd+v"}) {
+			t.Fatalf("expected [key cmd+v], got %+v", inputs)
+		}
+
+		// Mismatched explicit window_id on hotkey is refused with WINDOW_CHANGED.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["ctrl","s"],"window_id":1001}`))
+		if err != nil {
+			t.Fatalf("hotkey mismatch raw err: %v", err)
+		}
+		if res := parseToolResult(t, raw); !res.IsError || !strings.Contains(res.Content[0].Text, "WINDOW_CHANGED") {
+			t.Fatalf("expected WINDOW_CHANGED on mismatched window_id, got %s", raw)
+		}
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("expected 0 driver inputs on window_id mismatch, got %+v", driver.inputCalls())
+		}
+
+		// bring_to_front alias switches back to Alpha by pid + window_id.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "bring_to_front", json.RawMessage(`{"pid":200,"window_id":1001}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("bring_to_front failed: %s %v", raw, err)
+		}
+		inputs = driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" || !slices.Equal(inputs[0].Args, []string{"1001", "200"}) {
+			t.Fatalf("expected [focus-window 1001 200], got %+v", inputs)
+		}
+
+		// run_actions chains focus_window -> hotkey without stopping on expected window change.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 1002},
+				{"tool": "hotkey", "keys": ["ctrl", "a"]}
+			]
+		}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("run_actions focus->hotkey failed: %s %v", raw, err)
+		}
+		report = parseReportMap(t, parseToolResult(t, raw))
+		if report["completed_steps"] != float64(2) || report["total_steps"] != float64(2) {
+			t.Fatalf("expected 2/2 steps completed, got %v", report)
+		}
+
+		// run_actions stops before step 2 if step 2 names a different window_id than active.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 1001},
+				{"tool": "hotkey", "window_id": 1002, "keys": ["ctrl", "s"]}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions mismatch raw err: %v", err)
+		}
+		report = parseReportMap(t, parseToolResult(t, raw))
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected step 2 WINDOW_CHANGED stop, got %v", report)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("normal multi-window flow left journal blocked")
+		}
+	})
+
+	t.Run("hotkey-blocked-when-no-active-window", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "", "")
+		op.linuxWindow = []byte{}
+		raw, err := op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["cmd","s"]}`))
+		assertNoActiveWindowError(t, raw, err)
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("expected 0 driver inputs, got %+v", driver.inputCalls())
+		}
+		if manager.journal.blocked() {
+			t.Fatal("refused hotkey left journal blocked")
+		}
+	})
+
+	t.Run("focus-window-and-hotkey-respect-focusGate-and-journal", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+		op.linuxWindow = []byte("1001")
+
+		// Hold browser focus gate: both focus_window and hotkey MUST wait and time out with errNotSent.
+		_, releaseBrowser, err := manager.holdBrowserFocus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "focus_window", args: `{"window_id":1001}`},
+			{tool: "bring_to_front", args: `{"window_id":1001}`},
+			{tool: "hotkey", args: `{"keys":["ctrl","s"]}`},
+		} {
+			waiting, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+			_, callErr := op.linuxComputerCall(waiting, tc.tool, json.RawMessage(tc.args))
+			cancel()
+			if !errors.Is(callErr, errNotSent) {
+				t.Fatalf("%s did not respect focusGate: err=%v", tc.tool, callErr)
+			}
+		}
+		releaseBrowser()
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("focusGate-blocked tools dispatched driver inputs: %+v", driver.inputCalls())
+		}
+
+		// Blocked action journal MUST refuse focus_window, bring_to_front, and hotkey.
+		leaveUnknown(t, manager.journal)
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "focus_window", args: `{"window_id":1001}`},
+			{tool: "bring_to_front", args: `{"window_id":1001}`},
+			{tool: "hotkey", args: `{"keys":["ctrl","s"]}`},
+		} {
+			if _, callErr := op.linuxComputerCall(t.Context(), tc.tool, json.RawMessage(tc.args)); callErr == nil || !strings.Contains(callErr.Error(), "COMPUTER_ACTION_UNKNOWN") {
+				t.Fatalf("%s did not respect blocked journal: err=%v", tc.tool, callErr)
+			}
+		}
+	})
+}
+
+func TestLinuxGetWindowStateTargetsWindowIDAndOptionalScreenshot(t *testing.T) {
+	op, driver, _ := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	var lastSemanticReq string
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		if command == "semantic-ui" && len(args) == 1 {
+			lastSemanticReq = args[0]
+			payload, _ := json.Marshal(map[string]any{
+				"window":    "Window Beta",
+				"app":       "Fixture",
+				"pid":       200,
+				"window_id": "1002",
+				"elements": []map[string]any{
+					{"ref": map[string]any{"path": "/1"}, "role": "push button", "name": "One"},
+					{"ref": map[string]any{"path": "/2"}, "role": "push button", "name": "Two"},
+					{"ref": map[string]any{"path": "/3"}, "role": "push button", "name": "Three"},
+					{"ref": map[string]any{"path": "/4"}, "role": "push button", "name": "Four"},
+					{"ref": map[string]any{"path": "/5"}, "role": "push button", "name": "Five"},
+				},
+			})
+			return payload, ""
+		}
+		return nil, ""
+	}
+
+	raw, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":1002,"include_screenshot":true}`))
+	if err != nil {
+		t.Fatalf("get_window_state failed: %v", err)
+	}
+	if !strings.Contains(lastSemanticReq, `"target":"atspi:200"`) || !strings.Contains(lastSemanticReq, `"window_id":"1002"`) {
+		t.Fatalf("semantic-ui request did not forward pid/window_id: %s", lastSemanticReq)
+	}
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal get_window_state: %v", err)
+	}
+	hasImage := false
+	for _, item := range parsed.Content {
+		if item.Type == "image" && item.Data != "" {
+			hasImage = true
+		}
+	}
+	if !hasImage {
+		t.Fatalf("expected screenshot image when include_screenshot=true on 5-element window: %s", raw)
+	}
+	report := parseReportMap(t, parseToolResult(t, raw))
+	if report["window_id"] != float64(1002) || report["pid"] != float64(200) {
+		t.Fatalf("expected window_id=1002 pid=200 in report, got %v", report)
 	}
 }

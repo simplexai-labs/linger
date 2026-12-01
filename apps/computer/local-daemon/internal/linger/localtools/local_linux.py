@@ -197,7 +197,7 @@ def window_origin(window):
     return int(geometry["X"]) + left, int(geometry["Y"]) + top
 
 
-def desktop_box(node, frame):
+def desktop_box(node, frame, target_win=""):
     """The node's screen rectangle as (x, y, width, height)."""
     component = node.queryComponent()
     box = component.getExtents(pyatspi.DESKTOP_COORDS)
@@ -207,7 +207,7 @@ def desktop_box(node, frame):
     # GTK4 on X11 reports every control at the screen origin, so only its
     # position inside the window is real. A window that is truly at the
     # origin gets the same answer this way.
-    window = active_window()
+    window = target_win or active_window()
     if not window:
         raise RuntimeError("No active desktop window")
     x, y = window_origin(window)
@@ -245,6 +245,14 @@ ACTIONABLE = {
     "check menu item", "radio menu item", "page tab", "link", "combo box", "list item",
     "table cell", "tree item", "spin button", "slider", "icon", "terminal",
 }
+# Icon-only controls (such as GTK headerbar/toolbar buttons) often omit an
+# accessible name; keep them clickable when they expose real geometry without
+# flooding the list with empty spreadsheet cells or anonymous containers.
+UNNAMED_ICON_ROLES = frozenset((
+    "push button", "toggle button", "check box", "radio button",
+    "menu item", "check menu item", "radio menu item",
+    "link", "combo box", "spin button", "slider", "icon",
+))
 TEXT_CAP, ELEMENT_CAP = 300, 250
 MENU_ROLES = ("menu", "menu item", "check menu item")
 DOCUMENT_ROLES = ("document web", "document frame")
@@ -256,15 +264,57 @@ VALUE_CAP = 16000
 
 
 def child_label(node, depth=0):
-    """GTK rows and sidebar items carry their text in a child label."""
+    """GTK rows, sidebar items, and icon buttons carry text in child labels or icons."""
     for child in node:
-        if child.getRoleName() in ("label", "text") and child.name:
+        child_role = child.getRoleName()
+        if child_role in ("label", "text") and child.name:
             return child.name
+        if child_role in ("image", "icon"):
+            text = (child.name or "").strip() or (getattr(child, "description", "") or "").strip()
+            if text:
+                return text
         if depth < 1:
             found = child_label(child, depth + 1)
             if found:
                 return found
     return ""
+
+
+def _attr_label(node):
+    """Extract a human-meaningful fallback label from AT-SPI object attributes."""
+    try:
+        attrs = node.getAttributes()
+    except Exception:
+        return ""
+    if not attrs:
+        return ""
+    parsed = {}
+    for entry in attrs:
+        if isinstance(entry, str) and ":" in entry:
+            key, val = entry.split(":", 1)
+            val = val.strip()
+            if val:
+                parsed[key.strip().lower()] = val
+    for key in ("accessible-name", "tooltip", "description", "icon-name", "name", "id"):
+        if key in parsed:
+            return parsed[key]
+    return ""
+
+
+def _window_local_box(node):
+    """Return a positive (x, y, width, height) box for an AT-SPI node, or None."""
+    try:
+        component = node.queryComponent()
+    except Exception:
+        return None
+    for coord_space in (pyatspi.WINDOW_COORDS, pyatspi.DESKTOP_COORDS):
+        try:
+            box = component.getExtents(coord_space)
+            if box.width > 0 and box.height > 0:
+                return int(box.x), int(box.y), int(box.width), int(box.height)
+        except Exception:
+            continue
+    return None
 
 
 def _redundant_actionable_text(node, role, name):
@@ -340,8 +390,18 @@ def element(node, ref):
         return None  # Already carried by an enclosing actionable control.
     if not name and role in ACTIONABLE and role != "terminal":
         name = child_label(node)
+        if not name:
+            name = (getattr(node, "description", "") or "").strip()
+        if not name:
+            name = _attr_label(node)
         if not name and not state.contains(pyatspi.STATE_EDITABLE):
-            return None
+            if role not in UNNAMED_ICON_ROLES:
+                return None
+            box = _window_local_box(node)
+            if box is None:
+                return None
+            bx, by, _, _ = box
+            name = f"(unnamed {role} at {bx},{by})" if bx >= 0 and by >= 0 else f"(unnamed {role})"
     item = {"ref": ref, "role": role, "name": name}
     if state.contains(pyatspi.STATE_EDITABLE) or role == "terminal":
         try:
@@ -381,21 +441,145 @@ def whole_selection(node):
         return True
 
 
+def _atspi_frame_rect(frame):
+    """Return (x, y, width, height) for an AT-SPI top-level frame, or None."""
+    try:
+        box = frame.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        if box.width > 0 and box.height > 0:
+            return int(box.x), int(box.y), int(box.width), int(box.height)
+    except Exception:
+        pass
+    try:
+        box = frame.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        if box.width > 0 and box.height > 0:
+            return int(box.x), int(box.y), int(box.width), int(box.height)
+    except Exception:
+        pass
+    return None
+
+
+def _frame_area(frame):
+    rect = _atspi_frame_rect(frame)
+    return rect[2] * rect[3] if rect is not None else 0
+
+
+def _pick_best_x11_window(win_ids):
+    """Deterministically choose the frontmost or largest visible X11 window from win_ids."""
+    cleaned = [str(w).strip() for w in win_ids if str(w).strip().isdigit() and int(str(w).strip()) > 0]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        return cleaned[0]
+    stack = _x11_client_list_stacking()
+    if stack:
+        stack_pos = {str(w): idx for idx, w in enumerate(stack)}
+        ranked = [w for w in cleaned if w in stack_pos]
+        if ranked:
+            return max(ranked, key=lambda w: stack_pos[w])
+    def _area(w):
+        geom = _window_geometry(w)
+        return geom[2] * geom[3] if geom is not None else 0
+    return max(cleaned, key=lambda w: (_area(w), int(w)))
+
+
+def _select_atspi_frame(windows, target_win="", pid=0):
+    """Resolve one AT-SPI frame deterministically across single- and multi-frame PIDs.
+
+    Priority:
+    1. Explicit or active X11 window match (exact/trimmed title, then geometry).
+    2. AT-SPI STATE_ACTIVE frame.
+    3. Modal/non-frame dialog (dialog, file chooser, alert).
+    4. Frontmost X11 stacking-order window owned by pid (matched by title).
+    5. Largest visible frame (deterministic tie-break by non-empty title, path).
+    """
+    if not windows:
+        raise RuntimeError("AT-SPI window is unavailable or ambiguous")
+    if len(windows) == 1:
+        return windows[0]
+    candidates = list(windows)
+    if target_win:
+        title = _window_title(target_win)
+        if title:
+            exact = [w for w in candidates if (w.name or "") == title]
+            if len(exact) == 1:
+                return exact[0]
+            if len(exact) > 1:
+                candidates = exact
+            else:
+                trimmed = [w for w in candidates if (w.name or "").strip() == title.strip()]
+                if len(trimmed) == 1:
+                    return trimmed[0]
+                if len(trimmed) > 1:
+                    candidates = trimmed
+        geom = _window_geometry(target_win)
+        if geom is not None and geom[2] > 0 and geom[3] > 0:
+            wx, wy, ww, wh = geom
+            scored = []
+            for w in candidates:
+                rect = _atspi_frame_rect(w)
+                if rect is None:
+                    continue
+                fx, fy, fw, fh = rect
+                if (fx, fy) != (0, 0):
+                    dist = abs(fx - wx) + abs(fy - wy) + abs(fw - ww) + abs(fh - wh)
+                else:
+                    dist = abs(fw - ww) + abs(fh - wh)
+                scored.append((dist, w))
+            scored.sort(key=lambda pair: pair[0])
+            if scored and scored[0][0] <= 120 and (len(scored) == 1 or scored[0][0] < scored[1][0]):
+                return scored[0][1]
+    active_frames = [w for w in candidates if w.getState().contains(pyatspi.STATE_ACTIVE)]
+    if len(active_frames) == 1:
+        return active_frames[0]
+    if len(active_frames) > 1:
+        candidates = active_frames
+    dialogs = [w for w in candidates if w.getRoleName() != "frame"]
+    if len(dialogs) == 1:
+        return dialogs[0]
+    if len(dialogs) > 1:
+        candidates = dialogs
+    if pid > 0:
+        for wid in reversed(_x11_client_list_stacking()):
+            if _window_pid(wid) != pid:
+                continue
+            title = _window_title(wid)
+            if not title:
+                continue
+            matched = [w for w in candidates if (w.name or "").strip() == title.strip()]
+            if len(matched) == 1:
+                return matched[0]
+            break
+    candidates.sort(key=lambda w: (-_frame_area(w), 0 if (w.name or "").strip() else 1, getattr(w, "path", "") or ""))
+    return candidates[0]
+
+
 def main(request):
     global outcome
-    if set(request) - {"kind", "target", "ref", "value", "expected_value"}:
+    if set(request) - {"kind", "target", "ref", "value", "expected_value", "window_id"}:
         raise RuntimeError("Unexpected UI driver argument")
     parts = request["target"].split(":")
     if len(parts) != 2 or parts[0] != "atspi" or not (parts[1].isdigit() or parts[1] == "active"):
         raise RuntimeError("Invalid AT-SPI target")
+    explicit_win = ""
+    if "window_id" in request and request["window_id"] not in (None, ""):
+        raw_wid = str(request["window_id"]).strip()
+        if not raw_wid.isdigit() or int(raw_wid) <= 0:
+            raise RuntimeError("Invalid window_id")
+        explicit_win = str(int(raw_wid))
     active_win = ""
-    if parts[1] == "active":
+    if explicit_win:
+        active_win = explicit_win
+        if parts[1] == "active":
+            pid = _window_pid(explicit_win)
+            if pid <= 0:
+                raise RuntimeError("Window has no accessible process")
+        else:
+            pid = int(parts[1])
+    elif parts[1] == "active":
         # The Agent sees screenshots, not process IDs; resolve the focused window.
         active_win = active_window()
-        found = subprocess.run(["xdotool", "getwindowpid", active_win], capture_output=True, text=True, timeout=5) if active_win else subprocess.CompletedProcess([], 1, stdout="", stderr="")
-        if found.returncode == 0 and found.stdout.strip().isdigit():
-            pid = int(found.stdout.strip())
-        else:
+        pid = _window_pid(active_win) if active_win else 0
+        if pid <= 0:
             # A freshly opened window can lack X focus. Use the one application
             # whose accessible frame is active, then give its window focus.
             apps = list(pyatspi.Registry.getDesktop(0))
@@ -407,28 +591,30 @@ def main(request):
             if len(active) != 1:
                 raise RuntimeError("No single active desktop window")
             pid = active[0].get_process_id()
-            windows = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
-            if len(windows) != 1:
+            win_ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+            if not win_ids:
+                raise RuntimeError("No single active desktop window")
+            active_win = _pick_best_x11_window(win_ids)
+            if not active_win:
                 raise RuntimeError("Active desktop window is ambiguous")
-            active_win = windows[0]
             # A read never moves focus; only input claims the window.
             if request["kind"] not in ("state", "observe"):
-                subprocess.run(["xdotool", "windowactivate", "--sync", windows[0]], check=True, timeout=5)
+                subprocess.run(["xdotool", "windowactivate", "--sync", active_win], check=True, timeout=5)
     else:
         pid = int(parts[1])
+        current_active = active_window()
+        if current_active and _window_pid(current_active) == pid:
+            active_win = current_active
     apps = [a for a in pyatspi.Registry.getDesktop(0) if a.get_process_id() == pid]
-    if len(apps) != 1:
+    if len(apps) > 1:
+        with_windows = [a for a in apps if any(w.getRoleName() in ("frame", "dialog", "file chooser", "alert") and showing(w) for w in a)]
+        if with_windows:
+            apps = with_windows
+    if not apps:
         raise RuntimeError("AT-SPI process is unavailable or ambiguous")
-    windows = [w for w in apps[0] if w.getRoleName() in ("frame", "dialog", "file chooser", "alert") and showing(w)]
-    # The active window takes the input, such as an alert over Save As, or a
-    # main window beside a Find dialog. One process can own several windows.
-    frames = [w for w in windows if w.getState().contains(pyatspi.STATE_ACTIVE)]
-    if not frames:
-        # Without one, a modal dialog takes the input; otherwise the one frame.
-        frames = [w for w in windows if w.getRoleName() != "frame"] or windows
-    if len(frames) != 1:
-        raise RuntimeError("AT-SPI window is unavailable or ambiguous")
-    frame = frames[0]
+    app = apps[0]
+    windows = [w for w in app if w.getRoleName() in ("frame", "dialog", "file chooser", "alert") and showing(w)]
+    frame = _select_atspi_frame(windows, target_win=active_win, pid=pid)
     nodes, truncated = tree(frame)
     menu_open = any(n.getRoleName() in MENU_ROLES[1:] and showing(n) for n in nodes)
     def reference(node):
@@ -482,7 +668,7 @@ def main(request):
         loading = any(n.getState().contains(pyatspi.STATE_SHOWING) and (
             (n.getRoleName() in DOCUMENT_ROLES and n.getState().contains(pyatspi.STATE_BUSY))
             or (n.getRoleName() == "internal frame" and not any(c.getRoleName() in DOCUMENT_ROLES for c in n))) for n in nodes)
-        reply_state = {"window": frame.name, "app": apps[0].name, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
+        reply_state = {"window": frame.name, "app": app.name, "pid": pid, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
         if not elements:
             reply_state["accessibility_off"] = accessibility_is_off()
         return reply_state
@@ -493,9 +679,11 @@ def main(request):
         global outcome
         if menu_open and node.getRoleName() not in MENU_ROLES:
             return {"status": "stale_before_input"}
-        x, y, width, height = desktop_box(node, frame)
+        x, y, width, height = desktop_box(node, frame, active_win)
         active = active_pid()
         if width <= 0 or height <= 0 or active != str(pid):
+            return {"status": "stale_before_input"}
+        if active_win and active_window() != active_win:
             return {"status": "stale_before_input"}
         begin_input()
         try:
@@ -526,6 +714,8 @@ def main(request):
         # Pasting preserves Unicode and application undo.
         active = active_pid()
         if active != str(pid):
+            return {"status": "stale_before_input"}
+        if active_win and active_window() != active_win:
             return {"status": "stale_before_input"}
         if not node.getState().contains(pyatspi.STATE_FOCUSED):
             if not node.queryComponent().grabFocus():
@@ -613,29 +803,87 @@ held_button = None
 held_keys = []
 
 
+def _x11_keysym(name):
+    return _get_x11().XStringToKeysym(name.encode())
+
+
+def split_key_combo(chord):
+    """Split a '+'-delimited key chord while preserving literal '+' keys such as '+' or 'ctrl++'."""
+    if not isinstance(chord, str):
+        raise ValueError("invalid key")
+    if chord == " ":
+        return ["space"]
+    trimmed = chord.strip()
+    if not trimmed:
+        raise ValueError("invalid key")
+    if trimmed == "+":
+        return ["+"]
+    if trimmed.endswith("++"):
+        head = trimmed[:-2]
+        if not head:
+            raise ValueError("invalid key")
+        parts = head.split("+")
+        if any(not part.strip() for part in parts):
+            raise ValueError("invalid key")
+        return [part.strip() for part in parts] + ["+"]
+    parts = trimmed.split("+")
+    if any(not part.strip() for part in parts):
+        raise ValueError("invalid key")
+    return [part.strip() for part in parts]
+
+
 def normalize_key(chord):
-    aliases = {"pagedown": "Next", "page_down": "Next", "pageup": "Prior", "page_up": "Prior",
-               "enter": "Return", "return": "Return", "escape": "Escape", "esc": "Escape",
-               "backspace": "BackSpace", "delete": "Delete", "tab": "Tab", "space": "space",
-               "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End"}
-    aliases.update({"pgdn": "Next", "pgup": "Prior", "ins": "Insert", "del": "Delete"})
-    modifiers = {"ctrl": "Control_L", "control": "Control_L", "alt": "Alt_L", "shift": "Shift_L", "super": "Super_L", "win": "Super_L", "meta": "Super_L"}
-    x11 = ctypes.CDLL("libX11.so.6")
-    x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
-    x11.XStringToKeysym.restype = ctypes.c_ulong
-    parts = chord.split("+")
+    aliases = {
+        "pagedown": "Next", "page_down": "Next", "pgdn": "Next",
+        "pageup": "Prior", "page_up": "Prior", "pgup": "Prior",
+        "enter": "Return", "return": "Return",
+        "escape": "Escape", "esc": "Escape",
+        "backspace": "BackSpace", "delete": "Delete", "del": "Delete",
+        "ins": "Insert", "insert": "Insert",
+        "tab": "Tab", "space": "space", " ": "space",
+        "up": "Up", "arrowup": "Up",
+        "down": "Down", "arrowdown": "Down",
+        "left": "Left", "arrowleft": "Left",
+        "right": "Right", "arrowright": "Right",
+        "home": "Home", "end": "End",
+        "+": "plus", "-": "minus", "=": "equal",
+    }
+    modifiers = {
+        "ctrl": "Control_L", "control": "Control_L",
+        "cmd": "Control_L", "command": "Control_L",
+        "alt": "Alt_L", "option": "Alt_L", "opt": "Alt_L",
+        "shift": "Shift_L",
+        "super": "Super_L", "win": "Super_L", "meta": "Super_L",
+    }
+    chord_modifiers = {
+        **modifiers,
+        "super": "Control_L",
+        "meta": "Control_L",
+    }
+    dedup_modifiers = frozenset(("Control_L", "Alt_L", "Shift_L", "Super_L"))
+    parts = split_key_combo(chord)
+    is_chord = len(parts) > 1
     normalized = []
-    for part in parts:
-        key = modifiers.get(part.lower(), aliases.get(part.lower(), part))
-        if len(parts) > 1 and len(key) == 1 and key.isalpha():
+    for idx, part in enumerate(parts):
+        lower = part.lower()
+        # In chords, map cmd/command/super/meta -> Control_L and option/opt -> Alt_L
+        # so cross-OS shortcuts work on Linux without triggering WM overview/lock.
+        # Keep bare Super/meta mapped to Super_L so GNOME Overview recovery works.
+        if is_chord and idx < len(parts) - 1:
+            key = chord_modifiers.get(lower, aliases.get(lower, part))
+        else:
+            key = modifiers.get(lower, aliases.get(lower, part))
+        if is_chord and len(key) == 1 and key.isalpha():
             # In a chord a letter names its key: ctrl+A is ctrl+a, not
             # ctrl+shift+a.
             key = key.lower()
         # Key names are case-sensitive in X11: f5 is F5, insert is Insert.
-        key = next((name for name in (key, key.capitalize(), key.upper()) if name and x11.XStringToKeysym(name.encode())), None)
-        if not key:
+        resolved = next((name for name in (key, key.capitalize(), key.upper()) if name and _x11_keysym(name)), None)
+        if not resolved:
             raise ValueError("unknown X11 key: " + part)
-        normalized.append(key)
+        if is_chord and idx < len(parts) - 1 and resolved in dedup_modifiers and resolved in normalized:
+            continue
+        normalized.append(resolved)
     return "+".join(normalized)
 
 
@@ -711,15 +959,349 @@ def _get_x11():
     if _x11_handle is None:
         lib = ctypes.CDLL("libX11.so.6")
         lib.XOpenDisplay.argtypes, lib.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+        lib.XDefaultRootWindow.argtypes, lib.XDefaultRootWindow.restype = [ctypes.c_void_p], ctypes.c_ulong
+        lib.XInternAtom.argtypes, lib.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
         lib.XGetWindowProperty.argtypes = [
             ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
             ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
             ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
         ]
+        lib.XGetGeometry.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+        ]
+        lib.XGetGeometry.restype = ctypes.c_int
+        lib.XTranslateCoordinates.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        lib.XTranslateCoordinates.restype = ctypes.c_int
+        lib.XStringToKeysym.argtypes, lib.XStringToKeysym.restype = [ctypes.c_char_p], ctypes.c_ulong
         lib.XFree.argtypes = [ctypes.c_void_p]
         lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
         _x11_handle = lib
     return _x11_handle
+
+
+def _x11_read_ulong_list(x11, display, wid, prop_name, req_type):
+    atom = x11.XInternAtom(display, prop_name, 1)
+    if not atom:
+        return []
+    c = ctypes
+    kind, fmt, count, rest, data = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
+    if x11.XGetWindowProperty(display, int(wid), atom, 0, 4096, 0, req_type, c.byref(kind), c.byref(fmt), c.byref(count), c.byref(rest), c.byref(data)) != 0 or not data.value:
+        return []
+    try:
+        if fmt.value != 32 or count.value == 0:
+            return []
+        values = c.cast(data, c.POINTER(c.c_ulong))
+        return [int(values[i]) for i in range(count.value)]
+    finally:
+        x11.XFree(data)
+
+
+def _x11_read_string_prop(x11, display, wid, atom, req_type, encoding="utf-8"):
+    if not atom:
+        return ""
+    c = ctypes
+    kind, fmt, count, rest, data = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
+    if x11.XGetWindowProperty(display, int(wid), atom, 0, 1024, 0, req_type, c.byref(kind), c.byref(fmt), c.byref(count), c.byref(rest), c.byref(data)) != 0 or not data.value:
+        return ""
+    try:
+        if fmt.value != 8 or count.value == 0:
+            return ""
+        return c.string_at(data.value, count.value).decode(encoding, errors="replace")
+    finally:
+        x11.XFree(data)
+
+
+def _x11_client_list_stacking():
+    """Return managed top-level X11 window IDs in bottom-to-top stacking order."""
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return []
+        try:
+            root = x11.XDefaultRootWindow(display)
+            # 33 is XA_WINDOW.
+            wids = _x11_read_ulong_list(x11, display, root, b"_NET_CLIENT_LIST_STACKING", 33)
+            if not wids:
+                wids = _x11_read_ulong_list(x11, display, root, b"_NET_CLIENT_LIST", 33)
+            return [w for w in wids if w > 0]
+        finally:
+            x11.XCloseDisplay(display)
+    except Exception:
+        return []
+
+
+def _x11_window_has_any_atom(wid, prop_name, atom_names):
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return False
+        try:
+            # 4 is XA_ATOM.
+            atoms = set(_x11_read_ulong_list(x11, display, wid, prop_name, 4))
+            if not atoms:
+                return False
+            for name in atom_names:
+                target = x11.XInternAtom(display, name, 1)
+                if target and target in atoms:
+                    return True
+            return False
+        finally:
+            x11.XCloseDisplay(display)
+    except Exception:
+        return False
+
+
+def _window_is_shell(wid):
+    return _x11_window_has_any_atom(wid, b"_NET_WM_WINDOW_TYPE", (
+        b"_NET_WM_WINDOW_TYPE_DESKTOP",
+        b"_NET_WM_WINDOW_TYPE_DOCK",
+        b"_NET_WM_WINDOW_TYPE_SPLASH",
+    ))
+
+
+def _window_is_hidden(wid):
+    return _x11_window_has_any_atom(wid, b"_NET_WM_STATE", (b"_NET_WM_STATE_HIDDEN",))
+
+
+def _window_pid(wid):
+    if not wid:
+        return 0
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if display:
+            try:
+                # 6 is XA_CARDINAL.
+                vals = _x11_read_ulong_list(x11, display, wid, b"_NET_WM_PID", 6)
+                if vals and vals[0] > 0:
+                    return int(vals[0])
+            finally:
+                x11.XCloseDisplay(display)
+    except Exception:
+        pass
+    try:
+        found = subprocess.run(["xdotool", "getwindowpid", str(wid)], capture_output=True, text=True, timeout=5)
+        if found.returncode == 0 and found.stdout.strip().isdigit():
+            return int(found.stdout.strip())
+    except Exception:
+        pass
+    return 0
+
+
+def _window_title(wid):
+    if not wid:
+        return ""
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if display:
+            try:
+                utf8_atom = x11.XInternAtom(display, b"UTF8_STRING", 1)
+                net_name = x11.XInternAtom(display, b"_NET_WM_NAME", 1)
+                if utf8_atom and net_name:
+                    title = _x11_read_string_prop(x11, display, wid, net_name, utf8_atom, "utf-8").strip("\x00")
+                    if title:
+                        return title
+                # 39 is XA_WM_NAME, 31 is XA_STRING.
+                title = _x11_read_string_prop(x11, display, wid, 39, 31, "latin1").strip("\x00")
+                if title:
+                    return title
+            finally:
+                x11.XCloseDisplay(display)
+    except Exception:
+        pass
+    try:
+        found = subprocess.run(["xdotool", "getwindowname", str(wid)], capture_output=True, text=True, timeout=5)
+        if found.returncode == 0:
+            return found.stdout.rstrip("\r\n")
+    except Exception:
+        pass
+    return ""
+
+
+def _window_wm_class(wid):
+    """Return (res_name, res_class) from XA_WM_CLASS, or ("", "")."""
+    if not wid:
+        return "", ""
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if display:
+            try:
+                # 67 is XA_WM_CLASS, 31 is XA_STRING.
+                raw = _x11_read_string_prop(x11, display, wid, 67, 31, "latin1")
+                parts = [p for p in raw.split("\x00") if p]
+                if len(parts) >= 2:
+                    return parts[0], parts[1]
+                if len(parts) == 1:
+                    return parts[0], parts[0]
+            finally:
+                x11.XCloseDisplay(display)
+    except Exception:
+        pass
+    return "", ""
+
+
+def _window_geometry(wid):
+    """Return (x, y, width, height) in root coordinates for an X11 window, or None."""
+    if not wid:
+        return None
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if display:
+            try:
+                c = ctypes
+                root = c.c_ulong()
+                rx, ry = c.c_int(), c.c_int()
+                w, h, border, depth = c.c_uint(), c.c_uint(), c.c_uint(), c.c_uint()
+                if x11.XGetGeometry(display, int(wid), c.byref(root), c.byref(rx), c.byref(ry), c.byref(w), c.byref(h), c.byref(border), c.byref(depth)) != 0:
+                    dx, dy = c.c_int(), c.c_int()
+                    child = c.c_ulong()
+                    if x11.XTranslateCoordinates(display, int(wid), root.value, 0, 0, c.byref(dx), c.byref(dy), c.byref(child)) != 0:
+                        return int(dx.value), int(dy.value), int(w.value), int(h.value)
+                    return int(rx.value), int(ry.value), int(w.value), int(h.value)
+            finally:
+                x11.XCloseDisplay(display)
+    except Exception:
+        pass
+    try:
+        found = subprocess.run(["xdotool", "getwindowgeometry", "--shell", str(wid)], capture_output=True, text=True, timeout=5)
+        if found.returncode == 0:
+            geo = dict(line.split("=", 1) for line in found.stdout.split() if "=" in line)
+            return int(geo["X"]), int(geo["Y"]), int(geo["WIDTH"]), int(geo["HEIGHT"])
+    except Exception:
+        pass
+    return None
+
+
+def _proc_comm(pid):
+    if not pid or pid <= 0:
+        return ""
+    try:
+        with open(f"/proc/{int(pid)}/comm", "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _atspi_app_names():
+    names = {}
+    if "pyatspi" not in globals():
+        return names
+    try:
+        for app in pyatspi.Registry.getDesktop(0):
+            pid = app.get_process_id()
+            if pid and pid > 0 and app.name:
+                names[int(pid)] = app.name
+    except Exception:
+        pass
+    return names
+
+
+def _enumerate_x11_windows():
+    """Return top-level X11 window IDs in bottom-to-top order."""
+    wids = _x11_client_list_stacking()
+    if wids:
+        return list(dict.fromkeys(wids))
+    if shutil.which("wmctrl"):
+        try:
+            found = subprocess.run(["wmctrl", "-lp"], capture_output=True, text=True, timeout=5)
+            if found.returncode == 0:
+                parsed = []
+                for line in found.stdout.splitlines():
+                    cols = line.split()
+                    if cols:
+                        try:
+                            wid = int(cols[0], 16)
+                            if wid > 0:
+                                parsed.append(wid)
+                        except ValueError:
+                            continue
+                if parsed:
+                    return list(dict.fromkeys(parsed))
+        except Exception:
+            pass
+    try:
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", ""], capture_output=True, text=True, timeout=5)
+        if found.returncode == 0:
+            parsed = [int(tok) for tok in found.stdout.split() if tok.isdigit() and int(tok) > 0]
+            return list(dict.fromkeys(parsed))
+    except Exception:
+        pass
+    return []
+
+
+def list_x11_windows():
+    """List open X11 desktop windows with pid, title, app_name, bounds, and active flag."""
+    active_win = active_window()
+    wids = _enumerate_x11_windows()
+    if active_win.isdigit() and int(active_win) > 0 and int(active_win) not in wids:
+        wids.append(int(active_win))
+    atspi_names = _atspi_app_names()
+    windows = []
+    for idx, wid in enumerate(wids):
+        if _window_is_shell(wid):
+            continue
+        pid = _window_pid(wid)
+        title = _window_title(wid)
+        res_name, res_class = _window_wm_class(wid)
+        app_name = atspi_names.get(pid) or res_class or res_name or _proc_comm(pid)
+        is_active = active_win == str(wid)
+        entry = {
+            "window_id": wid,
+            "pid": pid,
+            "title": title,
+            "app_name": app_name,
+            "is_on_screen": not _window_is_hidden(wid),
+            "active": is_active,
+            "z_index": len(wids) + 1 if is_active else idx + 1,
+        }
+        geom = _window_geometry(wid)
+        if geom is not None:
+            gx, gy, gw, gh = geom
+            entry["bounds"] = {"x": gx, "y": gy, "width": gw, "height": gh}
+        windows.append(entry)
+    windows.sort(key=lambda item: (1 if item["active"] else 0, item["z_index"], item["window_id"]), reverse=True)
+    return windows
+
+
+def _window_exists(wid):
+    found = subprocess.run(["xdotool", "getwindowgeometry", str(wid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    return found.returncode == 0
+
+
+def focus_x11_window(wid_str, expected_pid_str=""):
+    """Validate and activate an X11 window by ID, respecting screen lock and journal invariants."""
+    wid_clean = str(wid_str).strip()
+    if not wid_clean.isdigit() or int(wid_clean) <= 0:
+        raise ValueError("invalid window_id")
+    wid_clean = str(int(wid_clean))
+    expected_pid = 0
+    if expected_pid_str:
+        pid_clean = str(expected_pid_str).strip()
+        if not pid_clean.isdigit() or int(pid_clean) <= 0:
+            raise ValueError("invalid pid")
+        expected_pid = int(pid_clean)
+    if not _window_exists(wid_clean):
+        raise ValueError("window_id " + wid_clean + " not found")
+    if expected_pid > 0:
+        actual_pid = _window_pid(wid_clean)
+        if actual_pid > 0 and actual_pid != expected_pid:
+            raise ValueError(f"window_id {wid_clean} belongs to pid {actual_pid}, not {expected_pid}")
+    begin_input()
+    subprocess.run(["xdotool", "windowactivate", "--sync", wid_clean], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    return wid_clean.encode()
 
 
 def window_is_terminal(window):
@@ -728,27 +1310,9 @@ def window_is_terminal(window):
     desktop windows."""
     if not window:
         return False
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if display:
-            try:
-                c = ctypes
-                kind, fmt, count, rest, data = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
-                # 67 is XA_WM_CLASS, 31 is XA_STRING.
-                if x11.XGetWindowProperty(display, int(window), 67, 0, 128, 0, 31, c.byref(kind), c.byref(fmt), c.byref(count), c.byref(rest), c.byref(data)) == 0 and data.value:
-                    try:
-                        if fmt.value == 8 and count.value > 0:
-                            raw = c.string_at(data.value, count.value).decode("latin1", errors="ignore")
-                            parts = [p for p in raw.split("\x00") if p]
-                            return any(_TERMINAL_CLASS_RE.search(part) for part in parts)
-                    finally:
-                        x11.XFree(data)
-                return False
-            finally:
-                x11.XCloseDisplay(display)
-    except Exception:
-        pass
+    res_name, res_class = _window_wm_class(window)
+    if res_name or res_class:
+        return any(_TERMINAL_CLASS_RE.search(part) for part in (res_name, res_class) if part)
     terminals = subprocess.run(["xdotool", "search", "--class", TERMINAL_CLASSES], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5).stdout.split()
     return window in terminals
 
@@ -810,10 +1374,24 @@ def paste_text(value):
 
 
 APPS = {
-    "firefox": ["firefox"], "libreoffice-writer": ["libreoffice", "--writer"],
-    "libreoffice-calc": ["libreoffice", "--calc"], "libreoffice-impress": ["libreoffice", "--impress"],
-    "gnome-text-editor": ["gnome-text-editor"], "gedit": ["gedit"], "nautilus": ["nautilus"],
-    "gnome-terminal": ["gnome-terminal"], "mousepad": ["mousepad"], "thunar": ["thunar"], "xfce4-terminal": ["xfce4-terminal"],
+    "firefox": ["firefox"],
+    "chromium": ["chromium"],
+    "chromium-browser": ["chromium-browser"],
+    "google-chrome": ["google-chrome"],
+    "libreoffice-writer": ["libreoffice", "--writer"],
+    "libreoffice-calc": ["libreoffice", "--calc"],
+    "libreoffice-impress": ["libreoffice", "--impress"],
+    "gnome-text-editor": ["gnome-text-editor"],
+    "gedit": ["gedit"],
+    "gnome-calculator": ["gnome-calculator"],
+    "galculator": ["galculator"],
+    "eog": ["eog"],
+    "evince": ["evince"],
+    "nautilus": ["nautilus"],
+    "gnome-terminal": ["gnome-terminal"],
+    "mousepad": ["mousepad"],
+    "thunar": ["thunar"],
+    "xfce4-terminal": ["xfce4-terminal"],
 }
 
 
@@ -1181,16 +1759,30 @@ def native_action(name, args):
         # GNOME's switch, off by default: Firefox and Chrome then expose no
         # controls at all. Other desktops have no such setting to report.
         return b"off" if accessibility_is_off() else b""
+    if name == "list-windows":
+        return json.dumps(list_x11_windows(), ensure_ascii=False).encode("utf-8")
     if name in {"active-window", "window-title"}:
         # A desktop without an active window reads as empty, so a launch
         # from it can still be checked: any window that appears is new.
-        window = active_window()
+        if name == "window-title" and args and str(args[0]).strip():
+            raw_wid = str(args[0]).strip()
+            if not raw_wid.isdigit() or int(raw_wid) <= 0:
+                raise ValueError("invalid window_id")
+            window = str(int(raw_wid))
+        else:
+            window = active_window()
         if not window or name == "active-window":
             return window.encode()
         return command(["xdotool", "getwindowname", window])
     if name == "semantic-ui":
         answer(args[0])
         return None
+    if name == "focus-window":
+        if not args or len(args) > 2:
+            raise ValueError("focus-window requires window_id")
+        focused_win = focus_x11_window(args[0], args[1] if len(args) == 2 else "")
+        outcome = "confirmed"
+        return focused_win
     if name == "run":
         if not args or args[0] not in APPS or len(args) > 2:
             raise ValueError("unsupported application")
@@ -1198,7 +1790,12 @@ def native_action(name, args):
         if len(args) == 2:
             if not os.path.isabs(args[1]) or "\0" in args[1]: raise ValueError("application path must be absolute")
             argv.append(args[1])
-        if not shutil.which(argv[0]): raise ValueError("application is not installed: " + args[0])
+        if not shutil.which(argv[0]):
+            alt = {"chromium": "chromium-browser", "chromium-browser": "chromium"}.get(args[0])
+            if alt and shutil.which(alt):
+                argv[0] = alt
+            else:
+                raise ValueError("application is not installed: " + args[0])
         begin_input(); launch(argv)
     elif name == "open":
         uri = urlsplit(args[0])
@@ -1238,7 +1835,8 @@ def native_action(name, args):
         finally:
             release_input()
     elif name == "key":
-        if len(args) != 1 or not args[0] or any(not part for part in args[0].split("+")): raise ValueError("invalid key")
+        if len(args) != 1:
+            raise ValueError("invalid key")
         key = normalize_key(args[0])
         begin_input()
         desktop_key(key)
