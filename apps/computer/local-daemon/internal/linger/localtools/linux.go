@@ -311,6 +311,17 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 	if name == "get_window_state" {
 		_ = op.linuxSettler.wait(lease.ToolContext(), sleepContext)
 		if action.skipTree {
+			if action.targetWindowID > 0 {
+				gotPID, pidErr := activeWindowPID(lease, []byte(strconv.FormatInt(action.targetWindowID, 10)))
+				if pidErr != nil || gotPID <= 0 {
+					lease.Finish(true)
+					return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window_id %d does not exist", action.targetWindowID)
+				}
+				if action.targetPID > 0 && gotPID != action.targetPID {
+					lease.Finish(true)
+					return nil, fmt.Errorf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not %d", action.targetWindowID, gotPID, action.targetPID)
+				}
+			}
 			output, err := shot()
 			lease.Finish(true)
 			if err != nil {
@@ -319,7 +330,11 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 			result, _ := json.Marshal(map[string]any{"content": []any{screenImage(output)}})
 			return result, nil
 		}
-		state := readWindowStateFor(lease, action.targetPID, action.targetWindowID)
+		state, readErr := readWindowStateFor(lease, action.targetPID, action.targetWindowID)
+		if readErr != nil {
+			lease.Finish(true)
+			return nil, readErr
+		}
 		var screen []byte
 		if action.includeScreen || state.needsScreenshot() {
 			// A failed read sends no input, so it never blocks the desktop.
@@ -357,7 +372,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 	var output []byte
 	var state *windowState
 	report := map[string]any{}
-	if err = op.perform(lease, action); err == nil {
+	if _, err = op.perform(lease, action); err == nil {
 		if !action.opens() {
 			op.linuxSettler.deferSettle(inputPause)
 		}
@@ -373,33 +388,37 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 }
 
 // perform sends one action. An element action first resolves its number to
-// the control observed under it and fails on a stale number.
-func (op *operation) perform(lease *localLinuxLease, action desktopAction) error {
+// the control observed under it and fails on a stale number. For focus-window,
+// it also returns the X11 window ID that was activated.
+func (op *operation) perform(lease *localLinuxLease, action desktopAction) ([]byte, error) {
 	if action.command == "focus-window" {
 		windowID, err := resolveLinuxFocusTarget(lease, action)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		args := []string{strconv.FormatInt(windowID, 10)}
+		widStr := strconv.FormatInt(windowID, 10)
+		args := []string{widStr}
 		if action.targetWindowID > 0 && action.targetPID > 0 {
 			args = append(args, strconv.Itoa(action.targetPID))
 		}
-		_, err = lease.Action("focus-window", args...)
-		return err
+		if _, err := lease.Action("focus-window", args...); err != nil {
+			return nil, err
+		}
+		return []byte(widStr), nil
 	}
 	if action.element == 0 {
 		_, err := lease.Action(action.command, action.values...)
-		return err
+		return nil, err
 	}
 	request, err := op.elements.elementRequest(action.element, action.value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	output, err := lease.Action("semantic-ui", request)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return elementReceipt(action.element, output)
+	return nil, elementReceipt(action.element, output)
 }
 
 // runActions performs a planned sequence in one call and observes once, so a
@@ -472,7 +491,8 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 				break
 			}
 		}
-		if err = op.perform(lease, action); err != nil {
+		var focusedWindow []byte
+		if focusedWindow, err = op.perform(lease, action); err != nil {
 			break
 		}
 		done++
@@ -526,13 +546,27 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 			stoppedNoActiveWindow = true
 			break
 		}
+		if action.command == "focus-window" && len(focusedWindow) > 0 && !bytes.Equal(bytes.TrimSpace(current), bytes.TrimSpace(focusedWindow)) {
+			stopped = fmt.Sprintf("WINDOW_CHANGED: focus moved from window_id %s to %s after step %d; observe before continuing", strings.TrimSpace(string(focusedWindow)), strings.TrimSpace(string(current)), done)
+			break
+		}
 		if action.command != "open" && action.command != "run" && action.command != "focus-window" && !bytes.Equal(current, window) {
 			stopped = "the active window changed after step " + strconv.Itoa(done) + "; observe it before continuing"
 			break
 		}
-		if !actions[i+1].opens() && !actions[i+1].focuses() && actions[i+1].targetWindowID > 0 && string(bytes.TrimSpace(current)) != strconv.FormatInt(actions[i+1].targetWindowID, 10) {
-			stopped = fmt.Sprintf("WINDOW_CHANGED: step %d targeted window_id %d, but window %s is active; observe before continuing", done+1, actions[i+1].targetWindowID, strings.TrimSpace(string(current)))
-			break
+		next := actions[i+1]
+		if !next.opens() && !next.focuses() {
+			if next.targetWindowID > 0 && string(bytes.TrimSpace(current)) != strconv.FormatInt(next.targetWindowID, 10) {
+				stopped = fmt.Sprintf("WINDOW_CHANGED: step %d targeted window_id %d, but window %s is active; observe before continuing", done+1, next.targetWindowID, strings.TrimSpace(string(current)))
+				break
+			}
+			if next.targetPID > 0 {
+				gotPID, pidErr := activeWindowPID(lease, current)
+				if pidErr != nil || gotPID != next.targetPID {
+					stopped = fmt.Sprintf("WINDOW_CHANGED: step %d targeted pid %d, but active window belongs to pid %d; observe before continuing", done+1, next.targetPID, gotPID)
+					break
+				}
+			}
 		}
 		window = current
 	}
@@ -651,8 +685,24 @@ func (a desktopAction) requiresActiveWindow() bool {
 // other input when the active window is not the one in the Agent's last
 // observation. Before any observation non-keyboard actions need no comparison,
 // and an action that opens a window needs no check.
+func activeWindowPID(lease *localLinuxLease, window []byte) (int, error) {
+	trimmed := strings.TrimSpace(string(window))
+	if trimmed == "" || trimmed == "0" {
+		return 0, nil
+	}
+	raw, err := lease.Action("window-pid", trimmed)
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, nil
+	}
+	return pid, nil
+}
+
 func (op *operation) checkWindow(lease *localLinuxLease, action desktopAction) error {
-	if !action.requiresActiveWindow() && op.linuxWindow == nil && action.targetWindowID == 0 {
+	if !action.requiresActiveWindow() && op.linuxWindow == nil && action.targetWindowID == 0 && action.targetPID == 0 {
 		return nil
 	}
 	current, err := lease.Action("active-window")
@@ -662,11 +712,20 @@ func (op *operation) checkWindow(lease *localLinuxLease, action desktopAction) e
 	if action.requiresActiveWindow() && activeWindowEmpty(current) {
 		return errNoActiveWindow
 	}
-	if action.isOverviewEscapeKey() && activeWindowEmpty(current) {
+	if action.isOverviewEscapeKey() && activeWindowEmpty(current) && action.targetWindowID == 0 && action.targetPID == 0 {
 		return nil
+	}
+	if (action.targetWindowID > 0 || action.targetPID > 0) && activeWindowEmpty(current) {
+		return errWindowChanged
 	}
 	if action.targetWindowID > 0 && string(bytes.TrimSpace(current)) != strconv.FormatInt(action.targetWindowID, 10) {
 		return errWindowChanged
+	}
+	if action.targetPID > 0 {
+		gotPID, pidErr := activeWindowPID(lease, current)
+		if pidErr != nil || gotPID != action.targetPID {
+			return errWindowChanged
+		}
 	}
 	if op.linuxWindow != nil && !bytes.Equal(current, op.linuxWindow) {
 		return errWindowChanged

@@ -173,13 +173,7 @@ def window_origin(window):
     geometry = dict(line.split("=", 1) for line in command(["xdotool", "getwindowgeometry", "--shell", window]).decode().split())
     left = top = 0
     c = ctypes
-    x11 = c.CDLL("libX11.so.6")
-    x11.XOpenDisplay.argtypes, x11.XOpenDisplay.restype = [c.c_char_p], c.c_void_p
-    x11.XInternAtom.argtypes, x11.XInternAtom.restype = [c.c_void_p, c.c_char_p, c.c_int], c.c_ulong
-    x11.XGetWindowProperty.argtypes = [c.c_void_p, c.c_ulong, c.c_ulong, c.c_long, c.c_long, c.c_int, c.c_ulong,
-                                       c.POINTER(c.c_ulong), c.POINTER(c.c_int), c.POINTER(c.c_ulong), c.POINTER(c.c_ulong), c.POINTER(c.c_void_p)]
-    x11.XFree.argtypes = [c.c_void_p]
-    x11.XCloseDisplay.argtypes = [c.c_void_p]
+    x11 = _get_x11()
     display = x11.XOpenDisplay(None)
     if not display:
         raise RuntimeError("no X11 display")
@@ -568,13 +562,20 @@ def main(request):
         explicit_win = str(int(raw_wid))
     active_win = ""
     if explicit_win:
+        if not _window_exists(explicit_win):
+            raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: window_id {explicit_win} does not exist")
         active_win = explicit_win
+        actual_pid = _window_pid(explicit_win)
         if parts[1] == "active":
-            pid = _window_pid(explicit_win)
-            if pid <= 0:
-                raise RuntimeError("Window has no accessible process")
+            if actual_pid <= 0:
+                raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: window_id {explicit_win} has no accessible process")
+            pid = actual_pid
         else:
             pid = int(parts[1])
+            if actual_pid != pid:
+                if actual_pid > 0:
+                    raise RuntimeError(f"COMPUTER_WINDOW_MISMATCH: window_id {explicit_win} belongs to pid {actual_pid}, not {pid}")
+                raise RuntimeError(f"COMPUTER_WINDOW_MISMATCH: cannot verify owner pid for window_id {explicit_win} (expected pid {pid})")
     elif parts[1] == "active":
         # The Agent sees screenshots, not process IDs; resolve the focused window.
         active_win = active_window()
@@ -954,10 +955,23 @@ _TERMINAL_CLASS_RE = re.compile(TERMINAL_CLASSES, re.IGNORECASE)
 _x11_handle = None
 
 
+_X11_ERROR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def _x11_ignore_error(_display, _event):
+    return 0
+
+
+# Keep a module-level reference so GC never frees the C callback passed to XSetErrorHandler.
+_x11_error_handler = _X11_ERROR_HANDLER_TYPE(_x11_ignore_error)
+
+
 def _get_x11():
     global _x11_handle
     if _x11_handle is None:
         lib = ctypes.CDLL("libX11.so.6")
+        lib.XSetErrorHandler.argtypes, lib.XSetErrorHandler.restype = [_X11_ERROR_HANDLER_TYPE], ctypes.c_void_p
+        lib.XSetErrorHandler(_x11_error_handler)
         lib.XOpenDisplay.argtypes, lib.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
         lib.XDefaultRootWindow.argtypes, lib.XDefaultRootWindow.restype = [ctypes.c_void_p], ctypes.c_ulong
         lib.XInternAtom.argtypes, lib.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
@@ -1253,6 +1267,10 @@ def list_x11_windows():
     for idx, wid in enumerate(wids):
         if _window_is_shell(wid):
             continue
+        geom = _window_geometry(wid)
+        if geom is None and not _window_exists(wid):
+            # Transient window disappeared after enumeration; skip cleanly.
+            continue
         pid = _window_pid(wid)
         title = _window_title(wid)
         res_name, res_class = _window_wm_class(wid)
@@ -1267,7 +1285,6 @@ def list_x11_windows():
             "active": is_active,
             "z_index": len(wids) + 1 if is_active else idx + 1,
         }
-        geom = _window_geometry(wid)
         if geom is not None:
             gx, gy, gw, gh = geom
             entry["bounds"] = {"x": gx, "y": gy, "width": gw, "height": gh}
@@ -1761,6 +1778,20 @@ def native_action(name, args):
         return b"off" if accessibility_is_off() else b""
     if name == "list-windows":
         return json.dumps(list_x11_windows(), ensure_ascii=False).encode("utf-8")
+    if name == "window-pid":
+        if args and str(args[0]).strip():
+            raw_wid = str(args[0]).strip()
+            if not raw_wid.isdigit() or int(raw_wid) <= 0:
+                raise ValueError("invalid window_id")
+            wid = str(int(raw_wid))
+            if not _window_exists(wid):
+                return b""
+        else:
+            wid = active_window()
+        if not wid:
+            return b""
+        pid = _window_pid(wid)
+        return str(pid).encode() if pid > 0 else b""
     if name in {"active-window", "window-title"}:
         # A desktop without an active window reads as empty, so a launch
         # from it can still be checked: any window that appears is new.

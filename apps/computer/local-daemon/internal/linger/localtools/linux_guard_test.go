@@ -44,7 +44,7 @@ func (f *fakeLinuxDriver) inputCalls() []fakeDriverCall {
 	var inputs []fakeDriverCall
 	for _, call := range f.calls {
 		switch call.Command {
-		case "active-window", "window-title", "screenshot", "accessibility", "list-windows":
+		case "active-window", "window-title", "window-pid", "screenshot", "accessibility", "list-windows":
 			continue
 		case "semantic-ui":
 			if len(call.Args) == 1 && (strings.Contains(call.Args[0], `"kind":"state"`) || strings.Contains(call.Args[0], `"kind":"observe"`)) {
@@ -1295,4 +1295,191 @@ func TestLinuxGetWindowStateTargetsWindowIDAndOptionalScreenshot(t *testing.T) {
 	if report["window_id"] != float64(1002) || report["pid"] != float64(200) {
 		t.Fatalf("expected window_id=1002 pid=200 in report, got %v", report)
 	}
+}
+
+func TestLinuxGetWindowStateExplicitTargetErrorDoesNotPoisonLinuxWindow(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	op.linuxWindow = []byte("1001")
+
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		switch command {
+		case "semantic-ui":
+			if len(args) == 1 && strings.Contains(args[0], `"window_id":"99999"`) {
+				return nil, "COMPUTER_WINDOW_NOT_FOUND: window_id 99999 does not exist"
+			}
+			if len(args) == 1 && strings.Contains(args[0], `"window_id":"3001"`) {
+				return nil, "COMPUTER_WINDOW_MISMATCH: window_id 3001 belongs to pid 300, not 200"
+			}
+		case "window-title":
+			// Even if window-title would return a title for 3001, mismatch must never fall back to it.
+			if len(args) == 1 && args[0] == "3001" {
+				return []byte("Other App Window"), ""
+			}
+		case "window-pid":
+			if len(args) == 1 && args[0] == "3001" {
+				return []byte("300"), ""
+			}
+			return []byte(""), ""
+		}
+		return nil, ""
+	}
+
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":99999}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND, got err=%v", err)
+	}
+	if string(op.linuxWindow) != "1001" {
+		t.Fatalf("op.linuxWindow poisoned to %q, want preserved 1001", string(op.linuxWindow))
+	}
+
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":3001}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("expected COMPUTER_WINDOW_MISMATCH, got err=%v", err)
+	}
+	if string(op.linuxWindow) != "1001" {
+		t.Fatalf("op.linuxWindow poisoned to %q, want preserved 1001", string(op.linuxWindow))
+	}
+
+	// skipTree (screenshot-only get_window_state) also enforces explicit window_id / pid ownership.
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":3001,"include_accessibility_tree":false,"include_screenshot":true}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("expected COMPUTER_WINDOW_MISMATCH on skipTree screenshot, got err=%v", err)
+	}
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"window_id":99999,"include_accessibility_tree":false,"include_screenshot":true}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND on skipTree screenshot, got err=%v", err)
+	}
+	if manager.journal.blocked() {
+		t.Fatal("read-only get_window_state errors blocked the action journal")
+	}
+}
+
+func TestLinuxTargetPIDAndFocusWindowStealGuards(t *testing.T) {
+	t.Run("target-pid-mismatch-refuses-keyboard-input", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window A")
+		op.linuxWindow = []byte("1001")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			if command == "window-pid" && len(args) == 1 && args[0] == "1001" {
+				return []byte("100"), ""
+			}
+			return nil, ""
+		}
+
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "type_text", args: `{"pid":200,"text":"secret"}`},
+			{tool: "hotkey", args: `{"pid":200,"keys":["ctrl","w"]}`},
+			{tool: "press_key", args: `{"pid":200,"key":"Return"}`},
+		} {
+			op.linuxWindow = []byte("1001")
+			driver.resetCalls()
+			raw, err := op.linuxComputerCall(t.Context(), tc.tool, json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatalf("%s raw err: %v", tc.tool, err)
+			}
+			res := parseToolResult(t, raw)
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "WINDOW_CHANGED") {
+				t.Fatalf("%s with mismatched pid expected WINDOW_CHANGED, got %s", tc.tool, raw)
+			}
+			if len(driver.inputCalls()) != 0 {
+				t.Fatalf("%s dispatched input despite pid mismatch: %+v", tc.tool, driver.inputCalls())
+			}
+		}
+
+		// Matching pid succeeds cleanly.
+		driver.resetCalls()
+		raw, err := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"pid":100,"text":"allowed"}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("matching pid type_text failed: %s %v", raw, err)
+		}
+		if inputs := driver.inputCalls(); len(inputs) != 1 || inputs[0].Command != "type" {
+			t.Fatalf("expected [type allowed], got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("pid check left journal blocked")
+		}
+	})
+
+	t.Run("run-actions-stops-when-focus-stolen-after-focus-window", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "100", "Initial")
+		op.linuxWindow = []byte("100")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			if command == "focus-window" && len(args) >= 1 && args[0] == "200" {
+				driver.setActive("200", "Target Window")
+				return []byte("200"), ""
+			}
+			return nil, ""
+		}
+
+		// Deterministically simulate another window (300) stealing focus during batchPause.
+		prevSleep := linuxSleep
+		linuxSleep = func(_ context.Context, _ time.Duration) error {
+			driver.setActive("300", "Unrelated Window")
+			return nil
+		}
+		t.Cleanup(func() { linuxSleep = prevSleep })
+
+		raw, err := op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 200},
+				{"tool": "type_text", "text": "secret"}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions raw err: %v", err)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError {
+			t.Fatalf("expected clean mid-batch stop, got error: %s", raw)
+		}
+		report := parseReportMap(t, res)
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected WINDOW_CHANGED stop after step 1, got %v", report)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" {
+			t.Fatalf("expected only focus-window dispatched before focus steal, got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("mid-batch focus-steal stop left journal blocked")
+		}
+	})
+
+	t.Run("run-actions-stops-when-step-2-target-pid-mismatches", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "100", "Initial")
+		op.linuxWindow = []byte("100")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			switch command {
+			case "focus-window":
+				driver.setActive("200", "Target Window")
+				return []byte("200"), ""
+			case "window-pid":
+				if len(args) == 1 && args[0] == "200" {
+					return []byte("500"), ""
+				}
+			}
+			return nil, ""
+		}
+
+		raw, err := op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 200},
+				{"tool": "type_text", "pid": 999, "text": "wrong pid"}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions raw err: %v", err)
+		}
+		report := parseReportMap(t, parseToolResult(t, raw))
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected step 2 pid mismatch WINDOW_CHANGED stop, got %v", report)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" {
+			t.Fatalf("expected only focus-window dispatched, got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("step 2 pid mismatch left journal blocked")
+		}
+	})
 }

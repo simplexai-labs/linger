@@ -73,12 +73,15 @@ const minReadableElements = 5
 // without a readable tree, such as Chrome, is still named by its title; a nil
 // state means not even the title could be read.
 func readWindowState(lease *localLinuxLease) *windowState {
-	return readWindowStateFor(lease, 0, 0)
+	state, _ := readWindowStateFor(lease, 0, 0)
+	return state
 }
 
 // readWindowStateFor reads either the active window or an explicitly targeted
-// pid/window_id's accessibility tree without moving focus.
-func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) *windowState {
+// pid/window_id's accessibility tree without moving focus. When an explicit
+// target does not exist or mismatches ownership, it returns an error instead
+// of falling back to another window.
+func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) (*windowState, error) {
 	req := map[string]any{"kind": "state", "target": "atspi:active"}
 	if pid > 0 {
 		req["target"] = "atspi:" + strconv.Itoa(pid)
@@ -89,7 +92,14 @@ func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) *window
 	encoded, _ := json.Marshal(req)
 	data, err := lease.Action("semantic-ui", string(encoded))
 	state := &windowState{}
-	if err != nil || json.Unmarshal(data, state) != nil || state.Error != "" {
+	unmarshalErr := json.Unmarshal(data, state)
+	if err == nil && unmarshalErr == nil && (strings.HasPrefix(state.Error, "COMPUTER_WINDOW_NOT_FOUND") || strings.HasPrefix(state.Error, "COMPUTER_WINDOW_MISMATCH")) {
+		return nil, errors.New(state.Error)
+	}
+	if err != nil || unmarshalErr != nil || state.Error != "" {
+		if err != nil && (strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") || strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH")) {
+			return nil, err
+		}
 		var title []byte
 		if windowID > 0 {
 			title, _ = lease.Action("window-title", strconv.FormatInt(windowID, 10))
@@ -98,7 +108,17 @@ func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) *window
 		}
 		name := strings.TrimSpace(string(title))
 		if name == "" {
-			return nil
+			if windowID > 0 || pid > 0 {
+				reason := state.Error
+				if reason == "" && err != nil {
+					reason = err.Error()
+				}
+				if reason == "" {
+					reason = "requested window could not be read"
+				}
+				return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: %s", reason)
+			}
+			return nil, nil
 		}
 		state = &windowState{Window: name, PID: pid}
 		if windowID > 0 {
@@ -121,7 +141,7 @@ func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) *window
 			state.AccessibilityOff = string(switched) == "off"
 		}
 	}
-	return state
+	return state, nil
 }
 
 // needsScreenshot keeps the image where text cannot describe the window: no

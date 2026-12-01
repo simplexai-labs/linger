@@ -782,6 +782,7 @@ class LocalLinuxParityTests(unittest.TestCase):
         pids = {"1001": 2222, "1002": 2222}
 
         with mock.patch.object(self.mod, "pyatspi", _FakePyatspi, create=True), \
+             mock.patch.object(self.mod, "_window_exists", side_effect=lambda wid: str(wid) in titles), \
              mock.patch.object(self.mod, "_window_title", side_effect=lambda wid: titles.get(str(wid), "")), \
              mock.patch.object(self.mod, "_window_geometry", side_effect=lambda wid: geoms.get(str(wid))), \
              mock.patch.object(self.mod, "_window_pid", side_effect=lambda wid: pids.get(str(wid), 0)), \
@@ -796,6 +797,21 @@ class LocalLinuxParityTests(unittest.TestCase):
             res_b = self.mod.main({"kind": "state", "target": "atspi:active", "window_id": "1002"})
             self.assertEqual(res_b["window"], "Window Beta")
             self.assertEqual([e["name"] for e in res_b["elements"]], ["BetaConfirm"])
+
+            # 1b. Closed explicit window_id raises COMPUTER_WINDOW_NOT_FOUND instead of returning another frame.
+            with self.assertRaisesRegex(RuntimeError, "COMPUTER_WINDOW_NOT_FOUND"):
+                self.mod.main({"kind": "state", "target": "atspi:2222", "window_id": "99999"})
+
+            # 1c. Explicit window_id owned by a different pid (or unverifiable pid) raises COMPUTER_WINDOW_MISMATCH.
+            titles["3001"] = "Other App"
+            pids["3001"] = 3333
+            titles["3002"] = "No PID Window"
+            pids["3002"] = 0
+            with self.assertRaisesRegex(RuntimeError, "COMPUTER_WINDOW_MISMATCH"):
+                self.mod.main({"kind": "state", "target": "atspi:2222", "window_id": "3001"})
+            with self.assertRaisesRegex(RuntimeError, "COMPUTER_WINDOW_MISMATCH"):
+                self.mod.main({"kind": "state", "target": "atspi:2222", "window_id": "3002"})
+            del titles["3001"], pids["3001"], titles["3002"], pids["3002"]
 
             # 2. Omitted window_id resolves active X11 window by title.
             with mock.patch.object(self.mod, "active_window", return_value="1001"):
@@ -933,6 +949,37 @@ class LocalLinuxParityTests(unittest.TestCase):
              mock.patch.object(self.mod, "launch") as launch_mock:
             self.mod.native_action("run", ["chromium"])
             launch_mock.assert_called_once_with(["chromium-browser"])
+
+    def test_get_x11_installs_error_handler_and_list_windows_skips_vanished(self):
+        fake_lib = mock.MagicMock()
+        self.mod._x11_handle = None
+        with mock.patch.object(self.mod.ctypes, "CDLL", return_value=fake_lib):
+            got = self.mod._get_x11()
+        self.assertIs(got, fake_lib)
+        fake_lib.XSetErrorHandler.assert_called_once_with(self.mod._x11_error_handler)
+        self.assertEqual(self.mod._x11_ignore_error(0, 0), 0)
+
+        # Transient window 1002 disappears between enumeration and per-window inspection.
+        with mock.patch.object(self.mod, "active_window", return_value="1001"), \
+             mock.patch.object(self.mod, "_enumerate_x11_windows", return_value=[1001, 1002]), \
+             mock.patch.object(self.mod, "_window_geometry", side_effect=lambda wid: (0, 0, 500, 400) if wid == 1001 else None), \
+             mock.patch.object(self.mod, "_window_exists", side_effect=lambda wid: int(wid) == 1001), \
+             mock.patch.object(self.mod, "_window_is_shell", return_value=False), \
+             mock.patch.object(self.mod, "_window_pid", return_value=200), \
+             mock.patch.object(self.mod, "_window_title", return_value="Surviving Window"), \
+             mock.patch.object(self.mod, "_window_wm_class", return_value=("gedit", "Gedit")), \
+             mock.patch.object(self.mod, "_atspi_app_names", return_value={200: "gedit"}), \
+             mock.patch.object(self.mod, "_window_is_hidden", return_value=False):
+            listed = self.mod.list_x11_windows()
+            self.assertEqual([w["window_id"] for w in listed], [1001])
+
+        # window-pid native action returns pid for live window, empty for vanished, raises on invalid id.
+        with mock.patch.object(self.mod, "_window_exists", side_effect=lambda wid: str(wid) == "1001"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=200):
+            self.assertEqual(self.mod.native_action("window-pid", ["1001"]), b"200")
+            self.assertEqual(self.mod.native_action("window-pid", ["9999"]), b"")
+            with self.assertRaisesRegex(ValueError, "invalid window_id"):
+                self.mod.native_action("window-pid", ["not-a-num"])
 
 
 if __name__ == "__main__":
