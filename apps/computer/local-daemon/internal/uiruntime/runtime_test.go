@@ -2213,7 +2213,7 @@ return { dupErr, missingErr, removedSliderErr, badRefErr };
 
 func TestSmallModelWindowErgonomicsAndTypeErrorHints(t *testing.T) {
 	var calls []string
-	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
 		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
 		switch c.Namespace + "." + c.Method {
 		case "computer.get_window_state":
