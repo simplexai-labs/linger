@@ -3055,3 +3055,158 @@ return { wrongPidErr, wrongPressPidErr, wrongPressWidErr, wrongPressObjErr, wron
 		t.Fatalf("expected list_windows .find hint, got %v", err)
 	}
 }
+
+func TestWindowNoChangeDeltaValueFallbackScreenshotAndOffscreenCache(t *testing.T) {
+	var calls []string
+	seq := 0
+	var offscreenWin10 bool
+	var listStage int
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			listStage++
+			if offscreenWin10 {
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Finder","title":"Old","is_on_screen":false,"z_index":50},{"pid":55,"window_id":20,"app_name":"Finder","title":"Live","is_on_screen":true,"z_index":40}]}}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Finder","title":"Inbox","is_on_screen":true,"z_index":50}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if args["include_accessibility_tree"] == false {
+				if args["display_only"] == true {
+					t.Errorf("screenshot() must not set display_only:true so pixel clicks stay grounded: %s", c.Arguments)
+				}
+				return json.RawMessage(`{"content":[{"type":"image","image_id":"shot-reg"},{"type":"text","text":"window_id=10 pid=55 size=600x400"}]}`), nil
+			}
+			wid := int(args["window_id"].(float64))
+			if wid == 10 && offscreenWin10 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 size=600x400 elements=0\n\nWARNING: off-screen"}],"_meta":{"window_offscreen":true}}`), nil
+			}
+			if wid == 20 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=55 elements=2 snapshot_id=s00000020\n- [0] AXWindow \"Live\"\n- [1] AXButton \"OK\""}]}`), nil
+			}
+			seq++
+			switch seq {
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000001\n- [0] AXTextField = \"untitled folder\" [id=ShrinkToFit Text Field]\n- [6] AXSlider \"_NS:129\"\n- [12] AXButton (back)\n- [55] AXTextField = \"draft_report.txt\" [actions=[open,confirm]]"}]}`), nil
+			case 2:
+				// Exact cua-driver text format (no structuredContent): no change since s00000001.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000002\n\nno change since s00000001. Rows and indices are as before; use snapshot_id s00000002 in element_tokens (s00000002:N).\n\nInvalidated snapshots s00000001: their element_tokens are stale."}]}`), nil
+			case 3:
+				// Consecutive no change with focused-element variant.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000003\n\nno change since s00000002; focused element is [55] AXTextField. Rows and indices are as before; use snapshot_id s00000003 in element_tokens (s00000003:N)."}]}`), nil
+			case 4:
+				// Diff modifies the tree -> clears unchangedFrom so older tokens must fail.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000004\n\nsince s00000003: 0 added, 1 changed, 0 removed.\n~ [6] AXSlider \"_NS:129\" = \"0.75\""}]}`), nil
+			case 5:
+				// After reset, cua-driver sends no change against an uncached baseline -> must trigger full re-read.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000005\n\nno change since s00000004. Rows and indices are as before; use snapshot_id s00000005 in element_tokens (s00000005:N)."}]}`), nil
+			case 6:
+				if args["since"] != nil {
+					t.Errorf("expected baselineMismatch full re-read to omit since, got %s", c.Arguments)
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000006\n- [0] AXTextField = \"untitled folder\" [id=ShrinkToFit Text Field]\n- [6] AXSlider \"_NS:129\"\n- [12] AXButton (back)\n- [55] AXTextField = \"draft_report.txt\""}]}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000007\n- [6] AXSlider \"_NS:129\""}]}`), nil
+			}
+		case "set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 elements=4 snapshot_id=s00000002\n\nno change since s00000002."}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: full read populates cache and delivers s00000001 to model.
+	res1 := execute(t, r, `
+const app = await ui.app("Finder");
+const v = await app.observe();
+return v;
+`)
+	if !strings.Contains(string(res1.Value), "s00000001") {
+		t.Fatalf("unexpected Turn 1 result: %s", res1.Value)
+	}
+
+	// Turn 2: auto-diff returns "no change since s00000001" (without structuredContent).
+	// Index lookup (6), explicit baseline token rebase (s00000001:6 -> s00000002:6),
+	// value-matched Finder rows ("draft_report.txt", "untitled folder"), and
+	// screenshot() without display_only must all work cleanly.
+	res2 := execute(t, r, `
+const app = await ui.app("Finder");
+let v = await app.observe();
+const shot = await v.screenshot();
+v = await v.setValue("s00000001:6", 0.75);
+return { shotId: shot.content[0].image_id };
+`)
+	if !strings.Contains(string(res2.Value), `"shotId":"shot-reg"`) {
+		t.Fatalf("Turn 2 failed: %s (calls=%v)", res2.Value, calls)
+	}
+
+	// Turn 3: consecutive "no change since s00000002; focused element is ..."
+	// preserves rows for value-matched Finder text fields and desc-matched back button.
+	res3 := execute(t, r, `
+const w = ui.window(55, 10);
+let v = await w.observe();
+await v.click("AXTextField", "draft_report.txt");
+return v;
+`)
+	if res3.Value == nil {
+		t.Fatalf("Turn 3 failed: calls=%v", calls)
+	}
+
+	// Turn 4: tree diff clears unchangedFrom so token from s00000001 is strictly rejected,
+	// while value match ("untitled folder") and desc match ("back") still resolve.
+	res4 := execute(t, r, `
+const w = ui.window(55, 10);
+let v = await w.observe();
+let staleErr = "";
+try { await v.setValue("s00000001:6", 0.5); } catch (e) { staleErr = e.message; }
+await v.click("AXTextField", "untitled folder");
+return { staleErr };
+`)
+	if !strings.Contains(string(res4.Value), "belongs to snapshot s00000001, not current s00000004") {
+		t.Fatalf("expected stale token rejection after diff, got %s", res4.Value)
+	}
+
+	// Turn 5: cached window 10 goes off-screen (_meta.window_offscreen:true) ->
+	// ui.app("Finder").observe() automatically evicts cache and switches to visible window 20.
+	offscreenWin10 = true
+	res5 := execute(t, r, `
+const app = await ui.app("Finder");
+const v = await app.observe();
+return { wid: app.window_id, hasOK: v.text.includes("OK") };
+`)
+	if !strings.Contains(string(res5.Value), `"wid":20`) || !strings.Contains(string(res5.Value), `"hasOK":true`) {
+		t.Fatalf("expected off-screen cache eviction to switch to window 20, got %s (calls=%v)", res5.Value, calls)
+	}
+
+	// Turn 6: after QuickJS reset clears windowRowCaches, an incoming "no change since ..."
+	// triggers baselineMismatch automatic full re-read so index/value lookups recover.
+	offscreenWin10 = false
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	res6 := execute(t, r, `
+const w = ui.window(55, 10);
+let v = await w.observe({since: "latest"});
+await v.click(55);
+return { ok: v.text.includes("draft_report.txt") };
+`)
+	if !strings.Contains(string(res6.Value), `"ok":true`) {
+		t.Fatalf("expected baselineMismatch full re-read after no-change without cache, got %s (calls=%v)", res6.Value, calls)
+	}
+
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		`set_value:{"pid":55,"window_id":10,"element_token":"s00000002:6","value":0.75}`,
+		`click:{"pid":55,"window_id":10,"element_token":"s00000003:55"}`,
+		`click:{"pid":55,"window_id":10,"element_token":"s00000004:0"}`,
+		`click:{"pid":55,"window_id":10,"element_token":"s00000006:55"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected call %s in:\n%s", want, joined)
+		}
+	}
+}

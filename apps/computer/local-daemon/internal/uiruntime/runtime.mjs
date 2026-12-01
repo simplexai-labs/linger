@@ -121,7 +121,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       return Promise.reject(new Error(failure));
     }
     if (namespace !== 'help') lastHelpValue = undefined;
-    if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || namespace === 'computer') ++revisions[namespace];
+    if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
     queue.push({ type: 'call', id, namespace, method, arguments: argumentsValue });
@@ -417,20 +417,29 @@ const bridgeBytecode = compiler.compile(`(() => {
     const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
     const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
     const sinceStatus = typeof sc?.since_status === 'string' ? sc.since_status : '';
-    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text);
+    const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(text);
+    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text) || Boolean(noChangeMatch);
     const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(text) || (/^since\\s+s[0-9a-f]+:/m.test(text) && !isNoChange);
     const reindexed = sinceStatus === 'reindexed' || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
-    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text);
+    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
     const prev = windowRowCaches.get(cacheKey);
     const baselineMatches = Boolean(prev && prev.rows.size > 0 && baselineId && prev.snapshotId === baselineId);
     if ((isDiff || isNoChange) && !reindexed && !baselineMatches) {
       windowRowCaches.delete(cacheKey);
-      return { snapshotId, rows: new Map(), baselineMismatch: true };
+      return { snapshotId, rows: new Map(), baselineMismatch: true, unchangedFrom: new Set() };
     }
     let rows;
+    const unchangedFrom = new Set();
     if (isNoChange && baselineMatches) {
       rows = new Map(prev.rows);
+      if (prev.unchangedFrom) {
+        for (const id of prev.unchangedFrom) {
+          if (unchangedFrom.size >= 16) break;
+          unchangedFrom.add(id);
+        }
+      }
+      unchangedFrom.add(baselineId);
     } else {
       rows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.rows) : new Map();
       for (const line of text.split('\\n')) {
@@ -444,7 +453,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             continue;
           }
         }
-        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+(?:"(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
+        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
         if (!match) continue;
         if (isDiff && match[1] === '-') {
           rows.delete(match[2]);
@@ -457,25 +466,27 @@ const bridgeBytecode = compiler.compile(`(() => {
           const idMatch = /(?:\\[|\\s)id=(?:"((?:[^"\\\\]|\\\\.)*)"|([^\\]\\n]+?))(?=\\s+(?:actions|help|placeholder|role_desc|subrole|focused|disabled|selected|checked|expanded|bounds|frame|value|class|automation_id|url|title)=|\\s*\\]|$)/.exec(tail.slice(attrBracketIdx));
           if (idMatch) elemId = (idMatch[1] !== undefined ? idMatch[1] : idMatch[2]).trim();
         }
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '', desc: match[5] ? match[5].trim() : '', elemId });
+        const rawVal = match[5] || '';
+        const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId });
       }
     }
     if (!isFullTreeRead || rows.size === 0) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
       const deliveredToModel = Boolean(isNoChange && baselineMatches && prev && prev.deliveredToModel === true);
-      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel });
+      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel, unchangedFrom: new Set(unchangedFrom) });
     }
-    return { snapshotId, rows, baselineMismatch: false };
+    return { snapshotId, rows, baselineMismatch: false, unchangedFrom };
   };
-  const resolveWindowTarget = (snapshotId, rows, targetOrRole, name) => {
+  const resolveWindowTarget = (snapshotId, rows, targetOrRole, name, unchangedFrom) => {
     if (!snapshotId) throw new Error("Window snapshot_id unavailable; observe again (if this window has no accessibility tree, click logical screenshot coordinates with v.click({x, y}) or send keys with v.press('escape')/'return').");
     if (name === undefined && isExplicitWindowToken(targetOrRole)) {
       const trimmed = targetOrRole.trim();
       const colon = trimmed.indexOf(':');
       const tokSnap = trimmed.slice(0, colon);
       const tokIdx = trimmed.slice(colon + 1);
-      if (tokSnap !== snapshotId) {
+      if (tokSnap !== snapshotId && !(unchangedFrom && unchangedFrom.has(tokSnap))) {
         throw new Error('Element token ' + trimmed + ' belongs to snapshot ' + tokSnap + ', not current ' + snapshotId + '; observe again or use an index from the latest v.text.');
       }
       targetOrRole = tokIdx;
@@ -486,7 +497,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const candidates = [];
         for (const [id, entry] of rows.entries()) {
           if (candidates.length >= 20) break;
-          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : (entry.elemId ? '[id=' + entry.elemId + ']' : ''));
+          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : (entry.elemId ? '[id=' + entry.elemId + ']' : (entry.quotedValue ? '= ' + entry.quotedValue : '')));
           candidates.push('[' + id + '] ' + entry.role + (label ? ' ' + label : ''));
         }
         throw new Error('No control with index [' + idx + '] in current window observation; inspect v.text or call v.observe().' + formatCandidates(candidates));
@@ -501,6 +512,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const untitledDescMatched = [];
       const titledDescMatched = [];
       const idMatched = [];
+      const valueMatched = [];
       for (const [id, entry] of rows.entries()) {
         if (!matchRole(entry.role)) continue;
         const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
@@ -510,16 +522,19 @@ const bridgeBytecode = compiler.compile(`(() => {
           else titledDescMatched.push(id);
         } else if (wantedDesc && entry.elemId && entry.elemId === wantedDesc) {
           idMatched.push(id);
+        } else if (entry.quotedValue && entry.quotedValue === wanted) {
+          valueMatched.push(id);
         }
       }
       if (matched.length > 0) return matched;
       if (untitledDescMatched.length > 0) return untitledDescMatched;
       if (titledDescMatched.length > 0) return titledDescMatched;
-      return idMatched;
+      if (idMatched.length > 0) return idMatched;
+      return valueMatched;
     };
     for (const [, entry] of rows.entries()) {
       const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
-      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : (entry.elemId ? stringify(entry.elemId) : entry.quotedName));
+      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : (entry.elemId ? stringify(entry.elemId) : (entry.quotedValue || entry.quotedName)));
       if (candidates.length < 500 && display) candidates.push(entry.role + ' ' + display);
     }
     // Always try exact role match first; only fall back to canonical cross-OS
@@ -807,7 +822,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
         if (!state) {
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
-          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false });
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set() });
         }
         const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
         if (parsed.baselineMismatch) {
@@ -830,7 +845,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             mergedResult._meta = {...result._meta, ...(mergedResult._meta && typeof mergedResult._meta === 'object' ? mergedResult._meta : {})};
           }
           const fullState = mergedResult.content.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
+          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set() };
           return view(mergedResult, fullRevision, fullParsed);
         }
         return view(result, revision, parsed);
@@ -906,7 +921,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const revision = revisions.computer;
         return hydrateView(await pending, revision, fallbackOpts, !isFiltered);
       };
-      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true});
+      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
       const bringToFront = async () => {
         if (isDarwin) {
           return c.bring_to_front({pid, window_id});
@@ -1017,13 +1032,13 @@ const bridgeBytecode = compiler.compile(`(() => {
           const coords = parseCoordTarget(item);
           if (coords) return {tool: 'click', pid, window_id, x: coords.x, y: coords.y};
           if (isNumericIndex(item)) {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item)};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item, undefined, parsed.unchangedFrom)};
           }
           if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1])};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1], parsed.unchangedFrom)};
           }
           if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name)};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name, parsed.unchangedFrom)};
           }
           throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
         };
@@ -1089,8 +1104,8 @@ const bridgeBytecode = compiler.compile(`(() => {
             const args = coords
               ? {pid, window_id, x: coords.x, y: coords.y}
               : {pid, window_id, element_token: byDirect
-                  ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
-                  : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts)};
+                  ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom)
+                  : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts, parsed.unchangedFrom)};
             if (visual !== undefined) args.visual = visual;
             if (delivery_mode !== undefined) args.delivery_mode = delivery_mode;
             return args;
@@ -1125,28 +1140,28 @@ const bridgeBytecode = compiler.compile(`(() => {
             return send('type_text', () => {
               if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), text: String(nameOrValue)};
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), text: String(nameOrValue)};
               }
               if (maybeValue === undefined && roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) && typeof roleOrIdx.role === 'string') {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name), text: String(nameOrValue)};
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name, parsed.unchangedFrom), text: String(nameOrValue)};
               }
               if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), text: String(nameOrValue)};
               }
               if (maybeValue === undefined) throw new Error('type requires text');
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), text: String(maybeValue)};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), text: String(maybeValue)};
             });
           },
           setValue: (roleOrIdx, nameOrValue, maybeValue) => send('set_value', () => {
             if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), value: nameOrValue};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), value: nameOrValue};
             }
             if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), value: nameOrValue};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), value: nameOrValue};
             }
-            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), value: maybeValue};
+            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), value: maybeValue};
           }),
           paste: async text => {
             const payload = String(text);
@@ -1550,6 +1565,26 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
         }
         fromCache = false;
+        if (wasCached && res?._meta?.window_offscreen === true) {
+          appHandleCache.delete(targetLower);
+          try {
+            const listed = await c.list_windows({pid});
+            const detectedModal = extractModalWindowId(listed);
+            const freshWin = sortBestWindow(listed?.structuredContent?.windows);
+            const nextWid = detectedModal > 0
+              ? detectedModal
+              : (freshWin && freshWin.is_on_screen !== false && freshWin.on_screen !== false ? Number(freshWin.window_id) || 0 : 0);
+            if (nextWid > 0 && nextWid !== wid) {
+              if (detectedModal > 0) {
+                modalWindowId = detectedModal;
+                pendingModalWindowId = 0;
+              }
+              currentWindowId = nextWid;
+              wid = nextWid;
+              res = await fn(pid, wid);
+            }
+          } catch {}
+        }
         const nextModal = extractModalWindowId(res);
         if (!hasExplicitWid && usedFastPath && nextModal > 0 && nextModal !== wid) {
           modalWindowId = nextModal;
@@ -1568,7 +1603,11 @@ const bridgeBytecode = compiler.compile(`(() => {
           modalWindowId = nextModal;
           pendingModalWindowId = nextModal;
         }
-        saveAppCache();
+        if (res?._meta?.window_offscreen === true) {
+          appHandleCache.delete(targetLower);
+        } else {
+          saveAppCache();
+        }
         return res;
       };
       const observe = async (observeOpts) => {
