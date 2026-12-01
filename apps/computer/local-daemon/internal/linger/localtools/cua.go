@@ -392,19 +392,34 @@ var cuaQuietEnvironment = []string{"CUA_TELEMETRY_ENABLED=false", "CUA_DRIVER_RS
 // click and key by 0.3–0.4 seconds.
 var cuaServiceEnvironment = append([]string{"CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS=0"}, cuaQuietEnvironment...)
 
+type cuaStructuredError struct {
+	Code string `json:"code"`
+}
+
+func (e *cuaStructuredError) UnmarshalJSON(data []byte) error {
+	var obj struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(data, &obj) == nil {
+		e.Code = obj.Code
+	}
+	return nil
+}
+
 type cuaResult struct {
 	IsError    bool `json:"isError"`
 	Structured struct {
-		Session         string `json:"session"`
-		Active          *bool  `json:"active"`
-		Code            string `json:"code"`
-		Effect          string `json:"effect"`
-		Detail          string `json:"detail"`
-		Degraded        string `json:"degraded_reason"`
-		Tool            string `json:"tool"`
-		Accessibility   bool   `json:"accessibility"`
-		ScreenRecording bool   `json:"screen_recording"`
-		UIA             bool   `json:"uia"`
+		Session         string             `json:"session"`
+		Active          *bool              `json:"active"`
+		Code            string             `json:"code"`
+		Error           cuaStructuredError `json:"error"`
+		Effect          string             `json:"effect"`
+		Detail          string             `json:"detail"`
+		Degraded        string             `json:"degraded_reason"`
+		Tool            string             `json:"tool"`
+		Accessibility   bool               `json:"accessibility"`
+		ScreenRecording bool               `json:"screen_recording"`
+		UIA             bool               `json:"uia"`
 		Source          struct {
 			Attribution string `json:"attribution"`
 			Embedded    bool   `json:"embedded"`
@@ -654,7 +669,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		c.mu.Unlock()
 	}
 	if runtime.GOOS == "darwin" && (name == "invoke_menu" || name == "bring_to_front") && arguments["window_id"] == nil && arguments["pid"] != nil {
-		if wid, ok := c.resolveWindowID(ctx, arguments["pid"]); ok {
+		if wid, ok := c.resolveWindowID(ctx, arguments["pid"], name == "bring_to_front"); ok {
 			arguments["window_id"] = wid
 			if name == "invoke_menu" {
 				namedWindow = true
@@ -1137,10 +1152,12 @@ func (c *cuaSession) pickFocusedWindow(ctx context.Context, name string, argumen
 	return owner, windows, true, nil
 }
 
-// resolveWindowID picks the best window_id for pid when a call omitted it,
-// preferring the Agent's last-named on-screen window in c.named[pid] and
-// falling back to focusedWindow(pid).
-func (c *cuaSession) resolveWindowID(ctx context.Context, pid any) (float64, bool) {
+// resolveWindowID picks the best window_id for pid when a call omitted it.
+// It prefers focusedWindow(pid)'s top window so newly opened dialogs and
+// documents win over an older c.named[pid], except for bring_to_front before
+// focus tracking has started (preferNamedIfUnfocused && !hasFocus), where
+// c.named[pid] raises the window the Agent last worked on.
+func (c *cuaSession) resolveWindowID(ctx context.Context, pid any, preferNamedIfUnfocused bool) (float64, bool) {
 	number, ok := asFloat64(pid)
 	if !ok || number <= 0 {
 		return 0, false
@@ -1151,14 +1168,17 @@ func (c *cuaSession) resolveWindowID(ctx context.Context, pid any) (float64, boo
 	}
 	c.mu.Lock()
 	named, hasNamed := c.named[int(number)]
+	_, hasFocus := c.focus[int(number)]
 	c.mu.Unlock()
-	if hasNamed && named > 0 {
-		if slices.ContainsFunc(windows, func(item listedWindow) bool { return item.WindowID == named && item.IsOnScreen }) {
-			return named, true
-		}
+	namedOnScreen := hasNamed && named > 0 && slices.ContainsFunc(windows, func(item listedWindow) bool { return item.WindowID == named && item.IsOnScreen })
+	if preferNamedIfUnfocused && !hasFocus && namedOnScreen {
+		return named, true
 	}
 	if top != nil && top.WindowID > 0 {
 		return top.WindowID, true
+	}
+	if namedOnScreen {
+		return named, true
 	}
 	return 0, false
 }
@@ -1175,7 +1195,7 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 		return result, false, 0, err
 	}
 	if runtime.GOOS == "darwin" && (name == "bring_to_front" || name == "invoke_menu") && arguments["window_id"] == nil && arguments["pid"] != nil {
-		if wid, ok := c.resolveWindowID(ctx, arguments["pid"]); ok {
+		if wid, ok := c.resolveWindowID(ctx, arguments["pid"], name == "bring_to_front"); ok {
 			arguments["window_id"] = wid
 		}
 	}
@@ -1385,7 +1405,7 @@ func isInvokeMenuBackgroundRefusal(result json.RawMessage) bool {
 	if reply.Structured.Effect != "" && reply.Structured.Effect != "refused" {
 		return false
 	}
-	if reply.Structured.Code == "background_unavailable" {
+	if reply.Structured.Code == "background_unavailable" || reply.Structured.Error.Code == "background_unavailable" {
 		return true
 	}
 	return strings.Contains(string(result), "invoke_menu does not activate a background app")
@@ -3080,7 +3100,7 @@ func (c *cuaSession) locate(ctx context.Context, name string, arguments map[stri
 	// A name of only white space would match every element without a label.
 	label = sameSpaces(label)
 	if arguments["pid"] != nil && arguments["window_id"] == nil {
-		if wid, ok := c.resolveWindowID(ctx, arguments["pid"]); ok {
+		if wid, ok := c.resolveWindowID(ctx, arguments["pid"], false); ok {
 			arguments["window_id"] = wid
 		}
 	}

@@ -1117,9 +1117,11 @@ browser app, the Daemon activates the app through `focusApp` and falls back to
 app-focused `sendKeys` or foreground click. `invoke_menu` is exposed on macOS
 under `focusGate`, auto-fills missing `window_id` from `c.named[pid]` or
 `focusedWindow`, and retries once via `focusApp` when Cua refuses a disabled
-background menu item (`!agentChrome`). Multi-window `bring_to_front({pid})` and
-role/name `locate` calls likewise auto-fill missing `window_id` from
-`c.named[pid]` or `focusedWindow`. When the application is already frontmost,
+background menu item (`!agentChrome`). Role/name `locate` and `invoke_menu`
+auto-fill missing `window_id` from `focusedWindow` (falling back to
+`c.named[pid]`), and multi-window `bring_to_front({pid})` prefers
+`focusedWindow` once focus is tracked (or `c.named[pid]` before focus tracking
+starts). When the application is already frontmost,
 the Daemon does not raise any of its windows again, since re-raising would end a
 rename field or close a menu. On macOS the key tools take no `scope` or
 `target`; `delivery_mode` applies only to input with an element or coordinates.

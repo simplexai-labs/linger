@@ -284,10 +284,14 @@ func normalizeWindowScreenshot(result json.RawMessage) (json.RawMessage, windowC
 	var meta struct {
 		IsError    bool `json:"isError"`
 		Structured struct {
-			WindowBounds *cuaWindowBounds `json:"window_bounds"`
+			WindowBounds         *cuaWindowBounds `json:"window_bounds"`
+			ScreenshotFrameValid *bool            `json:"screenshot_frame_valid"`
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(result, &meta) != nil || meta.IsError || meta.Structured.WindowBounds == nil {
+		return result, windowCoordScale{1, 1}, false
+	}
+	if meta.Structured.ScreenshotFrameValid != nil && !*meta.Structured.ScreenshotFrameValid {
 		return result, windowCoordScale{1, 1}, false
 	}
 	logicalW := int(math.Round(meta.Structured.WindowBounds.Width))

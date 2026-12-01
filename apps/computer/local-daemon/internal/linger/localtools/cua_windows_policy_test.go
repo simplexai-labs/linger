@@ -421,7 +421,24 @@ func TestWindowsHiDPIScreenshotScalingAndInvalidVisualFrame(t *testing.T) {
 		t.Fatalf("HiDPI click scaling = (%v, %v), want (300, 200)", args["x"], args["y"])
 	}
 
-	// 2. withWindowState strips pixels and marks visual_status="unavailable" when screenshot_frame_valid is false.
+	// 2. screenshot_frame_valid: false must NOT normalize or poison c.coordScale
+	//    even when the fallback desktop crop is much larger than window_bounds,
+	//    and withWindowState strips pixels and marks visual_status="unavailable".
+	invalidRaw, _ := json.Marshal(map[string]any{
+		"content": []any{
+			map[string]any{"type": "text", "text": "window_id=77 pid=100 size=1200x800 elements=2 snapshot_id=s01"},
+			map[string]any{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(buf.Bytes())},
+		},
+		"structuredContent": map[string]any{
+			"window_bounds":          map[string]any{"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+			"screenshot_frame_valid": false,
+		},
+	})
+	_, invalidScale, invalidSaw := normalizeWindowScreenshot(invalidRaw)
+	if invalidSaw || invalidScale.scaleX != 1 || invalidScale.scaleY != 1 {
+		t.Fatalf("invalid screenshot frame must not produce scale or sawImage: saw=%v scale=%+v", invalidSaw, invalidScale)
+	}
+
 	clientEnd, driverEnd := net.Pipe()
 	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
 	go client.read()
@@ -436,11 +453,12 @@ func TestWindowsHiDPIScreenshotScalingAndInvalidVisualFrame(t *testing.T) {
 			}
 			reply := map[string]any{
 				"content": []any{
-					map[string]any{"type": "text", "text": "window_id=77 pid=100 snapshot_id=s01\n- [1] Button \"OK\""},
-					map[string]any{"type": "image", "mimeType": "image/png", "data": windowPNG(t)},
+					map[string]any{"type": "text", "text": "window_id=77 pid=100 size=1200x800 snapshot_id=s01\n- [1] Button \"OK\""},
+					map[string]any{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(buf.Bytes())},
 				},
 				"structuredContent": map[string]any{
 					"snapshot_id":            "s01",
+					"window_bounds":          map[string]any{"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
 					"screenshot_frame_valid": false,
 				},
 			}
@@ -454,5 +472,8 @@ func TestWindowsHiDPIScreenshotScalingAndInvalidVisualFrame(t *testing.T) {
 	visOut, _, _ := cVis.withWindowState(t.Context(), "click", map[string]any{"pid": 100.0, "window_id": 77.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
 	if !strings.Contains(string(visOut), `"visual_status":"unavailable"`) || strings.Contains(string(visOut), `"type":"image"`) {
 		t.Fatalf("expected invalid screenshot frame to strip image and report visual_status=unavailable, got %s", visOut)
+	}
+	if poisonedScale, ok := cVis.coordScaleFor(100.0, 77.0); ok {
+		t.Fatalf("screenshot_frame_valid=false must not poison coordScale, got %+v", poisonedScale)
 	}
 }

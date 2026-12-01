@@ -2006,6 +2006,20 @@ func TestMacInvokeMenuCatalogFocusGateAndBackgroundRetry(t *testing.T) {
 					} else {
 						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Invoked Edit > Find"}}}
 					}
+				case "nested_bg_then_ok":
+					// Primary cua-driver outputSchema branch: nested structuredContent.error.code without prose substring.
+					if n == 1 {
+						reply = map[string]any{
+							"isError": true,
+							"content": []map[string]string{{"type": "text", "text": "Menu item disabled in background"}},
+							"structuredContent": map[string]any{
+								"effect": "refused",
+								"error":  map[string]any{"code": "background_unavailable", "hint": "activate app"},
+							},
+						}
+					} else {
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Invoked Edit > Find"}}}
+					}
 				case "unverifiable":
 					reply = map[string]any{
 						"isError":           true,
@@ -2068,6 +2082,30 @@ func TestMacInvokeMenuCatalogFocusGateAndBackgroundRetry(t *testing.T) {
 	mu.Unlock()
 	if gotCount != 2 || gotFront != 1 {
 		t.Fatalf("expected 2 invoke_menu calls and 1 bring_to_front, got calls=%d front=%d", gotCount, gotFront)
+	}
+
+	// 3b. Primary cua-driver nested structuredContent.error.code="background_unavailable" (without prose) also retries in foreground.
+	c.leased = 0
+	mu.Lock()
+	mode = "nested_bg_then_ok"
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	stubFront(t, 100, 42)
+	resNested, activatedNested, _, errNested := c.sendInputDetailed(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errNested != nil || failed(resNested) || !activatedNested || !resultTextContains(resNested, "Invoked Edit > Find") {
+		t.Fatalf("expected nested error.code background_unavailable retry to succeed, activated=%v res=%s err=%v", activatedNested, resNested, errNested)
+	}
+	mu.Lock()
+	nestedCount, nestedFront := len(invokeCalls), broughtToFront
+	mode = "bg_then_ok"
+	mu.Unlock()
+	if nestedCount != 2 || nestedFront != 1 {
+		t.Fatalf("expected 2 invoke_menu calls and 1 bring_to_front for nested error.code, got calls=%d front=%d", nestedCount, nestedFront)
+	}
+	// Verify string-valued structuredContent.error does not break cuaResult unmarshaling.
+	if isInvokeMenuBackgroundRefusal(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"other"}],"structuredContent":{"effect":"refused","error":"plain string"}}`)) {
+		t.Fatal("unrelated string error should not match isInvokeMenuBackgroundRefusal")
 	}
 
 	// 4. agentChrome=true never retries in foreground.
@@ -2350,7 +2388,7 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
 
 	var mu sync.Mutex
-	var frontedWid, locateWid any
+	var frontedWid, locateWid, invokeWid any
 	go func() {
 		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
 		for {
@@ -2381,6 +2419,11 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 				frontedWid = req.Params.Arguments["window_id"]
 				mu.Unlock()
 				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "fronted"}}}
+			case "invoke_menu":
+				mu.Lock()
+				invokeWid = req.Params.Arguments["window_id"]
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "invoked"}}}
 			case "get_window_state":
 				mu.Lock()
 				locateWid = req.Params.Arguments["window_id"]
@@ -2408,6 +2451,7 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 		started: true,
 		named:   map[int]float64{42: 11289},
 	}
+	// Before focus tracking starts (c.focus[42] unrecorded), bring_to_front({pid}) raises c.named[42].
 	resFront, errFront := c.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "session": "s"}, false, false)
 	if errFront != nil || failed(resFront) {
 		t.Fatalf("multi-window bring_to_front({pid}) failed: res=%s err=%v", resFront, errFront)
@@ -2416,7 +2460,22 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 	gotFrontWid := frontedWid
 	mu.Unlock()
 	if gotFrontWid != 11289.0 {
-		t.Fatalf("expected bring_to_front to auto-fill c.named[42]=11289, got %v", gotFrontWid)
+		t.Fatalf("expected bring_to_front before focus tracking to auto-fill c.named[42]=11289, got %v", gotFrontWid)
+	}
+
+	// Once focus is tracked on 11289 and a newer window/dialog 11291 opens on screen,
+	// invoke_menu, locate, and bring_to_front MUST resolve focusedWindow's top (11291),
+	// never stale c.named[42] (11289).
+	c.focus = map[int]focusRecord{42: {window: 11289, known: map[float64]bool{11289: true}}}
+	resInv, errInv := c.sendInput(t.Context(), "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"File", "Save"}, "session": "s"}, false, false)
+	if errInv != nil || failed(resInv) {
+		t.Fatalf("invoke_menu({pid}) with newer focused window failed: res=%s err=%v", resInv, errInv)
+	}
+	mu.Lock()
+	gotInvokeWid := invokeWid
+	mu.Unlock()
+	if gotInvokeWid != 11291.0 {
+		t.Fatalf("expected invoke_menu to resolve newer focused window 11291 (not stale c.named 11289), got %v", gotInvokeWid)
 	}
 
 	locArgs := map[string]any{"pid": 42.0, "role": "AXMenuBarItem", "name": "File", "session": "s"}
@@ -2426,8 +2485,19 @@ func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T
 	mu.Lock()
 	gotLocateWid := locateWid
 	mu.Unlock()
-	if gotLocateWid != 11289.0 || locArgs["element_token"] != "s01:8" {
-		t.Fatalf("locate auto-fill mismatch: wid=%v args=%+v", gotLocateWid, locArgs)
+	if gotLocateWid != 11291.0 || locArgs["element_token"] != "s01:8" {
+		t.Fatalf("expected locate to resolve newer focused window 11291 (not stale c.named 11289): wid=%v args=%+v", gotLocateWid, locArgs)
+	}
+
+	resFrontNew, errFrontNew := c.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "session": "s"}, false, false)
+	if errFrontNew != nil || failed(resFrontNew) {
+		t.Fatalf("bring_to_front({pid}) with newer focused window failed: res=%s err=%v", resFrontNew, errFrontNew)
+	}
+	mu.Lock()
+	gotFrontNewWid := frontedWid
+	mu.Unlock()
+	if gotFrontNewWid != 11291.0 {
+		t.Fatalf("expected bring_to_front after focus tracking to resolve newer focused window 11291, got %v", gotFrontNewWid)
 	}
 
 	// 2. Self-owned Playwright Chrome and owned isolated Agent Chrome PIDs are
