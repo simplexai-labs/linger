@@ -927,17 +927,175 @@ class LocalLinuxParityTests(unittest.TestCase):
         with mock.patch.object(self.mod, "_window_exists", return_value=True), \
              mock.patch.object(self.mod, "_window_pid", return_value=200), \
              mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "active_window", side_effect=["1001", "1002"]), \
              mock.patch.object(self.mod.subprocess, "run") as run_mock:
             out = self.mod.native_action("focus-window", ["1002", "200"])
             self.assertEqual(out, b"1002")
             self.assertEqual(self.mod.outcome, "confirmed")
             run_mock.assert_called_once_with(
-                ["xdotool", "windowactivate", "--sync", "1002"],
+                ["xdotool", "windowactivate", "1002"],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=5,
             )
+
+        # focus-window short-circuits when the target window is already active
+        with mock.patch.object(self.mod, "_window_exists", return_value=True), \
+             mock.patch.object(self.mod, "_window_pid", return_value=200), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "active_window", return_value="1002"), \
+             mock.patch.object(self.mod.subprocess, "run") as run_mock:
+            out = self.mod.native_action("focus-window", ["1002", "200"])
+            self.assertEqual(out, b"1002")
+            self.assertEqual(self.mod.outcome, "confirmed")
+            run_mock.assert_not_called()
+
+    def test_focus_x11_window_modal_blocked_returns_failed_not_unknown(self):
+        # When a modal dialog ("Save File") keeps focus after xdotool windowactivate exits 0,
+        # focus_x11_window marks outcome="failed" (not "unknown") so the Operation is not write-latched.
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "_window_exists", return_value=True), \
+             mock.patch.object(self.mod, "_window_pid", return_value=200), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "active_window", return_value="1002"), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "FOCUS_SETTLE_TIMEOUT", 0.02), \
+             mock.patch.object(self.mod, "FOCUS_SETTLE_POLL", 0.005), \
+             mock.patch.object(self.mod.subprocess, "run") as run_mock:
+            with self.assertRaisesRegex(RuntimeError, 'window_id 1002 "Save File"'):
+                self.mod.focus_x11_window("1001", "200")
+            run_mock.assert_called_once_with(
+                ["xdotool", "windowactivate", "1001"],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            self.assertEqual(self.mod.outcome, "failed")
+
+        # If xdotool windowactivate itself fails, outcome stays "unknown".
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "_window_exists", return_value=True), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "active_window", return_value="1002"), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["xdotool"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.mod.focus_x11_window("1001")
+            self.assertEqual(self.mod.outcome, "unknown")
+
+    def test_file_chooser_dialog_large_table_transient_errors_and_retry(self):
+        showing_states = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED)
+        active_states = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED, _FakePyatspi.STATE_ACTIVE)
+        editable_focused = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED, _FakePyatspi.STATE_EDITABLE, _FakePyatspi.STATE_FOCUSED)
+
+        class _BoomNode:
+            def getRoleName(self):
+                raise RuntimeError("atspi_error: timeout from dbind (1)")
+
+            def getState(self):
+                raise RuntimeError("atspi_error: timeout from dbind (1)")
+
+        class _IndexedHugeTable(_FakeAtspiNode):
+            def __init__(self, count, app):
+                super().__init__("table", "Files", path="/fc/table", states=showing_states, app=app)
+                self._count = count
+                self.childCount = count
+                self.fetched = []
+
+            def getChildAtIndex(self, idx):
+                self.fetched.append(idx)
+                if idx == 5:
+                    raise RuntimeError("transient vanished row")
+                return _FakeAtspiNode("table cell", f"tmp-{idx}.txt", path=f"/fc/table/{idx}", states=showing_states, app=self.app)
+
+            def __iter__(self):
+                raise AssertionError("huge table must be read via bounded getChildAtIndex, not bulk __iter__")
+
+        class _FakeText:
+            def __init__(self, text):
+                self._text = text
+                self.characterCount = len(text)
+
+            def getText(self, start, end):
+                return self._text[start:] if end == -1 else self._text[start:end]
+
+        class _EditableTextNode(_FakeAtspiNode):
+            def __init__(self, text_value, **kwargs):
+                super().__init__("text", "", **kwargs)
+                self._text_value = text_value
+
+            def queryText(self):
+                return _FakeText(self._text_value)
+
+        app = _FakeAtspiApp("linux_gtk_fixtures.py", pid=4444)
+        name_entry = _EditableTextNode("untitled.txt", path="/fc/name", states=editable_focused, app=app)
+        huge_table = _IndexedHugeTable(2500, app)
+        cancel_btn = _FakeAtspiNode("push button", "Cancel", path="/fc/cancel", states=showing_states, app=app)
+        save_btn = _FakeAtspiNode("push button", "Save", path="/fc/save", states=showing_states, app=app)
+        file_chooser = _FakeAtspiNode(
+            "file chooser",
+            "Save File",
+            path="/fc",
+            states=active_states,
+            children=(name_entry, huge_table, _BoomNode(), cancel_btn, save_btn),
+            app=app,
+        )
+        # Sibling parent frame raises dbind timeout while file chooser is healthy.
+        app._children = [_BoomNode(), file_chooser]
+
+        class _TransientBusyDesktop:
+            def __init__(self):
+                self.calls = 0
+                self.cleared = 0
+
+            def clearCache(self):
+                self.cleared += 1
+
+            def __iter__(self):
+                self.calls += 1
+                if self.calls == 1:
+                    # Simulate busy GTK app returning childCount == -1 on first probe.
+                    busy_app = _FakeAtspiApp("linux_gtk_fixtures.py", pid=4444)
+                    busy_app.childCount = -1
+                    busy_app._children = []
+                    return iter([busy_app])
+                return iter([app])
+
+        desktop = _TransientBusyDesktop()
+
+        class _RetryPyatspi(_FakePyatspi):
+            class Registry:
+                @staticmethod
+                def getDesktop(_idx):
+                    return desktop
+
+        with mock.patch.object(self.mod, "pyatspi", _RetryPyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="4194330"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=4444), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "_window_geometry", return_value=(90, 24, 900, 640)), \
+             mock.patch.object(self.mod.time, "sleep") as sleep_mock:
+            res = self.mod.main({"kind": "state", "target": "atspi:active"})
+
+        self.assertEqual(res["window"], "Save File")
+        self.assertTrue(res["truncated"])
+        self.assertGreaterEqual(desktop.cleared, 1)
+        sleep_mock.assert_called_once()
+        # Huge table was capped at LARGE_CONTAINER_CHILD_CAP so trailing Save/Cancel buttons remain reachable.
+        self.assertEqual(len(huge_table.fetched), self.mod.LARGE_CONTAINER_CHILD_CAP)
+        names = [e["name"] for e in res["elements"]]
+        self.assertIn("Cancel", names)
+        self.assertIn("Save", names)
+        self.assertEqual(res["focused"]["text_tail"], "untitled.txt")
+
+        # tree() stops cleanly with cut=True when TREE_WALK_BUDGET_SECONDS expires.
+        ticks = iter([100.0, 100.1, 107.0, 107.0, 107.0])
+        with mock.patch.object(self.mod, "pyatspi", _RetryPyatspi, create=True), \
+             mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: next(ticks, 107.0)):
+            walked, truncated = self.mod.tree(file_chooser)
+        self.assertTrue(truncated)
+        self.assertEqual(walked, [file_chooser])
 
     def test_apps_allowlist_and_chromium_fallback(self):
         for app in ("gnome-calculator", "chromium", "chromium-browser", "google-chrome", "eog", "evince", "gedit", "mousepad", "thunar", "nautilus"):

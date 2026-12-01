@@ -77,6 +77,83 @@ def watchdog(number):
 
 
 NODE_CAP, DEPTH_CAP = 1500, 30
+LARGE_CONTAINER_ROLES = frozenset(("table", "tree table", "tree", "list"))
+LARGE_CONTAINER_CHILD_CAP = 100
+TOP_WINDOW_ROLES = ("frame", "dialog", "file chooser", "alert")
+ATSPI_TIMEOUT_MS = 2000
+ATSPI_STARTUP_TIMEOUT_MS = 15000
+TREE_WALK_BUDGET_SECONDS = 6.0
+
+
+def _configure_atspi_timeout():
+    """Raise libatspi's default 800 ms per-call D-Bus timeout so busy GTK/file
+    dialogs (such as GtkFileChooserDialog populating a large directory) do not
+    fail with dbind timeouts or childCount == -1."""
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        Atspi.set_timeout(ATSPI_TIMEOUT_MS, ATSPI_STARTUP_TIMEOUT_MS)
+    except Exception:
+        pass
+
+
+def _iter_children(node, limit=None):
+    """Yield children of an AT-SPI node without bulk-fetching huge tables and
+    skipping individual vanished or transiently failing children."""
+    if hasattr(node, "getChildAtIndex") and hasattr(node, "childCount"):
+        try:
+            count = int(node.childCount)
+        except Exception:
+            return
+        if count <= 0:
+            return
+        stop = min(count, limit) if limit is not None else count
+        for idx in range(stop):
+            try:
+                child = node.getChildAtIndex(idx)
+            except Exception:
+                continue
+            if child is not None:
+                yield child
+        return
+    emitted = 0
+    try:
+        iterator = iter(node)
+    except Exception:
+        return
+    while True:
+        if limit is not None and emitted >= limit:
+            break
+        try:
+            child = next(iterator)
+        except StopIteration:
+            break
+        except Exception:
+            break
+        emitted += 1
+        if child is not None:
+            yield child
+
+
+def _safe_app_pid(app):
+    try:
+        return int(app.get_process_id())
+    except Exception:
+        return -1
+
+
+def _collect_atspi_windows(app):
+    """Collect visible top-level windows/dialogs for app, tolerating transient
+    errors on individual sibling children."""
+    found = []
+    for w in _iter_children(app):
+        try:
+            if w.getRoleName() in TOP_WINDOW_ROLES and showing(w):
+                found.append(w)
+        except Exception:
+            continue
+    return found
 
 
 def tree(root):
@@ -85,22 +162,51 @@ def tree(root):
     node costs a D-Bus call; a large web page still yields the browser toolbar
     and the top of the page."""
     result, seen, cut = [], set(), False
+    deadline = time.monotonic() + TREE_WALK_BUDGET_SECONDS
     def walk(node, depth):
         nonlocal cut
-        identity = (node.app.bus_name, node.path)
+        if depth > 0 and time.monotonic() >= deadline:
+            cut = True
+            return
+        try:
+            identity = (node.app.bus_name, node.path)
+        except Exception:
+            return
         if identity in seen:
             return
         seen.add(identity)
         result.append(node)
         # A hidden node hides its subtree: SHOWING requires every ancestor to
         # show. Firefox keeps large hidden menus and panels ahead of the page.
-        if depth > 0 and not node.getState().contains(pyatspi.STATE_SHOWING):
+        if depth > 0:
+            try:
+                if not node.getState().contains(pyatspi.STATE_SHOWING):
+                    return
+            except Exception:
+                return
+        if time.monotonic() >= deadline:
+            cut = True
             return
+        try:
+            child_count = int(node.childCount)
+        except Exception:
+            child_count = 0
         if depth >= DEPTH_CAP:
-            cut = cut or node.childCount > 0
+            cut = cut or child_count > 0
             return
-        for child in node:
-            if len(result) >= NODE_CAP:
+        if time.monotonic() >= deadline:
+            cut = True
+            return
+        child_limit = None
+        try:
+            role = node.getRoleName()
+        except Exception:
+            role = ""
+        if role in LARGE_CONTAINER_ROLES and child_count > LARGE_CONTAINER_CHILD_CAP:
+            child_limit = LARGE_CONTAINER_CHILD_CAP
+            cut = True
+        for child in _iter_children(node, limit=child_limit):
+            if len(result) >= NODE_CAP or time.monotonic() >= deadline:
                 cut = True
                 return
             walk(child, depth + 1)
@@ -218,17 +324,21 @@ def focused(nodes):
     """The focused control and the end of its text, such as a field value or
     the last terminal output, so an input's effect reads back as text."""
     for node in nodes:
-        if node.getState().contains(pyatspi.STATE_FOCUSED):
+        try:
+            if not node.getState().contains(pyatspi.STATE_FOCUSED):
+                continue
             item = {"role": node.getRoleName(), "name": node.name}
-            try:
-                text = node.queryText()
-                tail = text.getText(max(0, text.characterCount - 1500), -1)
-                # A document's final newline matters to the next edit; a
-                # terminal's trailing blank screen does not.
-                item["text_tail"] = tail.rstrip() if item["role"] == "terminal" else tail
-            except NotImplementedError:
-                pass
-            return item
+        except Exception:
+            continue
+        try:
+            text = node.queryText()
+            tail = text.getText(max(0, text.characterCount - 1500), -1)
+            # A document's final newline matters to the next edit; a
+            # terminal's trailing blank screen does not.
+            item["text_tail"] = tail.rstrip() if item["role"] == "terminal" else tail
+        except Exception:
+            pass
+        return item
     return None
 
 
@@ -476,6 +586,34 @@ def _pick_best_x11_window(win_ids):
     return max(cleaned, key=lambda w: (_area(w), int(w)))
 
 
+def _has_state(node, flag):
+    try:
+        return node.getState().contains(flag)
+    except Exception:
+        return False
+
+
+def _safe_showing(node):
+    try:
+        return showing(node)
+    except Exception:
+        return False
+
+
+def _safe_role_name(node):
+    try:
+        return node.getRoleName()
+    except Exception:
+        return ""
+
+
+def _safe_node_name(node):
+    try:
+        return node.name or ""
+    except Exception:
+        return ""
+
+
 def _select_atspi_frame(windows, target_win="", pid=0):
     """Resolve one AT-SPI frame deterministically across single- and multi-frame PIDs.
 
@@ -494,13 +632,13 @@ def _select_atspi_frame(windows, target_win="", pid=0):
     if target_win:
         title = _window_title(target_win)
         if title:
-            exact = [w for w in candidates if (w.name or "") == title]
+            exact = [w for w in candidates if _safe_node_name(w) == title]
             if len(exact) == 1:
                 return exact[0]
             if len(exact) > 1:
                 candidates = exact
             else:
-                trimmed = [w for w in candidates if (w.name or "").strip() == title.strip()]
+                trimmed = [w for w in candidates if _safe_node_name(w).strip() == title.strip()]
                 if len(trimmed) == 1:
                     return trimmed[0]
                 if len(trimmed) > 1:
@@ -522,12 +660,12 @@ def _select_atspi_frame(windows, target_win="", pid=0):
             scored.sort(key=lambda pair: pair[0])
             if scored and scored[0][0] <= 120 and (len(scored) == 1 or scored[0][0] < scored[1][0]):
                 return scored[0][1]
-    active_frames = [w for w in candidates if w.getState().contains(pyatspi.STATE_ACTIVE)]
+    active_frames = [w for w in candidates if _has_state(w, pyatspi.STATE_ACTIVE)]
     if len(active_frames) == 1:
         return active_frames[0]
     if len(active_frames) > 1:
         candidates = active_frames
-    dialogs = [w for w in candidates if w.getRoleName() != "frame"]
+    dialogs = [w for w in candidates if _safe_role_name(w) != "frame"]
     if len(dialogs) == 1:
         return dialogs[0]
     if len(dialogs) > 1:
@@ -539,11 +677,11 @@ def _select_atspi_frame(windows, target_win="", pid=0):
             title = _window_title(wid)
             if not title:
                 continue
-            matched = [w for w in candidates if (w.name or "").strip() == title.strip()]
+            matched = [w for w in candidates if _safe_node_name(w).strip() == title.strip()]
             if len(matched) == 1:
                 return matched[0]
             break
-    candidates.sort(key=lambda w: (-_frame_area(w), 0 if (w.name or "").strip() else 1, getattr(w, "path", "") or ""))
+    candidates.sort(key=lambda w: (-_frame_area(w), 0 if _safe_node_name(w).strip() else 1, getattr(w, "path", "") or ""))
     return candidates[0]
 
 
@@ -584,14 +722,16 @@ def main(request):
             # A freshly opened window can lack X focus. Use the one application
             # whose accessible frame is active, then give its window focus.
             apps = list(pyatspi.Registry.getDesktop(0))
-            active = [a for a in apps if any(w.getRoleName() == "frame" and w.getState().contains(pyatspi.STATE_ACTIVE) for w in a)]
+            active = [a for a in apps if any(_has_state(w, pyatspi.STATE_ACTIVE) for w in _collect_atspi_windows(a))]
             if not active:
                 # Otherwise the one ordinary application with a visible frame.
                 shell = {"xfdesktop", "xfce4-panel", "xfwm4", "xfce4-session", "xfsettingsd"}
-                active = [a for a in apps if a.name not in shell and any(w.getRoleName() == "frame" and showing(w) for w in a)]
+                active = [a for a in apps if _safe_node_name(a) not in shell and bool(_collect_atspi_windows(a))]
             if len(active) != 1:
                 raise RuntimeError("No single active desktop window")
-            pid = active[0].get_process_id()
+            pid = _safe_app_pid(active[0])
+            if pid <= 0:
+                raise RuntimeError("No single active desktop window")
             win_ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
             if not win_ids:
                 raise RuntimeError("No single active desktop window")
@@ -606,18 +746,33 @@ def main(request):
         current_active = active_window()
         if current_active and _window_pid(current_active) == pid:
             active_win = current_active
-    apps = [a for a in pyatspi.Registry.getDesktop(0) if a.get_process_id() == pid]
-    if len(apps) > 1:
-        with_windows = [a for a in apps if any(w.getRoleName() in ("frame", "dialog", "file chooser", "alert") and showing(w) for w in a)]
-        if with_windows:
-            apps = with_windows
-    if not apps:
+    def _resolve_pid_windows(target_pid):
+        matched_apps = [a for a in pyatspi.Registry.getDesktop(0) if _safe_app_pid(a) == target_pid]
+        if not matched_apps:
+            return None, []
+        for candidate in matched_apps:
+            wins = _collect_atspi_windows(candidate)
+            if wins:
+                return candidate, wins
+        return matched_apps[0], []
+    app, windows = _resolve_pid_windows(pid)
+    if app is None:
         raise RuntimeError("AT-SPI process is unavailable or ambiguous")
-    app = apps[0]
-    windows = [w for w in app if w.getRoleName() in ("frame", "dialog", "file chooser", "alert") and showing(w)]
+    if not windows:
+        # A busy GTK application (such as GtkFileChooserDialog populating a
+        # large directory) can transiently report childCount == -1 on its first
+        # read; clear the AT-SPI cache and retry once before failing.
+        time.sleep(0.15)
+        try:
+            pyatspi.Registry.getDesktop(0).clearCache()
+        except Exception:
+            pass
+        retry_app, retry_windows = _resolve_pid_windows(pid)
+        if retry_app is not None and retry_windows:
+            app, windows = retry_app, retry_windows
     frame = _select_atspi_frame(windows, target_win=active_win, pid=pid)
     nodes, truncated = tree(frame)
-    menu_open = any(n.getRoleName() in MENU_ROLES[1:] and showing(n) for n in nodes)
+    menu_open = any(_safe_role_name(n) in MENU_ROLES[1:] and _has_state(n, pyatspi.STATE_SHOWING) and _safe_showing(n) for n in nodes)
     def reference(node):
         return {"bus": node.app.bus_name, "window": frame.path, "path": node.path, "pid": pid}
     if request["kind"] == "observe":
@@ -654,9 +809,12 @@ def main(request):
         collected = []
         for node in nodes:
             # Disabled controls stay listed so the Agent knows they exist.
-            if node is frame or not node.getState().contains(pyatspi.STATE_SHOWING):
+            if node is frame or not _has_state(node, pyatspi.STATE_SHOWING):
                 continue
-            item = element(node, reference(node))
+            try:
+                item = element(node, reference(node))
+            except Exception:
+                continue
             if item is None:
                 continue
             collected.append(item)
@@ -666,10 +824,20 @@ def main(request):
         # A page still loading has a busy document, or, while the browser waits
         # for the server, a shown tab frame with no document yet. Reading it
         # now would show the page before it.
-        loading = any(n.getState().contains(pyatspi.STATE_SHOWING) and (
-            (n.getRoleName() in DOCUMENT_ROLES and n.getState().contains(pyatspi.STATE_BUSY))
-            or (n.getRoleName() == "internal frame" and not any(c.getRoleName() in DOCUMENT_ROLES for c in n))) for n in nodes)
-        reply_state = {"window": frame.name, "app": app.name, "pid": pid, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
+        loading = False
+        for n in nodes:
+            try:
+                if not n.getState().contains(pyatspi.STATE_SHOWING):
+                    continue
+                n_role = n.getRoleName()
+                if (n_role in DOCUMENT_ROLES and n.getState().contains(pyatspi.STATE_BUSY)) or (
+                    n_role == "internal frame" and not any(_safe_role_name(c) in DOCUMENT_ROLES for c in _iter_children(n))
+                ):
+                    loading = True
+                    break
+            except Exception:
+                continue
+        reply_state = {"window": _safe_node_name(frame), "app": _safe_node_name(app), "pid": pid, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
         if not elements:
             reply_state["accessibility_off"] = accessibility_is_off()
         return reply_state
@@ -695,7 +863,13 @@ def main(request):
         return {"status": "confirmed"}
     if request["kind"] not in ("press", "apply"):
         raise RuntimeError("Unsupported UI driver method")
-    matches = [n for n in nodes if reference(n) == request["ref"] and n.getState().contains(pyatspi.STATE_SHOWING)]
+    matches = []
+    for n in nodes:
+        try:
+            if reference(n) == request["ref"] and n.getState().contains(pyatspi.STATE_SHOWING):
+                matches.append(n)
+        except Exception:
+            continue
     if len(matches) != 1:
         return {"status": "stale_before_input"}
     node = matches[0]
@@ -793,6 +967,7 @@ def answer(line):
 try:
     import pyatspi
     from gi.repository import Gio, GLib
+    _configure_atspi_timeout()
     missing = None
 except Exception as error:
     missing = str(error)
@@ -1298,8 +1473,13 @@ def _window_exists(wid):
     return found.returncode == 0
 
 
+FOCUS_SETTLE_TIMEOUT = 1.5
+FOCUS_SETTLE_POLL = 0.05
+
+
 def focus_x11_window(wid_str, expected_pid_str=""):
     """Validate and activate an X11 window by ID, respecting screen lock and journal invariants."""
+    global outcome
     wid_clean = str(wid_str).strip()
     if not wid_clean.isdigit() or int(wid_clean) <= 0:
         raise ValueError("invalid window_id")
@@ -1317,8 +1497,32 @@ def focus_x11_window(wid_str, expected_pid_str=""):
         if actual_pid > 0 and actual_pid != expected_pid:
             raise ValueError(f"window_id {wid_clean} belongs to pid {actual_pid}, not {expected_pid}")
     begin_input()
-    subprocess.run(["xdotool", "windowactivate", "--sync", wid_clean], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
-    return wid_clean.encode()
+    if active_window() == wid_clean:
+        return wid_clean.encode()
+    subprocess.run(["xdotool", "windowactivate", wid_clean], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    deadline = time.monotonic() + FOCUS_SETTLE_TIMEOUT
+    while True:
+        current = active_window()
+        if current == wid_clean:
+            return wid_clean.encode()
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(FOCUS_SETTLE_POLL)
+    # xdotool windowactivate completed and X11 reported the resulting active
+    # window, so the outcome is known (for example, a modal dialog blocked the
+    # parent window from taking focus). Mark status as failed rather than
+    # unknown so the Operation is not permanently write-latched.
+    with stage:
+        outcome = "failed"
+    current = active_window()
+    if current:
+        title = _window_title(current)
+        detail = f'window_id {current} "{title}"' if title else f"window_id {current}"
+        raise RuntimeError(
+            f"window_id {wid_clean} could not be focused because {detail} remained active "
+            f"(a modal dialog may be blocking it); act on the active window first"
+        )
+    raise RuntimeError(f"window_id {wid_clean} did not become the active window")
 
 
 def window_is_terminal(window):

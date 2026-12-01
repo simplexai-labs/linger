@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -153,16 +154,37 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	return client, nil
 }
 
-func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
-	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
-	readOnly := command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "window-pid" || command == "accessibility" || command == "launch-error" || command == "list-windows"
+func isReadOnlyLinuxAction(command string, args ...string) bool {
+	if command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "window-pid" || command == "accessibility" || command == "launch-error" || command == "list-windows" {
+		return true
+	}
 	if command == "semantic-ui" && len(args) == 1 {
 		var request struct {
 			Kind string `json:"kind"`
 		}
 		_ = json.Unmarshal([]byte(args[0]), &request)
-		readOnly = request.Kind == "state" || request.Kind == "observe"
+		return request.Kind == "state" || request.Kind == "observe"
 	}
+	return false
+}
+
+func (op *operation) closeExitedLinux(dead *mcpClient) {
+	if dead == nil {
+		return
+	}
+	op.cuaMu.Lock()
+	defer op.cuaMu.Unlock()
+	if op.linux != dead {
+		return
+	}
+	if err := dead.close(); err == nil {
+		op.linux = nil
+	}
+}
+
+func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
+	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
+	readOnly := isReadOnlyLinuxAction(command, args...)
 	failure := func(err error) ([]byte, error) {
 		if readOnly {
 			return nil, err
@@ -180,9 +202,19 @@ func linuxAction(ctx context.Context, client *mcpClient, command string, args ..
 	var receipt struct {
 		Status, Error string
 		Output        string `json:"output_base64"`
+		Restart       bool   `json:"restart"`
 	}
 	if json.Unmarshal(data, &receipt) != nil {
 		return failure(errors.New("native Linux driver returned invalid JSON"))
+	}
+	if receipt.Restart && client != nil && client.done != nil {
+		// The helper exits right after writing a restart receipt; wait briefly
+		// for EOF so subsequent read-only calls on the same lease observe
+		// client.closed() and respawn cleanly instead of racing a closing pipe.
+		select {
+		case <-client.done:
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	if receipt.Status == "unknown" {
 		return failure(errors.New(receipt.Error))
@@ -210,7 +242,28 @@ type localLinuxLease struct {
 
 func (l *localLinuxLease) ToolContext() context.Context { return l.ctx }
 func (l *localLinuxLease) Action(command string, args ...string) ([]byte, error) {
-	return linuxAction(l.ctx, l.client, command, args...)
+	readOnly := isReadOnlyLinuxAction(command, args...)
+	if readOnly && l.op != nil && (l.client == nil || l.client.closed()) {
+		client, err := l.op.ensureLinux(l.ctx)
+		if err != nil {
+			return nil, err
+		}
+		l.client = client
+	}
+	data, err := linuxAction(l.ctx, l.client, command, args...)
+	if err != nil && readOnly && l.op != nil && (errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		// A persistent helper that exited mid-lease (e.g. after a restart
+		// receipt or accessibility bus reset) must not poison subsequent
+		// read-only observation steps on the same lease.
+		l.op.closeExitedLinux(l.client)
+		client, ensureErr := l.op.ensureLinux(l.ctx)
+		if ensureErr != nil {
+			return nil, errors.Join(err, ensureErr)
+		}
+		l.client = client
+		return linuxAction(l.ctx, l.client, command, args...)
+	}
+	return data, err
 }
 func (l *localLinuxLease) Finish(confirmed bool) {
 	l.once.Do(func() {

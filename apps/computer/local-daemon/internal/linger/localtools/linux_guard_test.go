@@ -1483,3 +1483,235 @@ func TestLinuxTargetPIDAndFocusWindowStealGuards(t *testing.T) {
 		}
 	})
 }
+
+func newPipeLinuxClientForTest(t *testing.T, handler func(cmd string, args []string) (receipt map[string]any, closeAfter bool, dropBeforeReply bool)) *mcpClient {
+	t.Helper()
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+	exited := make(chan struct{})
+
+	go func() {
+		defer close(exited)
+		defer serverToClientW.Close()
+		scanner := bufio.NewScanner(clientToServerR)
+		scanner.Buffer(make([]byte, 64*1024), maxMCPBytes)
+		for scanner.Scan() {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Arguments struct {
+						Command string   `json:"command"`
+						Args    []string `json:"args"`
+					} `json:"arguments"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &req) != nil {
+				return
+			}
+			receipt, closeAfter, dropBefore := handler(req.Params.Arguments.Command, req.Params.Arguments.Args)
+			if dropBefore {
+				return
+			}
+			receiptJSON, _ := json.Marshal(receipt)
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]string{{"type": "text", "text": string(receiptJSON)}},
+				},
+			})
+			if _, err := serverToClientW.Write(append(resp, '\n')); err != nil {
+				return
+			}
+			if closeAfter {
+				return
+			}
+		}
+	}()
+
+	client := &mcpClient{
+		pending:   map[uint64]chan rpcReply{},
+		stdin:     clientToServerW,
+		stdout:    serverToClientR,
+		writeSlot: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		exited:    exited,
+		stop:      func() { _ = clientToServerW.Close() },
+	}
+	go client.read()
+	t.Cleanup(func() {
+		_ = client.close()
+		_ = clientToServerR.Close()
+		_ = serverToClientR.Close()
+	})
+	return client
+}
+
+func TestLinuxMidLeaseReadOnlyRespawnAndWriteUnknownSafety(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return true }
+	t.Cleanup(func() { linuxHost = prevHost })
+	shortenForTest(t, &inputPause, time.Millisecond)
+
+	t.Run("restart-receipt-during-get-window-state-respawns-cleanly", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		deadClient := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "semantic-ui" {
+				return map[string]any{"status": "unsupported", "error": "atspi_error: timeout from dbind (1)", "restart": true}, true, false
+			}
+			t.Errorf("unexpected call %q on exited helper", cmd)
+			return nil, true, true
+		})
+		liveClient := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			switch cmd {
+			case "window-title":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("Save File"))}, false, false
+			case "active-window":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			case "accessibility":
+				return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+			case "screenshot":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+			}
+		})
+		manager.idleLinux = &pooledLinuxClient{client: liveClient}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "respawn-test",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-respawn"},
+			linux:    deadClient,
+		}
+
+		raw, callErr := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{}`))
+		if callErr != nil {
+			t.Fatalf("get_window_state failed after restart receipt: %v", callErr)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError || !strings.Contains(string(raw), "Save File") {
+			t.Fatalf("expected fallback Save File observation with screenshot, got %s", raw)
+		}
+		if op.linux != liveClient {
+			t.Fatal("expected op.linux to advance to replacement helper")
+		}
+		if op.unknown || manager.journal.blocked() {
+			t.Fatal("read-only helper respawn must not mark operation unknown or block journal")
+		}
+	})
+
+	t.Run("mid-call-eof-retries-readonly-but-never-retries-write", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Read-only screenshot recovers cleanly from an unexpected pipe close.
+		dropRead := newPipeLinuxClientForTest(t, func(_ string, _ []string) (map[string]any, bool, bool) {
+			return nil, true, true
+		})
+		liveRead := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "active-window" {
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			}
+			return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+		})
+		manager.idleLinux = &pooledLinuxClient{client: liveRead}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "eof-read-test",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-eof-read"},
+			linux:    dropRead,
+		}
+		if _, callErr := op.linuxComputerCall(t.Context(), "screenshot", json.RawMessage(`{}`)); callErr != nil {
+			t.Fatalf("read-only screenshot did not recover from EOF: %v", callErr)
+		}
+
+		// Write (type_text) hitting EOF must NEVER retry and MUST latch unknown.
+		writeAttempts := 0
+		dropWrite := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "active-window" {
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			}
+			if cmd == "type" {
+				writeAttempts++
+				return nil, true, true
+			}
+			return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+		})
+		backupWrite := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "type" {
+				writeAttempts++
+			}
+			return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+		})
+		manager.idleLinux = &pooledLinuxClient{client: backupWrite}
+		opWrite := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "eof-write-test",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-eof-write"},
+			linux:       dropWrite,
+			linuxWindow: []byte("4194330"),
+		}
+		_, writeErr := opWrite.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"hello"}`))
+		if !errors.Is(writeErr, errOutcomeUnknown) {
+			t.Fatalf("expected errOutcomeUnknown on write EOF, got %v", writeErr)
+		}
+		if writeAttempts != 1 {
+			t.Fatalf("write attempted %d times, want 1 (must never retry write on EOF)", writeAttempts)
+		}
+		if !opWrite.unknown || !manager.journal.blocked() {
+			t.Fatal("write EOF must mark operation unknown and leave journal blocked")
+		}
+	})
+}
+
+func TestLinuxFocusWindowModalBlockedDoesNotLatchUnknown(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1002", "Save File")
+	op.linuxWindow = []byte("1002")
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		if command == "focus-window" && len(args) >= 1 && args[0] == "1001" {
+			return nil, `window_id 1001 could not be focused because window_id 1002 "Save File" remained active (a modal dialog may be blocking it); act on the active window first`
+		}
+		return nil, ""
+	}
+
+	raw, err := op.linuxComputerCall(t.Context(), "focus_window", json.RawMessage(`{"window_id":1001}`))
+	if err != nil {
+		t.Fatalf("modal-blocked focus_window returned hard error %v; want recoverable tool error", err)
+	}
+	res := parseToolResult(t, raw)
+	if !res.IsError || !strings.Contains(string(raw), "Save File") {
+		t.Fatalf("expected tool error naming Save File, got %s", raw)
+	}
+	if op.unknown || manager.journal.blocked() {
+		t.Fatal("modal-blocked focus_window must not latch COMPUTER_ACTION_UNKNOWN or block journal")
+	}
+
+	// Subsequent writes on the active modal dialog continue working normally.
+	rawType, typeErr := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"report.txt"}`))
+	if typeErr != nil || parseToolResult(t, rawType).IsError {
+		t.Fatalf("type_text after modal-blocked focus_window failed: %s %v", rawType, typeErr)
+	}
+}
