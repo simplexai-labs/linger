@@ -188,34 +188,4 @@ describe("markStartMenuShortcut", () => {
     ).toBe(false);
     expect(onWriteError).toHaveBeenCalledExactlyOnceWith(locked);
   });
-
-  it("supports a custom shortcutName for standalone side-by-side installs", () => {
-    const mobileShortcut =
-      "C:\\Users\\Administrator\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Linger Mobile.lnk";
-    const mobileInstalled =
-      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Linger Mobile\\Linger.exe";
-    const mobileAppId = "com.simplexai.linger.desktop.mobile";
-    const writeShortcutLink = vi.fn(() => true);
-
-    expect(
-      markStartMenuShortcut({
-        appData: APP_DATA,
-        execPath: mobileInstalled,
-        appUserModelId: mobileAppId,
-        shortcutName: "Linger Mobile.lnk",
-        env: {},
-        exists: (file) => file === mobileShortcut,
-        readShortcutLink: () => ({ target: mobileInstalled }),
-        writeShortcutLink,
-      }),
-    ).toBe(true);
-    expect(writeShortcutLink).toHaveBeenCalledExactlyOnceWith(
-      mobileShortcut,
-      "update",
-      {
-        target: mobileInstalled,
-        appUserModelId: mobileAppId,
-      },
-    );
-  });
 });

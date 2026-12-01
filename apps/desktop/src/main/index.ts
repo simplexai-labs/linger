@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,8 @@ import {
   shell,
   systemPreferences,
 } from "electron";
+
+import { lingerHome } from "@linger/local-installation/home";
 
 import { matchLanguage, translator } from "../i18n/language.js";
 import { quitRequested } from "./app-window.js";
@@ -46,6 +48,11 @@ import {
   type SourceArchive,
   type SourceDependencies,
 } from "./local-server.js";
+import { defaultBridgeStateDirectory } from "./legacy-bridge.js";
+import {
+  migrateLegacyComputer,
+  retireLegacyBridge,
+} from "./legacy-migration.js";
 import { fileLogger, type Logger } from "./log.js";
 import { MacPermissions } from "./mac-permissions.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
@@ -60,7 +67,7 @@ import { SystemPermissions } from "./system-permissions.js";
 import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
-import { UpdaterModule } from "./updater.js";
+import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import { WorkspaceGrantsModule } from "./workspace-grants.js";
 import { leaveInstallDir } from "./working-directory.js";
@@ -71,18 +78,32 @@ declare const __SOURCE_DEPENDENCIES__: SourceDependencies | null;
 const VERSION = __DESKTOP_VERSION__;
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-// Development overrides; installed builds use the standalone Linger Mobile
-// data folder so they run side-by-side with main Linger without sharing
-// credentials, single-instance locks, or legacy Simplex state.
+let userDataMove: UserDataMove | undefined;
+// Development overrides; installed builds use the platform defaults.
 if (process.env.LINGER_DESKTOP_USER_DATA)
   app.setPath("userData", path.resolve(process.env.LINGER_DESKTOP_USER_DATA));
+// The installed app's data folder holds the Computer's credential, identity
+// and enrollment. Installs from before the rename move theirs here once.
 else if (app.isPackaged) {
-  app.setPath("userData", path.join(app.getPath("appData"), "Linger Mobile"));
+  const userData = path.join(app.getPath("appData"), "Linger");
+  try {
+    userDataMove = moveLegacyUserData(
+      path.join(app.getPath("appData"), "Simplex"),
+      userData,
+    );
+  } catch (error) {
+    dialog.showErrorBox(
+      "Linger could not start",
+      `Could not move the app data folder to ${userData}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    app.exit(1);
+  }
+  app.setPath("userData", userData);
 }
 
 // Windows shows notifications only for an app id that a Start menu shortcut
 // carries. The installer makes the shortcut; the app writes the id into it.
-const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.mobile";
+const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.preview";
 if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
 
 // `--quit` (the uninstaller) asks a running Linger to quit, and starts
@@ -111,12 +132,22 @@ async function main(): Promise<void> {
       directory: userData,
       error: String(chdirError),
     });
+  if (userDataMove?.outcome === "kept")
+    log.warn("desktop.legacy_user_data_kept", {
+      legacy: userDataMove.legacy,
+      user_data: userDataMove.userData,
+    });
+  else if (userDataMove)
+    log.info("desktop.legacy_user_data_moved", {
+      legacy: userDataMove.legacy,
+      user_data: userDataMove.userData,
+      ...(userDataMove.setAside ? { set_aside: userDataMove.setAside } : {}),
+    });
   if (process.platform === "win32" && app.isPackaged)
     markStartMenuShortcut({
       appData: app.getPath("appData"),
       execPath: process.execPath,
       appUserModelId: APP_USER_MODEL_ID,
-      shortcutName: "Linger Mobile.lnk",
       env: process.env,
       readShortcutLink: (shortcut) => shell.readShortcutLink(shortcut),
       writeShortcutLink: (shortcut, operation, options) =>
@@ -145,12 +176,21 @@ async function main(): Promise<void> {
   const credentials = new CredentialStore(
     path.join(daemonDirectory, "credential.json"),
   );
+  // Earlier versions ran agents through the bridge and runtime-host.
+  await retireLegacyBridge(defaultBridgeStateDirectory(), VERSION, log);
+  migrateLegacyComputer(
+    {
+      bridgeStateDirectory: defaultBridgeStateDirectory(),
+      runtimeDirectory: path.join(userData, "runtime"),
+      daemonStateDirectory: path.join(daemonDirectory, "state"),
+    },
+    config,
+    credentials,
+    log,
+  );
 
-  // Standalone Linger Mobile keeps its own local installation and PostgreSQL
-  // database beside main Linger's ~/.simplexai.
-  const home = process.env.LINGER_HOME
-    ? path.resolve(process.env.LINGER_HOME)
-    : path.join(os.homedir(), ".simplexai-mobile");
+  // The default LINGER_HOME of the installer.
+  const home = lingerHome();
   let devLocalmodels: ReturnType<typeof readDevLocalmodelsOverride>;
   try {
     devLocalmodels = readDevLocalmodelsOverride(process.env, home);
@@ -306,8 +346,9 @@ async function main(): Promise<void> {
     version: VERSION,
     platform: process.platform,
     arch: process.arch,
-    // Standalone Linger Mobile builds never auto-update onto main's release feed.
-    install: undefined,
+    install: app.isPackaged
+      ? updateInstallFor(process.platform, process.execPath, existsSync)
+      : undefined,
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
     fetch: outboundFetch,
@@ -622,4 +663,37 @@ async function daemonEnv(
     if (value) env[name] = value;
   }
   return env;
+}
+
+interface UserDataMove {
+  readonly outcome: "moved" | "kept";
+  readonly legacy: string;
+  readonly userData: string;
+  /** Where a Linger folder without a Computer credential was set aside. */
+  readonly setAside?: string;
+}
+
+// The data folder of the app as it was named before the rename moves once to
+// its Linger name. A Linger folder that already holds a Computer credential
+// wins and the old one stays; one without a credential is set aside, so the
+// Computer keeps its identity instead of enrolling again under a new id.
+function moveLegacyUserData(
+  legacy: string,
+  userData: string,
+): UserDataMove | undefined {
+  if (!existsSync(legacy)) return undefined;
+  if (existsSync(path.join(userData, "computer", "credential.json")))
+    return { outcome: "kept", legacy, userData };
+  let setAside: string | undefined;
+  if (existsSync(userData)) {
+    setAside = `${userData}.before-move-${Date.now()}`;
+    renameSync(userData, setAside);
+  }
+  renameSync(legacy, userData);
+  return {
+    outcome: "moved",
+    legacy,
+    userData,
+    ...(setAside ? { setAside } : {}),
+  };
 }

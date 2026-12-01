@@ -236,9 +236,9 @@ class MacSigningTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(icon_path))
         with open(plist_path, "rb") as source:
             info = plistlib.load(source)
-        self.assertEqual(info["CFBundleDisplayName"], "Linger Mobile")
-        self.assertEqual(info["CFBundleName"], "Linger Mobile")
-        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.window-share.mobile")
+        self.assertEqual(info["CFBundleDisplayName"], "Linger")
+        self.assertEqual(info["CFBundleName"], "Linger")
+        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.window-share")
         self.assertEqual(info["CFBundleExecutable"], "linger-window-share")
         self.assertEqual(info["CFBundleIconFile"], "linger")
         self.assertIs(info["LSUIElement"], True)
@@ -400,7 +400,7 @@ class MacSigningTest(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         stage = os.path.join(root, "stage")
-        app = os.path.join(stage, "Linger Mobile.app")
+        app = os.path.join(stage, "Linger.app")
         out_dir = os.path.join(root, "out")
         os.makedirs(os.path.join(app, "Contents"))
         os.makedirs(out_dir)
@@ -463,7 +463,7 @@ class MacSigningTest(unittest.TestCase):
                 out.write(b"tar.gz")
 
         def fake_check_archive(archive_path, prefix, target):
-            self.assertEqual(prefix, "Linger Mobile.app/Contents/Resources/")
+            self.assertEqual(prefix, "Linger.app/Contents/Resources/")
             with lock:
                 events.append(("check_archive", os.path.basename(archive_path), target))
 
@@ -471,7 +471,7 @@ class MacSigningTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.mac.emit_outputs(stage, app, root, out_dir, "1.2.3", "arm64", FakeSigning(), True)
 
-        notarize_app = events.index(("notarize", "Linger Mobile.app"))
+        notarize_app = events.index(("notarize", "Linger.app"))
         build_dmg = events.index(("build_dmg", "Linger-1.2.3-arm64.dmg"))
         sign_dmg = events.index(("sign_dmg", "Linger-1.2.3-arm64.dmg"))
         notarize_dmg = events.index(("notarize", "Linger-1.2.3-arm64.dmg"))
@@ -519,7 +519,7 @@ class MacSigningTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as stopped:
                     self.mac.emit_outputs(stage, app, root, out_dir, "1.2.3", "arm64", FakeSigning(), True)
                 self.assertIn("CodeResources", str(stopped.exception))
-                self.assertEqual(events, [("notarize", "Linger Mobile.app")])
+                self.assertEqual(events, [("notarize", "Linger.app")])
                 self.assertEqual(os.listdir(out_dir), [])
 
     def test_emit_outputs_without_notary_key_and_without_update_archive(self):
@@ -575,7 +575,7 @@ class MacSigningTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.mac.emit_outputs(stage, app, root, out_dir, "1.2.3", "arm64", FakeSigning(), False)
         self.assertEqual(events, [
-            ("notarize", "Linger Mobile.app"),
+            ("notarize", "Linger.app"),
             ("build_dmg", "Linger-1.2.3-arm64.dmg"),
             ("sign_dmg", "Linger-1.2.3-arm64.dmg"),
             ("notarize", "Linger-1.2.3-arm64.dmg"),

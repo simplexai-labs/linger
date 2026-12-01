@@ -7,12 +7,16 @@ Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-Name "Linger Mobile"
+Name "Linger"
 OutFile "${OUTPUT}"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Linger Mobile"
-InstallDir "$LOCALAPPDATA\Programs\Linger Mobile"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Linger"
+InstallDir "$LOCALAPPDATA\Programs\Linger"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
-!define APP_ID "com.simplexai.linger.desktop.mobile"
+; Where installs from before the rename put the app, and the app id they
+; named "Open at login" after. Only the upgrade below reads them.
+!define LEGACY_INSTDIR "$LOCALAPPDATA\Programs\Simplex"
+!define LEGACY_APP_ID "ai.simplex.desktop.preview"
+!define APP_ID "com.simplexai.linger.desktop.preview"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 RequestExecutionLevel user
 ; Use zlib without datablock deduplication: single-threaded LZMA spends
@@ -22,8 +26,8 @@ SetCompressor zlib
 SetDatablockOptimize off
 
 VIProductVersion "${NUMERIC_VERSION}.0"
-VIAddVersionKey "ProductName" "Linger Mobile"
-VIAddVersionKey "FileDescription" "Linger Mobile Setup"
+VIAddVersionKey "ProductName" "Linger"
+VIAddVersionKey "FileDescription" "Linger Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "Linger"
@@ -100,6 +104,27 @@ FunctionEnd
 !insertmacro CLOSE_LINGER ""
 !insertmacro CLOSE_LINGER "un."
 
+; An install from before the rename lives in another folder: close it and
+; remove that folder (the app's data is elsewhere), and carry "Open at login"
+; over to the new app id and folder.
+Function RemoveLegacyInstall
+  retry:
+  ClearErrors
+  IfFileExists "${LEGACY_INSTDIR}\Linger.exe" 0 removed
+  Delete "${LEGACY_INSTDIR}\Linger.exe"
+  IfErrors 0 removed
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." IDRETRY retry
+  Abort
+  removed:
+  RMDir /r "${LEGACY_INSTDIR}"
+  ClearErrors
+  ReadRegStr $0 HKCU "${RUN_KEY}" "${LEGACY_APP_ID}"
+  IfErrors done
+  WriteRegStr HKCU "${RUN_KEY}" "${APP_ID}" '"$INSTDIR\Linger.exe" --background'
+  DeleteRegValue HKCU "${RUN_KEY}" "${LEGACY_APP_ID}"
+  done:
+FunctionEnd
+
 ; Uninstalling, and manual installs over an earlier release, stop what Linger
 ; runs so nothing keeps running or holds a file: a running Linger quits
 ; (index.ts), then an installer script, run by the app's own Node, stops the
@@ -137,12 +162,10 @@ Function ${UN}StopLinger
 !endif
   stop:
   IfFileExists "$R0" 0 stopped
-  DetailPrint "Stopping Linger Mobile on this computer..."
+  DetailPrint "Stopping Linger on this computer..."
   System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
-  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_HOME", t "$PROFILE\.simplexai-mobile")'
   nsExec::ExecToLog '"$INSTDIR\Linger.exe" "$R0" --instance desktop --stop'
   Pop $0
-  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_HOME", n)'
   System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", n)'
   StrCmp $0 "0" stopped
   DetailPrint "Some of Linger's services may still be running."
@@ -208,10 +231,11 @@ Function StopEarlierLinger
   done:
 FunctionEnd
 
-Section "Linger Mobile"
+Section "Linger"
   SetOutPath "$INSTDIR"
   Call StopEarlierLinger
   Call CloseLinger
+  Call RemoveLegacyInstall
   ; An update replaces the whole app folder.
   StrCpy $Replacing 1
   RMDir /r "$INSTDIR\resources"
@@ -228,15 +252,15 @@ Section "Linger Mobile"
   SetOutPath "$INSTDIR"
   FileOpen $0 "${STOP_MARKER}" w
   FileClose $0
-  WriteUninstaller "$INSTDIR\Uninstall Linger Mobile.exe"
+  WriteUninstaller "$INSTDIR\Uninstall Linger.exe"
   ; The app writes its notification id into this shortcut (index.ts).
-  CreateShortcut "$SMPROGRAMS\Linger Mobile.lnk" "$INSTDIR\Linger.exe"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Linger Mobile"
+  CreateShortcut "$SMPROGRAMS\Linger.lnk" "$INSTDIR\Linger.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Linger"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Linger"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Linger.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall Linger Mobile.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall Linger.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
@@ -267,12 +291,12 @@ Function .onInstFailed
 FunctionEnd
 
 Section "Uninstall"
-  ; Settings, sign-in and logs stay in %APPDATA%\Linger Mobile, and the local
-  ; installation (%USERPROFILE%\.simplexai-mobile) with its data.
+  ; Settings, sign-in and logs stay in %APPDATA%\Linger, and the local
+  ; installation (%USERPROFILE%\.simplexai) with its data.
   StrCpy $R0 "${INSTALLER_SCRIPT}"
   Call un.StopLinger
   Call un.CloseLinger
-  Delete "$SMPROGRAMS\Linger Mobile.lnk"
+  Delete "$SMPROGRAMS\Linger.lnk"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   ; "Open at login", named after the app id (index.ts).

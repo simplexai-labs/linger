@@ -26,7 +26,7 @@ if ($WorkerAccount) {
       !$env:LOCALAPPDATA.StartsWith("$env:USERPROFILE\", [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The smoke user does not have its own loaded profile'
   }
-  $app = Join-Path $env:LOCALAPPDATA 'Programs\Linger Mobile'
+  $app = Join-Path $env:LOCALAPPDATA 'Programs\Linger'
   if (Test-Path -LiteralPath $app) { throw 'The smoke profile is not clean' }
   $setupWatch = [Diagnostics.Stopwatch]::StartNew()
   $install = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
