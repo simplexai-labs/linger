@@ -5,18 +5,82 @@ import (
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 )
 
+var (
+	realModalPanels             func(context.Context, int) ([]modalPanel, error)
+	realAllFloatingPanels       func(context.Context) ([]modalPanel, error)
+	realAXWindows               func(context.Context, int) ([]axWindowInfo, error)
+	realLookupWindowDisplayInfo func(context.Context, int, float64) (windowDisplayInfo, bool)
+)
+
 // Tests name fixture pids, so the real window server has nothing to say.
+// Preserve the production functions so opt-in live benchmark hosts can restore them.
 func init() {
+	realModalPanels = modalPanels
+	realAllFloatingPanels = allFloatingPanels
+	realAXWindows = axWindows
+	realLookupWindowDisplayInfo = lookupWindowDisplayInfo
 	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
 	allFloatingPanels = func(context.Context) ([]modalPanel, error) { return nil, nil }
 	axWindows = func(context.Context, int) ([]axWindowInfo, error) { return nil, nil }
 	lookupWindowDisplayInfo = func(context.Context, int, float64) (windowDisplayInfo, bool) {
 		return windowDisplayInfo{}, false
+	}
+}
+
+func restoreRealMacWindowServer(t *testing.T) {
+	t.Helper()
+	prevModal := modalPanels
+	prevFloating := allFloatingPanels
+	prevAX := axWindows
+	prevDisplay := lookupWindowDisplayInfo
+	modalPanels = realModalPanels
+	allFloatingPanels = realAllFloatingPanels
+	axWindows = realAXWindows
+	lookupWindowDisplayInfo = realLookupWindowDisplayInfo
+	t.Cleanup(func() {
+		modalPanels = prevModal
+		allFloatingPanels = prevFloating
+		axWindows = prevAX
+		lookupWindowDisplayInfo = prevDisplay
+	})
+}
+
+func TestRestoreRealMacWindowServerRestoresAndReStubsOnCleanup(t *testing.T) {
+	stubModalPtr := reflect.ValueOf(modalPanels).Pointer()
+	stubFloatingPtr := reflect.ValueOf(allFloatingPanels).Pointer()
+	stubAXPtr := reflect.ValueOf(axWindows).Pointer()
+	stubDisplayPtr := reflect.ValueOf(lookupWindowDisplayInfo).Pointer()
+	realModalPtr := reflect.ValueOf(realModalPanels).Pointer()
+	realFloatingPtr := reflect.ValueOf(realAllFloatingPanels).Pointer()
+	realAXPtr := reflect.ValueOf(realAXWindows).Pointer()
+	realDisplayPtr := reflect.ValueOf(realLookupWindowDisplayInfo).Pointer()
+
+	if stubModalPtr == realModalPtr || stubFloatingPtr == realFloatingPtr ||
+		stubAXPtr == realAXPtr || stubDisplayPtr == realDisplayPtr {
+		t.Fatal("init must capture production window server functions before installing unit-test stubs")
+	}
+
+	t.Run("restored inside live benchmark", func(t *testing.T) {
+		restoreRealMacWindowServer(t)
+		if reflect.ValueOf(modalPanels).Pointer() != realModalPtr ||
+			reflect.ValueOf(allFloatingPanels).Pointer() != realFloatingPtr ||
+			reflect.ValueOf(axWindows).Pointer() != realAXPtr ||
+			reflect.ValueOf(lookupWindowDisplayInfo).Pointer() != realDisplayPtr {
+			t.Fatal("restoreRealMacWindowServer did not restore production functions")
+		}
+	})
+
+	if reflect.ValueOf(modalPanels).Pointer() != stubModalPtr ||
+		reflect.ValueOf(allFloatingPanels).Pointer() != stubFloatingPtr ||
+		reflect.ValueOf(axWindows).Pointer() != stubAXPtr ||
+		reflect.ValueOf(lookupWindowDisplayInfo).Pointer() != stubDisplayPtr {
+		t.Fatal("restoreRealMacWindowServer cleanup did not re-stub window server functions")
 	}
 }
 
