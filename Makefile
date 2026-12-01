@@ -48,7 +48,7 @@ SCRIPT_FAST_PURE_TESTS = $(filter-out $(SCRIPT_FAST_SPAWN_TESTS),$(SCRIPT_FAST_P
 # immutability check inside check-teamhub.
 FAST_CHECKS := check-repository check-docs check-contracts check-packages \
 	check-voice-runtime check-teamhub-cli check-chrome-extension check-installer check-desktop \
-	check-teamhub check-teamhub-tooling check-scripts-fast check-relay check-mobile
+	check-teamhub check-teamhub-tooling check-scripts-fast check-relay
 HEAVY_CHECKS := check-web check-node-services check-computer
 CHECK_JOBS ?= 4
 # The planned targets; `make check` sets them for its sub-make.
@@ -163,9 +163,6 @@ check-teamhub:
 
 check-relay:
 	$(MAKE) -C apps/relay check
-
-check-mobile:
-	pnpm --filter @linger/mobile check
 
 check-teamhub-tooling:
 	$(MAKE) -C apps/teamhub test-scripts

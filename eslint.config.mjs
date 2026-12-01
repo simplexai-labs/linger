@@ -84,16 +84,6 @@ export default [
     },
   },
   {
-    files: ["apps/mobile/**/*.{ts,tsx}"],
-    plugins: { "react-hooks": reactHooks },
-    rules: {
-      "react-hooks/rules-of-hooks": "error",
-      "react-hooks/exhaustive-deps": "error",
-      // The phone keeps no logs: messages and keys must never reach one.
-      "no-console": "error",
-    },
-  },
-  {
     ...jsxA11y.flatConfigs.recommended,
     files: ["apps/web/src/**/*.{ts,tsx}"],
   },

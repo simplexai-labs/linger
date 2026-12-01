@@ -76,12 +76,6 @@ export const TARGETS = [
     paths: ["apps/relay/", "contracts/mobile-session/"],
   },
   {
-    target: "check-mobile",
-    lane: "fast",
-    packages: ["apps/mobile"],
-    paths: ["contracts/mobile-session/"],
-  },
-  {
     target: "check-teamhub-cli",
     lane: "fast",
     ci: "teamhub-cli",

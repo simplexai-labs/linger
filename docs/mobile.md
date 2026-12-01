@@ -1,25 +1,20 @@
-# Mobile App
+# Mobile Protocol and Server Support
 
-The Mobile App (`apps/mobile`) is the iOS and Android client of one Linger
-deployment. It is an online client of the user's own computer: TeamHub on that
-computer stays the single source of truth, and the phone keeps only a read
-cache, a queue of unsent messages, recordings it has not delivered yet, and
-its keys.
+Linger supports pairing mobile clients with a user's own computer over one
+end-to-end encrypted session. TeamHub on that computer stays the single source
+of truth. The session runs over a direct local-network connection when the
+phone can reach the computer, and through a Relay otherwise. The Relay
+(`apps/relay`) joins two outbound WebSocket connections and forwards opaque
+frames; it never sees plaintext and stores no product data. The same binary
+also runs the Push Service, which holds the push provider credentials.
 
-The phone reaches TeamHub over one end-to-end encrypted session. The session
-runs over a direct local-network connection when the phone can reach the
-computer, and through a Relay otherwise. The Relay (`apps/relay`) joins two
-outbound WebSocket connections and forwards opaque frames; it never sees
-plaintext and stores no product data. The same binary also runs the Push
-Service, which holds the push provider credentials.
-
-Decision records: `docs/adr/0001` to `docs/adr/0004`.
+Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
+`docs/adr/0005`.
 
 ## Parts
 
 | Part                   | Where                                                                                   | Owns                                                                                                                                            |
 | ---------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mobile App             | `apps/mobile`                                                                           | Screens, per-computer read cache and outbox, phone keys, audio capture and playback.                                                            |
 | Mobile Gateway         | `apps/teamhub/internal/mobilegateway`                                                   | The computer's static key, the session responder, the LAN listener, the outbound Relay link, and the dispatch of session requests into TeamHub. |
 | Paired Phones          | `apps/teamhub/internal/pairedphone`                                                     | Pairing Invites, Paired Phones and their approval, device Sessions, revocation, push grants.                                                    |
 | Mobile push jobs       | `apps/teamhub/internal/mobilepush`                                                      | Deciding which Room Events notify a phone and asking the Push Service to deliver them.                                                          |
@@ -419,49 +414,3 @@ that computer and Room and reads the content through the session. A push
 reveals the kind of event and when it happened, never its content. Removing
 the phone or turning pushes off clears the grant; an old grant stops working
 when it expires.
-
-## Phone storage
-
-Everything the phone keeps belongs to one paired computer: keys, read cache,
-outbox, Room cursors, recordings, and the push grant. Unpairing, or learning
-that the computer removed the phone, deletes all of it. The read cache keeps
-recent messages and meeting lists only; Document bodies and audio are not
-cached. The outbox keeps each message's destination, idempotency key and body
-until the computer acknowledges it; a retry sends the identical request.
-
-## Availability
-
-The phone shows three states separately: the computer is reachable, Another
-Me's Computer is online to run tasks, and voice is configured. Reaching
-TeamHub does not mean Agent tasks run: quitting Desktop stops the Computer
-Daemon while TeamHub keeps serving. Settings › Phones reminds the Human to
-keep Desktop's "Open at login" on, because the local services start only with
-Desktop after a reboot.
-
-## Reading
-
-- Documents and Wiki pages are read-only. A file Document, Wiki pages
-  included, reads its current Version from
-  `GET /v0/document-versions/{id}/content`, which needs only read access
-  (Wiki pages cannot be exported). A native Document reads
-  `GET /v0/documents/{id}/downloads`, which needs export permission and
-  retries a `202` after `Retry-After`. Markdown, text, code, images and audio
-  render natively; generated knowledge pages hide their leading metadata
-  block. Files up to 50 MB that the desktop previews (PDF, Word, Excel,
-  PowerPoint, CSV and TSV, HTML, Mermaid, other images and video) are
-  downloaded into the cache and shown in the app by an offline viewer page
-  in a WebView, built from the desktop's libraries
-  (`apps/mobile/viewer`). The page reads only the file beside it, its
-  Content-Security-Policy allows only `file:`, `data:` and `blob:`, and an
-  HTML file renders in a sandboxed frame with no scripts. Larger files, and
-  files the viewer cannot read, open in the system viewer, which the header's
-  share button also offers.
-- The interface language is chosen per phone in Settings, Language: Follow
-  System (the default), English or Simplified Chinese. Dates follow it.
-- The Library has three tabs: Meetings by day, recent Documents, and the
-  personal Wiki (`GET /v0/tenants/{id}/personal-wiki/documents`).
-- Meetings list from `GET /v0/tenants/{id}/memory` and play their recording
-  from its Document Version with range requests.
-- Decision cards with kind `question` and `approval` are answered on the
-  phone with their full details and screenshot; other kinds say "Open on
-  your computer". A stale card version refetches the card.
