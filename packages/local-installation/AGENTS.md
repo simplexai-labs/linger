@@ -577,12 +577,15 @@ workers have released their file handles.
 
 Every download offered by both a global host and a mainland-China mirror
 goes through `downloadInRegion` (`region.ts`), which tries the home's
-download region first and never drops a source; the region is
-`SIMPLEX_REGION`, else `<home>/runtime/region.json` (24 hours), else a
-best-of-three npm registry probe (up to 1 MiB per round, fastest wins; a
+download region first (applying any cached per-ecosystem speed ranking from
+`mirror-probe.ts`) and never drops a source; the region is `SIMPLEX_REGION`,
+else `<home>/runtime/region.json` (6 hours, invalidated on proxy
+`network_fingerprint` changes), else a concurrent multi-ecosystem speed probe
+(a best-of-three npm registry probe of up to 1 MiB per round — where a
 full-window first round short-circuits only on a 4x margin, when the other
-registry delivered nothing, or on a 2x margin at >= 160 KiB/s, so slow
-cold-start handshakes still run confirmation rounds). When
+registry delivered nothing, or on a 2x margin at >= 160 KiB/s — plus PyPI to
+decide the region, while Node, Go, Rust, model hubs, and macOS Homebrew are
+measured in the same parallel batch and persisted under `ecosystems`). When
 the preferred region fails or transfers slowly while a mirror in the other
 region proves faster, the transfer resumes there and rewrites the file;
 `downloadVerified` keeps `minRemainingMs` while another mirror remains so a
@@ -590,7 +593,7 @@ faster alternate mirror finishing soon completes instead of aborting, and
 keeps slow-mirror comparison enabled until a round measures host throughput.
 `resolveRegion` tracks per-home resolution metadata (`method`, duration `ms`,
 and probe rates) via optional `onResolved`, `cachedRegion` returns a forced,
-settled in-process, or fresh on-disk region without probing npm registries, and
+settled in-process, or fresh on-disk region without probing mirrors, and
 `downloadInRegion` / `downloadVerified` emit hostname-only diagnostic events
 (`region_resolved`, `slow_switch`, `host_switch`, `region_fallback`) for caller
 logs. The probe is shared per home, but cancellation belongs to each caller: one
@@ -604,8 +607,9 @@ spawning them (adopting the background probe or a fresh `region.json` if ready,
 else `"global"` without waiting). Every `localmodels` child receives
 `SIMPLEX_REGION` (`cachedRegion` or `"auto"`) and `SIMPLEX_REGION_FILE`
 pointing to `<home>/runtime/region.json` (stripping inherited values), so
-offline `localmodels` commands never block on an npm probe while downloads still
-share the home's region cache. The contract is in `scripts/installs/README.md`.
+offline `localmodels` commands never block on a mirror probe while downloads
+still share the home's region cache. The contract is in
+`docs/network-download-optimization.md` and `scripts/installs/README.md`.
 
 Verified downloads stop reading on explicit cancellation even when a response
 body ignores the fetch signal. They retain the caller's abort reason, cancel

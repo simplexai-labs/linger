@@ -32,6 +32,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/mirrors"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	localprocess "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
@@ -303,6 +304,7 @@ func run(args []string) (resultErr error) {
 	resolver := lingercontext.ExecutionResolver{
 		ServiceCommand:       serviceCommand,
 		TeamHubCLIBin:        teamhubBin,
+		RegionFile:           mirrors.ResolveRegionFile(environment, localModelsStateDir),
 		HostEnvironmentGuide: hostEnvironmentGuide(runtime.GOOS),
 		ProviderLookup:       providerCatalog.Lookup, WorkspaceGrants: workspaceGrants, Views: views,
 		CLICredentials: cliCredentials,
