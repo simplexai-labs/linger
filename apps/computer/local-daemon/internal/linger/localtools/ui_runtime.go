@@ -164,10 +164,20 @@ func unifiedUITools() []tool {
 	}
 }
 
-var pureUIHelpPattern = regexp.MustCompile(`^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$`)
+var (
+	pureUIHelpDirectPattern = regexp.MustCompile(`^(?:return\s+await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?|await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?(?:\s*return\s*;?)?)$`)
+	pureUIHelpAssignPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?$`)
+)
 
 func isPureUIHelpScript(code string) bool {
-	return pureUIHelpPattern.MatchString(strings.TrimSpace(code))
+	trimmed := strings.TrimSpace(code)
+	if pureUIHelpDirectPattern.MatchString(trimmed) {
+		return true
+	}
+	if match := pureUIHelpAssignPattern.FindStringSubmatch(trimmed); len(match) == 3 && match[1] == match[2] {
+		return true
+	}
+	return false
 }
 
 func outputHasRetainedImage(outputs []json.RawMessage) bool {
@@ -759,9 +769,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if err != nil {
 		return nil, err
 	}
+	var object map[string]json.RawMessage
+	validObject := json.Unmarshal(call.Arguments, &object) == nil && object != nil
 	name := call.Method
 	if call.Namespace == "browser" {
 		name = "browser_" + name
+	}
+	if call.Namespace == "computer" && validObject {
+		name, call.Arguments = normalizeComputerDispatchArgs(name, object, call.Arguments, methods)
 	}
 	found := false
 	for _, method := range methods {
@@ -771,10 +786,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 	}
 	if !found {
-		return nil, errors.New("UI method is unavailable; read this namespace's help")
+		return nil, unavailableUIMethodError(call.Namespace, call.Method, methods)
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(call.Arguments, &object) != nil || object == nil {
+	if !validObject {
 		return nil, errors.New("UI method arguments must be an object")
 	}
 	// Consume the previous observation on any browser call that proceeds to
@@ -897,6 +911,97 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		u.lastResults[endpoint.Name] = retained
 	}
 	return retained, err
+}
+
+func hasRawArgValue(object map[string]json.RawMessage, key string) bool {
+	raw, ok := object[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func hasRawArrayValue(object map[string]json.RawMessage, key string) bool {
+	raw, ok := object[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
+}
+
+func catalogHasMethod(methods []tool, name string) bool {
+	for _, method := range methods {
+		if method.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeComputerDispatchArgs applies safe pre-review argument aliases so
+// small-model slip-ups (press_key with keys array, list_windows with app_name)
+// resolve cleanly and still pass through permission review under the exact
+// normalized tool name and arguments.
+func normalizeComputerDispatchArgs(name string, object map[string]json.RawMessage, raw json.RawMessage, methods []tool) (string, json.RawMessage) {
+	changed := false
+	switch name {
+	case "press_key":
+		if hasRawArrayValue(object, "keys") && !hasRawArgValue(object, "key") && catalogHasMethod(methods, "hotkey") {
+			name = "hotkey"
+			if _, hadKey := object["key"]; hadKey {
+				delete(object, "key")
+				changed = true
+			}
+		}
+	case "list_windows":
+		if hasRawArgValue(object, "app_name") && !hasRawArgValue(object, "app") {
+			object["app"] = object["app_name"]
+			delete(object, "app_name")
+			changed = true
+		}
+	}
+	if changed {
+		if encoded, err := json.Marshal(object); err == nil {
+			raw = encoded
+		}
+	}
+	return name, raw
+}
+
+func unavailableUIMethodError(namespace, method string, methods []tool) error {
+	if namespace == "computer" {
+		switch method {
+		case "observe":
+			return fmt.Errorf(`UI method is unavailable: "computer.observe" does not exist; use await app.observe({screenshot: true}), await ui.window(pid, window_id).observe(), or await ui.computer.get_window_state({pid, window_id, include_screenshot: true})`)
+		case "screenshot", "capture":
+			return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await v.screenshot() or await ui.computer.get_window_state({pid, window_id, include_screenshot: true})`, method)
+		case "invokeMenu":
+			if catalogHasMethod(methods, "invoke_menu") {
+				return errors.New(`UI method is unavailable: "computer.invokeMenu" does not exist; use await v.invokeMenu(path) or await ui.computer.invoke_menu({pid, window_id, path})`)
+			}
+		case "bringToFront", "raiseToFront", "focus":
+			if catalogHasMethod(methods, "bring_to_front") {
+				return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await app.bringToFront() or await ui.computer.bring_to_front({pid, window_id})`, method)
+			}
+			if catalogHasMethod(methods, "focus_window") {
+				return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await ui.computer.focus_window({window_id})`, method)
+			}
+		}
+	}
+	var names []string
+	for _, item := range methods {
+		short := item.Name
+		if namespace == "browser" {
+			short = strings.TrimPrefix(short, "browser_")
+		}
+		names = append(names, short)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("UI method is unavailable: %s.%s; read ui.help(%q). Available: %s", namespace, method, namespace, strings.Join(names, ", "))
+	}
+	return fmt.Errorf("UI method is unavailable: %s.%s; read this namespace's help", namespace, method)
 }
 
 func (u *uiExecution) markUnknown(index int, write bool) {

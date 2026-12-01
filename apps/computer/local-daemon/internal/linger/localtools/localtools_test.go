@@ -1808,7 +1808,7 @@ func TestLocalToolCuaMacTextAreaPressSaysToTypeInstead(t *testing.T) {
 	}
 	c := cuaFixtureSession(t, "textarea", filepath.Join(t.TempDir(), "calls.jsonl"))
 	result, err := c.call(t.Context(), "click", json.RawMessage(`{"pid":42,"window_id":9,"element_token":"s1:1"}`))
-	if err != nil || !strings.Contains(string(result), "send type_text with only pid") {
+	if err != nil || !strings.Contains(string(result), "await v.type('text')") || !strings.Contains(string(result), "ui.computer.type_text") || strings.Contains(string(result), "send type_text with only pid") {
 		t.Fatalf("result=%s err=%v", result, err)
 	}
 	if err := c.drain(); err != nil {

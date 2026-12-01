@@ -13,6 +13,7 @@ import (
 // Tests name fixture pids, so the real window server has nothing to say.
 func init() {
 	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	allFloatingPanels = func(context.Context) ([]modalPanel, error) { return nil, nil }
 	axWindows = func(context.Context, int) ([]axWindowInfo, error) { return nil, nil }
 	lookupWindowDisplayInfo = func(context.Context, int, float64) (windowDisplayInfo, bool) {
 		return windowDisplayInfo{}, false
