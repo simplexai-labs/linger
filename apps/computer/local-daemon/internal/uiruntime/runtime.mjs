@@ -293,8 +293,8 @@ const bridgeBytecode = compiler.compile(`(() => {
     const trimmed = raw.trim();
     if (!trimmed) return '';
     const lower = trimmed.toLowerCase();
-    if (lower === 'cmd' || lower === 'command' || lower === 'super') return isDarwin ? 'cmd' : 'ctrl';
-    if (lower === 'meta') return isDarwin ? 'cmd' : (inChord ? 'ctrl' : 'meta');
+    if (lower === 'cmd' || lower === 'command') return isDarwin ? 'cmd' : 'ctrl';
+    if (lower === 'super' || lower === 'meta') return isDarwin ? 'cmd' : (inChord ? 'ctrl' : lower);
     if (lower === 'ctrl' || lower === 'control') return 'ctrl';
     if (lower === 'option' || lower === 'opt') return isDarwin ? 'option' : 'alt';
     if (lower === 'alt') return 'alt';
@@ -851,11 +851,22 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return hydrateView(res, nextRevision);
       };
+      const assertBoundWindowTarget = obj => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+        if (obj.pid !== undefined && obj.pid !== pid) {
+          throw new Error('Target pid ' + obj.pid + ' does not match window pid ' + pid);
+        }
+        const targetWid = obj.window_id !== undefined ? obj.window_id : obj.windowId;
+        if (targetWid !== undefined && targetWid !== window_id) {
+          throw new Error('Target window_id ' + targetWid + ' does not match window ' + window_id);
+        }
+      };
       const normalizeMenuPath = (pathOrObj, rest) => {
         let path;
         if (Array.isArray(pathOrObj)) {
           path = pathOrObj;
         } else if (pathOrObj && typeof pathOrObj === 'object' && Array.isArray(pathOrObj.path)) {
+          assertBoundWindowTarget(pathOrObj);
           path = pathOrObj.path;
         } else if (typeof pathOrObj === 'string' && rest.every(x => typeof x === 'string')) {
           path = [pathOrObj, ...rest];
@@ -902,12 +913,12 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         if (platform === 'linux') {
           try {
-            return await c.focus_window({window_id});
+            return await c.bring_to_front({pid, window_id});
           } catch (error) {
             if (!isUnavailableMethodError(error)) throw error;
           }
           try {
-            return await c.bring_to_front({pid, window_id});
+            return await c.focus_window({pid, window_id});
           } catch (error) {
             if (!isUnavailableMethodError(error)) throw error;
             return Object.freeze({
@@ -1097,25 +1108,16 @@ const bridgeBytecode = compiler.compile(`(() => {
               typeof roleOrIdx.role !== 'string'
             ) {
               const hasWindowFields = 'pid' in roleOrIdx || 'window_id' in roleOrIdx || 'windowId' in roleOrIdx;
-              const checkBoundTarget = () => {
-                if (roleOrIdx.pid !== undefined && roleOrIdx.pid !== pid) {
-                  throw new Error('Target pid ' + roleOrIdx.pid + ' does not match window pid ' + pid);
-                }
-                const targetWid = roleOrIdx.window_id !== undefined ? roleOrIdx.window_id : roleOrIdx.windowId;
-                if (targetWid !== undefined && targetWid !== window_id) {
-                  throw new Error('Target window_id ' + targetWid + ' does not match window ' + window_id);
-                }
-              };
               if (nameOrValue === undefined && typeof roleOrIdx.text === 'string') {
                 return sendKey('type_text', () => {
-                  checkBoundTarget();
+                  assertBoundWindowTarget(roleOrIdx);
                   return {pid, window_id, text: roleOrIdx.text};
                 });
               }
               if (hasWindowFields) {
                 return sendKey('type_text', () => {
                   if (nameOrValue === undefined) throw new Error('type requires text');
-                  checkBoundTarget();
+                  assertBoundWindowTarget(roleOrIdx);
                   return {pid, window_id, text: String(nameOrValue)};
                 });
               }
@@ -1154,10 +1156,17 @@ const bridgeBytecode = compiler.compile(`(() => {
               const prior = await c.clipboard_read({});
               const sc = prior && typeof prior.structuredContent === 'object' ? prior.structuredContent : null;
               // Only use clipboard_write + paste hotkey when clipboard_read
-              // confirms plain text (including an empty plain-text clipboard)
-              // that we can faithfully restore; otherwise fall back to
-              // type_text so non-text (image/file) clipboards are never clobbered.
-              if (sc && typeof sc.text === 'string' && sc.has_image !== true && sc.is_text !== false) {
+              // confirms plain text (or an explicitly empty clipboard with
+              // is_text: true or types: []) that we can faithfully restore;
+              // otherwise fall back to type_text so non-text (image/file)
+              // clipboards are never clobbered.
+              if (
+                sc &&
+                typeof sc.text === 'string' &&
+                sc.has_image !== true &&
+                sc.is_text !== false &&
+                (sc.text.length > 0 || sc.is_text === true || (Array.isArray(sc.types) && sc.types.length === 0))
+              ) {
                 previous = sc.text;
                 canPreserveClipboard = true;
               }
@@ -1194,6 +1203,7 @@ const bridgeBytecode = compiler.compile(`(() => {
                 (typeof keyOrObj === 'string' && /^\\d+$/.test(keyOrObj) && rest[0] && typeof rest[0] === 'object') ||
                 (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj) && keyOrObj.key === undefined && keyOrObj.keys === undefined))
             ) {
+              assertBoundWindowTarget(keyOrObj);
               keyOrObj = rest.shift();
             }
             const invalidKeyErr = () => new Error("press requires a key string like v.press('return') or v.press('" + pasteModifier + "+a')");
@@ -1202,6 +1212,7 @@ const bridgeBytecode = compiler.compile(`(() => {
               rest = [];
             }
             if (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj)) {
+              assertBoundWindowTarget(keyOrObj);
               const repeatCount = parseRepeatCount(keyOrObj.n !== undefined ? keyOrObj.n : keyOrObj.repeat);
               if (Array.isArray(keyOrObj.keys)) {
                 const keys = normalizeDesktopChord(keyOrObj.keys);
@@ -1260,6 +1271,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             } else if (typeof keys === 'string' && keys.includes('+')) {
               keys = splitKeyCombo(keys);
             } else if (keys && typeof keys === 'object' && !Array.isArray(keys)) {
+              assertBoundWindowTarget(keys);
               if (Array.isArray(keys.keys)) keys = keys.keys;
               else if (typeof keys.key === 'string') keys = splitKeyCombo(keys.key);
             }
@@ -1352,6 +1364,19 @@ const bridgeBytecode = compiler.compile(`(() => {
         });
         return sorted[0] || null;
       };
+      const genericWrapperHosts = new Set([
+        'applicationframehost',
+        'powershell',
+        'pwsh',
+        'python',
+        'python3',
+        'pythonw',
+        'javaw',
+        'java',
+        'wscript',
+        'cscript',
+        'mshta',
+      ]);
       const normalizeAppName = value => String(value || '').trim().toLowerCase().replace(/\\.(?:app|exe)$/i, '').replace(/[\\s_-]+/g, '');
       const targetNorm = normalizeAppName(target);
       const matchAppWindow = list => {
@@ -1369,8 +1394,10 @@ const bridgeBytecode = compiler.compile(`(() => {
           return targetNorm.length >= 2 && normalizeAppName(appName).includes(targetNorm);
         });
         if (partial.length) return sortBestWindow(partial);
-        // Only fall back to window titles when app_name misses (for example
-        // WinForms powershell.exe, UWP ApplicationFrameHost, or GTK scripts).
+        // Only fall back to window titles when app_name misses:
+        // - Exact title match on all OSes (never hijacks e.g. VS Code "notes.md — repo").
+        // - Substring title match on non-Darwin ONLY for generic wrapper hosts
+        //   (e.g. WinForms powershell.exe, UWP ApplicationFrameHost, GTK python3).
         const titleExact = list.filter(w => {
           const title = String(w.title || '').trim().toLowerCase();
           if (!title) return false;
@@ -1379,6 +1406,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (titleExact.length) return sortBestWindow(titleExact);
         if (!isDarwin) {
           const titlePartial = list.filter(w => {
+            if (!genericWrapperHosts.has(normalizeAppName(w.app_name))) return false;
             const title = String(w.title || '').trim().toLowerCase();
             if (!title) return false;
             if (title.includes(targetLower)) return true;

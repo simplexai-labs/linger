@@ -1478,6 +1478,8 @@ func TestWindowPasteFallsBackToTypeTextWithoutClobberingNonTextClipboard(t *test
 		readErr  error
 	}{
 		{name: "clipboard read error", readErr: errors.New("clipboard contains non-text data")},
+		{name: "empty text response", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":""}}`)},
+		{name: "image types with empty text", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":"","types":["public.png"]}}`)},
 		{name: "is_text false", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":"","is_text":false}}`)},
 		{name: "missing text field", readResp: json.RawMessage(`{"content":[],"structuredContent":{}}`)},
 		{name: "image indicator", readResp: json.RawMessage(`{"content":[],"structuredContent":{"text":"fallback","has_image":true}}`)},
@@ -2350,6 +2352,8 @@ await w.press({key: "a", modifiers: ["command", "option"]});
 await w.press("Backspace");
 await w.press("Delete");
 await w.press("Return");
+await w.press("Super");
+await w.press("Meta");
 await w.hotkey(["cmd", "shift", "n"]);
 await w.hotkey("super+v");
 await w.hotkey({key: "command+opt+f"});
@@ -2377,6 +2381,8 @@ return { badPressErr };
 				`computer.press_key:{"pid":55,"window_id":90,"key":"backspace"}`,
 				`computer.press_key:{"pid":55,"window_id":90,"key":"delete"}`,
 				`computer.press_key:{"pid":55,"window_id":90,"key":"return"}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"super"}`,
+				`computer.press_key:{"pid":55,"window_id":90,"key":"meta"}`,
 				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","shift","n"]}`,
 				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","v"]}`,
 				`computer.hotkey:{"pid":55,"window_id":90,"keys":["ctrl","alt","f"]}`,
@@ -2389,8 +2395,13 @@ return { badPressErr };
 					t.Fatalf("%s missing expected call %s in:\n%s", platform, want, joined)
 				}
 			}
-			if strings.Contains(joined, `"cmd"`) || strings.Contains(joined, `"super"`) || strings.Contains(joined, `"option"`) {
-				t.Fatalf("%s leaked macOS/super modifier in dispatched calls:\n%s", platform, joined)
+			if strings.Contains(joined, `"cmd"`) || strings.Contains(joined, `"option"`) {
+				t.Fatalf("%s leaked macOS modifier in dispatched calls:\n%s", platform, joined)
+			}
+			for _, call := range calls {
+				if strings.HasPrefix(call, "computer.hotkey:") && (strings.Contains(call, `"super"`) || strings.Contains(call, `"meta"`)) {
+					t.Fatalf("%s leaked super/meta in chord: %s", platform, call)
+				}
 			}
 
 			// Error hints on Windows/Linux must use ctrl, never cmd.
@@ -2617,20 +2628,72 @@ return {
 		}
 	})
 
-	t.Run("linux bringToFront prefers focus_window and falls back safely", func(t *testing.T) {
+	t.Run("non-darwin titlePartial never hijacks VS Code or Chrome and allows wrapper hosts", func(t *testing.T) {
+		for _, platform := range []string{"windows", "linux"} {
+			t.Run(platform, func(t *testing.T) {
+				var calls []string
+				r := nodeRuntimeForPlatform(t, platform, func(_ context.Context, c Call) (json.RawMessage, error) {
+					calls = append(calls, c.Method+":"+string(c.Arguments))
+					switch c.Method {
+					case "list_windows":
+						var args map[string]any
+						_ = json.Unmarshal(c.Arguments, &args)
+						if args["app"] != nil {
+							return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+						}
+						return json.RawMessage(`{"structuredContent":{"windows":[
+							{"pid":700,"window_id":30,"app_name":"Visual Studio Code","title":"notes.md — repo","is_on_screen":true,"z_index":95},
+							{"pid":701,"window_id":31,"app_name":"chrome.exe","title":"Notepad - Wikipedia - Google Chrome","is_on_screen":true,"z_index":90},
+							{"pid":702,"window_id":32,"app_name":"python3","title":"Routing test","is_on_screen":true,"z_index":80}
+						]}}`), nil
+					case "launch_app":
+						var args map[string]any
+						_ = json.Unmarshal(c.Arguments, &args)
+						if args["name"] == "Notes" {
+							return json.RawMessage(`{"structuredContent":{"pid":800,"windows":[{"pid":800,"window_id":40,"app_name":"Notes","title":"Notes","is_on_screen":true}]}}`), nil
+						}
+						if args["name"] == "Notepad" {
+							return json.RawMessage(`{"structuredContent":{"pid":801,"windows":[{"pid":801,"window_id":41,"app_name":"Notepad","title":"Untitled - Notepad","is_on_screen":true}]}}`), nil
+						}
+						return nil, errors.New("unexpected launch_app: " + string(c.Arguments))
+					default:
+						return nil, errors.New("unexpected call: " + c.Method)
+					}
+				}, Limits{})
+
+				res := execute(t, r, `
+const notes = await ui.app("Notes");
+const notepad = await ui.app("Notepad");
+const routing = await ui.app("Routing");
+return { notesPid: notes.pid, notepadPid: notepad.pid, routingPid: routing.pid, routingWid: routing.window_id };
+`)
+				if !strings.Contains(string(res.Value), `"notesPid":800`) ||
+					!strings.Contains(string(res.Value), `"notepadPid":801`) ||
+					!strings.Contains(string(res.Value), `"routingPid":702`) ||
+					!strings.Contains(string(res.Value), `"routingWid":32`) {
+					t.Fatalf("%s unexpected non-hijack/wrapper result: %s (calls=%v)", platform, res.Value, calls)
+				}
+			})
+		}
+	})
+
+	t.Run("linux bringToFront prefers allowlisted bring_to_front and falls back to focus_window with pid", func(t *testing.T) {
 		var calls []string
-		mode := "focus_window"
+		mode := "bring_to_front"
 		r := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
 			calls = append(calls, c.Method+":"+string(c.Arguments))
 			switch c.Method {
-			case "focus_window":
-				if mode == "focus_window" {
-					return json.RawMessage(`{"content":[{"type":"text","text":"focused"}]}`), nil
-				}
-				return nil, errors.New("UI method is unavailable; read this namespace's help")
 			case "bring_to_front":
 				if mode == "bring_to_front" {
 					return json.RawMessage(`{"content":[{"type":"text","text":"raised"}]}`), nil
+				}
+				if mode == "mismatch" {
+					return nil, errors.New("COMPUTER_WINDOW_MISMATCH: pid does not own window")
+				}
+				return nil, errors.New("UI method is unavailable; read this namespace's help")
+			case "focus_window":
+				if mode == "focus_window" {
+					return json.RawMessage(`{"content":[{"type":"text","text":"focused"}]}`), nil
 				}
 				return nil, errors.New("UI method is unavailable; read this namespace's help")
 			default:
@@ -2639,20 +2702,26 @@ return {
 		}, Limits{})
 
 		res1 := execute(t, r, `return await ui.window(77, 888).bringToFront();`)
-		if !strings.Contains(string(res1.Value), "focused") || len(calls) != 1 || calls[0] != `focus_window:{"window_id":888}` {
-			t.Fatalf("expected Linux focus_window first: val=%s calls=%v", res1.Value, calls)
+		if !strings.Contains(string(res1.Value), "raised") || len(calls) != 1 || calls[0] != `bring_to_front:{"pid":77,"window_id":888}` {
+			t.Fatalf("expected Linux bring_to_front first with pid: val=%s calls=%v", res1.Value, calls)
 		}
 
-		calls, mode = nil, "bring_to_front"
+		calls, mode = nil, "focus_window"
 		res2 := execute(t, r, `return await ui.window(77, 888).raiseToFront();`)
-		if !strings.Contains(string(res2.Value), "raised") || len(calls) != 2 || calls[1] != `bring_to_front:{"pid":77,"window_id":888}` {
-			t.Fatalf("expected Linux fallback to bring_to_front: val=%s calls=%v", res2.Value, calls)
+		if !strings.Contains(string(res2.Value), "focused") || len(calls) != 2 || calls[1] != `focus_window:{"pid":77,"window_id":888}` {
+			t.Fatalf("expected Linux fallback to focus_window with pid: val=%s calls=%v", res2.Value, calls)
 		}
 
 		calls, mode = nil, "neither"
 		res3 := execute(t, r, `const out = await ui.window(77, 888).bring_to_front(); return out.supported;`)
 		if string(res3.Value) != "false" {
 			t.Fatalf("expected Linux safe degrade when neither focus tool exists: val=%s calls=%v", res3.Value, calls)
+		}
+
+		calls, mode = nil, "mismatch"
+		_, err := r.Exec(t.Context(), t.Context(), `await ui.window(77, 888).bringToFront();`)
+		if err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+			t.Fatalf("expected real Linux error to propagate without fallback, got %v (calls=%v)", err, calls)
 		}
 	})
 
@@ -2744,13 +2813,27 @@ return { sheetWid: app.window_id, hasSave: sheet.text.includes("Save") };
 
 func TestWindowPasteUsesClipboardForEmptyPlainTextAndRestores(t *testing.T) {
 	for _, tc := range []struct {
+		name     string
 		platform string
 		mod      string
+		readMeta func(clip string) map[string]any
 	}{
-		{platform: "darwin", mod: "cmd"},
-		{platform: "windows", mod: "ctrl"},
+		{
+			name:     "darwin explicit is_text empty",
+			platform: "darwin",
+			mod:      "cmd",
+			readMeta: func(clip string) map[string]any {
+				return map[string]any{"text": clip, "has_image": false, "is_text": true}
+			},
+		},
+		{
+			name:     "windows cua empty types array",
+			platform: "windows",
+			mod:      "ctrl",
+			readMeta: func(clip string) map[string]any { return map[string]any{"text": clip, "types": []string{}} },
+		},
 	} {
-		t.Run(tc.platform, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			clip := ""
 			r := nodeRuntimeForPlatform(t, tc.platform, func(_ context.Context, c Call) (json.RawMessage, error) {
@@ -2759,7 +2842,7 @@ func TestWindowPasteUsesClipboardForEmptyPlainTextAndRestores(t *testing.T) {
 				case "get_window_state":
 					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s01\n- [1] Edit \"Notes\""}]}`), nil
 				case "clipboard_read":
-					return json.Marshal(map[string]any{"structuredContent": map[string]any{"text": clip, "has_image": false, "is_text": true}})
+					return json.Marshal(map[string]any{"structuredContent": tc.readMeta(clip)})
 				case "clipboard_write":
 					var args struct {
 						Text string `json:"text"`
@@ -2780,7 +2863,7 @@ v = await v.paste("Line1\nLine2");
 return v.text.includes("Line1");
 `)
 			if string(res.Value) != "true" || clip != "" {
-				t.Fatalf("%s paste result=%s clip=%q calls=%v", tc.platform, res.Value, clip, calls)
+				t.Fatalf("%s paste result=%s clip=%q calls=%v", tc.name, res.Value, clip, calls)
 			}
 			want := []string{
 				`get_window_state:{"pid":42,"window_id":8}`,
@@ -2791,7 +2874,7 @@ return v.text.includes("Line1");
 				`clipboard_write:{"text":""}`,
 			}
 			if strings.Join(calls, "\n") != strings.Join(want, "\n") {
-				t.Fatalf("%s calls:\n%s\nwant:\n%s", tc.platform, strings.Join(calls, "\n"), strings.Join(want, "\n"))
+				t.Fatalf("%s calls:\n%s\nwant:\n%s", tc.name, strings.Join(calls, "\n"), strings.Join(want, "\n"))
 			}
 		})
 	}
@@ -2885,11 +2968,26 @@ await w.type({pid: 55}, "ProjectAlpha");
 await w.type({pid: 55, window_id: 90}, "Scoped");
 let wrongPidErr = "";
 try { await w.type({pid: 999}, "evil"); } catch (e) { wrongPidErr = e.message; }
+let wrongPressPidErr = "";
+try { await w.press({pid: 999}, "Return"); } catch (e) { wrongPressPidErr = e.message; }
+let wrongPressWidErr = "";
+try { await w.press({pid: 55, window_id: 999}, "Return"); } catch (e) { wrongPressWidErr = e.message; }
+let wrongPressObjErr = "";
+try { await w.press({pid: 999, key: "Return"}); } catch (e) { wrongPressObjErr = e.message; }
+let wrongHotkeyErr = "";
+try { await w.hotkey({pid: 999, keys: ["cmd", "s"]}); } catch (e) { wrongHotkeyErr = e.message; }
+let wrongMenuErr = "";
+try { await w.invokeMenu({pid: 999, path: ["File", "Save"]}); } catch (e) { wrongMenuErr = e.message; }
 let badRepeatErr = "";
 try { await w.press({key: "Left", n: "bad"}); } catch (e) { badRepeatErr = e.message; }
-return { wrongPidErr, badRepeatErr };
+return { wrongPidErr, wrongPressPidErr, wrongPressWidErr, wrongPressObjErr, wrongHotkeyErr, wrongMenuErr, badRepeatErr };
 `)
-	if !strings.Contains(string(res.Value), "does not match window pid 55") ||
+	if !strings.Contains(string(res.Value), `"wrongPidErr":"Target pid 999 does not match window pid 55"`) ||
+		!strings.Contains(string(res.Value), `"wrongPressPidErr":"Target pid 999 does not match window pid 55"`) ||
+		!strings.Contains(string(res.Value), `"wrongPressWidErr":"Target window_id 999 does not match window 90"`) ||
+		!strings.Contains(string(res.Value), `"wrongPressObjErr":"Target pid 999 does not match window pid 55"`) ||
+		!strings.Contains(string(res.Value), `"wrongHotkeyErr":"Target pid 999 does not match window pid 55"`) ||
+		!strings.Contains(string(res.Value), `"wrongMenuErr":"Target pid 999 does not match window pid 55"`) ||
 		!strings.Contains(string(res.Value), "press repeat count must be a finite number") {
 		t.Fatalf("unexpected press/type validation result: %s", res.Value)
 	}
