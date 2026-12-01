@@ -527,7 +527,11 @@ public failure code of the tool's structured code: `BYOK_UNREACHABLE` and
 `authentication_required`; any other (including `BYOK_GATEWAY_FAILED`,
 `TOOL_FAILED`, and a remount deadline's `MODEL_SOURCE_TIMEOUT`) becomes
 `model_gateway_unavailable` when the Agent Service's welcome names that
-service feature, else `execution_failed` for an older service. Model calls
+service feature, else `execution_failed` for an older service. Likewise, when a
+Pi Run ends after exhausting its bounded recovery on pure-thinking output
+truncation or a repeating thinking loop, the Daemon reports
+`thinking_truncated` when the welcome names `thinking_truncated`, else
+`execution_failed`. Model calls
 answer `unavailable` for the two network codes, `auth_required` for
 `BYOK_AUTH_FAILED` and `runtime_unavailable` for any other, with the tool's
 code in the reason. Runs that waited for a remount that failed meanwhile share its

@@ -1830,6 +1830,7 @@
     "failureLocalModelUnavailable": "无法加载本地模型。请查看设置 › 模型。",
     "failureModelGatewayUnavailable": "无法启动本地模型。请查看设置 › 模型。",
     "failureContextTooLong": "对话太长，超出了模型上限。请开始新对话。",
+    "failureThinkingTruncated": "深度思考超出上限或陷入重复思考，未能回复。建议降低思考强度（如中或低）后重试。",
     "failureModelServiceError": "模型服务出错，请稍后重试。",
     "failureTimeout": "耗时太久。试试拆成小步。",
     "failureExecutionFailed": "它的 AI 应用出错停止了。",

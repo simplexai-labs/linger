@@ -2484,6 +2484,38 @@ func TestTerminalPayloadFailureDetailOptIn(t *testing.T) {
 	}
 }
 
+func TestTerminalPayloadThinkingTruncatedFeatureGate(t *testing.T) {
+	spec := provider.OperationSpec{Provider: "pi", CodexVersion: "1.6.0", OperationKind: "run.start"}
+	result := provider.Result{
+		Status:       "failed",
+		Error:        "Pi assistant stopped after repeating thinking loop",
+		PublicDetail: "Pi assistant stopped after repeating thinking loop",
+		FailureCode:  "thinking_truncated",
+	}
+	result.Diagnostics.Code = "thinkingRepetitionLoop"
+
+	var without map[string]any
+	if err := json.Unmarshal(terminalPayloadForFeatures(spec, result, true, false, false), &without); err != nil {
+		t.Fatal(err)
+	}
+	withoutFailure := without["failure"].(map[string]any)
+	if withoutFailure["code"] != "execution_failed" || withoutFailure["detail"] != "Pi assistant stopped after repeating thinking loop (thinkingRepetitionLoop)" {
+		t.Fatalf("without feature gate: %+v", withoutFailure)
+	}
+	if without["diagnostics"].(map[string]any)["code"] != "thinkingRepetitionLoop" {
+		t.Fatalf("diagnostics lost when downgrading code: %+v", without["diagnostics"])
+	}
+
+	var with map[string]any
+	if err := json.Unmarshal(terminalPayloadForFeatures(spec, result, true, false, true), &with); err != nil {
+		t.Fatal(err)
+	}
+	withFailure := with["failure"].(map[string]any)
+	if withFailure["code"] != "thinking_truncated" || withFailure["runtime_type"] != "pi" || withFailure["runtime_version"] != "1.6.0" {
+		t.Fatalf("with feature gate: %+v", withFailure)
+	}
+}
+
 func TestDaemonFlushesRuntimeInventoryUpdatedBeforeWelcome(t *testing.T) {
 	initialDiag := json.RawMessage(`[{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-09-01T00:00:00Z"}]`)
 	backfillDiag := json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-09-01T00:00:05Z"},{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-09-01T00:00:00Z"}]`)

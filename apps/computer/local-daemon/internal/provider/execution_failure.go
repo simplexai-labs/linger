@@ -69,6 +69,8 @@ func diagnosticFailureCode(diagnostics native.RuntimeFailureDiagnostics) string 
 		return "rate_limited"
 	case "contextWindowExceeded":
 		return "context_too_long"
+	case "thinkingTokenLimitExceeded", "thinkingRepetitionLoop":
+		return "thinking_truncated"
 	case "internalServerError", "serverOverloaded":
 		return "model_service_error"
 	case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected":

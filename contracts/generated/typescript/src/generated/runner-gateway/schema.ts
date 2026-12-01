@@ -245,6 +245,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "thinking_truncated",
       ],
     },
     ReasoningEffort: {
@@ -6886,6 +6887,7 @@ export const runnerGatewayEnvelopeSchema = {
             "local_model_unavailable",
             "model_gateway_unavailable",
             "context_too_long",
+            "thinking_truncated",
             "model_service_error",
             "timeout",
             "execution_failed",

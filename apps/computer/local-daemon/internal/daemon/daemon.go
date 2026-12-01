@@ -173,6 +173,9 @@ type Daemon struct {
 	// modelGatewayUnavailable holds whether the current Agent Service declared
 	// serviceFeatureModelGatewayUnavailable in its welcome.
 	modelGatewayUnavailable atomic.Bool
+	// thinkingTruncated holds whether the current Agent Service declared
+	// serviceFeatureThinkingTruncated in its welcome.
+	thinkingTruncated atomic.Bool
 	// runtimeFailureDetail holds whether the current Agent Service declared
 	// serviceFeatureRuntimeFailureDetail in its welcome.
 	runtimeFailureDetail atomic.Bool

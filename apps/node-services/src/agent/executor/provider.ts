@@ -492,6 +492,7 @@ export interface RuntimeExecutionFailure {
     | "local_model_unavailable"
     | "model_gateway_unavailable"
     | "context_too_long"
+    | "thinking_truncated"
     | "model_service_error"
     | "timeout"
     | "execution_failed"

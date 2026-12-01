@@ -15,6 +15,7 @@ const messages: Record<RuntimeExecutionFailure["code"], Message<string>> = {
   local_model_unavailable: m.failureLocalModelUnavailable,
   model_gateway_unavailable: m.failureModelGatewayUnavailable,
   context_too_long: m.failureContextTooLong,
+  thinking_truncated: m.failureThinkingTruncated,
   model_service_error: m.failureModelServiceError,
   timeout: m.failureTimeout,
   execution_failed: m.failureExecutionFailed,

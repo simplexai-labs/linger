@@ -62,27 +62,33 @@ type piTurn struct {
 
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
-	active                   bool
-	stopping                 bool
-	running                  bool
-	sawAssistant             bool
-	aborted                  bool
-	compactionAbortRequested bool
-	settleAborted            bool
-	lengthTruncated          bool
-	requestMaxTokens         int
-	failure                  string
-	failureCode              string
-	diagnostics              RuntimeFailureDiagnostics
-	output                   string
-	textID                   string
-	filter                   piMarkupFilter
-	thinkingOpen             bool
-	sawThinkingDelta         bool
-	thinkingClosed           bool
-	usage                    map[string]TokenCount
-	lastUsage                map[string]TokenCount
-	compactions              int64
+	active                    bool
+	stopping                  bool
+	running                   bool
+	sawAssistant              bool
+	aborted                   bool
+	compactionAbortRequested  bool
+	settleAborted             bool
+	lengthTruncated           bool
+	requestMaxTokens          int
+	thinkingRecoveryPending   bool
+	thinkingRecoveryLaunching bool
+	thinkingRecoveryTimer     *time.Timer
+	thinkingRecoveryLaunchSeq uint64
+	thinkingGuardExhausted    bool
+	thinkingGuardReason       string
+	failure                   string
+	failureCode               string
+	diagnostics               RuntimeFailureDiagnostics
+	output                    string
+	textID                    string
+	filter                    piMarkupFilter
+	thinkingOpen              bool
+	sawThinkingDelta          bool
+	thinkingClosed            bool
+	usage                     map[string]TokenCount
+	lastUsage                 map[string]TokenCount
+	compactions               int64
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -142,16 +148,24 @@ func (t *piTurn) settledCh() <-chan struct{} {
 func (t *piTurn) markSettled(aborted bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.markSettledLocked(aborted)
+}
+
+func (t *piTurn) markSettledLocked(aborted bool) {
+	t.stopThinkingRecoveryTimerLocked()
+	t.thinkingRecoveryPending = false
+	t.thinkingRecoveryLaunching = false
 	t.active = false
+	if t.settledClosed {
+		return
+	}
 	if aborted && t.failure == "" {
 		t.aborted = true
 		t.failure = "Pi aborted the turn"
 	}
-	if !t.settledClosed {
-		t.settleAborted = aborted
-		t.settledClosed = true
-		close(t.settled)
-	}
+	t.settleAborted = aborted
+	t.settledClosed = true
+	close(t.settled)
 }
 
 // resetForContinuation prepares the turn to wait for a follow-up prompt pass
@@ -159,6 +173,7 @@ func (t *piTurn) markSettled(aborted bool) {
 func (t *piTurn) resetForContinuation() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.stopThinkingRecoveryTimerLocked()
 	t.settled = make(chan struct{})
 	t.settledClosed = false
 	t.compactionAbortRequested = false
@@ -166,6 +181,10 @@ func (t *piTurn) resetForContinuation() {
 	t.sawAssistant = false
 	t.lengthTruncated = false
 	t.requestMaxTokens = 0
+	t.thinkingRecoveryPending = false
+	t.thinkingRecoveryLaunching = false
+	t.thinkingGuardExhausted = false
+	t.thinkingGuardReason = ""
 	t.failure = ""
 	t.failureCode = ""
 	t.diagnostics = RuntimeFailureDiagnostics{}
@@ -292,7 +311,7 @@ func (t *piTurn) observeCompactionFailure(payload string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.aborted || (!t.active && t.sawAssistant && t.failure == "") {
+	if t.settledClosed || t.aborted || (!t.active && t.sawAssistant && t.failure == "") {
 		return
 	}
 	if t.lengthTruncated && t.failureCode != "context_too_long" && meta.Status != "unexecutable" {
@@ -300,12 +319,157 @@ func (t *piTurn) observeCompactionFailure(payload string) {
 	}
 	if meta.AbortRequested {
 		t.compactionAbortRequested = true
+		t.thinkingRecoveryPending = false
 	}
 	t.failureCode = "context_too_long"
 	t.diagnostics.Code = "contextWindowExceeded"
 	if t.failure == "" || !t.sawAssistant {
 		t.failure = detail
 	}
+}
+
+func (t *piTurn) observeThinkingGuard(payload string) {
+	var meta piThinkingGuardMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.settledClosed {
+		return
+	}
+	switch meta.State {
+	case "retrying":
+		if t.compactionAbortRequested {
+			return
+		}
+		t.thinkingGuardExhausted = false
+		t.thinkingGuardReason = meta.Reason
+		if meta.Mode == "abort" {
+			t.thinkingRecoveryPending = true
+		}
+	case "exhausted":
+		t.stopThinkingRecoveryTimerLocked()
+		t.thinkingRecoveryPending = false
+		t.thinkingRecoveryLaunching = false
+		t.thinkingGuardExhausted = true
+		t.thinkingGuardReason = meta.Reason
+		if meta.Reason == "thinking_truncated" && t.lengthTruncated && t.failureCode == "" {
+			t.failureCode = "thinking_truncated"
+			t.diagnostics.Code = "thinkingTokenLimitExceeded"
+		} else if meta.Reason == "thinking_repetition_loop" && t.failureCode == "" {
+			t.aborted = false
+			if t.failure == "" || !t.lengthTruncated {
+				t.failure = "Pi assistant stopped after repeating thinking loop"
+			}
+			t.failureCode = "thinking_truncated"
+			t.diagnostics = RuntimeFailureDiagnostics{Code: "thinkingRepetitionLoop"}
+		}
+	}
+}
+
+func (t *piTurn) startThinkingRecoveryTimerLocked() {
+	t.stopThinkingRecoveryTimerLocked()
+	budget := piThinkingRecoveryLaunchBudget
+	if budget <= 0 {
+		return
+	}
+	t.thinkingRecoveryLaunchSeq++
+	seq := t.thinkingRecoveryLaunchSeq
+	t.thinkingRecoveryTimer = time.AfterFunc(budget, func() {
+		t.failThinkingRecoveryLaunchTimeout(seq)
+	})
+}
+
+func (t *piTurn) stopThinkingRecoveryTimerLocked() {
+	if t.thinkingRecoveryTimer != nil {
+		t.thinkingRecoveryTimer.Stop()
+		t.thinkingRecoveryTimer = nil
+		t.thinkingRecoveryLaunchSeq++
+	}
+}
+
+func (t *piTurn) pauseThinkingRecoveryTimer() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.thinkingRecoveryLaunching && !t.stopping && !t.settledClosed {
+		t.stopThinkingRecoveryTimerLocked()
+	}
+}
+
+func (t *piTurn) resumeThinkingRecoveryTimer() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.thinkingRecoveryLaunching && !t.stopping && !t.settledClosed {
+		t.startThinkingRecoveryTimerLocked()
+	}
+}
+
+func (t *piTurn) failThinkingRecoveryLaunchTimeout(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.thinkingRecoveryLaunching || t.stopping || t.settledClosed || t.thinkingRecoveryLaunchSeq != seq {
+		return
+	}
+	t.thinkingRecoveryTimer = nil
+	t.aborted = false
+	if t.failure == "" {
+		t.failure = "Pi thinking recovery timed out waiting for agent_start"
+	}
+	if t.failureCode == "" {
+		t.failureCode = "thinking_truncated"
+		t.diagnostics = RuntimeFailureDiagnostics{Code: "thinkingRepetitionLoop"}
+	}
+	t.markSettledLocked(false)
+}
+
+// consumeThinkingRecoverySettle suppresses the intermediate aborted
+// agent_settled emitted right before the managed extension launches its single
+// post-abort recovery turn via deferred sendMessage.
+func (t *piTurn) consumeThinkingRecoverySettle(aborted bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !aborted || !t.thinkingRecoveryPending || t.compactionAbortRequested || t.stopping || t.settledClosed {
+		return false
+	}
+	t.thinkingRecoveryPending = false
+	t.thinkingRecoveryLaunching = true
+	t.aborted = false
+	t.compactionAbortRequested = false
+	t.sawAssistant = false
+	t.output = ""
+	t.failure = ""
+	t.failureCode = ""
+	t.diagnostics = RuntimeFailureDiagnostics{}
+	t.lengthTruncated = false
+	t.startThinkingRecoveryTimerLocked()
+	return true
+}
+
+func (t *piTurn) failPendingThinkingRecovery(eventName, errText string) bool {
+	// Only a send_message error prevents the recovery turn from starting; hook
+	// errors during run preparation (such as before_agent_start) are non-fatal.
+	if eventName != "send_message" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.thinkingRecoveryLaunching || t.stopping || t.settledClosed {
+		return false
+	}
+	reason := strings.TrimSpace(errText)
+	if reason == "" {
+		reason = "Pi thinking recovery failed to start"
+	}
+	if !strings.Contains(reason, eventName) {
+		reason = eventName + ": " + reason
+	}
+	t.aborted = false
+	t.failure = reason
+	t.failureCode = "thinking_truncated"
+	t.diagnostics = RuntimeFailureDiagnostics{Code: "thinkingRepetitionLoop"}
+	t.markSettledLocked(false)
+	return true
 }
 
 // steerRefusal names the turn now bound to the process, if any.

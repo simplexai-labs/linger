@@ -32,6 +32,7 @@ describe("Runtime failure messages", () => {
     ["reply_undelivered", m.failureReplyUndelivered],
     ["reply_not_sent", m.failureReplyNotSent],
     ["context_too_long", m.failureContextTooLong],
+    ["thinking_truncated", m.failureThinkingTruncated],
     ["model_service_error", m.failureModelServiceError],
     ["timeout", m.failureTimeout],
     ["response_too_large", m.failureResponseTooLarge],

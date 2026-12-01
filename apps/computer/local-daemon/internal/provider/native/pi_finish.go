@@ -16,7 +16,10 @@ const (
 	piProbeBudget     = 2 * time.Second
 )
 
-var piAbortBudget = 2 * time.Second
+var (
+	piAbortBudget                  = 2 * time.Second
+	piThinkingRecoveryLaunchBudget = 15 * time.Second
+)
 
 // drive runs the startup exchange, waits for the turn to settle (and runs any
 // stop-hook continuation on the same bound Pi process), then parks the process
@@ -75,6 +78,7 @@ func (t *piTurn) drive(prompt string) {
 	}
 	t.mu.Lock()
 	t.stopping = true
+	t.stopThinkingRecoveryTimerLocked()
 	streamFailure, aborted := t.failure, t.aborted
 	t.mu.Unlock()
 	interrupted := t.runCtx.Err() != nil && !settled

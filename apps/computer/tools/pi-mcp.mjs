@@ -893,9 +893,391 @@ export function registerStrataPinHooks(pi, pinSpec) {
 }
 
 export const PROVIDER_REQUEST_STATUS_KEY = "linger.provider_request";
+export const THINKING_GUARD_STATUS_KEY = "linger.thinking_guard";
+export const THINKING_RECOVERY_CUSTOM_TYPE = "linger.thinking_recovery";
+
+const THINKING_RECOVERY_PROMPT =
+  "Your previous reasoning did not produce a final response or tool call before hitting the limit or repeating. Proceed directly and concisely with the final answer or next tool call.";
+
+const PI_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+const THINKING_RAW_BUFFER_CHARS = 16_384;
+const THINKING_WINDOW_CHARS = 8_192;
+const THINKING_DENSE_WINDOW_CHARS = 4_096;
+const THINKING_CHECK_INTERVAL_CHARS = 128;
+const THINKING_MIN_PATTERN_CHARS = 40;
+const THINKING_MAX_PATTERN_CHARS = 1_500;
+const THINKING_MIN_REPEATS = 6;
+const THINKING_MIN_DISTINCT_CHARS = 8;
+const THINKING_ANCHOR_CHARS = 32;
+const THINKING_PERIOD_SIMILARITY = 0.92;
+const THINKING_DENSE_COVERAGE = 0.7;
+const THINKING_MAX_ANCHOR_CANDIDATES = 16;
+
+const STRUCTURED_OVERFLOW_CODES = new Set([
+  "context_length_exceeded",
+  "context_window_exceeded",
+  "exceed_context_size_error",
+  "prompt_too_long",
+  "contextWindowExceeded",
+]);
 
 function positiveInt(value) {
   return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function nonNegativeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function hasEnoughDistinctChars(text) {
+  const seen = new Set();
+  for (const ch of text) {
+    if (/\s/u.test(ch)) continue;
+    seen.add(ch);
+    if (seen.size >= THINKING_MIN_DISTINCT_CHARS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function countNonOverlappingOccurrences(haystack, needle) {
+  const positions = [];
+  let cursor = 0;
+  while (cursor <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, cursor);
+    if (idx < 0) break;
+    positions.push(idx);
+    cursor = idx + needle.length;
+  }
+  return positions;
+}
+
+function detectPeriodicSuffix(tail, totalThinkingChars) {
+  const anchorStart = tail.length - THINKING_ANCHOR_CHARS;
+  const anchor = tail.slice(anchorStart);
+  let searchFrom = anchorStart - THINKING_MIN_PATTERN_CHARS;
+  let checked = 0;
+  while (searchFrom >= 0 && checked < THINKING_MAX_ANCHOR_CANDIDATES) {
+    const matchPos = tail.lastIndexOf(anchor, searchFrom);
+    if (matchPos < 0) break;
+    const period = anchorStart - matchPos;
+    if (period > THINKING_MAX_PATTERN_CHARS) break;
+    checked += 1;
+    searchFrom = matchPos - 1;
+    if (period < THINKING_MIN_PATTERN_CHARS) continue;
+    // Six copies of a unit joined by a single normalized space have length 6*P - 1.
+    if (tail.length < period * THINKING_MIN_REPEATS - 1) continue;
+    if (!hasEnoughDistinctChars(tail.slice(tail.length - period))) continue;
+    let copies = 1;
+    let cursor = tail.length - period;
+    while (cursor >= period) {
+      let matches = 0;
+      const prevStart = cursor - period;
+      for (let i = 0; i < period; i += 1) {
+        if (tail.charCodeAt(prevStart + i) === tail.charCodeAt(cursor + i)) {
+          matches += 1;
+        }
+      }
+      if (matches / period < THINKING_PERIOD_SIMILARITY) {
+        break;
+      }
+      copies += 1;
+      cursor = prevStart;
+    }
+    if (cursor > 0 && cursor === period - 1) {
+      // Account for the leading copy lacking the single leading separator space.
+      let matches = 0;
+      for (let i = 0; i < cursor; i += 1) {
+        if (tail.charCodeAt(i) === tail.charCodeAt(period + i)) {
+          matches += 1;
+        }
+      }
+      if (matches / cursor >= THINKING_PERIOD_SIMILARITY) {
+        copies += 1;
+      }
+    }
+    if (copies >= THINKING_MIN_REPEATS) {
+      return {
+        repeated: true,
+        repeatCount: copies,
+        patternChars: period,
+        thinkingChars: totalThinkingChars,
+      };
+    }
+  }
+  return undefined;
+}
+
+function detectDenseShingleRepetition(tail, totalThinkingChars) {
+  const recent =
+    tail.length > THINKING_DENSE_WINDOW_CHARS
+      ? tail.slice(tail.length - THINKING_DENSE_WINDOW_CHARS)
+      : tail;
+  if (recent.length < THINKING_MIN_PATTERN_CHARS * THINKING_MIN_REPEATS - 1) {
+    return undefined;
+  }
+  const probeStartMin = Math.max(0, recent.length - 1024);
+  let bestPositions;
+  let bestSpanStart = -1;
+  for (
+    let pos = recent.length - THINKING_MIN_PATTERN_CHARS;
+    pos >= probeStartMin;
+    pos -= 20
+  ) {
+    const shingle = recent.slice(pos, pos + THINKING_MIN_PATTERN_CHARS);
+    if (!hasEnoughDistinctChars(shingle)) continue;
+    const positions = countNonOverlappingOccurrences(recent, shingle);
+    if (positions.length >= THINKING_MIN_REPEATS) {
+      if (!bestPositions || positions.length > bestPositions.length) {
+        bestPositions = positions;
+        bestSpanStart = positions[0];
+      }
+    }
+  }
+  if (!bestPositions || bestSpanStart < 0) {
+    return undefined;
+  }
+  const span = recent.slice(bestSpanStart);
+  if (span.length < THINKING_MIN_PATTERN_CHARS * THINKING_MIN_REPEATS - 1) {
+    return undefined;
+  }
+  const counts = new Map();
+  const totalOffsets = span.length - THINKING_MIN_PATTERN_CHARS + 1;
+  if (totalOffsets <= 0) {
+    return undefined;
+  }
+  const shingles = new Array(totalOffsets);
+  for (let offset = 0; offset < totalOffsets; offset += 1) {
+    const chunk = span.slice(offset, offset + THINKING_MIN_PATTERN_CHARS);
+    shingles[offset] = chunk;
+    if (hasEnoughDistinctChars(chunk)) {
+      counts.set(chunk, (counts.get(chunk) ?? 0) + 1);
+    }
+  }
+  let repeatedOffsets = 0;
+  for (let offset = 0; offset < totalOffsets; offset += 1) {
+    if ((counts.get(shingles[offset]) ?? 0) >= THINKING_MIN_REPEATS - 1) {
+      repeatedOffsets += 1;
+    }
+  }
+  if (repeatedOffsets / totalOffsets < THINKING_DENSE_COVERAGE) {
+    return undefined;
+  }
+  const avgPeriod = Math.max(
+    THINKING_MIN_PATTERN_CHARS,
+    Math.round(
+      (bestPositions[bestPositions.length - 1] - bestPositions[0]) /
+        Math.max(1, bestPositions.length - 1),
+    ),
+  );
+  return {
+    repeated: true,
+    repeatCount: bestPositions.length,
+    patternChars: avgPeriod,
+    thinkingChars: totalThinkingChars,
+  };
+}
+
+/**
+ * Detects language-agnostic structural repetition loops in streaming assistant
+ * thinking text. Requires repeated units of at least 40 non-trivial characters
+ * appearing at least 6 times and dominating the recent window so legitimate
+ * code review, Markdown tables, and structured checklists are not interrupted.
+ */
+export function detectThinkingRepetition(rawText, totalThinkingChars) {
+  if (typeof rawText !== "string" || rawText.length === 0) {
+    return undefined;
+  }
+  const totalChars =
+    typeof totalThinkingChars === "number" && totalThinkingChars > 0
+      ? totalThinkingChars
+      : rawText.length;
+  const normalized = rawText.replace(/\s+/gu, " ").trim();
+  if (normalized.length < THINKING_MIN_PATTERN_CHARS * THINKING_MIN_REPEATS) {
+    return undefined;
+  }
+  const tail =
+    normalized.length > THINKING_WINDOW_CHARS
+      ? normalized.slice(normalized.length - THINKING_WINDOW_CHARS)
+      : normalized;
+  return (
+    detectPeriodicSuffix(tail, totalChars) ??
+    detectDenseShingleRepetition(tail, totalChars)
+  );
+}
+
+/**
+ * Resolves the ordered thinking levels supported by a Pi model definition,
+ * matching Pi's thinkingLevelMap semantics (opt-in xhigh/max, null disables).
+ */
+export function supportedThinkingLevelsForModel(model) {
+  if (!model || typeof model !== "object") {
+    return ["off", "minimal", "low", "medium", "high"];
+  }
+  if (model.reasoning === false) {
+    return ["off"];
+  }
+  const levelMap =
+    model.thinkingLevelMap && typeof model.thinkingLevelMap === "object"
+      ? model.thinkingLevelMap
+      : undefined;
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = levelMap?.[level];
+    if (mapped === null) {
+      return false;
+    }
+    if (level === "xhigh" || level === "max") {
+      return mapped !== undefined;
+    }
+    return true;
+  });
+}
+
+/**
+ * Returns the highest supported thinking level strictly below currentLevel,
+ * or undefined when the model is already at its lowest supported level.
+ */
+export function nextLowerThinkingLevel(currentLevel, model) {
+  if (typeof currentLevel !== "string") {
+    return undefined;
+  }
+  const currentIdx = PI_THINKING_LEVELS.indexOf(currentLevel);
+  if (currentIdx <= 0) {
+    return undefined;
+  }
+  const supported = new Set(supportedThinkingLevelsForModel(model));
+  for (let i = currentIdx - 1; i >= 0; i -= 1) {
+    const candidate = PI_THINKING_LEVELS[i];
+    if (supported.has(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reports whether an assistant message produced only thinking blocks with no
+ * visible text or tool calls.
+ */
+export function isPureThinkingMessage(message) {
+  if (
+    !message ||
+    typeof message !== "object" ||
+    message.role !== "assistant" ||
+    !Array.isArray(message.content)
+  ) {
+    return false;
+  }
+  let hasThinking = false;
+  for (const block of message.content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "toolCall") {
+      return false;
+    }
+    if (
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      block.text.trim().length > 0
+    ) {
+      return false;
+    }
+    if (
+      block.type === "thinking" &&
+      typeof block.thinking === "string" &&
+      block.thinking.trim().length > 0
+    ) {
+      hasThinking = true;
+    }
+  }
+  return hasThinking;
+}
+
+function hasStructuredOverflowError(errorMessage) {
+  if (typeof errorMessage !== "string" || !errorMessage.includes("{")) {
+    return false;
+  }
+  const start = errorMessage.indexOf("{");
+  const end = errorMessage.lastIndexOf("}");
+  if (start < 0 || end <= start) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(errorMessage.slice(start, end + 1));
+    const candidates = [
+      parsed?.code,
+      parsed?.type,
+      parsed?.error?.code,
+      parsed?.error?.type,
+    ];
+    return candidates.some(
+      (value) =>
+        typeof value === "string" && STRUCTURED_OVERFLOW_CODES.has(value),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reports whether a stopReason=length assistant message indicates a context
+ * window overflow or context-clamped output cap so overflow recovery stays on
+ * the context_too_long path.
+ */
+export function isContextOverflowLengthStop(message, requestMeta, model) {
+  if (!message || typeof message !== "object") {
+    return false;
+  }
+  if (hasStructuredOverflowError(message.errorMessage)) {
+    return true;
+  }
+  const requestMaxTokens = positiveInt(requestMeta?.requestMaxTokens);
+  const modelMaxTokens =
+    positiveInt(requestMeta?.modelMaxTokens) ?? positiveInt(model?.maxTokens);
+  const contextWindow =
+    positiveInt(requestMeta?.contextWindow) ??
+    positiveInt(model?.contextWindow);
+  if (
+    requestMaxTokens !== undefined &&
+    modelMaxTokens !== undefined &&
+    requestMaxTokens < modelMaxTokens
+  ) {
+    return true;
+  }
+  const usage = message.usage;
+  if (contextWindow === undefined || !usage || typeof usage !== "object") {
+    return false;
+  }
+  const output = nonNegativeNumber(usage.output);
+  if (modelMaxTokens !== undefined && output >= modelMaxTokens) {
+    return false;
+  }
+  const input = nonNegativeNumber(usage.input);
+  const cacheRead = nonNegativeNumber(usage.cacheRead);
+  const cacheWrite = nonNegativeNumber(usage.cacheWrite);
+  const total = input + output + cacheRead + cacheWrite;
+  if (total >= contextWindow) {
+    return true;
+  }
+  return output === 0 && input + cacheRead >= Math.floor(contextWindow * 0.99);
+}
+
+export function isThinkingRecoveryStartEvent(event) {
+  return (
+    event?.messageType === "custom" &&
+    event?.message?.customType === THINKING_RECOVERY_CUSTOM_TYPE
+  );
 }
 
 /**
@@ -927,7 +1309,7 @@ export function extractRequestMaxTokens(payload) {
  * Emits fire-and-forget provider request cap telemetry via ctx.ui.setStatus so
  * the Daemon can tell context-clamped length stops apart from output caps.
  */
-export function registerProviderRequestTelemetry(pi) {
+export function registerProviderRequestTelemetry(pi, { onMeta } = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
@@ -940,6 +1322,7 @@ export function registerProviderRequestTelemetry(pi) {
       modelMaxTokens === undefined &&
       contextWindow === undefined
     ) {
+      onMeta?.(undefined);
       return undefined;
     }
     const meta = {
@@ -947,6 +1330,7 @@ export function registerProviderRequestTelemetry(pi) {
       ...(modelMaxTokens !== undefined ? { modelMaxTokens } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
     };
+    onMeta?.(meta);
     ctx?.ui?.setStatus?.(PROVIDER_REQUEST_STATUS_KEY, JSON.stringify(meta));
     return undefined;
   });
@@ -2219,7 +2603,7 @@ function isCleanAgentEndReply(messages) {
  */
 export function registerCompactionGuard(
   pi,
-  { compactFn = compact, sleepFn, retryDelayMs } = {},
+  { compactFn = compact, sleepFn, retryDelayMs, onCompactionFailure } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
@@ -2232,6 +2616,7 @@ export function registerCompactionGuard(
     runPhase = "idle";
     pendingPreRunOverflow = null;
     lastAgentEndCleanReply = false;
+    onCompactionFailure?.(undefined);
     return undefined;
   });
 
@@ -2239,6 +2624,7 @@ export function registerCompactionGuard(
     runPhase = "idle";
     pendingPreRunOverflow = null;
     lastAgentEndCleanReply = false;
+    onCompactionFailure?.(undefined);
     return undefined;
   });
 
@@ -2429,15 +2815,17 @@ export function registerCompactionGuard(
       if (result.status !== "unexecutable") {
         return { cancel: true };
       }
+      const failurePayload = {
+        code: "context_too_long",
+        status: result.status,
+        reason: event.reason,
+        abortRequested: true,
+        detail: result.detail,
+      };
+      onCompactionFailure?.(failurePayload);
       ctx?.ui?.setStatus?.(
         COMPACTION_FAILURE_STATUS_KEY,
-        JSON.stringify({
-          code: "context_too_long",
-          status: result.status,
-          reason: event.reason,
-          abortRequested: true,
-          detail: result.detail,
-        }),
+        JSON.stringify(failurePayload),
       );
       if (phaseAtStart === "running" || phaseAtStart === "starting") {
         ctx?.abort?.();
@@ -2451,15 +2839,17 @@ export function registerCompactionGuard(
       return { cancel: true };
     }
     if (result.status === "unexecutable" || result.status === "failed") {
+      const failurePayload = {
+        code: "context_too_long",
+        status: result.status,
+        reason: event.reason,
+        abortRequested: false,
+        detail: result.detail,
+      };
+      onCompactionFailure?.(failurePayload);
       ctx?.ui?.setStatus?.(
         COMPACTION_FAILURE_STATUS_KEY,
-        JSON.stringify({
-          code: "context_too_long",
-          status: result.status,
-          reason: event.reason,
-          abortRequested: false,
-          detail: result.detail,
-        }),
+        JSON.stringify(failurePayload),
       );
     }
     return { cancel: true };
@@ -2469,6 +2859,7 @@ export function registerCompactionGuard(
     runPhase = "starting";
     lastAgentEndCleanReply = false;
     if (!pendingPreRunOverflow) {
+      onCompactionFailure?.(undefined);
       return undefined;
     }
     pendingPreRunOverflow = null;
@@ -2493,6 +2884,365 @@ export function registerCompactionGuard(
   return true;
 }
 
+function findTrailingAssistantEntry(contextEntries) {
+  if (!Array.isArray(contextEntries)) {
+    return undefined;
+  }
+  for (let i = contextEntries.length - 1; i >= 0; i -= 1) {
+    const entry = contextEntries[i];
+    const messages = entry?.messages;
+    if (!Array.isArray(messages) || messages.length === 0) {
+      continue;
+    }
+    const lastMessage = messages[messages.length - 1];
+    if (lastMessage?.role !== "assistant") {
+      return undefined;
+    }
+    return {
+      entryId:
+        typeof entry?.sourceEntry?.id === "string"
+          ? entry.sourceEntry.id
+          : undefined,
+      message: lastMessage,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Registers the streaming thinking-repetition watchdog and bounded single-retry
+ * thinking recovery for pure-thinking truncation or repetition loops.
+ */
+export function registerThinkingGuard(
+  pi,
+  { getLastProviderRequestMeta, hasUnexecutableCompactionFailure } = {},
+) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  let recoveryAttempted = false;
+  let originalThinkingLevel;
+  let pendingPostAbortRecovery = false;
+  let activeAssistantHasVisibleOutput = false;
+  let activeThinkingRaw = "";
+  let activeThinkingChars = 0;
+  let charsSinceLastCheck = 0;
+  let watchdogAbortedCurrentMessage = false;
+  let watchdogMatch;
+
+  const resetPerMessage = () => {
+    activeAssistantHasVisibleOutput = false;
+    activeThinkingRaw = "";
+    activeThinkingChars = 0;
+    charsSinceLastCheck = 0;
+    watchdogAbortedCurrentMessage = false;
+    watchdogMatch = undefined;
+  };
+
+  const restoreThinkingLevel = () => {
+    if (originalThinkingLevel === undefined) {
+      return;
+    }
+    const target = originalThinkingLevel;
+    originalThinkingLevel = undefined;
+    if (typeof pi.setThinkingLevel === "function") {
+      pi.setThinkingLevel(target);
+    }
+  };
+
+  const downgradeThinkingLevel = (model) => {
+    const currentLevel =
+      typeof pi.getThinkingLevel === "function"
+        ? pi.getThinkingLevel()
+        : undefined;
+    const nextLevel = nextLowerThinkingLevel(currentLevel, model);
+    if (
+      nextLevel &&
+      nextLevel !== currentLevel &&
+      typeof pi.setThinkingLevel === "function"
+    ) {
+      if (originalThinkingLevel === undefined) {
+        originalThinkingLevel = currentLevel;
+      }
+      pi.setThinkingLevel(nextLevel);
+    }
+    return {
+      fromThinkingLevel: currentLevel,
+      toThinkingLevel: nextLevel ?? currentLevel,
+    };
+  };
+
+  const emitGuardStatus = (ctx, payload) => {
+    ctx?.ui?.setStatus?.(THINKING_GUARD_STATUS_KEY, JSON.stringify(payload));
+  };
+
+  pi.on("before_agent_start", (event) => {
+    if (isThinkingRecoveryStartEvent(event)) {
+      resetPerMessage();
+      return undefined;
+    }
+    restoreThinkingLevel();
+    recoveryAttempted = false;
+    pendingPostAbortRecovery = false;
+    resetPerMessage();
+    return undefined;
+  });
+
+  pi.on("message_start", (event) => {
+    if (event?.message?.role === "assistant") {
+      resetPerMessage();
+    }
+  });
+
+  pi.on("message_update", (event, ctx) => {
+    if (
+      event?.message?.role !== "assistant" ||
+      watchdogAbortedCurrentMessage ||
+      activeAssistantHasVisibleOutput
+    ) {
+      return;
+    }
+    const sub = event?.assistantMessageEvent;
+    if (!sub || typeof sub !== "object") {
+      return;
+    }
+    if (
+      sub.type === "text_delta" &&
+      typeof sub.delta === "string" &&
+      sub.delta.trim().length > 0
+    ) {
+      activeAssistantHasVisibleOutput = true;
+      return;
+    }
+    if (
+      sub.type === "toolcall_start" ||
+      sub.type === "toolcall_delta" ||
+      sub.type === "toolcall_end"
+    ) {
+      activeAssistantHasVisibleOutput = true;
+      return;
+    }
+    if (
+      sub.type !== "thinking_delta" ||
+      typeof sub.delta !== "string" ||
+      sub.delta.length === 0
+    ) {
+      return;
+    }
+    activeThinkingRaw += sub.delta;
+    activeThinkingChars += sub.delta.length;
+    charsSinceLastCheck += sub.delta.length;
+    if (activeThinkingRaw.length > THINKING_RAW_BUFFER_CHARS) {
+      activeThinkingRaw = activeThinkingRaw.slice(
+        activeThinkingRaw.length - THINKING_RAW_BUFFER_CHARS,
+      );
+    }
+    if (
+      charsSinceLastCheck < THINKING_CHECK_INTERVAL_CHARS ||
+      activeThinkingRaw.length <
+        THINKING_MIN_PATTERN_CHARS * THINKING_MIN_REPEATS
+    ) {
+      return;
+    }
+    charsSinceLastCheck = 0;
+    const match = detectThinkingRepetition(
+      activeThinkingRaw,
+      activeThinkingChars,
+    );
+    if (!match) {
+      return;
+    }
+    watchdogAbortedCurrentMessage = true;
+    watchdogMatch = match;
+    // Defer "retrying" until turn_end arms post-abort recovery so the Daemon
+    // never suppresses agent_settled if Pi skips turn_end on a failed run.
+    const canRetry = !recoveryAttempted && typeof pi.sendMessage === "function";
+    if (!canRetry) {
+      emitGuardStatus(ctx, {
+        state: "exhausted",
+        reason: "thinking_repetition_loop",
+        mode: "abort",
+        repeatCount: match.repeatCount,
+        patternChars: match.patternChars,
+        thinkingChars: match.thinkingChars,
+      });
+    }
+    ctx?.abort?.();
+  });
+
+  pi.on("turn_end", (event, ctx) => {
+    if (!watchdogAbortedCurrentMessage) {
+      return undefined;
+    }
+    const match = watchdogMatch;
+    watchdogAbortedCurrentMessage = false;
+    watchdogMatch = undefined;
+    const entries = [...(event?.entries ?? [])];
+    // When ctx.abort() races a queued toolUse completion, Pi persists aborted
+    // toolResult entries alongside the assistant message; omit both so the
+    // recovery request never replays unpaired toolResult entries.
+    const existingOmitted = new Set(
+      entries
+        .filter(
+          (entry) =>
+            entry?.type === "context_edit" &&
+            entry?.replacement === null &&
+            typeof entry?.targetId === "string",
+        )
+        .map((entry) => entry.targetId),
+    );
+    const omitIds = new Set();
+    if (
+      typeof event?.messageEntryId === "string" &&
+      event.messageEntryId.length > 0
+    ) {
+      omitIds.add(event.messageEntryId);
+    }
+    if (Array.isArray(event?.toolResultEntryIds)) {
+      for (const toolResultEntryId of event.toolResultEntryIds) {
+        if (
+          typeof toolResultEntryId === "string" &&
+          toolResultEntryId.length > 0
+        ) {
+          omitIds.add(toolResultEntryId);
+        }
+      }
+    }
+    for (const targetId of omitIds) {
+      if (!existingOmitted.has(targetId)) {
+        entries.push({
+          type: "context_edit",
+          targetId,
+          replacement: null,
+        });
+      }
+    }
+    if (
+      !recoveryAttempted &&
+      !hasUnexecutableCompactionFailure?.() &&
+      typeof pi.sendMessage === "function"
+    ) {
+      recoveryAttempted = true;
+      const levels = downgradeThinkingLevel(ctx?.model);
+      pendingPostAbortRecovery = true;
+      emitGuardStatus(ctx, {
+        state: "retrying",
+        reason: "thinking_repetition_loop",
+        mode: "abort",
+        ...(levels.fromThinkingLevel
+          ? { fromThinkingLevel: levels.fromThinkingLevel }
+          : {}),
+        ...(levels.toThinkingLevel
+          ? { toThinkingLevel: levels.toThinkingLevel }
+          : {}),
+        ...(match
+          ? {
+              repeatCount: match.repeatCount,
+              patternChars: match.patternChars,
+              thinkingChars: match.thinkingChars,
+            }
+          : {}),
+      });
+    } else {
+      pendingPostAbortRecovery = false;
+      restoreThinkingLevel();
+      emitGuardStatus(ctx, {
+        state: "exhausted",
+        reason: "thinking_repetition_loop",
+        mode: "abort",
+        ...(match
+          ? {
+              repeatCount: match.repeatCount,
+              patternChars: match.patternChars,
+              thinkingChars: match.thinkingChars,
+            }
+          : {}),
+      });
+    }
+    return { entries, continue: false };
+  });
+
+  pi.on("agent_before_settle", (event, ctx) => {
+    if (hasUnexecutableCompactionFailure?.()) {
+      return undefined;
+    }
+    const trailing = findTrailingAssistantEntry(event?.context?.contextEntries);
+    if (!trailing) {
+      return undefined;
+    }
+    const { entryId, message } = trailing;
+    if (
+      message.stopReason !== "length" ||
+      !isPureThinkingMessage(message) ||
+      isContextOverflowLengthStop(
+        message,
+        getLastProviderRequestMeta?.(),
+        ctx?.model,
+      )
+    ) {
+      return undefined;
+    }
+    const entries = [...(event?.entries ?? [])];
+    if (entryId) {
+      entries.push({
+        type: "context_edit",
+        targetId: entryId,
+        replacement: null,
+      });
+    }
+    if (!recoveryAttempted) {
+      recoveryAttempted = true;
+      const levels = downgradeThinkingLevel(ctx?.model);
+      entries.push({
+        type: "custom_message",
+        customType: THINKING_RECOVERY_CUSTOM_TYPE,
+        content: THINKING_RECOVERY_PROMPT,
+        display: false,
+      });
+      emitGuardStatus(ctx, {
+        state: "retrying",
+        reason: "thinking_truncated",
+        mode: "length",
+        ...(levels.fromThinkingLevel
+          ? { fromThinkingLevel: levels.fromThinkingLevel }
+          : {}),
+        ...(levels.toThinkingLevel
+          ? { toThinkingLevel: levels.toThinkingLevel }
+          : {}),
+      });
+      return { entries, continue: true };
+    }
+    restoreThinkingLevel();
+    emitGuardStatus(ctx, {
+      state: "exhausted",
+      reason: "thinking_truncated",
+      mode: "length",
+    });
+    return { entries, continue: false };
+  });
+
+  pi.on("agent_settled", (event) => {
+    if (pendingPostAbortRecovery) {
+      pendingPostAbortRecovery = false;
+      if (event?.aborted && typeof pi.sendMessage === "function") {
+        pi.sendMessage(
+          {
+            customType: THINKING_RECOVERY_CUSTOM_TYPE,
+            content: THINKING_RECOVERY_PROMPT,
+            display: false,
+          },
+          { triggerTurn: true },
+        );
+        return;
+      }
+    }
+    restoreThinkingLevel();
+    resetPerMessage();
+  });
+
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -2502,11 +3252,27 @@ export function registerCompactionGuard(
 // neither run nor rewritten.
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
-  registerProviderRequestTelemetry(pi);
-  registerCompactionGuard(pi);
+  let lastProviderRequestMeta;
+  registerProviderRequestTelemetry(pi, {
+    onMeta: (meta) => {
+      lastProviderRequestMeta = meta;
+    },
+  });
+  let lastCompactionFailure;
+  registerCompactionGuard(pi, {
+    onCompactionFailure: (failure) => {
+      lastCompactionFailure = failure;
+    },
+  });
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
+  } else {
+    registerThinkingGuard(pi, {
+      getLastProviderRequestMeta: () => lastProviderRequestMeta,
+      hasUnexecutableCompactionFailure: () =>
+        lastCompactionFailure?.status === "unexecutable",
+    });
   }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
@@ -2543,7 +3309,11 @@ export default async function managedExtension(pi) {
   // Register after mountManagedMcp so createMcpExtension's before_agent_start
   // (waitForDirectServers) finishes initialize + tools/list + registerTool
   // before we sort active tool names or validate warm-up readiness.
-  pi.on("before_agent_start", (_event, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
+    if (isThinkingRecoveryStartEvent(event)) {
+      return undefined;
+    }
+    lastProviderRequestMeta = undefined;
     failureLoop.reset();
     if (
       typeof pi.getActiveTools !== "function" ||

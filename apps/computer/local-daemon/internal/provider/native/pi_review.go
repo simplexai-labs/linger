@@ -26,6 +26,11 @@ const piProviderRequestStatusKey = "linger.provider_request"
 // emitted when guarded Pi compaction cannot execute or recover within context bounds.
 const piCompactionFailureStatusKey = "linger.compaction_failure"
 
+// piThinkingGuardStatusKey names the fire-and-forget extension status update
+// reporting streaming thinking-repetition aborts, bounded recovery retries, and
+// exhausted thinking failures from the managed Pi extension.
+const piThinkingGuardStatusKey = "linger.thinking_guard"
+
 type piProviderRequestMeta struct {
 	RequestMaxTokens int `json:"requestMaxTokens"`
 	ModelMaxTokens   int `json:"modelMaxTokens"`
@@ -38,6 +43,17 @@ type piCompactionFailureMeta struct {
 	Reason         string `json:"reason"`
 	AbortRequested bool   `json:"abortRequested"`
 	Detail         string `json:"detail"`
+}
+
+type piThinkingGuardMeta struct {
+	State             string `json:"state"`
+	Reason            string `json:"reason"`
+	Mode              string `json:"mode"`
+	FromThinkingLevel string `json:"fromThinkingLevel"`
+	ToThinkingLevel   string `json:"toThinkingLevel"`
+	RepeatCount       int    `json:"repeatCount"`
+	PatternChars      int    `json:"patternChars"`
+	ThinkingChars     int    `json:"thinkingChars"`
 }
 
 // piVerdict is the answer the managed extension parses.
@@ -78,6 +94,12 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piCompactionFailureStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeCompactionFailure(request.StatusText)
+		}
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piThinkingGuardStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observeThinkingGuard(request.StatusText)
 		}
 		return
 	}

@@ -62,6 +62,11 @@ const serviceFeatureLocalModelUnavailable = "local_model_unavailable"
 // execution_failed to it instead.
 const serviceFeatureModelGatewayUnavailable = "model_gateway_unavailable"
 
+// serviceFeatureThinkingTruncated in runner.welcome's service_features says
+// the Agent Service accepts the thinking_truncated Run failure code. An older
+// service rejects the frame, so the Daemon reports execution_failed instead.
+const serviceFeatureThinkingTruncated = "thinking_truncated"
+
 // serviceFeatureRuntimeFailureDetail in runner.welcome's service_features says
 // the Agent Service accepts the optional detail property on
 // RuntimeExecutionFailure. Older services reject unknown properties on that

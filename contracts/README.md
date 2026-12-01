@@ -119,14 +119,17 @@ Progress and outcomes travel back only as snapshots:
    features); otherwise the Daemon strips it. `[]` means localmodels found no
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
-   `model_gateway_unavailable`, `dynamic_reasoning_efforts`, and
+   `model_gateway_unavailable`, `thinking_truncated`,
+   `dynamic_reasoning_efforts`, and
    `antigravity_usage_provider` to every Computer that receives the field: a
    Daemon ignores a feature it does not know, one that knows
    `local_model_unavailable` reports a Pi Run whose local model it could not
    load with that Run failure code instead of `model_unavailable`, one that
    knows `model_gateway_unavailable` reports a Run whose local model gateway it
    could not start or reach with `model_gateway_unavailable` instead of
-   `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
+   `execution_failed`, one that knows `thinking_truncated` reports a Run whose
+   model exhausted its output limit or looped inside reasoning without visible
+   output as `thinking_truncated` instead of `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
    model-advertised reasoning efforts beyond the legacy 7-value set in
    `runner.runtime_diagnostics` (and `ModelSourceStatus`) after filtering
    `runner.hello` to legacy values for older Agent Services, and one that knows

@@ -156,6 +156,8 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
     "Couldn't start its local model. Check Settings › Models.",
   failureContextTooLong:
     "This chat is too long for the model. Start a new chat.",
+  failureThinkingTruncated:
+    "Its thinking hit the limit or looped without answering. Try a lower thinking level or retry.",
   failureModelServiceError:
     "The model service had an error. Try again shortly.",
   failureTimeout: "It took too long. Try smaller steps.",

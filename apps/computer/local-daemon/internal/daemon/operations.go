@@ -108,7 +108,8 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		"error", receiptReason(redact.Text(result.Error)))
 	includeDetail := d.runtimeFailureDetail.Load()
 	antigravityProvider := d.antigravityUsageProvider.Load()
-	payload := terminalPayloadFor(spec, result, includeDetail, antigravityProvider)
+	allowThinkingTruncated := d.thinkingTruncated.Load()
+	payload := terminalPayloadForFeatures(spec, result, includeDetail, antigravityProvider, allowThinkingTruncated)
 	if terminalType == protocol.EventOperationCancelled {
 		payload = terminalWithUsage(map[string]any{"reason": reason}, spec, result, antigravityProvider)
 	}
@@ -123,7 +124,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 	}
 	terminal, err := d.ledger.Complete(context.WithoutCancel(ctx), operationIdentity(command), terminal)
 	if errors.Is(err, ErrLedgerCapacity) {
-		terminal = withOperationIdentity(protocol.Event{Type: protocol.EventOperationFailed, SentAt: time.Now().UTC(), Payload: terminalPayloadFor(spec, provider.Result{Status: "failed", Error: "Operation terminal result exceeds its reserved capacity"}, includeDetail, antigravityProvider)}, command)
+		terminal = withOperationIdentity(protocol.Event{Type: protocol.EventOperationFailed, SentAt: time.Now().UTC(), Payload: terminalPayloadForFeatures(spec, provider.Result{Status: "failed", Error: "Operation terminal result exceeds its reserved capacity"}, includeDetail, antigravityProvider, allowThinkingTruncated)}, command)
 		terminal, err = d.ledger.Complete(context.WithoutCancel(ctx), operationIdentity(command), terminal)
 	}
 	if err != nil {
@@ -303,11 +304,18 @@ func operationIdentity(command protocol.Command) OperationIdentity {
 }
 
 func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, includeDetail, antigravityProvider bool) json.RawMessage {
+	return terminalPayloadForFeatures(spec, result, includeDetail, antigravityProvider, false)
+}
+
+func terminalPayloadForFeatures(spec provider.OperationSpec, result provider.Result, includeDetail, antigravityProvider, allowThinkingTruncated bool) json.RawMessage {
 	if result.CleanupUnconfirmed {
 		return terminalWithUsage(map[string]any{"code": cleanupUnconfirmedCode, "message": cleanupUnconfirmedMessage, "retryable": false}, spec, result, antigravityProvider)
 	}
 	if result.Status != "completed" {
 		failure := provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics)
+		if !allowThinkingTruncated && failure.Code == "thinking_truncated" {
+			failure.Code = "execution_failed"
+		}
 		if includeDetail {
 			failure.Detail = provider.FormatFailureDetail(result.PublicDetail, result.Diagnostics)
 		}
