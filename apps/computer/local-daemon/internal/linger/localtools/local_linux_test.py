@@ -974,6 +974,19 @@ class LocalLinuxParityTests(unittest.TestCase):
             )
             self.assertEqual(self.mod.outcome, "failed")
 
+        # If focus settles right between loop exit and the final active_window() check, succeed cleanly.
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "_window_exists", return_value=True), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "active_window", side_effect=["1002", "1002", "1001"]), \
+             mock.patch.object(self.mod, "FOCUS_SETTLE_TIMEOUT", 0.0), \
+             mock.patch.object(self.mod, "FOCUS_SETTLE_POLL", 0.0), \
+             mock.patch.object(self.mod.subprocess, "run") as run_mock:
+            out = self.mod.native_action("focus-window", ["1001"])
+            self.assertEqual(out, b"1001")
+            self.assertEqual(self.mod.outcome, "confirmed")
+            run_mock.assert_called_once()
+
         # If xdotool windowactivate itself fails, outcome stays "unknown".
         self.mod.outcome = "unsupported"
         with mock.patch.object(self.mod, "_window_exists", return_value=True), \
@@ -1096,6 +1109,28 @@ class LocalLinuxParityTests(unittest.TestCase):
             walked, truncated = self.mod.tree(file_chooser)
         self.assertTrue(truncated)
         self.assertEqual(walked, [file_chooser])
+
+        # _iter_children stops on deadline even when getChildAtIndex raises on every index.
+        clock = [200.0]
+
+        class _AlwaysTimeoutContainer(_FakeAtspiNode):
+            def __init__(self):
+                super().__init__("panel", "Stalled", path="/stalled", states=showing_states, app=app)
+                self.childCount = 50
+                self.attempts = 0
+
+            def getChildAtIndex(self, _idx):
+                self.attempts += 1
+                clock[0] += 2.5
+                raise RuntimeError("atspi_error: timeout from dbind (1)")
+
+        stalled = _AlwaysTimeoutContainer()
+        with mock.patch.object(self.mod, "pyatspi", _RetryPyatspi, create=True), \
+             mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: clock[0]):
+            walked, truncated = self.mod.tree(stalled)
+        self.assertTrue(truncated)
+        self.assertEqual(walked, [stalled])
+        self.assertLessEqual(stalled.attempts, 3)
 
     def test_apps_allowlist_and_chromium_fallback(self):
         for app in ("gnome-calculator", "chromium", "chromium-browser", "google-chrome", "eog", "evince", "gedit", "mousepad", "thunar", "nautilus"):

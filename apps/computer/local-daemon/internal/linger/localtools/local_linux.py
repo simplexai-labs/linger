@@ -98,9 +98,12 @@ def _configure_atspi_timeout():
         pass
 
 
-def _iter_children(node, limit=None):
-    """Yield children of an AT-SPI node without bulk-fetching huge tables and
-    skipping individual vanished or transiently failing children."""
+def _iter_children(node, limit=None, deadline=None):
+    """Yield children of an AT-SPI node without bulk-fetching huge tables,
+    skipping individual vanished or transiently failing children and honoring
+    any wall-clock walk deadline."""
+    if deadline is not None and time.monotonic() >= deadline:
+        return
     if hasattr(node, "getChildAtIndex") and hasattr(node, "childCount"):
         try:
             count = int(node.childCount)
@@ -110,6 +113,8 @@ def _iter_children(node, limit=None):
             return
         stop = min(count, limit) if limit is not None else count
         for idx in range(stop):
+            if deadline is not None and time.monotonic() >= deadline:
+                return
             try:
                 child = node.getChildAtIndex(idx)
             except Exception:
@@ -123,6 +128,8 @@ def _iter_children(node, limit=None):
     except Exception:
         return
     while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            return
         if limit is not None and emitted >= limit:
             break
         try:
@@ -205,11 +212,13 @@ def tree(root):
         if role in LARGE_CONTAINER_ROLES and child_count > LARGE_CONTAINER_CHILD_CAP:
             child_limit = LARGE_CONTAINER_CHILD_CAP
             cut = True
-        for child in _iter_children(node, limit=child_limit):
+        for child in _iter_children(node, limit=child_limit, deadline=deadline):
             if len(result) >= NODE_CAP or time.monotonic() >= deadline:
                 cut = True
                 return
             walk(child, depth + 1)
+        if time.monotonic() >= deadline:
+            cut = True
     walk(root, 0)
     return result, cut
 
@@ -1508,13 +1517,15 @@ def focus_x11_window(wid_str, expected_pid_str=""):
         if time.monotonic() >= deadline:
             break
         time.sleep(FOCUS_SETTLE_POLL)
+    current = active_window()
+    if current == wid_clean:
+        return wid_clean.encode()
     # xdotool windowactivate completed and X11 reported the resulting active
     # window, so the outcome is known (for example, a modal dialog blocked the
     # parent window from taking focus). Mark status as failed rather than
     # unknown so the Operation is not permanently write-latched.
     with stage:
         outcome = "failed"
-    current = active_window()
     if current:
         title = _window_title(current)
         detail = f'window_id {current} "{title}"' if title else f"window_id {current}"

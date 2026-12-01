@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -149,7 +151,11 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 		return nil, err
 	}
 	if _, err = linuxAction(ctx, client, "probe"); err != nil {
-		return nil, err
+		cleanup := client.close()
+		if cleanup == nil {
+			op.linux = nil
+		}
+		return nil, errors.Join(err, cleanup)
 	}
 	return client, nil
 }
@@ -166,6 +172,55 @@ func isReadOnlyLinuxAction(command string, args ...string) bool {
 		return request.Kind == "state" || request.Kind == "observe"
 	}
 	return false
+}
+
+func isLinuxPipeDisconnect(client *mcpClient, err error) bool {
+	return (client != nil && client.closed()) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
+// stripOutcomeUnknown removes errOutcomeUnknown from read-only transport
+// errors so a failed read never latches write-blocking on the Operation or
+// action journal, while preserving all other sentinels (such as
+// mcpproxy.ErrCleanupUnconfirmed or context cancellation) and error details.
+func stripOutcomeUnknown(err error) error {
+	if err == nil || !errors.Is(err, errOutcomeUnknown) {
+		return err
+	}
+	if err == errOutcomeUnknown {
+		return errors.New("native Linux read failed")
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, sub := range multi.Unwrap() {
+			if sub == nil || sub == errOutcomeUnknown {
+				continue
+			}
+			if cleaned := stripOutcomeUnknown(sub); cleaned != nil {
+				kept = append(kept, cleaned)
+			}
+		}
+		if len(kept) > 0 {
+			return errors.Join(kept...)
+		}
+		return errors.New("native Linux read failed")
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil && errors.Is(wrapped, errOutcomeUnknown) {
+		cleaned := stripOutcomeUnknown(wrapped)
+		if errors.Is(err, mcpproxy.ErrCleanupUnconfirmed) && !errors.Is(cleaned, mcpproxy.ErrCleanupUnconfirmed) {
+			return errors.Join(mcpproxy.ErrCleanupUnconfirmed, cleaned)
+		}
+		return cleaned
+	}
+	msg := strings.TrimSpace(strings.ReplaceAll(err.Error(), errOutcomeUnknown.Error(), ""))
+	if msg == "" {
+		msg = "native Linux read failed"
+	}
+	return errors.New(msg)
 }
 
 func (op *operation) closeExitedLinux(dead *mcpClient) {
@@ -187,7 +242,7 @@ func linuxAction(ctx context.Context, client *mcpClient, command string, args ..
 	readOnly := isReadOnlyLinuxAction(command, args...)
 	failure := func(err error) ([]byte, error) {
 		if readOnly {
-			return nil, err
+			return nil, stripOutcomeUnknown(err)
 		}
 		return nil, fmt.Errorf("%w: %v", errOutcomeUnknown, err) //nolint:errorlint // the input may have run; the call classifies as an unknown outcome only
 	}
@@ -246,19 +301,19 @@ func (l *localLinuxLease) Action(command string, args ...string) ([]byte, error)
 	if readOnly && l.op != nil && (l.client == nil || l.client.closed()) {
 		client, err := l.op.ensureLinux(l.ctx)
 		if err != nil {
-			return nil, err
+			return nil, stripOutcomeUnknown(err)
 		}
 		l.client = client
 	}
 	data, err := linuxAction(l.ctx, l.client, command, args...)
-	if err != nil && readOnly && l.op != nil && (errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrUnexpectedEOF)) {
+	if err != nil && readOnly && l.op != nil && isLinuxPipeDisconnect(l.client, err) {
 		// A persistent helper that exited mid-lease (e.g. after a restart
 		// receipt or accessibility bus reset) must not poison subsequent
 		// read-only observation steps on the same lease.
 		l.op.closeExitedLinux(l.client)
 		client, ensureErr := l.op.ensureLinux(l.ctx)
 		if ensureErr != nil {
-			return nil, errors.Join(err, ensureErr)
+			return nil, stripOutcomeUnknown(errors.Join(err, ensureErr))
 		}
 		l.client = client
 		return linuxAction(l.ctx, l.client, command, args...)

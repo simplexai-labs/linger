@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1714,4 +1715,155 @@ func TestLinuxFocusWindowModalBlockedDoesNotLatchUnknown(t *testing.T) {
 	if typeErr != nil || parseToolResult(t, rawType).IsError {
 		t.Fatalf("type_text after modal-blocked focus_window failed: %s %v", rawType, typeErr)
 	}
+}
+
+func newBrokenOSPipeLinuxClientForTest(t *testing.T, closeWriterInstead bool) *mcpClient {
+	t.Helper()
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		t.Fatal(err)
+	}
+	// Keep stdoutW open until stop() so client.done is NOT yet closed when the
+	// first write runs, reproducing the production *os.File EPIPE / os.ErrClosed race.
+	if closeWriterInstead {
+		_ = stdinW.Close()
+	} else {
+		_ = stdinR.Close()
+	}
+	exited := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+			_ = stdoutW.Close()
+			close(exited)
+		})
+	}
+	client := &mcpClient{
+		pending:   map[uint64]chan rpcReply{},
+		stdin:     stdinW,
+		stdout:    stdoutR,
+		writeSlot: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		exited:    exited,
+		stop:      stop,
+	}
+	go client.read()
+	t.Cleanup(func() {
+		_ = client.close()
+		_ = stdoutR.Close()
+	})
+	return client
+}
+
+func TestLinuxMidLeaseRealOSPipeRespawnAndReadOnlyNoUnknownLeak(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return true }
+	t.Cleanup(func() { linuxHost = prevHost })
+	shortenForTest(t, &inputPause, time.Millisecond)
+
+	for _, tc := range []struct {
+		name               string
+		closeWriterInstead bool
+	}{
+		{name: "real-os-pipe-epipe", closeWriterInstead: false},
+		{name: "real-os-pipe-os-errclosed", closeWriterInstead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := New(Options{StateDirectory: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if manager.journal == nil {
+				manager.journal, err = openJournal(t.TempDir() + "/action.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			broken := newBrokenOSPipeLinuxClientForTest(t, tc.closeWriterInstead)
+			live := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+				if cmd == "active-window" {
+					return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+				}
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			})
+			manager.idleLinux = &pooledLinuxClient{client: live}
+			op := &operation{
+				manager:  manager,
+				ctx:      context.Background(),
+				label:    tc.name,
+				spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+				identity: mcpproxy.OperationIdentity{OperationID: "op-" + tc.name},
+				linux:    broken,
+			}
+			if _, callErr := op.linuxComputerCall(t.Context(), "screenshot", json.RawMessage(`{}`)); callErr != nil {
+				t.Fatalf("read-only screenshot failed to respawn on %s: %v", tc.name, callErr)
+			}
+			if op.linux != live {
+				t.Fatalf("expected op.linux to advance to live replacement on %s", tc.name)
+			}
+			if op.unknown || manager.journal.blocked() {
+				t.Fatalf("%s respawn must not mark operation unknown or block journal", tc.name)
+			}
+		})
+	}
+
+	t.Run("failed-readonly-checkwindow-respawn-never-latches-unknown", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		broken := newBrokenOSPipeLinuxClientForTest(t, false)
+		// Replacement helper also drops immediately during read-only active-window check.
+		alsoDrops := newPipeLinuxClientForTest(t, func(_ string, _ []string) (map[string]any, bool, bool) {
+			return nil, true, true
+		})
+		manager.idleLinux = &pooledLinuxClient{client: alsoDrops}
+		op := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "readonly-checkwindow-fail",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-readonly-checkwindow"},
+			linux:       broken,
+			linuxWindow: []byte("4194330"),
+		}
+		_, callErr := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"never sent"}`))
+		if callErr == nil {
+			t.Fatal("expected checkWindow failure when both helpers drop")
+		}
+		if errors.Is(callErr, errOutcomeUnknown) {
+			t.Fatalf("read-only checkWindow failure leaked errOutcomeUnknown: %v", callErr)
+		}
+		if op.unknown || manager.journal.blocked() {
+			t.Fatal("failed read-only checkWindow before any input must not latch op.unknown or block journal")
+		}
+	})
+
+	t.Run("stripOutcomeUnknown-preserves-cleanup-unconfirmed-and-underlying-sentinels", func(t *testing.T) {
+		joined := errors.Join(errOutcomeUnknown, mcpproxy.ErrCleanupUnconfirmed, io.ErrUnexpectedEOF)
+		cleaned := stripOutcomeUnknown(joined)
+		if errors.Is(cleaned, errOutcomeUnknown) {
+			t.Fatalf("errOutcomeUnknown was not stripped: %v", cleaned)
+		}
+		if !errors.Is(cleaned, mcpproxy.ErrCleanupUnconfirmed) {
+			t.Fatalf("mcpproxy.ErrCleanupUnconfirmed was lost: %v", cleaned)
+		}
+		if !errors.Is(cleaned, io.ErrUnexpectedEOF) {
+			t.Fatalf("io.ErrUnexpectedEOF was lost: %v", cleaned)
+		}
+	})
 }
