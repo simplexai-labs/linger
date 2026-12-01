@@ -471,7 +471,7 @@ func runToolFixture(mode string) {
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "[3] AXButton Save"}}, "structuredContent": map[string]string{"snapshot_id": "s00000002"}}
 					case a["since"] == "latest", a["include_screenshot"] == false:
 						result = map[string]any{"content": []any{}, "structuredContent": map[string]string{"degraded_reason": "ax_window_unresolved"}}
-					case a["display_only"] == true && a["include_accessibility_tree"] == false:
+					case a["include_accessibility_tree"] == false && (a["display_only"] == true || a["include_screenshot"] != false):
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "window metadata"}, map[string]string{"type": "image", "mimeType": "image/png", "data": "after"}}}
 					default:
 						os.Exit(29)

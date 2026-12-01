@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -2834,5 +2835,233 @@ func TestMacUnfilteredListWindowsMergesLayer3AndFocusedWindowSurfacesNewPanel(t 
 	_, topKnown, err := cFocus.focusedWindow(t.Context(), 50.0)
 	if err != nil || topKnown == nil || topKnown.WindowID != 100 {
 		t.Fatalf("expected already-known Layer-3 panel 301 not to hijack window 100, got top=%+v err=%v", topKnown, err)
+	}
+}
+
+func TestSetValueCoercesNumericAndBoolValuesToString(t *testing.T) {
+	c := &cuaSession{}
+	for _, tc := range []struct {
+		name string
+		raw  any
+		want any
+	}{
+		{"int-like float", float64(150), "150"},
+		{"decimal float", float64(0.75), "0.75"},
+		{"bool true", true, "true"},
+		{"bool false", false, "false"},
+		{"string unchanged", "already", "already"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"pid": float64(42), "window_id": float64(7), "element_token": "s01:6", "value": tc.raw}
+			if _, _, err := c.prepareInput(t.Context(), "set_value", args, false, nil); err != nil {
+				t.Fatalf("prepareInput failed: %v", err)
+			}
+			if args["value"] != tc.want {
+				t.Fatalf("prepareInput coerced value = %#v (%T), want %#v", args["value"], args["value"], tc.want)
+			}
+		})
+	}
+}
+
+func TestMacUnresolvedAXScreenshotRegistrationOpenPanelAndOffscreenBringToFront(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS unresolved-AX, open-panel, and off-screen bring_to_front behavior is darwin-only")
+	}
+
+	// 1. isTruncatedMacSheetRead matches standalone truncated Open/Save panels by AX id.
+	openPanelTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12729 pid=28317 elements=182 snapshot_id=s01\n- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	savePanelTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12730 pid=28317 elements=182 snapshot_id=s02\n- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	plainDocTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12731 pid=28317 elements=182 snapshot_id=s03\n- [0] AXWindow \"Notes\" [id=main-window actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	if !isTruncatedMacSheetRead(openPanelTruncated) || !isTruncatedMacSheetRead(savePanelTruncated) {
+		t.Fatal("expected truncated standalone open-panel and save-panel reads to match isTruncatedMacSheetRead")
+	}
+	if isTruncatedMacSheetRead(plainDocTruncated) {
+		t.Fatal("ordinary truncated window must not match isTruncatedMacSheetRead")
+	}
+
+	// 2. Live driver pipe verifying:
+	//    (a) explicit include_screenshot:true read hitting ax_window_unresolved registers pixel frame via include_accessibility_tree:false (no display_only)
+	//    (b) needsFocus returns true for pixel clicks on ax_window_unresolved windows
+	//    (c) click refused with off_space_or_ax_unresolved escalates to foreground when on-screen and holdsFocus
+	//    (d) resolveWindowID skips off-screen windows so bring_to_front({pid}) never injects an off-screen window_id
+	//    (e) finishInput emits structured _meta.window_offscreen:true for known off-screen windows
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	type rec struct {
+		name string
+		args map[string]any
+	}
+	var mu sync.Mutex
+	var calls []rec
+	allOffscreen := false
+	axResolved := false
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			mu.Lock()
+			calls = append(calls, rec{name: req.Params.Name, args: maps.Clone(req.Params.Arguments)})
+			off := allOffscreen
+			resolved := axResolved
+			mu.Unlock()
+			var reply any
+			switch req.Params.Name {
+			case "get_window_state":
+				if req.Params.Arguments["include_accessibility_tree"] == false {
+					reply = map[string]any{
+						"content": []map[string]string{
+							{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+							{"type": "text", "text": "window_id=13033 pid=42 size=288x124"},
+						},
+						"structuredContent": map[string]any{
+							"window_bounds": map[string]any{"x": 100, "y": 100, "width": 288, "height": 124},
+						},
+					}
+				} else if resolved {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=13033 pid=42 elements=2 snapshot_id=s05\n- [0] AXWindow \"Go to Date\""}},
+						"structuredContent": map[string]any{"snapshot_id": "s05"},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{
+							{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+							{"type": "text", "text": "window_id=13033 pid=42 size=288x124 elements=0"},
+						},
+						"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+					}
+				}
+			case "list_windows":
+				if off {
+					reply = map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"window_id": 12802, "pid": 42, "app_name": "TextEdit", "title": "Open", "layer": 0, "is_on_screen": false, "z_index": 10},
+							},
+						},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"window_id": 13033, "pid": 42, "app_name": "Calendar", "title": "", "layer": 0, "is_on_screen": true, "z_index": 406},
+							},
+						},
+					}
+				}
+			case "click":
+				if req.Params.Arguments["delivery_mode"] != "foreground" {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "window 13033 is not among AXWindows"}},
+						"structuredContent": map[string]any{"code": "off_space_or_ax_unresolved", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "Clicked unresolved window in foreground"}},
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	origPanels := modalPanels
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	t.Cleanup(func() { modalPanels = origPanels })
+
+	selfPID := os.Getpid()
+	c := &cuaSession{
+		op:           &operation{manager: &Manager{}},
+		client:       client,
+		label:        "s",
+		started:      true,
+		desktopCheck: func() error { return nil },
+	}
+	stubFront(t, 42)
+
+	// (a) Explicit include_screenshot:true read on ax_window_unresolved triggers screenshot-only registration read.
+	initial := json.RawMessage(`{"content":[{"type":"image","mimeType":"image/png","data":"` + visualFixturePNG + `"},{"type":"text","text":"window_id=13033 pid=42 size=288x124 elements=0"}],"structuredContent":{"degraded_reason":"ax_window_unresolved"}}`)
+	readArgs := map[string]any{"pid": 42.0, "window_id": 13033.0, "include_screenshot": true, "session": "s"}
+	regResult, err := c.rereadWindow(t.Context(), "get_window_state", readArgs, initial, nil, nil, nil, false)
+	if err != nil || failed(regResult) || !strings.Contains(string(regResult), "window_id=13033 pid=42 size=288x124") {
+		t.Fatalf("expected screenshot-only registration result, res=%s err=%v", regResult, err)
+	}
+	if !c.isWindowAXUnresolved(13033.0) {
+		t.Fatal("expected window 13033 to be tracked as axUnresolved")
+	}
+	mu.Lock()
+	if len(calls) != 1 || calls[0].name != "get_window_state" || calls[0].args["include_accessibility_tree"] != false || calls[0].args["display_only"] != nil {
+		mu.Unlock()
+		t.Fatalf("expected single screenshot-only registration call without display_only, got %+v", calls)
+	}
+	calls = nil
+	mu.Unlock()
+
+	// (b) needsFocus returns true for pixel clicks on axUnresolved window 13033, false for unrelated window 999.
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":13033,"x":100,"y":55}`, selfPID))) {
+		t.Fatal("expected needsFocus=true for pixel click on axUnresolved window 13033")
+	}
+	if c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":999,"x":100,"y":55}`, selfPID))) {
+		t.Fatal("expected needsFocus=false for pixel click on normal window 999")
+	}
+
+	// (c) Background click refused with off_space_or_ax_unresolved escalates to foreground when on-screen and holding focus.
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+	clickRes, activated, _, clickErr := c.sendInputDetailed(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 13033.0, "x": 100.0, "y": 55.0, "session": "s"}, false, false)
+	if clickErr != nil || failed(clickRes) || !activated || !strings.Contains(string(clickRes), "Clicked unresolved window in foreground") {
+		t.Fatalf("expected foreground escalation on off_space_or_ax_unresolved, activated=%v res=%s err=%v", activated, clickRes, clickErr)
+	}
+	// Known off-screen window must NOT escalate to foreground.
+	c.recordOffscreenWindows(map[uint32]bool{13033: true})
+	offClickRes, offActivated, _, offClickErr := c.sendInputDetailed(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 13033.0, "x": 100.0, "y": 55.0, "session": "s"}, false, false)
+	if offClickErr != nil || !failed(offClickRes) || offActivated {
+		t.Fatalf("off-screen window must not escalate to foreground: activated=%v res=%s err=%v", offActivated, offClickRes, offClickErr)
+	}
+
+	// (e) finishInput emits structured _meta.window_offscreen=true alongside warning note.
+	finOut, finErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 42.0, "window_id": 13033.0, "include_accessibility_tree": false}, false, false, "", regResult, nil)
+	if finErr != nil || !strings.Contains(string(finOut), `"window_offscreen":true`) {
+		t.Fatalf("expected _meta.window_offscreen:true on off-screen window read, got %s err=%v", finOut, finErr)
+	}
+	c.recordOffscreenWindows(map[uint32]bool{13033: false})
+
+	// Once AX resolves on a subsequent read, axUnresolved is cleared.
+	mu.Lock()
+	axResolved = true
+	mu.Unlock()
+	cleanRes := json.RawMessage(`{"content":[{"type":"text","text":"window_id=13033 pid=42 elements=2 snapshot_id=s05"}],"structuredContent":{"snapshot_id":"s05"}}`)
+	if _, err := c.rereadWindow(t.Context(), "get_window_state", map[string]any{"pid": 42.0, "window_id": 13033.0, "session": "s"}, cleanRes, nil, nil, nil, false); err != nil {
+		t.Fatalf("rereadWindow clean failed: %v", err)
+	}
+	if c.isWindowAXUnresolved(13033.0) {
+		t.Fatal("expected axUnresolved to clear after resolved AX read")
+	}
+
+	// (d) resolveWindowID omits off-screen window_id so bring_to_front({pid}) never injects an off-screen ghost window.
+	mu.Lock()
+	allOffscreen = true
+	mu.Unlock()
+	c.named = map[int]float64{42: 12802}
+	if wid, ok := c.resolveWindowID(t.Context(), 42.0, true); ok || wid != 0 {
+		t.Fatalf("resolveWindowID must not inject off-screen window_id, got wid=%v ok=%v", wid, ok)
 	}
 }

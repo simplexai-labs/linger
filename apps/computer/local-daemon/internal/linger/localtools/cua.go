@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -77,6 +78,10 @@ type cuaSession struct {
 	// offscreen tracks window_ids last reported as is_on_screen=false on macOS
 	// so get_window_state can warn when reading a hidden ghost window.
 	offscreen map[uint32]bool
+	// axUnresolved tracks macOS window_ids whose Accessibility surface could not
+	// be resolved (ax_window_unresolved), so pixel clicks hold focus and can
+	// safely escalate on off_space_or_ax_unresolved refusals.
+	axUnresolved map[uint32]bool
 	// coordScales maps "<pid>:<window_id>" to the scale factor converting
 	// delivered logical screenshot coordinates back to cua-driver physical pixels.
 	coordScales map[string]windowCoordScale
@@ -849,6 +854,11 @@ func (c *cuaSession) needsFocus(ctx context.Context, name string, args json.RawM
 	if modifiers, _ := arguments["modifier"].([]any); len(modifiers) > 0 || foregroundInput(name, arguments) {
 		return true
 	}
+	if name == "click" && arguments["x"] != nil && c.isWindowAXUnresolved(arguments["window_id"]) {
+		// On-screen windows with unresolved AX surfaces refuse background pixel
+		// clicks and may upgrade to foreground delivery in sendInputDetailed.
+		return true
+	}
 	pid, _ := arguments["pid"].(float64)
 	if token, ok := arguments["element_token"].(string); ok {
 		if name == "click" && (c.isMenuBarToken(token) || c.isOverlayEditableToken(token)) {
@@ -974,6 +984,16 @@ func (c *cuaSession) claimAgentChromeInput(ctx context.Context, name string, arg
 // textRead a macOS window read the Computer turned into text.
 func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments map[string]any, agentChrome bool, scriptTarget map[string]any) (appKeys, textRead bool, err error) {
 	modifiedClick(name, arguments)
+	if name == "set_value" {
+		switch v := arguments["value"].(type) {
+		case float64:
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				arguments["value"] = strconv.FormatFloat(v, 'f', -1, 64)
+			}
+		case bool:
+			arguments["value"] = strconv.FormatBool(v)
+		}
+	}
 	if name == "run_script" && agentChrome && scriptTarget != nil {
 		if err := c.startSession(ctx, "auto"); err != nil {
 			return false, false, err
@@ -1174,7 +1194,7 @@ func (c *cuaSession) resolveWindowID(ctx context.Context, pid any, preferNamedIf
 	if preferNamedIfUnfocused && !hasFocus && namedOnScreen {
 		return named, true
 	}
-	if top != nil && top.WindowID > 0 {
+	if top != nil && top.WindowID > 0 && top.IsOnScreen {
 		return top.WindowID, true
 	}
 	if namedOnScreen {
@@ -1277,6 +1297,21 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 		// rename fields (e.g. Finder's ShrinkToFit Text Field) sit outside the
 		// target AXWindow bounds, so cua-driver refuses background clicks before
 		// sending anything. Bring the app forward and retry in foreground mode.
+		arguments["delivery_mode"] = "foreground"
+		focusStarted := time.Now()
+		focusErr := c.focusApp(ctx, name, arguments)
+		focusMs += time.Since(focusStarted).Milliseconds()
+		if focusErr != nil {
+			return nil, false, focusMs, focusErr
+		}
+		activatedForeground = true
+		result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	}
+	if err == nil && runtime.GOOS == "darwin" && (name == "click" || name == "double_click") && arguments["delivery_mode"] != "foreground" && !agentChrome && holdsFocus(ctx) && arguments["x"] != nil && isAXUnresolvedBackgroundRefusal(result) && !c.isWindowOffscreen(arguments["window_id"]) {
+		// On-screen macOS overlays/popovers without an AXWindow node refuse
+		// background pixel clicks before sending anything. Front the app
+		// (honoring COMPUTER_USER_TOOK_OVER and on-screen checks) and retry
+		// in foreground mode.
 		arguments["delivery_mode"] = "foreground"
 		focusStarted := time.Now()
 		focusErr := c.focusApp(ctx, name, arguments)
@@ -1453,6 +1488,12 @@ func isIdempotentSetValueResult(result json.RawMessage) bool {
 	return false
 }
 
+func containsMacFilePanel(text string) bool {
+	return strings.Contains(text, "AXSheet") ||
+		strings.Contains(text, "id=open-panel") ||
+		strings.Contains(text, "id=save-panel")
+}
+
 func isTruncatedMacSheetRead(result json.RawMessage) bool {
 	var state struct {
 		IsError bool `json:"isError"`
@@ -1472,11 +1513,11 @@ func isTruncatedMacSheetRead(result json.RawMessage) bool {
 	if !state.Structured.Truncated && state.Structured.Degraded == "" {
 		return false
 	}
-	if strings.Contains(state.Structured.Tree, "AXSheet") {
+	if containsMacFilePanel(state.Structured.Tree) {
 		return true
 	}
 	for _, part := range state.Content {
-		if part.Type == "text" && strings.Contains(part.Text, "AXSheet") {
+		if part.Type == "text" && containsMacFilePanel(part.Text) {
 			return true
 		}
 	}
@@ -1501,6 +1542,20 @@ func resultTextContains(result json.RawMessage, needle string) bool {
 		Content []json.RawMessage `json:"content"`
 	}
 	return json.Unmarshal(result, &reply) == nil && rawContentContains(reply.Content, needle)
+}
+
+func isAXUnresolvedBackgroundRefusal(result json.RawMessage) bool {
+	if !failed(result) {
+		return false
+	}
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil {
+		return false
+	}
+	if reply.Structured.Effect != "" && reply.Structured.Effect != "refused" {
+		return false
+	}
+	return reply.Structured.Code == "off_space_or_ax_unresolved" || reply.Structured.Error.Code == "off_space_or_ax_unresolved"
 }
 
 func isMenuBarOutsideWindowError(result json.RawMessage) bool {
@@ -1643,8 +1698,47 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 			}
 		}
 		if read.Structured.Degraded != "" {
+			if runtime.GOOS == "darwin" && read.Structured.Degraded == "ax_window_unresolved" {
+				c.setWindowAXUnresolved(arguments["window_id"], true)
+			}
 			delete(arguments, "include_screenshot")
+			if runtime.GOOS == "darwin" {
+				// Register the pixel frame via screenshot-only read so
+				// cua-driver does not return another observation-only AX error.
+				arguments["include_accessibility_tree"] = false
+				delete(arguments, "tree_format")
+				delete(arguments, "since")
+				delete(arguments, "max_depth")
+				delete(arguments, "max_elements")
+				delete(arguments, "query")
+			}
 			result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
+		}
+	}
+	if err == nil && runtime.GOOS == "darwin" && name == "get_window_state" && arguments["include_accessibility_tree"] != false {
+		var check cuaResult
+		if json.Unmarshal(result, &check) == nil && !check.IsError {
+			if check.Structured.Degraded == "ax_window_unresolved" {
+				c.setWindowAXUnresolved(arguments["window_id"], true)
+				if !textRead && arguments["include_screenshot"] != false && arguments["display_only"] != true && arguments["window_id"] != nil && !c.isWindowOffscreen(arguments["window_id"]) {
+					// cua-driver marks ax_window_unresolved responses
+					// observation-only without registering a pixel frame, causing
+					// immediate click(x,y) calls to fail with "No screenshot of
+					// window X in this session". Register the pixel frame via a
+					// screenshot-only read.
+					regArgs := map[string]any{
+						"pid":                        arguments["pid"],
+						"window_id":                  arguments["window_id"],
+						"session":                    arguments["session"],
+						"include_accessibility_tree": false,
+					}
+					if reg, regErr := c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": regArgs}); regErr == nil && !failed(reg) {
+						result = reg
+					}
+				}
+			} else if check.Structured.Degraded == "" {
+				c.setWindowAXUnresolved(arguments["window_id"], false)
+			}
 		}
 	}
 	return result, err
@@ -1721,6 +1815,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			}
 		}
 		if runtime.GOOS == "darwin" && c.isWindowOffscreen(arguments["window_id"]) {
+			result = withWindowOffscreen(result)
 			result = withNote(result, fmt.Sprintf("WARNING: window %v is currently off-screen (hidden or minimized). Its accessibility tree may be empty and screenshot blank; call list_windows({}) to check visible windows.", arguments["window_id"]))
 		}
 	}
@@ -2014,7 +2109,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		if allBackground {
 			p, okP := asFloat64(step["pid"])
-			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || (names[i] == "click" && (c.isMenuBarToken(step["element_token"]) || c.isOverlayEditableToken(step["element_token"]))) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
+			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || (names[i] == "click" && (c.isMenuBarToken(step["element_token"]) || c.isOverlayEditableToken(step["element_token"]) || (step["x"] != nil && c.isWindowAXUnresolved(step["window_id"])))) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
 				allBackground = false
 			} else {
 				batchTargetPID = int(p)
@@ -3892,6 +3987,23 @@ func withModalWindowIDs(result json.RawMessage, modalIDs []uint32) json.RawMessa
 	return encoded
 }
 
+// withWindowOffscreen attaches structured _meta.window_offscreen=true metadata
+// so runtime helpers evict stale off-screen window handles without parsing prose.
+func withWindowOffscreen(result json.RawMessage) json.RawMessage {
+	var reply map[string]any
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	meta, _ := reply["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["window_offscreen"] = true
+	reply["_meta"] = meta
+	encoded, _ := json.Marshal(reply)
+	return encoded
+}
+
 // failed reports whether a driver result is an error.
 func failed(result json.RawMessage) bool {
 	var reply struct {
@@ -4266,6 +4378,33 @@ func (c *cuaSession) isWindowOffscreen(windowID any) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.offscreen[uint32(wid)]
+}
+
+func (c *cuaSession) setWindowAXUnresolved(windowID any, unresolved bool) {
+	wid, ok := asFloat64(windowID)
+	if !ok || wid <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if unresolved {
+		if c.axUnresolved == nil {
+			c.axUnresolved = map[uint32]bool{}
+		}
+		c.axUnresolved[uint32(wid)] = true
+		return
+	}
+	delete(c.axUnresolved, uint32(wid))
+}
+
+func (c *cuaSession) isWindowAXUnresolved(windowID any) bool {
+	wid, ok := asFloat64(windowID)
+	if !ok || wid <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.axUnresolved[uint32(wid)]
 }
 
 func (c *cuaSession) setCoordScale(pid, windowID any, scale windowCoordScale) {
