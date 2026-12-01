@@ -45,6 +45,7 @@ export const computersMessages = defineMessages("computers", {
   systemSection: "System",
   manageLocalModels: "Manage local models",
   manageLocalModelsHint: "Download and load models that run on this computer",
+  systemTelemetry: "System telemetry",
   preventSleep: "Prevent sleep",
   preventSleepHint:
     "Keeps this computer awake for overnight Memory and Wiki tasks.",

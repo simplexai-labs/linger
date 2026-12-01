@@ -135,6 +135,7 @@ describe("Settings surfaces", () => {
       "Models",
       "Phones",
       "Voice",
+      "System",
       "Language",
     ]);
     expect(
@@ -224,6 +225,7 @@ describe("Settings surfaces", () => {
       "Models",
       "Phones",
       "Voice",
+      "System",
       "Language",
     ]);
     for (const link of links) {

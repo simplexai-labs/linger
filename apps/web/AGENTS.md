@@ -169,6 +169,19 @@ build:assets` to check the initial JS budget.
   the Computer to report it (the button's hint says so) before asking for a
   cloud key, so a Room opened before the Computer reconnects after a restart
   still starts local speech.
+- `src/features/system-telemetry`: Settings › System (`settings/system?computer=<id>`),
+  lazily loaded from `router.tsx`. Subscribes to TeamHub's on-demand 1 Hz SSE
+  stream (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/system-telemetry/stream`)
+  with a resource-identity-only effect (`tenantId`, `computerId`, `computerOnline`,
+  `paused`, retry nonce) backed by the shared `openEventStream` lifecycle, suspends
+  streaming when the tab is hidden, keeps a bounded 60-tick rolling history buffer,
+  classifies `LOCAL_COMPUTER_OFFLINE` (preserving the last snapshot dimmed with retry
+  recovery), `SYSTEM_TELEMETRY_UNSUPPORTED` (upgrade guidance), and
+  `SYSTEM_TELEMETRY_FORBIDDEN`, and renders the Magpie-inspired Pi Agent → Bifrost Pi →
+  Loaded Local Models optical routing stage, 24-tick hardware & bandwidth precision dials
+  (rendering `—` with `basis: "none"` for unavailable sensors), and collapsed-by-default
+  Request Waterfall, Dual-Track Oscilloscope + `/slots` KV rack, and What-If capacity
+  sandbox computed locally from snapshot `what_if` coefficients.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

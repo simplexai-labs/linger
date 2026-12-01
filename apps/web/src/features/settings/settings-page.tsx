@@ -1,4 +1,5 @@
 import {
+  Activity01Icon,
   AiChipIcon,
   LanguageSkillIcon,
   LaptopIcon,
@@ -57,6 +58,11 @@ export function SettingsLayout() {
             icon={<Icon icon={Mic01Icon} size={14} />}
             label={t(settingsMessages.voice)}
             to="voice"
+          />
+          <SettingsLink
+            icon={<Icon icon={Activity01Icon} size={14} />}
+            label={t(settingsMessages.system)}
+            to="system"
           />
           <SettingsLink
             icon={<Icon icon={LanguageSkillIcon} size={14} />}
