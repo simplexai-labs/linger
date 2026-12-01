@@ -4298,6 +4298,9 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 1000,
         },
+        opt_in_only: {
+          type: "boolean",
+        },
         disk_size_bytes: {
           $ref: "#/$defs/NonNegativeInteger",
         },

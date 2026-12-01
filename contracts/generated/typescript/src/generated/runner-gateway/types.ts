@@ -2341,6 +2341,7 @@ export interface LocalTtsModel {
   license: string;
   license_url: string;
   commercial_notice?: string;
+  opt_in_only?: boolean;
   disk_size_bytes: NonNegativeInteger;
   vram_estimate_bytes: NonNegativeInteger;
   ram_estimate_bytes: NonNegativeInteger;
