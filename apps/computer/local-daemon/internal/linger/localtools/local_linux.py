@@ -78,11 +78,11 @@ def watchdog(number):
 
 NODE_CAP, DEPTH_CAP = 1500, 30
 LARGE_CONTAINER_ROLES = frozenset(("table", "tree table", "tree", "list"))
-LARGE_CONTAINER_CHILD_CAP = 100
+LARGE_CONTAINER_CHILD_CAP = 20
 TOP_WINDOW_ROLES = ("frame", "dialog", "file chooser", "alert")
-ATSPI_TIMEOUT_MS = 2000
-ATSPI_STARTUP_TIMEOUT_MS = 15000
-TREE_WALK_BUDGET_SECONDS = 6.0
+ATSPI_TIMEOUT_MS = 1200
+ATSPI_STARTUP_TIMEOUT_MS = 3000
+TREE_WALK_BUDGET_SECONDS = 4.0
 
 
 def _configure_atspi_timeout():
@@ -150,11 +150,13 @@ def _safe_app_pid(app):
         return -1
 
 
-def _collect_atspi_windows(app):
+def _collect_atspi_windows(app, deadline=None):
     """Collect visible top-level windows/dialogs for app, tolerating transient
     errors on individual sibling children."""
     found = []
-    for w in _iter_children(app):
+    for w in _iter_children(app, deadline=deadline):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         try:
             if w.getRoleName() in TOP_WINDOW_ROLES and showing(w):
                 found.append(w)
@@ -163,13 +165,14 @@ def _collect_atspi_windows(app):
     return found
 
 
-def tree(root):
+def tree(root, deadline=None):
     """The window's shown nodes depth first, with the hidden ones that end a
     branch, and whether some were left out. The walk is bounded because each
     node costs a D-Bus call; a large web page still yields the browser toolbar
     and the top of the page."""
     result, seen, cut = [], set(), False
-    deadline = time.monotonic() + TREE_WALK_BUDGET_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + TREE_WALK_BUDGET_SECONDS
     def walk(node, depth):
         nonlocal cut
         if depth > 0 and time.monotonic() >= deadline:
@@ -329,25 +332,37 @@ def showing(node):
     return state.contains(pyatspi.STATE_SHOWING) and enabled(state)
 
 
-def focused(nodes):
+def _focused_info(node):
+    """Build focused control summary for a node already known to hold STATE_FOCUSED."""
+    try:
+        item = {"role": node.getRoleName(), "name": node.name}
+    except Exception:
+        return None
+    try:
+        text = node.queryText()
+        tail = text.getText(max(0, text.characterCount - 1500), -1)
+        # A document's final newline matters to the next edit; a
+        # terminal's trailing blank screen does not.
+        item["text_tail"] = tail.rstrip() if item["role"] == "terminal" else tail
+    except Exception:
+        pass
+    return item
+
+
+def focused(nodes, deadline=None):
     """The focused control and the end of its text, such as a field value or
     the last terminal output, so an input's effect reads back as text."""
     for node in nodes:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         try:
             if not node.getState().contains(pyatspi.STATE_FOCUSED):
                 continue
-            item = {"role": node.getRoleName(), "name": node.name}
         except Exception:
             continue
-        try:
-            text = node.queryText()
-            tail = text.getText(max(0, text.characterCount - 1500), -1)
-            # A document's final newline matters to the next edit; a
-            # terminal's trailing blank screen does not.
-            item["text_tail"] = tail.rstrip() if item["role"] == "terminal" else tail
-        except Exception:
-            pass
-        return item
+        item = _focused_info(node)
+        if item is not None:
+            return item
     return None
 
 
@@ -554,6 +569,15 @@ def whole_selection(node):
         return True
 
 
+def _try_whole_selection(node):
+    """Check whole_selection(node), treating transient AT-SPI timeouts as
+    unverified (False) instead of raising into an unknown replacement outcome."""
+    try:
+        return whole_selection(node)
+    except Exception:
+        return False
+
+
 def _atspi_frame_rect(frame):
     """Return (x, y, width, height) for an AT-SPI top-level frame, or None."""
     try:
@@ -755,19 +779,20 @@ def main(request):
         current_active = active_window()
         if current_active and _window_pid(current_active) == pid:
             active_win = current_active
+    read_deadline = time.monotonic() + TREE_WALK_BUDGET_SECONDS
     def _resolve_pid_windows(target_pid):
         matched_apps = [a for a in pyatspi.Registry.getDesktop(0) if _safe_app_pid(a) == target_pid]
         if not matched_apps:
             return None, []
         for candidate in matched_apps:
-            wins = _collect_atspi_windows(candidate)
+            wins = _collect_atspi_windows(candidate, deadline=read_deadline)
             if wins:
                 return candidate, wins
         return matched_apps[0], []
     app, windows = _resolve_pid_windows(pid)
     if app is None:
         raise RuntimeError("AT-SPI process is unavailable or ambiguous")
-    if not windows:
+    if not windows and time.monotonic() < read_deadline:
         # A busy GTK application (such as GtkFileChooserDialog populating a
         # large directory) can transiently report childCount == -1 on its first
         # read; clear the AT-SPI cache and retry once before failing.
@@ -780,46 +805,35 @@ def main(request):
         if retry_app is not None and retry_windows:
             app, windows = retry_app, retry_windows
     frame = _select_atspi_frame(windows, target_win=active_win, pid=pid)
-    nodes, truncated = tree(frame)
-    menu_open = any(_safe_role_name(n) in MENU_ROLES[1:] and _has_state(n, pyatspi.STATE_SHOWING) and _safe_showing(n) for n in nodes)
+    nodes, truncated = tree(frame, deadline=read_deadline)
     def reference(node):
         return {"bus": node.app.bus_name, "window": frame.path, "path": node.path, "pid": pid}
-    if request["kind"] == "observe":
-        state, candidates = [], []
-        for node in nodes:
-            if not showing(node):
-                continue
-            role, name = node.getRoleName(), node.name
-            if name:
-                state.append(role + " " + name)
-            candidate = {"ref": reference(node), "description": role + " " + name}
-            if node.getState().contains(pyatspi.STATE_EDITABLE):
-                if menu_open:
-                    continue
-                text = node.queryText()
-                value = text.getText(0, -1)
-                if len(value) != text.characterCount or len(value.encode()) > VALUE_CAP:
-                    continue
-                candidate.update(action="set_value", value=value, value_complete=True)
-            elif role in MENU_ROLES + ("push button",):
-                try:
-                    action = node.queryAction()
-                    indexes = [i for i in range(action.nActions) if action.getName(i) in ("click", "press", "activate")]
-                    if len(indexes) != 1:
-                        continue
-                    candidate.update(action="click", action_index=indexes[0])
-                except NotImplementedError:
-                    continue
-            else:
-                continue
-            candidates.append(candidate)
-        return {"id": str(uuid.uuid4()), "target": request["target"], "window_ref": reference(frame), "window": frame.name, "focused": focused(nodes), "state_text": "\n".join(state), "candidates": candidates}
     if request["kind"] == "state":
         collected = []
+        focused_item = None
+        loading = False
         for node in nodes:
-            # Disabled controls stay listed so the Agent knows they exist.
-            if node is frame or not _has_state(node, pyatspi.STATE_SHOWING):
+            if time.monotonic() >= read_deadline:
+                truncated = True
+                break
+            try:
+                node_state = node.getState()
+            except Exception:
                 continue
+            if focused_item is None and node_state.contains(pyatspi.STATE_FOCUSED):
+                focused_item = _focused_info(node)
+            # Disabled controls stay listed so the Agent knows they exist.
+            if node is frame or not node_state.contains(pyatspi.STATE_SHOWING):
+                continue
+            if not loading:
+                try:
+                    n_role = node.getRoleName()
+                    if (n_role in DOCUMENT_ROLES and node_state.contains(pyatspi.STATE_BUSY)) or (
+                        n_role == "internal frame" and not any(_safe_role_name(c) in DOCUMENT_ROLES for c in _iter_children(node, deadline=read_deadline))
+                    ):
+                        loading = True
+                except Exception:
+                    pass
             try:
                 item = element(node, reference(node))
             except Exception:
@@ -830,26 +844,55 @@ def main(request):
         compacted = compact_elements(collected)
         omitted = max(0, len(compacted) - ELEMENT_CAP)
         elements = compacted[:ELEMENT_CAP]
-        # A page still loading has a busy document, or, while the browser waits
-        # for the server, a shown tab frame with no document yet. Reading it
-        # now would show the page before it.
-        loading = False
-        for n in nodes:
-            try:
-                if not n.getState().contains(pyatspi.STATE_SHOWING):
-                    continue
-                n_role = n.getRoleName()
-                if (n_role in DOCUMENT_ROLES and n.getState().contains(pyatspi.STATE_BUSY)) or (
-                    n_role == "internal frame" and not any(_safe_role_name(c) in DOCUMENT_ROLES for c in _iter_children(n))
-                ):
-                    loading = True
-                    break
-            except Exception:
-                continue
-        reply_state = {"window": _safe_node_name(frame), "app": _safe_node_name(app), "pid": pid, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
+        reply_state = {"window": _safe_node_name(frame), "app": _safe_node_name(app), "pid": pid, "focused": focused_item, "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
         if not elements:
             reply_state["accessibility_off"] = accessibility_is_off()
         return reply_state
+    menu_open = False
+    for n in nodes:
+        if time.monotonic() >= read_deadline:
+            break
+        if _safe_role_name(n) in MENU_ROLES[1:] and _has_state(n, pyatspi.STATE_SHOWING) and _safe_showing(n):
+            menu_open = True
+            break
+    if request["kind"] == "observe":
+        state, candidates = [], []
+        for node in nodes:
+            if time.monotonic() >= read_deadline:
+                break
+            if not _safe_showing(node):
+                continue
+            try:
+                role, name = node.getRoleName(), node.name
+            except Exception:
+                continue
+            if name:
+                state.append(role + " " + name)
+            candidate = {"ref": reference(node), "description": role + " " + name}
+            if _has_state(node, pyatspi.STATE_EDITABLE):
+                if menu_open:
+                    continue
+                try:
+                    text = node.queryText()
+                    value = text.getText(0, -1)
+                    if len(value) != text.characterCount or len(value.encode()) > VALUE_CAP:
+                        continue
+                except Exception:
+                    continue
+                candidate.update(action="set_value", value=value, value_complete=True)
+            elif role in MENU_ROLES + ("push button",):
+                try:
+                    action = node.queryAction()
+                    indexes = [i for i in range(action.nActions) if action.getName(i) in ("click", "press", "activate")]
+                    if len(indexes) != 1:
+                        continue
+                    candidate.update(action="click", action_index=indexes[0])
+                except Exception:
+                    continue
+            else:
+                continue
+            candidates.append(candidate)
+        return {"id": str(uuid.uuid4()), "target": request["target"], "window_ref": reference(frame), "window": _safe_node_name(frame), "focused": focused(nodes, deadline=read_deadline), "state_text": "\n".join(state), "candidates": candidates}
     def click_centre(node):
         # A centre click, like a person's, never blocks on a modal dialog the
         # control opens, unlike an AT-SPI doAction call on GTK. An open menu
@@ -868,7 +911,8 @@ def main(request):
             desktop_click(x + width // 2, y + height // 2)
         except Exception:
             return {"status": "unknown", "error": "Desktop click outcome is unknown"}
-        outcome = "confirmed"
+        with stage:
+            outcome = "confirmed"
         return {"status": "confirmed"}
     if request["kind"] not in ("press", "apply"):
         raise RuntimeError("Unsupported UI driver method")
@@ -893,7 +937,11 @@ def main(request):
         value = request["value"]
         if not isinstance(value, str) or len(value.encode()) > VALUE_CAP:
             return {"status": "unsupported", "error": "Desktop literal exceeds input capability"}
-        if node.queryText().getText(0, -1) != request.get("expected_value"):
+        try:
+            current_value = node.queryText().getText(0, -1)
+        except Exception:
+            return {"status": "unsupported", "error": "the field could not be read before replacement; observe and try again"}
+        if current_value != request.get("expected_value"):
             return {"status": "stale_before_input"}
         # Pasting preserves Unicode and application undo.
         active = active_pid()
@@ -901,34 +949,64 @@ def main(request):
             return {"status": "stale_before_input"}
         if active_win and active_window() != active_win:
             return {"status": "stale_before_input"}
-        if not node.getState().contains(pyatspi.STATE_FOCUSED):
-            if not node.queryComponent().grabFocus():
+        try:
+            is_focused = node.getState().contains(pyatspi.STATE_FOCUSED)
+        except Exception:
+            return {"status": "stale_before_input"}
+        if not is_focused:
+            try:
+                grabbed = node.queryComponent().grabFocus()
+            except Exception:
+                grabbed = False
+            if not grabbed:
                 return {"status": "stale_before_input"}
             # GTK selects part of some fields just after focus arrives, such
             # as a file name without its extension; let that finish first.
             time.sleep(0.2)
         if len(value.encode()) > 65536:
             return {"status": "unsupported", "error": "text exceeds 64 KiB"}
-        begin_input()
+        if screen_locked():
+            raise RuntimeError("SCREEN_LOCKED: the screen is locked, so no input was sent; ask the user to unlock it")
+        # Run non-mutating selection shortcuts and read-only whole_selection()
+        # verification before begin_input() so an AT-SPI timeout during selection
+        # returns a recoverable refusal instead of write-latching
+        # COMPUTER_ACTION_UNKNOWN when no text was modified.
+        selected = False
         try:
             desktop_key("ctrl+a", clear_modifiers=True)
-            if not whole_selection(node):
+            selected = _try_whole_selection(node)
+            if not selected:
                 time.sleep(0.2)
                 desktop_key("ctrl+a", clear_modifiers=True)
-            if not whole_selection(node):
+                selected = _try_whole_selection(node)
+            if not selected:
                 # The GTK file chooser name field ignores select-all; typing
                 # now would insert the value into the old name.
                 desktop_key("End", "shift+Home", clear_modifiers=True)
-            if not whole_selection(node):
-                return {"status": "unsupported", "error": "the field's text could not be selected, so it was left unchanged; clear it with press_key and type_text"}
+                selected = _try_whole_selection(node)
+            if not selected:
+                time.sleep(0.15)
+                selected = _try_whole_selection(node)
+        except Exception:
+            selected = False
+        if not selected:
+            return {"status": "unsupported", "error": "the field's text could not be selected, so it was left unchanged; clear it with press_key and type_text"}
+        if active_pid() != str(pid) or (active_win and active_window() != active_win):
+            return {"status": "stale_before_input"}
+        begin_input()
+        try:
             if value:
                 paste_text(value)
             else:
                 desktop_key("BackSpace")
         except Exception:
             return {"status": "unknown", "error": "Desktop replacement outcome is unknown"}
-        outcome = "confirmed"
-        actual = node.queryText().getText(0, -1)
+        with stage:
+            outcome = "confirmed"
+        try:
+            actual = node.queryText().getText(0, -1)
+        except Exception:
+            return {"status": "confirmed", "error": "Exact readback could not be verified after replacement; observe the window state"}
         if actual != value:
             return {"status": "confirmed", "error": "Exact readback failed after replacement; the field now reads " + json.dumps(actual[:TEXT_CAP], ensure_ascii=False)}
     elif node.getRoleName() in MENU_ROLES + ("push button",):

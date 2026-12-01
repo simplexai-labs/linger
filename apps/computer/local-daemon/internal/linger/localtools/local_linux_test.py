@@ -1132,6 +1132,193 @@ class LocalLinuxParityTests(unittest.TestCase):
         self.assertEqual(walked, [stalled])
         self.assertLessEqual(stalled.attempts, 3)
 
+    def test_state_post_walk_loops_share_read_deadline(self):
+        showing_states = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED)
+        active_states = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED, _FakePyatspi.STATE_ACTIVE)
+        clock = [500.0]
+        state_reads = [0]
+
+        class _SlowElementNode(_FakeAtspiNode):
+            def getRoleName(self):
+                # Advance clock during element extraction (post-walk) so the shared budget expires mid-loop.
+                if state_reads[0] > 0:
+                    clock[0] += 1.5
+                return super().getRoleName()
+
+        app = _FakeAtspiApp("slow-app", pid=5555)
+        buttons = tuple(
+            _SlowElementNode("push button", f"Btn {i}", path=f"/w/b{i}", states=showing_states, app=app)
+            for i in range(30)
+        )
+        frame = _FakeAtspiNode("frame", "Save File", path="/w", states=active_states, children=buttons, app=app)
+        app._children = [frame]
+
+        orig_element = self.mod.element
+
+        def _counting_element(node, ref):
+            state_reads[0] += 1
+            return orig_element(node, ref)
+
+        class _SlowDesktopPyatspi(_FakePyatspi):
+            class Registry:
+                @staticmethod
+                def getDesktop(_idx):
+                    return [app]
+
+        with mock.patch.object(self.mod, "pyatspi", _SlowDesktopPyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="9001"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=5555), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "element", side_effect=_counting_element), \
+             mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: clock[0]):
+            res = self.mod.main({"kind": "state", "target": "atspi:active"})
+
+        self.assertTrue(res["truncated"])
+        self.assertLess(state_reads[0], 10)
+
+    def test_set_value_selection_timeout_returns_unsupported_not_unknown(self):
+        active_states = (_FakePyatspi.STATE_SHOWING, _FakePyatspi.STATE_ENABLED, _FakePyatspi.STATE_ACTIVE)
+        editable_focused = (
+            _FakePyatspi.STATE_SHOWING,
+            _FakePyatspi.STATE_ENABLED,
+            _FakePyatspi.STATE_EDITABLE,
+            _FakePyatspi.STATE_FOCUSED,
+        )
+
+        class _FlakyText:
+            def __init__(self, value, fail_selection=False, fail_readback=False):
+                self._value = value
+                self.characterCount = len(value)
+                self._fail_selection = fail_selection
+                self._fail_readback = fail_readback
+                self._reads = 0
+
+            def getText(self, start, end):
+                self._reads += 1
+                if self._fail_readback and self._reads >= 2:
+                    raise RuntimeError("atspi_error: timeout from dbind (1)")
+                return self._value[start:] if end == -1 else self._value[start:end]
+
+            def getNSelections(self):
+                if self._fail_selection:
+                    raise RuntimeError("atspi_error: timeout from dbind (1)")
+                return 1
+
+            def getSelection(self, _idx):
+                return (0, self.characterCount)
+
+        class _TextNode(_FakeAtspiNode):
+            def __init__(self, text_obj, **kwargs):
+                super().__init__("text", "", **kwargs)
+                self._text_obj = text_obj
+
+            def queryText(self):
+                return self._text_obj
+
+        def _make_scene(text_obj):
+            app = _FakeAtspiApp("linux_gtk_fixtures.py", pid=6666)
+            entry = _TextNode(text_obj, path="/fc/name", states=editable_focused, app=app)
+            frame = _FakeAtspiNode("file chooser", "Save File", path="/fc", states=active_states, children=(entry,), app=app)
+            app._children = [frame]
+
+            class _ScenePyatspi(_FakePyatspi):
+                class Registry:
+                    @staticmethod
+                    def getDesktop(_idx):
+                        return [app]
+
+            ref = {"bus": app.bus_name, "window": frame.path, "path": entry.path, "pid": 6666}
+            return _ScenePyatspi, ref
+
+        # 1. AT-SPI timeout during whole_selection returns recoverable unsupported (never unknown, never pastes).
+        scene_pyatspi, ref = _make_scene(_FlakyText("untitled.txt", fail_selection=True))
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "pyatspi", scene_pyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="7001"), \
+             mock.patch.object(self.mod, "active_pid", return_value="6666"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=6666), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "desktop_key") as key_mock, \
+             mock.patch.object(self.mod, "paste_text") as paste_mock, \
+             mock.patch.object(self.mod, "begin_input") as begin_mock, \
+             mock.patch.object(self.mod.time, "sleep"):
+            res = self.mod.main({
+                "kind": "apply",
+                "target": "atspi:active",
+                "ref": ref,
+                "value": "target.txt",
+                "expected_value": "untitled.txt",
+            })
+        self.assertEqual(res["status"], "unsupported")
+        self.assertIn("could not be selected", res["error"])
+        self.assertEqual(self.mod.outcome, "unsupported")
+        begin_mock.assert_not_called()
+        paste_mock.assert_not_called()
+        self.assertGreaterEqual(key_mock.call_count, 2)
+
+        # 2. Screen lock blocks BEFORE selection shortcuts run.
+        scene_pyatspi, ref = _make_scene(_FlakyText("untitled.txt"))
+        with mock.patch.object(self.mod, "pyatspi", scene_pyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="7001"), \
+             mock.patch.object(self.mod, "active_pid", return_value="6666"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=6666), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "screen_locked", return_value=True), \
+             mock.patch.object(self.mod, "desktop_key") as key_mock:
+            with self.assertRaisesRegex(RuntimeError, "SCREEN_LOCKED"):
+                self.mod.main({
+                    "kind": "apply",
+                    "target": "atspi:active",
+                    "ref": ref,
+                    "value": "target.txt",
+                    "expected_value": "untitled.txt",
+                })
+            key_mock.assert_not_called()
+
+        # 3. Failure during paste_text still returns status="unknown" (write safety preserved).
+        scene_pyatspi, ref = _make_scene(_FlakyText("untitled.txt"))
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "pyatspi", scene_pyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="7001"), \
+             mock.patch.object(self.mod, "active_pid", return_value="6666"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=6666), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "desktop_key"), \
+             mock.patch.object(self.mod, "paste_text", side_effect=RuntimeError("xclip failed")):
+            res = self.mod.main({
+                "kind": "apply",
+                "target": "atspi:active",
+                "ref": ref,
+                "value": "target.txt",
+                "expected_value": "untitled.txt",
+            })
+        self.assertEqual(res["status"], "unknown")
+        self.assertEqual(self.mod.outcome, "unknown")
+
+        # 4. Timeout during post-paste readback returns confirmed with error note instead of raising.
+        scene_pyatspi, ref = _make_scene(_FlakyText("untitled.txt", fail_readback=True))
+        self.mod.outcome = "unsupported"
+        with mock.patch.object(self.mod, "pyatspi", scene_pyatspi, create=True), \
+             mock.patch.object(self.mod, "active_window", return_value="7001"), \
+             mock.patch.object(self.mod, "active_pid", return_value="6666"), \
+             mock.patch.object(self.mod, "_window_pid", return_value=6666), \
+             mock.patch.object(self.mod, "_window_title", return_value="Save File"), \
+             mock.patch.object(self.mod, "screen_locked", return_value=False), \
+             mock.patch.object(self.mod, "desktop_key"), \
+             mock.patch.object(self.mod, "paste_text"):
+            res = self.mod.main({
+                "kind": "apply",
+                "target": "atspi:active",
+                "ref": ref,
+                "value": "target.txt",
+                "expected_value": "untitled.txt",
+            })
+        self.assertEqual(res["status"], "confirmed")
+        self.assertIn("could not be verified", res["error"])
+        self.assertEqual(self.mod.outcome, "confirmed")
+
     def test_apps_allowlist_and_chromium_fallback(self):
         for app in ("gnome-calculator", "chromium", "chromium-browser", "google-chrome", "eog", "evince", "gedit", "mousepad", "thunar", "nautilus"):
             self.assertIn(app, self.mod.APPS)
