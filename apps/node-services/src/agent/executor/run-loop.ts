@@ -354,6 +354,7 @@ export class RunLoop {
     | ((runId: string) => boolean)
     | undefined;
   readonly #onSessionRecoveryFailed: ((runId: string) => void) | undefined;
+  readonly #onBeforeSessionClear: (() => Promise<void>) | undefined;
   readonly #onSessionRecoveryRequested:
     | ((
         runId: string,
@@ -451,6 +452,8 @@ export class RunLoop {
     readonly consumePartialWorkRecovery?: (runId: string) => boolean;
     /** Marks a Run whose session clear failed so the next claim terminates cleanly. */
     readonly onSessionRecoveryFailed?: (runId: string) => void;
+    /** Flushes pending session-scoped writes before clearing the native Runtime Session. */
+    readonly onBeforeSessionClear?: () => Promise<void>;
     /** Requests runtime reactivation in a fresh native session after requeue and session clear. */
     readonly onSessionRecoveryRequested?: (
       runId: string,
@@ -511,6 +514,7 @@ export class RunLoop {
     this.#canRecoverSession = options.canRecoverSession;
     this.#consumePartialWorkRecovery = options.consumePartialWorkRecovery;
     this.#onSessionRecoveryFailed = options.onSessionRecoveryFailed;
+    this.#onBeforeSessionClear = options.onBeforeSessionClear;
     this.#onSessionRecoveryRequested = options.onSessionRecoveryRequested;
   }
 
@@ -1833,6 +1837,7 @@ export class RunLoop {
       await this.#settleRuntimeStatusEvents(execution);
       await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
       try {
+        await this.#onBeforeSessionClear?.();
         await this.#commitDurably(() =>
           this.#state.clearRuntimeSession({ recoveryReason: reason }),
         );
