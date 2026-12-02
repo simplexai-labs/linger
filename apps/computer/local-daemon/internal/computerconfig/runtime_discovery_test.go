@@ -1,6 +1,7 @@
 package computerconfig
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -111,5 +112,101 @@ func TestRuntimeDiscoveryOptionsForwardsBundledPaths(t *testing.T) {
 	}
 	if len(defaultOptions.BundledPaths) != 0 {
 		t.Fatalf("BundledPaths = %v, want empty", defaultOptions.BundledPaths)
+	}
+}
+
+func TestSelectedRuntimePathSupportsAllBuiltinsAndCustomIDs(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{
+		"LINGER_CODEX_PATH":       filepath.Join(dir, "codex"),
+		"LINGER_CLAUDE_PATH":      filepath.Join(dir, "claude"),
+		"LINGER_PI_PATH":          filepath.Join(dir, "pi"),
+		"LINGER_ANTIGRAVITY_PATH": filepath.Join(dir, "agy"),
+		"LINGER_OPENCODE_PATH":    filepath.Join(dir, "opencode"),
+		"LINGER_MY_ACP_2_PATH":    filepath.Join(dir, "my-acp"),
+	}
+	cases := []struct {
+		id   string
+		want string
+	}{
+		{id: "codex", want: env["LINGER_CODEX_PATH"]},
+		{id: "claude", want: env["LINGER_CLAUDE_PATH"]},
+		{id: "pi", want: env["LINGER_PI_PATH"]},
+		{id: "antigravity", want: env["LINGER_ANTIGRAVITY_PATH"]},
+		{id: "opencode", want: env["LINGER_OPENCODE_PATH"]},
+		{id: "my-acp-2", want: env["LINGER_MY_ACP_2_PATH"]},
+		{id: "my_acp_2", want: env["LINGER_MY_ACP_2_PATH"]},
+		{id: "", want: ""},
+		{id: "UPPER", want: ""},
+		{id: "../evil", want: ""},
+	}
+	for _, tc := range cases {
+		if got := SelectedRuntimePath(env, tc.id); got != tc.want {
+			t.Errorf("SelectedRuntimePath(%q) = %q, want %q", tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestRuntimeDiscoveryOptionsResolvesAntigravityPathFromEnv(t *testing.T) {
+	absAgy := filepath.Join(t.TempDir(), "agy")
+	options, err := RuntimeDiscoveryOptions(RuntimeDiscoveryRequest{
+		Environment: map[string]string{
+			"HOME":                    t.TempDir(),
+			"PATH":                    "/usr/bin:/bin",
+			"LINGER_ANTIGRAVITY_PATH": absAgy,
+		},
+		Runtimes:             []string{"antigravity"},
+		RequireAbsolutePaths: true,
+	})
+	if err != nil {
+		t.Fatalf("RuntimeDiscoveryOptions failed: %v", err)
+	}
+	if options.ConfiguredPaths["antigravity"] != absAgy {
+		t.Fatalf("antigravity path = %q, want %q", options.ConfiguredPaths["antigravity"], absAgy)
+	}
+	if _, leaked := options.Environment["LINGER_ANTIGRAVITY_PATH"]; leaked {
+		t.Fatal("LINGER_ANTIGRAVITY_PATH leaked into RuntimeEnvironment")
+	}
+}
+
+func TestRuntimeDiscoveryOptionsLoadsCustomHarnessesAndResolvesEnvPaths(t *testing.T) {
+	harnessDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(harnessDir, "opencode.json"), []byte(`{
+		"id": "opencode",
+		"name": "OpenCode",
+		"protocol": "acp",
+		"command": "opencode",
+		"args": ["acp"],
+		"quirks": {"cancelAsNotification": true}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(harnessDir, "broken.json"), []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	absOpencode := filepath.Join(t.TempDir(), "opencode")
+	options, err := RuntimeDiscoveryOptions(RuntimeDiscoveryRequest{
+		Environment: map[string]string{
+			"HOME":                 t.TempDir(),
+			"PATH":                 "/usr/bin:/bin",
+			"LINGER_HARNESS_DIR":   harnessDir,
+			"LINGER_OPENCODE_PATH": absOpencode,
+		},
+		Runtimes:             []string{"opencode"},
+		RequireAbsolutePaths: true,
+	})
+	if err != nil {
+		t.Fatalf("RuntimeDiscoveryOptions with custom harness failed: %v", err)
+	}
+	if len(options.CustomHarnesses) != 1 || options.CustomHarnesses[0].ID != "opencode" {
+		t.Fatalf("CustomHarnesses = %+v, want [opencode]", options.CustomHarnesses)
+	}
+	if options.ConfiguredPaths["opencode"] != absOpencode {
+		t.Fatalf("ConfiguredPaths[opencode] = %q, want %q", options.ConfiguredPaths["opencode"], absOpencode)
+	}
+	for _, forbidden := range []string{"LINGER_HARNESS_DIR", "LINGER_OPENCODE_PATH"} {
+		if _, leaked := options.Environment[forbidden]; leaked {
+			t.Fatalf("%s leaked into RuntimeEnvironment", forbidden)
+		}
 	}
 }

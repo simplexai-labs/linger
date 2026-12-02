@@ -16,8 +16,11 @@ setting from existing Computer configuration on first load. Existing
 ## Ownership
 
 - `internal/daemon`: daemon lifecycle and local reconciliation loop.
+- `internal/harnessdescriptor`: Computer-local custom ACP harness descriptor
+  loading and strict schema/security validation.
 - `internal/process`: process ownership, cancellation, and cleanup.
-- `internal/provider`: Codex/Claude/Pi/Antigravity execution adapters.
+- `internal/provider`: Codex/Claude/Pi/Antigravity and custom ACP execution
+  adapters.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module
@@ -131,14 +134,16 @@ authentication probe for Desktop setup and the local installer. It shares
 `LINGER_*`, `TEAMHUB_*`, `RUNNER_GATEWAY_*`, `MIRROR_*`, and `SERVICE_TOKEN`
 via `computerconfig.RuntimeEnvironment`) and `provider.Discover` (with
 `SkipModelCatalog: true`) with `linger-computer` and the resident Daemon.
-It accepts repeatable `--runtime <codex|claude|pi|antigravity>` (defaulting to
-`codex`, `claude`, and `pi`), optional `--include-bundled` (off by default so
-setup inspection reports only host-installed runtimes; enabled for runtime
-reconciliation so bundled Pi is discovered when absent from `PATH`), and
-optional `--timeout-ms`, and emits a single `linger.daemon.runtime-probe/v1`
-JSON object on stdout carrying per-runtime `type`, `status`, `installed`,
-`authenticated`, redacted `version`, `required_version`, `executable`, and
-optional `error`.
+It accepts repeatable `--runtime <id>` (any built-in `codex`, `claude`, `pi`,
+`antigravity`, or valid loaded custom ACP harness ID; defaulting to `codex`,
+`claude`, `pi`, plus any valid Computer-local custom ACP harnesses), optional
+`--include-bundled` (off by default so setup inspection reports only
+host-installed runtimes; enabled for runtime reconciliation so bundled Pi is
+discovered when absent from `PATH`), and optional `--timeout-ms`, and emits a
+single `linger.daemon.runtime-probe/v1` JSON object on stdout carrying
+per-runtime `type`, `status`, `installed`, `authenticated`, redacted `version`,
+`required_version`, `executable`, optional `error`, and for custom harnesses
+`name`, `protocol`, and `custom: true`.
 
 ## One-shot model calls
 
@@ -696,6 +701,51 @@ A hook that cannot run lets the command through.
   the old one, it runs discovery for those Runtimes alone at once, even
   while Operations run, because none can run on them. An install or upgrade
   therefore shows within one tick.
+- `computerconfig.SelectedRuntimePath` maps every built-in Runtime (including
+  `LINGER_ANTIGRAVITY_PATH`) and any valid custom harness ID to
+  `LINGER_<UPPER_ID>_PATH` (hyphens replaced with underscores, e.g.,
+  `my-agent` -> `LINGER_MY_AGENT_PATH`). `computerconfig.RuntimeEnvironment`
+  scrubs all `LINGER_*` variables before launching child Runtime processes.
+
+## Custom ACP harnesses
+
+Computer owners can register local custom ACP harnesses by placing JSON
+descriptor files under `<linger-home>/harnesses/*.json` (`~/.linger/harnesses/`
+by default, `<LINGER_HOME>/harnesses/` when `LINGER_HOME` is set, or an
+absolute `LINGER_HARNESS_DIR` override). Descriptors are strictly Computer-local
+and are never loaded from a Room, workspace repository, or remote payload.
+
+- `internal/harnessdescriptor` validates each file strictly: `id` must match
+  `^[a-z][a-z0-9_-]{1,31}$` without colliding with built-in Runtimes or another
+  descriptor's ID or `LINGER_<ID>_PATH` variable; `name` must be non-empty
+  without control characters; `protocol` must be `"acp"`; `command` must be an
+  absolute executable path or a bare binary name (relative paths with path
+  separators such as `./foo` or `../bar` are rejected); `args` are executed
+  directly without a shell; `env` rejects Linger/Gateway/TeamHub/Mirror and
+  dynamic-linker/shell injection keys (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`,
+  `IFS`, `SERVICE_TOKEN`).
+- Malformed, non-regular (symlinks, FIFOs, sockets, devices), unsafe
+  (world-writable files or a world-writable harness directory on POSIX),
+  oversized, or invalid descriptor files emit structured
+  `runner.harness_descriptor.skipped` warnings and are skipped without blocking
+  or crashing `probe-runtimes` or Daemon startup.
+- Discovery probes each valid custom ACP harness with a bounded ACP
+  `initialize` handshake (`native.ProbeCustomACP`) without passing Antigravity
+  flags (`--gemini-dir`, `--log-file`, `--add-dir`), extracting
+  `agentInfo.version` and any static `quirks.models` (authentication is
+  verified when a turn runs). `GatewayDiagnostics` keeps custom harnesses local
+  until the Runner Gateway schema supports custom runtime IDs, so existing
+  Gateway connections stay backwards-compatible.
+- `internal/provider/native` shares the JSON-RPC 2.0 ACP stdio client
+  (`acp_client.go`) between Antigravity and custom ACP harnesses
+  (`custom_acp_runtime.go`). Custom harnesses honor `quirks.cancelAsNotification`
+  (sending `session/cancel` as a JSON-RPC notification without `id`, required
+  by `opencode acp`), `quirks.modelConfigOption` (default `"model"`),
+  `quirks.modeConfigOption` (default `"mode"`), `quirks.mode`, and optional
+  `quirks.reasoningConfigOption`, scrub Linger and unrelated built-in runtime
+  variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`,
+  `CLAUDECODE*`) before applying `descriptor.env`, and confirm process-tree
+  termination and reaping on completion or cancellation.
 
 ## Antigravity
 

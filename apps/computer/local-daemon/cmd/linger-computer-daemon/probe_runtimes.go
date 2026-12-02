@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -45,6 +46,9 @@ type runtimeProbeReport struct {
 
 type runtimeProbeEntry struct {
 	Type            string                    `json:"type"`
+	Name            string                    `json:"name,omitempty"`
+	Protocol        string                    `json:"protocol,omitempty"`
+	Custom          bool                      `json:"custom,omitempty"`
 	Status          string                    `json:"status"`
 	Installed       bool                      `json:"installed"`
 	Authenticated   bool                      `json:"authenticated"`
@@ -99,9 +103,18 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 	if timeoutMs < 0 {
 		return errors.New("timeout-ms must not be negative")
 	}
+	loadedHarnesses := harnessdescriptor.LoadFromEnvironment(environment)
+	customByID := make(map[string]harnessdescriptor.Descriptor, len(loadedHarnesses.Descriptors))
+	for _, desc := range loadedHarnesses.Descriptors {
+		customByID[desc.ID] = desc
+	}
+
 	selected := []string(runtimes)
 	if len(selected) == 0 {
 		selected = []string{"codex", "claude", "pi"}
+		for _, desc := range loadedHarnesses.Descriptors {
+			selected = append(selected, desc.ID)
+		}
 	}
 
 	var bundledPaths map[string]string
@@ -122,6 +135,7 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 		SkipModelCatalog:     true,
 		Timeout:              time.Duration(timeoutMs) * time.Millisecond,
 		RequireAbsolutePaths: true,
+		CustomHarnesses:      loadedHarnesses.Descriptors,
 	})
 	if err != nil {
 		return fmt.Errorf("probe-runtimes: %w", err)
@@ -150,6 +164,11 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 			RequiredVersion: native.MinimumVersions[diagnostic.Type],
 			Executable:      executable,
 			Error:           diagnostic.Error,
+		}
+		if custom, isCustom := customByID[diagnostic.Type]; isCustom {
+			entry.Name = custom.Name
+			entry.Protocol = custom.Protocol
+			entry.Custom = true
 		}
 		report.Runtimes = append(report.Runtimes, entry)
 	}

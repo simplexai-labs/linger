@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
 
@@ -30,7 +31,8 @@ func Supports(kind string) bool {
 			return true
 		}
 	}
-	return false
+	_, ok := LookupCustomHarness(kind)
+	return ok
 }
 
 // Open returns the adapter for kind. It performs no I/O.
@@ -47,6 +49,18 @@ func Open(kind string, profile Profile) (Runtime, error) {
 		return newPiRuntime(profile), nil
 	case "antigravity":
 		return newAntigravityRuntime(profile), nil
+	}
+	if profile.CustomHarness != nil {
+		if profile.CustomHarness.ID != kind {
+			return nil, fmt.Errorf("native runtime %q does not match custom harness descriptor %q", kind, profile.CustomHarness.ID)
+		}
+		if err := profile.CustomHarness.Validate(); err != nil {
+			return nil, fmt.Errorf("custom ACP harness %q is invalid: %w", kind, err)
+		}
+		return newCustomACPRuntime(*profile.CustomHarness, profile), nil
+	}
+	if desc, ok := LookupCustomHarness(kind); ok {
+		return newCustomACPRuntime(desc, profile), nil
 	}
 	return nil, fmt.Errorf("native runtime %q is unsupported", kind)
 }
@@ -95,11 +109,17 @@ type Profile struct {
 	// TempBase holds private temporary directories inside the Daemon's state
 	// directory; empty falls back to the OS temporary directory.
 	TempBase string
+	// CustomHarness optionally supplies an explicit Computer-local custom ACP
+	// harness descriptor instead of looking up kind in the process registry.
+	CustomHarness *harnessdescriptor.Descriptor
 }
 
 type RunSpec struct {
-	Dir                   string
-	Model                 string
+	Dir   string
+	Model string
+	// Mode optionally selects an ACP operating mode via the harness's
+	// modeConfigOption (overriding any default mode on the descriptor).
+	Mode                  string
 	Budget                time.Duration
 	ResumeID              string
 	AssignSessionID       string

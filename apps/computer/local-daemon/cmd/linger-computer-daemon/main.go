@@ -23,6 +23,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/daemon"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/clicredential"
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
@@ -194,7 +195,9 @@ func run(args []string) (resultErr error) {
 		if localModels != nil {
 			managedPi = localModels.PiExecutable()
 		}
+		customHarnesses := loadDaemonCustomHarnesses(environment)
 		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, managedPi, toolInstallation)
+		configuredPaths = withEnvSelectedRuntimePaths(configuredPaths, environment, customHarnesses)
 		return provider.DiscoveryOptions{
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
@@ -204,6 +207,7 @@ func run(args []string) (resultErr error) {
 			RuntimeHomeRoot:  filepath.Join(computer.StateDirectory, "runtime-homes"),
 			TempBase:         operationTempBase,
 			Environment:      currentProviderEnvironment(),
+			CustomHarnesses:  customHarnesses,
 		}
 	}
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
@@ -225,6 +229,11 @@ func run(args []string) (resultErr error) {
 	initialRuntimes, backfillRuntimes := startupDiscoverySplit(computer.PreferredRuntime, computer.EnabledRuntimes)
 	initialOptions := currentDiscoveryOptions()
 	if len(backfillRuntimes) > 0 {
+		if len(computer.EnabledRuntimes) == 0 {
+			for _, desc := range initialOptions.CustomHarnesses {
+				backfillRuntimes = append(backfillRuntimes, desc.ID)
+			}
+		}
 		initialOptions.Runtimes = initialRuntimes
 	}
 	// The monitor refreshes from what Discover found, not from the shaped
@@ -1056,10 +1065,45 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 			DefaultModel: defaultModel, ModelGateway: gateway,
 			APILink: gateway || slices.ContainsFunc(diagnostic.Models, provider.RuntimeModel.OnAPILink),
 		}
-		runtimes = append(runtimes, runtimeType)
+		if provider.IsBuiltinRuntimeType(runtimeType) {
+			runtimes = append(runtimes, runtimeType)
+		}
 	}
 	sort.Strings(runtimes)
 	return providers, runtimes
+}
+
+func loadDaemonCustomHarnesses(environment map[string]string) []harnessdescriptor.Descriptor {
+	loaded := harnessdescriptor.LoadFromEnvironment(environment)
+	native.ReplaceCustomHarnesses(loaded.Descriptors)
+	return loaded.Descriptors
+}
+
+func withEnvSelectedRuntimePaths(configured, environment map[string]string, customHarnesses []harnessdescriptor.Descriptor) map[string]string {
+	ids := make([]string, 0, 4+len(customHarnesses))
+	ids = append(ids, provider.AllRuntimeTypes()...)
+	for _, desc := range customHarnesses {
+		ids = append(ids, desc.ID)
+	}
+	var merged map[string]string
+	for _, id := range ids {
+		if configured[id] != "" {
+			continue
+		}
+		if selected := strings.TrimSpace(computerconfig.SelectedRuntimePath(environment, id)); selected != "" && filepath.IsAbs(selected) {
+			if merged == nil {
+				merged = maps.Clone(configured)
+				if merged == nil {
+					merged = make(map[string]string, 1)
+				}
+			}
+			merged[id] = selected
+		}
+	}
+	if merged != nil {
+		return merged
+	}
+	return configured
 }
 
 func piContextWindows(diagnostic provider.RuntimeDiagnostic) map[string]int {

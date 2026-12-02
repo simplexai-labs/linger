@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -97,17 +98,32 @@ type DiscoveryOptions struct {
 	// SkipModelCatalog skips model catalog listing after protocol and
 	// authentication verification (used by stateless setup/auth probes).
 	SkipModelCatalog bool
+	// CustomHarnesses lists Computer-local user-registered custom harness
+	// descriptors to include in discovery alongside built-in Runtimes.
+	CustomHarnesses []harnessdescriptor.Descriptor
 }
 
 type runtimeDefinition struct {
 	Type, Command, Protocol string
+	Custom                  *harnessdescriptor.Descriptor
 }
 
 var runtimeDefinitions = []runtimeDefinition{
-	{"codex", "codex", "app-server"},
-	{"claude", "claude", "stream-json"},
-	{"pi", "pi", "rpc"},
-	{"antigravity", "agy", "acp"},
+	{Type: "codex", Command: "codex", Protocol: "app-server"},
+	{Type: "claude", Command: "claude", Protocol: "stream-json"},
+	{Type: "pi", Command: "pi", Protocol: "rpc"},
+	{Type: "antigravity", Command: "agy", Protocol: "acp"},
+}
+
+// IsBuiltinRuntimeType reports whether kind is one of the four built-in Linger
+// Runtime types.
+func IsBuiltinRuntimeType(kind string) bool {
+	for _, definition := range runtimeDefinitions {
+		if definition.Type == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // AllRuntimeTypes returns every supported Runtime type in canonical discovery order.
@@ -154,18 +170,27 @@ func MergeRuntimeDiagnostics(base, additions []RuntimeDiagnostic) DiscoveryResul
 
 // ValidateRuntimeSelection accepts an omitted scope or a nonempty unique supported subset.
 func ValidateRuntimeSelection(types []string) error {
+	return ValidateRuntimeSelectionWithHarnesses(types, nil)
+}
+
+// ValidateRuntimeSelectionWithHarnesses accepts an omitted scope or a nonempty
+// unique subset of built-in Runtimes and valid custom harness descriptors.
+func ValidateRuntimeSelectionWithHarnesses(types []string, customHarnesses []harnessdescriptor.Descriptor) error {
 	if types == nil {
 		return nil
 	}
 	if len(types) == 0 {
 		return errors.New("Runtime selection must not be empty")
 	}
+	customAllowed := make(map[string]bool, len(customHarnesses))
+	for _, desc := range customHarnesses {
+		if desc.Validate() == nil {
+			customAllowed[desc.ID] = true
+		}
+	}
 	seen := make(map[string]bool, len(types))
 	for _, kind := range types {
-		supported := false
-		for _, definition := range runtimeDefinitions {
-			supported = supported || definition.Type == kind
-		}
+		supported := IsBuiltinRuntimeType(kind) || customAllowed[kind]
 		if !supported || seen[kind] {
 			return errors.New("Runtime selection must contain unique supported types")
 		}
@@ -190,14 +215,44 @@ func Discover(ctx context.Context, options DiscoveryOptions) (DiscoveryResult, e
 	return discoverResolved(ctx, options), nil
 }
 
+func discoveryDefinitions(customHarnesses []harnessdescriptor.Descriptor) []runtimeDefinition {
+	if len(customHarnesses) == 0 {
+		return runtimeDefinitions
+	}
+	definitions := make([]runtimeDefinition, 0, len(runtimeDefinitions)+len(customHarnesses))
+	definitions = append(definitions, runtimeDefinitions...)
+	seen := make(map[string]struct{}, len(runtimeDefinitions)+len(customHarnesses))
+	for _, builtin := range runtimeDefinitions {
+		seen[builtin.Type] = struct{}{}
+	}
+	for _, desc := range customHarnesses {
+		if desc.Validate() != nil {
+			continue
+		}
+		normalized := desc.Normalized()
+		if _, dup := seen[normalized.ID]; dup {
+			continue
+		}
+		seen[normalized.ID] = struct{}{}
+		copyDesc := normalized
+		definitions = append(definitions, runtimeDefinition{
+			Type:     copyDesc.ID,
+			Command:  copyDesc.Command,
+			Protocol: copyDesc.Protocol,
+			Custom:   &copyDesc,
+		})
+	}
+	return definitions
+}
+
 func discoverResolved(ctx context.Context, options DiscoveryOptions) DiscoveryResult {
 	budget := options.Timeout
 	if budget <= 0 {
 		budget = discoveryStageBudget
 	}
-	definitions := runtimeDefinitions
+	definitions := discoveryDefinitions(options.CustomHarnesses)
 	if len(options.Runtimes) > 0 {
-		definitions = slices.DeleteFunc(slices.Clone(runtimeDefinitions), func(definition runtimeDefinition) bool {
+		definitions = slices.DeleteFunc(slices.Clone(definitions), func(definition runtimeDefinition) bool {
 			return !slices.Contains(options.Runtimes, definition.Type)
 		})
 	}
@@ -205,7 +260,7 @@ func discoverResolved(ctx context.Context, options DiscoveryOptions) DiscoveryRe
 	var workers sync.WaitGroup
 	for index, definition := range definitions {
 		workers.Go(func() {
-			observations[index] = diagnose(ctx, definition.Type, definition.Command, definition.Protocol, options, budget)
+			observations[index] = diagnoseDefinition(ctx, definition, options, budget)
 			observations[index].Preferred = definition.Type == options.PreferredRuntime
 		})
 	}
@@ -220,6 +275,11 @@ type executableCandidate struct {
 }
 
 func diagnose(ctx context.Context, kind, executable, protocol string, options DiscoveryOptions, budget time.Duration) RuntimeDiagnostic {
+	return diagnoseDefinition(ctx, runtimeDefinition{Type: kind, Command: executable, Protocol: protocol}, options, budget)
+}
+
+func diagnoseDefinition(ctx context.Context, definition runtimeDefinition, options DiscoveryOptions, budget time.Duration) RuntimeDiagnostic {
+	kind, executable, protocol := definition.Type, definition.Command, definition.Protocol
 	base := RuntimeDiagnostic{
 		Type:       kind,
 		Protocol:   protocol,
@@ -246,7 +306,13 @@ func diagnose(ctx context.Context, kind, executable, protocol string, options Di
 	defer cancel()
 	var firstFailure *RuntimeDiagnostic
 	for index, candidate := range candidates {
-		attempt, definitive := diagnoseCandidate(walk, kind, protocol, candidate, options, budget)
+		var attempt RuntimeDiagnostic
+		var definitive bool
+		if definition.Custom != nil {
+			attempt, definitive = diagnoseCustomACPCandidate(walk, *definition.Custom, candidate, options, budget)
+		} else {
+			attempt, definitive = diagnoseCandidate(walk, kind, protocol, candidate, options, budget)
+		}
 		attempt.searchPath = base.searchPath
 		attempt.candidatePaths = candidatePaths
 		attempt.candidateInfos = candidateInfos
@@ -664,6 +730,10 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 			return candidates
 		}
 	}
+	if filepath.IsAbs(name) {
+		add(name, "descriptor")
+		return candidates
+	}
 	env := platformEnvironment(options.Environment)
 	pathValue := env["PATH"]
 	if pathValue == "" {
@@ -827,17 +897,22 @@ func compareNumericVersions(a, b string) int {
 	return 0
 }
 
-// GatewayDiagnostics drops the Antigravity diagnostic when `agy` is not
-// installed. An Agent Service released before Antigravity support rejects a
-// runner.hello that names it, so a Computer without `agy` stays able to
-// connect to one. The control API keeps the full list.
+// GatewayDiagnostics drops non-built-in custom harnesses (which remain local
+// until the Runner Gateway schema supports custom runtime IDs) and drops the
+// Antigravity diagnostic when `agy` is not installed. An Agent Service released
+// before Antigravity support rejects a runner.hello that names it, so a
+// Computer without `agy` stays able to connect to one. The control API keeps
+// the full list.
 func GatewayDiagnostics(observations []RuntimeDiagnostic) []RuntimeDiagnostic {
-	kept := slices.DeleteFunc(slices.Clone(observations), func(observation RuntimeDiagnostic) bool {
+	builtins := slices.DeleteFunc(slices.Clone(observations), func(observation RuntimeDiagnostic) bool {
+		return !IsBuiltinRuntimeType(observation.Type)
+	})
+	kept := slices.DeleteFunc(slices.Clone(builtins), func(observation RuntimeDiagnostic) bool {
 		return observation.Type == "antigravity" && observation.Status == "not_installed"
 	})
-	// The hello requires at least one diagnostic.
+	// The hello requires at least one diagnostic when built-in diagnostics exist.
 	if len(kept) == 0 {
-		return observations
+		return builtins
 	}
 	return kept
 }

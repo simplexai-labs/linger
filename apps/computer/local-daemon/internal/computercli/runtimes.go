@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -105,6 +106,7 @@ func requestRuntimeChecks(ctx context.Context, types []string, request runtimeRe
 		Environment:     request.environment,
 		Runtimes:        selectedRuntimes,
 		TempBase:        request.tempBase,
+		CustomHarnesses: []harnessdescriptor.Descriptor{},
 	})
 	if err != nil {
 		return nil, err

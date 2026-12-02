@@ -356,3 +356,96 @@ done
 		t.Fatalf("dangling --pi-path fallback entry = %+v, want installed pi at %q", got, bundledPi)
 	}
 }
+
+func TestRunProbeRuntimesCustomACPHarnessAndMalformedSkip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script fixture")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	harnessDir := filepath.Join(home, ".linger", "harnesses")
+	if err := os.MkdirAll(harnessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opencodeExe := filepath.Join(root, "fake-opencode")
+	script := `#!/bin/sh
+if [ "$1" != "acp" ]; then exit 2; fi
+for forbidden in LINGER_OPENCODE_PATH LINGER_HARNESS_DIR LINGER_SECRET TEAMHUB_TOKEN; do
+  eval "val=\${$forbidden:-}"
+  if [ -n "$val" ]; then
+    echo "leaked $forbidden" >&2
+    exit 9
+  fi
+done
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"2.4.2"},"agentCapabilities":{}}}'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(opencodeExe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(harnessDir, "opencode.json"), []byte(`{
+		"id": "opencode",
+		"name": "OpenCode",
+		"protocol": "acp",
+		"command": "opencode",
+		"args": ["acp"],
+		"quirks": {"cancelAsNotification": true}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Malformed JSON and built-in collision must be skipped cleanly without failing probe-runtimes.
+	if err := os.WriteFile(filepath.Join(harnessDir, "malformed.json"), []byte(`{bad json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(harnessDir, "collision.json"), []byte(`{"id":"claude","name":"Override","protocol":"acp","command":"claude"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := map[string]string{
+		"HOME":                 home,
+		"PATH":                 "/usr/bin:/bin",
+		"LINGER_OPENCODE_PATH": opencodeExe,
+		"LINGER_SECRET":        "top-secret",
+		"TEAMHUB_TOKEN":        "th-secret",
+	}
+
+	var out bytes.Buffer
+	if err := runProbeRuntimes(t.Context(), []string{"--json", "--runtime", "opencode"}, env, &out); err != nil {
+		t.Fatalf("runProbeRuntimes for custom opencode failed: %v", err)
+	}
+	var report runtimeProbeReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode report: %v (raw=%q)", err, out.String())
+	}
+	if len(report.Runtimes) != 1 {
+		t.Fatalf("runtimes count = %d, want 1 (%+v)", len(report.Runtimes), report.Runtimes)
+	}
+	got := report.Runtimes[0]
+	if got.Type != "opencode" || got.Status != "ready" || !got.Installed || !got.Authenticated || got.Version != "2.4.2" || got.Executable != opencodeExe {
+		t.Fatalf("unexpected custom opencode probe entry: %+v", got)
+	}
+
+	// Default probe-runtimes (no --runtime flags) also includes loaded custom harnesses.
+	var defaultOut bytes.Buffer
+	if err := runProbeRuntimes(t.Context(), []string{"--json"}, env, &defaultOut); err != nil {
+		t.Fatalf("default runProbeRuntimes failed: %v", err)
+	}
+	var defaultReport runtimeProbeReport
+	if err := json.Unmarshal(defaultOut.Bytes(), &defaultReport); err != nil {
+		t.Fatalf("decode default report: %v", err)
+	}
+	foundCustom := false
+	for _, entry := range defaultReport.Runtimes {
+		if entry.Type == "opencode" && entry.Status == "ready" {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("expected default probe-runtimes to include custom opencode, got %+v", defaultReport.Runtimes)
+	}
+}

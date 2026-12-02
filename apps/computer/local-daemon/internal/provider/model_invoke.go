@@ -231,7 +231,7 @@ type modelInvocation struct {
 // Invoke runs one model call and always returns a result; failures are
 // classified into outcomes instead of returned as errors.
 func (m ModelInvoker) Invoke(ctx context.Context, request ModelInvokeRequest) ModelInvokeResult {
-	if !native.Supports(request.RuntimeType) {
+	if !IsBuiltinRuntimeType(request.RuntimeType) || !native.Supports(request.RuntimeType) {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Runtime does not support model invocation"}
 	}
 	if m.Lookup == nil {
@@ -275,10 +275,13 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	}
 	environment := modelInvokeEnvironment(installed.Environment, scratch)
 	var invocation modelInvocation
-	if request.RuntimeType == "codex" {
+	switch request.RuntimeType {
+	case "codex":
 		invocation, err = codexModelInvocation(request, environment, root, work, installed, m.codexModelsCache())
-	} else {
+	case "claude":
 		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase)
+	default:
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "Runtime does not support model invocation"}
 	}
 	if err != nil {
 		var unavailable modelInvokeUnavailableError

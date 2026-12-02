@@ -74,6 +74,13 @@ type acpProcess struct {
 // non-nil it receives every notification and agent request; otherwise frames
 // dispatch to the currently bound turn.
 func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFrame), extraArgs ...string) (*acpProcess, error) {
+	args := append([]string{"acp"}, extraArgs...)
+	return startACPCommand("antigravity", "Antigravity", inv, dir, logger, handle, args...)
+}
+
+// startACPCommand launches an ACP server process directly without shell
+// expansion, passing args verbatim, and wires its JSON-RPC 2.0 stdio transport.
+func startACPCommand(providerKind, providerLabel string, inv Invocation, dir string, logger *slog.Logger, handle func(acpFrame), args ...string) (*acpProcess, error) {
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -85,7 +92,6 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 		return nil, err
 	}
 	procCtx, cancel := context.WithCancel(context.Background())
-	args := append([]string{"acp"}, extraArgs...)
 	cmd := ownedCommand(procCtx, inv, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = antigravityPipeDrain
@@ -97,10 +103,13 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 		cancel()
 		_ = stdinWrite.Close()
 		_ = stdoutRead.Close()
-		return nil, fmt.Errorf("Antigravity could not be started: %w", ExplainExecError(startErr))
+		if providerLabel == "" {
+			providerLabel = providerKind
+		}
+		return nil, fmt.Errorf("%s could not be started: %w", providerLabel, ExplainExecError(startErr))
 	}
 	if logger != nil {
-		logRuntimeLaunch(logger, "antigravity", "acp", cmd)
+		logRuntimeLaunch(logger, providerKind, "acp", cmd)
 	}
 	p := &acpProcess{
 		cmd:         cmd,

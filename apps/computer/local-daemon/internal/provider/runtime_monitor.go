@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/harnessdescriptor"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -90,6 +91,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 	prevPaths := maps.Clone(activeDiscovery.ConfiguredPaths)
 	prevManaged := maps.Clone(activeDiscovery.ManagedPaths)
 	prevBundled := maps.Clone(activeDiscovery.BundledPaths)
+	prevHarnesses := cloneHarnessDescriptors(activeDiscovery.CustomHarnesses)
 	transientFailures := make(map[string]int)
 	termCache := options.TerminalEnvironment
 	if termCache == nil && options.Discover == nil {
@@ -158,7 +160,8 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 		envChanged := !maps.Equal(prevEnv, activeDiscovery.Environment) ||
 			!maps.Equal(prevPaths, activeDiscovery.ConfiguredPaths) ||
 			!maps.Equal(prevManaged, activeDiscovery.ManagedPaths) ||
-			!maps.Equal(prevBundled, activeDiscovery.BundledPaths)
+			!maps.Equal(prevBundled, activeDiscovery.BundledPaths) ||
+			!slices.EqualFunc(prevHarnesses, activeDiscovery.CustomHarnesses, harnessdescriptor.Descriptor.Equal)
 		executablesChanged := runtimeExecutablesChanged(current.Diagnostics)
 		var next DiscoveryResult
 		var err error
@@ -171,6 +174,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				prevPaths = maps.Clone(activeDiscovery.ConfiguredPaths)
 				prevManaged = maps.Clone(activeDiscovery.ManagedPaths)
 				prevBundled = maps.Clone(activeDiscovery.BundledPaths)
+				prevHarnesses = cloneHarnessDescriptors(activeDiscovery.CustomHarnesses)
 				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged)
 			}
 		} else {
@@ -463,13 +467,14 @@ func changedInstallations(ctx context.Context, diagnostics []RuntimeDiagnostic, 
 		if searchPath == "" {
 			continue
 		}
-		definition := slices.IndexFunc(runtimeDefinitions, func(definition runtimeDefinition) bool { return definition.Type == diagnostic.Type })
+		definitions := discoveryDefinitions(options.CustomHarnesses)
+		definition := slices.IndexFunc(definitions, func(definition runtimeDefinition) bool { return definition.Type == diagnostic.Type })
 		if definition < 0 {
 			continue
 		}
 		diagnosticEnv := maps.Clone(environment)
 		diagnosticEnv["PATH"] = searchPath
-		candidates := resolveExecutableCandidates(ctx, diagnostic.Type, runtimeDefinitions[definition].Command,
+		candidates := resolveExecutableCandidates(ctx, diagnostic.Type, definitions[definition].Command,
 			DiscoveryOptions{
 				ConfiguredPaths: options.ConfiguredPaths,
 				ManagedPaths:    options.ManagedPaths,
@@ -593,4 +598,15 @@ func sameDiagnosticError(left, right *DiagnosticError) bool {
 		return left == nil && right == nil
 	}
 	return left.Code == right.Code && left.Message == right.Message
+}
+
+func cloneHarnessDescriptors(descriptors []harnessdescriptor.Descriptor) []harnessdescriptor.Descriptor {
+	if len(descriptors) == 0 {
+		return nil
+	}
+	cloned := make([]harnessdescriptor.Descriptor, len(descriptors))
+	for i, desc := range descriptors {
+		cloned[i] = desc.Clone()
+	}
+	return cloned
 }
