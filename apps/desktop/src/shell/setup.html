@@ -4550,14 +4550,77 @@
       };
       // Why the installation stopped: in the page's words when the main
       // process names the reason, else the message it passed on.
-      const failureText = (local) =>
-        local.failure === "runtime_lookup_timed_out"
-          ? t("runtimeLookupTimedOut")
-          : local.failure === "runtime_lookup_unreachable"
-            ? t("runtimeLookupUnreachable")
-            : local.failure === "installer_unreachable"
-              ? t("installerUnreachable")
-              : local.message;
+      const WAITING_LINES = {
+        runtime: "waitingRuntime",
+        agents_computer_offline: "waitingAgentsComputer",
+        agents_computer_upgrade: "waitingAgentsUpgrade",
+        agents_workspace_grant: "waitingAgentsWorkspace",
+        agents_runtime: "waitingAgentsRuntime",
+        agents_create_retry: "waitingAgentsRetry",
+      };
+      const AGENTS_RUNTIME_STATES = {
+        ready: "agentsRuntimeNoModels",
+        not_installed: "agentsRuntimeNotInstalled",
+        authentication_required: "agentsRuntimeAuthRequired",
+        incompatible: "agentsRuntimeIncompatible",
+        error: "agentsRuntimeError",
+        unknown: "agentsRuntimeUnknown",
+      };
+      const formatAgentsRuntimes = (runtimes) =>
+        (runtimes ?? [])
+          .filter((item) => item && item.type && item.status)
+          .map((item) => {
+            const runtime =
+              RUNTIMES[item.type] ||
+              (item.type === "antigravity" ? "Antigravity" : item.type);
+            const stateKey = AGENTS_RUNTIME_STATES[item.status];
+            const state = stateKey ? t(stateKey) : item.status;
+            return item.message
+              ? t("agentsRuntimeEntryDetail", {
+                  runtime,
+                  state,
+                  message: item.message,
+                })
+              : t("agentsRuntimeEntry", { runtime, state });
+          })
+          .join(t("agentsRuntimeSeparator"));
+      const failureText = (local) => {
+        switch (local.failure) {
+          case "runtime_lookup_timed_out":
+            return t("runtimeLookupTimedOut");
+          case "runtime_lookup_unreachable":
+            return t("runtimeLookupUnreachable");
+          case "installer_unreachable":
+            return t("installerUnreachable");
+          case "agents_computer_offline":
+            return t("agentsFailureComputerOffline");
+          case "agents_computer_upgrade":
+            return t("agentsFailureComputerUpgrade");
+          case "agents_workspace_grant": {
+            const grant = local.agentsFailure?.workspaceGrant;
+            return grant
+              ? t("agentsFailureWorkspaceGrantDetail", {
+                  directory: grant.directory,
+                  error: grant.error.replace(/[.\s]+$/, ""),
+                })
+              : t("agentsFailureWorkspaceGrant");
+          }
+          case "agents_no_runtime": {
+            const runtimes = formatAgentsRuntimes(
+              local.agentsFailure?.runtimes,
+            );
+            return runtimes
+              ? t("agentsFailureNoRuntimeFound", { runtimes })
+              : t("agentsFailureNoRuntime");
+          }
+          case "agents_create_failed":
+            return t("agentsFailureCreateFailed");
+          case "agents_timed_out":
+            return t("agentsFailureTimedOut");
+          default:
+            return local.message;
+        }
+      };
       // What step 1 offers first: the local model when the localmodels tool
       // picked it for this computer and no subscription runtime is signed
       // in already; else the subscription, also while the check runs. BYOK
@@ -7108,8 +7171,10 @@
         // One bar and one line under it: what is happening now, a download
         // folded in with how far it is.
         const transfer = !failed && !starting ? local.transfer : undefined;
-        const waiting =
-          !failed && !starting && !transfer && local.waiting === "runtime";
+        const waitingKey =
+          !failed && !starting && !transfer && local.waiting
+            ? WAITING_LINES[local.waiting]
+            : undefined;
         setLine(
           failed
             ? ""
@@ -7121,8 +7186,8 @@
                 )
               : transfer
                 ? transferLine(local, transfer, steps[at])
-                : waiting
-                  ? t("waitingRuntime")
+                : waitingKey
+                  ? t(waitingKey)
                   : steps[at][1](),
         );
         $("installing-count").textContent =

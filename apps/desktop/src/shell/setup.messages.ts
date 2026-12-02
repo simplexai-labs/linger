@@ -223,6 +223,11 @@ export const setupMessages = defineMessages("setup", {
   stepConnect: "Connecting this computer",
   stepAgents: "Waking up your agents",
   waitingRuntime: "Checking the AI runtime…",
+  waitingAgentsComputer: "Waiting for this computer to connect…",
+  waitingAgentsUpgrade: "Waiting for an updated Computer service…",
+  waitingAgentsWorkspace: "Waiting for a writable workspace folder…",
+  waitingAgentsRuntime: "Waiting for a signed-in AI runtime…",
+  waitingAgentsRetry: "Retrying agent setup…",
   lineAlmost: "Almost there",
   useMeanwhile: "Use Subscription or BYOK meanwhile",
   // The two cards beside the install scene's orb: Linger runs locally,
@@ -234,6 +239,31 @@ export const setupMessages = defineMessages("setup", {
   runtimeLookupTimedOut: "Checking the AI runtime took too long.",
   runtimeLookupUnreachable: "Lost the connection to the installer.",
   installerUnreachable: "Couldn't reconnect to the installation.",
+  agentsFailureComputerOffline:
+    "This computer didn't connect to Linger in time. Check the logs, or choose Back to choices to try again.",
+  agentsFailureComputerUpgrade:
+    "This computer's Linger service is too old for the server. Update Linger, then try again.",
+  agentsFailureWorkspaceGrant:
+    "Couldn't wake up your agents because this computer doesn't share a writable workspace folder. Add a writable folder in Linger Settings, then choose Back to choices to try again.",
+  agentsFailureWorkspaceGrantDetail:
+    "Couldn't create the default workspace folder ({directory}): {error}. Choose a writable folder in Linger Settings, then try again.",
+  agentsFailureNoRuntime:
+    "Couldn't wake up your agents because no signed-in AI runtime is ready on this computer. Choose Back to choices to sign in or pick another AI source.",
+  agentsFailureNoRuntimeFound:
+    "Couldn't wake up your agents because no signed-in AI runtime is ready on this computer ({runtimes}). Choose Back to choices to sign in or pick another AI source.",
+  agentsRuntimeSeparator: "; ",
+  agentsRuntimeEntry: "{runtime}: {state}",
+  agentsRuntimeEntryDetail: "{runtime}: {state} ({message})",
+  agentsRuntimeNoModels: "signed in, no models reported",
+  agentsRuntimeNotInstalled: "not found",
+  agentsRuntimeAuthRequired: "not signed in",
+  agentsRuntimeIncompatible: "version not supported",
+  agentsRuntimeError: "check failed",
+  agentsRuntimeUnknown: "not checked yet",
+  agentsFailureCreateFailed:
+    "This computer is ready, but the server couldn't create your personal agent (another_me.create_failed). Check the server logs or report the issue.",
+  agentsFailureTimedOut:
+    "Waking up your agents took too long. Choose Back to choices to try again, or report the issue.",
   backToChoices: "Back to choices",
   reportIssue: "Report issue",
   showLogs: "Show Logs",

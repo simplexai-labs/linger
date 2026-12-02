@@ -344,7 +344,7 @@ func anotherMePlacementBlockerFromRows(rows []store.RuntimeLocalComputer, tenant
 	if blocker != nil {
 		return blocker, nil
 	}
-	if lastFailure != nil {
+	if lastFailure != nil && (lastFailure.ComputerID == "" || computerIsPlacementEligible(computers, lastFailure.ComputerID)) {
 		result := &httpapi.AnotherMePlacementBlocker{
 			Reason: httpapi.CreateFailed,
 		}

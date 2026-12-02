@@ -128,6 +128,8 @@ import {
   type ProviderKeyChanges,
 } from "./provider-keys.js";
 import type {
+  SetupAgentsFailure,
+  SetupAgentsFailureRuntime,
   SetupBackgroundModel,
   SetupByokCheck,
   SetupByokConfig,
@@ -135,6 +137,8 @@ import type {
   SetupByokModels,
   SetupByokProtocol,
   SetupDetectedRuntime,
+  SetupLocalFailure,
+  SetupLocalWaiting,
   SetupModelCheck,
   SetupModelOption,
   SetupReason,
@@ -365,16 +369,12 @@ export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 
 // Why an installation stopped, for failures the setup page words itself:
 // the runtime lookup outlasted RUNTIME_LOOKUP_LIMIT_MS, the installer
-// stopped answering while that lookup ran, or it stopped answering while
-// the job ran.
-export type LocalServerFailure =
-  | "runtime_lookup_timed_out"
-  | "runtime_lookup_unreachable"
-  | "installer_unreachable";
+// stopped answering, or Another Me could not be placed on this computer.
+export type LocalServerFailure = SetupLocalFailure;
 
 // What a running step still waits on once it has taken a while; the page
 // says so, since the bar does not move meanwhile.
-export type LocalServerWaiting = "runtime";
+export type LocalServerWaiting = SetupLocalWaiting;
 
 // Codex's two logins: browser calls back to this computer, so the browser
 // must run here; device shows a code to enter in any browser, which needs
@@ -423,6 +423,9 @@ export interface LocalServerStatus {
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself.
   readonly failure?: LocalServerFailure;
+  // Structured details for an agents_* failure so the page can format
+  // localized runtime or workspace folder diagnostics.
+  readonly agentsFailure?: SetupAgentsFailure;
   // While ready after a degraded resume where local models could not be restored.
   readonly localModelsDegraded?: LocalModelsDegradedStatus;
   // Setup's subscription runtimes, once first checked: each one's install
@@ -512,6 +515,9 @@ export interface LocalServerOptions {
   readonly checkPrivateLocation?: (directory: string) => Promise<void>;
   // How long setup waits for the Another Me; AGENTS_TIMEOUT_MS by default.
   readonly agentsTimeoutMs?: number;
+  // How long setup waits for an unchanged persistent server placement_blocker
+  // before failing fast; AGENTS_BLOCKER_GRACE_MS by default.
+  readonly agentsBlockerGraceMs?: number;
   // Opens the runtime's sign-in page in the browser.
   readonly openExternal?: (url: string) => Promise<void>;
   // How often the sign-in step checks for a sign-in; SIGN_IN_POLL_MS by
@@ -549,6 +555,10 @@ export interface LocalServerOptions {
 // The starter Room the server makes for a new owner, with their Agents.
 const STARTER_ROOM = "Getting Started";
 const AGENTS_TIMEOUT_MS = 5 * 60_000;
+// Bounded grace window for persistent server placement_blocker states before
+// failing fast: exceeds one 15 s daemon runtime refresh and one 20 s heartbeat
+// retry so transient startup discovery or a single DB hiccup never false-fails.
+export const AGENTS_BLOCKER_GRACE_MS = 25_000;
 // Each check runs the installer's runtime status, a short process.
 const SIGN_IN_POLL_MS = 3_000;
 // How long one check that the installed server still answers as itself
@@ -693,6 +703,7 @@ export class LocalServerModule implements Module {
   #locationChoiceSeq = 0;
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
+  #agentsFailure: SetupAgentsFailure | undefined;
   #waiting: LocalServerWaiting | undefined;
   #localModelsDegraded: LocalModelsDegradedStatus | undefined;
   #node: Promise<string> | undefined;
@@ -1350,6 +1361,7 @@ export class LocalServerModule implements Module {
       ...(this.#legacyBackup ? { legacyBackup: this.#legacyBackup } : {}),
       ...(this.#refusal ? { refusal: this.#refusal } : {}),
       ...(this.#failure ? { failure: this.#failure } : {}),
+      ...(this.#agentsFailure ? { agentsFailure: this.#agentsFailure } : {}),
       ...(this.#localModelsDegraded
         ? { localModelsDegraded: this.#localModelsDegraded }
         : {}),
@@ -2684,6 +2696,9 @@ export class LocalServerModule implements Module {
           (error as { refusal?: unknown } | null)?.refusal ?? error,
         ),
         localServerFailure((error as { code?: unknown } | null)?.code),
+        setupAgentsFailure(
+          (error as { agentsFailure?: unknown } | null)?.agentsFailure,
+        ),
       );
       throw error;
     } finally {
@@ -3508,6 +3523,7 @@ export class LocalServerModule implements Module {
     message: string,
     refusal?: WindowsPrivateRefusal,
     failure?: LocalServerFailure,
+    agentsFailure?: SetupAgentsFailure,
   ): void {
     // A failure stays on the step it happened in.
     if (phase !== "installing" && phase !== "ready" && phase !== "failed") {
@@ -3520,6 +3536,7 @@ export class LocalServerModule implements Module {
     this.#message = message;
     this.#refusal = phase === "failed" ? refusal : undefined;
     this.#failure = phase === "failed" ? failure : undefined;
+    this.#agentsFailure = phase === "failed" ? agentsFailure : undefined;
     if (phase !== "ready") this.#localModelsDegraded = undefined;
     this.#ctx?.bus.emit("local-server.changed");
   }
@@ -4804,158 +4821,218 @@ export class LocalServerModule implements Module {
     if (!tenant) return;
     const base = `/v0/tenants/${encodeURIComponent(tenant)}`;
     const timeout = this.#options.agentsTimeoutMs ?? AGENTS_TIMEOUT_MS;
+    const blockerGrace = Math.min(
+      this.#options.agentsBlockerGraceMs ?? AGENTS_BLOCKER_GRACE_MS,
+      timeout,
+    );
     const pollStartedAt = Date.now();
     const deadline = pollStartedAt + timeout;
     let lastBlockerKey: string | undefined;
-    for (;;) {
-      signal.throwIfAborted();
-      // A Computer service that cannot start never connects; waiting out the
-      // deadline would only hide why.
-      if (this.#daemonFailure) {
-        this.#ctx?.log.warn("local_server.computer_failed", {
-          reason: this.#daemonFailure,
-        });
-        throw new Error(computerServiceFailed(this.#daemonFailure));
-      }
-      if (this.#daemonConnection === "identity_conflict") {
-        this.#ctx?.log.warn("local_server.computer_identity_conflict");
-        throw new Error(
-          "This computer's local identity is already connected to another Computer registration. Choose Reconnect This Computer in the Linger menu, or remove the duplicate Computer and try again.",
-        );
-      }
-      if (this.#daemonConnection === "auth_failed") {
-        this.#ctx?.log.warn("local_server.computer_auth_failed");
-        throw new Error(
-          "This computer's sign-in expired before it could connect. Choose Reconnect This Computer in the Linger menu, then try again.",
-        );
-      }
-      if (this.#daemonConnection === "upgrade_required") {
-        this.#ctx?.log.warn("local_server.computer_upgrade_required");
-        throw new Error(
-          "This computer's Linger app is too old for the server. Update Linger, then try again.",
-        );
-      }
-      // The Another Me has an Agent once the server created it; there is no
-      // status to wait for.
-      const anotherMe = (await get(`${base}/another-me`)) as
-        | {
-            agent_actor_id?: string;
-            placement_blocker?: AnotherMePlacementBlocker;
-          }
-        | undefined;
-      if (!anotherMe) return;
-      if (anotherMe.agent_actor_id) {
-        const rooms = (await get(`${base}/rooms`)) as
-          | { items?: { name?: string }[] }
-          | undefined;
-        const starterReady = rooms?.items?.some(
-          (room) => room.name === STARTER_ROOM,
-        );
-        if (starterReady || Date.now() >= deadline) {
-          const computerId = this.#ctx?.config.get().computerId;
-          if (!computerId) return;
-          const computers = (await get(`${base}/local-computers`).catch(
-            () => undefined,
-          )) as { items?: ReportedComputer[] } | undefined;
-          if (!computers) return;
-          const computer = computers.items?.find(
-            (item) => item.computer_id === computerId,
-          );
-          if (computer?.status === "online" && !computer.upgrade_required)
-            return;
-          if (Date.now() >= deadline) {
-            this.#ctx?.log.warn("local_server.computer_offline_after_agents", {
-              computer_id: computerId,
-              computer_status: computer?.status,
-            });
-            throw new Error(computerNotOnline(computer));
-          }
-          this.#advance("agents", 0.8, "Connecting this computer…");
-        } else {
-          this.#advance("agents", 0.6, "Adding your starter agents…");
+    let persistentBlockerKey: string | undefined;
+    let persistentBlockerSince: number | undefined;
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        // A Computer service that cannot start never connects; waiting out the
+        // deadline would only hide why.
+        if (this.#daemonFailure) {
+          this.#ctx?.log.warn("local_server.computer_failed", {
+            reason: this.#daemonFailure,
+          });
+          throw new Error(computerServiceFailed(this.#daemonFailure));
         }
-      } else {
-        const blocker = anotherMe.placement_blocker;
-        if (blocker?.reason) {
-          const blockerRuntimes = blocker.runtimes?.map(
+        if (this.#daemonConnection === "identity_conflict") {
+          this.#ctx?.log.warn("local_server.computer_identity_conflict");
+          throw new Error(
+            "This computer's local identity is already connected to another Computer registration. Choose Reconnect This Computer in the Linger menu, or remove the duplicate Computer and try again.",
+          );
+        }
+        if (this.#daemonConnection === "auth_failed") {
+          this.#ctx?.log.warn("local_server.computer_auth_failed");
+          throw new Error(
+            "This computer's sign-in expired before it could connect. Choose Reconnect This Computer in the Linger menu, then try again.",
+          );
+        }
+        if (this.#daemonConnection === "upgrade_required") {
+          this.#ctx?.log.warn("local_server.computer_upgrade_required");
+          throw taggedAgentsError(
+            "This computer's Linger app is too old for the server. Update Linger, then try again.",
+            "agents_computer_upgrade",
+          );
+        }
+        // The Another Me has an Agent once the server created it; there is no
+        // status to wait for.
+        const anotherMe = (await get(`${base}/another-me`)) as
+          | {
+              agent_actor_id?: string;
+              placement_blocker?: AnotherMePlacementBlocker;
+            }
+          | undefined;
+        if (!anotherMe) return;
+        if (anotherMe.agent_actor_id) {
+          persistentBlockerKey = undefined;
+          persistentBlockerSince = undefined;
+          const rooms = (await get(`${base}/rooms`)) as
+            | { items?: { name?: string }[] }
+            | undefined;
+          const starterReady = rooms?.items?.some(
+            (room) => room.name === STARTER_ROOM,
+          );
+          if (starterReady || Date.now() >= deadline) {
+            const computerId = this.#ctx?.config.get().computerId;
+            if (!computerId) return;
+            const computers = (await get(`${base}/local-computers`).catch(
+              () => undefined,
+            )) as { items?: ReportedComputer[] } | undefined;
+            if (!computers) return;
+            const computer = computers.items?.find(
+              (item) => item.computer_id === computerId,
+            );
+            if (computer?.status === "online" && !computer.upgrade_required)
+              return;
+            if (Date.now() >= deadline) {
+              this.#ctx?.log.warn(
+                "local_server.computer_offline_after_agents",
+                {
+                  computer_id: computerId,
+                  computer_status: computer?.status,
+                },
+              );
+              throw taggedAgentsError(
+                computerNotOnline(computer),
+                computer?.upgrade_required
+                  ? "agents_computer_upgrade"
+                  : "agents_computer_offline",
+              );
+            }
+            this.#waiting = "agents_computer_offline";
+            this.#advance("agents", 0.8, "Connecting this computer…");
+          } else {
+            this.#waiting = undefined;
+            this.#advance("agents", 0.6, "Adding your starter agents…");
+          }
+        } else {
+          const blocker = anotherMe.placement_blocker;
+          const blockerRuntimes = blocker?.runtimes?.map(
             (runtime) =>
               `${runtime.type ?? ""}:${runtime.status ?? ""}:${runtime.model_count ?? 0}`,
           );
-          const blockerKey = [
-            blocker.reason,
-            blocker.computer_id ?? "",
-            (blockerRuntimes ?? []).join(","),
-          ].join("|");
-          if (blockerKey !== lastBlockerKey) {
-            lastBlockerKey = blockerKey;
-            this.#ctx?.log.warn("local_server.another_me_placement_blocked", {
-              reason: blocker.reason,
-              ...(blocker.computer_id
-                ? { computer_id: blocker.computer_id }
-                : {}),
-              ...(blockerRuntimes?.length ? { runtimes: blockerRuntimes } : {}),
-            });
+          const blockerKey = blocker?.reason
+            ? [
+                blocker.reason,
+                blocker.computer_id ?? "",
+                (blockerRuntimes ?? []).join(","),
+              ].join("|")
+            : undefined;
+          if (blocker?.reason && blockerKey) {
+            if (blockerKey !== lastBlockerKey) {
+              lastBlockerKey = blockerKey;
+              this.#ctx?.log.warn("local_server.another_me_placement_blocked", {
+                reason: blocker.reason,
+                ...(blocker.computer_id
+                  ? { computer_id: blocker.computer_id }
+                  : {}),
+                ...(blockerRuntimes?.length
+                  ? { runtimes: blockerRuntimes }
+                  : {}),
+              });
+            }
           }
-        }
-        const defaultGrantFailure = this.#ctx
-          ?.get<WorkspaceGrantsModule>("WorkspaceGrants")
-          .defaultFailure();
-        const hasWritableGrant =
-          this.#ctx?.config
-            .get()
-            .workspaceGrants.some((grant) => grant.access === "read_write") ??
-          false;
-        if (defaultGrantFailure && !hasWritableGrant) {
-          this.#ctx?.log.warn("local_server.default_workspace_grant_failed", {
-            directory: defaultGrantFailure.directory,
-            error: defaultGrantFailure.error,
-            ...(blocker?.reason ? { blocker_reason: blocker.reason } : {}),
-          });
-          throw new Error(defaultWorkspaceGrantFailed(defaultGrantFailure));
-        }
-        if (Date.now() >= deadline) {
-          // Say what the server is missing, combining the server's placement
-          // blocker with what this computer last reported.
-          const computers = (await get(`${base}/local-computers`).catch(
-            () => undefined,
-          )) as { items?: ReportedComputer[] } | undefined;
-          const computerId = this.#ctx?.config.get().computerId;
-          const computer = computers?.items?.find(
-            (item) => item.computer_id === computerId,
-          );
-          this.#ctx?.log.warn("local_server.another_me_missing", {
-            computer_id: computerId,
-            computer_status: computer?.status,
-            ...(blocker?.reason ? { blocker_reason: blocker.reason } : {}),
-            ...(blocker?.computer_id
-              ? { blocker_computer_id: blocker.computer_id }
-              : {}),
-            runtimes:
-              blocker?.runtimes?.map(
-                (runtime) =>
-                  `${runtime.type ?? ""}:${runtime.status ?? ""}:${runtime.model_count ?? 0}`,
-              ) ??
-              computer?.runtimes?.map(
-                (runtime) =>
-                  `${runtime.type}:${runtime.status}:${runtime.models?.length ?? 0}`,
-              ),
-          });
-          throw new Error(
-            anotherMeMissing(
+          const defaultGrantFailure = this.#ctx
+            ?.get<WorkspaceGrantsModule>("WorkspaceGrants")
+            .defaultFailure();
+          const hasWritableGrant =
+            this.#ctx?.config
+              .get()
+              .workspaceGrants.some((grant) => grant.access === "read_write") ??
+            false;
+          if (defaultGrantFailure && !hasWritableGrant) {
+            this.#ctx?.log.warn("local_server.default_workspace_grant_failed", {
+              directory: defaultGrantFailure.directory,
+              error: defaultGrantFailure.error,
+              ...(blocker?.reason ? { blocker_reason: blocker.reason } : {}),
+            });
+            throw taggedAgentsError(
+              defaultWorkspaceGrantFailed(defaultGrantFailure),
+              "agents_workspace_grant",
+              { workspaceGrant: defaultGrantFailure },
+            );
+          }
+          const now = Date.now();
+          let graceElapsed = false;
+          if (blockerKey && isPersistentPlacementBlocker(blocker)) {
+            if (blockerKey !== persistentBlockerKey) {
+              persistentBlockerKey = blockerKey;
+              persistentBlockerSince = now;
+            }
+            graceElapsed =
+              persistentBlockerSince !== undefined &&
+              now - persistentBlockerSince >= blockerGrace;
+          } else {
+            persistentBlockerKey = undefined;
+            persistentBlockerSince = undefined;
+          }
+          if (now >= deadline || graceElapsed) {
+            const stoppedEarly = now < deadline;
+            // Say what the server is missing, combining the server's placement
+            // blocker with what this computer last reported.
+            const computers = (await get(`${base}/local-computers`).catch(
+              () => undefined,
+            )) as { items?: ReportedComputer[] } | undefined;
+            const computerId = this.#ctx?.config.get().computerId;
+            const computer = computers?.items?.find(
+              (item) => item.computer_id === computerId,
+            );
+            const grantFailure = hasWritableGrant
+              ? undefined
+              : defaultGrantFailure;
+            this.#ctx?.log.warn("local_server.another_me_missing", {
+              computer_id: computerId,
+              computer_status: computer?.status,
+              stopped_early: stoppedEarly,
+              elapsed_ms: now - pollStartedAt,
+              ...(blocker?.reason ? { blocker_reason: blocker.reason } : {}),
+              ...(blocker?.computer_id
+                ? { blocker_computer_id: blocker.computer_id }
+                : {}),
+              runtimes:
+                blocker?.runtimes?.map(
+                  (runtime) =>
+                    `${runtime.type ?? ""}:${runtime.status ?? ""}:${runtime.model_count ?? 0}`,
+                ) ??
+                computer?.runtimes?.map(
+                  (runtime) =>
+                    `${runtime.type}:${runtime.status}:${runtime.models?.length ?? 0}`,
+                ),
+            });
+            const structured = anotherMeFailure(
               computers ? computer : null,
-              timeout,
               blocker,
-              hasWritableGrant ? undefined : defaultGrantFailure,
-            ),
-          );
+              grantFailure,
+            );
+            throw taggedAgentsError(
+              anotherMeMissing(
+                computers ? computer : null,
+                timeout,
+                blocker,
+                grantFailure,
+                { stoppedEarly },
+              ),
+              structured.code,
+              structured.detail,
+            );
+          }
+          this.#waiting = anotherMeWaitingState(blocker);
+          this.#advance("agents", 0.2, anotherMeProgressMessage(blocker));
         }
-        this.#advance("agents", 0.2, anotherMeProgressMessage(blocker));
+        await delay(
+          pollDelayMs(pollStartedAt, this.#options.pollMs ?? 1_000),
+          undefined,
+          { signal },
+        );
       }
-      await delay(
-        pollDelayMs(pollStartedAt, this.#options.pollMs ?? 1_000),
-        undefined,
-        { signal },
-      );
+    } finally {
+      this.#waiting = undefined;
     }
   }
 
@@ -6113,6 +6190,7 @@ const RUNTIME_NAMES: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",
   pi: "Pi",
+  antigravity: "Antigravity",
 };
 
 const RUNTIME_STATES: Record<string, string> = {
@@ -6137,6 +6215,151 @@ export interface AnotherMePlacementBlocker {
   readonly computer_id?: string;
   readonly runtimes?: readonly AnotherMePlacementRuntimeStatus[];
 }
+
+const anotherMeWaitingState = (
+  blocker: AnotherMePlacementBlocker | undefined,
+): LocalServerWaiting | undefined => {
+  switch (blocker?.reason) {
+    case "no_online_computer":
+      return "agents_computer_offline";
+    case "computer_upgrade_required":
+      return "agents_computer_upgrade";
+    case "no_writable_workspace_grant":
+      return "agents_workspace_grant";
+    case "no_ready_runtime_with_models":
+      return "agents_runtime";
+    case "create_failed":
+      return "agents_create_retry";
+    default:
+      return undefined;
+  }
+};
+
+// Persistent non-transient blockers cannot resolve by waiting out the full
+// 5-minute setup timeout once settled across AGENTS_BLOCKER_GRACE_MS.
+// Transient startup states (no_online_computer, absent/unknown blockers, or
+// runtimes still reporting status "unknown") wait patiently.
+export function isPersistentPlacementBlocker(
+  blocker: AnotherMePlacementBlocker | undefined,
+): boolean {
+  switch (blocker?.reason) {
+    case "computer_upgrade_required":
+    case "no_writable_workspace_grant":
+    case "create_failed":
+      return true;
+    case "no_ready_runtime_with_models":
+      return (
+        Array.isArray(blocker.runtimes) &&
+        blocker.runtimes.length > 0 &&
+        blocker.runtimes.every(
+          (runtime) => Boolean(runtime.status) && runtime.status !== "unknown",
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+const normalizeAgentsFailureRuntimes = (
+  runtimes:
+    | readonly {
+        readonly type?: string;
+        readonly status?: string;
+        readonly message?: string;
+      }[]
+    | undefined,
+): SetupAgentsFailureRuntime[] =>
+  (runtimes ?? [])
+    .filter(
+      (
+        runtime,
+      ): runtime is {
+        readonly type: string;
+        readonly status: string;
+        readonly message?: string;
+      } => Boolean(runtime.type && runtime.status),
+    )
+    .map((runtime) => ({
+      type: runtime.type,
+      status: runtime.status,
+      ...(runtime.message ? { message: runtime.message } : {}),
+    }));
+
+const anotherMeFailure = (
+  computer: ReportedComputer | undefined | null,
+  blocker?: AnotherMePlacementBlocker,
+  defaultGrantFailure?: DefaultWorkspaceGrantFailure,
+): {
+  readonly code: LocalServerFailure;
+  readonly detail?: SetupAgentsFailure;
+} => {
+  switch (blocker?.reason) {
+    case "no_online_computer":
+      return { code: "agents_computer_offline" };
+    case "computer_upgrade_required":
+      return { code: "agents_computer_upgrade" };
+    case "no_writable_workspace_grant":
+      return {
+        code: "agents_workspace_grant",
+        ...(defaultGrantFailure
+          ? { detail: { workspaceGrant: defaultGrantFailure } }
+          : {}),
+      };
+    case "no_ready_runtime_with_models": {
+      const runtimes = normalizeAgentsFailureRuntimes(
+        blocker.runtimes?.length ? blocker.runtimes : computer?.runtimes,
+      );
+      return {
+        code: "agents_no_runtime",
+        ...(runtimes.length ? { detail: { runtimes } } : {}),
+      };
+    }
+    case "create_failed":
+      return { code: "agents_create_failed" };
+  }
+  if (
+    defaultGrantFailure &&
+    (!computer ||
+      !computer.workspace_grants?.some(
+        (grant) => grant.mode === "workspace-write",
+      ))
+  )
+    return {
+      code: "agents_workspace_grant",
+      detail: { workspaceGrant: defaultGrantFailure },
+    };
+  if (computer === null || !computer) return { code: "agents_timed_out" };
+  if (computer.status !== "online") return { code: "agents_computer_offline" };
+  if (computer.upgrade_required) return { code: "agents_computer_upgrade" };
+  if (
+    !computer.workspace_grants?.some(
+      (grant) => grant.mode === "workspace-write",
+    )
+  )
+    return { code: "agents_workspace_grant" };
+  const runtimes = computer.runtimes ?? [];
+  if (
+    runtimes.some(
+      (runtime) => runtime.status === "ready" && runtime.models?.length,
+    )
+  )
+    return { code: "agents_create_failed" };
+  const normalized = normalizeAgentsFailureRuntimes(runtimes);
+  return {
+    code: "agents_no_runtime",
+    ...(normalized.length ? { detail: { runtimes: normalized } } : {}),
+  };
+};
+
+const taggedAgentsError = (
+  message: string,
+  code: LocalServerFailure,
+  agentsFailure?: SetupAgentsFailure,
+): Error =>
+  Object.assign(new Error(message), {
+    code,
+    ...(agentsFailure ? { agentsFailure } : {}),
+  });
 
 const anotherMeProgressMessage = (
   blocker: AnotherMePlacementBlocker | undefined,
@@ -6209,9 +6432,12 @@ export const anotherMeMissing = (
   timeoutMs: number,
   blocker?: AnotherMePlacementBlocker,
   defaultGrantFailure?: DefaultWorkspaceGrantFailure,
+  options?: { readonly stoppedEarly?: boolean },
 ): string => {
   const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
-  const waited = `Your Another Me was not created after ${minutes} minute${minutes === 1 ? "" : "s"}. The server creates it once this computer is connected with a signed-in AI runtime (Codex, Claude Code or Pi).`;
+  const waited = options?.stoppedEarly
+    ? "Your Another Me could not be created. The server creates it once this computer is connected with a signed-in AI runtime (Codex, Claude Code or Pi)."
+    : `Your Another Me was not created after ${minutes} minute${minutes === 1 ? "" : "s"}. The server creates it once this computer is connected with a signed-in AI runtime (Codex, Claude Code or Pi).`;
   const reason = ((): string => {
     switch (blocker?.reason) {
       case "no_online_computer":
@@ -6552,11 +6778,48 @@ const FAILURES: ReadonlySet<string> = new Set<LocalServerFailure>([
   "runtime_lookup_timed_out",
   "runtime_lookup_unreachable",
   "installer_unreachable",
+  "agents_computer_offline",
+  "agents_computer_upgrade",
+  "agents_workspace_grant",
+  "agents_no_runtime",
+  "agents_create_failed",
+  "agents_timed_out",
 ]);
 const localServerFailure = (code: unknown): LocalServerFailure | undefined =>
   typeof code === "string" && FAILURES.has(code)
     ? (code as LocalServerFailure)
     : undefined;
+
+const setupAgentsFailure = (value: unknown): SetupAgentsFailure | undefined => {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as {
+    runtimes?: unknown;
+    workspaceGrant?: unknown;
+  };
+  const runtimes = Array.isArray(raw.runtimes)
+    ? normalizeAgentsFailureRuntimes(
+        raw.runtimes as readonly {
+          readonly type?: string;
+          readonly status?: string;
+          readonly message?: string;
+        }[],
+      )
+    : undefined;
+  const grantRaw =
+    raw.workspaceGrant && typeof raw.workspaceGrant === "object"
+      ? (raw.workspaceGrant as { directory?: unknown; error?: unknown })
+      : undefined;
+  const workspaceGrant =
+    typeof grantRaw?.directory === "string" &&
+    typeof grantRaw?.error === "string"
+      ? { directory: grantRaw.directory, error: grantRaw.error }
+      : undefined;
+  if (!runtimes?.length && !workspaceGrant) return undefined;
+  return {
+    ...(runtimes?.length ? { runtimes } : {}),
+    ...(workspaceGrant ? { workspaceGrant } : {}),
+  };
+};
 
 const TRANSIENT_CODES = new Set([
   "ECONNRESET",

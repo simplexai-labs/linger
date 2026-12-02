@@ -2305,6 +2305,172 @@ describe("setup page installing", () => {
       expect(shown).toEqual(["install-back", "report-issue"]);
     }
   });
+
+  it("renders localized waiting lines and actionable failure messages for Another Me placement blockers in EN and zh-CN", async () => {
+    const { push: pushEn } = await openPage(
+      withLocal("installing", { step: "agents", waiting: "agents_runtime" }),
+      "installing",
+      "en",
+    );
+    expect($("installing-step").textContent).toBe(
+      "Waiting for a signed-in AI runtime…",
+    );
+    pushEn(
+      withLocal("installing", {
+        step: "agents",
+        waiting: "agents_workspace_grant",
+      }),
+    );
+    expect($("installing-step").textContent).toBe(
+      "Waiting for a writable workspace folder…",
+    );
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_no_runtime",
+        agentsFailure: {
+          runtimes: [
+            {
+              type: "codex",
+              status: "authentication_required",
+              message: "Sign in required",
+            },
+            { type: "pi", status: "ready" },
+          ],
+        },
+      }),
+    );
+    expect($("installing-error").textContent).toContain(
+      "Codex: not signed in (Sign in required)",
+    );
+    expect($("installing-error").textContent).toContain(
+      "Pi: signed in, no models reported",
+    );
+    expect($("installing-error").textContent).toContain("Back to choices");
+
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_no_runtime",
+      }),
+    );
+    expect($("installing-error").textContent).toContain(
+      "no signed-in AI runtime is ready on this computer.",
+    );
+
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_workspace_grant",
+        agentsFailure: {
+          workspaceGrant: {
+            directory: "C:\\Users\\alice\\Linger",
+            error: "EPERM: access denied",
+          },
+        },
+      }),
+    );
+    expect($("installing-error").textContent).toContain(
+      "C:\\Users\\alice\\Linger",
+    );
+    expect($("installing-error").textContent).toContain("EPERM: access denied");
+
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_computer_offline",
+      }),
+    );
+    expect($("installing-error").textContent).toContain(
+      "didn't connect to Linger in time",
+    );
+
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_computer_upgrade",
+      }),
+    );
+    expect($("installing-error").textContent).toContain("Update Linger");
+
+    pushEn(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_timed_out",
+      }),
+    );
+    expect($("installing-error").textContent).toContain(
+      "Waking up your agents took too long",
+    );
+
+    const { push: pushZh } = await openPage(
+      withLocal("installing", { step: "agents", waiting: "agents_runtime" }),
+      "installing",
+      "zh-CN",
+    );
+    expect($("installing-step").textContent).toBe(
+      zhCN.setup.waitingAgentsRuntime,
+    );
+    pushZh(
+      withLocal("installing", {
+        step: "agents",
+        waiting: "agents_computer_offline",
+      }),
+    );
+    expect($("installing-step").textContent).toBe(
+      zhCN.setup.waitingAgentsComputer,
+    );
+    pushZh(
+      withLocal("installing", {
+        step: "agents",
+        waiting: "agents_create_retry",
+      }),
+    );
+    expect($("installing-step").textContent).toBe(
+      zhCN.setup.waitingAgentsRetry,
+    );
+    pushZh(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_no_runtime",
+        agentsFailure: {
+          runtimes: [
+            {
+              type: "codex",
+              status: "authentication_required",
+              message: "Sign in required",
+            },
+            { type: "pi", status: "ready" },
+          ],
+        },
+      }),
+    );
+    expect($("installing-error").textContent).not.toBe("raw fallback");
+    expect($("installing-error").textContent).toContain("Codex");
+    expect($("installing-error").textContent).toContain(
+      zhCN.setup.agentsRuntimeAuthRequired,
+    );
+    expect($("installing-error").textContent).toContain(
+      zhCN.setup.agentsRuntimeNoModels,
+    );
+    pushZh(
+      withLocal("failed", {
+        step: "agents",
+        message: "raw fallback",
+        failure: "agents_create_failed",
+      }),
+    );
+    expect($("installing-error").textContent).toBe(
+      zhCN.setup.agentsFailureCreateFailed,
+    );
+  });
 });
 
 describe("setup page Report issue", () => {

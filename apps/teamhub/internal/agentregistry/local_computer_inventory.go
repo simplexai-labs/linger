@@ -173,6 +173,11 @@ func projectStoredRuntimes(raw []byte) ([]httpapi.LocalComputerRuntime, error) {
 				runtime.Message = &diagnostic.Error.Message
 			}
 		}
+		if runtime.Message == nil {
+			if message := storedModelCatalogErrorMessage(diagnostic.ModelCatalogError); message != "" {
+				runtime.Message = &message
+			}
+		}
 		runtimes = append(runtimes, runtime)
 	}
 	slices.SortFunc(runtimes, func(left, right httpapi.LocalComputerRuntime) int {
@@ -221,6 +226,24 @@ func isValidReasoningEffortToken(value string) bool {
 }
 
 const maxRuntimeModelReasoningEfforts = 32
+
+func storedModelCatalogErrorMessage(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var detail struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &detail); err == nil {
+		return strings.TrimSpace(detail.Message)
+	}
+	return ""
+}
 
 func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentModel {
 	if len(diagnostic.ModelCatalogError) > 0 && string(diagnostic.ModelCatalogError) != "null" {

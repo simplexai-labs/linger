@@ -43,8 +43,9 @@ export interface SetupLocalServer {
   readonly transfer?: SetupTransfer & { readonly label: string };
   // While installing: what a step that has run a while still waits on;
   // runtime: the installer is checking the AI runtime it set up, which on
-  // Windows can take minutes with the bar standing still.
-  readonly waiting?: "runtime";
+  // Windows can take minutes with the bar standing still; agents_*: the
+  // server's placement blocker while waking up Another Me.
+  readonly waiting?: SetupLocalWaiting;
   // Which installation this is; timers and the bar start over with each.
   readonly attempt: number;
   // Whether this computer can serve a local model; checked as the setup
@@ -81,12 +82,12 @@ export interface SetupLocalServer {
   // (Windows): its code and reason, for the page to say what to do.
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself: checking the AI
-  // runtime did not finish in time, or the installer stopped answering
-  // while it ran or while the job ran.
-  readonly failure?:
-    | "runtime_lookup_timed_out"
-    | "runtime_lookup_unreachable"
-    | "installer_unreachable";
+  // runtime did not finish in time, the installer stopped answering, or
+  // Another Me could not be placed on this computer.
+  readonly failure?: SetupLocalFailure;
+  // Structured details for an agents_* failure so the page can format
+  // localized runtime or workspace folder diagnostics.
+  readonly agentsFailure?: SetupAgentsFailure;
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left
@@ -94,6 +95,41 @@ export interface SetupLocalServer {
   readonly backgroundModel?: SetupBackgroundModel;
   // While installing or failed: the source being installed.
   readonly source?: "local" | "subscription" | "byok";
+}
+
+export type SetupLocalWaiting =
+  | "runtime"
+  | "agents_computer_offline"
+  | "agents_computer_upgrade"
+  | "agents_workspace_grant"
+  | "agents_runtime"
+  | "agents_create_retry";
+
+export type SetupLocalFailure =
+  | "runtime_lookup_timed_out"
+  | "runtime_lookup_unreachable"
+  | "installer_unreachable"
+  | "agents_computer_offline"
+  | "agents_computer_upgrade"
+  | "agents_workspace_grant"
+  | "agents_no_runtime"
+  | "agents_create_failed"
+  | "agents_timed_out";
+
+export interface SetupAgentsFailureRuntime {
+  readonly type: string;
+  readonly status: string;
+  readonly message?: string;
+}
+
+export interface SetupAgentsFailureWorkspaceGrant {
+  readonly directory: string;
+  readonly error: string;
+}
+
+export interface SetupAgentsFailure {
+  readonly runtimes?: readonly SetupAgentsFailureRuntime[];
+  readonly workspaceGrant?: SetupAgentsFailureWorkspaceGrant;
 }
 
 export type SetupByokProtocol =

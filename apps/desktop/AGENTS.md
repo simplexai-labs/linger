@@ -567,13 +567,22 @@ Gateway and runs Agents. The daemon exits with the app.
   desktop. Setup fails immediately on `identity_conflict`, `auth_failed`, or
   `upgrade_required` daemon connection states (`computer-daemon.ts` maps
   `identity-conflict` to `identity_conflict`, and `status.ts` summarizes it as
-  an error asking to reconnect), then waits up to five minutes for the
+  an error asking to reconnect), or when default workspace folder creation
+  failed with no writable grant, then waits up to five minutes for the
   server to create the Another Me and for the enrolled Computer to report
-  `online` when `local-computers` is served; on timeout it reads
-  `local-computers` and says what is missing (offline computer, no writable
-  folder, or no signed-in runtime with each runtime's reported state) and logs
-  `local_server.another_me_missing` or
-  `local_server.computer_offline_after_agents`. The setup page sends no
+  `online` when `local-computers` is served. While polling `GET /another-me`,
+  server `placement_blocker` reasons surface live localized `waiting` lines
+  (`agents_*`) on the setup page; if an unchanged persistent non-transient
+  blocker (`no_ready_runtime_with_models` once all reported runtimes have
+  settled out of `unknown`, `no_writable_workspace_grant`,
+  `computer_upgrade_required`, or `create_failed`) persists across
+  `AGENTS_BLOCKER_GRACE_MS` (25 s), setup fails early instead of waiting out
+  five minutes, while transient states (`no_online_computer`, absent blocker,
+  or `unknown` runtimes) keep waiting. On early stop or timeout it reads
+  `local-computers`, logs `local_server.another_me_missing` or
+  `local_server.computer_offline_after_agents`, and attaches typed `failure`
+  (`agents_*`) and `agentsFailure` details so the setup page renders localized
+  actionable copy. The setup page sends no
   keys; the Composio key is set in Linger's Settings › Security › API keys.
   `local.start` still accepts it (`provider-keys.ts`); voice keys are saved in the app,
   and a `SONIOX_API_KEY` or `XAI_API_KEY` written into `user.env` by hand

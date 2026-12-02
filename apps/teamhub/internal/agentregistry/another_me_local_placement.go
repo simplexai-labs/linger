@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -119,15 +120,32 @@ func summarizePlacementRuntimes(runtimes []httpapi.LocalComputerRuntime) []httpa
 }
 
 func truncatePlacementMessage(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	sanitized := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, raw)
+	normalized := strings.Join(strings.Fields(sanitized), " ")
+	if normalized == "" {
 		return ""
 	}
-	runes := []rune(trimmed)
+	runes := []rune(normalized)
 	if len(runes) <= maxPlacementBlockerMessage {
-		return trimmed
+		return normalized
 	}
 	return string(runes[:maxPlacementBlockerMessage-1]) + "…"
+}
+
+func computerIsPlacementEligible(computers []httpapi.LocalComputer, computerID string) bool {
+	for _, computer := range computers {
+		if computer.ComputerId != computerID {
+			continue
+		}
+		_, blocker := evaluateAnotherMeLocalPlacement([]httpapi.LocalComputer{computer}, "")
+		return blocker == nil
+	}
+	return false
 }
 
 func formatPlacementRuntimesForLog(runtimes *[]httpapi.AnotherMePlacementRuntimeStatus) []string {

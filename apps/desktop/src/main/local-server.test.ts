@@ -57,6 +57,7 @@ import {
   hasNativePostgres,
   InstallerApi,
   installLocation,
+  isPersistentPlacementBlocker,
   legacyMigrationResult,
   parseSetCookie,
   pollDelayMs,
@@ -1672,6 +1673,240 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("fails fast on persistent no_ready_runtime_with_models well before the 5-minute timeout and surfaces structured waiting/failure state", async () => {
+    let polls = 0;
+    const server = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v0/me")
+        return Response.json({ actors: [{ kind: "human", tenant_id: "t1" }] });
+      if (url.pathname === "/v0/tenants/t1/another-me") {
+        polls += 1;
+        return Response.json({
+          placement_blocker: {
+            reason: "no_ready_runtime_with_models",
+            computer_id: "cmp_win_1",
+            runtimes: [
+              {
+                type: "codex",
+                status: "authentication_required",
+                model_count: 0,
+                message: "Sign in required",
+              },
+              {
+                type: "pi",
+                status: "ready",
+                model_count: 0,
+              },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        fetch: server,
+        sessionCookie: async () => "session=s",
+        pollMs: 1,
+        agentsTimeoutMs: 60_000,
+        agentsBlockerGraceMs: 15,
+      }),
+      { computerId: "cmp_win_1" },
+      checkout,
+    );
+    const waitingStates: (string | undefined)[] = [];
+    f.host.ctx.bus.on("local-server.changed", () => {
+      const s = f.module.status();
+      if (s.phase === "installing" && s.step === "agents")
+        waitingStates.push(s.waiting);
+    });
+    await f.host.start();
+    const startedAt = Date.now();
+    let error: Error | undefined;
+    try {
+      await f.module.begin();
+    } catch (caught) {
+      error = caught as Error;
+    }
+    const elapsedMs = Date.now() - startedAt;
+    expect(error).toBeDefined();
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(polls).toBeGreaterThanOrEqual(2);
+    expect(error!.message).toContain("Your Another Me could not be created.");
+    expect(error!.message).not.toMatch(/after \d+ minute/);
+    expect(error!.message).toContain(
+      "Codex: not signed in (Sign in required); Pi: signed in but reports no models",
+    );
+    expect(waitingStates).toContain("agents_runtime");
+    const status = f.module.status();
+    expect(status.phase).toBe("failed");
+    expect(status.waiting).toBeUndefined();
+    expect(status.failure).toBe("agents_no_runtime");
+    expect(status.agentsFailure).toEqual({
+      runtimes: [
+        {
+          type: "codex",
+          status: "authentication_required",
+          message: "Sign in required",
+        },
+        {
+          type: "pi",
+          status: "ready",
+        },
+      ],
+    });
+    await f.host.stop("quit");
+  });
+
+  it.each([
+    [
+      "no_writable_workspace_grant",
+      "agents_workspace_grant",
+      "agents_workspace_grant",
+      "no folder",
+    ],
+    [
+      "computer_upgrade_required",
+      "agents_computer_upgrade",
+      "agents_computer_upgrade",
+      "Update Linger",
+    ],
+    [
+      "create_failed",
+      "agents_create_retry",
+      "agents_create_failed",
+      "another_me.create_failed",
+    ],
+  ] as const)(
+    "fails fast on persistent %s blocker well before the full timeout",
+    async (reason, expectedWaiting, expectedFailure, expectedSnippet) => {
+      const server = (async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v0/me")
+          return Response.json({
+            actors: [{ kind: "human", tenant_id: "t1" }],
+          });
+        if (url.pathname === "/v0/tenants/t1/another-me")
+          return Response.json({
+            placement_blocker: { reason, computer_id: "cmp_1" },
+          });
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+      const f = fixture(
+        (home) => ({
+          ...withCheckout(home),
+          fetch: server,
+          sessionCookie: async () => "session=s",
+          pollMs: 1,
+          agentsTimeoutMs: 60_000,
+          agentsBlockerGraceMs: 15,
+        }),
+        { computerId: "cmp_1" },
+        checkout,
+      );
+      const waitingStates: (string | undefined)[] = [];
+      f.host.ctx.bus.on("local-server.changed", () => {
+        const s = f.module.status();
+        if (s.phase === "installing" && s.step === "agents")
+          waitingStates.push(s.waiting);
+      });
+      await f.host.start();
+      const startedAt = Date.now();
+      await expect(f.module.begin()).rejects.toThrow(expectedSnippet);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(waitingStates).toContain(expectedWaiting);
+      expect(f.module.status().failure).toBe(expectedFailure);
+      expect(f.module.status().waiting).toBeUndefined();
+      await f.host.stop("quit");
+    },
+  );
+
+  it("does not fast-fail on transient no_online_computer or unknown runtime diagnostics, and recovers cleanly on retry", async () => {
+    let phase: "offline" | "unknown" | "blocked" | "ready" = "offline";
+    let polls = 0;
+    const server = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v0/me")
+        return Response.json({ actors: [{ kind: "human", tenant_id: "t1" }] });
+      if (url.pathname === "/v0/tenants/t1/another-me") {
+        polls += 1;
+        if (phase === "offline") {
+          if (polls >= 5) phase = "unknown";
+          return Response.json({
+            placement_blocker: {
+              reason: "no_online_computer",
+              computer_id: "cmp_1",
+            },
+          });
+        }
+        if (phase === "unknown") {
+          if (polls >= 9) phase = "ready";
+          return Response.json({
+            placement_blocker: {
+              reason: "no_ready_runtime_with_models",
+              computer_id: "cmp_1",
+              runtimes: [{ type: "codex", status: "unknown", model_count: 0 }],
+            },
+          });
+        }
+        if (phase === "blocked") {
+          return Response.json({
+            placement_blocker: {
+              reason: "no_ready_runtime_with_models",
+              computer_id: "cmp_1",
+              runtimes: [
+                {
+                  type: "codex",
+                  status: "authentication_required",
+                  model_count: 0,
+                },
+              ],
+            },
+          });
+        }
+        return Response.json({ agent_actor_id: "actor_anotherme_1" });
+      }
+      if (url.pathname === "/v0/tenants/t1/rooms")
+        return Response.json({ items: [{ name: "Getting Started" }] });
+      if (url.pathname === "/v0/tenants/t1/local-computers")
+        return Response.json({
+          items: [{ computer_id: "cmp_1", status: "online" }],
+        });
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        fetch: server,
+        sessionCookie: async () => "session=s",
+        pollMs: 5,
+        agentsTimeoutMs: 60_000,
+        agentsBlockerGraceMs: 5,
+      }),
+      { computerId: "cmp_1" },
+      checkout,
+    );
+    await f.host.start();
+    // Transient offline (4+ polls, > 5ms grace) then unknown (4+ polls, > 5ms grace) must succeed.
+    await f.module.begin();
+    expect(polls).toBeGreaterThanOrEqual(9);
+    expect(f.module.status().phase).toBe("ready");
+
+    // Now fail on a persistent blocker, then retry after fixing the runtime -> recovers cleanly.
+    phase = "blocked";
+    await expect(f.module.begin()).rejects.toThrow(/Codex: not signed in/);
+    expect(f.module.status().phase).toBe("failed");
+    expect(f.module.status().failure).toBe("agents_no_runtime");
+
+    phase = "ready";
+    await f.module.begin();
+    expect(f.module.status().phase).toBe("ready");
+    expect(f.module.status().failure).toBeUndefined();
+    expect(f.module.status().agentsFailure).toBeUndefined();
+    await f.host.stop("quit");
+  });
+
   it("stops waiting immediately when creating the default workspace folder failed", async () => {
     let polls = 0;
     const server = (async (input: string | URL | Request) => {
@@ -1709,6 +1944,13 @@ describe("LocalServerModule", () => {
     );
     expect(polls).toBe(1);
     expect(f.module.status().phase).toBe("failed");
+    expect(f.module.status().failure).toBe("agents_workspace_grant");
+    expect(f.module.status().agentsFailure).toEqual({
+      workspaceGrant: {
+        directory: "/Users/alice/Linger",
+        error: "EACCES: permission denied",
+      },
+    });
     await f.host.stop("quit");
   });
 
@@ -9157,6 +9399,76 @@ describe("anotherMeMissing", () => {
     ).split("\n");
     expect(detail).toContain("C:\\Users\\alice\\Linger");
     expect(detail).toContain("EPERM: access denied");
+  });
+
+  it("formats early-stopped placement blocker failures without claiming a minute timeout", () => {
+    const message = anotherMeMissing(
+      null,
+      300_000,
+      {
+        reason: "no_ready_runtime_with_models",
+        computer_id: "cmp_1",
+        runtimes: [
+          { type: "codex", status: "authentication_required", model_count: 0 },
+        ],
+      },
+      undefined,
+      { stoppedEarly: true },
+    );
+    const [lead, detail] = message.split("\n");
+    expect(lead).toBe(
+      "Your Another Me could not be created. The server creates it once this computer is connected with a signed-in AI runtime (Codex, Claude Code or Pi).",
+    );
+    expect(detail).toContain("Codex: not signed in");
+  });
+});
+
+describe("isPersistentPlacementBlocker", () => {
+  it("classifies persistent vs transient and unknown placement blockers safely", () => {
+    expect(isPersistentPlacementBlocker(undefined)).toBe(false);
+    expect(isPersistentPlacementBlocker({})).toBe(false);
+    expect(isPersistentPlacementBlocker({ reason: "no_online_computer" })).toBe(
+      false,
+    );
+    expect(
+      isPersistentPlacementBlocker({ reason: "future_unknown_reason" }),
+    ).toBe(false);
+    expect(
+      isPersistentPlacementBlocker({ reason: "no_ready_runtime_with_models" }),
+    ).toBe(false);
+    expect(
+      isPersistentPlacementBlocker({
+        reason: "no_ready_runtime_with_models",
+        runtimes: [],
+      }),
+    ).toBe(false);
+    expect(
+      isPersistentPlacementBlocker({
+        reason: "no_ready_runtime_with_models",
+        runtimes: [
+          { type: "codex", status: "authentication_required", model_count: 0 },
+          { type: "claude", status: "unknown", model_count: 0 },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isPersistentPlacementBlocker({
+        reason: "no_ready_runtime_with_models",
+        runtimes: [
+          { type: "codex", status: "authentication_required", model_count: 0 },
+          { type: "pi", status: "ready", model_count: 0 },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      isPersistentPlacementBlocker({ reason: "no_writable_workspace_grant" }),
+    ).toBe(true);
+    expect(
+      isPersistentPlacementBlocker({ reason: "computer_upgrade_required" }),
+    ).toBe(true);
+    expect(isPersistentPlacementBlocker({ reason: "create_failed" })).toBe(
+      true,
+    );
   });
 });
 

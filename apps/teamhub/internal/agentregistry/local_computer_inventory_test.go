@@ -219,3 +219,22 @@ func TestStoredRuntimeModelsCapsEffortsAndResolvesDefaultAlias(t *testing.T) {
 		t.Fatalf("claude-default without is_default resolved to found=%v id=%q, want claude-first", found, claudeDefault.Id)
 	}
 }
+
+func TestProjectStoredLocalComputerSurfacesStringModelCatalogError(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	row := storedLocalComputer("online", now)
+	row.RuntimeDiagnostics = []byte(`[
+		{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-11-26T12:00:00Z",
+		 "models":[],"model_catalog_error":"Configured Codex model catalog is missing or unreadable"}
+	]`)
+	item, listed, err := projectStoredLocalComputer(row, "tenant_1", now)
+	if err != nil || !listed || len(item.Runtimes) != 1 {
+		t.Fatalf("item=%+v listed=%v err=%v", item, listed, err)
+	}
+	if len(item.Runtimes[0].Models) != 0 {
+		t.Fatalf("models=%+v, want empty", item.Runtimes[0].Models)
+	}
+	if item.Runtimes[0].Message == nil || *item.Runtimes[0].Message != "Configured Codex model catalog is missing or unreadable" {
+		t.Fatalf("message=%v, want catalog error", item.Runtimes[0].Message)
+	}
+}

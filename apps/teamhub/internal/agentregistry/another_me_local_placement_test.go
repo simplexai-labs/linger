@@ -321,6 +321,52 @@ func TestAnotherMePlacementBlockerFromRows(t *testing.T) {
 			t.Fatalf("computer_id=%v, want %q", blocker.ComputerId, row.ComputerID)
 		}
 	})
+
+	t.Run("stale create failure for removed computer does not block a different eligible computer", func(t *testing.T) {
+		row := storedLocalComputer("online", now.Add(-5*time.Second))
+		row.ComputerID = "cmp_new"
+		blocker, err := anotherMePlacementBlockerFromRows([]store.RuntimeLocalComputer{row}, "tenant_1", now, &anotherMeCreateFailure{
+			ComputerID: "cmp_removed",
+		})
+		if err != nil || blocker != nil {
+			t.Fatalf("blocker=%+v err=%v, want nil/nil", blocker, err)
+		}
+	})
+
+	t.Run("normalizes multiline and control characters in runtime messages", func(t *testing.T) {
+		row := storedLocalComputer("online", now.Add(-5*time.Second))
+		row.RuntimeDiagnostics = []byte(`[
+			{"type":"codex","status":"error","protocol":"app-server","checked_at":"2026-11-26T11:59:55Z",
+			 "error":{"code":"RUNTIME_DIAGNOSTIC_FAILED","message":"line one\r\n\tline\u0000two\n  line three"}}
+		]`)
+		blocker, err := anotherMePlacementBlockerFromRows([]store.RuntimeLocalComputer{row}, "tenant_1", now, nil)
+		if err != nil || blocker == nil || blocker.Runtimes == nil || len(*blocker.Runtimes) != 1 {
+			t.Fatalf("blocker=%+v err=%v", blocker, err)
+		}
+		got := (*blocker.Runtimes)[0].Message
+		if got == nil || *got != "line one line two line three" {
+			t.Fatalf("message=%v, want %q", got, "line one line two line three")
+		}
+	})
+
+	t.Run("surfaces string model_catalog_error when ready runtime has no models", func(t *testing.T) {
+		row := storedLocalComputer("online", now.Add(-5*time.Second))
+		row.RuntimeDiagnostics = []byte(`[
+			{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-11-26T11:59:55Z",
+			 "models":[],"model_catalog_error":"Configured Codex model catalog is missing or unreadable"}
+		]`)
+		blocker, err := anotherMePlacementBlockerFromRows([]store.RuntimeLocalComputer{row}, "tenant_1", now, nil)
+		if err != nil || blocker == nil || blocker.Reason != httpapi.NoReadyRuntimeWithModels || blocker.Runtimes == nil || len(*blocker.Runtimes) != 1 {
+			t.Fatalf("blocker=%+v err=%v", blocker, err)
+		}
+		rt := (*blocker.Runtimes)[0]
+		if rt.Status != httpapi.LocalRuntimeDiagnosticStatusReady || rt.ModelCount != 0 {
+			t.Fatalf("runtime=%+v", rt)
+		}
+		if rt.Message == nil || *rt.Message != "Configured Codex model catalog is missing or unreadable" {
+			t.Fatalf("message=%v, want model_catalog_error text", rt.Message)
+		}
+	})
 }
 
 type capturedLogRecord struct {
