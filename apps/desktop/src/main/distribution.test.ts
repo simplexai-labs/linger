@@ -84,9 +84,14 @@ describe("desktop distributions", () => {
         voice.map((source) => [source.target, source.file !== undefined]),
       ).toEqual([[target, true]]);
       const tool = validateToolSource(value.localmodelsTool);
-      expect(tool.url.endsWith(`/${pin("STACK_VERSION")}/${target}.tgz`)).toBe(
-        true,
-      );
+      // The CDN directory is the release version, except that a hotfix whose
+      // version carries a PEP 440 local label (`0.1.0.dev71+hotfix.1`) is
+      // published under its npm version, since `+` is not a safe path segment.
+      const release = pin("STACK_VERSION") ?? "";
+      const directory = release.includes("+")
+        ? pin("STACK_NPM_VERSION")
+        : release;
+      expect(tool.url.endsWith(`/${directory}/${target}.tgz`)).toBe(true);
       expect(value.localmodelsTool.sourceCommit).toBe(
         pin("STACK_SOURCE_COMMIT"),
       );
