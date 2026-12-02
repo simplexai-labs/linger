@@ -208,6 +208,11 @@ describe("Room creation", () => {
     fireEvent.click(
       await within(picker).findByRole("button", { name: /Codex/ }),
     );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    expect(within(setup).getByText(/Codex/)).toBeVisible();
+    expect(
+      within(setup).getByRole("button", { name: "Configure" }),
+    ).toBeVisible();
     fireEvent.keyDown(screen.getByLabelText("Search members"), {
       key: "Escape",
     });
