@@ -3361,3 +3361,189 @@ return { wid: app.window_id, hasSend: v.text.includes("Send") };
 		t.Fatalf("must not call bring_to_front when window_auto_surface is false, calls=%v", calls)
 	}
 }
+
+func TestWindowViewHandleModalAndClosedSyncFullNoChangeTextAndDoubleClick(t *testing.T) {
+	var calls []string
+	var textEditOpenClosed bool
+	var finderReadSeq int
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			appFilter, _ := args["app"].(string)
+			pid, _ := args["pid"].(float64)
+			switch {
+			case appFilter == "Bambu Studio" || pid == 94:
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":94,"window_id":15219,"app_name":"Bambu Studio","title":"Jetino-MkI","is_on_screen":true,"z_index":200}]}}`), nil
+			case appFilter == "TextEdit" || pid == 10:
+				if textEditOpenClosed {
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":10,"window_id":15305,"app_name":"TextEdit","title":"Untitled","is_on_screen":true,"z_index":200}]}}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":10,"window_id":15290,"app_name":"TextEdit","title":"Open","is_on_screen":true,"z_index":200}]}}`), nil
+			case appFilter == "Finder" || pid == 55:
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":15412,"app_name":"Finder","title":"Work","is_on_screen":true,"z_index":200}]}}`), nil
+			case appFilter == "Preview" || pid == 20:
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":20,"window_id":15346,"app_name":"Preview","title":"Adjust Color","is_on_screen":true,"z_index":200}]}}`), nil
+			case appFilter == "Calculator":
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":4000,"window_id":100,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":200}]}}`), nil
+			case appFilter == "Settings":
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":4000,"window_id":200,"app_name":"Settings","title":"Settings","is_on_screen":true,"z_index":190}]}}`), nil
+			case pid == 4000:
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":4000,"window_id":100,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":200},{"pid":4000,"window_id":200,"app_name":"Settings","title":"Settings","is_on_screen":true,"z_index":190}]}}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+		case "get_window_state":
+			wid := int(args["window_id"].(float64))
+			switch wid {
+			case 15219:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15219 pid=94 elements=2 snapshot_id=s01\n- [0] AXWindow \"Jetino-MkI\"\n- [1] AXButton \"Print plate\""}]}`), nil
+			case 15271:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15271 pid=94 elements=2 snapshot_id=s02\n- [0] AXWindow \"Send print job\"\n- [1] AXButton \"Cancel\"\n- [2] AXStaticText = \"13m6s\""}]}`), nil
+			case 15290:
+				if textEditOpenClosed {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15290 pid=10 elements=0\n\nWARNING: closed"}],"_meta":{"window_closed":true}}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15290 pid=10 elements=2 snapshot_id=s10\n- [0] AXWindow \"Open\"\n- [1] AXButton \"Cancel\""}]}`), nil
+			case 15305:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15305 pid=10 elements=2 snapshot_id=s11\n- [0] AXWindow \"Untitled\"\n- [1] AXTextArea"}]}`), nil
+			case 15346:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15346 pid=20 elements=2 snapshot_id=s30\n- [0] AXWindow \"Adjust Color\"\n- [2] AXSlider = \"0\" [id=_NS:340 range=-2..2]"}]}`), nil
+			case 100:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=100 pid=4000 elements=2 snapshot_id=s40\n- [0] AXWindow \"Calculator\"\n- [1] AXButton \"About\""}]}`), nil
+			case 200:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=200 pid=4000 elements=2 snapshot_id=s41\n- [0] AXWindow \"Settings\"\n- [1] AXButton \"System\""}]}`), nil
+			case 15412:
+				finderReadSeq++
+				if _, hasSince := args["since"]; !hasSince || finderReadSeq == 1 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=3 snapshot_id=s20\nelement_token for row [N] = s20:N (row [1] is \"s20:1\")\n\n- [0] AXWindow \"Work\"\n- [53] AXRow\n- [54] AXTextField = \"ProjectAlpha\" [actions=[open,confirm]]"}]}`), nil
+				}
+				if finderReadSeq == 2 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=3 snapshot_id=s21\n\nno change since s20. Rows and indices are as before; use snapshot_id s21 in element_tokens (s21:N)."}]}`), nil
+				}
+				if finderReadSeq == 3 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=3 snapshot_id=s22\n\nno change since s21. Rows and indices are as before; use snapshot_id s22 in element_tokens (s22:N)."}]}`), nil
+				}
+				if finderReadSeq == 4 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=4 snapshot_id=s25\n\nno change since s24. Rows and indices are as before; use snapshot_id s25 in element_tokens (s25:N)."}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=4 snapshot_id=s26\n\nno change since s25. Rows and indices are as before; use snapshot_id s26 in element_tokens (s26:N)."}]}`), nil
+			}
+		case "click":
+			wid := int(args["window_id"].(float64))
+			if wid == 15219 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15219 pid=94 elements=2 snapshot_id=s01b\n\nno change since s01."}],"_meta":{"modal_window_ids":[15271]}}`), nil
+			}
+			if wid == 15271 {
+				// Realistic macOS withWindowState readback when closing a dialog/modal:
+				// includes a window_id=... elements=0 text part with no snapshot_id.
+				return json.RawMessage(`{"content":[{"type":"text","text":"Performed AXPress on [1] AXButton \"Cancel\"."},{"type":"text","text":"window_id=15271 pid=94 size=900x448 elements=0\n\n"}]}`), nil
+			}
+			if wid == 15290 {
+				textEditOpenClosed = true
+				return json.RawMessage(`{"content":[{"type":"text","text":"Performed AXPress on [1] AXButton \"Cancel\"."},{"type":"text","text":"window_id=15290 pid=10 size=900x448 elements=0\n\n"}]}`), nil
+			}
+			if wid == 100 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=100 pid=4000 elements=2 snapshot_id=s40b\n\nno change since s40."}],"_meta":{"modal_window_ids":[101]}}`), nil
+			}
+			if wid == 15412 {
+				if args["element_token"] == "s20:54" {
+					// Diff adding [55] ProjectBeta
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=4 snapshot_id=s24\n\nsince s20: 1 added.\n+ [55] AXTextField = \"ProjectBeta\" [actions=[open,confirm]]"}]}`), nil
+				}
+				// Undelivered observe -> click returning no_change
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=4 snapshot_id=s27\n\nno change since s26. Rows and indices are as before; use snapshot_id s27 in element_tokens (s27:N)."}]}`), nil
+			}
+		case "set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15346 pid=20 elements=2 snapshot_id=s31\n- [0] AXWindow \"Adjust Color\"\n- [2] AXSlider = \"1.5\" [id=_NS:340 range=-2..2]"}]}`), nil
+		case "double_click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=1 snapshot_id=s22\n- [0] AXWindow \"ProjectAlpha\""}]}`), nil
+		case "right_click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=15412 pid=55 elements=2 snapshot_id=s23\n- [0] AXWindow \"ProjectAlpha\"\n- [1] AXMenuItem \"Get Info\""}]}`), nil
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+	}, Limits{})
+
+	// 1. v.click() emitting _meta.modal_window_ids updates appHandleCache so next ui.app().observe() pivots to modal 15271;
+	// closing 15271 directly via ui.window(94, 15271) clears pendingModalWindowId so next ui.app() returns to main window 15219.
+	_ = execute(t, r, `const app = await ui.app("Bambu Studio"); const v = await app.observe(); return await v.click(1);`)
+	resModal := execute(t, r, `const app = await ui.app("Bambu Studio"); const v = await app.observe(); return { wid: v.window_id, hasTime: v.text.includes("13m6s") };`)
+	if !strings.Contains(string(resModal.Value), `"wid":15271`) || !strings.Contains(string(resModal.Value), `"hasTime":true`) {
+		t.Fatalf("expected next ui.app().observe() to target modal 15271, got %s", resModal.Value)
+	}
+	_ = execute(t, r, `const w = await ui.window(94, 15271).observe(); return await w.click("AXButton", "Cancel");`)
+	resAfterModalClose := execute(t, r, `const app = await ui.app("Bambu Studio"); const v = await app.observe(); return { wid: v.window_id };`)
+	if !strings.Contains(string(resAfterModalClose.Value), `"wid":15219`) {
+		t.Fatalf("expected closing modal via ui.window to clear stale pendingModalWindowId, got %s", resAfterModalClose.Value)
+	}
+
+	// 2. app.click() closing layer-0 Open panel 15290 evicts appHandleCache (must not re-poison with 15290).
+	_ = execute(t, r, `const app = await ui.app("TextEdit"); return await app.click("AXButton", "Cancel");`)
+	resReopen := execute(t, r, `const app = await ui.app("TextEdit"); const v = await app.observe(); return { wid: v.window_id, hasTextArea: v.text.includes("AXTextArea") };`)
+	if !strings.Contains(string(resReopen.Value), `"wid":15305`) || !strings.Contains(string(resReopen.Value), `"hasTextArea":true`) {
+		t.Fatalf("expected app.click closing 15290 to evict cache and discover 15305, got %s", resReopen.Value)
+	}
+
+	// 3. Shared-PID apps (Calculator wid=100, Settings wid=200, both pid=4000): modal on Calculator must not poison Settings.
+	_ = execute(t, r, `const calc = await ui.app("Calculator"); await calc.observe(); const set = await ui.app("Settings"); await set.observe(); return await calc.click(1);`)
+	resSettings := execute(t, r, `const set = await ui.app("Settings"); const v = await set.observe(); return { wid: v.window_id, hasSystem: v.text.includes("System") };`)
+	if !strings.Contains(string(resSettings.Value), `"wid":200`) || !strings.Contains(string(resSettings.Value), `"hasSystem":true`) {
+		t.Fatalf("shared-PID modal on Calculator must not poison Settings handle, got %s", resSettings.Value)
+	}
+
+	// 4. AXSlider [id=_NS:340 range=-2..2] preserves elemId="_NS:340" cleanly in parseWindowView.
+	resSlider := execute(t, r, `const app = await ui.app("Preview"); let v = await app.observe(); v = await v.setValue("AXSlider", "_NS:340", "1.5"); return { ok: v.text.includes("1.5") };`)
+	if !strings.Contains(string(resSlider.Value), `"ok":true`) {
+		t.Fatalf("expected AXSlider [id=_NS:340 range=-2..2] to resolve by _NS:340, got %s", resSlider.Value)
+	}
+
+	// 5. Full JS v.text on no_change (including header element_token refresh & diff preservation),
+	// compact return v ONLY when baseline was already delivered to model, plus doubleClick/rightClick + visual guard.
+	_ = execute(t, r, `const app = await ui.app("Finder"); return await app.observe();`)
+	resCompact := execute(t, r, `const app = await ui.app("Finder"); const v = await app.observe(); return v;`)
+	if !strings.Contains(string(resCompact.Value), "no change since s20") || strings.Contains(string(resCompact.Value), "ProjectAlpha") {
+		t.Fatalf("expected return v to keep compact no_change wire text after delivered baseline, got %s", resCompact.Value)
+	}
+	resJSFilter := execute(t, r, `
+const app = await ui.app("Finder");
+let v = await app.observe();
+const matched = v.text.split("\n").filter(l => l.includes("ProjectAlpha"));
+const hasFreshSnap = v.text.includes("snapshot_id=s22");
+const hasStaleTokenHint = v.text.includes("s20:N");
+let visualErr = "";
+try { await v.doubleClick(54, {visual: "always"}); } catch (e) { visualErr = e.message; }
+v = await v.doubleClick("AXTextField", "ProjectAlpha");
+const opened = v.text.includes("ProjectAlpha");
+v = await v.rightClick(0);
+return { matchedCount: matched.length, hasFreshSnap, hasStaleTokenHint, visualErr, opened, hasMenu: v.text.includes("Get Info") };
+`)
+	if !strings.Contains(string(resJSFilter.Value), `"matchedCount":1`) ||
+		!strings.Contains(string(resJSFilter.Value), `"hasFreshSnap":true`) ||
+		!strings.Contains(string(resJSFilter.Value), `"hasStaleTokenHint":false`) ||
+		!strings.Contains(string(resJSFilter.Value), `"visualErr":"visual mode is only supported on click"`) ||
+		!strings.Contains(string(resJSFilter.Value), `"opened":true`) ||
+		!strings.Contains(string(resJSFilter.Value), `"hasMenu":true`) {
+		t.Fatalf("expected full JS v.text on no_change + refreshed header + doubleClick/rightClick + visual guard, got %s", resJSFilter.Value)
+	}
+	// 5b. Diff read preserves reconstructed fullText for subsequent no_change JS filtering.
+	finderReadSeq = 0
+	_ = execute(t, r, `const app = await ui.app("Finder"); let v = await app.observe({full: true}); v = await v.click(54); return v;`)
+	finderReadSeq = 3
+	resAfterDiff := execute(t, r, `const app = await ui.app("Finder"); const v = await app.observe(); return { hasBeta: v.text.includes("ProjectBeta"), hasAlpha: v.text.includes("ProjectAlpha") };`)
+	if !strings.Contains(string(resAfterDiff.Value), `"hasBeta":true`) || !strings.Contains(string(resAfterDiff.Value), `"hasAlpha":true`) {
+		t.Fatalf("expected diff read to preserve full tree rows for subsequent no_change v.text, got %s", resAfterDiff.Value)
+	}
+	// 5c. Undelivered observe() -> click() [no_change] -> return v must NOT compact to bare "no change" (would blind the model).
+	resUndelivered := execute(t, r, `const app = await ui.app("Finder"); let v = await app.observe(); v = await v.click(54); return v;`)
+	if !strings.Contains(string(resUndelivered.Value), "ProjectBeta") {
+		t.Fatalf("expected undelivered baseline + no_change action return v to deliver full tree to model, got %s", resUndelivered.Value)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `double_click:{"pid":55,"window_id":15412,"element_token":"s22:54"}`) {
+		t.Fatalf("expected double_click on s22:54, calls:\n%s", joined)
+	}
+	if !strings.Contains(joined, `right_click:{"pid":55,"window_id":15412,"element_token":"s22:0"}`) {
+		t.Fatalf("expected right_click on s22:0, calls:\n%s", joined)
+	}
+}

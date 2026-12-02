@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/png"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -3573,5 +3574,399 @@ func TestMacMultiSpaceMultiWindowAndRunActionsEscalation(t *testing.T) {
 	}
 	if _, leaked := modalArgs["respect_user_focus"]; leaked {
 		t.Fatalf("expected respect_user_focus stripped before dispatch, got %+v", modalArgs)
+	}
+}
+
+func TestMacSmallModelErgonomicsSliderRangeTextAreaFocusAndWindowless(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS small-model ergonomics test")
+	}
+	// (1) cleanWindowStateResult annotates AXSlider current value and min..max range
+	// from structured elements for both unnamed and named sliders.
+	rawSliderState := json.RawMessage(`{
+		"content": [{"type":"text","text":"window_id=15346 pid=20528 elements=4 snapshot_id=s01\n- [0] AXWindow \"Adjust Color\"\n  - [2] AXSlider [id=_NS:340 actions=[increment,decrement]]\n  - [6] AXSlider [id=_NS:224 actions=[increment,decrement]]\n  - [7] AXSlider \"Volume\" [actions=[increment,decrement]]"}],
+		"structuredContent": {
+			"window_bounds": {"x": 100, "y": 100, "width": 328, "height": 540},
+			"elements": [
+				{"element_index": 2, "role": "AXSlider", "value": "0", "min": -2, "max": 2},
+				{"element_index": 6, "role": "AXSlider", "value": "1", "min": 0, "max": 2},
+				{"element_index": 7, "role": "AXSlider", "label": "Volume", "value": 50, "min": 0, "max": 100}
+			]
+		}
+	}`)
+	cleaned := string(cleanWindowStateResult(rawSliderState, true))
+	for _, want := range []string{
+		`[2] AXSlider = \"0\" [id=_NS:340 actions=[increment,decrement] range=-2..2]`,
+		`[6] AXSlider = \"1\" [id=_NS:224 actions=[increment,decrement] range=0..2]`,
+		`[7] AXSlider \"Volume\" = \"50\" [actions=[increment,decrement] range=0..100]`,
+	} {
+		if !strings.Contains(cleaned, want) {
+			t.Fatalf("expected slider annotation %q in %s", want, cleaned)
+		}
+	}
+
+	// Wire up mock MCP driver to test:
+	// (2) -25206 on AXTextArea -> coordinate click fallback + screenshot registration + 2x Retina scale + resize fail-closed
+	// (3) windowless bring_to_front({pid}) activation + dead pid refusal + respect_user_focus guard
+	// (4) windowless invoke_menu({pid, path}) immediate COMPUTER_INPUT_NOT_SENT
+	// (5) bring_to_front surfaces visible floating panels
+	// (6) empty elements=0 get_window_state marks _meta.window_closed=true when window is gone
+	origFront := frontmostPID
+	origActivate := activateAppPID
+	origModal := modalPanels
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	origAgentChrome := agentChromePID
+	origEveryday := everydayChromePID
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		activateAppPID = origActivate
+		modalPanels = origModal
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		agentChromePID = origAgentChrome
+		everydayChromePID = origEveryday
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+	})
+
+	var mu sync.Mutex
+	frontPID := 100
+	windowlessAlive := true
+	hasOpenWindows := true
+	unhideOnActivate := false
+	hasFloatingPanel := false
+	modalPanelsFail := false
+	hasScreenshotFrame := false
+	resizedOnReg := false
+	invalidFrameOnReg := false
+	var clickCoords [][2]float64
+	var activatedPIDs []int
+
+	frontmostPID = func(context.Context) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return frontPID, nil
+	}
+	activateAppPID = func(_ context.Context, pid int) {
+		mu.Lock()
+		activatedPIDs = append(activatedPIDs, pid)
+		frontPID = pid
+		if unhideOnActivate {
+			hasOpenWindows = true
+		}
+		mu.Unlock()
+	}
+	lookupPIDStart = func(_ context.Context, pid int) (string, error) {
+		mu.Lock()
+		alive := windowlessAlive
+		mu.Unlock()
+		if pid == 10760 && !alive {
+			return "", errors.New("no such process")
+		}
+		return "Mon Dec 02 10:00:00 2026", nil
+	}
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		mu.Lock()
+		alive := windowlessAlive
+		mu.Unlock()
+		if pid == 10760 && alive {
+			return "com.apple.TextEdit", "TextEdit", true
+		}
+		if pid == 20528 {
+			return "com.apple.Preview", "Preview", true
+		}
+		return "", "", false
+	}
+	modalPanels = func(_ context.Context, pid int) ([]modalPanel, error) {
+		mu.Lock()
+		showPanel := hasFloatingPanel
+		failPanel := modalPanelsFail
+		mu.Unlock()
+		if failPanel {
+			return nil, errors.New("osascript timeout")
+		}
+		if pid == 20528 && showPanel {
+			return []modalPanel{{WindowID: 15346, Title: "Adjust Color - sample.png", Layer: floatingPanelLayer, Width: 328, Height: 540}}, nil
+		}
+		return nil, nil
+	}
+	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			mu.Lock()
+			openWin := hasOpenWindows
+			shotReg := hasScreenshotFrame
+			resized := resizedOnReg
+			invalidFrame := invalidFrameOnReg
+			mu.Unlock()
+			var res any
+			switch req.Params.Name {
+			case "check_permissions":
+				res = map[string]any{"structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+			case "list_windows":
+				if !openWin {
+					res = map[string]any{"content": []any{map[string]any{"type": "text", "text": "Listed 0 windows."}}, "structuredContent": map[string]any{"windows": []any{}}}
+				} else {
+					res = map[string]any{"content": []any{map[string]any{"type": "text", "text": "Listed 1 window."}}, "structuredContent": map[string]any{"windows": []any{
+						map[string]any{"window_id": 15305, "pid": 10760, "app_name": "TextEdit", "title": "Untitled", "layer": 0, "z_index": 200, "is_on_screen": true, "on_current_space": true, "bounds": map[string]any{"x": 100, "y": 80, "width": 600, "height": 500}},
+					}}}
+				}
+			case "get_window_state":
+				if req.Params.Arguments["include_accessibility_tree"] == false {
+					mu.Lock()
+					hasScreenshotFrame = !invalidFrame
+					mu.Unlock()
+					w := 600.0
+					if resized {
+						w = 900.0
+					}
+					sc := map[string]any{
+						"window_bounds":     map[string]any{"x": 100, "y": 80, "width": w, "height": 500},
+						"screenshot_scale":  2.0,
+						"screenshot_width":  int(w * 2),
+						"screenshot_height": 1000,
+					}
+					if invalidFrame {
+						sc["screenshot_frame_valid"] = false
+					}
+					res = map[string]any{
+						"content":           []any{map[string]any{"type": "text", "text": "window_id=15305 pid=10760"}},
+						"structuredContent": sc,
+					}
+				} else if req.Params.Arguments["window_id"] == 15290.0 {
+					res = map[string]any{
+						"content":           []any{map[string]any{"type": "text", "text": "window_id=15290 pid=10760 size=900x448 elements=0\n\n"}},
+						"structuredContent": map[string]any{"element_count": 0},
+					}
+				} else {
+					res = map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": "window_id=15305 pid=10760 elements=2 snapshot_id=s01\n- [0] AXWindow \"Untitled\"\n  - [1] AXTextArea [id=First Text View]"}},
+						"structuredContent": map[string]any{
+							"snapshot_id":   "s01",
+							"pid":           10760,
+							"window_id":     15305,
+							"tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXTextArea [id=First Text View]",
+							"window_bounds": map[string]any{"x": 100, "y": 80, "width": 600, "height": 500},
+							"elements": []any{
+								map[string]any{"element_index": 1, "role": "AXTextArea", "frame": map[string]any{"x": 110, "y": 120, "w": 580, "h": 400}},
+							},
+						},
+					}
+				}
+			case "click":
+				if req.Params.Arguments["element_token"] != nil {
+					res = map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "AX action failed: AXUIElementPerformAction(AXPress) returned -25206"}}}
+				} else if !shotReg {
+					res = map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "No screenshot frame for window 15305"}}}
+				} else {
+					x, _ := asFloat64(req.Params.Arguments["x"])
+					y, _ := asFloat64(req.Params.Arguments["y"])
+					mu.Lock()
+					clickCoords = append(clickCoords, [2]float64{x, y})
+					mu.Unlock()
+					res = map[string]any{"content": []any{map[string]any{"type": "text", "text": "Posted click to pid 10760"}}}
+				}
+			case "bring_to_front":
+				if req.Params.Arguments["pid"] == 20528.0 {
+					mu.Lock()
+					frontPID = 20528
+					mu.Unlock()
+					res = map[string]any{"content": []any{map[string]any{"type": "text", "text": "Brought pid 20528 to front."}}}
+				} else {
+					res = map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "No eligible top-level windows found for pid 10760."}}}
+				}
+			default:
+				res = map[string]any{"content": []any{map[string]any{"type": "text", "text": "ok"}}}
+			}
+			raw, _ := json.Marshal(res)
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(raw)})
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	var gen atomic.Uint64
+	c := &cuaSession{
+		op:           &operation{manager: mgr},
+		client:       client,
+		label:        "s",
+		started:      true,
+		permitted:    true,
+		leased:       100,
+		snapshots:    newSnapshotRows(&gen),
+		desktopCheck: func() error { return nil },
+	}
+	client.setObserve(c.snapshots.observe)
+
+	// (2a) Observe TextEdit window (recording AXTextArea center at rel=(300,240)), then click(s01:1):
+	// AXPress -25206 falls back to screenshot registration (2x Retina) + center click at (600, 480).
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15305}`)); err != nil {
+		t.Fatalf("get_window_state failed: %v", err)
+	}
+	clickRes, clickErr := c.call(t.Context(), "click", json.RawMessage(`{"pid":10760,"window_id":15305,"element_token":"s01:1"}`))
+	if clickErr != nil || failed(clickRes) {
+		t.Fatalf("expected -25206 AXTextArea click to fall back to center coordinate click, res=%s err=%v", clickRes, clickErr)
+	}
+	mu.Lock()
+	gotCoords := append([][2]float64(nil), clickCoords...)
+	mu.Unlock()
+	if len(gotCoords) != 1 || gotCoords[0] != [2]float64{600, 480} {
+		t.Fatalf("expected 2x Retina center click at (600, 480), got %v", gotCoords)
+	}
+	// (2a-2) Persist c.coordScales across subsequent text-only reads on the same 2x Retina window:
+	// 2nd click WITHOUT resetting hasScreenshotFrame must still click (600, 480), never half-scale (300, 240).
+	if cs, ok := c.coordScaleFor(10760.0, 15305.0); !ok || cs.scaleX != 2 || cs.scaleY != 2 {
+		t.Fatalf("expected persisted 2x coordScale, got %+v ok=%v", cs, ok)
+	}
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15305}`)); err != nil {
+		t.Fatalf("2nd get_window_state failed: %v", err)
+	}
+	click2Res, click2Err := c.call(t.Context(), "click", json.RawMessage(`{"pid":10760,"window_id":15305,"element_token":"s01:1"}`))
+	if click2Err != nil || failed(click2Res) {
+		t.Fatalf("expected 2nd -25206 click to reuse persisted 2x scale, res=%s err=%v", click2Res, click2Err)
+	}
+	mu.Lock()
+	gotCoords = append([][2]float64(nil), clickCoords...)
+	mu.Unlock()
+	if len(gotCoords) != 2 || gotCoords[1] != [2]float64{600, 480} {
+		t.Fatalf("expected 2nd click at 2x (600, 480), got %v", gotCoords)
+	}
+	// (2a-3) computePixelScale prefers actual pixel ratio (capped wide window) over nominal backing scale,
+	// and resized no_change drops cached centers.
+	if sx, sy, ok := computePixelScale(&cuaWindowBounds{Width: 1000, Height: 600}, 1366, 820, 2.0); !ok || math.Abs(sx-1.366) > 1e-6 || math.Abs(sy-(820.0/600.0)) > 1e-6 {
+		t.Fatalf("expected actual ratio scale, got sx=%v sy=%v ok=%v", sx, sy, ok)
+	}
+	c.snapshots.record(windowRead{Snapshot: "s02", PID: 10760, Window: 15305, Status: "no_change", Since: "s01", WindowBounds: &cuaWindowBounds{X: 100, Y: 80, Width: 900, Height: 500}})
+	if _, _, _, _, _, _, ok := c.snapshots.elementCenter("s02:1"); ok {
+		t.Fatalf("resized no_change must drop stale cached element centers")
+	}
+
+	// (2b) Resize fail-closed & screenshot_frame_valid=false fail-closed.
+	c.setCoordScale(10760.0, 15305.0, windowCoordScale{})
+	mu.Lock()
+	hasScreenshotFrame = false
+	resizedOnReg = true
+	clickCoords = nil
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15305}`)); err != nil {
+		t.Fatalf("get_window_state failed: %v", err)
+	}
+	resizedRes, resizedErr := c.call(t.Context(), "click", json.RawMessage(`{"pid":10760,"window_id":15305,"element_token":"s01:1"}`))
+	if resizedErr != nil || !failed(resizedRes) || !strings.Contains(string(resizedRes), "-25206") {
+		t.Fatalf("expected resized window to fail closed with original -25206 error, res=%s err=%v", resizedRes, resizedErr)
+	}
+	mu.Lock()
+	resizedOnReg = false
+	invalidFrameOnReg = true
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15305}`)); err != nil {
+		t.Fatalf("get_window_state failed: %v", err)
+	}
+	invalidRes, invalidErr := c.call(t.Context(), "click", json.RawMessage(`{"pid":10760,"window_id":15305,"element_token":"s01:1"}`))
+	if invalidErr != nil || !failed(invalidRes) || !strings.Contains(string(invalidRes), "-25206") {
+		t.Fatalf("expected screenshot_frame_valid=false to fail closed, res=%s err=%v", invalidRes, invalidErr)
+	}
+	mu.Lock()
+	invalidFrameOnReg = false
+	resizedClicks := len(clickCoords)
+	mu.Unlock()
+	if resizedClicks != 0 {
+		t.Fatalf("must not click stale or unverified coordinates, got %d clicks", resizedClicks)
+	}
+
+	// (3) Windowless macOS app: respect_user_focus enforces COMPUTER_USER_TOOK_OVER,
+	// normal bring_to_front activates via activateAppPID, sets c.leased,
+	// hidden-window un-hide does not falsely claim "(0 open windows)",
+	// and invoke_menu({pid, path}) refuses cleanly with cmd+n guidance.
+	mu.Lock()
+	hasOpenWindows = false
+	frontPID = 200
+	mu.Unlock()
+	c.leased = 100
+	if _, _, _, tookOverErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 10760.0, "respect_user_focus": true, "session": "s"}, false, false); tookOverErr == nil || !strings.Contains(tookOverErr.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER on windowless bring_to_front(respect_user_focus=true), got %v", tookOverErr)
+	}
+	mu.Lock()
+	frontPID = 100
+	mu.Unlock()
+	btfRes, btfErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":10760}`))
+	if btfErr != nil || failed(btfRes) || !strings.Contains(string(btfRes), "Activated windowless app pid 10760") || c.leased != 10760 {
+		t.Fatalf("expected windowless bring_to_front success + lease update, res=%s err=%v leased=%d", btfRes, btfErr, c.leased)
+	}
+	if _, invErr := c.call(t.Context(), "invoke_menu", json.RawMessage(`{"pid":10760,"path":["File","New"]}`)); invErr == nil || !errors.Is(invErr, errNotSent) || !strings.Contains(invErr.Error(), "no visible open windows") {
+		t.Fatalf("expected windowless invoke_menu COMPUTER_INPUT_NOT_SENT, got %v", invErr)
+	}
+	// Hidden app whose window resurfaces on activateAppPID must NOT claim "(0 open windows)".
+	mu.Lock()
+	hasOpenWindows = false
+	unhideOnActivate = true
+	frontPID = 100
+	mu.Unlock()
+	unhideRes, unhideErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":10760}`))
+	if unhideErr != nil || failed(unhideRes) || strings.Contains(string(unhideRes), "0 open windows") || !strings.Contains(string(unhideRes), "1 window(s) now available") {
+		t.Fatalf("expected un-hidden app to report available windows instead of 0 open windows, res=%s err=%v", unhideRes, unhideErr)
+	}
+	mu.Lock()
+	unhideOnActivate = false
+	hasOpenWindows = false
+	mu.Unlock()
+	// Dead pid must NOT falsely succeed on windowless bring_to_front.
+	mu.Lock()
+	windowlessAlive = false
+	frontPID = 100
+	mu.Unlock()
+	deadRes, deadErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":10760}`))
+	if deadErr != nil || !failed(deadRes) {
+		t.Fatalf("expected dead pid bring_to_front to keep failure, res=%s err=%v", deadRes, deadErr)
+	}
+
+	// (4) bring_to_front surfaces visible floating utility panel (e.g. Preview Adjust Color).
+	mu.Lock()
+	hasFloatingPanel = true
+	mu.Unlock()
+	c.panelKnown = map[int]map[float64]bool{20528: {}}
+	previewBtf, previewErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":20528,"window_id":15335}`))
+	if previewErr != nil || failed(previewBtf) || !strings.Contains(string(previewBtf), `NEW_FLOATING_PANEL window_id=15346 title=\"Adjust Color - sample.png\"`) {
+		t.Fatalf("expected NEW_FLOATING_PANEL on bring_to_front, res=%s err=%v", previewBtf, previewErr)
+	}
+
+	// (5) Empty elements=0 get_window_state for closed window 15290 attaches _meta.window_closed=true,
+	// while a modalPanels lookup error fails closed (must NOT mark _meta.window_closed=true).
+	mu.Lock()
+	modalPanelsFail = true
+	mu.Unlock()
+	unverifiedClosed, unverifiedErr := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15290}`))
+	if unverifiedErr != nil || strings.Contains(string(unverifiedClosed), `"window_closed":true`) {
+		t.Fatalf("modalPanels failure must fail closed and not mark window_closed, res=%s err=%v", unverifiedClosed, unverifiedErr)
+	}
+	mu.Lock()
+	modalPanelsFail = false
+	mu.Unlock()
+	closedRes, closedErr := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":10760,"window_id":15290}`))
+	if closedErr != nil || !strings.Contains(string(closedRes), `"window_closed":true`) || !strings.Contains(string(closedRes), "window 15290 is no longer open") {
+		t.Fatalf("expected _meta.window_closed=true on closed empty window, res=%s err=%v", closedRes, closedErr)
 	}
 }
