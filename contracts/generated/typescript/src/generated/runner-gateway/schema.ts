@@ -5865,7 +5865,7 @@ export const runnerGatewayEnvelopeSchema = {
           enum: ["structured", "text", "workspace"],
         },
         reasoning_effort: {
-          enum: ["low", "medium", "high"],
+          enum: ["none", "low", "medium", "high"],
         },
         instructions: {
           type: "string",
