@@ -142,6 +142,10 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	if computer.Desktop != nil {
+		stopDesktopSIGPIPE := absorbDesktopSIGPIPE()
+		defer stopDesktopSIGPIPE()
+	}
 	if err := privatefs.EnsureDir(computer.StateDirectory); err != nil {
 		return err
 	}

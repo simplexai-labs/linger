@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  BaseWindow,
   Notification,
   app,
   desktopCapturer,
@@ -19,6 +20,7 @@ import {
 import { lingerHome } from "@linger/local-installation/home";
 
 import { matchLanguage, translator } from "../i18n/language.js";
+import { DesktopShutdownController } from "./app-lifecycle.js";
 import { quitRequested } from "./app-window.js";
 import { BundleStoreModule } from "./bundle-store.js";
 import { BundleUpdaterModule } from "./bundle-updater.js";
@@ -389,15 +391,26 @@ async function main(): Promise<void> {
     systemLanguages: () => app.getPreferredSystemLanguages(),
   });
   const status = new StatusModule();
-  // Set once the bundle was swapped, so quitting relaunches the new version.
-  let relaunch = false;
-  // Set once the setup program of an update runs; it starts the new version.
-  let updating = false;
   const updateInstall = app.isPackaged
     ? updateInstallFor(process.platform, process.execPath, existsSync)
     : undefined;
   const macAppBundle =
     updateInstall?.kind === "app-bundle" ? updateInstall.appBundle : undefined;
+  // On Windows, Electron does not emit `before-quit` on logoff or shutdown; a
+  // hidden, renderer-less BaseWindow receives `session-end` (WM_ENDSESSION)
+  // even when Linger started with `--background` and has no visible window.
+  const sessionWindow =
+    process.platform === "win32" &&
+    app.commandLine.getSwitchValue("ozone-platform") !== "headless"
+      ? new BaseWindow({
+          show: false,
+          width: 0,
+          height: 0,
+          frame: false,
+          skipTaskbar: true,
+          focusable: false,
+        })
+      : undefined;
   const updater = new UpdaterModule({
     version: VERSION,
     platform: process.platform,
@@ -415,11 +428,11 @@ async function main(): Promise<void> {
       notice.show();
     },
     restart: async () => {
-      relaunch = true;
+      shutdown.markRelaunch();
       app.quit();
     },
     quit: async () => {
-      updating = true;
+      shutdown.markUpdating();
       app.quit();
     },
     openExternal: (url) => shell.openExternal(url),
@@ -448,7 +461,7 @@ async function main(): Promise<void> {
           openExternal: (url: string) => shell.openExternal(url),
           // The same quit and relaunch path an installed update takes.
           relaunch: () => {
-            relaunch = true;
+            shutdown.markRelaunch();
             app.quit();
           },
         }
@@ -492,6 +505,7 @@ async function main(): Promise<void> {
     ...(process.platform === "win32"
       ? { protect: protectWithDaemon(initialDaemon.daemonPath) }
       : {}),
+    localServicesStop: () => localServer.localServicesStopSpec(),
     ...desktopPermissions,
   });
   const bundleTarget =
@@ -858,43 +872,6 @@ async function main(): Promise<void> {
   ];
   const host = new ModuleHost(modules, { config, log, bus });
 
-  // The uninstaller, or setup replacing this release, asked to quit.
-  let replacing = false;
-  let quitting = false;
-  const showApp = (): void => {
-    if (quitting) return;
-    setup.showApp();
-  };
-  // Reopening or activating during explicit Quit's bounded teardown must not
-  // create a broken SetupWindow (after app:// unregistered) or silently drop
-  // the user's launch; schedule a clean relaunch once teardown finishes.
-  const requestReopenDuringQuit = (): void => {
-    if (quitting && !replacing && !updating) {
-      relaunch = true;
-    }
-  };
-  app.on("second-instance", (_event, argv) => {
-    // Without asking: the uninstaller is removing the app.
-    if (quitRequested(argv)) {
-      replacing = true;
-      relaunch = false;
-      app.quit();
-    } else if (quitting) {
-      requestReopenDuringQuit();
-    } else {
-      showApp();
-    }
-  });
-  app.on("activate", () => {
-    if (quitting) {
-      requestReopenDuringQuit();
-    } else {
-      showApp();
-    }
-  });
-  // Closing the main window hides to the tray when available; quitting is
-  // triggered explicitly from Setup/main close handlers or the tray menu.
-  app.on("window-all-closed", () => {});
   const relaunchArgs = (): string[] =>
     process.argv.slice(1).filter((arg) => arg !== "--background");
   const relaunchApp = async (): Promise<void> => {
@@ -919,35 +896,53 @@ async function main(): Promise<void> {
       app.relaunch({ args: relaunchArgs() });
     }
   };
-  app.on("before-quit", (event) => {
-    event.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    windows.prepareQuit();
-    // Setup and the uninstaller stop the services and the local models
-    // themselves right after --quit; a stop from here would race theirs.
-    const stopReason = relaunch || updating || replacing ? "update" : "quit";
-    void releaseOrchestrator
-      .prepareShutdown()
-      .catch((error) => {
-        log.warn("release_orchestrator.prepare_shutdown_failed", {
-          error: String(error),
-        });
-      })
-      .then(() => host.stop(stopReason))
-      .then(async () => {
-        // Run the bounded local-service teardown after ModuleHost.stop() so
-        // ComputerDaemon and WindowManager are already stopped and the 20 s
-        // bounded wait is not cut off by ModuleHost's 5 s per-module timeout.
-        if (stopReason === "quit") {
-          await localServer.stopLocalServicesOnQuit();
-        }
-      })
-      .finally(async () => {
-        if (relaunch) await relaunchApp();
-        app.exit(0);
-      });
+  const shutdown = new DesktopShutdownController({
+    prepareQuit: () => windows.prepareQuit(),
+    prepareShutdown: () => releaseOrchestrator.prepareShutdown(),
+    // Run the bounded local-service teardown after ModuleHost.stop() so
+    // ComputerDaemon and WindowManager are already stopped and the 20 s
+    // bounded wait is not cut off by ModuleHost's 5 s per-module timeout.
+    stopLocalServicesOnQuit: () => localServer.stopLocalServicesOnQuit(),
+    stopLocalServicesNow: () => localServer.stopLocalServicesNow(),
+    stopHost: (reason) => host.stop(reason),
+    destroySessionWindow: () => {
+      if (sessionWindow && !sessionWindow.isDestroyed())
+        sessionWindow.destroy();
+    },
+    relaunch: relaunchApp,
+    exit: (code) => app.exit(code),
+    log,
   });
+
+  const showApp = (): void => {
+    if (shutdown.isQuitting()) return;
+    setup.showApp();
+  };
+  app.on("second-instance", (_event, argv) => {
+    // Without asking: the uninstaller is removing the app.
+    if (quitRequested(argv)) {
+      shutdown.markReplacing();
+      app.quit();
+    } else if (shutdown.isQuitting()) {
+      shutdown.requestReopenDuringQuit();
+    } else {
+      showApp();
+    }
+  });
+  app.on("activate", () => {
+    if (shutdown.isQuitting()) {
+      shutdown.requestReopenDuringQuit();
+    } else {
+      showApp();
+    }
+  });
+  // Closing the main window hides to the tray when available; quitting is
+  // triggered explicitly from Setup/main close handlers or the tray menu.
+  app.on("window-all-closed", () => {});
+  app.on("before-quit", (event) => shutdown.onBeforeQuit(event));
+  sessionWindow?.on("session-end", (event) =>
+    shutdown.onSessionEnd(event.reasons),
+  );
 
   // Tasks run in the app, so quitting takes the computer offline; ask first
   // only when that cancels running tasks or interrupts an active V2 update.

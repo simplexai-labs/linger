@@ -4,6 +4,7 @@ import {
   closeSync,
   createReadStream,
   existsSync,
+  mkdirSync,
   openSync,
   readFileSync,
 } from "node:fs";
@@ -101,6 +102,7 @@ import {
   NODE_RUNTIME_VERSION,
   nodeRuntimeDownloadUrls,
 } from "../../../../scripts/local-computer-node-distributions.mjs";
+import type { LocalServicesStopSpec } from "./computer-daemon.js";
 import type { DesktopConfig } from "./config.js";
 import type { Logger } from "./log.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
@@ -593,6 +595,33 @@ export function pollDelayMs(
     : basePollMs;
 }
 
+// Non-secret environment variables the detached `--stop --instance desktop`
+// helper needs when launched by the daemon after an unexpected Desktop crash.
+const LOCAL_SERVICES_STOP_ENV_KEYS = [
+  "LINGER_LOCALMODELS_TOOL_JSON",
+  "LINGER_LOCALMODELS_TOOL_ARCHIVE",
+  "LINGER_LOCALMODELS_DEV_PYTHON",
+  "LINGER_LOCALMODELS_DEV_MODULE_DIR",
+  "LOCALMODELS_DEBUG",
+  "SIMPLEX_REGION",
+  "LINGER_COMPUTER_DAEMON",
+] as const;
+
+export function localServicesStopEnv(
+  environment: NodeJS.ProcessEnv = process.env,
+  daemonExecutable?: string,
+): Record<string, string> {
+  const result: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1" };
+  for (const key of LOCAL_SERVICES_STOP_ENV_KEYS) {
+    const value = environment[key];
+    if (value) result[key] = value;
+  }
+  if (daemonExecutable) {
+    result.LINGER_COMPUTER_DAEMON = daemonExecutable;
+  }
+  return result;
+}
+
 // The instance the desktop installs.
 export const LOCAL_INSTANCE = "desktop";
 
@@ -677,6 +706,7 @@ export class LocalServerModule implements Module {
   #activeReconcile: Promise<void> | undefined;
   #busyCount = 0;
   #started = false;
+  #localServicesStopped = false;
   #running: Promise<void> | undefined;
   #hadRunningInstallAtStop = false;
   #check: LocalModelsCheck = { state: "unchecked" };
@@ -751,10 +781,14 @@ export class LocalServerModule implements Module {
   #source: LocalServerStatus["source"];
   #installer: InstallerApi | undefined;
   #installerHome: string | undefined;
+  #resolvedDaemonExecutable: string | undefined;
 
   constructor(options: LocalServerOptions) {
     this.#options = options;
     this.#home = options.home;
+    if (typeof options.daemonExecutable === "string") {
+      this.#resolvedDaemonExecutable = options.daemonExecutable;
+    }
     const changed = () => this.#ctx?.bus.emit("local-server.changed");
     const run: SetupCommandRunner = (args, runOptions) =>
       (options.setupCommand ?? this.#setupCommand)(args, runOptions);
@@ -770,6 +804,7 @@ export class LocalServerModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
+    this.#localServicesStopped = false;
     // After a reboot the local services are gone; start them again while the
     // window still points at them. A record of a Quick Install that stopped
     // before this computer connected (the app quit or the computer went off
@@ -785,7 +820,10 @@ export class LocalServerModule implements Module {
       const failure = await this.#migrateLegacyHome(ctx, home);
       if (home === inUse) migrationFailure = failure;
     }
-    if (record) this.#home = record.home;
+    if (record) {
+      this.#home = record.home;
+      await this.#resolveDaemonExecutable().catch(() => undefined);
+    }
     const config = ctx.config.get();
     const resumes =
       !!record &&
@@ -933,6 +971,149 @@ export class LocalServerModule implements Module {
     await this.#stopLocalServices();
   }
 
+  // Returns the detached `--stop --instance desktop` command for this
+  // installation when a local-server record or started local install and
+  // bundled installer exist; used by ComputerDaemon to arm crash-only cleanup.
+  localServicesStopSpec(): LocalServicesStopSpec | undefined {
+    const record = this.#readRecordSync();
+    const hasLocalState =
+      record !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined;
+    if (!hasLocalState || !existsSync(this.#installerScript()))
+      return undefined;
+    return this.#buildLocalServicesStopSpec("crash-stop.log", {
+      recordHome: record?.home,
+    });
+  }
+
+  // Synchronously spawns detached `--stop --instance desktop` during OS
+  // session-end (Windows WM_ENDSESSION) before Windows can terminate the
+  // process. Guarded by `#localServicesStopped` so subsequent quit teardown
+  // never spawns twice.
+  stopLocalServicesNow(): void {
+    if (this.#localServicesStopped) return;
+    const record = this.#readRecordSync();
+    const hasLocalState =
+      record !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined;
+    this.#hadRunningInstallAtStop = false;
+    if (!hasLocalState || !existsSync(this.#installerScript())) return;
+    this.#localServicesStopped = true;
+    const spec = this.#buildLocalServicesStopSpec("quit-stop.log", {
+      recordHome: record?.home,
+    });
+    let output: number;
+    try {
+      mkdirSync(path.dirname(spec.logFile), { recursive: true, mode: 0o700 });
+      output = openSync(spec.logFile, "w", 0o600);
+    } catch (error) {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
+        error: String(error),
+      });
+      return;
+    }
+    const child = this.#spawnLocalServicesStop(
+      spec,
+      output,
+      this.#syncDaemonEnv(),
+    );
+    if (!child) return;
+    child.once("error", (error) => {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
+        error: String(error),
+      });
+    });
+    child.unref();
+  }
+
+  #hasLocalStateSync(): boolean {
+    return (
+      this.#readRecordSync() !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined
+    );
+  }
+
+  #extraHomes(recordHome?: string): string[] {
+    const extraHomes: string[] = [];
+    const defaultHomeResolved = path.resolve(this.#options.home);
+    for (const candidate of [
+      this.#location,
+      this.#home,
+      this.#installerHome,
+      recordHome,
+    ]) {
+      if (!candidate) continue;
+      const resolved = path.resolve(candidate);
+      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
+        extraHomes.push(resolved);
+      }
+    }
+    return extraHomes;
+  }
+
+  #buildLocalServicesStopSpec(
+    logFileName: "quit-stop.log" | "crash-stop.log",
+    options: { daemonExecutable?: string; recordHome?: string } = {},
+  ): LocalServicesStopSpec {
+    const extraHomes = this.#extraHomes(options.recordHome);
+    return {
+      executable: process.execPath,
+      args: [
+        ...linuxNodeFdHygieneArgs(this.#options.platform),
+        this.#installerScript(),
+        "--home",
+        this.#options.home,
+        ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      logFile: path.join(this.#options.home, "installer", logFileName),
+      env: localServicesStopEnv(
+        process.env,
+        options.daemonExecutable ?? this.#resolvedDaemonExecutable,
+      ),
+    };
+  }
+
+  #spawnLocalServicesStop(
+    spec: LocalServicesStopSpec,
+    output: number,
+    baseEnv: NodeJS.ProcessEnv,
+  ): ReturnType<typeof spawn> | undefined {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(spec.executable, [...spec.args], {
+        detached: true,
+        // A detached Windows process otherwise opens its own console window.
+        windowsHide: true,
+        // Keep cwd outside the app install directory so Windows never holds a
+        // directory handle open if a later update renames the install folder.
+        cwd: path.dirname(spec.logFile),
+        stdio: ["ignore", output, output],
+        env: { ...baseEnv, ...spec.env },
+      });
+    } catch (error) {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
+        error: String(error),
+      });
+      return undefined;
+    } finally {
+      closeSync(output);
+    }
+    this.#ctx?.log.info("local_server.quit_stopping", {
+      home: this.#options.home,
+      instance: LOCAL_INSTANCE,
+    });
+    return child;
+  }
+
   #acquireBusy(): void {
     this.#busyCount += 1;
     if (this.#busyCount === 1) this.#ctx?.bus.emit("local-server.busy", true);
@@ -965,34 +1146,34 @@ export class LocalServerModule implements Module {
 
   // Closing the main window only hides it to the tray for warm reopen; an
   // explicit Quit stops every local background service (teamhub, livekit,
-  // node-services, web, postgres, model controller, and local models/speech)
-  // through the bundled installer's `--stop --instance desktop` command.
-  // Waits bounded so processes and ports are released before exit, detaching
-  // only if shutdown takes longer than `quitStopWaitMs`. Updates, relaunches,
-  // and uninstaller `--quit` pass `reason = "update"` and skip this so they
-  // never race the updater or uninstaller.
+  // node-services, web, postgres, local speech, and local models) through the
+  // bundled installer's `--stop --instance desktop` command. Waits bounded so
+  // processes and ports are released before exit, detaching only if shutdown
+  // takes longer than `quitStopWaitMs`. Updates, relaunches, and uninstaller
+  // `--quit` pass `reason = "update"` and skip this so they never race the
+  // updater or uninstaller.
   async #stopLocalServices(): Promise<void> {
+    if (this.#localServicesStopped) return;
+    const record = await this.#readRecord();
     const hasLocalState =
-      (await this.#readRecord()) !== undefined ||
+      record !== undefined ||
       this.#running !== undefined ||
       this.#hadRunningInstallAtStop ||
       this.#installer !== undefined;
     this.#hadRunningInstallAtStop = false;
     if (!hasLocalState || !existsSync(this.#installerScript())) return;
-    const extraHomes: string[] = [];
-    const defaultHomeResolved = path.resolve(this.#options.home);
-    for (const candidate of [this.#location, this.#home, this.#installerHome]) {
-      if (!candidate) continue;
-      const resolved = path.resolve(candidate);
-      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
-        extraHomes.push(resolved);
-      }
-    }
-    const directory = path.join(this.#options.home, "installer");
+    this.#localServicesStopped = true;
+    const daemonExecutable = await this.#resolveDaemonExecutable().catch(
+      () => this.#resolvedDaemonExecutable,
+    );
+    const spec = this.#buildLocalServicesStopSpec("quit-stop.log", {
+      daemonExecutable,
+      recordHome: record?.home,
+    });
     let output: number;
     try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      output = openSync(path.join(directory, "quit-stop.log"), "w", 0o600);
+      await mkdir(path.dirname(spec.logFile), { recursive: true, mode: 0o700 });
+      output = openSync(spec.logFile, "w", 0o600);
     } catch (error) {
       this.#ctx?.log.warn("local_server.quit_stop_failed", {
         error: String(error),
@@ -1001,44 +1182,12 @@ export class LocalServerModule implements Module {
     }
     const waitMs = this.#options.quitStopWaitMs ?? QUIT_STOP_WAIT_MS;
     const startedAt = Date.now();
-    let child: ReturnType<typeof spawn>;
-    try {
-      const daemonEnv = await this.#daemonEnv();
-      child = spawn(
-        process.execPath,
-        [
-          ...linuxNodeFdHygieneArgs(this.#options.platform),
-          this.#installerScript(),
-          "--home",
-          this.#options.home,
-          ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
-          "--stop",
-          "--instance",
-          LOCAL_INSTANCE,
-        ],
-        {
-          detached: true,
-          // A detached Windows process otherwise opens its own console window.
-          windowsHide: true,
-          // Keep cwd outside the app install directory so Windows never holds a
-          // directory handle open if a later update renames the install folder.
-          cwd: directory,
-          stdio: ["ignore", output, output],
-          env: { ...daemonEnv, ELECTRON_RUN_AS_NODE: "1" },
-        },
-      );
-    } catch (error) {
-      this.#ctx?.log.warn("local_server.quit_stop_failed", {
-        error: String(error),
-      });
-      return;
-    } finally {
-      closeSync(output);
-    }
-    this.#ctx?.log.info("local_server.quit_stopping", {
-      home: this.#options.home,
-      instance: LOCAL_INSTANCE,
-    });
+    const child = this.#spawnLocalServicesStop(
+      spec,
+      output,
+      this.#syncDaemonEnv(daemonExecutable),
+    );
+    if (!child) return;
     await new Promise<void>((resolve) => {
       let settled = false;
       const finish = (): void => {
@@ -1862,7 +2011,26 @@ export class LocalServerModule implements Module {
 
   async #resolveDaemonExecutable(): Promise<string | undefined> {
     const configured = this.#options.daemonExecutable;
-    return typeof configured === "function" ? await configured() : configured;
+    const resolved =
+      typeof configured === "function" ? await configured() : configured;
+    if (resolved !== this.#resolvedDaemonExecutable) {
+      this.#resolvedDaemonExecutable = resolved;
+      if (this.#hasLocalStateSync()) {
+        this.#ctx?.bus.emit("local-server.changed");
+      }
+    }
+    return resolved;
+  }
+
+  #syncDaemonEnv(
+    daemonExecutable = this.#resolvedDaemonExecutable,
+  ): NodeJS.ProcessEnv {
+    return daemonExecutable
+      ? {
+          ...process.env,
+          LINGER_COMPUTER_DAEMON: daemonExecutable,
+        }
+      : { ...process.env };
   }
 
   async #checkPrivateLocation(directory: string): Promise<void> {
@@ -1876,12 +2044,7 @@ export class LocalServerModule implements Module {
 
   async #daemonEnv(): Promise<NodeJS.ProcessEnv> {
     const daemon = await this.#resolveDaemonExecutable();
-    return daemon
-      ? {
-          ...process.env,
-          LINGER_COMPUTER_DAEMON: daemon,
-        }
-      : { ...process.env };
+    return this.#syncDaemonEnv(daemon);
   }
 
   async #inspectEnv(): Promise<NodeJS.ProcessEnv> {
@@ -2477,6 +2640,7 @@ export class LocalServerModule implements Module {
       );
       this.#installer = installer;
       this.#installerHome = home;
+      this.#ctx?.bus.emit("local-server.changed");
       let prewarmedOrigin: string | undefined;
       const prewarm = (origin: string): void => {
         if (prewarmedOrigin && sameOrigin(prewarmedOrigin, origin)) return;
@@ -5311,6 +5475,8 @@ export class LocalServerModule implements Module {
     try {
       await rm(this.#recordFile(), { force: true });
       this.#origin = undefined;
+      this.#installer = undefined;
+      this.#installerHome = undefined;
       this.#set("idle", "");
       ctx.log.info("local_server.reset");
       await ctx.get<EnrollmentModule>("Enrollment").unenroll();
@@ -5843,26 +6009,36 @@ export class LocalServerModule implements Module {
     return this.#desktopDirectory("local-server.json");
   }
 
+  #parseRecord(raw: string): LocalRecord | undefined {
+    const value = JSON.parse(raw) as Partial<LocalRecord>;
+    return typeof value.repo === "string" && typeof value.origin === "string"
+      ? {
+          // Records from before the install location are in the default
+          // home.
+          home:
+            typeof value.home === "string" && path.isAbsolute(value.home)
+              ? value.home
+              : this.#options.home,
+          repo: value.repo,
+          origin: value.origin,
+          ...(typeof value.version === "string"
+            ? { version: value.version }
+            : {}),
+        }
+      : undefined;
+  }
+
+  #readRecordSync(): LocalRecord | undefined {
+    try {
+      return this.#parseRecord(readFileSync(this.#recordFile(), "utf8"));
+    } catch {
+      return undefined;
+    }
+  }
+
   async #readRecord(): Promise<LocalRecord | undefined> {
     try {
-      const value = JSON.parse(
-        await readFile(this.#recordFile(), "utf8"),
-      ) as Partial<LocalRecord>;
-      return typeof value.repo === "string" && typeof value.origin === "string"
-        ? {
-            // Records from before the install location are in the default
-            // home.
-            home:
-              typeof value.home === "string" && path.isAbsolute(value.home)
-                ? value.home
-                : this.#options.home,
-            repo: value.repo,
-            origin: value.origin,
-            ...(typeof value.version === "string"
-              ? { version: value.version }
-              : {}),
-          }
-        : undefined;
+      return this.#parseRecord(await readFile(this.#recordFile(), "utf8"));
     } catch {
       return undefined;
     }
@@ -5876,6 +6052,7 @@ export class LocalServerModule implements Module {
     try {
       await writeFile(staged, JSON.stringify(record), { mode: 0o600 });
       await renameRetrying(staged, this.#recordFile());
+      this.#ctx?.bus.emit("local-server.changed");
     } catch (error) {
       // Each failed write would otherwise leave one more staged file.
       await rm(staged, { force: true });

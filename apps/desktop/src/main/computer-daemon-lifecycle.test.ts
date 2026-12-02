@@ -28,13 +28,51 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 const FAKE_DAEMON = `#!${process.execPath}
 import { spawn } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
 const dir = process.env.FAKE_DAEMON_DIR;
 const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
   stdio: "ignore",
 });
-process.stdin.on("data", (chunk) => process.stdout.write(chunk));
+let armed = null;
+let graceful = false;
+createInterface({ input: process.stdin }).on("line", (raw) => {
+  try {
+    const msg = JSON.parse(raw);
+    if (msg.type === "local_services_stop.arm") {
+      armed = msg;
+      return;
+    }
+    if (msg.type === "local_services_stop.disarm") {
+      armed = null;
+      return;
+    }
+    if (msg.type === "shutdown") {
+      graceful = true;
+      return;
+    }
+  } catch {}
+  process.stdout.write(raw + "\\n");
+});
 process.stdin.on("end", () => {
+  if (!graceful && armed) {
+    mkdirSync(path.dirname(armed.log_file), { recursive: true });
+    const out = openSync(armed.log_file, "w", 0o600);
+    const helper = spawn(armed.executable, armed.args, {
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: { ...process.env, ...armed.env },
+    });
+    helper.unref();
+    closeSync(out);
+  }
   runtime.kill("SIGTERM");
   writeFileSync(dir + "/shutdown", "stdin closed");
   process.exit(0);
@@ -50,8 +88,9 @@ process.stdout.write(JSON.stringify({ type: "status", connection: "connected" })
 // The app side: the real spawnDaemon, in a process the test can kill.
 const APP = (source: string) => `
 import { spawnDaemon } from ${JSON.stringify(source)};
-const [executable, log, dir] = process.argv.slice(2);
+const [executable, log, dir, armJson] = process.argv.slice(2);
 const child = spawnDaemon(executable, log)("config.json", { FAKE_DAEMON_DIR: dir });
+if (armJson) child.write(armJson);
 child.onLine((line) => process.stdout.write(line + "\\n"));
 setInterval(() => {}, 1000);
 `;
@@ -239,5 +278,88 @@ describe.skipIf(process.platform === "win32")(
       await until(() => !alive(runtime), 5_000, "the runtime to exit");
       expect(existsSync(path.join(directory, "shutdown"))).toBe(false);
     }, 15_000);
+
+    it("launches detached local-services stop on unexpected app SIGKILL and skips it on planned shutdown", async () => {
+      setUp();
+      const marker = path.join(directory, "stopped.json");
+      const logFile = path.join(directory, "installer", "crash-stop.log");
+      const stopScript = path.join(directory, "stop-stub.mjs");
+      writeFileSync(
+        stopScript,
+        `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ argv: process.argv.slice(2), runAsNode: process.env.ELECTRON_RUN_AS_NODE }));
+process.stdout.write('{"failed":[]}\\n');
+`,
+      );
+      const armLine = JSON.stringify({
+        type: "local_services_stop.arm",
+        executable: process.execPath,
+        args: [
+          stopScript,
+          "--home",
+          directory,
+          "--stop",
+          "--instance",
+          "desktop",
+        ],
+        log_file: logFile,
+        env: { ELECTRON_RUN_AS_NODE: "1" },
+      });
+
+      const app: ChildProcess = spawn(
+        process.execPath,
+        [
+          appBundle,
+          executable,
+          path.join(directory, "logs", "computer-daemon.log"),
+          directory,
+          armLine,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
+      );
+      cleanup.push(() => app.kill("SIGKILL"));
+      await new Promise<void>((resolve) =>
+        app.stdout!.once("data", () => resolve()),
+      );
+      const { daemon, runtime } = await pids();
+      cleanup.push(() => {
+        for (const pid of [daemon, runtime]) killQuietly(pid);
+      });
+
+      // Hard crash: no shutdown line precedes EOF, so the daemon spawns the
+      // detached stop helper before exiting.
+      app.kill("SIGKILL");
+      await until(
+        () => !alive(daemon) && !alive(runtime),
+        5_000,
+        "the daemon and its runtime to exit after crash",
+      );
+      await until(
+        () => existsSync(marker),
+        5_000,
+        "detached local-services stop helper to run after crash",
+      );
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({
+        argv: ["--home", directory, "--stop", "--instance", "desktop"],
+        runAsNode: "1",
+      });
+      expect(readFileSync(logFile, "utf8")).toBe('{"failed":[]}\n');
+
+      // Planned update shutdown: sending shutdown before EOF skips crash stop.
+      rmSync(marker, { force: true });
+      const planned = startDaemon();
+      const secondPids = await pids();
+      cleanup.push(() => {
+        for (const pid of [secondPids.daemon, secondPids.runtime])
+          killQuietly(pid);
+      });
+      const exitCode = exited(planned);
+      planned.write(armLine);
+      planned.write(JSON.stringify({ type: "shutdown", reason: "update" }));
+      planned.stop();
+      expect(await exitCode).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(existsSync(marker)).toBe(false);
+    });
   },
 );

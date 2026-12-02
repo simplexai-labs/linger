@@ -58,6 +58,7 @@ import {
   InstallerApi,
   installLocation,
   legacyMigrationResult,
+  localServicesStopEnv,
   parseSetCookie,
   pollDelayMs,
   LocalServerUnverifiedError,
@@ -5358,6 +5359,87 @@ describe("LocalServerModule after a restart", () => {
         LOCAL_INSTANCE,
       ],
       runAsNode: "1",
+    });
+  });
+
+  it("builds crash-stop specs and deduplicates synchronous session-end stop against quit teardown", async () => {
+    const stopped = (home: string) => path.join(home, "stop-services.json");
+    const sessionEnd = fixture(
+      { daemonExecutable: async () => "/opt/linger/linger-computer-daemon" },
+      enrolled,
+      record,
+    );
+    const infoSpy = vi.spyOn(sessionEnd.host.ctx.log, "info");
+    await sessionEnd.host.start();
+    await waitForInstaller(() =>
+      expect(sessionEnd.module.status().phase).toBe("ready"),
+    );
+    expect(sessionEnd.module.localServicesStopSpec()).toMatchObject({
+      executable: process.execPath,
+      args: expect.arrayContaining([
+        "--home",
+        sessionEnd.home,
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ]),
+      logFile: path.join(sessionEnd.home, "installer", "crash-stop.log"),
+      env: expect.objectContaining({
+        ELECTRON_RUN_AS_NODE: "1",
+        LINGER_COMPUTER_DAEMON: "/opt/linger/linger-computer-daemon",
+      }),
+    });
+
+    sessionEnd.module.stopLocalServicesNow();
+    await sessionEnd.host.stop("logout");
+    // A subsequent quit-stop call must not launch a duplicate --stop helper.
+    await sessionEnd.module.stopLocalServicesOnQuit();
+    await waitForInstaller(() =>
+      expect(
+        readFileSync(
+          path.join(sessionEnd.home, "installer", "quit-stop.log"),
+          "utf8",
+        ),
+      ).toBe('{"failed":[]}\n'),
+    );
+    expect(JSON.parse(readFileSync(stopped(sessionEnd.home), "utf8"))).toEqual({
+      args: ["--home", sessionEnd.home, "--stop", "--instance", LOCAL_INSTANCE],
+      runAsNode: "1",
+    });
+    const stopLogs = infoSpy.mock.calls.filter(
+      ([event]) => event === "local_server.quit_stopping",
+    );
+    expect(stopLogs).toHaveLength(1);
+
+    const none = fixture();
+    await none.host.start();
+    expect(none.module.localServicesStopSpec()).toBeUndefined();
+    none.module.stopLocalServicesNow();
+    await none.host.stop("logout");
+    await delay(200);
+    expect(existsSync(stopped(none.home))).toBe(false);
+  });
+
+  it("localServicesStopEnv carries only non-secret localmodels and daemon overrides", () => {
+    expect(
+      localServicesStopEnv(
+        {
+          LINGER_COMPUTER_TOKEN: "sr1.secret",
+          COMPOSIO_API_KEY: "secret-key",
+          LOCALMODELS_DEBUG: "tiny",
+          SIMPLEX_REGION: "global",
+          LINGER_LOCALMODELS_DEV_PYTHON: "/opt/python3",
+          LINGER_LOCALMODELS_TOOL_ARCHIVE: "/opt/kit.tar.zst",
+        },
+        "/opt/linger/linger-computer-daemon",
+      ),
+    ).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+      LOCALMODELS_DEBUG: "tiny",
+      SIMPLEX_REGION: "global",
+      LINGER_LOCALMODELS_DEV_PYTHON: "/opt/python3",
+      LINGER_LOCALMODELS_TOOL_ARCHIVE: "/opt/kit.tar.zst",
+      LINGER_COMPUTER_DAEMON: "/opt/linger/linger-computer-daemon",
     });
   });
 

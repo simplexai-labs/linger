@@ -1004,11 +1004,32 @@ Gateway and runs Agents. The daemon exits with the app.
   escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
   under `ELECTRON_RUN_AS_NODE` with output in `<home>/installer/quit-stop.log`.
   That stops every local background service (`teamhub`, `livekit`,
-  `node-services`, `web`, `postgres`), unloads local models, and performs
-  best-effort retirement of any legacy foundations controller. Desktop waits up
-  to `QUIT_STOP_WAIT_MS` (20 s) so
-  processes and ports release cleanly before `app.exit(0)`, detaching only if
-  teardown exceeds that budget. If the installed kit fails verification, the
+  `node-services`, `web`, `postgres`, local speech), unloads local models, and
+  performs best-effort retirement of any legacy foundations controller. Desktop
+  waits up to `QUIT_STOP_WAIT_MS` (20 s) so processes and ports release cleanly
+  before `app.exit(0)`, detaching only if teardown exceeds that budget. On
+  Windows, where Electron never emits `before-quit` at logoff or shutdown,
+  `index.ts` keeps a hidden, renderer-less sentinel `BaseWindow` that catches
+  `session-end` (`WM_ENDSESSION`) even under `--background`, synchronously
+  spawns the detached `--stop --instance desktop` helper via
+  `LocalServer.stopLocalServicesNow()` before `WM_ENDSESSION` returns, and
+  stops the host with reason `"logout"` (deduplicated through
+  `DesktopShutdownController` in `src/main/app-lifecycle.ts` and
+  `#localServicesStopped`). To cover hard Desktop crashes (`SIGKILL`,
+  Activity Monitor Force Quit, Task Manager End Task) where `before-quit`
+  never runs, `spawnDaemon` launches the daemon detached (`detached: true`,
+  `windowsHide: true`, keeping libuv from placing it in Electron's
+  kill-on-close Job Object on Windows), `ComputerDaemon` arms it over stdin
+  (`local_services_stop.arm` / `local_services_stop.disarm`) with the same
+  detached `--stop --instance desktop` command (logging to
+  `<home>/installer/crash-stop.log`, with `LINGER_COMPUTER_TOKEN` stripped)
+  and announces planned stops (`{"type":"shutdown","reason":...}`) before
+  closing stdin for normal quit, logout, daemon restarts (including V2
+  `reloadBinary`), and updates/relaunch; if the daemon hits stdin EOF without
+  a planned `shutdown` line, it spawns the detached `--stop --instance desktop`
+  helper before draining and exiting so local services and local model engines
+  exit while `--resume` coordinates on `withInstanceLock` and
+  `withExistingLocalModelsLock`. If the installed kit fails verification, the
   helper exits with a failure and logs the repair guidance; the app still
   quits, and no unverified tool runs. It runs only when
   `desktop/local-server.json` names an installation or an install is active.

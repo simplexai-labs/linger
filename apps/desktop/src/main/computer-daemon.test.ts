@@ -95,6 +95,7 @@ const setup = (
     relaunch?: () => void;
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
+    localServicesStop?: ComputerDaemonOptions["localServicesStop"];
   } = {},
 ) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "computer-daemon-"));
@@ -150,6 +151,9 @@ const setup = (
     ...(options.protect ? { protect: options.protect } : {}),
     ...(options.devLocalmodels
       ? { devLocalmodels: options.devLocalmodels }
+      : {}),
+    ...(options.localServicesStop
+      ? { localServicesStop: options.localServicesStop }
       : {}),
   });
   return { daemon, ctx, bus, config, children, credentials, directory, spawn };
@@ -783,14 +787,95 @@ describe("ComputerDaemonModule", () => {
     expect(children[0]!.stopped).toBe(true);
   });
 
-  it("stops the daemon by closing its stdin", async () => {
+  it("stops the daemon by sending shutdown and closing its stdin", async () => {
     const { daemon, ctx, children } = setup();
     await daemon.start(ctx);
-    await daemon.stop();
+    await daemon.stop("update");
+    expect(children[0]!.written).toEqual([
+      { type: "shutdown", reason: "update" },
+    ]);
     expect(children[0]!.stopped).toBe(true);
     expect(children[0]!.killed).toBe(false);
     expect(daemon.state()).toBe("stopped");
     expect(daemon.connection()).toBe("disconnected");
+  });
+
+  it("arms and disarms crash local-services stop on launch, reload, and local-server changes", async () => {
+    let spec:
+      | {
+          executable: string;
+          args: string[];
+          logFile: string;
+          env: Record<string, string>;
+        }
+      | undefined = {
+      executable: "/Applications/Linger.app/Contents/MacOS/Linger",
+      args: [
+        "/app/installer.js",
+        "--home",
+        "/home/me",
+        "--stop",
+        "--instance",
+        "desktop",
+      ],
+      logFile: "/home/me/installer/crash-stop.log",
+      env: { ELECTRON_RUN_AS_NODE: "1" },
+    };
+    const { daemon, ctx, bus, children, spawn } = setup({
+      localServicesStop: () => spec,
+    });
+    await daemon.start(ctx);
+    expect(children[0]!.written).toEqual([
+      {
+        type: "local_services_stop.arm",
+        executable: spec.executable,
+        args: spec.args,
+        log_file: spec.logFile,
+        env: spec.env,
+      },
+    ]);
+
+    // Unchanged spec does not resend arming messages.
+    bus.emit("local-server.changed");
+    expect(children[0]!.written).toHaveLength(1);
+
+    // V2 binary reload announces shutdown("restart") before closing stdin and
+    // re-arms the replacement daemon child.
+    daemon.reloadBinary({ spawn, whenIdle: false });
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+    expect(children[0]!.written[1]).toEqual({
+      type: "shutdown",
+      reason: "restart",
+    });
+    expect(children[1]!.written).toEqual([
+      {
+        type: "local_services_stop.arm",
+        executable: spec.executable,
+        args: spec.args,
+        log_file: spec.logFile,
+        env: spec.env,
+      },
+    ]);
+
+    // Clearing the local server record disarms crash cleanup.
+    spec = undefined;
+    bus.emit("local-server.changed");
+    expect(children[1]!.written[1]).toEqual({
+      type: "local_services_stop.disarm",
+    });
+
+    // Internal daemon restart sends shutdown("restart") before closing stdin.
+    bus.emit("grants.changed");
+    await vi.waitFor(() => expect(children).toHaveLength(3));
+    expect(children[1]!.written[2]).toEqual({
+      type: "shutdown",
+      reason: "restart",
+    });
+    expect(children[2]!.written).toEqual([]);
+    await daemon.stop("logout");
+    expect(children[2]!.written).toEqual([
+      { type: "shutdown", reason: "logout" },
+    ]);
   });
 });
 
@@ -1001,6 +1086,33 @@ it("keeps handling daemon status after the log disk fills up", async () => {
   } finally {
     launch.mockRestore();
     openLog.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("spawns the daemon detached with windowsHide on every platform so Windows crash EOF reaches it", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "spawn-daemon-opts-"));
+  const log = path.join(directory, "computer-daemon.log");
+  const { spawn } = childProcess;
+  let capturedOptions: childProcess.SpawnOptions | undefined;
+  const launch = vi
+    .spyOn(childProcess, "spawn")
+    .mockImplementationOnce((_cmd, _args, options) => {
+      capturedOptions = options as childProcess.SpawnOptions;
+      return spawn(process.execPath, ["-e", "process.exit(0)"], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    });
+  try {
+    const child = spawnDaemon(process.execPath, log)("config.json", {});
+    const exit = new Promise<number | null>((resolve) => child.onExit(resolve));
+    await expect(exit).resolves.toBe(0);
+    expect(capturedOptions).toMatchObject({
+      detached: true,
+      windowsHide: true,
+    });
+  } finally {
+    launch.mockRestore();
     rmSync(directory, { recursive: true, force: true });
   }
 });

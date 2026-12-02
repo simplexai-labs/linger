@@ -334,6 +334,20 @@ before a Run, the downloaded model that Run's Agent names.
   load it did not start is running. A failed status read (including the first
   one after connecting) is retried with backoff up to one minute until a read
   succeeds, so a transient failure never ends the watch.
+- Desktop crash cleanup. In Desktop mode, Desktop may arm the Daemon over
+  stdin (`local_services_stop.arm` / `local_services_stop.disarm`) with its
+  detached `installer.js --home <home> [--extra-home <custom>] --stop --instance desktop`
+  command and send `{"type":"shutdown","reason":...}` before closing stdin on
+  planned quit, logout, restart, or update. On Unix, Desktop mode registers
+  `signal.Notify` for `SIGPIPE` (`absorbDesktopSIGPIPE`) so post-crash writes
+  to closed Desktop stdout/stderr pipes return `EPIPE` instead of terminating
+  the Daemon before cleanup and deferred shutdown complete while keeping
+  `SIG_DFL` for child processes. When stdin reaches EOF cleanly without a prior
+  `shutdown` line, the Daemon spawns that detached stop helper outside its
+  process group / Job Object (with `cwd` in the log directory and
+  `LINGER_COMPUTER_TOKEN` stripped) before draining and exiting so local
+  background services and local model engines do not stay stranded after a
+  Desktop crash.
 - Snapshots. `runner.local_models` carries `library-status/v1` mapped to
   `LocalModelsSnapshot` (pools gain `kind` and `gpu_index`, and keep the
   tool's `external_holders`, the closeable desktop apps it found holding that

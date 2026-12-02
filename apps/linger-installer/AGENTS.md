@@ -134,7 +134,9 @@ The runtime descriptors an install inspected answer the lookup in place of a
 second status probe, as on the resume path.
 
 `--stop` (with `--instance`, plus optional repeatable `--extra-home`) is used
-by explicit Desktop Quit, Windows replacement setup, and uninstall: it stops the
+by explicit Desktop Quit, Windows `session-end` logoff/shutdown, Desktop crash
+cleanup (launched detached by `linger-computer-daemon`), Windows replacement
+setup, and uninstall: it stops the
 manager the desktop started for that instance (its `/api/stop` cancels a
 running job), retries `INSTANCE_BUSY` briefly while stopping the instance's
 native services, and stops what the pinned localmodels kit runs for each home
@@ -151,8 +153,9 @@ run it from a copy on an earlier release's `Linger.exe`. A kit that is present
 but fails verification is a stop failure, so the helper logs the repair
 guidance, prints a JSON failure and exits nonzero without running or
 downloading that tool; Windows uninstall aborts on that failure, replacement
-setup reports it and proceeds, and Desktop explicit Quit logs it in
-`<home>/installer/quit-stop.log`. A missing pinned kit has nothing to stop.
+setup reports it and proceeds, Desktop explicit Quit and Windows `session-end`
+log it in `<home>/installer/quit-stop.log`, and Desktop crash cleanup logs it
+in `<home>/installer/crash-stop.log`. A missing pinned kit has nothing to stop.
 
 The desktop setup page's headless commands run before anything is installed
 (`src/server/setup-commands.ts`), each answering in JSON lines on stdout:
