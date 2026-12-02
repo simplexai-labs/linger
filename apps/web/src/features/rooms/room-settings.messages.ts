@@ -23,6 +23,8 @@ export const roomSettingsMessages = defineMessages("roomSettings", {
 
   roomMembers: "Room members",
   roomActions: "Room actions",
+  agentSetup: "Agent setup",
+  configureAgent: "Configure",
   // The tag on an Agent the person looking at the list created.
   roleOwner: "owner",
   roleMember: "member",
