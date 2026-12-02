@@ -1360,11 +1360,17 @@ const bridgeBytecode = compiler.compile(`(() => {
         const height = Number(b.height ?? b.h ?? 0);
         return (width > 0 || height > 0) && (width <= 40 || height <= 40);
       };
+      const windowVisibilityScore = w => {
+        if (!w || typeof w !== 'object') return 0;
+        if (w.is_on_screen !== false && w.on_screen !== false) return 2;
+        if (w.on_current_space === false && w.minimized !== true) return 1;
+        return 0;
+      };
       const sortBestWindow = list => {
         if (!Array.isArray(list) || !list.length) return null;
         const sorted = [...list].sort((a, b) => {
-          const aVis = a.is_on_screen !== false && a.on_screen !== false ? 1 : 0;
-          const bVis = b.is_on_screen !== false && b.on_screen !== false ? 1 : 0;
+          const aVis = windowVisibilityScore(a);
+          const bVis = windowVisibilityScore(b);
           if (aVis !== bVis) return bVis - aVis;
           const aTiny = isTinyWindow(a) ? 1 : 0;
           const bTiny = isTinyWindow(b) ? 1 : 0;
@@ -1565,7 +1571,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
         }
         fromCache = false;
-        if (wasCached && res?._meta?.window_offscreen === true) {
+        if (wasCached && (res?._meta?.window_offscreen === true || res?._meta?.window_other_space === true)) {
           appHandleCache.delete(targetLower);
           try {
             const listed = await c.list_windows({pid});
@@ -1581,6 +1587,10 @@ const bridgeBytecode = compiler.compile(`(() => {
               }
               currentWindowId = nextWid;
               wid = nextWid;
+              res = await fn(pid, wid);
+            } else {
+              // c.list_windows incremented revisions.computer; re-run so the
+              // returned view revision stays aligned when no switch occurred.
               res = await fn(pid, wid);
             }
           } catch {}
@@ -1614,7 +1624,38 @@ const bridgeBytecode = compiler.compile(`(() => {
         const optsObj = observeOpts && typeof observeOpts === 'object' ? {...observeOpts} : {};
         const explicitWid = optsObj.window_id;
         delete optsObj.window_id;
+        const autoSwitchSpace = optsObj.autoSwitchSpace !== false;
+        delete optsObj.autoSwitchSpace;
         lastView = await runWithAppWindow(explicitWid, (p, w) => ui.window(p, w).observe(optsObj));
+        const observedWid = Number(lastView?.window_id) || currentWindowId;
+        if (
+          isDarwin &&
+          autoSwitchSpace &&
+          optsObj.include_accessibility_tree !== false &&
+          lastView?._meta?.window_other_space === true &&
+          lastView?._meta?.window_ax_unresolved === true &&
+          lastView?._meta?.window_auto_surface === true &&
+          pid > 0 &&
+          observedWid > 0
+        ) {
+          let switched = false;
+          try {
+            await c.bring_to_front({pid, window_id: observedWid, respect_user_focus: true});
+            switched = true;
+          } catch (switchErr) {
+            if (!shouldAttachAutoContext(switchErr) || errorText(switchErr).includes('COMPUTER_USER_TOOK_OVER')) {
+              throw switchErr;
+            }
+            // c.bring_to_front bumped revisions.computer before failing; re-read
+            // with a fresh revision so callers never inherit an expired view.
+            lastView = await ui.window(pid, observedWid).observe({...optsObj, full: true});
+          }
+          if (switched) {
+            currentWindowId = observedWid;
+            windowResolvedFresh = true;
+            lastView = await runWithAppWindow(explicitWid, (p, w) => ui.window(p, w).observe({...optsObj, full: true}));
+          }
+        }
         lastRevision = revisions.computer;
         return lastView;
       };

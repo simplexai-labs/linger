@@ -121,9 +121,9 @@ func TestFilterMacListWindowsDropsGhostsAndHelperWindows(t *testing.T) {
 		},
 	}
 	raw, _ := json.Marshal(payload)
-	filtered, offscreen := filterMacListWindows(raw, map[string]any{})
-	if !offscreen[2966] || offscreen[2964] {
-		t.Fatalf("unexpected offscreen map: %+v", offscreen)
+	filtered, vis := filterMacListWindows(raw, map[string]any{})
+	if !vis.offscreen[2966] || vis.offscreen[2964] {
+		t.Fatalf("unexpected offscreen map: %+v", vis.offscreen)
 	}
 	var parsed struct {
 		Structured struct {
@@ -3063,5 +3063,515 @@ func TestMacUnresolvedAXScreenshotRegistrationOpenPanelAndOffscreenBringToFront(
 	c.named = map[int]float64{42: 12802}
 	if wid, ok := c.resolveWindowID(t.Context(), 42.0, true); ok || wid != 0 {
 		t.Fatalf("resolveWindowID must not inject off-screen window_id, got wid=%v ok=%v", wid, ok)
+	}
+}
+
+func TestMacMultiSpaceDiscoveryFocusAndBringToFront(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-only test")
+	}
+
+	// (a) filterMacListWindows keeps live other-Space windows (on_current_space=false,
+	// minimized=false) visible in unfiltered list_windows({}) while still dropping
+	// hidden/minimized ghost windows and honoring explicit on_screen_only:true.
+	payload := map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 4 windows."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 14084, "pid": 74756, "app_name": "BambuStudio", "title": "Bambu Studio", "layer": 0, "z_index": 200, "is_on_screen": false, "minimized": false, "on_current_space": false, "space_ids": []uint64{2}, "current_space_id": 1, "bounds": map[string]any{"x": 0, "y": 25, "width": 1440, "height": 875}},
+				{"window_id": 14085, "pid": 74756, "app_name": "BambuStudio", "title": "Minimized Doc", "layer": 0, "z_index": 190, "is_on_screen": false, "minimized": true, "on_current_space": false, "space_ids": []uint64{2}, "current_space_id": 1, "bounds": map[string]any{"x": 0, "y": 25, "width": 1000, "height": 700}},
+				{"window_id": 14086, "pid": 53087, "app_name": "Notes", "title": "Hidden Note", "layer": 0, "z_index": 180, "is_on_screen": false, "minimized": false, "on_current_space": true, "space_ids": []uint64{1}, "current_space_id": 1, "bounds": map[string]any{"x": 0, "y": 25, "width": 900, "height": 600}},
+				{"window_id": 14001, "pid": 24701, "app_name": "Linger", "title": "Linger", "layer": 0, "z_index": 120, "is_on_screen": true, "minimized": false, "on_current_space": true, "space_ids": []uint64{1}, "current_space_id": 1, "bounds": map[string]any{"x": 0, "y": 25, "width": 1200, "height": 800}},
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	filtered, vis := filterMacListWindows(raw, map[string]any{})
+	if !vis.otherSpace[14084] || vis.offscreen[14084] {
+		t.Fatalf("expected other-Space window 14084 classified as otherSpace, not offscreen: %+v", vis)
+	}
+	if vis.otherSpace[14085] || !vis.offscreen[14085] {
+		t.Fatalf("expected minimized other-Space window 14085 classified as offscreen, not otherSpace: %+v", vis)
+	}
+	if vis.otherSpace[14086] || !vis.offscreen[14086] {
+		t.Fatalf("expected hidden current-Space window 14086 classified as offscreen: %+v", vis)
+	}
+	var parsed struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(filtered, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Structured.Windows) != 2 || parsed.Structured.Windows[0].WindowID != 14001 || parsed.Structured.Windows[1].WindowID != 14084 {
+		t.Fatalf("expected current-Space Linger (14001) followed by other-Space BambuStudio (14084), got %+v", parsed.Structured.Windows)
+	}
+	if len(parsed.Content) == 0 || !strings.Contains(parsed.Content[0].Text, "another desktop (Space)") {
+		t.Fatalf("expected summary to report other-Space window, got %+v", parsed.Content)
+	}
+
+	// Explicit on_screen_only:true drops other-Space windows.
+	strictOnly, _ := filterMacListWindows(raw, map[string]any{"on_screen_only": true})
+	var strictParsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(strictOnly, &strictParsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(strictParsed.Structured.Windows) != 1 || strictParsed.Structured.Windows[0].WindowID != 14001 {
+		t.Fatalf("expected explicit on_screen_only:true to keep only on-screen window 14001, got %+v", strictParsed.Structured.Windows)
+	}
+
+	// (b) Mock driver: window 14084 starts on Space 2 (is_on_screen=false, on_current_space=false),
+	// switches to Space 1 once process-level bring_to_front({pid}) runs (or reopenMacApp runs when
+	// pid was already frontmost).
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var mu sync.Mutex
+	var calls []string
+	onSpace1 := false
+	requireReopen := false
+	reopenedCount := 0
+	frontPID := 24701
+
+	origFront := frontmostPID
+	frontmostPID = func(context.Context) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return frontPID, nil
+	}
+	t.Cleanup(func() { frontmostPID = origFront })
+
+	origReopen := reopenMacApp
+	reopenMacApp = func(_ context.Context, pid int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		reopenedCount++
+		if pid == 74756 {
+			onSpace1 = true
+			frontPID = 74756
+			return true
+		}
+		return false
+	}
+	t.Cleanup(func() { reopenMacApp = origReopen })
+
+	origWait, origPoll := spaceSwitchWait, spaceSwitchPoll
+	spaceSwitchWait = 120 * time.Millisecond
+	spaceSwitchPoll = 10 * time.Millisecond
+	t.Cleanup(func() {
+		spaceSwitchWait = origWait
+		spaceSwitchPoll = origPoll
+	})
+
+	origPanels := modalPanels
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	t.Cleanup(func() { modalPanels = origPanels })
+
+	isOwnBrowser := false
+	origAgentChromePID := agentChromePID
+	agentChromePID = func(context.Context, string) (int, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if isOwnBrowser {
+			return 74756, "", nil
+		}
+		return 0, "", nil
+	}
+	t.Cleanup(func() { agentChromePID = origAgentChromePID })
+
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			mu.Lock()
+			calls = append(calls, fmt.Sprintf("%s:wid=%v:dm=%v", req.Params.Name, req.Params.Arguments["window_id"], req.Params.Arguments["delivery_mode"]))
+			curOnSpace1 := onSpace1
+			curRequireReopen := requireReopen
+			mu.Unlock()
+
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{
+								"window_id":        14084,
+								"pid":              74756,
+								"app_name":         "BambuStudio",
+								"title":            "Bambu Studio",
+								"layer":            0,
+								"z_index":          200,
+								"is_on_screen":     curOnSpace1,
+								"minimized":        false,
+								"on_current_space": curOnSpace1,
+								"bounds":           map[string]any{"x": 0, "y": 25, "width": 1440, "height": 875},
+							},
+						},
+					},
+				}
+			case "bring_to_front":
+				if req.Params.Arguments["window_id"] == nil {
+					mu.Lock()
+					if !curRequireReopen {
+						onSpace1 = true
+						frontPID = 74756
+					}
+					mu.Unlock()
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Activated pid 74756"}}}
+				} else if curOnSpace1 {
+					mu.Lock()
+					frontPID = 74756
+					mu.Unlock()
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Focused window 14084"}}}
+				} else {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "window 14084 is on another Space"}},
+						"structuredContent": map[string]any{"code": "bring_to_front_exact_window_unverified"},
+					}
+				}
+			case "click":
+				if !curOnSpace1 {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "window 14084 is on another Space"}},
+						"structuredContent": map[string]any{"code": "off_space_or_ax_unresolved", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked Bambu Studio"}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	c := &cuaSession{
+		op:           &operation{manager: &Manager{}},
+		client:       client,
+		label:        "s",
+		started:      true,
+		desktopCheck: func() error { return nil },
+	}
+	c.recordMacVisibility(vis)
+
+	// (c) resolveWindowID resolves other-Space window 14084 when no on-screen window exists.
+	if wid, ok := c.resolveWindowID(t.Context(), 74756.0, true); !ok || wid != 14084 {
+		t.Fatalf("expected resolveWindowID to pick other-Space window 14084, got wid=%v ok=%v", wid, ok)
+	}
+
+	// (d) finishInput emits _meta.window_other_space=true + _meta.window_ax_unresolved=true + window_auto_surface=true (NOT window_offscreen).
+	c.setWindowAXUnresolved(14084.0, true)
+	otherRead := json.RawMessage(`{"content":[{"type":"text","text":"window_id=14084 pid=74756 size=1440x875 elements=0"}]}`)
+	finOut, finErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 74756.0, "window_id": 14084.0, "include_accessibility_tree": false}, false, false, "", otherRead, nil)
+	if finErr != nil || !strings.Contains(string(finOut), `"window_other_space":true`) || !strings.Contains(string(finOut), `"window_ax_unresolved":true`) || !strings.Contains(string(finOut), `"window_auto_surface":true`) || strings.Contains(string(finOut), `"window_offscreen":true`) {
+		t.Fatalf("expected _meta.window_other_space + window_ax_unresolved + window_auto_surface without window_offscreen, got %s err=%v", finOut, finErr)
+	}
+
+	// (d2) When user took over another app (leased=100, front=200), finishInput sets
+	// window_auto_surface=false and bring_to_front with respect_user_focus=true refuses
+	// with COMPUTER_USER_TOOK_OVER without activating or overwriting c.leased.
+	c.leased = 100
+	mu.Lock()
+	frontPID = 200
+	mu.Unlock()
+	finTakeover, finTakeoverErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 74756.0, "window_id": 14084.0, "include_accessibility_tree": false}, false, false, "", otherRead, nil)
+	if finTakeoverErr != nil || !strings.Contains(string(finTakeover), `"window_auto_surface":false`) {
+		t.Fatalf("expected window_auto_surface=false under user takeover, got %s err=%v", finTakeover, finTakeoverErr)
+	}
+	if _, _, _, btfTakeoverErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 74756.0, "window_id": 14084.0, "respect_user_focus": true, "session": "s"}, false, false); btfTakeoverErr == nil || !strings.Contains(btfTakeoverErr.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER for bring_to_front(respect_user_focus=true), got %v", btfTakeoverErr)
+	}
+	if c.leased != 100 {
+		t.Fatalf("expected c.leased preserved at 100 after takeover refusal, got %d", c.leased)
+	}
+	c.leased = 0
+	mu.Lock()
+	frontPID = 24701
+	mu.Unlock()
+
+	// (e) needsFocus returns true for inputs targeting an other-Space window.
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(`{"pid":74756,"window_id":14084,"x":400,"y":200}`)) {
+		t.Fatal("expected needsFocus=true for other-Space window 14084")
+	}
+
+	// (f) bring_to_front({pid: 74756, window_id: 14084}) activates at process level first,
+	// waits for Space switch, then verifies exact window 14084 and clears otherSpace/axUnresolved.
+	btfRes, _, _, btfErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 74756.0, "window_id": 14084.0, "session": "s"}, false, false)
+	if btfErr != nil || failed(btfRes) || !strings.Contains(string(btfRes), "Focused window 14084") {
+		t.Fatalf("expected cross-Space bring_to_front to succeed, res=%s err=%v", btfRes, btfErr)
+	}
+	if c.isWindowOtherSpace(14084.0) || c.isWindowAXUnresolved(14084.0) {
+		t.Fatal("expected otherSpace and axUnresolved cleared after bring_to_front succeeded")
+	}
+
+	// (g) When app is ALREADY frontmost on Space 2 (user swiped back to Space 1),
+	// focusApp falls back to reopenMacApp and brings window 14084 on-screen instead of aborting.
+	mu.Lock()
+	onSpace1 = false
+	requireReopen = true
+	frontPID = 74756
+	reopenedCount = 0
+	calls = nil
+	mu.Unlock()
+	c.recordMacVisibility(vis)
+
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+	clickRes, activated, _, clickErr := c.sendInputDetailed(focusedCtx, "click", map[string]any{"pid": 74756.0, "window_id": 14084.0, "x": 400.0, "y": 200.0, "session": "s"}, false, false)
+	if clickErr != nil || failed(clickRes) || !activated || !strings.Contains(string(clickRes), "Clicked Bambu Studio") {
+		t.Fatalf("expected off-Space click to switch Spaces via reopenMacApp and succeed, activated=%v res=%s err=%v", activated, clickRes, clickErr)
+	}
+	mu.Lock()
+	gotReopens := reopenedCount
+	mu.Unlock()
+	if gotReopens != 1 {
+		t.Fatalf("expected exactly 1 reopenMacApp fallback call, got %d", gotReopens)
+	}
+
+	// (h) If macOS refuses to switch Spaces (e.g., auto-swoosh disabled), focusApp fails cleanly
+	// with COMPUTER_WINDOW_OFF_SPACE instead of looping or claiming hidden/minimized.
+	mu.Lock()
+	onSpace1 = false
+	requireReopen = true
+	frontPID = 74756
+	mu.Unlock()
+	reopenMacApp = func(context.Context, int) bool { return false }
+	c.recordMacVisibility(vis)
+	if err := c.focusApp(focusedCtx, "click", map[string]any{"pid": 74756.0, "window_id": 14084.0, "delivery_mode": "foreground"}); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_OFF_SPACE") {
+		t.Fatalf("expected COMPUTER_WINDOW_OFF_SPACE when Space never switches, got %v", err)
+	}
+
+	// (i) Linger's own isolated browser (agentChrome) must NEVER emit window_other_space
+	// or switch Spaces automatically, even via finishInput or bring_to_front.
+	mu.Lock()
+	isOwnBrowser = true
+	onSpace1 = false
+	mu.Unlock()
+	c.recordMacVisibility(vis)
+	agentFin, agentFinErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 74756.0, "window_id": 14084.0, "include_accessibility_tree": false}, false, false, "", otherRead, nil)
+	if agentFinErr != nil || strings.Contains(string(agentFin), `"window_other_space"`) {
+		t.Fatalf("expected agentChrome to omit window_other_space metadata, got %s err=%v", agentFin, agentFinErr)
+	}
+	if _, _, _, agentBtfErr := c.sendInputDetailed(t.Context(), "bring_to_front", map[string]any{"pid": 74756.0, "window_id": 14084.0, "session": "s"}, false, true); !errors.Is(agentBtfErr, errAgentChromeOffSpace) {
+		t.Fatalf("expected errAgentChromeOffSpace on bring_to_front for off-Space agentChrome, got %v", agentBtfErr)
+	}
+	if err := c.bringOtherSpaceWindowOnScreen(t.Context(), 74756, 14084); !errors.Is(err, errAgentChromeOffSpace) {
+		t.Fatalf("expected errAgentChromeOffSpace for isolated browser, got %v", err)
+	}
+}
+
+func TestMacMultiSpaceMultiWindowAndRunActionsEscalation(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-only test")
+	}
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var mu sync.Mutex
+	onSpace1 := false
+	minimized14084 := false
+	frontPID := 100
+	raised14084 := false
+	restoredToPID := 0
+
+	origFront := frontmostPID
+	frontmostPID = func(context.Context) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return frontPID, nil
+	}
+	t.Cleanup(func() { frontmostPID = origFront })
+
+	origActivate := activateAppPID
+	activateAppPID = func(_ context.Context, pid int) {
+		mu.Lock()
+		restoredToPID = pid
+		frontPID = pid
+		mu.Unlock()
+	}
+	t.Cleanup(func() { activateAppPID = origActivate })
+
+	origAgentChromePID := agentChromePID
+	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { agentChromePID = origAgentChromePID })
+
+	origPanels := modalPanels
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	t.Cleanup(func() { modalPanels = origPanels })
+
+	origWait, origPoll := spaceSwitchWait, spaceSwitchPoll
+	spaceSwitchWait = 120 * time.Millisecond
+	spaceSwitchPoll = 10 * time.Millisecond
+	t.Cleanup(func() {
+		spaceSwitchWait = origWait
+		spaceSwitchPoll = origPoll
+	})
+
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			mu.Lock()
+			curOn := onSpace1
+			curMin := minimized14084
+			mu.Unlock()
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 14090, "pid": 74756, "app_name": "BambuStudio", "title": "Sibling", "layer": 0, "z_index": 250, "is_on_screen": curOn, "minimized": false, "on_current_space": curOn, "bounds": map[string]any{"x": 0, "y": 25, "width": 1200, "height": 800}},
+							{"window_id": 14084, "pid": 74756, "app_name": "BambuStudio", "title": "Target", "layer": 0, "z_index": 200, "is_on_screen": curOn && !curMin, "minimized": curMin, "on_current_space": curOn, "bounds": map[string]any{"x": 0, "y": 25, "width": 1440, "height": 875}},
+						},
+					},
+				}
+			case "bring_to_front":
+				mu.Lock()
+				if req.Params.Arguments["window_id"] == nil {
+					onSpace1 = true
+					frontPID = 74756
+				} else if req.Params.Arguments["window_id"] == 14084.0 && onSpace1 {
+					raised14084 = true
+					frontPID = 74756
+				}
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			case "click":
+				if !curOn {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "window 14084 is on another Space"}},
+						"structuredContent": map[string]any{"code": "off_space_or_ax_unresolved", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked target"}}}
+				}
+			case "get_window_state":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=14084 pid=74756 elements=1 snapshot_id=s1\n- [0] AXButton \"Slice\""}}, "structuredContent": map[string]any{"snapshot_id": "s1"}}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	c := &cuaSession{
+		op:           &operation{manager: mgr},
+		client:       client,
+		label:        "s",
+		started:      true,
+		permitted:    true,
+		leased:       100,
+		desktopCheck: func() error { return nil },
+	}
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+
+	// (1) Multi-window Space 2: target window 14084 sits behind sibling 14090 (z=250).
+	// focusApp switches Space, raises exact window 14084, and updates c.leased=74756.
+	if err := c.focusApp(focusedCtx, "click", map[string]any{"pid": 74756.0, "window_id": 14084.0, "delivery_mode": "foreground"}); err != nil {
+		t.Fatalf("expected multi-window Space-2 focusApp to succeed, got %v", err)
+	}
+	mu.Lock()
+	gotRaised := raised14084
+	mu.Unlock()
+	if !gotRaised || c.leased != 74756 {
+		t.Fatalf("expected window 14084 raised and c.leased=74756, raised=%v leased=%d", gotRaised, c.leased)
+	}
+
+	// (2) Mid-batch runActions Space-switch escalation must cancel restoreFocusIfStolen
+	// so macOS is not yanked back to prior app 100 on Space 1.
+	mu.Lock()
+	onSpace1 = false
+	frontPID = 100
+	restoredToPID = 0
+	mu.Unlock()
+	c.leased = 100
+	c.focus = nil
+	c.otherSpace = nil // stale cache: window moved to Space 2 after last list_windows
+	batchArgs := json.RawMessage(`{"actions":[{"tool":"click","pid":74756,"window_id":14084,"x":400,"y":200}]}`)
+	batchRes, batchErr := c.runActions(focusedCtx, batchArgs)
+	if batchErr != nil || failed(batchRes) {
+		t.Fatalf("expected runActions mid-batch Space escalation to succeed, res=%s err=%v", batchRes, batchErr)
+	}
+	mu.Lock()
+	gotRestored := restoredToPID
+	mu.Unlock()
+	if gotRestored != 0 {
+		t.Fatalf("runActions must not restore focus back to prior app %d after foreground escalation", gotRestored)
+	}
+
+	// (3) Minimized window cached as otherSpace exits immediately instead of reporting COMPUTER_WINDOW_OFF_SPACE.
+	mu.Lock()
+	onSpace1 = false
+	minimized14084 = true
+	mu.Unlock()
+	if err := c.bringOtherSpaceWindowOnScreen(t.Context(), 74756, 14084); err == nil || !strings.Contains(err.Error(), "minimized or hidden") {
+		t.Fatalf("expected immediate minimized/hidden error, got %v", err)
+	}
+
+	// (4) bring_to_front({respect_user_focus:true}) on a modal/floating panel must still
+	// enforce COMPUTER_USER_TOOK_OVER before the isModalPanel early return and strip respect_user_focus.
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{{WindowID: 14099, Title: "Send", Layer: modalPanelLayer, Width: 500, Height: 400}}, nil
+	}
+	mu.Lock()
+	frontPID = 200
+	mu.Unlock()
+	c.leased = 100
+	modalArgs := map[string]any{"pid": 74756.0, "window_id": 14099.0, "respect_user_focus": true, "session": "s"}
+	if _, _, _, err := c.sendInputDetailed(t.Context(), "bring_to_front", modalArgs, false, false); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER on modal panel bring_to_front(respect_user_focus=true), got %v", err)
+	}
+	if _, leaked := modalArgs["respect_user_focus"]; leaked {
+		t.Fatalf("expected respect_user_focus stripped before dispatch, got %+v", modalArgs)
 	}
 }

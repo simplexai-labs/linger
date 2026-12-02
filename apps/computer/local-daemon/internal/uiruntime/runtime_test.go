@@ -3210,3 +3210,154 @@ return { ok: v.text.includes("draft_report.txt") };
 		}
 	}
 }
+
+func TestAppObserveAutoSurfacesOtherSpaceMacWindow(t *testing.T) {
+	var calls []string
+	switchedSpace := false
+	autoSurface := true
+	switchErrMsg := ""
+	space2Modal := false
+	space1FreshWin := false
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if app, _ := args["app"].(string); app == "Bambu Studio" {
+				// Simulate macOS app_name "BambuStudio" missing space-separated filter.
+				return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+			}
+			if space1FreshWin {
+				return json.RawMessage(`{"structuredContent":{"windows":[` +
+					`{"pid":74756,"window_id":14095,"app_name":"BambuStudio","title":"Space 1 Window","is_on_screen":true,"minimized":false,"on_current_space":true,"z_index":220},` +
+					`{"pid":74756,"window_id":14084,"app_name":"BambuStudio","title":"Bambu Studio","is_on_screen":false,"minimized":false,"on_current_space":false,"z_index":200}` +
+					`]}}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"windows":[` +
+				`{"pid":74756,"window_id":14085,"app_name":"BambuStudio","title":"Minimized","is_on_screen":false,"minimized":true,"on_current_space":false,"z_index":210},` +
+				`{"pid":74756,"window_id":14084,"app_name":"BambuStudio","title":"Bambu Studio","is_on_screen":false,"minimized":false,"on_current_space":false,"z_index":200}` +
+				`]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			wid := int(args["window_id"].(float64))
+			if wid == 14095 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=14095 pid=74756 size=1440x875 elements=1 snapshot_id=s00000015\n\n- [0] AXButton \"Space 1 Action\" [actions=[press]]"}]}`), nil
+			}
+			if wid == 14099 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=14099 pid=74756 size=600x400 elements=1 snapshot_id=s00000019\n\n- [0] AXButton \"Send\" [actions=[press]]"}]}`), nil
+			}
+			if !switchedSpace {
+				return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=14084 pid=74756 size=1440x875 elements=0\n\nNOTE: window 14084 is open on another macOS desktop (Space)."}],"_meta":{"window_other_space":true,"window_ax_unresolved":true,"window_auto_surface":%v}}`, autoSurface)), nil
+			}
+			if space2Modal {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=14084 pid=74756 size=1440x875 elements=1 snapshot_id=s00000018\n\n- [0] AXButton \"Slice plate\" [actions=[press]]"}],"_meta":{"modal_window_ids":[14099]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=14084 pid=74756 size=1440x875 elements=2 snapshot_id=s00000009\n\n- [0] AXButton \"Slice plate\" [actions=[press]]\n- [1] AXButton \"Print plate\" [actions=[press]]"}]}`), nil
+		case "bring_to_front":
+			if switchErrMsg != "" {
+				return nil, errors.New(switchErrMsg)
+			}
+			switchedSpace = true
+			return json.RawMessage(`{"content":[{"type":"text","text":"Focused window 14084"}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Clicked"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// 1. Happy path: finds other-Space window 14084 ahead of minimized 14085,
+	// calls bring_to_front with respect_user_focus:true, resolves AX tree, clicks.
+	res := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const v = await app.observe();
+await v.click("button", "Slice plate");
+return { pid: app.pid, wid: app.window_id, hasSlice: v.text.includes("Slice plate") };
+`)
+	if !strings.Contains(string(res.Value), `"pid":74756`) || !strings.Contains(string(res.Value), `"wid":14084`) || !strings.Contains(string(res.Value), `"hasSlice":true`) {
+		t.Fatalf("expected ui.app(\"Bambu Studio\") to auto-switch Space and resolve AX tree: got %s calls=%v", res.Value, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `bring_to_front:{"pid":74756,"window_id":14084,"respect_user_focus":true}`) {
+		t.Fatalf("expected bring_to_front with respect_user_focus:true, calls:\n%s", joined)
+	}
+	if !strings.Contains(joined, `click:{"pid":74756,"window_id":14084,"element_token":"s00000009:0"}`) {
+		t.Fatalf("expected click on Slice plate token after Space switch, calls:\n%s", joined)
+	}
+
+	// 2. Cached handle moved to Space 2 while Space 1 now has a visible window 14095 ->
+	// pivots to Space 1 window 14095 without calling bring_to_front.
+	calls = nil
+	switchedSpace = false
+	space1FreshWin = true
+	resSpace1 := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const v = await app.observe();
+return { wid: app.window_id, hasSpace1: v.text.includes("Space 1 Action") };
+`)
+	if !strings.Contains(string(resSpace1.Value), `"wid":14095`) || !strings.Contains(string(resSpace1.Value), `"hasSpace1":true`) {
+		t.Fatalf("expected cached handle to pivot to Space-1 window 14095, got %s calls=%v", resSpace1.Value, calls)
+	}
+	if strings.Contains(strings.Join(calls, "\n"), "bring_to_front") {
+		t.Fatalf("must not switch Spaces when a Space-1 window is available, calls=%v", calls)
+	}
+
+	// 3. Non-fatal COMPUTER_WINDOW_OFF_SPACE on bring_to_front refreshes view revision
+	// so subsequent v.click({x,y}) does NOT fail with "Window observation expired".
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	switchedSpace = false
+	space1FreshWin = false
+	switchErrMsg = "COMPUTER_WINDOW_OFF_SPACE: macOS auto-swoosh disabled"
+	resFallback := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const v = await app.observe();
+await v.click({x: 400, y: 200});
+return { ok: true };
+`)
+	if !strings.Contains(string(resFallback.Value), `"ok":true`) {
+		t.Fatalf("expected refreshed view after non-fatal Space switch failure to stay clickable, got %s calls=%v", resFallback.Value, calls)
+	}
+
+	// 4. COMPUTER_USER_TOOK_OVER from bring_to_front is rethrown, never swallowed.
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	switchErrMsg = "COMPUTER_USER_TOOK_OVER: user brought pid 200 to front"
+	if _, err := r.Exec(t.Context(), t.Context(), `const app = await ui.app("Bambu Studio"); return await app.observe();`); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER propagated from observe, got %v", err)
+	}
+
+	// 5. Post-Space-switch re-observe detects open Space-2 modal dialog 14099 and pivots to it.
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	switchedSpace = false
+	switchErrMsg = ""
+	space2Modal = true
+	resModal := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const v = await app.observe();
+return { wid: app.window_id, hasSend: v.text.includes("Send") };
+`)
+	if !strings.Contains(string(resModal.Value), `"wid":14099`) || !strings.Contains(string(resModal.Value), `"hasSend":true`) {
+		t.Fatalf("expected post-Space-switch re-observe to pivot to modal 14099, got %s", resModal.Value)
+	}
+
+	// 6. When _meta.window_auto_surface is false, observe does NOT call bring_to_front.
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	switchedSpace = false
+	space2Modal = false
+	autoSurface = false
+	_ = execute(t, r, `const app = await ui.app("Bambu Studio"); return (await app.observe()).window_id;`)
+	if strings.Contains(strings.Join(calls, "\n"), "bring_to_front") {
+		t.Fatalf("must not call bring_to_front when window_auto_surface is false, calls=%v", calls)
+	}
+}
