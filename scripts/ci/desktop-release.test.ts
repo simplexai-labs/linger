@@ -1030,3 +1030,164 @@ describe("desktop-release.sh package Docker images", () => {
     expect(calls).not.toContain("build -q");
   });
 });
+
+describe("desktop-release.sh check-signing", () => {
+  const fullOfficialEnv = {
+    PUBLISH: "true",
+    RELEASE_REPO: "simplexai-labs/linger",
+    GITHUB_REPOSITORY: "simplexai-labs/linger",
+    HAS_MACOS_DEVELOPER_ID_P12: "true",
+    HAS_MACOS_DEVELOPER_ID_PASSWORD: "true",
+    HAS_MACOS_NOTARY_KEY: "true",
+    HAS_UPDATE_KEY: "true",
+    HAS_WINDOWS_SIGNING_P12: "false",
+    HAS_WINDOWS_SIGNING_PASSWORD: "false",
+    REQUIRE_SIGNED_STABLE_RELEASE: "false",
+  };
+
+  it("allows an official publish without Windows Authenticode when REQUIRE_SIGNED_STABLE_RELEASE is false", () => {
+    const result = run(["check-signing", "0.16.36"], fullOfficialEnv);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("require_macos_signing=true\n");
+    expect(result.stdout).toContain("require_windows_signing=false\n");
+    expect(result.stdout).toContain("require_update_key=true\n");
+
+    const shellResult = run(["check-signing", "shell-v0.2.0"], fullOfficialEnv);
+    expect(shellResult.status).toBe(0);
+    expect(shellResult.stdout).toContain("require_macos_signing=true\n");
+    expect(shellResult.stdout).toContain("require_windows_signing=false\n");
+    expect(shellResult.stdout).toContain("require_update_key=true\n");
+  });
+
+  it("fails loudly on partial macOS or Windows signing secrets even on non-publish runs", () => {
+    const partialCases: Array<[string, Record<string, string>, RegExp]> = [
+      [
+        "macOS p12 without password",
+        {
+          PUBLISH: "false",
+          HAS_MACOS_DEVELOPER_ID_P12: "true",
+          HAS_MACOS_DEVELOPER_ID_PASSWORD: "false",
+        },
+        /MACOS_DEVELOPER_ID_P12_BASE64.*MACOS_DEVELOPER_ID_PASSWORD/,
+      ],
+      [
+        "macOS password without p12",
+        {
+          PUBLISH: "false",
+          HAS_MACOS_DEVELOPER_ID_P12: "false",
+          HAS_MACOS_DEVELOPER_ID_PASSWORD: "true",
+        },
+        /MACOS_DEVELOPER_ID_P12_BASE64.*MACOS_DEVELOPER_ID_PASSWORD/,
+      ],
+      [
+        "macOS notary key without Developer ID",
+        {
+          PUBLISH: "false",
+          HAS_MACOS_NOTARY_KEY: "true",
+          HAS_MACOS_DEVELOPER_ID_P12: "false",
+          HAS_MACOS_DEVELOPER_ID_PASSWORD: "false",
+        },
+        /MACOS_NOTARY_KEY_JSON/,
+      ],
+      [
+        "Windows p12 without password",
+        {
+          PUBLISH: "false",
+          HAS_WINDOWS_SIGNING_P12: "true",
+          HAS_WINDOWS_SIGNING_PASSWORD: "false",
+        },
+        /WINDOWS_SIGNING_P12_BASE64.*WINDOWS_SIGNING_PASSWORD/,
+      ],
+      [
+        "Windows password without p12",
+        {
+          PUBLISH: "false",
+          HAS_WINDOWS_SIGNING_P12: "false",
+          HAS_WINDOWS_SIGNING_PASSWORD: "true",
+        },
+        /WINDOWS_SIGNING_P12_BASE64.*WINDOWS_SIGNING_PASSWORD/,
+      ],
+    ];
+
+    for (const [label, env, pattern] of partialCases) {
+      const result = run(["check-signing", "0.16.36"], env);
+      expect(result.status, label).toBe(1);
+      expect(result.stderr, label).toMatch(pattern);
+    }
+  });
+
+  it("requires full signing including Windows on stable publishes when REQUIRE_SIGNED_STABLE_RELEASE=true, without blocking prereleases", () => {
+    const missingWin = run(["check-signing", "0.16.36"], {
+      ...fullOfficialEnv,
+      REQUIRE_SIGNED_STABLE_RELEASE: "true",
+    });
+    expect(missingWin.status).toBe(1);
+    expect(missingWin.stderr).toContain("WINDOWS_SIGNING_P12_BASE64");
+
+    const allSigned = run(["check-signing", "0.16.36"], {
+      ...fullOfficialEnv,
+      HAS_WINDOWS_SIGNING_P12: "true",
+      HAS_WINDOWS_SIGNING_PASSWORD: "true",
+      REQUIRE_SIGNED_STABLE_RELEASE: "true",
+    });
+    expect(allSigned.status).toBe(0);
+    expect(allSigned.stdout).toContain("require_macos_signing=true\n");
+    expect(allSigned.stdout).toContain("require_windows_signing=true\n");
+    expect(allSigned.stdout).toContain("require_update_key=true\n");
+
+    const rcWithoutWin = run(["check-signing", "0.16.36-rc.1"], {
+      ...fullOfficialEnv,
+      REQUIRE_SIGNED_STABLE_RELEASE: "true",
+    });
+    expect(rcWithoutWin.status).toBe(0);
+    expect(rcWithoutWin.stdout).toContain("require_windows_signing=false\n");
+  });
+
+  it("refuses unsigned or partially configured win32-x64 and darwin-arm64 packaging", () => {
+    const root = folder();
+    mkdirSync(join(root, "scripts/ci"), { recursive: true });
+    mkdirSync(join(root, "apps/desktop/dist/installer"), { recursive: true });
+    copyFileSync(script, join(root, "scripts/ci/desktop-release.sh"));
+    writeFileSync(
+      join(root, "apps/desktop/package.json"),
+      `${JSON.stringify({ name: "@linger/desktop", version: "0.0.0" }, null, 2)}\n`,
+    );
+    const fakeScript = join(root, "scripts/ci/desktop-release.sh");
+
+    const missingWin = run(
+      ["package", "win32-x64"],
+      {
+        DESKTOP_VERSION: "1.0.0",
+        DESKTOP_REQUIRE_WINDOWS_SIGNING: "true",
+        RELEASE_OUT: folder(),
+      },
+      fakeScript,
+    );
+    expect(missingWin.status).toBe(1);
+    expect(missingWin.stderr).toContain("DESKTOP_REQUIRE_WINDOWS_SIGNING");
+
+    const partialWin = run(
+      ["package", "win32-x64"],
+      {
+        DESKTOP_VERSION: "1.0.0",
+        WINDOWS_SIGNING_PASSWORD_FILE: join(root, "pw"),
+        RELEASE_OUT: folder(),
+      },
+      fakeScript,
+    );
+    expect(partialWin.status).toBe(1);
+    expect(partialWin.stderr).toContain("WINDOWS_SIGNING_P12");
+
+    const partialMac = run(
+      ["package", "darwin-arm64"],
+      {
+        DESKTOP_VERSION: "1.0.0",
+        MACOS_NOTARY_KEY: join(root, "notary.json"),
+        RELEASE_OUT: folder(),
+      },
+      fakeScript,
+    );
+    expect(partialMac.status).toBe(1);
+    expect(partialMac.stderr).toContain("MACOS_DEVELOPER_ID_P12");
+  });
+});

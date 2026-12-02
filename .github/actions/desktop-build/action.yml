@@ -11,6 +11,9 @@ inputs:
   require-macos-signing:
     description: When true, fail darwin-arm64 packaging instead of ad-hoc signing if Developer ID or notary secrets are missing.
     default: "false"
+  require-windows-signing:
+    description: When true, fail win32-x64 packaging instead of leaving the setup program unsigned if Authenticode secrets are missing.
+    default: "false"
   ghcr-token:
     description: Token used to log in to ghcr.io for pulling prebuilt packaging images.
     default: ""
@@ -56,33 +59,33 @@ runs:
         go_ver=$(sed -n 's/^toolchain go//p' apps/teamhub/go.mod | head -n 1)
         [ -n "$go_ver" ] || go_ver=$(sed -n 's/^go //p' apps/teamhub/go.mod | head -n 1)
         echo "go=$go_ver" >>"$GITHUB_OUTPUT"
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.tool_cache }}/node/${{ steps.versions.outputs.node }}
         key: toolcache-node-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.node }}
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.tool_cache }}/go/${{ steps.versions.outputs.go }}
         key: toolcache-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}
-    - uses: pnpm/action-setup@v6
-    - uses: actions/setup-node@v7
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version-file: .node-version
         cache: pnpm
     # Reuse main's shared GOMODCACHE (populated by CI's check action) and roll
     # the per-target Go build cache forward per commit SHA (pruning stale
     # entries before save so the cache never freezes on an unchanged go.sum).
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: apps/teamhub/go.mod
         cache: false
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
         key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
         restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
     - id: gobuild
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/go-build
         key: desktop-gobuild-${{ inputs.target }}-${{ steps.versions.outputs.go }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-${{ github.sha }}
@@ -101,7 +104,7 @@ runs:
     # Pinned binary downloads reused across releases: Electron, PowerShell 7,
     # Cua driver, native PostgreSQL + voice tools, rcodesign, and the pinned
     # Node.js distribution.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cache/linger-desktop
@@ -180,6 +183,16 @@ runs:
         umask 077
         keys="$RUNNER_TEMP/signing"
         mkdir -p "$keys"
+        if [ "$TARGET" = darwin-arm64 ]; then
+          if [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ] && [ -z "$MACOS_DEVELOPER_ID_PASSWORD" ]; then
+            echo "::error::MACOS_DEVELOPER_ID_P12_BASE64 is set without MACOS_DEVELOPER_ID_PASSWORD."
+            exit 1
+          fi
+          if [ -z "$MACOS_DEVELOPER_ID_P12_BASE64" ] && { [ -n "$MACOS_DEVELOPER_ID_PASSWORD" ] || [ -n "$MACOS_NOTARY_KEY_JSON" ]; }; then
+            echo "::error::MACOS_DEVELOPER_ID_PASSWORD or MACOS_NOTARY_KEY_JSON is set without MACOS_DEVELOPER_ID_P12_BASE64."
+            exit 1
+          fi
+        fi
         if [ "$TARGET" = darwin-arm64 ] && [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ]; then
           base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
           printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
@@ -188,6 +201,16 @@ runs:
           if [ -n "$MACOS_NOTARY_KEY_JSON" ]; then
             printf '%s' "$MACOS_NOTARY_KEY_JSON" >"$keys/notary.json"
             echo "MACOS_NOTARY_KEY=$keys/notary.json" >>"$GITHUB_ENV"
+          fi
+        fi
+        if [ "$TARGET" = win32-x64 ]; then
+          if [ -n "$WINDOWS_SIGNING_P12_BASE64" ] && [ -z "$WINDOWS_SIGNING_PASSWORD" ]; then
+            echo "::error::WINDOWS_SIGNING_P12_BASE64 is set without WINDOWS_SIGNING_PASSWORD."
+            exit 1
+          fi
+          if [ -z "$WINDOWS_SIGNING_P12_BASE64" ] && [ -n "$WINDOWS_SIGNING_PASSWORD" ]; then
+            echo "::error::WINDOWS_SIGNING_PASSWORD is set without WINDOWS_SIGNING_P12_BASE64."
+            exit 1
           fi
         fi
         if [ "$TARGET" = win32-x64 ] && [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
@@ -203,6 +226,7 @@ runs:
         # the address stays masked. Without it Send Diagnostics is hidden.
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
+        DESKTOP_REQUIRE_WINDOWS_SIGNING: ${{ inputs.require-windows-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}
     - name: Prune unused Go build cache entries
@@ -212,7 +236,7 @@ runs:
         if [ -d ~/.cache/go-build ]; then
           find ~/.cache/go-build -type f -mmin +60 -delete
         fi
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: ${{ !cancelled() && steps.gobuild.outputs.cache-hit != 'true' }}
       with:
         path: ~/.cache/go-build
@@ -242,56 +266,56 @@ runs:
     # Upload every release file once without wrapping it in a second zip:
     # testers download the bare installer directly and downstream jobs
     # download the exact same artifact by filename.
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.dmg
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.app.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/macos-arm64.sha256
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'linux-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-linux-x64.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'linux-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/linux-x64.sha256
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-setup.exe
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-portable.zip
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/windows-setup.sha256

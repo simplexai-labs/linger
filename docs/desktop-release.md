@@ -57,10 +57,14 @@ scripts/ci/desktop-release.sh publish desktop-v0.16.36 --notes-file notes.md
 
 ## How the workflow runs
 
-The workflow runs for `desktop-v*` tags and from Actions → Desktop release →
-Run workflow. `prepare` validates the version and stops before building when
-an official `simplexai-labs/linger` publish lacks the required macOS signing,
-notarization, or update-manifest secrets. Its `build` (`darwin-arm64`,
+The workflow runs for `desktop-v*` tags, when a `desktop-v*` GitHub Release is
+published (transitioning from draft to published), and from Actions → Desktop
+release → Run workflow. On build runs, `prepare` validates the version and stops
+before building when any macOS or Windows signing credential pair is only
+partially configured, when an official `simplexai-labs/linger` publish lacks
+the required macOS signing, notarization, or update-manifest secrets, or when
+`REQUIRE_SIGNED_STABLE_RELEASE` is `true` for a stable publish that lacks any
+required signing secret (including Windows Authenticode). Its `build` (`darwin-arm64`,
 `linux-x64`) and `build-win32` (`win32-x64`) jobs run on `ubuntu-24.04` (the
 macOS and Windows runners have no Docker), pull the prebuilt `dmgtool` and
 `wintool` images from GHCR (published by
@@ -125,10 +129,28 @@ restart persistence, or uninstallation. `release` requires `macos-smoke`,
 `Linger-<version>-*` artifact plus `macos-arm64.sha256`, `linux-x64.sha256`,
 and `windows-setup.sha256`, verifies all three handoff digest files with
 `sha256sum -c` before removing them, signs the update manifest, writes
-`SHA256SUMS.txt`, and creates the GitHub Release (as a draft for stable tags or
+`SHA256SUMS.txt`, validates the staged `release/` directory with
+[`scripts/verify-desktop-release.mjs`](../scripts/verify-desktop-release.mjs),
+generates GitHub Artifact Attestations (SLSA Build Provenance via
+`actions/attest-build-provenance`, with `id-token: write` and
+`attestations: write` scoped only to the `release` job) for every installer,
+update archive, update manifest file, and `SHA256SUMS.txt` on both stable and
+prerelease publishes, creates the GitHub Release (as a draft for stable tags or
 published prerelease for hyphenated tags; reruns upload files to an existing
-release with `--clobber`). A manual run creates a release only with `publish`
-set, and a `publish=false` run still executes all three smoke jobs.
+release with `--clobber`), and immediately verifies newly uploaded stable drafts
+with [`scripts/verify-desktop-release.mjs`](../scripts/verify-desktop-release.mjs)
+(`--allow-draft`) under the `release` job's `contents: write` token (GitHub's
+REST API hides draft releases from `contents: read` tokens). For published
+releases—immediately after `release` creates a prerelease, and automatically
+via `on.release.published` whenever a stable draft transitions to published—the
+least-privilege `contents: read` `verify-published` job runs
+[`scripts/verify-desktop-release.mjs`](../scripts/verify-desktop-release.mjs)
+to verify `releases/latest` resolution (for published stable tags), exact asset
+completeness, `SHA256SUMS.txt` and streamed SHA-256 digests of every asset, and
+the Ed25519 signature of `manifest.json` against `UPDATE_PUBLIC_KEY` in
+[`apps/desktop/src/main/update-manifest.ts`](../apps/desktop/src/main/update-manifest.ts).
+A manual run creates a release only with `publish` set, and a `publish=false`
+run still executes all three smoke jobs.
 
 The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
 
@@ -153,18 +175,19 @@ folder, read only by the signing tools and removed after the build.
 Set these under Settings → Secrets and variables → Actions of the repository
 that runs the workflow:
 
-| Name                            | Kind                 | Required                                  | Purpose                                                                                                                                                                                                                                           |
-| ------------------------------- | -------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LINGER_NATIVE_DEPS_URL`        | secret (or variable) | no                                        | Folder serving the archives `apps/desktop/distribution/*.json` pins; the `native-deps` prerelease when unset. Each download is checked against its pin.                                                                                           |
-| `LINGER_DIAGNOSTICS_UPLOAD_URL` | secret               | no                                        | https URL of the hosted diagnostics receiver ([diagnostics-upload.md](diagnostics-upload.md)) that the build carries. A secret, so the address stays masked in logs. Without it Send Diagnostics is hidden unless `config.json` names a receiver. |
-| `RELEASE_REPO`                  | variable             | no                                        | `owner/name` that receives the release; `simplexai-labs/linger` when unset.                                                                                                                                                                       |
-| `LINGER_RELEASE_TOKEN`          | secret               | when `RELEASE_REPO` is another repository | Fine-grained token for `RELEASE_REPO` only, with Contents: read and write. Not needed in simplexai-labs/linger itself.                                                                                                                            |
-| `MACOS_DEVELOPER_ID_P12_BASE64` | secret               | official publish                          | Base64 of the Developer ID `.p12`. Required when publishing to `simplexai-labs/linger`; optional on forks or `publish=false` runs (ad-hoc signed without it).                                                                                     |
-| `MACOS_DEVELOPER_ID_PASSWORD`   | secret               | with the `.p12`                           | Password of that `.p12`.                                                                                                                                                                                                                          |
-| `MACOS_NOTARY_KEY_JSON`         | secret               | official publish                          | App Store Connect API key JSON; needs the Developer ID. Required when publishing to `simplexai-labs/linger`; optional on forks or `publish=false` runs.                                                                                           |
-| `DESKTOP_UPDATE_KEY_PEM`        | secret               | official publish                          | Ed25519 private key (PEM) that signs `manifest.json`. Required when publishing to `simplexai-labs/linger`; on forks without it the release has no manifest and installed apps are not offered it.                                                 |
-| `WINDOWS_SIGNING_P12_BASE64`    | secret               | no                                        | Base64 of an Authenticode `.p12`. Without it the setup program is unsigned.                                                                                                                                                                       |
-| `WINDOWS_SIGNING_PASSWORD`      | secret               | with the `.p12`                           | Password of that `.p12`.                                                                                                                                                                                                                          |
+| Name                            | Kind                 | Required                                  | Purpose                                                                                                                                                                                                                                                   |
+| ------------------------------- | -------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LINGER_NATIVE_DEPS_URL`        | secret (or variable) | no                                        | Folder serving the archives `apps/desktop/distribution/*.json` pins; the `native-deps` prerelease when unset. Each download is checked against its pin.                                                                                                   |
+| `LINGER_DIAGNOSTICS_UPLOAD_URL` | secret               | no                                        | https URL of the hosted diagnostics receiver ([diagnostics-upload.md](diagnostics-upload.md)) that the build carries. A secret, so the address stays masked in logs. Without it Send Diagnostics is hidden unless `config.json` names a receiver.         |
+| `RELEASE_REPO`                  | variable             | no                                        | `owner/name` that receives the release; `simplexai-labs/linger` when unset.                                                                                                                                                                               |
+| `LINGER_RELEASE_TOKEN`          | secret               | when `RELEASE_REPO` is another repository | Fine-grained token for `RELEASE_REPO` only, with Contents: read and write. Not needed in simplexai-labs/linger itself.                                                                                                                                    |
+| `MACOS_DEVELOPER_ID_P12_BASE64` | secret               | official publish                          | Base64 of the Developer ID `.p12`. Required when publishing to `simplexai-labs/linger`; optional on forks or `publish=false` runs (ad-hoc signed without it).                                                                                             |
+| `MACOS_DEVELOPER_ID_PASSWORD`   | secret               | with the `.p12`                           | Password of that `.p12`.                                                                                                                                                                                                                                  |
+| `MACOS_NOTARY_KEY_JSON`         | secret               | official publish                          | App Store Connect API key JSON; needs the Developer ID. Required when publishing to `simplexai-labs/linger`; optional on forks or `publish=false` runs.                                                                                                   |
+| `DESKTOP_UPDATE_KEY_PEM`        | secret               | official publish                          | Ed25519 private key (PEM) that signs `manifest.json`. Required when publishing to `simplexai-labs/linger`; on forks without it the release has no manifest and installed apps are not offered it.                                                         |
+| `WINDOWS_SIGNING_P12_BASE64`    | secret               | when `REQUIRE_SIGNED_STABLE_RELEASE=true` | Base64 of an Authenticode `.p12`. Optional by default (setup program is unsigned without it); required on stable publishes when `REQUIRE_SIGNED_STABLE_RELEASE` is `true`. Partial configuration (cert without password or vice versa) always fails fast. |
+| `WINDOWS_SIGNING_PASSWORD`      | secret               | with the `.p12`                           | Password of that `.p12`.                                                                                                                                                                                                                                  |
+| `REQUIRE_SIGNED_STABLE_RELEASE` | variable             | no                                        | Set to `true` to fail stable (`desktop-v<major>.<minor>.<patch>`) publishes unless macOS Developer ID, notarization, update-manifest, and Windows Authenticode secrets are all configured. Does not block `-rc` prereleases or `publish=false` runs.      |
 
 ### Bundled archives
 
@@ -295,6 +318,46 @@ linked; verify the file bytes and Agent logs separately with
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in
 [Packaging Details](#packaging-details).
+
+## Verifying a Release
+
+Every published desktop release (both stable releases and `-rc` prereleases)
+carries GitHub Artifact Attestations (SLSA Build Provenance) covering the
+installers, update archives, update manifest files, and `SHA256SUMS.txt`.
+
+Verify the SLSA build provenance of any downloaded asset with the GitHub CLI:
+
+```sh
+gh attestation verify <asset> --repo simplexai-labs/linger
+```
+
+For example:
+
+```sh
+gh attestation verify Linger-0.16.36-macos-arm64.dmg --repo simplexai-labs/linger
+gh attestation verify SHA256SUMS.txt --repo simplexai-labs/linger
+```
+
+GitHub Artifact Attestations bind OIDC build provenance to the repository that
+ran the workflow (`github.repository`). On official builds run directly in
+`simplexai-labs/linger`, that is `simplexai-labs/linger`; on cross-repository
+publishes where `RELEASE_REPO` differs from `github.repository`, pass the build
+repository (`github.repository`) to `gh attestation verify --repo`.
+
+To verify a published GitHub Release end-to-end (`releases/latest` resolution
+for stable releases, exact asset completeness, `SHA256SUMS.txt` and streamed
+asset SHA-256 digests, and Ed25519 verification of `manifest.json.sig` against
+`UPDATE_PUBLIC_KEY` in `apps/desktop/src/main/update-manifest.ts`), run:
+
+```sh
+node scripts/verify-desktop-release.mjs --repo simplexai-labs/linger --tag desktop-v0.16.36
+```
+
+To verify a local staged release directory before upload:
+
+```sh
+node scripts/verify-desktop-release.mjs --dir .linger-runtime/desktop-release/assets --tag desktop-v0.16.36
+```
 
 ## Auto-update
 

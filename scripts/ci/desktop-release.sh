@@ -9,6 +9,8 @@ set -euo pipefail
 # docs/desktop-release.md describes it.
 #
 #   desktop-release.sh version <tag>              print tag=, version= and prerelease= lines
+#   desktop-release.sh check-signing <tag>        validate signing and publish secret config and
+#                                                 print require_*_signing/require_update_key lines
 #   desktop-release.sh fetch-native <target>      put the pinned PostgreSQL and voice tools
 #                                                 archives in LINGER_NATIVE_POSTGRES_DIR
 #   desktop-release.sh compile <target>           node build.mjs for the target (Node, pnpm, Go)
@@ -36,8 +38,14 @@ set -euo pipefail
 #   DESKTOP_REQUIRE_MACOS_SIGNING
 #                                when `true`, fail darwin-arm64 packaging instead of ad-hoc signing
 #                                if Developer ID or notary credentials are missing
+#   DESKTOP_REQUIRE_WINDOWS_SIGNING
+#                                when `true`, fail win32-x64 packaging instead of leaving the setup
+#                                program unsigned if Authenticode credentials are missing
 #   DESKTOP_REQUIRE_UPDATE_KEY   when `true`, fail `manifest` instead of warning if
 #                                DESKTOP_UPDATE_KEY is unset
+#   REQUIRE_SIGNED_STABLE_RELEASE
+#                                when `true`, `check-signing` requires macOS, notarization, update
+#                                manifest, and Windows Authenticode credentials on stable publishes
 #   LINGER_NATIVE_POSTGRES_DIR   where build.mjs reads the bundled archives
 #                                (~/.cache/linger-desktop)
 #   LINGER_BUNDLED_LOCALMODELS_KIT_DIR
@@ -91,7 +99,7 @@ die() {
 }
 
 usage() {
-  echo "Usage: $0 version <tag> | fetch-native|fetch-kit|compile|package|build <target>" \
+  echo "Usage: $0 version <tag> | check-signing <tag> | fetch-native|fetch-kit|compile|package|build <target>" \
     "| manifest|checksums <dir> <version> | github-release <dir> <tag> <version>" \
     "| publish <tag> --notes-file <file> | gitlab-upload <dir> <version>" >&2
   exit 2
@@ -140,6 +148,87 @@ cmd_version() {
   else
     echo "prerelease=false"
   fi
+}
+
+# Fails fast before building on partial signing secret pairs, missing
+# cross-repo publish tokens, official simplexai-labs/linger signing secrets,
+# or missing full-platform signing secrets when REQUIRE_SIGNED_STABLE_RELEASE
+# is true for a stable publish. Prints require_macos_signing=,
+# require_windows_signing=, and require_update_key= lines for GITHUB_OUTPUT.
+cmd_check_signing() {
+  local input="${1:-}" version prerelease=false repo publish
+  local has_token has_mac_p12 has_mac_pw has_mac_notary has_update has_win_p12 has_win_pw
+  local require_signed_stable require_macos=false require_windows=false require_update=false
+  local missing=()
+
+  [[ -n "$input" ]] || die "check-signing needs a version, desktop-v<version>, or shell-v<version> tag"
+  if [[ "$input" == shell-v* ]]; then
+    version="${input#shell-v}"
+  else
+    version="${input#desktop-v}"
+  fi
+  if [[ "$version" == "$input" && "$input" =~ ^[A-Za-z][A-Za-z0-9._-]*-v ]]; then
+    die "$input is not a desktop/shell tag; use desktop-v<version> or shell-v<version>"
+  fi
+  [[ "$version" =~ $version_pattern ]] || die "$input does not hold a version like 0.16.36 or 0.16.36-rc.1"
+  if [[ "$version" == *-* ]]; then
+    prerelease=true
+  fi
+
+  repo="${RELEASE_REPO:-$default_release_repo}"
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "RELEASE_REPO must be owner/name, not $repo"
+  publish="${PUBLISH:-false}"
+  has_token="${HAS_RELEASE_TOKEN:-false}"
+  has_mac_p12="${HAS_MACOS_DEVELOPER_ID_P12:-false}"
+  has_mac_pw="${HAS_MACOS_DEVELOPER_ID_PASSWORD:-false}"
+  has_mac_notary="${HAS_MACOS_NOTARY_KEY:-false}"
+  has_update="${HAS_UPDATE_KEY:-false}"
+  has_win_p12="${HAS_WINDOWS_SIGNING_P12:-false}"
+  has_win_pw="${HAS_WINDOWS_SIGNING_PASSWORD:-false}"
+  require_signed_stable="${REQUIRE_SIGNED_STABLE_RELEASE:-false}"
+
+  if [[ "$has_mac_p12" != "$has_mac_pw" ]]; then
+    die "partial macOS Developer ID configuration: MACOS_DEVELOPER_ID_P12_BASE64 and MACOS_DEVELOPER_ID_PASSWORD must both be set or both be empty (see docs/desktop-release.md)."
+  fi
+  if [[ "$has_mac_notary" == true && "$has_mac_p12" != true ]]; then
+    die "partial macOS notarization configuration: MACOS_NOTARY_KEY_JSON requires MACOS_DEVELOPER_ID_P12_BASE64 and MACOS_DEVELOPER_ID_PASSWORD (see docs/desktop-release.md)."
+  fi
+  if [[ "$has_win_p12" != "$has_win_pw" ]]; then
+    die "partial Windows Authenticode configuration: WINDOWS_SIGNING_P12_BASE64 and WINDOWS_SIGNING_PASSWORD must both be set or both be empty (see docs/desktop-release.md)."
+  fi
+
+  if [[ "$publish" == true && -n "${GITHUB_REPOSITORY:-}" && "$repo" != "$GITHUB_REPOSITORY" && "$has_token" != true ]]; then
+    die "Publishing to $repo from $GITHUB_REPOSITORY needs the LINGER_RELEASE_TOKEN secret, a token with contents write access to $repo (see docs/desktop-release.md)."
+  fi
+
+  if [[ "$publish" == true && "$repo" == "$default_release_repo" ]]; then
+    require_macos=true
+    require_update=true
+  fi
+  if [[ "$publish" == true && "$prerelease" == false && "$require_signed_stable" == true ]]; then
+    require_macos=true
+    require_windows=true
+    require_update=true
+  fi
+
+  if [[ "$require_macos" == true ]]; then
+    [[ "$has_mac_p12" == true && "$has_mac_pw" == true ]] || missing+=(MACOS_DEVELOPER_ID_P12_BASE64/MACOS_DEVELOPER_ID_PASSWORD)
+    [[ "$has_mac_notary" == true ]] || missing+=(MACOS_NOTARY_KEY_JSON)
+  fi
+  if [[ "$require_update" == true ]]; then
+    [[ "$has_update" == true ]] || missing+=(DESKTOP_UPDATE_KEY_PEM)
+  fi
+  if [[ "$require_windows" == true ]]; then
+    [[ "$has_win_p12" == true && "$has_win_pw" == true ]] || missing+=(WINDOWS_SIGNING_P12_BASE64/WINDOWS_SIGNING_PASSWORD)
+  fi
+
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    die "Publishing $version to $repo requires secrets: ${missing[*]} (see docs/desktop-release.md)."
+  fi
+
+  echo "require_macos_signing=$require_macos"
+  echo "require_windows_signing=$require_windows"
+  echo "require_update_key=$require_update"
 }
 
 native_dir() {
@@ -360,6 +449,13 @@ package_darwin() {
     [[ -n "${MACOS_DEVELOPER_ID_P12:-}" && -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -n "${MACOS_NOTARY_KEY:-}" ]] ||
       die "MACOS_DEVELOPER_ID_P12, MACOS_DEVELOPER_ID_PASSWORD_FILE, and MACOS_NOTARY_KEY are required when DESKTOP_REQUIRE_MACOS_SIGNING=true (docs/desktop-release.md)"
   fi
+  if [[ -z "${MACOS_DEVELOPER_ID_P12:-}" && ( -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" || -n "${MACOS_NOTARY_KEY:-}" ) ]]; then
+    die "partial macOS signing configuration: MACOS_DEVELOPER_ID_P12 is required when MACOS_DEVELOPER_ID_PASSWORD_FILE or MACOS_NOTARY_KEY is set (docs/desktop-release.md)"
+  fi
+  if [[ -n "${MACOS_DEVELOPER_ID_P12:-}" ]]; then
+    [[ -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -s "$MACOS_DEVELOPER_ID_PASSWORD_FILE" ]] ||
+      die "MACOS_DEVELOPER_ID_PASSWORD_FILE must point to a non-empty file when MACOS_DEVELOPER_ID_P12 is set (docs/desktop-release.md)"
+  fi
   ensure_docker_image dmgtool "$desktop/packaging/mac"
   args+=(--arch arm64 --rcodesign "${RCODESIGN:-rcodesign}" --out "$pkg")
   if [[ -n "${MACOS_DEVELOPER_ID_P12:-}" ]]; then
@@ -383,6 +479,17 @@ package_linux() {
 
 package_windows() {
   local version="$1" pkg="$2" assets="$3" setup
+  if [[ "${DESKTOP_REQUIRE_WINDOWS_SIGNING:-}" == true ]]; then
+    [[ -n "${WINDOWS_SIGNING_P12:-}" && -n "${WINDOWS_SIGNING_PASSWORD_FILE:-}" ]] ||
+      die "WINDOWS_SIGNING_P12 and WINDOWS_SIGNING_PASSWORD_FILE are required when DESKTOP_REQUIRE_WINDOWS_SIGNING=true (docs/desktop-release.md)"
+  fi
+  if [[ -z "${WINDOWS_SIGNING_P12:-}" && -n "${WINDOWS_SIGNING_PASSWORD_FILE:-}" ]]; then
+    die "partial Windows signing configuration: WINDOWS_SIGNING_P12 is required when WINDOWS_SIGNING_PASSWORD_FILE is set (docs/desktop-release.md)"
+  fi
+  if [[ -n "${WINDOWS_SIGNING_P12:-}" ]]; then
+    [[ -n "${WINDOWS_SIGNING_PASSWORD_FILE:-}" && -s "$WINDOWS_SIGNING_PASSWORD_FILE" ]] ||
+      die "WINDOWS_SIGNING_PASSWORD_FILE must point to a non-empty file when WINDOWS_SIGNING_P12 is set (docs/desktop-release.md)"
+  fi
   ensure_docker_image wintool "$desktop/packaging/win"
   (cd "$desktop" && python3 packaging/win/package.py --out "$pkg")
   setup="$pkg/Linger-$version-x64-setup.exe"
@@ -671,6 +778,7 @@ command="${1:-}"
 shift || true
 case "$command" in
   version) cmd_version "$@" ;;
+  check-signing) cmd_check_signing "$@" ;;
   fetch-native) cmd_fetch_native "$@" ;;
   fetch-kit) cmd_fetch_kit "$@" ;;
   compile) cmd_compile "$@" ;;

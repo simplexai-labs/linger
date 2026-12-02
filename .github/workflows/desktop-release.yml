@@ -1,16 +1,22 @@
 name: Desktop release
 
-# Pushing a desktop-v<version> tag builds the macOS (Apple silicon), Linux x64
-# and Windows x64 packages and uploads them, with SHA256SUMS.txt, to the
-# GitHub Release of that tag in RELEASE_REPO (simplexai-labs/linger unless the
-# variable says otherwise). Stable tags create a draft release so release notes
-# are attached before notifying subscribers or updating releases/latest
+# Pushing a desktop-v<version> or shell-v<version> tag builds the macOS
+# (Apple silicon), Linux x64 and Windows x64 packages, attests SLSA build
+# provenance, and uploads them with SHA256SUMS.txt to the GitHub Release of
+# that tag in RELEASE_REPO (simplexai-labs/linger unless the variable says
+# otherwise). Stable tags create a draft release so release notes are attached
+# before notifying subscribers or updating releases/latest
 # (`scripts/ci/desktop-release.sh publish`); versions with a hyphen publish
-# immediately as prereleases. A manual run builds a version from the chosen
+# immediately as prereleases. Uploaded stable drafts are verified inside the
+# release job (which holds contents:write to read drafts); when a release
+# transitions from draft to published (or right after a prerelease upload
+# finishes), the contents:read verify-published job validates asset
+# completeness, SHA256SUMS.txt digests, releases/latest resolution, and the
+# Ed25519 manifest signature. A manual run builds a version from the chosen
 # branch and keeps the files as workflow artifacts unless "publish" is set.
-# scripts/ci/desktop-release.sh does the work; docs/desktop-release.md lists
-# the variables and secrets. This is the only workflow that publishes desktop
-# releases.
+# scripts/ci/desktop-release.sh and scripts/verify-desktop-release.mjs do the
+# work; docs/desktop-release.md lists the variables and secrets. This is the
+# only workflow that publishes desktop releases.
 #
 # Non-release V2 test bridge: dispatching this workflow with publish=false and a
 # version containing "-v2test" (e.g. "0.1.14-v2test.0") skips the entire release
@@ -19,6 +25,8 @@ name: Desktop release
 on:
   push:
     tags: ["desktop-v*", "shell-v*"]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -33,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-release-${{ github.ref }}-${{ inputs.version }}
+  group: desktop-release-${{ github.event_name == 'release' && format('verify-{0}', github.event.release.tag_name) || format('{0}-{1}', github.ref, inputs.version) }}
   cancel-in-progress: false
 
 env:
@@ -63,7 +71,7 @@ jobs:
     secrets: inherit
 
   prepare:
-    if: "!(github.event_name == 'workflow_dispatch' && !inputs.publish && contains(inputs.version, '-v2test'))"
+    if: "github.event_name != 'release' && !(github.event_name == 'workflow_dispatch' && !inputs.publish && contains(inputs.version, '-v2test'))"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -71,38 +79,31 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       publish: ${{ steps.version.outputs.publish }}
+      require_macos_signing: ${{ steps.version.outputs.require_macos_signing }}
+      require_windows_signing: ${{ steps.version.outputs.require_windows_signing }}
+      require_update_key: ${{ steps.version.outputs.require_update_key }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: version
         shell: bash
         env:
           INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
           HAS_RELEASE_TOKEN: ${{ secrets.LINGER_RELEASE_TOKEN != '' }}
-          HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
+          HAS_MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' }}
+          HAS_MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
           HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
+          HAS_WINDOWS_SIGNING_P12: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 != '' }}
+          HAS_WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD != '' }}
+          REQUIRE_SIGNED_STABLE_RELEASE: ${{ vars.REQUIRE_SIGNED_STABLE_RELEASE == 'true' }}
         run: |
           set -euo pipefail
           scripts/ci/desktop-release.sh version "$INPUT" | tee -a "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >>"$GITHUB_OUTPUT"
-          # Stop before building when the release could not be published or
-          # when an official simplexai-labs/linger release lacks required
-          # signing/update credentials.
-          if [ "$PUBLISH" = true ] && [ "$RELEASE_REPO" != "$GITHUB_REPOSITORY" ] && [ "$HAS_RELEASE_TOKEN" != true ]; then
-            echo "::error::Publishing to $RELEASE_REPO from $GITHUB_REPOSITORY needs the LINGER_RELEASE_TOKEN secret, a token with contents write access to $RELEASE_REPO (see docs/desktop-release.md)."
-            exit 1
-          fi
-          if [ "$PUBLISH" = true ] && [ "$RELEASE_REPO" = simplexai-labs/linger ]; then
-            missing=()
-            [ "$HAS_MACOS_DEVELOPER_ID" = true ] || missing+=(MACOS_DEVELOPER_ID_P12_BASE64/MACOS_DEVELOPER_ID_PASSWORD)
-            [ "$HAS_MACOS_NOTARY_KEY" = true ] || missing+=(MACOS_NOTARY_KEY_JSON)
-            [ "$HAS_UPDATE_KEY" = true ] || missing+=(DESKTOP_UPDATE_KEY_PEM)
-            if [ "${#missing[@]}" -gt 0 ]; then
-              echo "::error::Publishing to $RELEASE_REPO requires secrets: ${missing[*]} (see docs/desktop-release.md)."
-              exit 1
-            fi
-          fi
+          # Stop before building on partial signing configurations, missing
+          # publish tokens, or missing required release signing credentials.
+          scripts/ci/desktop-release.sh check-signing "$INPUT" | tee -a "$GITHUB_OUTPUT"
           echo "Release repository: $RELEASE_REPO"
 
   build-macos-window-share:
@@ -111,7 +112,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compile macOS ScreenCaptureKit window-share helper
         run: |
           set -euo pipefail
@@ -123,7 +124,7 @@ jobs:
           file "$RUNNER_TEMP/window-share/linger-window-share"
       # An unarchived artifact takes the file's name and ignores `name`, so
       # the download below asks for linger-window-share.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ runner.temp }}/window-share/linger-window-share
           archive: false
@@ -162,8 +163,8 @@ jobs:
       # bundled archives.
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.target == 'darwin-arm64'
         with:
           name: linger-window-share
@@ -176,7 +177,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           docker-image: ${{ matrix.docker_image }}
-          require-macos-signing: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
+          require-macos-signing: ${{ needs.prepare.outputs.require_macos_signing }}
           macos-window-share-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/window-share/linger-window-share', runner.temp) || '' }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
@@ -202,11 +203,12 @@ jobs:
       # does not download it (desktop-release.sh fetch-kit).
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/desktop-build
         with:
           target: win32-x64
           docker-image: wintool
+          require-windows-signing: ${{ needs.prepare.outputs.require_windows_signing }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
           windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
@@ -217,20 +219,20 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.dmg
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-arm64.sha256
           path: candidate
@@ -248,7 +250,7 @@ jobs:
       - name: Smoke the packaged macOS app, signature, installer security, and Pi RPC
         env:
           DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
-          REQUIRE_NOTARIZED: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
+          REQUIRE_NOTARIZED: ${{ needs.prepare.outputs.require_macos_signing }}
         run: |
           set -euo pipefail
           args=(
@@ -268,15 +270,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x64.sha256
           path: candidate
@@ -305,15 +307,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-setup.sha256
           path: candidate
@@ -335,25 +337,27 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: Linger-${{ needs.prepare.outputs.version }}-*
           path: release
           merge-multiple: true
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-arm64.sha256
           path: release
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x64.sha256
           path: release
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-setup.sha256
           path: release
@@ -367,7 +371,7 @@ jobs:
       - name: Sign the update manifest
         env:
           DESKTOP_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_UPDATE_KEY_PEM }}
-          DESKTOP_REQUIRE_UPDATE_KEY: ${{ env.RELEASE_REPO == 'simplexai-labs/linger' }}
+          DESKTOP_REQUIRE_UPDATE_KEY: ${{ needs.prepare.outputs.require_update_key }}
         shell: bash
         run: |
           set -euo pipefail
@@ -380,6 +384,32 @@ jobs:
           fi
           scripts/ci/desktop-release.sh manifest release "${{ needs.prepare.outputs.version }}"
       - run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
+      - name: Verify staged release artifacts before attesting and uploading
+        env:
+          REQUIRE_UPDATE_KEY: ${{ needs.prepare.outputs.require_update_key }}
+          HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/verify-desktop-release.mjs
+            --dir release
+            --tag "${{ needs.prepare.outputs.tag }}"
+          )
+          if [ "$REQUIRE_UPDATE_KEY" != true ] && [ "$HAS_UPDATE_KEY" != true ]; then
+            args+=(--allow-missing-manifest)
+          fi
+          node "${args[@]}"
+      # Generate SLSA build provenance attestations for all installers, update
+      # archives, update manifest files, and SHA256SUMS.txt on both stable and
+      # prerelease publishes before publishing the release assets.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/Linger-${{ needs.prepare.outputs.version }}-*
+            release/manifest.json*
+            release/SHA256SUMS.txt
       # GITHUB_TOKEN can write only this repository; a release in another one
       # takes LINGER_RELEASE_TOKEN, which prepare checked.
       - name: Create or update the GitHub Release
@@ -388,3 +418,60 @@ jobs:
         run: >-
           scripts/ci/desktop-release.sh github-release release
           "${{ needs.prepare.outputs.tag }}" "${{ needs.prepare.outputs.version }}"
+      # GitHub hides draft releases from contents:read tokens, so verify newly
+      # uploaded stable drafts here under the release job's contents:write token.
+      - name: Verify uploaded stable draft release
+        if: needs.prepare.outputs.prerelease != 'true'
+        shell: bash
+        env:
+          VERIFY_REPO: ${{ env.RELEASE_REPO }}
+          VERIFY_TAG: ${{ needs.prepare.outputs.tag }}
+          REQUIRE_UPDATE_KEY: ${{ needs.prepare.outputs.require_update_key }}
+          HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
+          GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/verify-desktop-release.mjs
+            --repo "$VERIFY_REPO"
+            --tag "$VERIFY_TAG"
+            --allow-draft
+          )
+          if [ "$REQUIRE_UPDATE_KEY" != true ] && [ "$HAS_UPDATE_KEY" != true ]; then
+            args+=(--allow-missing-manifest)
+          fi
+          node "${args[@]}"
+
+  verify-published:
+    needs: [prepare, release]
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'release' && (startsWith(github.event.release.tag_name, 'desktop-v') || startsWith(github.event.release.tag_name, 'shell-v'))) ||
+        (github.event_name != 'release' && needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.prerelease == 'true' && needs.release.result == 'success')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify published desktop release
+        shell: bash
+        env:
+          VERIFY_REPO: ${{ github.event_name == 'release' && github.repository || env.RELEASE_REPO }}
+          VERIFY_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || needs.prepare.outputs.tag }}
+          HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
+          GH_TOKEN: ${{ (github.event_name == 'release' || env.RELEASE_REPO == github.repository) && github.token || secrets.LINGER_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/verify-desktop-release.mjs
+            --repo "$VERIFY_REPO"
+            --tag "$VERIFY_TAG"
+          )
+          if [ "$VERIFY_REPO" != simplexai-labs/linger ] && [ "$HAS_UPDATE_KEY" != true ]; then
+            args+=(--allow-missing-manifest)
+          fi
+          node "${args[@]}"
