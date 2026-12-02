@@ -1401,4 +1401,121 @@ describe("runtime_paths persistence across model-source apply", () => {
     );
     expect(resolveEnv).not.toHaveBeenCalled();
   });
+
+  it("excludes bundled Pi paths from runtime_paths.pi and falls through to custom descriptors", async () => {
+    const home = await makeHome();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    await privateDirectory(stateDir);
+    const bundledBin = path.join(
+      home,
+      "Linger",
+      "resources",
+      "cli",
+      "computer-tools",
+      "bin",
+    );
+    const bundledPi = await writeExecutable(
+      path.join(bundledBin, exeName("pi")),
+    );
+    const customCodex = await writeExecutable(
+      path.join(home, "custom", exeName("codex")),
+    );
+    const customPi = await writeExecutable(
+      path.join(home, "user-bin", exeName("pi")),
+    );
+    const bundledUpper =
+      process.platform === "win32" ? bundledPi.toUpperCase() : bundledPi;
+    const bundledLower =
+      process.platform === "win32" ? bundledPi.toLowerCase() : bundledPi;
+    const resolveBundledPi = async () => ({
+      binDir: bundledBin,
+      executable: bundledPi,
+      version: "1.6.0",
+    });
+    const cfg = {
+      baseUrl: "https://api.example.com",
+      path: "/v1",
+      endpoint: "/chat/completions",
+      protocol: "openai-chat" as const,
+      apiKey: "sk-test",
+      modelId: "gpt-4o",
+      runtime: "pi" as const,
+    };
+    const opts = {
+      home,
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    };
+    const runDaemon =
+      (stdout = "{}") =>
+      async () => {
+        await atomicPrivate(
+          path.join(stateDir, "model-source.json"),
+          JSON.stringify(byokSource(null)),
+        );
+        return { code: 0, stdout, stderr: "" };
+      };
+    const stubPrepare =
+      (executable: string): typeof prepareRuntime =>
+      async (_rt, o) => {
+        o.onDescriptor?.({
+          runtime: "pi",
+          executable,
+          argvPrefix: [],
+          installed: true,
+          authenticated: false,
+          authMode: null,
+          loginCommand: null,
+        });
+        return { code: 0, state: "ready", message: "ok" };
+      };
+
+    // 1. Bundled Pi descriptor is not persisted.
+    expect(
+      (
+        await prepareByokRuntime(cfg, opts, {
+          resolveBundledPi,
+          prepareNative: stubPrepare(bundledUpper),
+          runDaemon: runDaemon(),
+        })
+      ).state,
+    ).toBe("ready");
+    expect((await readModelSourceJson(home)).runtime_paths).toBeUndefined();
+
+    // 2. Previously pinned bundled Pi is stripped on apply while custom codex stays.
+    await writeSource(home, {
+      ...byokSource(null),
+      runtime_paths: { codex: customCodex, pi: bundledLower },
+    });
+    const stdoutWithBundled = JSON.stringify({
+      runtime_paths: { pi: bundledUpper },
+    });
+    expect(
+      await applyNativeSource(
+        home,
+        "local",
+        "pi",
+        { signal: opts.signal },
+        { resolveBundledPi, runDaemon: runDaemon(stdoutWithBundled) },
+      ),
+    ).toBeUndefined();
+    expect((await readModelSourceJson(home)).runtime_paths).toEqual({
+      codex: customCodex,
+    });
+
+    // 3. Stripped bundled Pi from daemon stdout falls through to a custom Pi descriptor.
+    expect(
+      (
+        await prepareByokRuntime(cfg, opts, {
+          resolveBundledPi,
+          prepareNative: stubPrepare(customPi),
+          runDaemon: runDaemon(stdoutWithBundled),
+        })
+      ).state,
+    ).toBe("ready");
+    expect((await readModelSourceJson(home)).runtime_paths).toEqual({
+      codex: customCodex,
+      pi: customPi,
+    });
+  });
 });

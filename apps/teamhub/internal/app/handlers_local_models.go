@@ -375,6 +375,11 @@ func localModelRefusalDetails(refusal *roomagent.LocalModelActionRefusal) []http
 		return nil
 	}
 	var details []httpapi.ErrorDetail
+	if refusal.Code == "INVALID_STATE" {
+		if detail := safeComputerMessage(refusal.Detail); detail != "" {
+			details = append(details, httpapi.ErrorDetail{Field: "detail", Reason: detail})
+		}
+	}
 	if refusal.Pool != "" {
 		details = append(details, httpapi.ErrorDetail{Field: "pool", Reason: refusal.Pool})
 	}

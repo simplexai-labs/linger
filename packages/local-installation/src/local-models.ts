@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
-import { resolveBundledPi } from "./bundled-pi.js";
 import { isLibraryModel } from "./setup-models.js";
 import {
   atomicPrivate,
@@ -47,6 +46,7 @@ import {
 import {
   clearResumeLocalModels,
   isLibraryModelId,
+  isNonRecoverableFailedErrorCode,
   isStoppedDownloadErrorCode,
   localmodelsBaseDirectory,
   localmodelsPlanFile,
@@ -130,11 +130,6 @@ interface RestoreDependencies extends Dependencies {
   lockWaitMs?: number;
   lockRetryMs?: number;
   withLock?: typeof withLocalModelsLock;
-}
-
-export interface LocalModelsEnvironmentOptions {
-  readonly resolveBundledPi?: typeof resolveBundledPi;
-  readonly platform?: NodeJS.Platform;
 }
 
 interface ObservedLibraryModel {
@@ -289,30 +284,26 @@ export function stackProgress(value: unknown): InstallerEvent | undefined {
 
 /**
  * Returns the isolated Pi environment for an active local model source,
- * derived from Go Daemon's authoritative `model-source.json` and Linger's
- * bundled Pi executable.
+ * derived from Go Daemon's authoritative `model-source.json`. Bundled Pi is
+ * resolved dynamically by Daemon's `BundledPaths["pi"]` discovery rather than
+ * pinned into `LINGER_PI_PATH`.
  */
 export async function localModelsEnvironment(
   instance: Instance,
-  options: LocalModelsEnvironmentOptions = {},
 ): Promise<NodeJS.ProcessEnv> {
   const home = path.resolve(instance.root, "../..");
   const source = await readByokEnvironment(home);
   if (source?.mode !== "local") return {};
-  const piExecutable = (await (options.resolveBundledPi ?? resolveBundledPi)())
-    ?.executable;
   const revision = createHash("sha256")
     .update(
       JSON.stringify({
         runtimeModel: source.runtimeModel,
         environment: source.environment,
-        ...(piExecutable ? { piExecutable } : {}),
       }),
     )
     .digest("hex");
   return {
     ...source.environment,
-    ...(piExecutable ? { LINGER_PI_PATH: piExecutable } : {}),
     LINGER_LOCAL_MODELS_REVISION: revision,
   };
 }
@@ -413,7 +404,7 @@ async function adoptLegacyStackPlan(
     ...library.allModels.filter((m) => library.loadingIds.includes(m.id)),
     ...library.idleModels,
     ...library.failedModels.filter(
-      (m) => !isStoppedDownloadErrorCode(m.errorCode),
+      (m) => !isNonRecoverableFailedErrorCode(m.errorCode),
     ),
   ]) {
     if (!installed.has(model.id)) installed.set(model.id, model);
@@ -1213,6 +1204,16 @@ export async function prepareLocalModels(
             libraryFailureCause(loadFailure),
           );
         }
+      } else if (failedModel?.errorCode === "INVALID_STATE") {
+        const cause = cleanUserCause(failedModel.errorDetail);
+        return action(
+          "LOCAL_MODELS_RECOVERY_REQUIRED",
+          formatLocalmodelsFailureMessage(
+            `Could not load local model ${modelId}`,
+            cause,
+          ),
+          { causeCode: "INVALID_STATE" },
+        );
       } else if (
         failedModel &&
         !isStoppedDownloadErrorCode(failedModel.errorCode)
@@ -1396,7 +1397,7 @@ export function isLocalRuntimeModel(runtimeModel: string): boolean {
   );
 }
 
-function stoppedDownloadOutcome(
+function nonRecoverableFailedOutcome(
   failedTarget: ObservedFailedLibraryModel,
 ): InstallOutcome {
   const code = validErrorCode(
@@ -1571,8 +1572,8 @@ async function restoreLibraryModelsUnderLock(
       continue;
     }
     matchedAnyInLibrary = true;
-    if (failed && isStoppedDownloadErrorCode(failed.errorCode)) {
-      firstFailure ??= stoppedDownloadOutcome(failed);
+    if (failed && isNonRecoverableFailedErrorCode(failed.errorCode)) {
+      firstFailure ??= nonRecoverableFailedOutcome(failed);
       await settlePending(modelId);
       continue;
     }

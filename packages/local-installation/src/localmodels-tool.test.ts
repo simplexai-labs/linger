@@ -2599,3 +2599,42 @@ test("stopLocalmodels runs stack down when legacy state/stacks/*.run.json exists
   );
   expect(calls).toContainEqual(["stack", "down", "--json"]);
 });
+
+test("stopLocalmodels excludes retired INVALID_STATE models from unload and resume-models.json", async () => {
+  const retired = {
+    id: "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS",
+    state: "failed",
+    error: { code: "INVALID_STATE", detail: "retired" },
+  };
+  const recoverable = {
+    id: "qwen3-4b:Q4_K_M",
+    state: "failed",
+    error: { code: "HEALTH_CHECK_FAILED" },
+  };
+  const runStop = async (models: unknown[]) => {
+    const f = await fixture();
+    const unloads: string[] = [];
+    await stopLocalmodels(
+      f.home,
+      { signal: new AbortController().signal, keepController: true },
+      {
+        installed: async () => true,
+        run: async (_home, args) => {
+          if (args[0] === "library" && args[1] === "unload")
+            unloads.push(args[2]!);
+          return {
+            code: 0,
+            stdout: args[1] === "status" ? JSON.stringify({ models }) : "{}",
+            stderr: "",
+          };
+        },
+      },
+    );
+    return { unloads, resume: await readResumeLocalModels(f.home) };
+  };
+  expect(await runStop([retired, recoverable])).toEqual({
+    unloads: [recoverable.id],
+    resume: [recoverable.id],
+  });
+  expect(await runStop([retired])).toEqual({ unloads: [], resume: [] });
+});

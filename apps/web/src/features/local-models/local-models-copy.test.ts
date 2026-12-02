@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
-import { byokFailureCopy, modelSourceFailureCopy } from "./local-models-copy";
+import {
+  actionErrorCopy,
+  byokFailureCopy,
+  modelErrorCopy,
+  modelErrorShortCopy,
+  modelSourceFailureCopy,
+} from "./local-models-copy";
 
 afterEach(() => {
   resetLanguageForTest();
@@ -105,6 +111,29 @@ describe("local-models-copy model source failures", () => {
     ).toBe(zhCN.localModels.sourceUnconfirmed);
     expect(byokFailureCopy("MODEL_SOURCE_UNCONFIRMED", "", translate)).toBe(
       zhCN.localModels.sourceByokProbeUnconfirmed,
+    );
+  });
+
+  it("surfaces actionable INVALID_STATE detail and falls back to generic copy when absent", () => {
+    const detail =
+      "this version no longer ships inkling-2-mini-gsq-iq3xxs-poly; remove it and download a current model";
+    expect(
+      actionErrorCopy("LOCAL_MODEL_INVALID_STATE", translate, ` ${detail} `),
+    ).toBe(detail);
+    expect(actionErrorCopy("LOCAL_MODEL_INVALID_STATE", translate, "  ")).toBe(
+      "The model changed on the computer. Check its status and try again.",
+    );
+    expect(modelErrorCopy({ code: "INVALID_STATE", detail }, translate)).toBe(
+      detail,
+    );
+    expect(modelErrorCopy({ code: "INVALID_STATE" }, translate)).toBe(
+      "The model was busy with another step.",
+    );
+    expect(
+      modelErrorShortCopy({ code: "INVALID_STATE", detail }, translate),
+    ).toBe(detail);
+    expect(modelErrorShortCopy({ code: "INVALID_STATE" }, translate)).toBe(
+      "busy with another step",
     );
   });
 });

@@ -1679,10 +1679,22 @@ function Library({
                 <span className="flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {(() => {
+                      const invalidStateDetail =
+                        failure.code === "LOCAL_MODEL_INVALID_STATE"
+                          ? (failure.refusal?.detail ??
+                            (failedEntry?.model.error?.code === "INVALID_STATE"
+                              ? failedEntry.model.error.detail?.trim() ||
+                                undefined
+                              : undefined))
+                          : undefined;
                       const reason =
                         failure.code === "LOCAL_MODEL_NO_ROOM"
                           ? loadNoRoomRefusalCopy(failure.refusal, t)
-                          : actionErrorCopy(failure.code, t);
+                          : actionErrorCopy(
+                              failure.code,
+                              t,
+                              invalidStateDetail,
+                            );
                       return failedEntry
                         ? t(m.modelFailure, {
                             name: failedEntry.model.name,

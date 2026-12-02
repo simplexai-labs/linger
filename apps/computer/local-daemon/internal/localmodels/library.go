@@ -382,8 +382,11 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		// as does the first read that finds any.
 		catalog := catalogKey(snapshot)
 		// A read after a failed one also counts: the Pi catalog fell back to
-		// the remembered entries meanwhile.
-		catalogChanged = (l.catalog == nil && catalog != "") || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
+		// the remembered entries meanwhile. On the first readable snapshot,
+		// also notify when any row carries a PiModel so stale pi-catalog.json
+		// entries (such as retired INVALID_STATE models) are pruned immediately.
+		hasPiModel := slices.ContainsFunc(snapshot.Models, func(model wire.LocalModel) bool { return model.PiModel != "" })
+		catalogChanged = (l.catalog == nil && (catalog != "" || hasPiModel)) || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
 		l.catalog = &catalog
 		l.syncLoadedActivityLocked(snapshot)
 	}
@@ -1509,6 +1512,10 @@ func (l *Library) ensureByID(ctx context.Context, id, state string, waitedFrom t
 		slog.Warn(event, "phase", "failed", "model", id, "code", CodeModelNotDownloaded, "ms", time.Since(waitedFrom).Milliseconds())
 		return &LocalModelLoadError{Code: CodeModelNotDownloaded, ModelID: id}
 	}
+	if state == stateInvalidState {
+		slog.Warn(event, "phase", "failed", "model", id, "code", "INVALID_STATE", "ms", time.Since(waitedFrom).Milliseconds())
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -1598,6 +1605,8 @@ func (l *Library) load(ctx context.Context, id, state string) error {
 		startedJob = true
 	case "loading":
 		// A load this or a previous Daemon started; the Library follows it.
+	case stateInvalidState:
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
 	default:
 		return &LocalModelLoadError{Code: CodeModelNotDownloaded, ModelID: id}
 	}
@@ -1676,14 +1685,24 @@ func (l *Library) signalLocked() {
 // failed load; the Web client's downloadStopped applies the same rule.
 var stoppedDownloadCodes = []string{"DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"}
 
-// stateDownloadStopped is loadState's name for a stopped download.
-const stateDownloadStopped = "download_stopped"
+const (
+	// stateDownloadStopped is loadState's name for a stopped download.
+	stateDownloadStopped = "download_stopped"
+	// stateInvalidState is loadState's name for a failed INVALID_STATE row
+	// (such as a retired model removed from this release).
+	stateInvalidState = "invalid_state"
+)
 
-// loadState is the row's state for loading purposes: a failed row whose
-// download stopped holds no complete model to load.
+// loadState is the row's state for loading purposes: a stopped download holds
+// no complete model, and INVALID_STATE cannot be loaded or advertised to Pi.
 func loadState(row wire.LocalModel) string {
-	if row.State == "failed" && row.Error != nil && slices.Contains(stoppedDownloadCodes, row.Error.Code) {
-		return stateDownloadStopped
+	if row.State == "failed" && row.Error != nil {
+		if slices.Contains(stoppedDownloadCodes, row.Error.Code) {
+			return stateDownloadStopped
+		}
+		if row.Error.Code == "INVALID_STATE" {
+			return stateInvalidState
+		}
 	}
 	return row.State
 }

@@ -362,9 +362,10 @@ with its byte counts from `stack-error/v1` (`freeBytes`/`requiredBytes`, guard
 or execution) and `stack-result/v1` (`free_bytes`/`required_bytes`, with or
 without `event`). An unreadable saved plan returns
 `LOCAL_MODELS_RECOVERY_REQUIRED` with `STACK_PLAN_INVALID`.
-`localModelsEnvironment` derives `PI_CODING_AGENT_DIR`, bundled `LINGER_PI_PATH`,
-and `LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever
-its mode is `local`. Quit-time and upgrade `stopLocalmodels`
+`localModelsEnvironment` derives `PI_CODING_AGENT_DIR` and
+`LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever its
+mode is `local`, leaving bundled Pi discovery to Daemon's `BundledPaths["pi"]`.
+Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,
 and non-stopped-download `failed`) into private
 `<home>/runtime/localmodels/resume-models.json` (`linger.localmodels-resume/v1`)

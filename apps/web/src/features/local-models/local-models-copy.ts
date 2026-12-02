@@ -19,9 +19,10 @@ type Schemas = components["schemas"];
 /**
  * Every code the Local models page shows, as the message that words it. The
  * page branches on codes only; diagnostic `detail` text from the Computer is
- * shown only where the contract explicitly exposes it for the owner (BYOK
- * endpoint refusals and local BYOK gateway failures). Typing each map by its
- * generated code set makes a new code a type error here until it has copy.
+ * shown only where the contract explicitly exposes it for display (BYOK
+ * endpoint refusals, local BYOK gateway failures, and INVALID_STATE errors).
+ * Typing each map by its generated code set makes a new code a type error here
+ * until it has copy.
  */
 
 const actionRefusals: Record<
@@ -47,9 +48,17 @@ const actionRefusals: Record<
 };
 
 /** Why an action or a read failed: a TeamHub error code, or anything else. */
-export function actionErrorCopy(code: string | undefined, t: Translate) {
+export function actionErrorCopy(
+  code: string | undefined,
+  t: Translate,
+  detail?: string,
+) {
   if (code === "LOCAL_COMPUTER_NOT_FOUND") {
     return t(m.refusalComputerNotFound);
+  }
+  if (code === "LOCAL_MODEL_INVALID_STATE" || code === "INVALID_STATE") {
+    const trimmed = detail?.trim();
+    if (trimmed) return trimmed;
   }
   return t(
     code && Object.hasOwn(actionRefusals, code)
@@ -123,6 +132,10 @@ export function modelErrorShortCopy(
   t: Translate,
 ) {
   if (!error) return undefined;
+  if (error.code === "INVALID_STATE") {
+    const detail = error.detail?.trim();
+    if (detail) return detail;
+  }
   if (error.code === "LOAD_NO_ROOM") {
     const shortfall = loadNoRoomShortfallBytes({
       freeBytes: error.free_bytes,
@@ -154,6 +167,10 @@ export function modelErrorCopy(
     return error.path
       ? t(cause.withPath, { path: error.path })
       : t(cause.withoutPath);
+  }
+  if (error.code === "INVALID_STATE") {
+    const detail = error.detail?.trim();
+    if (detail) return detail;
   }
   if (error.code === "LOAD_NO_ROOM") {
     const shortfall = loadNoRoomShortfallBytes({

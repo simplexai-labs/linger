@@ -6633,4 +6633,90 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(legacyFixture);
     await screen.findByRole("tab", { name: "BYOK" });
   });
+
+  it("shows quant badges on collapsed Installed rows, omits Dense without parameter scale, and surfaces INVALID_STATE detail", async () => {
+    const xxsDetail =
+      "this version no longer ships inkling-2-mini-gsq-iq3xxs-poly; remove it and download a current model";
+    const sDetail =
+      "this version no longer ships inkling-2-mini-gsq-iq3s-poly; remove it and download a current model";
+    const retiredXxs = localModel({
+      architecture: "dense",
+      error: { code: "INVALID_STATE", detail: xxsDetail },
+      id: "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS",
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_XXS)",
+      quant: "GSQ-RCO-IQ3_XXS",
+      state: "failed",
+    });
+    const retiredS = localModel({
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+      quant: "GSQ-RCO-IQ3_S",
+      state: "idle",
+    });
+    const fixture = setup([
+      labView({
+        models: [modelView(retiredXxs), modelView(retiredS)],
+        pools: [gpuPool(0, 24)],
+      }),
+    ]);
+    fixture.runtime.server.on("POST", actionPath, ({ params }) =>
+      params.modelId === retiredS.id
+        ? Response.json(
+            {
+              error: {
+                code: "LOCAL_MODEL_INVALID_STATE",
+                details: [{ field: "detail", reason: sDetail }],
+                message: "The model cannot do that in its current state",
+                request_id: "test-invalid-state-detail",
+              },
+            },
+            { status: 409 },
+          )
+        : teamHubErrorResponse(
+            409,
+            "LOCAL_MODEL_INVALID_STATE",
+            "Invalid state",
+          ),
+    );
+    await renderPage(fixture);
+    await findModels();
+
+    const xxsBadge = document.querySelector(
+      '[data-model-quant="GSQ-RCO-IQ3_XXS"]',
+    );
+    const sBadge = document.querySelector('[data-model-quant="GSQ-RCO-IQ3_S"]');
+    expect(xxsBadge).toHaveTextContent("GSQ-RCO-IQ3_XXS");
+    expect(sBadge).toHaveTextContent("GSQ-RCO-IQ3_S");
+
+    const xxsCard = xxsBadge?.closest("article") as HTMLElement;
+    expect(xxsCard).toHaveTextContent(xxsDetail);
+    expect(xxsCard).not.toHaveTextContent("busy with another step");
+
+    fireEvent.click(
+      within(xxsCard).getByRole("button", { name: "Inkling 2 Mini" }),
+    );
+    const xxsDetails = within(xxsCard).getByRole("region", {
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_XXS) details",
+    });
+    expect(xxsDetails).toHaveTextContent(xxsDetail);
+    expect(xxsDetails).not.toHaveTextContent("Dense");
+    expect(within(xxsDetails).queryByText("Parameters")).toBeNull();
+
+    fireEvent.click(
+      within(xxsCard).getByRole("button", {
+        name: "Retry Inkling 2 Mini (GSQ-RCO-IQ3_XXS)",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(xxsDetail);
+
+    const sCard = sBadge?.closest("article") as HTMLElement;
+    fireEvent.click(
+      within(sCard).getByRole("button", {
+        name: "Load Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(sDetail),
+    );
+  });
 });

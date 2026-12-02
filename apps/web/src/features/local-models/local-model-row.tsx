@@ -44,6 +44,7 @@ import {
   downloadStatusDetail,
   downloadStopped,
   formatGigabytes,
+  isActiveOnComputer,
   joinList,
   modelBaseName,
   placeName,
@@ -725,6 +726,14 @@ export function ModelRow({
                 );
               })}
             </Select>
+          ) : isActiveOnComputer(status) && model.quant ? (
+            <span
+              className="inline-flex h-7 max-w-44 shrink-0 items-center rounded-lg bg-muted/65 px-2.5 font-mono text-[11px] font-medium tracking-[-0.01em] text-foreground/80"
+              data-model-quant={model.quant}
+              title={model.quant}
+            >
+              <span className="truncate">{model.quant}</span>
+            </span>
           ) : null}
           {selectedForAgents ? (
             <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2.5 text-xs font-medium text-app-success">

@@ -665,3 +665,45 @@ func TestPiCatalogRestoresNominalWindowWhenLoadedDegradedModelBecomesIdle(t *tes
 		t.Fatalf("merged idle context window = %d, want 131072", got)
 	}
 }
+
+func TestPiCatalogPrunesPrepopulatedRetiredInvalidStateModel(t *testing.T) {
+	retiredID := "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS"
+	retiredPiModel := "localmodels-lib-inkling-2-mini-gsq-iq3xxs-poly/inkling-2-mini"
+	catalog := rememberedCatalog(t, provider.RuntimeModel{
+		ID:                     retiredPiModel,
+		Label:                  "Inkling 2 Mini (GSQ-RCO-IQ3_XXS)",
+		AllowedReasoningEffort: []string{},
+		ContextWindow:          131072,
+	})
+	if before := catalog.Merge(piDiagnostic("authentication_required"), nil, nil); before[1].Status != "ready" || !slices.Equal(modelIDs(before[1]), []string{retiredPiModel}) {
+		t.Fatalf("expected remembered entry before first refresh, got %+v", before[1])
+	}
+
+	fake := newFakeTool(t)
+	retired := model(retiredID, "failed")
+	retired["pi_model"] = retiredPiModel
+	retired["error"] = map[string]any{"code": "INVALID_STATE", "detail": "retired model"}
+	fake.write("status.json", status(retired))
+
+	catalogChanges := 0
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     t.TempDir() + "/jobs",
+		CatalogChanged:   func() { catalogChanges++ },
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	snap := library.Refresh(context.Background())
+	if catalogChanges != 1 {
+		t.Fatalf("catalogChanges = %d, want 1 on first readable snapshot with retired PiModel", catalogChanges)
+	}
+	if merged := catalog.Merge(piDiagnostic("authentication_required"), nil, &snap); merged[1].Status != "authentication_required" || len(merged[1].Models) != 0 || catalog.LibraryOnly() {
+		t.Fatalf("Merge with INVALID_STATE snapshot still advertised retired model: %+v", merged[1])
+	}
+	restarted := NewPiCatalog(filepath.Dir(catalog.path))
+	if afterRestart := restarted.Merge(piDiagnostic("authentication_required"), nil, nil); afterRestart[1].Status != "authentication_required" || len(afterRestart[1].Models) != 0 {
+		t.Fatalf("restarted PiCatalog re-advertised pruned retired model: %+v", afterRestart[1])
+	}
+}

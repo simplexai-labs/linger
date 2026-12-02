@@ -614,6 +614,49 @@ func TestWriteLocalModelsErrorDetailsPreservesNoRoomRefusalFields(t *testing.T) 
 	}
 }
 
+func TestWriteLocalModelsErrorDetailsForwardsSanitizedInvalidStateDetail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	app := &App{}
+	decode := func(refusal *roomagent.LocalModelActionRefusal, code httpapi.LocalModelsErrorCode) map[string]string {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Set("request_id", "req-local-model-invalid-state")
+		app.writeLocalModelsErrorDetails(ctx, code, localModelRefusalDetails(refusal))
+		if recorder.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409", recorder.Code)
+		}
+		var payload struct {
+			Error struct {
+				Details []struct{ Field, Reason string } `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]string, len(payload.Error.Details))
+		for _, item := range payload.Error.Details {
+			got[item.Field] = item.Reason
+		}
+		return got
+	}
+
+	retiredDetail := "this version no longer ships inkling-2-mini-gsq-iq3xxs-poly; remove it and download a current model"
+	if got := decode(&roomagent.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: retiredDetail}, httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE); got["detail"] != retiredDetail {
+		t.Fatalf("detail = %q, want %q", got["detail"], retiredDetail)
+	}
+	scrubbed := decode(&roomagent.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: `failed at C:\Users\alice\models\retired.gguf with api_key=secret123`}, httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE)
+	if scrubbed["detail"] == "" || strings.Contains(scrubbed["detail"], "alice") || strings.Contains(scrubbed["detail"], "secret123") {
+		t.Fatalf("detail was not sanitized: %q", scrubbed["detail"])
+	}
+	if got := decode(&roomagent.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: "   "}, httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE); got["detail"] != "" {
+		t.Fatalf("blank INVALID_STATE detail should be omitted, got %v", got)
+	}
+	if got := decode(&roomagent.LocalModelActionRefusal{Code: "LOAD_NO_ROOM", Pool: "gpu:0", Detail: "raw detail"}, httpapi.LocalModelsErrorCodeLOCALMODELNOROOM); got["detail"] != "" {
+		t.Fatalf("non-INVALID_STATE refusal should not forward detail, got %v", got)
+	}
+}
+
 func TestSanitizeAndValidateElasticAdmissionSnapshotFields(t *testing.T) {
 	var snapshot teamhubinternal.LocalModelsSnapshot
 	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {

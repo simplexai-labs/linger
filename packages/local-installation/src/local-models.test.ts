@@ -764,18 +764,9 @@ test("localModelsEnvironment derives Pi env and revision from model-source.json 
       environment: { PI_CODING_AGENT_DIR: piDir },
     }),
   );
-  const bundled = path.join(f.home, "bundled-pi");
-  const env1 = await localModelsEnvironment(f.instance, {
-    resolveBundledPi: async () => ({
-      binDir: f.home,
-      executable: bundled,
-      version: "1.6.0",
-    }),
-  });
-  expect(env1).toMatchObject({
-    PI_CODING_AGENT_DIR: piDir,
-    LINGER_PI_PATH: bundled,
-  });
+  const env1 = await localModelsEnvironment(f.instance);
+  expect(env1).toMatchObject({ PI_CODING_AGENT_DIR: piDir });
+  expect(env1.LINGER_PI_PATH).toBeUndefined();
   expect(env1.LINGER_LOCAL_MODELS_REVISION).toMatch(/^[a-f0-9]{64}$/);
 });
 
@@ -1712,4 +1703,62 @@ test("prepareLocalModels legacy plan adoption matches legacy localmodels-library
     await readFile(path.join(root, "plan.json"), "utf8"),
   ) as { model_id: string; approved: boolean };
   expect(migrated).toMatchObject({ model_id: secondId, approved: true });
+});
+
+test("adoptLegacyStackPlan excludes retired INVALID_STATE models and restoreLocalModels clears them without loops", async () => {
+  const retiredId = "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS";
+  const currentId = "inkling-2-mini-q3-poly:UD-Q3_K_XL";
+  const detail =
+    "this version no longer ships inkling-2-mini-gsq-iq3xxs-poly; remove it and download a current model";
+  const f = await fixture([
+    {
+      id: retiredId,
+      pi_model: "localmodels-lib-inkling-2-mini-gsq-iq3xxs-poly/inkling-2-mini",
+      state: "failed",
+      error: { code: "INVALID_STATE", detail },
+    },
+    {
+      id: currentId,
+      pi_model: "localmodels-lib-inkling-2-mini-q3-poly/inkling-2-mini",
+      state: "idle",
+      recommended: true,
+    },
+  ]);
+  const root = path.join(f.home, "runtime", "localmodels");
+  await privateDirectory(root);
+  await atomicPrivate(
+    path.join(root, "plan.json"),
+    JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "d".repeat(64),
+      llm: {
+        model: {
+          id: "inkling-2-mini-gsq-iq3xxs-poly",
+          quant: "GSQ-RCO-IQ3_XXS",
+        },
+      },
+    }),
+  );
+  expect(
+    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+  ).toBeUndefined();
+  expect(
+    JSON.parse(await readFile(path.join(root, "plan.json"), "utf8")),
+  ).toMatchObject({ model_id: currentId, approved: true });
+
+  f.call.mockClear();
+  await writeResumeLocalModels(f.home, [retiredId]);
+  const outcome = await restoreLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  expect(outcome).toMatchObject({
+    code: 1,
+    state: "failed",
+    details: { code: "INVALID_STATE" },
+  });
+  expect(outcome?.message).toContain(detail);
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
+    ["library", "status"],
+  ]);
+  expect(await readResumeLocalModels(f.home)).toBeUndefined();
 });

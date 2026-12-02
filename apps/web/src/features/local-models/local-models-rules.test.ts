@@ -292,6 +292,15 @@ describe("local models rules", () => {
       parameters: "4B",
     });
     expect(parametersLabel(dense, translate)).toBe("4B (Dense)");
+
+    // Models missing parameter scale omit Parameters instead of falsely claiming Dense.
+    const missingScale = localModel({
+      architecture: "dense",
+      id: "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS",
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_XXS)",
+      parameters: undefined,
+    });
+    expect(parametersLabel(missingScale, translate)).toBeUndefined();
   });
 
   it("identifies models on the computer and formats Agent usage chips", () => {

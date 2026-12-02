@@ -1146,3 +1146,44 @@ func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.
 		return sawLoading && sawFailedAfterLoading
 	})
 }
+
+func TestInvalidStateFailedModelsAreExcludedFromPiCatalogAndEnsureLoaded(t *testing.T) {
+	retiredRow := wire.LocalModel{
+		ID:      "inkling-2-mini-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS",
+		PiModel: "localmodels-lib-inkling-2-mini-gsq-iq3xxs-poly/inkling-2-mini",
+		State:   "failed",
+		Error:   &wire.LocalModelError{Code: "INVALID_STATE", Detail: "retired model"},
+	}
+	if InPiCatalog(retiredRow) {
+		t.Fatal("InPiCatalog accepted a failed INVALID_STATE model")
+	}
+	if !InPiCatalog(wire.LocalModel{ID: testModel, PiModel: testPiModel, State: "failed", Error: &wire.LocalModelError{Code: "LOAD_NO_ROOM"}}) {
+		t.Fatal("InPiCatalog rejected a recoverable failed LOAD_NO_ROOM model")
+	}
+
+	fake := newFakeTool(t)
+	retired := model(retiredRow.ID, "failed")
+	retired["pi_model"] = retiredRow.PiModel
+	retired["error"] = map[string]any{"code": "INVALID_STATE", "detail": retiredRow.Error.Detail}
+	fake.write("status.json", status(retired))
+
+	fixture := catalogLibrary(t, fake)
+	if merged := fixture.MergePiCatalog(piDiagnostic("authentication_required"), nil); merged[1].Status != "authentication_required" || len(merged[1].Models) != 0 || fixture.catalog.LibraryOnly() {
+		t.Fatalf("PiCatalog.Merge synthesized dead INVALID_STATE model: %+v", merged[1])
+	}
+	if !fixture.library.IsStandbyModel(retiredRow.PiModel) {
+		t.Fatal("IsStandbyModel must stay true for unloaded INVALID_STATE model so PrepareProvider blocks pre-start")
+	}
+	if fixture.library.WillLoad(retiredRow.PiModel) {
+		t.Fatal("retired INVALID_STATE model must not report WillLoad")
+	}
+	if code := loadCode(fixture.library.EnsureLoaded(t.Context(), retiredRow.PiModel)); code != "INVALID_STATE" {
+		t.Fatalf("EnsureLoaded code = %q, want INVALID_STATE", code)
+	}
+	if code := loadCode(fixture.library.EnsureLoadedByID(t.Context(), retiredRow.ID)); code != "INVALID_STATE" {
+		t.Fatalf("EnsureLoadedByID code = %q, want INVALID_STATE", code)
+	}
+	if loads := callsWithPrefix(fake, "load "); len(loads) != 0 {
+		t.Fatalf("EnsureLoaded spawned load for retired INVALID_STATE model: %v", loads)
+	}
+}
