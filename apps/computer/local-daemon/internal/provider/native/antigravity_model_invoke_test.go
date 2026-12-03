@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,5 +416,72 @@ func TestAntigravityProbeHomeCaseInsensitiveLookup(t *testing.T) {
 	wantExact := filepath.Join("/exact", ".gemini", "antigravity-cli")
 	if got := localworkspace.AntigravityUserAppDataDir(map[string]string{"HOME": "/exact", "Home": "/folded"}); got != wantExact {
 		t.Fatalf("exact HOME = %q, want %q", got, wantExact)
+	}
+}
+
+func TestInvokeAntigravityModelUnconfirmedRetainsTempAndUnlocksOnStop(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowConfirm atomic.Bool
+	check := func(*exec.Cmd, time.Duration) bool {
+		return allowConfirm.Load()
+	}
+	previous := antigravityTreeCheck.Swap(&check)
+	t.Cleanup(func() {
+		allowConfirm.Store(true)
+		_, _ = StopAllParkedResidents()
+		antigravityTreeCheck.Store(previous)
+	})
+
+	tempBase := t.TempDir()
+	outcome, opPath, scratchDir := func() (Outcome, string, string) {
+		opTemp, err := localworkspace.PrepareOperationTemp(tempBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = opTemp.Close() }()
+		scratch := filepath.Join(opTemp.Path, "tmp")
+		if err := os.Mkdir(scratch, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := InvokeAntigravityModel(
+			t.Context(),
+			Profile{
+				Program:           program,
+				Env:               map[string]string{"HOME": t.TempDir(), agyFakeEnv: "model-invoke"},
+				RetainProcessTemp: opTemp.Retain,
+			},
+			t.TempDir(),
+			scratch,
+			"",
+			"",
+			"hello",
+			"low",
+		)
+		if err != nil {
+			t.Fatalf("InvokeAntigravityModel err = %v", err)
+		}
+		return out, opTemp.Path, scratch
+	}()
+
+	if !outcome.ExitUnconfirmed || outcome.ExitConfirmed {
+		t.Fatalf("outcome = %+v, want ExitUnconfirmed=true", outcome)
+	}
+	runtime.GC()
+	if removed, _ := localworkspace.PruneTaskTempDirs(tempBase, nil); removed != 0 {
+		t.Fatalf("PruneTaskTempDirs removed %d retained dirs", removed)
+	}
+	if _, err := os.Stat(filepath.Join(scratchDir, "antigravity-hooks")); err != nil {
+		t.Fatalf("retained hooks dir was removed prematurely: %v", err)
+	}
+
+	allowConfirm.Store(true)
+	if _, err := StopAllParkedResidents(); err != nil {
+		t.Fatalf("StopAllParkedResidents: %v", err)
+	}
+	if _, err := os.Stat(opPath); !os.IsNotExist(err) {
+		t.Fatalf("OperationTemp %s still exists after confirmed stop: %v", opPath, err)
 	}
 }

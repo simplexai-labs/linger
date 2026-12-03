@@ -114,6 +114,16 @@ describe("unified Wiki period scope", () => {
         },
       );
       const weeklyPrompt = await fs.readFile(weekly.promptPath, "utf8");
+      expect(weekly.split.instructions).toContain(
+        "Weekly user dynamics for the unified Wiki",
+      );
+      expect(weekly.split.instructions).toContain(
+        "## Executable Sync Boundary",
+      );
+      expect(weekly.split.instructions).not.toContain(date);
+      expect(weekly.split.instructions).not.toContain("actor_alice");
+      expect(weekly.split.input).not.toContain("generatedAt");
+      expect(weekly.split.input).not.toContain(root);
       expect(weeklyPrompt).toContain('"actorId": "actor_alice"');
       expect(weeklyPrompt).toContain('"displayName": "Alice"');
       expect(weeklyPrompt).toContain(

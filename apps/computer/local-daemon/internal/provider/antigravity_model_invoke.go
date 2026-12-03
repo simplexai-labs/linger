@@ -13,6 +13,7 @@ func invokeAntigravityModel(
 	request ModelInvokeRequest,
 	installed ModelInvokeRuntime,
 	work, scratch string,
+	retainTemp func() (func() error, error),
 ) ModelInvokeResult {
 	if request.Mode == ModelInvokeWorkspace {
 		return ModelInvokeResult{
@@ -26,7 +27,7 @@ func invokeAntigravityModel(
 	defer cancel()
 	answer, model, err := native.InvokeAntigravityModel(
 		invokeCtx,
-		native.Profile{Program: installed.ExecutablePath, Env: environment},
+		native.Profile{Program: installed.ExecutablePath, Env: environment, RetainProcessTemp: retainTemp},
 		work,
 		scratch,
 		instructions,

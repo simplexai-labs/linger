@@ -190,8 +190,19 @@ describe("runDayRead", () => {
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
     );
-    // memory.md is told which cadence's rules apply to one day.
+    // Instructions stay purely static across days and subjects: date,
+    // generatedAt, host paths, and conversation text belong in input.
+    expect(requests[0]!.instructions).not.toContain(date);
+    expect(requests[0]!.instructions).not.toContain("generatedAt");
+    expect(requests[0]!.instructions).not.toContain(memoryRoot);
+    expect(requests[0]!.instructions).not.toContain("moving to Berlin");
+    expect(requests[0]!.instructions).toContain("## Executable Sync Boundary");
+    // memory.md is told which cadence's rules apply to one day, and the
+    // daily conversations travel in input without volatile timestamps.
     expect(requests[0]!.input).toContain('"cadence":"daily"');
+    expect(requests[0]!.input).toContain("moving to Berlin");
+    expect(requests[0]!.input).not.toContain("generatedAt");
+    expect(requests[0]!.input).not.toContain(memoryRoot);
     expect(requests[1]!.input).toContain("unknown section nowhere");
     expect(result).toMatchObject({
       merged: true,
@@ -248,9 +259,20 @@ describe("runDayRead", () => {
 
     expect(result.merged).toBe(false);
     expect(call.mock.calls.map(([request]) => request)).toMatchObject([
-      { schemaName: "memory_update", timeoutMs: 900_000 },
+      {
+        schemaName: "memory_update",
+        timeoutMs: 900_000,
+        instructions: expect.stringContaining(
+          "Daily summary for the unified Wiki",
+        ),
+      },
       { schemaName: "user_memory_update" },
     ]);
+    const standaloneDaily = call.mock.calls[0]![0];
+    expect(standaloneDaily.instructions).not.toContain(date);
+    expect(standaloneDaily.instructions).not.toContain("moving to Berlin");
+    expect(standaloneDaily.input).toContain("moving to Berlin");
+    expect(standaloneDaily.input).not.toContain("generatedAt");
     expect(saved).toHaveLength(1);
     expect(saved[0]!.sections.profile).toContainEqual({
       text: "Moving to Berlin next month.",

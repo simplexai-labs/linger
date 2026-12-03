@@ -89,7 +89,7 @@ export async function runDayRead(
   const daily = await dailyPrompt(options, collection);
   const task = dayReadTask(
     await fs.readFile(path.join(promptRoot, "user-memory/update.md"), "utf8"),
-    daily.prompt,
+    daily.instructions,
     userMemoryEditSchema(evidence.map(({ ref }) => ref)),
     daily.schema,
   );
@@ -99,6 +99,7 @@ export async function runDayRead(
     cadence: "daily",
     memory: current,
     ...userMemoryCapacity(current),
+    daily_collection: daily.collection,
   });
   const loopTokens = taskTokens(await memoryContextWindow(owner));
   if (
@@ -329,7 +330,7 @@ function dayReadTask(
 - Propose both in your first step: \`memory.md\` first, then \`daily\`. \`target\` is "memory.md" and "daily".
 - memory.md is edited from the conversations themselves, not from the Daily you write after it. Every edit quotes the represented Human's own words from the cited conversation.
 - A rejected proposal comes back with its reason; resend only that one, in full. The task finishes when both are accepted.
-- The input is the memory.md state (JSON). The day's conversations, yesterday's Daily and the Pocket Note are in the Daily collection inside the Daily rules below; their \`source_ref\` values are the refs both writes cite.`,
+- The input is JSON containing the memory.md state and \`daily_collection\` (today's conversations, yesterday's Daily and any Pocket Note); the \`source_ref\` values in \`daily_collection\` are the refs both writes cite.`,
     objects: [
       {
         type: "memory.md",

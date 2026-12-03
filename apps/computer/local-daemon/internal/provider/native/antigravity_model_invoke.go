@@ -185,7 +185,25 @@ func InvokeAntigravityModel(
 	if resolved, err := filepath.EvalSymlinks(hooksDir); err == nil && resolved != "" {
 		hooksDir = resolved
 	}
-	defer unlockAntigravityHookDir(hooksDir)
+	var releaseTemp func() error
+	if profile.RetainProcessTemp != nil {
+		var retainErr error
+		if releaseTemp, retainErr = profile.RetainProcessTemp(); retainErr != nil {
+			unlockAntigravityHookDir(hooksDir)
+			return Outcome{}, "", retainErr
+		}
+	}
+	var releaseOnce sync.Once
+	releaseResources := func() error {
+		var releaseErr error
+		releaseOnce.Do(func() {
+			unlockAntigravityHookDir(hooksDir)
+			if releaseTemp != nil {
+				releaseErr = releaseTemp()
+			}
+		})
+		return releaseErr
+	}
 
 	promptCtx, promptCancel := context.WithCancel(ctx)
 	defer promptCancel()
@@ -202,10 +220,16 @@ func InvokeAntigravityModel(
 	}
 	proc, err := startACP(profileInvocation(program, nil, profile.Env), workDir, logger, state.handle, extraArgs...)
 	if err != nil {
+		_ = releaseResources()
 		return Outcome{}, "", err
 	}
+	proc.releaseTemp = releaseResources
 	state.proc.Store(proc)
-	proc.res.bind(workDir, profile)
+	residencyKey := scratchDir
+	if residencyKey == "" {
+		residencyKey = workDir
+	}
+	proc.res.bind(residencyKey, profile)
 
 	var sessionID string
 	defer func() {

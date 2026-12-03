@@ -103,6 +103,44 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
+	t.Run("reuses_fixed_empty_cwd", func(t *testing.T) {
+		recordPath := filepath.Join(t.TempDir(), "reqs.jsonl")
+		invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_RECORD": recordPath})
+		for range 2 {
+			res := invoker.Invoke(t.Context(), ModelInvokeRequest{
+				RuntimeType:     "antigravity",
+				Mode:            ModelInvokeText,
+				ReasoningEffort: "low",
+				Instructions:    "Be concise.",
+				Input:           "hello",
+				Timeout:         15 * time.Second,
+			})
+			if res.Outcome != ModelInvokeCompleted {
+				t.Fatalf("antigravity result = %+v", res)
+			}
+		}
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cwds []string
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var frame struct {
+				Method string `json:"method"`
+				Params struct {
+					Cwd string `json:"cwd"`
+				} `json:"params"`
+			}
+			if json.Unmarshal([]byte(line), &frame) == nil && frame.Method == "session/new" {
+				cwds = append(cwds, frame.Params.Cwd)
+			}
+		}
+		wantCwd := filepath.Join(invoker.TempBase, "model-invoke-work")
+		if len(cwds) != 2 || cwds[0] != wantCwd || cwds[1] != wantCwd {
+			t.Fatalf("session/new cwds = %v; want both %s", cwds, wantCwd)
+		}
+	})
+
 	t.Run("workspace_unsupported", func(t *testing.T) {
 		res := makeInvoker("model-invoke", nil).Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",

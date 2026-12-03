@@ -165,7 +165,10 @@ against their installed model catalogs after effective model resolution, while
 `internal/provider/pi_model_invoke.go` and `internal/provider/antigravity_model_invoke.go`
 clamp live against Pi's `get_state` and Antigravity's ACP session catalog; they
 run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
-in a temporary directory, passing the requested `model` explicitly when
+with a fixed private empty working directory (`<temp>/model-invoke-work`) for
+non-workspace calls (to keep runtime `cwd` prefixes stable across calls) and a
+per-call temporary directory for workspace calls and per-call scratch state,
+passing the requested `model` explicitly when
 supplied: the prompt goes through stdin or ACP, tools and user customization
 are off, and it refuses workspace files at the root named `AGENTS.md`,
 `AGENTS.override.md` or `CLAUDE.md` and anything under `.codex` or `.claude`

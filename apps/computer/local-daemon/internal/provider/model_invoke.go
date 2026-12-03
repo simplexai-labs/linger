@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -304,23 +305,24 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if result, ok := m.sessionInvoke(ctx, request, installed); ok {
 		return result
 	}
-	root, cleanup, err := m.prepareTemp()
+	root, retainTemp, cleanup, err := m.prepareTemp()
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	defer cleanup()
-	work := filepath.Join(root, "work")
 	scratch := filepath.Join(root, "tmp")
-	for _, directory := range []string{work, scratch} {
-		if err := os.Mkdir(directory, 0o700); err != nil {
-			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
-		}
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
+	}
+	work, err := m.prepareWorkDir(root, request.Mode)
+	if err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	if request.RuntimeType == "pi" {
-		return invokePiModel(ctx, request, installed, work, scratch)
+		return invokePiModel(ctx, request, installed, work, scratch, retainTemp)
 	}
 	if request.RuntimeType == "antigravity" {
-		return invokeAntigravityModel(ctx, request, installed, work, scratch)
+		return invokeAntigravityModel(ctx, request, installed, work, scratch, retainTemp)
 	}
 	if request.Mode == ModelInvokeWorkspace {
 		if err := writeModelInvokeFiles(work, request.WorkspaceFiles); err != nil {
@@ -505,19 +507,83 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	}, true
 }
 
-func (m ModelInvoker) prepareTemp() (string, func(), error) {
+type modelInvokeTemp struct {
+	path string
+	mu   sync.Mutex
+	refs int
+	once sync.Once
+	err  error
+}
+
+func (t *modelInvokeTemp) retain() (func() error, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.refs == 0 {
+		return nil, errors.New("model invocation temp directory has already been released")
+	}
+	t.refs++
+	var once sync.Once
+	var err error
+	return func() error {
+		once.Do(func() { err = t.release() })
+		return err
+	}, nil
+}
+
+func (t *modelInvokeTemp) close() {
+	t.once.Do(func() { _ = t.release() })
+}
+
+func (t *modelInvokeTemp) release() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refs--
+	if t.refs == 0 {
+		t.err = localworkspace.RemoveTaskTempDir(t.path)
+	}
+	return t.err
+}
+
+func (m ModelInvoker) prepareTemp() (string, func() (func() error, error), func(), error) {
 	if m.TempBase == "" {
 		root, err := os.MkdirTemp("", "linger-model-invoke-")
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
-		return root, func() { _ = os.RemoveAll(root) }, nil
+		temp := &modelInvokeTemp{path: root, refs: 1}
+		return root, temp.retain, temp.close, nil
 	}
 	temp, err := localworkspace.PrepareOperationTemp(m.TempBase)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return temp.Path, func() { _ = temp.Close() }, nil
+	return temp.Path, temp.Retain, func() { _ = temp.Close() }, nil
+}
+
+// prepareWorkDir returns the working directory for one invocation. Workspace
+// calls and callers without a configured TempBase get a per-call directory
+// under root; non-workspace calls under TempBase reuse a fixed private empty
+// directory so Runtimes that include cwd in their prompt keep a stable prefix.
+func (m ModelInvoker) prepareWorkDir(root, mode string) (string, error) {
+	if mode == ModelInvokeWorkspace || m.TempBase == "" {
+		work := filepath.Join(root, "work")
+		if err := os.Mkdir(work, 0o700); err != nil {
+			return "", err
+		}
+		return work, nil
+	}
+	work := filepath.Join(m.TempBase, "model-invoke-work")
+	if err := privatefs.EnsureDir(work); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(work)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("shared model invocation working directory %s is not empty", work)
+	}
+	return work, nil
 }
 
 type modelInvokeUnavailableError struct{ outcome, reason string }

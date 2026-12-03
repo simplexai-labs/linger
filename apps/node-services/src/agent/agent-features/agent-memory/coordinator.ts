@@ -123,6 +123,30 @@ function bytes(value: string): number {
 }
 
 /**
+ * Normalizes a consolidation input so `max_memory_bytes` sits at the end with
+ * the current enforced limit, covering both legacy checkpoints persisted
+ * without the field and resumed checkpoints after a budget change.
+ */
+function withConsolidateMemoryLimit(
+  prompt: string,
+  memoryLimit: number,
+): string {
+  try {
+    const parsed: unknown = JSON.parse(prompt);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const { max_memory_bytes: _previous, ...rest } = parsed as Record<
+        string,
+        unknown
+      >;
+      return JSON.stringify({ ...rest, max_memory_bytes: memoryLimit });
+    }
+  } catch {
+    // Non-JSON legacy checkpoint: leave untouched.
+  }
+  return prompt;
+}
+
+/**
  * `resume` only finishes a pending stage, `extract` also reads new history,
  * and `consolidate` then merges every waiting candidate once.
  */
@@ -853,7 +877,7 @@ export class AgentMemoryCoordinator {
           // previous summary.
           const currentBudget = await budgetOf();
           const extractOverhead =
-            bytes(memoryInstructions("extract", currentBudget.memory)) +
+            bytes(memoryInstructions("extract")) +
             bytes(JSON.stringify(memoryOutputSchema("extract")));
           const available = Math.max(0, currentBudget.input - extractOverhead);
           const clippedPrevious =
@@ -966,7 +990,7 @@ export class AgentMemoryCoordinator {
           );
           const memorySections = memorySectionHeadings(document.memory);
           const consolidateOverhead =
-            bytes(memoryInstructions("consolidate", memoryLimit)) +
+            bytes(memoryInstructions("consolidate")) +
             bytes(JSON.stringify(memoryOutputSchema("consolidate")));
           const available = Math.max(
             0,
@@ -977,6 +1001,7 @@ export class AgentMemoryCoordinator {
               previous: { summary: "", memory: "" },
               memory_sections: memorySections,
               extractions: [],
+              max_memory_bytes: memoryLimit,
             }),
           );
           const emptyPrevBytes = bytes(
@@ -1000,6 +1025,7 @@ export class AgentMemoryCoordinator {
                 previous: previousMemory,
                 memory_sections: memorySections,
                 extractions: [],
+                max_memory_bytes: memoryLimit,
               }),
             );
           // Sessions least recently extracted go first. Those that do not fit
@@ -1059,6 +1085,7 @@ export class AgentMemoryCoordinator {
             previous: previousMemory,
             memory_sections: memorySections,
             extractions,
+            max_memory_bytes: memoryLimit,
           });
           document = await memory.commit(
             agentId,
@@ -1087,8 +1114,13 @@ export class AgentMemoryCoordinator {
           stage === "consolidate"
             ? consolidationMemoryLimit(currentBudget.memory, previous)
             : currentBudget.memory;
-        const instructions = memoryInstructions(stage, memoryLimit);
+        const instructions = memoryInstructions(stage);
         const outputSchema = memoryOutputSchema(stage);
+        const sendInput =
+          stage === "consolidate"
+            ? withConsolidateMemoryLimit(pending.prompt, memoryLimit)
+            : pending.prompt;
+        const sendInputBytes = bytes(sendInput);
         // Drop and rebuild an oversized checkpoint persisted before a tighter
         // budget or model switch through the single stage builder.
         const maxPromptBytes = Math.max(
@@ -1099,14 +1131,14 @@ export class AgentMemoryCoordinator {
         );
         if (
           !builtInPass &&
-          bytes(pending.prompt) > maxPromptBytes &&
+          sendInputBytes > maxPromptBytes &&
           (stage === "consolidate" || readable)
         ) {
           const { pending: _dropped, ...rest } = document;
           this.options.logger.log("info", "agent_memory.batch_shrunk", {
             agentId,
             stage,
-            before_bytes: bytes(pending.prompt),
+            before_bytes: sendInputBytes,
             target_input_bytes: currentBudget.input,
             reason: "budget",
           });
@@ -1184,7 +1216,7 @@ export class AgentMemoryCoordinator {
             key: `agent-memory:${agentId}:${stage}`,
             placement,
             instructions,
-            input: pending.prompt,
+            input: sendInput,
             schemaName: `memory_${stage}`,
             outputSchema,
             timeoutMs: STAGE_TIMEOUT_MS[stage],
@@ -1208,7 +1240,7 @@ export class AgentMemoryCoordinator {
             error instanceof ModelCallError &&
             error.kind === "invalid_request"
           ) {
-            const promptBytes = bytes(pending.prompt);
+            const promptBytes = sendInputBytes;
             const totalSentBytes =
               bytes(instructions) +
               bytes(JSON.stringify(outputSchema)) +
