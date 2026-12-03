@@ -43,6 +43,24 @@ func TestDescribeConfirmationBuildsCardFromTheCall(t *testing.T) {
 	}
 }
 
+func TestFeishuIMConfirmationNamesTheDestinationAndTheText(t *testing.T) {
+	connection := externalsource.AgentToolConnection{AppKey: "feishu_im", IdentityLabel: "owner@example.com"}
+	card := describeConfirmation(connection, confirmationAction{ToolSlug: "FEISHU_IM_SEND_MESSAGE", Arguments: map[string]any{
+		"receive_id": "oc_1", "receive_id_type": "chat_id", "text": "Shipped the release.",
+	}})
+	if card.Kind != "message" || card.Title != "Send a Feishu message" ||
+		card.Message.Destination != "chat_id oc_1" || card.Message.Body != "Shipped the release." {
+		t.Fatalf("feishu im send card %+v message %+v", card, card.Message)
+	}
+	card = describeConfirmation(connection, confirmationAction{ToolSlug: "FEISHU_IM_REPLY_MESSAGE", Arguments: map[string]any{
+		"message_id": "om_1", "text": "On it.",
+	}})
+	if card.Kind != "message" || card.Title != "Reply in Feishu" ||
+		card.Message.Destination != "message om_1" || card.Message.Body != "On it." {
+		t.Fatalf("feishu im reply card %+v message %+v", card, card.Message)
+	}
+}
+
 func TestGmailDraftMessagePrefersHTMLAndListsAttachments(t *testing.T) {
 	encode := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
 	message, err := gmailDraftMessage(map[string]any{"payload": map[string]any{
