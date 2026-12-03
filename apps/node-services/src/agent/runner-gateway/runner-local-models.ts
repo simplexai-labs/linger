@@ -98,6 +98,11 @@ const isStoppedDownloadError = (
   code: LocalModelErrorCode | undefined,
 ): boolean => code !== undefined && STOPPED_DOWNLOAD_ERROR_CODES.has(code);
 
+const localModelLoadFailureCode = (
+  code: string | undefined,
+): "local_model_no_room" | "local_model_unavailable" =>
+  code === "LOAD_NO_ROOM" ? "local_model_no_room" : "local_model_unavailable";
+
 const localModelErrorSignature = (
   error: LocalModelError | undefined,
 ): string =>
@@ -483,6 +488,7 @@ export class RunnerLocalModels {
               ack.refusal.detail
                 ? `Local model load refused (${ack.refusal.code}): ${ack.refusal.detail}`
                 : `Local model load refused (${ack.refusal.code})`,
+              localModelLoadFailureCode(ack.refusal.code),
             );
           }
         }
@@ -552,6 +558,7 @@ export class RunnerLocalModels {
             current.error?.code
               ? `Local model load failed (${current.error.code})`
               : "Local model failed to load",
+            localModelLoadFailureCode(current.error?.code),
           );
         } else if (
           current.state === "absent" ||
@@ -569,6 +576,7 @@ export class RunnerLocalModels {
               current.error?.code
                 ? `Local model load failed (${current.error.code})`
                 : "Local model returned to standby before loading completed",
+              localModelLoadFailureCode(current.error?.code),
             );
           }
           if (ackTimedOut && needsResetUnloadBeforeLoad) {

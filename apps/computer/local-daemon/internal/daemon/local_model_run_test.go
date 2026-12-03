@@ -41,22 +41,50 @@ func (r localModelOperationResolver) Resolve(ctx context.Context, command protoc
 }
 
 // A Pi Run whose local model cannot be loaded fails before its Runtime
-// starts, with local_model_unavailable when the Agent Service accepts it and
-// model_unavailable otherwise, and the model stays offered.
+// starts, with local_model_no_room for LOAD_NO_ROOM when the Agent Service
+// accepts it, local_model_unavailable when the service accepts only that, and
+// model_unavailable otherwise, while the model stays offered.
 func TestPiRunFailsWhenItsLocalModelCannotLoad(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		features []string
-		code     string
+		name       string
+		features   []string
+		loadCode   string
+		code       string
+		wantDetail string
 	}{
-		{"service accepts local_model_unavailable", []string{serviceFeatureLocalModelUnavailable}, "local_model_unavailable"},
-		{"older service", nil, "model_unavailable"},
+		{
+			name:       "LOAD_NO_ROOM when service accepts local_model_no_room and detail",
+			features:   []string{"local_models", "local_model_unavailable", "local_model_no_room", "runtime_failure_detail"},
+			loadCode:   "LOAD_NO_ROOM",
+			code:       "local_model_no_room",
+			wantDetail: "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+		},
+		{
+			name:     "LOAD_NO_ROOM downgrades to local_model_unavailable for older service",
+			features: []string{"local_model_unavailable"},
+			loadCode: "LOAD_NO_ROOM",
+			code:     "local_model_unavailable",
+		},
+		{
+			name:     "non-room failure stays local_model_unavailable even with local_model_no_room feature",
+			features: []string{"local_model_unavailable", "local_model_no_room"},
+			loadCode: "ENGINE_START_FAILED",
+			code:     "local_model_unavailable",
+		},
+		{
+			name:     "older service",
+			features: nil,
+			loadCode: "LOAD_NO_ROOM",
+			code:     "model_unavailable",
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) { runPiRunWithUnloadableModel(t, tc.features, tc.code) })
+		t.Run(tc.name, func(t *testing.T) {
+			runPiRunWithUnloadableModel(t, tc.features, tc.loadCode, tc.code, tc.wantDetail)
+		})
 	}
 }
 
-func runPiRunWithUnloadableModel(t *testing.T, features []string, wantCode string) {
+func runPiRunWithUnloadableModel(t *testing.T, features []string, loadCode, wantCode, wantDetail string) {
 	device, err := transport.GenerateIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +110,7 @@ func runPiRunWithUnloadableModel(t *testing.T, features []string, wantCode strin
 			ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
 		},
 	}}
-	library := &fakeLocalModels{ensureErr: &localmodels.LocalModelLoadError{Code: "LOAD_NO_ROOM", ModelID: "qwen3-4b:Q4_K_M"}}
+	library := &fakeLocalModels{ensureErr: &localmodels.LocalModelLoadError{Code: loadCode, ModelID: "qwen3-4b:Q4_K_M"}}
 	started := false
 	var rejected []string
 	daemon, err := newTestDaemon(t, Options{
@@ -129,8 +157,8 @@ func runPiRunWithUnloadableModel(t *testing.T, features []string, wantCode strin
 	if err := json.Unmarshal(terminal.Payload, &failed); err != nil {
 		t.Fatal(err)
 	}
-	if failed.Failure.Code != wantCode || failed.Failure.RuntimeType != "pi" {
-		t.Fatalf("failure = %+v", failed.Failure)
+	if failed.Failure.Code != wantCode || failed.Failure.RuntimeType != "pi" || failed.Failure.Detail != wantDetail {
+		t.Fatalf("failure = %+v, want code=%q detail=%q", failed.Failure, wantCode, wantDetail)
 	}
 	// The Computer could not load the model; the provider did not refuse it.
 	if len(rejected) != 0 {

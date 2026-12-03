@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { translate } from "@/i18n/language";
 
 import {
+  isLocalModelLoadFailure,
   runtimeFailureDiagnostic,
   runtimeFailureLineReason,
   runtimeFailureMessage,
@@ -28,6 +29,7 @@ describe("Runtime failure messages", () => {
     ["model_unavailable", m.failureModelUnavailable],
     ["model_not_offered", m.failureModelNotOffered],
     ["local_model_unavailable", m.failureLocalModelUnavailable],
+    ["local_model_no_room", m.failureLocalModelNoRoom],
     ["model_gateway_unavailable", m.failureModelGatewayUnavailable],
     ["reply_undelivered", m.failureReplyUndelivered],
     ["reply_not_sent", m.failureReplyNotSent],
@@ -74,6 +76,28 @@ describe("Runtime failure messages", () => {
       runtimeFailureMessage(translate, { code, runtime_type: "codex" }),
     );
     expect(new Set(texts).size).toBe(codes.length);
+  });
+
+  it("identifies local-model load failures structurally", () => {
+    expect(
+      isLocalModelLoadFailure({
+        code: "local_model_no_room",
+        runtime_type: "pi",
+      }),
+    ).toBe(true);
+    expect(
+      isLocalModelLoadFailure({
+        code: "local_model_unavailable",
+        runtime_type: "pi",
+      }),
+    ).toBe(true);
+    expect(
+      isLocalModelLoadFailure({
+        code: "model_unavailable",
+        runtime_type: "pi",
+      }),
+    ).toBe(false);
+    expect(isLocalModelLoadFailure(undefined)).toBe(false);
   });
 
   it("does not render raw version data and falls back for unknown causes", () => {

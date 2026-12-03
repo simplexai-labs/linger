@@ -10,8 +10,14 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-import { labView } from "@/features/local-models/local-models-test-support";
-import type { TestRouteHandler } from "@/test/teamhub-test-server";
+import {
+  gb,
+  gpuPool,
+  labView,
+  localModel,
+  modelView,
+} from "@/features/local-models/local-models-test-support";
+import { type TestRouteHandler } from "@/test/teamhub-test-server";
 import type {
   TeamHubTenantAgent,
   TeamHubTenantAgentUpdateInput,
@@ -306,6 +312,673 @@ describe("Direct Agent runtime settings", () => {
         }),
       ),
     );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([
+    { expectedTitle: "Loading", state: "loading" as const },
+    { expectedTitle: "Standby", state: "idle" as const },
+    { expectedTitle: "Couldn't load", state: "failed" as const },
+  ])(
+    "shows a subtle readiness indicator on the trigger when the bound local Pi model is $state",
+    async ({ expectedTitle, state }) => {
+      const piAgent: TeamHubTenantAgent = {
+        ...localAgent(),
+        runtime: {
+          model: "localmodels-library/qwen3-coder-30b",
+          placement: {
+            computer_id: "computer-1",
+            runtime_type: "pi",
+            type: "local",
+            workspace_grant_id: "grant-1",
+          },
+        },
+      };
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers",
+        () => ({
+          items: [
+            {
+              computer_id: "computer-1",
+              display_name: "Computer",
+              runtimes: [
+                {
+                  models: [
+                    {
+                      id: "localmodels-library/qwen3-coder-30b",
+                      label: "Qwen3 Coder 30B",
+                    },
+                  ],
+                  status: "ready",
+                  type: "pi",
+                },
+              ],
+              status: "online",
+              workspace_grants: [
+                {
+                  grant_id: "grant-1",
+                  label: "Workspace",
+                  mode: "workspace-write",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const baseView = labView();
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+        () => ({
+          ...baseView,
+          models: baseView.models.map((item) =>
+            item.model.pi_model === "localmodels-library/qwen3-coder-30b"
+              ? { ...item, model: { ...item.model, state } }
+              : item,
+          ),
+        }),
+      );
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+              })
+            }
+          >
+            <DirectAgentModelSwitch
+              client={runtime.client}
+              currentActorId="actor-jenny"
+              registration={piAgent}
+              tenantId="tenant-northstar"
+            />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+
+      const trigger = await screen.findByRole("button", {
+        name: "Qwen3 Coder 30B",
+      });
+      await waitFor(() =>
+        expect(
+          trigger.querySelector(`[data-local-model-status="${state}"]`),
+        ).not.toBeNull(),
+      );
+      expect(trigger).toHaveAttribute("title", expectedTitle);
+    },
+  );
+
+  it("suppresses stale readiness indicators when the local computer is offline", async () => {
+    const piAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: "localmodels-library/qwen3-coder-30b",
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: "localmodels-library/qwen3-coder-30b",
+                  label: "Qwen3 Coder 30B",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "offline",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    const baseView = labView();
+    const localModelsHandler = vi.fn(() => ({
+      ...baseView,
+      computer: {
+        ...baseView.computer,
+        computer_id: "computer-1",
+        status: "offline" as const,
+      },
+      models: baseView.models.map((item) =>
+        item.model.pi_model === "localmodels-library/qwen3-coder-30b"
+          ? { ...item, model: { ...item.model, state: "loading" as const } }
+          : item,
+      ),
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      localModelsHandler,
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Qwen3 Coder 30B",
+    });
+    await waitFor(() => expect(localModelsHandler).toHaveBeenCalled());
+    expect(trigger.querySelector("[data-local-model-status]")).toBeNull();
+    expect(trigger).not.toHaveAttribute("title");
+  });
+
+  it.each([
+    {
+      label: "Claude Sonnet 4.6",
+      model: "anthropic/claude-sonnet-4-6",
+      name: "cloud Pi",
+    },
+    {
+      label: "DeepSeek Chat",
+      model: "localmodels/localmodels-byok",
+      name: "Bifrost BYOK Pi",
+    },
+    {
+      label: "DeepSeek Chat",
+      model: "localmodels-byok/deepseek-chat",
+      name: "direct BYOK Pi",
+    },
+  ])(
+    "does not query local-models for $name Agents on the trigger",
+    async ({ label, model }) => {
+      const piAgent: TeamHubTenantAgent = {
+        ...localAgent(),
+        runtime: {
+          model,
+          placement: {
+            computer_id: "computer-1",
+            runtime_type: "pi",
+            type: "local",
+            workspace_grant_id: "grant-1",
+          },
+        },
+      };
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers",
+        () => ({
+          items: [
+            {
+              computer_id: "computer-1",
+              display_name: "Computer",
+              runtimes: [
+                {
+                  models: [{ id: model, label }],
+                  status: "ready",
+                  type: "pi",
+                },
+              ],
+              status: "online",
+              workspace_grants: [
+                {
+                  grant_id: "grant-1",
+                  label: "Workspace",
+                  mode: "workspace-write",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const localModelsHandler = vi.fn(() => labView());
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+        localModelsHandler,
+      );
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+              })
+            }
+          >
+            <DirectAgentModelSwitch
+              client={runtime.client}
+              currentActorId="actor-jenny"
+              registration={piAgent}
+              tenantId="tenant-northstar"
+            />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+
+      const trigger = await screen.findByRole("button", { name: label });
+      expect(localModelsHandler).not.toHaveBeenCalled();
+      expect(trigger.querySelector("[data-local-model-status]")).toBeNull();
+      expect(trigger).not.toHaveAttribute("title");
+    },
+  );
+
+  it("queries local-models and renders readiness for direct-Pi local library model IDs", async () => {
+    const directPiModel = "localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B";
+    const piAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: directPiModel,
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          runtimes: [
+            {
+              models: [{ id: directPiModel, label: "Qwen3 Coder 30B" }],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    const baseView = labView();
+    const localModelsHandler = vi.fn(() => ({
+      ...baseView,
+      models: baseView.models.map((item) =>
+        item.model.pi_model === "localmodels-library/qwen3-coder-30b"
+          ? {
+              ...item,
+              model: {
+                ...item.model,
+                pi_model: directPiModel,
+                state: "idle" as const,
+              },
+            }
+          : item,
+      ),
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      localModelsHandler,
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Qwen3 Coder 30B",
+    });
+    await waitFor(() =>
+      expect(
+        trigger.querySelector('[data-local-model-status="idle"]'),
+      ).not.toBeNull(),
+    );
+    expect(localModelsHandler).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveAttribute("title", "Standby");
+  });
+
+  it("matches legacy localmodels-library/ Agent selectors against direct-Pi snapshots", async () => {
+    const directPiModel = "localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B";
+    const legacyPiModel = `localmodels-library/${directPiModel}`;
+    const piAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: legacyPiModel,
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          runtimes: [
+            {
+              models: [{ id: directPiModel, label: "Qwen3 Coder 30B" }],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    const baseView = labView();
+    const localModelsHandler = vi.fn(() => ({
+      ...baseView,
+      models: baseView.models.map((item) =>
+        item.model.pi_model === "localmodels-library/qwen3-coder-30b"
+          ? {
+              ...item,
+              model: {
+                ...item.model,
+                pi_model: directPiModel,
+                state: "idle" as const,
+              },
+            }
+          : item,
+      ),
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      localModelsHandler,
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Qwen3 Coder 30B",
+    });
+    await waitFor(() =>
+      expect(
+        trigger.querySelector('[data-local-model-status="idle"]'),
+      ).not.toBeNull(),
+    );
+    expect(localModelsHandler).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveAttribute("title", "Standby");
+  });
+
+  it("unloads loaded model and switches Pi agent end to end, and refuses without PATCH on 409", async () => {
+    const piAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: "localmodels-library/loaded-20b",
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+        reasoning_effort: "medium",
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    const order: string[] = [];
+    let failLoad = true;
+    const actionHandler = vi.fn(({ body }: { body: unknown }) => {
+      order.push("action");
+      if (failLoad) {
+        return Response.json(
+          {
+            error: {
+              code: "LOCAL_MODEL_NO_ROOM",
+              details: [
+                { field: "need_bytes", reason: String(gb(12)) },
+                { field: "free_bytes", reason: String(gb(4)) },
+                { field: "shortfall_bytes", reason: String(gb(8)) },
+              ],
+              message: "Not enough free memory",
+              request_id: "test-local-model-no-room",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return {
+        action: (body as { action: string }).action,
+        outcome: "accepted",
+      };
+    });
+    const patchHandler = vi.fn(({ body }: { body: unknown }) => {
+      order.push("patch");
+      return {
+        ...piAgent,
+        configuration_revision: 5,
+        runtime: (body as TeamHubTenantAgentUpdateInput).runtime!,
+      };
+    });
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+      actionHandler,
+    );
+    runtime.server.on(
+      "PATCH",
+      "/v0/tenants/{tenantId}/agents/{agentId}",
+      patchHandler,
+    );
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Studio Mac",
+          runtimes: [
+            {
+              models: [
+                {
+                  allowed_reasoning_effort: ["none", "low", "medium", "high"],
+                  default_reasoning_effort: "medium",
+                  id: "localmodels-library/loaded-20b",
+                  label: "Loaded 20B",
+                },
+                {
+                  allowed_reasoning_effort: ["none", "low", "high"],
+                  default_reasoning_effort: "high",
+                  id: "localmodels-library/spark-x2.6-4b",
+                  label: "Spark X2.6 4B",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    const loaded20b = localModel({
+      id: "loaded-20b:Q4_K_M",
+      memory_bytes: gb(20),
+      name: "Loaded 20B",
+      pi_model: "localmodels-library/loaded-20b",
+      pool: "gpu:0",
+      state: "loaded",
+    });
+    const spark4b = localModel({
+      id: "spark-x2.6-4b:Q8_0",
+      memory_bytes: gb(12),
+      name: "Spark X2.6 4B",
+      pi_model: "localmodels-library/spark-x2.6-4b",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () =>
+        labView({
+          computer: {
+            computer_id: "computer-1",
+            display_name: "Studio Mac",
+            status: "online",
+          },
+          models: [modelView(loaded20b, ["Sol"]), modelView(spark4b)],
+          pools: [
+            gpuPool(0, 24, [
+              { gb: 20, id: loaded20b.id, name: loaded20b.name },
+            ]),
+          ],
+          viewer_is_owner: true,
+        }),
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Loaded 20B Medium" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Runtime settings" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Agent model" }),
+      ).toHaveTextContent(/Loaded 20B.*Loaded/),
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Spark X2\.6 4B.*Standby/ }),
+    );
+
+    // First attempt is refused with 409: dialog stays open and PATCH is never called.
+    fireEvent.click(screen.getByRole("button", { name: "Unload & switch" }));
+    expect(
+      await screen.findByText(
+        "Needs 8 GB more free memory (4 GB free, 12 GB minimum required).",
+      ),
+    ).toBeVisible();
+    expect(patchHandler).not.toHaveBeenCalled();
+
+    // Retry succeeds: action runs before PATCH with unload_first and closes dialog.
+    failLoad = false;
+    fireEvent.click(screen.getByRole("button", { name: "Unload & switch" }));
+    await waitFor(() => expect(patchHandler).toHaveBeenCalledTimes(1));
+    expect(actionHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        body: {
+          action: "load",
+          unload_first: ["loaded-20b:Q4_K_M"],
+        },
+        params: {
+          computerId: "computer-1",
+          modelId: "spark-x2.6-4b:Q8_0",
+          tenantId: "tenant-northstar",
+        },
+      }),
+    );
+    expect(patchHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({
+          runtime: expect.objectContaining({
+            model: "localmodels-library/spark-x2.6-4b",
+            reasoning_effort: "high",
+          }),
+        }),
+      }),
+    );
+    expect(order).toEqual(["action", "action", "patch"]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

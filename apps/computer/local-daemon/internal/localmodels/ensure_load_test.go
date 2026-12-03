@@ -156,6 +156,11 @@ func TestEnsureLoadedReportsTheToolsRefusal(t *testing.T) {
 	if !errors.As(err, &loadErr) || loadErr.Code != "LOAD_NO_ROOM" || loadErr.ModelID != testModel {
 		t.Fatalf("err = %v", err)
 	}
+	for _, call := range fake.calls() {
+		if strings.Contains(call, "--unload") || strings.Contains(call, "--force") || strings.HasPrefix(call, "unload ") {
+			t.Fatalf("EnsureLoaded must never unload another model or force-load, ran %q", call)
+		}
+	}
 }
 
 func TestEnsureLoadedReportsTheFailedRowsCode(t *testing.T) {

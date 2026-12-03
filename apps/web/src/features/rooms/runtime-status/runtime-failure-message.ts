@@ -13,6 +13,7 @@ const messages: Record<RuntimeExecutionFailure["code"], Message<string>> = {
   model_unavailable: m.failureModelUnavailable,
   model_not_offered: m.failureModelNotOffered,
   local_model_unavailable: m.failureLocalModelUnavailable,
+  local_model_no_room: m.failureLocalModelNoRoom,
   model_gateway_unavailable: m.failureModelGatewayUnavailable,
   context_too_long: m.failureContextTooLong,
   model_service_error: m.failureModelServiceError,
@@ -35,6 +36,21 @@ const messages: Record<RuntimeExecutionFailure["code"], Message<string>> = {
  */
 export function isRunInterruption(failure?: RuntimeExecutionFailure): boolean {
   return failure?.code === "interrupted";
+}
+
+/**
+ * Whether a Run failed because the Agent's Computer could not load its local
+ * model, either from insufficient memory or another load refusal.
+ */
+export function isLocalModelLoadFailure(
+  failure?: RuntimeExecutionFailure,
+): failure is RuntimeExecutionFailure & {
+  code: "local_model_no_room" | "local_model_unavailable";
+} {
+  return (
+    failure?.code === "local_model_no_room" ||
+    failure?.code === "local_model_unavailable"
+  );
 }
 
 /** Why a Run failed, or "Couldn't finish" alone when its cause is not known. */

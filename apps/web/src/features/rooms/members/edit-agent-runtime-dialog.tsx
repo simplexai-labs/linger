@@ -18,12 +18,11 @@ import { localRuntimeMessage } from "@/features/local-computer/local-runtime-mes
 import { LocalRuntimeUpdateGuidance } from "@/features/local-computer/local-runtime-update-guidance";
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import {
-  classifyPiLocalModelsState,
   piAuthRequiredStatusMessage,
   type PiLocalModelsState,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import { localModelsMessages } from "@/features/local-models/local-models.messages";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubAgentReasoningEffort,
@@ -44,11 +43,14 @@ import {
 } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
+  LocalModelOptionStatus,
+  PiLocalModelStatusPanel,
+} from "./pi-local-model-panel";
+import { findLocalModelByPiModel } from "./pi-local-model-readiness";
+import {
   ChoiceLabel,
   ComputerStatus,
-  ModelStandbyBadge,
   SettingSelect,
-  standbyPiModelIds,
   StatusDot,
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
@@ -56,6 +58,7 @@ import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
 } from "./use-agent-model-selection";
+import { usePiLocalModelSelection } from "./use-pi-local-model-selection";
 
 type Runtime = NonNullable<TeamHubTenantAgentUpdateInput["runtime"]>;
 
@@ -107,32 +110,32 @@ export function EditAgentRuntimeDialog({
       (item) => item.type === "pi" && item.status === "authentication_required",
     ),
   );
-  const localModels = useQuery({
-    ...localModelsQueryOptions(
-      client as TeamHubClient,
-      tenantId,
-      selection.computerId,
-    ),
-    enabled: Boolean(
-      client.api &&
-      selection.computerId &&
-      (selection.runtimeType === "pi" || piAuthRequiredOnComputer),
-    ),
+  const piLocalModel = usePiLocalModelSelection<
+    (typeof selection.modelOptions)[number],
+    Runtime
+  >({
+    actionEnabled: modelIsAvailable && localReady,
+    client,
+    computerId: selection.computerId,
+    computerOnline: computer?.status !== "offline",
+    isPi: selection.runtimeType === "pi",
+    models: selection.modelOptions,
+    onLoadSuccess: (nextRuntime) => onSave({ runtime: nextRuntime }),
+    queryEnabled: selection.runtimeType === "pi" || piAuthRequiredOnComputer,
+    resolveSelectedModelId: () => model || undefined,
+    tenantId,
   });
-  const piModelsState = classifyPiLocalModelsState(localModels.data);
-  const standbyModels =
-    selection.runtimeType === "pi"
-      ? standbyPiModelIds(localModels.data)
-      : undefined;
+  const displayedModelOptions = piLocalModel.modelOptions;
+  const normalizedModel = normalizeLocalPiModel(model);
   const unavailableModelLabel =
-    (localModels.data?.available
-      ? localModels.data.models.find(
+    (normalizedModel && piLocalModel.localModelsView?.available
+      ? piLocalModel.localModelsView.models.find(
           (item) =>
-            normalizeLocalPiModel(item.model.pi_model) ===
-            normalizeLocalPiModel(model),
+            normalizeLocalPiModel(item.model.pi_model) === normalizedModel,
         )?.model.name
       : undefined) ?? model;
   const loading = computers.isPending;
+  const submitting = isPending || piLocalModel.isLoadPending;
   const placementLocked = field === "model" || field === "reasoning";
   const reboundGrant =
     !moving &&
@@ -143,7 +146,23 @@ export function EditAgentRuntimeDialog({
   const noWritableGrant = Boolean(computer) && !grant;
   const unavailable =
     (computers.isError && !computers.data) || (!loading && !computer);
-  const canSave = Boolean(modelIsAvailable && localReady && target);
+  const canSave = Boolean(
+    modelIsAvailable &&
+    localReady &&
+    target &&
+    (piLocalModel.actionState.kind !== "make_room" ||
+      piLocalModel.makeRoomEnough),
+  );
+  const primaryLabel =
+    piLocalModel.actionState.kind === "load"
+      ? t(agentRuntimeMessages.loadAndSwitch)
+      : piLocalModel.actionState.kind === "make_room"
+        ? t(agentRuntimeMessages.unloadAndSwitch)
+        : t(
+            moving
+              ? agentRuntimeMessages.moveAgent
+              : agentRuntimeMessages.saveRuntime,
+          );
 
   const modelsLink = (text: string) =>
     selection.computerId ? (
@@ -171,52 +190,78 @@ export function EditAgentRuntimeDialog({
   const piGuidanceCoversLocalModels =
     runtime?.type === "pi" &&
     runtime.status === "authentication_required" &&
-    (localModels.isLoading ||
-      piModelsState.kind === "downloading" ||
-      piModelsState.kind === "loading" ||
-      piModelsState.kind === "download_stopped" ||
-      piModelsState.kind === "no_local_model" ||
-      piModelsState.kind === "models_installed");
+    (piLocalModel.isLoadingLocalModels ||
+      piLocalModel.piModelsState.kind === "downloading" ||
+      piLocalModel.piModelsState.kind === "loading" ||
+      piLocalModel.piModelsState.kind === "download_stopped" ||
+      piLocalModel.piModelsState.kind === "no_local_model" ||
+      piLocalModel.piModelsState.kind === "models_installed");
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSave || !target || isPending || busy) return;
-    onSave({ runtime: agentRuntimeUpdate(target) });
+    if (!canSave || !target || submitting || busy) return;
+    const runtimePayload = agentRuntimeUpdate(target);
+    if (piLocalModel.submitLoad(runtimePayload)) {
+      return;
+    }
+    onSave({ runtime: runtimePayload });
   }
 
   return (
     <ModalDialog
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       size="md"
       title={t(agentRuntimeMessages.title)}
       footer={
         <>
-          <Button onClick={onClose} type="button">
+          <Button disabled={submitting} onClick={onClose} type="button">
             {t(commonMessages.cancel)}
           </Button>
+          {piLocalModel.allowForceLoad &&
+          modelIsAvailable &&
+          localReady &&
+          target ? (
+            <Button
+              disabled={busy || submitting || loading || unavailable}
+              onClick={() => {
+                if (!target || submitting || busy) return;
+                piLocalModel.submitLoad(agentRuntimeUpdate(target), {
+                  force: true,
+                });
+              }}
+              tone="secondary"
+              type="button"
+            >
+              {t(localModelsMessages.actionLoadAnyway)}
+            </Button>
+          ) : null}
           <Button
-            disabled={busy || isPending || loading || unavailable || !canSave}
+            disabled={busy || submitting || loading || unavailable || !canSave}
             form={formId}
-            loading={isPending}
+            loading={submitting}
             tone="primary"
             type="submit"
           >
-            {t(
-              moving
-                ? agentRuntimeMessages.moveAgent
-                : agentRuntimeMessages.saveRuntime,
-            )}
+            {primaryLabel}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit}>
-        <fieldset className="min-w-0 px-3 pb-1" disabled={isPending || loading}>
+        <fieldset
+          className="min-w-0 px-3 pb-1"
+          disabled={submitting || loading}
+        >
           <SettingSelect
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.computer)}
-            onValueChange={selection.selectComputer}
+            onValueChange={(value) => {
+              piLocalModel.clearFeedback();
+              selection.selectComputer(value);
+            }}
             placeholder={t(agentRuntimeMessages.chooseComputer)}
             value={selection.computerId}
           >
@@ -243,9 +288,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.runtimeLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
-            onValueChange={(value) =>
-              selection.selectRuntime(value as TeamHubLocalRuntimeType)
-            }
+            onValueChange={(value) => {
+              piLocalModel.clearFeedback();
+              selection.selectRuntime(value as TeamHubLocalRuntimeType);
+            }}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
             value={selection.runtimeType}
           >
@@ -271,7 +317,9 @@ export function EditAgentRuntimeDialog({
                       {t(
                         item.type === "pi" &&
                           item.status === "authentication_required"
-                          ? piAuthRequiredStatusMessage(piModelsState)
+                          ? piAuthRequiredStatusMessage(
+                              piLocalModel.piModelsState,
+                            )
                           : runtimeStatusLabels[item.status],
                       )}
                     </>
@@ -284,7 +332,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.modelLabel)}
             disabled={field === "reasoning"}
             label={t(agentRuntimeMessages.model)}
-            onValueChange={selection.selectModel}
+            onValueChange={(value) => {
+              piLocalModel.clearFeedback();
+              selection.selectModel(value);
+            }}
             placeholder={t(agentRuntimeMessages.noModels)}
             value={model}
           >
@@ -299,16 +350,28 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => {
-              const isStandby = Boolean(
-                standbyModels?.has(normalizeLocalPiModel(item.id)),
+            {displayedModelOptions.map((item) => {
+              const localEntry = findLocalModelByPiModel(
+                piLocalModel.optionReadinessByPiModel,
+                item.id,
               );
               return (
-                <SelectItem key={item.id} value={item.id}>
-                  {isStandby ? (
+                <SelectItem
+                  key={item.id}
+                  triggerLabel={
+                    localEntry ? (
+                      <ChoiceLabel
+                        name={item.label}
+                        status={<LocalModelOptionStatus entry={localEntry} />}
+                      />
+                    ) : undefined
+                  }
+                  value={item.id}
+                >
+                  {localEntry ? (
                     <ChoiceLabel
                       name={item.label}
-                      status={<ModelStandbyBadge />}
+                      status={<LocalModelOptionStatus entry={localEntry} />}
                     />
                   ) : (
                     item.label
@@ -322,7 +385,7 @@ export function EditAgentRuntimeDialog({
           !loading &&
           !unavailable &&
           localReady &&
-          selection.modelOptions.length > 0 ? (
+          displayedModelOptions.length > 0 ? (
             <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">
               <RichMessage
                 message={createAgentMessages.manageModels}
@@ -337,15 +400,25 @@ export function EditAgentRuntimeDialog({
             value={selection.reasoningEffort}
           />
           <div className="space-y-3 px-2.5 pb-2 pt-2 empty:hidden">
+            {selection.runtimeType === "pi" && computer ? (
+              <PiLocalModelStatusPanel
+                {...piLocalModel.panelProps}
+                computerName={computer.display_name}
+                currentAgentManagementId={registration.agent_management_id}
+                currentModel={registration.runtime.model}
+                disabled={submitting || busy}
+                modelsLink={modelsLink}
+              />
+            ) : null}
             <EditAgentRuntimeFeedback
               busy={busy}
               computer={computer}
               computersLink={computersLink}
               error={error}
               hasModelOptions={selection.modelOptions.length > 0}
-              isLoadingLocalModels={localModels.isLoading}
+              isLoadingLocalModels={piLocalModel.isLoadingLocalModels}
               loading={loading}
-              localModelsAvailable={localModels.data?.available}
+              localModelsAvailable={piLocalModel.localModelsView?.available}
               localReady={localReady}
               modelIsAvailable={modelIsAvailable}
               modelsLink={modelsLink}
@@ -353,7 +426,7 @@ export function EditAgentRuntimeDialog({
               noWritableGrant={noWritableGrant}
               onRetryComputers={() => void computers.refetch()}
               piGuidanceCoversLocalModels={piGuidanceCoversLocalModels}
-              piModelsState={piModelsState}
+              piModelsState={piLocalModel.piModelsState}
               placementLocked={placementLocked}
               reboundGrant={reboundGrant}
               registration={registration}

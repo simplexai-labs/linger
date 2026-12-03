@@ -15,7 +15,7 @@ import { localComputersQueryKey } from "@/features/local-computer/local-computer
 import {
   localModelsQueryKey,
   tenantLocalModelsQueryKey,
-} from "@/features/local-models/local-models-queries";
+} from "@/features/local-models/local-models-query-keys";
 import { tenantModelSourceQueryKey } from "@/features/local-models/model-source-queries";
 import {
   localSpeechQueryKey,

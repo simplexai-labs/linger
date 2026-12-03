@@ -23,6 +23,7 @@ import type {
   TeamHubMessageDocumentSegment,
   TeamHubMessageFileSegment,
   TeamHubRoom,
+  TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { translate } from "@/i18n/language";
@@ -89,6 +90,7 @@ import { roomMessageSender } from "./room-message-sender";
 
 const emptyAgentStatuses = new Map();
 const emptyActors: TeamHubActorRef[] = [];
+const emptyAgents: readonly TeamHubTenantAgent[] = [];
 const emptyMessages: TeamHubMessage[] = [];
 const ignoreProfile = () => undefined;
 
@@ -365,6 +367,12 @@ function ThreadPanelContent({
             agentRuntimeUpdatedAtByActorId={
               conversation.dock.agentRuntimeUpdatedAtByActorId
             }
+            localModelRecovery={{
+              agents: rowContext.agents,
+              client,
+              currentActorId,
+              tenantId,
+            }}
             onOpenAgentActivity={(_actorId, runStatusId, runId) => {
               const target = conversation.streamingRunStatuses.find(
                 (item) => item.id === runStatusId,
@@ -610,6 +618,7 @@ function useThreadRowContext(
       actorKinds: Object.fromEntries(
         (actors ?? []).map((actor) => [actor.id, actor.kind]),
       ),
+      agents: agents ?? emptyAgents,
       memberIds: new Set((members ?? []).map((member) => member.actor.id)),
       mentionableIds: new Set(mentionOptions.map((actor) => actor.id)),
       presentationActors: mergePresentationActors(

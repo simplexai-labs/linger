@@ -53,6 +53,10 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   resent: "Resent",
   nothingToResend: "Nothing to resend",
   resendFailed: "Resend failed. Try again.",
+  makeRoom: "Make room",
+  makeRoomForAgent: "Make room for {name}'s local model",
+  openLocalModels: "Settings › Models",
+  openLocalModelsForAgent: "Open Settings › Models for {name}",
   // Background Tasks of the Room's Meta.
   backgroundTasks: "Background tasks",
   backgroundTasksRunning: {
@@ -152,6 +156,7 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
     "Its computer doesn't offer the selected model or effort.",
   failureLocalModelUnavailable:
     "Couldn't load its local model. Check Settings › Models.",
+  failureLocalModelNoRoom: "Not enough memory to load its local model.",
   failureModelGatewayUnavailable:
     "Couldn't start its local model. Check Settings › Models.",
   failureContextTooLong:

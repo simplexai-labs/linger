@@ -1,24 +1,25 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
-import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { localModelStatusMessages } from "@/features/local-models/local-model-status-messages";
+import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
-import type { AgentRuntimeUpdateInput } from "../members/edit-agent-runtime-dialog";
+import { cn } from "@/lib/cn";
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await import("../members/edit-agent-runtime-dialog"))
     .EditAgentRuntimeDialog,
 }));
 import {
+  findLocalModelByPiModel,
+  indexLocalModelsByPiModel,
+  isLocalLibraryPiModelId,
+} from "../members/pi-local-model-index";
+import {
   reasoningEffortLabel,
   useResolvedAgentModelLabel,
 } from "../members/use-agent-model-selection";
-import {
-  anotherMeQueryKey,
-  tenantAgentAvailabilityQueryKey,
-  tenantAgentsQueryKey,
-} from "../room-queries";
+import { useUpdateAgentRuntime } from "../members/use-update-agent-runtime";
 import { composerMessages } from "./composer.messages";
 import "./direct-agent-model-switch.css";
 
@@ -39,7 +40,6 @@ export function DirectAgentModelSwitch(props: Props) {
 
 function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
   const t = useT();
-  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const effort = registration.runtime.reasoning_effort;
   const label = useResolvedAgentModelLabel(
@@ -47,49 +47,49 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
     tenantId,
     registration.runtime,
   );
-  const update = useMutation({
-    mutationFn: (input: AgentRuntimeUpdateInput) =>
-      teamHubData(
-        client.api.PATCH("/v0/tenants/{tenantId}/agents/{agentId}", {
-          params: { path: { tenantId, agentId: registration.actor.id } },
-          body: {
-            ...input,
-            expected_configuration_revision:
-              registration.configuration_revision,
-          },
-        }),
-      ),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(
-        tenantAgentsQueryKey(tenantId),
-        (current: { items: TeamHubTenantAgent[] } | undefined) =>
-          current
-            ? {
-                ...current,
-                items: current.items.map((item) =>
-                  item.actor.id === updated.actor.id
-                    ? { ...item, ...updated }
-                    : item,
-                ),
-              }
-            : current,
-      );
-      void Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentAvailabilityQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: anotherMeQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantLocalModelsQueryKey(tenantId),
-        }),
-      ]);
-      setOpen(false);
-    },
+  const placement = registration.runtime.placement;
+  const localPiComputerId =
+    placement?.type === "local" &&
+    placement.runtime_type === "pi" &&
+    isLocalLibraryPiModelId(registration.runtime.model)
+      ? placement.computer_id
+      : undefined;
+  const localModels = useQuery({
+    ...localModelsQueryOptions(client, tenantId, localPiComputerId ?? ""),
+    enabled: Boolean(localPiComputerId),
+  });
+  const computerOnline = localModels.data?.computer.status !== "offline";
+  const boundLocalEntry =
+    localPiComputerId && computerOnline
+      ? findLocalModelByPiModel(
+          indexLocalModelsByPiModel(localModels.data),
+          registration.runtime.model,
+        )
+      : undefined;
+  const triggerReadiness =
+    boundLocalEntry &&
+    (boundLocalEntry.status === "loading" ||
+      boundLocalEntry.status === "idle" ||
+      boundLocalEntry.status === "failed")
+      ? boundLocalEntry.status
+      : undefined;
+  const triggerReadinessTitle =
+    triggerReadiness === "loading"
+      ? t(
+          boundLocalEntry?.model.concurrency_probing
+            ? localModelStatusMessages.statusProbingConcurrency
+            : localModelStatusMessages.statusLoading,
+        )
+      : triggerReadiness === "idle"
+        ? t(localModelStatusMessages.statusIdle)
+        : triggerReadiness === "failed"
+          ? t(localModelStatusMessages.statusFailed)
+          : undefined;
+  const update = useUpdateAgentRuntime({
+    client,
+    onSuccess: () => setOpen(false),
+    registration,
+    tenantId,
   });
   return (
     <div className="agent-model-switch">
@@ -98,11 +98,26 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
+        title={triggerReadinessTitle}
         onClick={() => {
           update.reset();
           setOpen(true);
         }}
       >
+        {triggerReadiness ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "mr-1.5 size-1.5 shrink-0 rounded-full",
+              triggerReadiness === "loading"
+                ? "bg-app-info animate-pulse motion-reduce:animate-none"
+                : triggerReadiness === "failed"
+                  ? "bg-app-danger"
+                  : "bg-muted-foreground/60",
+            )}
+            data-local-model-status={triggerReadiness}
+          />
+        ) : null}
         <span className="agent-model-switch-trigger-label">{label}</span>
         {/* A long model label shortens with an ellipsis; the effort stays. */}
         {effort ? (

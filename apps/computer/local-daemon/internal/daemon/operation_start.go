@@ -89,7 +89,12 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 			prepared.cancelFrom("operation_lifecycle")
 		}
 	}
-	active := &activeOperation{identity: identity, ctx: operationCtx, cancel: cancel}
+	active := &activeOperation{
+		identity:             identity,
+		ctx:                  operationCtx,
+		cancel:               cancel,
+		runtimeFailureDetail: d.runtimeFailureDetail.Load(),
+	}
 	emitEvent := d.operationEventEmitter(command, identity, active)
 	if spec.OperationKind == "run.start" {
 		// Only run.start rewrites the per-run CLI files, after the Context
@@ -141,14 +146,19 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	// and the Gateway's re-sent start replays the accepted event.
 	acceptedRevision := d.authorityRevision
 	// Capture the welcomed feature flags before returning to the connection loop
-	// so a transient stream drop during gateway remount cannot downgrade an
-	// already-accepted Operation.
-	modelGatewayUnavailable := d.modelGatewayUnavailable.Load()
-	operationBackgroundWait := d.operationBackgroundWait.Load()
+	// so a transient stream drop during gateway remount or local-model loading
+	// cannot downgrade an already-accepted Operation.
+	features := acceptedOperationFeatures{
+		modelGatewayUnavailable: d.modelGatewayUnavailable.Load(),
+		operationBackgroundWait: d.operationBackgroundWait.Load(),
+		localModelLoadingStatus: d.localModelLoadingStatus.Load(),
+		localModelUnavailable:   d.localModelUnavailable.Load(),
+		localModelNoRoom:        d.localModelNoRoom.Load(),
+	}
 	d.operationWG.Add(1)
 	go func() {
 		defer d.operationWG.Done()
-		d.startAcceptedOperation(operationCtx, command, spec, prepared, acceptedRevision, modelGatewayUnavailable, operationBackgroundWait, emitEvent, cancel)
+		d.startAcceptedOperation(operationCtx, command, spec, prepared, acceptedRevision, features, emitEvent, cancel)
 	}()
 	return acceptanceSendErr
 }

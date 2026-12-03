@@ -1592,6 +1592,60 @@ describe("TeamHub Context Runtime state", () => {
     }
   });
 
+  it("downgrades local_model_no_room to local_model_unavailable when an older TeamHub rejects it with HTTP 400", async () => {
+    const seenTerminals: unknown[] = [];
+    const finishRun = vi.fn<TeamHubRuntimeStateClient["finishRun"]>(
+      async (body) => {
+        seenTerminals.push(body.terminal);
+        if (seenTerminals.length === 1) {
+          throw new TeamHubRuntimeStateError(
+            400,
+            "unknown failure code",
+            "INVALID_REQUEST",
+          );
+        }
+        return { run: terminalRun("failed") };
+      },
+    );
+    const { state } = await terminalFixture({ finishRun });
+    try {
+      await state.finishLocalRun("run-1", {
+        type: "failed",
+        error: "local model could not be loaded",
+        failure: {
+          code: "local_model_no_room",
+          runtime_type: "pi",
+          detail:
+            "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+        },
+      });
+      expect(seenTerminals).toEqual([
+        {
+          type: "failed",
+          error: "local model could not be loaded",
+          failure: {
+            code: "local_model_no_room",
+            runtime_type: "pi",
+            detail:
+              "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+          },
+        },
+        {
+          type: "failed",
+          error: "local model could not be loaded",
+          failure: {
+            code: "local_model_unavailable",
+            runtime_type: "pi",
+            detail:
+              "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+          },
+        },
+      ]);
+    } finally {
+      await state.close();
+    }
+  });
+
   it("reads Local Run reply delivery status from TeamHub", async () => {
     const getRunReplyStatus = vi.fn<
       TeamHubRuntimeStateClient["getRunReplyStatus"]

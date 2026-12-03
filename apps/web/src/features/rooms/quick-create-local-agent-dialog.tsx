@@ -26,13 +26,12 @@ import { LocalRuntimeAuthenticationGuidance } from "@/features/local-computer/lo
 import { LocalRuntimeInstallGuidance } from "@/features/local-computer/local-runtime-install-guidance";
 import { LocalRuntimeUpdateGuidance } from "@/features/local-computer/local-runtime-update-guidance";
 import {
-  classifyPiLocalModelsState,
   piAuthRequiredStatusMessage,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import { ServerConnection } from "@/features/local-computer/server-connection";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import { localModelsMessages } from "@/features/local-models/local-models.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubAgentReasoningEffort,
@@ -47,19 +46,20 @@ import {
 } from "./quick-create-general-agent-page";
 import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
+import {
+  LocalModelOptionStatus,
+  PiLocalModelStatusPanel,
+} from "./members/pi-local-model-panel";
+import { findLocalModelByPiModel } from "./members/pi-local-model-readiness";
 import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
-  ModelStandbyBadge,
   SettingSelect,
-  standbyPiModelIds,
   StatusDot,
 } from "./members/runtime-setting-rows";
-import {
-  normalizeLocalPiModel,
-  reasoningEffortLabel,
-} from "./members/use-agent-model-selection";
+import { reasoningEffortLabel } from "./members/use-agent-model-selection";
+import { usePiLocalModelSelection } from "./members/use-pi-local-model-selection";
 
 const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   claude: "Claude Code",
@@ -137,11 +137,7 @@ export function QuickCreateLocalAgentDialog({
   );
   const selectedComputer = placement.computer;
   const selectedRuntime = placement.runtime;
-  const modelOptions = placement.models;
-  const selectedModel = placement.model;
-  const selectedEffort = placement.effort;
   const selectedComputerId = selectedComputer?.computer_id ?? "";
-  const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
   const pending =
     computers.isPending ||
     (!computers.isFetchedAfterMount && computers.isFetching);
@@ -175,32 +171,74 @@ export function QuickCreateLocalAgentDialog({
     : selectedRuntime?.status === "authentication_required"
       ? selectedRuntime
       : undefined;
-  const localModels = useQuery({
-    ...localModelsQueryOptions(client, tenantId, selectedComputerId),
-    // The Runtime list words Pi's status from its local models, and the Pi
-    // Model picker marks downloaded unloaded models as Standby.
-    enabled: Boolean(
-      !setupOpen &&
-      selectedComputerId &&
-      (selectedRuntime?.type === "pi" ||
-        selectedComputer?.runtimes.some(
-          (runtime) =>
-            runtime.type === "pi" &&
-            runtime.status === "authentication_required",
-        )),
+  const isPi = selectedRuntime?.type === "pi";
+  const piAuthRequiredOnComputer = Boolean(
+    selectedComputer?.runtimes.some(
+      (runtime) =>
+        runtime.type === "pi" && runtime.status === "authentication_required",
     ),
+  );
+  const pickSelectedModel = (
+    options: readonly (typeof placement.models)[number][],
+  ) =>
+    isPi
+      ? (options.find((model) => model.id === modelId) ??
+        options.find((model) => model.is_default) ??
+        options[0])
+      : placement.model;
+  const piLocalModel = usePiLocalModelSelection<
+    (typeof placement.models)[number],
+    LocalAgentTarget
+  >({
+    actionEnabled: Boolean(selectedComputer && selectedRuntime),
+    client,
+    computerId: selectedComputerId,
+    computerOnline: selectedComputer?.status !== "offline",
+    isPi,
+    models: placement.models,
+    onLoadSuccess: setTarget,
+    queryEnabled: !setupOpen && (isPi || piAuthRequiredOnComputer),
+    resolveSelectedModelId: (sortedModels) =>
+      pickSelectedModel(sortedModels)?.id,
+    tenantId,
   });
-  const piModelsState = classifyPiLocalModelsState(localModels.data);
-  const standbyModels =
-    selectedRuntime?.type === "pi"
-      ? standbyPiModelIds(localModels.data)
-      : undefined;
+  const modelOptions = piLocalModel.modelOptions;
+  const selectedModel = pickSelectedModel(modelOptions);
+  const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
+  const selectedEffort = isPi
+    ? effort && allowedEfforts.includes(effort)
+      ? effort
+      : selectedModel?.default_reasoning_effort &&
+          allowedEfforts.includes(selectedModel.default_reasoning_effort)
+        ? selectedModel.default_reasoning_effort
+        : allowedEfforts[0]
+    : placement.effort;
+  const createLabel =
+    piLocalModel.actionState.kind === "load"
+      ? t(createAgentMessages.loadAndCreate)
+      : piLocalModel.actionState.kind === "make_room"
+        ? t(createAgentMessages.unloadAndCreate)
+        : t(createAgentMessages.create);
 
   function selectComputer(value: string) {
+    piLocalModel.clearFeedback();
     setComputerId(value);
     setRuntimeType(undefined);
     setModelId("");
     setEffort(undefined);
+  }
+
+  function buildNextTarget(): LocalAgentTarget | undefined {
+    if (!selectedComputer || !selectedRuntime || !selectedModel) {
+      return undefined;
+    }
+    return {
+      computerId: selectedComputer.computer_id,
+      workspaceGrantId: selectedComputer.workspace_grants[0]!.grant_id,
+      runtimeType: selectedRuntime.type,
+      model: selectedModel.id,
+      reasoningEffort: selectedEffort,
+    };
   }
 
   // Where the downloaded models of the selected Computer are managed.
@@ -233,13 +271,16 @@ export function QuickCreateLocalAgentDialog({
 
   return (
     <ModalDialog
-      onClose={onClose}
+      onClose={() => {
+        if (!piLocalModel.isLoadPending) onClose();
+      }}
       size="md"
       title={t(createAgentMessages.title)}
       footer={
         !pending ? (
           <>
             <Button
+              disabled={piLocalModel.isLoadPending}
               onClick={connection ? () => setConnection(undefined) : onClose}
             >
               {t(
@@ -261,26 +302,46 @@ export function QuickCreateLocalAgentDialog({
                 {t(createAgentMessages.useThisComputer)}
               </Button>
             ) : !setupOpen ? (
-              <Button
-                tone="primary"
-                disabled={
-                  !selectedComputer || !selectedRuntime || !selectedModel
-                }
-                onClick={() => {
-                  if (!selectedComputer || !selectedRuntime || !selectedModel)
-                    return;
-                  setTarget({
-                    computerId: selectedComputer.computer_id,
-                    workspaceGrantId:
-                      selectedComputer.workspace_grants[0]!.grant_id,
-                    runtimeType: selectedRuntime.type,
-                    model: selectedModel.id,
-                    reasoningEffort: selectedEffort,
-                  });
-                }}
-              >
-                {t(createAgentMessages.create)}
-              </Button>
+              <>
+                {piLocalModel.allowForceLoad &&
+                selectedComputer &&
+                selectedRuntime &&
+                selectedModel ? (
+                  <Button
+                    disabled={piLocalModel.isLoadPending}
+                    onClick={() => {
+                      const nextTarget = buildNextTarget();
+                      if (!nextTarget) return;
+                      piLocalModel.submitLoad(nextTarget, { force: true });
+                    }}
+                    tone="secondary"
+                  >
+                    {t(localModelsMessages.actionLoadAnyway)}
+                  </Button>
+                ) : null}
+                <Button
+                  tone="primary"
+                  loading={piLocalModel.isLoadPending}
+                  disabled={
+                    !selectedComputer ||
+                    !selectedRuntime ||
+                    !selectedModel ||
+                    piLocalModel.isLoadPending ||
+                    (piLocalModel.actionState.kind === "make_room" &&
+                      !piLocalModel.makeRoomEnough)
+                  }
+                  onClick={() => {
+                    const nextTarget = buildNextTarget();
+                    if (!nextTarget) return;
+                    if (piLocalModel.submitLoad(nextTarget)) {
+                      return;
+                    }
+                    setTarget(nextTarget);
+                  }}
+                >
+                  {createLabel}
+                </Button>
+              </>
             ) : null}
           </>
         ) : undefined
@@ -339,6 +400,7 @@ export function QuickCreateLocalAgentDialog({
           <>
             <SettingSelect
               aria-label={t(createAgentMessages.computer)}
+              disabled={piLocalModel.isLoadPending}
               label={t(createAgentMessages.computer)}
               onValueChange={selectComputer}
               placeholder={t(createAgentMessages.selectComputer)}
@@ -366,7 +428,8 @@ export function QuickCreateLocalAgentDialog({
               // Starts where the value's text does.
               <p className="pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs">
                 <button
-                  className="inline-flex items-center gap-1 rounded-sm text-app-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex items-center gap-1 rounded-sm text-app-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                  disabled={piLocalModel.isLoadPending}
                   onClick={() =>
                     setConnection({
                       knownIds: new Set(
@@ -387,9 +450,13 @@ export function QuickCreateLocalAgentDialog({
               <>
                 <SettingSelect
                   aria-label={t(createAgentMessages.runtime)}
-                  disabled={!selectedComputer.runtimes.length}
+                  disabled={
+                    !selectedComputer.runtimes.length ||
+                    piLocalModel.isLoadPending
+                  }
                   label={t(createAgentMessages.runtime)}
                   onValueChange={(value) => {
+                    piLocalModel.clearFeedback();
                     setRuntimeType(value as TeamHubLocalRuntimeType);
                     setModelId("");
                     setEffort(undefined);
@@ -419,7 +486,9 @@ export function QuickCreateLocalAgentDialog({
                             {t(
                               runtime.type === "pi" &&
                                 runtime.status === "authentication_required"
-                                ? piAuthRequiredStatusMessage(piModelsState)
+                                ? piAuthRequiredStatusMessage(
+                                    piLocalModel.piModelsState,
+                                  )
                                 : runtimeStatusLabels[runtime.status],
                             )}
                           </>
@@ -430,9 +499,10 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 <SettingSelect
                   aria-label={t(createAgentMessages.model)}
-                  disabled={!modelOptions.length}
+                  disabled={!modelOptions.length || piLocalModel.isLoadPending}
                   label={t(createAgentMessages.model)}
                   onValueChange={(value) => {
+                    piLocalModel.clearFeedback();
                     setModelId(value);
                     setEffort(undefined);
                   }}
@@ -441,15 +511,31 @@ export function QuickCreateLocalAgentDialog({
                 >
                   {modelOptions.map((model) => {
                     const label = runtimeModelLabel(model, t);
-                    const isStandby = Boolean(
-                      standbyModels?.has(normalizeLocalPiModel(model.id)),
+                    const localEntry = findLocalModelByPiModel(
+                      piLocalModel.optionReadinessByPiModel,
+                      model.id,
                     );
                     return (
-                      <SelectItem key={model.id} value={model.id}>
-                        {isStandby ? (
+                      <SelectItem
+                        key={model.id}
+                        triggerLabel={
+                          localEntry ? (
+                            <ChoiceLabel
+                              name={label}
+                              status={
+                                <LocalModelOptionStatus entry={localEntry} />
+                              }
+                            />
+                          ) : undefined
+                        }
+                        value={model.id}
+                      >
+                        {localEntry ? (
                           <ChoiceLabel
                             name={label}
-                            status={<ModelStandbyBadge />}
+                            status={
+                              <LocalModelOptionStatus entry={localEntry} />
+                            }
                           />
                         ) : (
                           label
@@ -468,7 +554,9 @@ export function QuickCreateLocalAgentDialog({
                 ) : null}
                 <SettingSelect
                   aria-label={t(createAgentMessages.thinkingEffort)}
-                  disabled={!allowedEfforts.length}
+                  disabled={
+                    !allowedEfforts.length || piLocalModel.isLoadPending
+                  }
                   label={t(createAgentMessages.thinkingEffort)}
                   onValueChange={(value) => setEffort(value)}
                   placeholder={t(createAgentMessages.effortNotSupported)}
@@ -480,6 +568,16 @@ export function QuickCreateLocalAgentDialog({
                     </SelectItem>
                   ))}
                 </SettingSelect>
+                {selectedRuntime?.type === "pi" ? (
+                  <div className="px-2.5 pt-1 empty:hidden">
+                    <PiLocalModelStatusPanel
+                      {...piLocalModel.panelProps}
+                      computerName={selectedComputer.display_name}
+                      disabled={piLocalModel.isLoadPending}
+                      modelsLink={modelsLink}
+                    />
+                  </div>
+                ) : null}
                 {!selectedModel && !loginRuntime ? (
                   selectedComputer &&
                   selectedRuntime?.status === "incompatible" ? (
@@ -551,9 +649,9 @@ export function QuickCreateLocalAgentDialog({
             <PiRuntimeSetupGuidance
               computer={loginComputer}
               computerName={loginComputer.display_name}
-              isLoadingModels={localModels.isLoading}
+              isLoadingModels={piLocalModel.isLoadingLocalModels}
               modelsLink={modelsLink}
-              state={piModelsState}
+              state={piLocalModel.piModelsState}
             />
           ) : (
             <div className="text-xs text-app-muted" role="status">

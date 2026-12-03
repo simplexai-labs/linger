@@ -5,7 +5,13 @@ import { localComputersQueryKey } from "@/features/local-computer/local-computer
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
+import {
+  localModelsQueryKey,
+  tenantLocalModelsQueryKey,
+} from "./local-models-query-keys";
 import { modelSourceQueryKey } from "./model-source-queries";
+
+export { localModelsQueryKey, tenantLocalModelsQueryKey };
 
 type Schemas = components["schemas"];
 export type LocalModelsView = Schemas["LocalModelsView"];
@@ -23,15 +29,6 @@ const localModelsPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models";
 const localModelActionPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions";
-
-/** Every Computer's local-models view of a Tenant: the prefix a computers hint refreshes. */
-export function tenantLocalModelsQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "local-models"] as const;
-}
-
-export function localModelsQueryKey(tenantId: string, computerId: string) {
-  return [...tenantLocalModelsQueryKey(tenantId), computerId] as const;
-}
 
 /** Invalidates the Computer's inventory, library, and model-source queries after an offline refusal. */
 export function invalidateOfflineComputer(
@@ -57,7 +54,7 @@ export function invalidateOfflineComputer(
  * with the Computer ID refreshes it while a download or load runs.
  */
 export function localModelsQueryOptions(
-  client: TeamHubClient,
+  client: Pick<TeamHubClient, "api">,
   tenantId: string,
   computerId: string,
 ) {
@@ -86,7 +83,7 @@ export function localModelsRefreshMutationKey(
 
 /** Asks the Computer to recheck free memory and report a fresh snapshot. */
 export function refreshLocalComputerModels(
-  client: TeamHubClient,
+  client: Pick<TeamHubClient, "api">,
   tenantId: string,
   computerId: string,
 ) {
@@ -114,7 +111,7 @@ export interface LocalModelActionInput {
 
 /** Asks the Computer to start an action; the outcome arrives as a new snapshot. */
 export function actOnLocalComputerModel(
-  client: TeamHubClient,
+  client: Pick<TeamHubClient, "api">,
   tenantId: string,
   computerId: string,
   { action, force, modelId, unloadFirst }: LocalModelActionInput,

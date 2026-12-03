@@ -7,7 +7,10 @@ import type { LocalModelsView } from "@/features/local-models/local-models-queri
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 
 import { type LocalComputer, resolveModelOnRuntime } from "./agent-move-target";
-import { standbyPiModelIds } from "./runtime-setting-rows";
+import {
+  findLocalModelByPiModel,
+  indexLocalModelsByPiModel,
+} from "./pi-local-model-index";
 import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
@@ -53,34 +56,49 @@ describe("normalizeLocalPiModel", () => {
     expect(normalizeLocalPiModel(undefined)).toBeUndefined();
   });
 
-  it("normalizes standbyPiModelIds across legacy and direct-Pi prefixes", () => {
+  it("normalizes indexLocalModelsByPiModel lookups across legacy and direct-Pi prefixes", () => {
     const view = {
       available: true,
       models: [
         {
           model: {
+            availability: { downloadable: true },
             pi_model: "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
             state: "idle",
           },
+          used_by: [],
         },
         {
           model: {
+            availability: { downloadable: true },
             pi_model: "localmodels-lib-loaded/Loaded",
             state: "loaded",
           },
+          used_by: [],
         },
       ],
     } as unknown as LocalModelsView;
-    const standby = standbyPiModelIds(view);
-    expect(standby.has("localmodels-lib-qwen3-4b/Qwen3-4B")).toBe(true);
+    const byPiModel = indexLocalModelsByPiModel(view);
     expect(
-      standby.has(
-        normalizeLocalPiModel(
-          "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
-        ),
-      ),
-    ).toBe(true);
-    expect(standby.has("localmodels-lib-loaded/Loaded")).toBe(false);
+      findLocalModelByPiModel(byPiModel, "localmodels-lib-qwen3-4b/Qwen3-4B")
+        ?.status,
+    ).toBe("idle");
+    expect(
+      findLocalModelByPiModel(
+        byPiModel,
+        "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+      )?.status,
+    ).toBe("idle");
+    expect(
+      findLocalModelByPiModel(byPiModel, "localmodels-lib-loaded/Loaded")
+        ?.status,
+    ).toBe("loaded");
+    expect(
+      findLocalModelByPiModel(
+        byPiModel,
+        "localmodels-library/localmodels-lib-loaded/Loaded",
+      )?.status,
+    ).toBe("loaded");
   });
 });
 

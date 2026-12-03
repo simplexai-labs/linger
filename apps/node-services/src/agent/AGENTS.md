@@ -187,21 +187,25 @@ take precedence.
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects
   unknown envelope fields and closes the connection; Runs on older Computers
   rely on `RunLoop`'s post-hoc reply check (`reply_not_sent` / `reply_undelivered`).
-- `local_model_unavailable`, `model_gateway_unavailable`, and
-  `runtime_failure_detail` in `runner.welcome`'s `service_features` go to every
-  Computer that receives the field: the Go Daemon decodes the list as strings
-  and ignores a value it does not know. A Daemon that sees
-  `local_model_unavailable` reports a Pi Run whose local model it could not load
-  with that failure code (otherwise falling back to `model_unavailable`); one
-  that sees `model_gateway_unavailable` reports a Run whose local model gateway
-  it could not start or reach with `model_gateway_unavailable` (otherwise
-  falling back to `execution_failed`); one that sees `runtime_failure_detail`
-  attaches a redacted, bounded single-line `detail` to
-  `operation.failed.error.failure` (otherwise omitting it). For older TeamHub
-  releases that reject `terminal.failure.detail` with HTTP 400,
-  `ContextRuntimeState.finishLocalRun` drops `detail` and retries once.
-  TeamHub must accept each code before an Agent Service announcing the feature
-  reaches it.
+- `local_model_unavailable`, `local_model_no_room`, `model_gateway_unavailable`,
+  and `runtime_failure_detail` in `runner.welcome`'s `service_features` go to
+  every Computer that receives the field: the Go Daemon decodes the list as
+  strings and ignores a value it does not know. A Daemon that sees
+  `local_model_no_room` reports a Pi Run whose local model load was refused for
+  insufficient memory (`LOAD_NO_ROOM`) with `local_model_no_room` (otherwise
+  falling back to `local_model_unavailable` or `model_unavailable`); one that
+  sees `local_model_unavailable` reports any other Pi Run whose local model it
+  could not load with that failure code (otherwise falling back to
+  `model_unavailable`); one that sees `model_gateway_unavailable` reports a Run
+  whose local model gateway it could not start or reach with
+  `model_gateway_unavailable` (otherwise falling back to `execution_failed`);
+  one that sees `runtime_failure_detail` attaches a redacted, bounded
+  single-line `detail` to `operation.failed.error.failure` (otherwise omitting
+  it). For older TeamHub releases that reject `local_model_no_room` or
+  `terminal.failure.detail` with HTTP 400, `ContextRuntimeState.finishLocalRun`
+  downgrades `local_model_no_room` to `local_model_unavailable` or drops
+  `detail` and retries. TeamHub must accept each code before an Agent Service
+  announcing the feature reaches it.
 - Extended local-model diagnostics and debug metadata (`local_models_diagnostics`
   in `runner.welcome`'s `service_features`) are advertised only to Computer
   0.58.0 or later (`FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION`), the
@@ -316,8 +320,9 @@ take precedence.
   call `RunnerGateway.ensureLocalModelLoaded()` (`DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS`,
   10 minutes matching Daemon `defaultEnsureLoadTimeout`) before resolving
   `instructionTier` so standby local Pi models load and report their real
-  posture before prompts are rendered (raising `LocalModelUnavailableError` /
-  `local_model_unavailable` if loading fails), while background, presence, and
+  posture before prompts are rendered (raising `LocalModelUnavailableError` with
+  `local_model_no_room` when `LOAD_NO_ROOM` is reported on refusal or snapshot
+  failure, else `local_model_unavailable` if loading fails), while background, presence, and
   empty restore activations skip model wake. `ensureLocalModelLoaded()` retries
   downloaded `"failed"` rows (failing fast only on `absent`, `downloading`, and
   stopped-download error codes `DOWNLOAD_FAILED`, `NETWORK_UNAVAILABLE`,

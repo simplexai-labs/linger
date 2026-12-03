@@ -47,10 +47,18 @@ func (d *Daemon) openOperationMCP(ctx context.Context, spec provider.OperationSp
 	return proxies, nil
 }
 
+type acceptedOperationFeatures struct {
+	modelGatewayUnavailable bool
+	operationBackgroundWait bool
+	localModelLoadingStatus bool
+	localModelUnavailable   bool
+	localModelNoRoom        bool
+}
+
 // An accepted Operation owns its preparation and Context slot even before the
 // provider starts. MCP preparation runs here, off the admission lock, so a slow
 // tool catalog cannot delay accepted or other Contexts' admissions.
-func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Command, spec provider.OperationSpec, prepared *preparedOperation, acceptedRevision uint64, modelGatewayUnavailable, operationBackgroundWait bool, emit func(context.Context, protocol.Event) error, cancel context.CancelFunc) {
+func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Command, spec provider.OperationSpec, prepared *preparedOperation, acceptedRevision uint64, features acceptedOperationFeatures, emit func(context.Context, protocol.Event) error, cancel context.CancelFunc) {
 	// A compaction of this Context holds its process. It is canceled now, so
 	// its retirement overlaps MCP preparation, and awaited before the start.
 	compactions := d.cancelSessionCompacts(sessionCompactForContext(command.ExecutionContextKey), "run_start")
@@ -62,16 +70,17 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 	}
 	var gatewayMs, localModelMs, compactWaitMs, providerJoinMs, startMs int64
 	var failureCode string
+	var publicDetail string
 	var modelLoadFailed bool
 	if err == nil {
 		// Off the admission lock: a gateway that must be mounted again
 		// probes the endpoint first.
 		gatewayStartedAt := time.Now()
-		failureCode, err = d.ensureModelGateway(ctx, spec.Provider, spec.Model, modelGatewayUnavailable)
+		failureCode, err = d.ensureModelGateway(ctx, spec.Provider, spec.Model, features.modelGatewayUnavailable)
 		gatewayMs = time.Since(gatewayStartedAt).Milliseconds()
 	}
 	if err == nil {
-		if d.localModelLoadingStatus.Load() && d.willLoadLocalModel(spec.Provider, spec.Model) {
+		if features.localModelLoadingStatus && d.willLoadLocalModel(spec.Provider, spec.Model) {
 			_ = emit(ctx, protocol.Event{
 				Type:    protocol.EventOperationEvent,
 				SentAt:  time.Now().UTC(),
@@ -79,8 +88,11 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			})
 		}
 		localModelStartedAt := time.Now()
-		failureCode, err = d.ensureLocalModel(ctx, spec.Provider, spec.Model)
+		failureCode, err = d.ensureLocalModelWithFeatures(ctx, spec.Provider, spec.Model, features.localModelUnavailable, features.localModelNoRoom)
 		modelLoadFailed = err != nil && failureCode != ""
+		if modelLoadFailed {
+			publicDetail = err.Error()
+		}
 		localModelMs = time.Since(localModelStartedAt).Milliseconds()
 		if err == nil {
 			releaseLocalModel := d.acquireLocalModelUse(spec.Provider, spec.Model)
@@ -169,7 +181,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 				spec.ResolveComputerTarget = proxies.ResolveComputerTarget
 			}
 			spec.RegisterToolReviewer = proxies.RegisterToolReviewer
-			spec.SupportsBackgroundWait = operationBackgroundWait
+			spec.SupportsBackgroundWait = features.operationBackgroundWait
 			startedAt := time.Now()
 			execution, err = d.executor.Start(ctx, spec, emit)
 			startMs = time.Since(startedAt).Milliseconds()
@@ -190,7 +202,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 	logTiming("failed")
 	err = errors.Join(err, proxies.Close())
 	d.finishOperation(ctx, command, spec, provider.Result{
-		Status: "failed", Error: err.Error(), FailureCode: failureCode, ModelLoadFailed: modelLoadFailed,
+		Status: "failed", Error: err.Error(), FailureCode: failureCode, PublicDetail: publicDetail, ModelLoadFailed: modelLoadFailed,
 		CleanupUnconfirmed: errors.Is(err, provider.ErrPreparationCleanupUnconfirmed) || errors.Is(err, mcpproxy.ErrCleanupUnconfirmed),
 	})
 }

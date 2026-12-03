@@ -19,6 +19,7 @@ func TestTerminalRuntimeFailure(t *testing.T) {
 		{"model refused for the account", `{"type":"failed","failure":{"code":"model_unavailable","runtime_type":"codex","runtime_version":"0.153.4"}}`, true},
 		{"Computer does not offer the model", `{"type":"failed","error":"Local Computer model is unavailable","failure":{"code":"model_not_offered","runtime_type":"codex"}}`, true},
 		{"Computer could not load the local model", `{"type":"failed","failure":{"code":"local_model_unavailable","runtime_type":"pi"}}`, true},
+		{"Computer had no room to load the local model", `{"type":"failed","failure":{"code":"local_model_no_room","runtime_type":"pi"}}`, true},
 		{"Computer could not start the local model gateway", `{"type":"failed","failure":{"code":"model_gateway_unavailable","runtime_type":"codex"}}`, true},
 		{"redacted diagnostic detail", `{"type":"failed","failure":{"code":"execution_failed","runtime_type":"antigravity","runtime_version":"1.5.16","detail":"FAILED_PRECONDITION (code 400): User location is not supported for the API use."}}`, true},
 		{"blank detail rejected", `{"type":"failed","failure":{"code":"execution_failed","runtime_type":"antigravity","detail":"   "}}`, false},

@@ -213,6 +213,7 @@ describe("Runner Gateway local models", () => {
         "local_voice_asr",
         "local_voice_tts",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -241,6 +242,7 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -268,6 +270,7 @@ describe("Runner Gateway local models", () => {
         "local_models_engine",
         "local_models_concurrency_probe",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -295,6 +298,7 @@ describe("Runner Gateway local models", () => {
         "local_models_engine",
         "local_models_concurrency_probe",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -321,6 +325,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -347,6 +352,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -373,6 +379,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_outcomes",
         "local_models_engine",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -398,6 +405,7 @@ describe("Runner Gateway local models", () => {
         "local_models_diagnostics",
         "model_invoke_outcomes",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -422,6 +430,7 @@ describe("Runner Gateway local models", () => {
         "byok_endpoint",
         "local_models_diagnostics",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -446,6 +455,7 @@ describe("Runner Gateway local models", () => {
         "byok_endpoint",
         "local_models_diagnostics",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -469,6 +479,7 @@ describe("Runner Gateway local models", () => {
         "local_models",
         "byok_endpoint",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -492,6 +503,7 @@ describe("Runner Gateway local models", () => {
         "local_models",
         "byok_endpoint",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -514,6 +526,7 @@ describe("Runner Gateway local models", () => {
       [
         "local_models",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -536,6 +549,7 @@ describe("Runner Gateway local models", () => {
       [
         "local_models",
         "local_model_unavailable",
+        "local_model_no_room",
         "model_gateway_unavailable",
         "local_models_external_holders",
         "local_models_storage",
@@ -1345,6 +1359,51 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     }
   });
 
+  it("accepts an operation.failed frame carrying local_model_no_room", () => {
+    const parsed = parseDaemonToAgentEnvelope({
+      type: "operation.failed",
+      protocol_version: "2",
+      host_access: "trusted",
+      runner_id: target.computerId,
+      tenant_id: target.tenantId,
+      agent_id: "agent-1",
+      registration_id: "reg-1",
+      assignment_revision: 1,
+      operation_id: "op-1",
+      connection_epoch: 1,
+      runner_revision: 1,
+      generation: 1,
+      execution_lease_id: "lease-1",
+      workspace_grant_id: "grant-1",
+      runtime_type: "pi",
+      execution_context_key: "context-1",
+      runtime_instance_id: "runtime-1",
+      context_view_ref: { view_digest: "a".repeat(64) },
+      seq: 1,
+      stage: "runtime_execution",
+      error: {
+        code: "RUNTIME_EXECUTION_FAILED",
+        message: "Runtime execution failed",
+        retryable: false,
+        failure: {
+          code: "local_model_no_room",
+          runtime_type: "pi",
+          detail:
+            "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+        },
+      },
+    });
+    expect(parsed.type).toBe("operation.failed");
+    if (parsed.type === "operation.failed") {
+      expect(parsed.error.failure).toEqual({
+        code: "local_model_no_room",
+        runtime_type: "pi",
+        detail:
+          "local model qwen3-4b:Q4_K_M could not be loaded on this Computer (LOAD_NO_ROOM)",
+      });
+    }
+  });
+
   it("advertises admission v2 and loading status features and gates force load by Computer version", async () => {
     const modern = await connect(undefined, "0.70.0");
     const modernWelcome = modern.sent.find(
@@ -1673,6 +1732,31 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     );
     await expect(refusedPromise).rejects.toMatchObject({
       name: "LocalModelUnavailableError",
+      failure: { code: "local_model_no_room", runtime_type: "pi" },
+    });
+
+    const nonRoomRefusedPromise = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const nonRoomRefusedCmd = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(nonRoomRefusedCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "refused",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+        refusal: {
+          code: "MEMORY_INSUFFICIENT",
+          detail: "model exceeds host memory",
+        },
+      }),
+    );
+    await expect(nonRoomRefusedPromise).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
       failure: { code: "local_model_unavailable", runtime_type: "pi" },
     });
 
@@ -1810,10 +1894,63 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     await expect(retryFailed).rejects.toMatchObject({
       name: "LocalModelUnavailableError",
       message: expect.stringContaining("OUT_OF_MEMORY"),
+      failure: { code: "local_model_unavailable", runtime_type: "pi" },
+    });
+
+    // Fail with local_model_no_room when a loading snapshot transitions to failed with LOAD_NO_ROOM.
+    await pushState(11, "idle");
+    const loadingNoRoomFailed = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd3b = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd3b),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(12, "loading");
+    await pushState(13, "failed", "LOAD_NO_ROOM");
+    await expect(loadingNoRoomFailed).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      message: expect.stringContaining("LOAD_NO_ROOM"),
+      failure: { code: "local_model_no_room", runtime_type: "pi" },
+    });
+
+    // Fail with local_model_no_room when a loading snapshot returns to idle carrying LOAD_NO_ROOM.
+    await pushState(14, "idle");
+    const loadingNoRoomIdle = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd3c = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd3c),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(15, "loading");
+    await pushState(16, "idle", "LOAD_NO_ROOM");
+    await expect(loadingNoRoomIdle).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      message: expect.stringContaining("LOAD_NO_ROOM"),
+      failure: { code: "local_model_no_room", runtime_type: "pi" },
     });
 
     // Fail if a newer revision reports failed directly without an intermediate loading snapshot.
-    await pushState(11, "failed", "LOAD_NO_ROOM");
+    await pushState(17, "failed", "LOAD_NO_ROOM");
     const directFailed = gateway.ensureLocalModelLoaded({
       computerId: target.computerId,
       piModel,
@@ -1830,22 +1967,47 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
         model_id: "qwen3-4b:Q4_K_M",
       }),
     );
-    await pushState(12, "failed", "MEMORY_INSUFFICIENT");
+    await pushState(18, "failed", "MEMORY_INSUFFICIENT");
     await expect(directFailed).rejects.toMatchObject({
       name: "LocalModelUnavailableError",
       message: expect.stringContaining("MEMORY_INSUFFICIENT"),
+      failure: { code: "local_model_unavailable", runtime_type: "pi" },
+    });
+
+    // Direct transition to failed(LOAD_NO_ROOM) on a newer revision propagates local_model_no_room.
+    const directNoRoomFailed = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd4b = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd4b),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(19, "failed", "LOAD_NO_ROOM");
+    await expect(directNoRoomFailed).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      message: expect.stringContaining("LOAD_NO_ROOM"),
+      failure: { code: "local_model_no_room", runtime_type: "pi" },
     });
 
     // Unrelated snapshot revision bumps carrying the same unchanged failed row
     // before loading starts must not prematurely abort the retry.
-    await pushState(13, "failed", "LOAD_NO_ROOM");
+    await pushState(20, "failed", "LOAD_NO_ROOM");
     const unrelatedBumpRetry = gateway.ensureLocalModelLoaded({
       computerId: target.computerId,
       piModel,
       signal: new AbortController().signal,
     });
     const cmd5 = await command();
-    await pushState(14, "failed", "LOAD_NO_ROOM");
+    await pushState(21, "failed", "LOAD_NO_ROOM");
     await connection.receive(
       parseDaemonToAgentEnvelope({
         ...identityOf(cmd5),
@@ -1856,9 +2018,9 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
         model_id: "qwen3-4b:Q4_K_M",
       }),
     );
-    await pushState(15, "failed", "LOAD_NO_ROOM");
-    await pushState(16, "loading");
-    await pushState(17, "loaded");
+    await pushState(22, "failed", "LOAD_NO_ROOM");
+    await pushState(23, "loading");
+    await pushState(24, "loaded");
     await expect(unrelatedBumpRetry).resolves.toBe(true);
   });
 

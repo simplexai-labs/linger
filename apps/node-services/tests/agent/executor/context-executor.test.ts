@@ -2726,6 +2726,41 @@ describe("ContextExecutor preflight before activation", () => {
     await harness.executor.stop();
   });
 
+  it("fails queued Runs with local_model_no_room when preflight fails due to LOAD_NO_ROOM", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      preflight: async () => {
+        throw new LocalModelUnavailableError(
+          "pi",
+          "Local model load refused (LOAD_NO_ROOM): not enough free memory",
+          "local_model_no_room",
+        );
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      message("no-room", "hello"),
+    ]);
+
+    await expect(harness.executor.start()).rejects.toBeInstanceOf(
+      LocalModelUnavailableError,
+    );
+    expect(harness.activations).toHaveLength(0);
+    expect(harness.state().getLocalRun(runId)).toMatchObject({
+      status: "failed",
+      terminal: {
+        type: "failed",
+        failure: {
+          code: "local_model_no_room",
+          runtime_type: "pi",
+          detail:
+            "Local model load refused (LOAD_NO_ROOM): not enough free memory",
+        },
+      },
+    });
+    await harness.executor.stop();
+  });
+
   it("recycles with wakeLocalModel=true when prepareNextRun detects an instruction tier change", async () => {
     let tierChanged = false;
     const harness = await createLifecycleHarness({

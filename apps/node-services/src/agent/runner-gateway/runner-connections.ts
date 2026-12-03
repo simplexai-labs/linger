@@ -548,6 +548,7 @@ export class RunnerConnections {
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
+              "local_model_no_room",
               "model_gateway_unavailable",
               "local_models_external_holders",
               "local_models_storage",

@@ -64,6 +64,12 @@ const serviceFeatureLocalModelsStorage = "local_models_storage"
 // model_unavailable to it instead.
 const serviceFeatureLocalModelUnavailable = "local_model_unavailable"
 
+// serviceFeatureLocalModelNoRoom in runner.welcome's service_features says the
+// Agent Service accepts the local_model_no_room Run failure code when loading a
+// Pi local model is refused for insufficient memory (LOAD_NO_ROOM). An older
+// service downgrades to local_model_unavailable or model_unavailable.
+const serviceFeatureLocalModelNoRoom = "local_model_no_room"
+
 // serviceFeatureModelGatewayUnavailable in runner.welcome's service_features
 // says the Agent Service accepts the model_gateway_unavailable Run failure
 // code. An older service rejects the frame, so the Daemon reports
@@ -203,6 +209,10 @@ func (d *Daemon) isLocalModelLoadedHealthy(ctx context.Context, runtimeType, mod
 // starts, so a model a quit unloaded does not fail every Run until someone
 // loads it by hand. On failure it returns the public Run failure code.
 func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string) (string, error) {
+	return d.ensureLocalModelWithFeatures(ctx, runtimeType, model, d.localModelUnavailable.Load(), d.localModelNoRoom.Load())
+}
+
+func (d *Daemon) ensureLocalModelWithFeatures(ctx context.Context, runtimeType, model string, localModelUnavailable, localModelNoRoom bool) (string, error) {
 	if d.localModels == nil || runtimeType != "pi" || model == "" {
 		return "", nil
 	}
@@ -215,7 +225,10 @@ func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string
 		return "", err
 	}
 	slog.Warn("runner.local_model.unavailable", "runtime_type", runtimeType, "model", loadErr.ModelID, "code", loadErr.Code)
-	if d.localModelUnavailable.Load() {
+	if loadErr.Code == localmodels.CodeLoadNoRoom && localModelNoRoom {
+		return "local_model_no_room", err
+	}
+	if localModelUnavailable {
 		return "local_model_unavailable", err
 	}
 	return "model_unavailable", err

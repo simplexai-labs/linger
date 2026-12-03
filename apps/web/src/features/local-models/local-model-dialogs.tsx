@@ -6,7 +6,6 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { sourceCheckClassName } from "@/features/settings/provider-selection-picker";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import {
   type AssignableLocalModelAgent,
@@ -19,15 +18,12 @@ import {
   formatGigabytes,
   joinList,
   makeRoomSelection,
-  makesRoom,
-  placeName,
   poolLabel,
   poolOf,
-  poolOtherBytes,
-  poolUnaccountedBytes,
   type LoadCheck,
   type ModelEntry,
 } from "./local-models-rules";
+import { evaluateMakeRoom, MakeRoomBody } from "./make-room-body";
 
 /** Notice naming the Agents that use this model when unloading or removing it. */
 function AffectedAgents({
@@ -80,52 +76,17 @@ export function MakeRoomDialog({
   const t = useT();
   const [selected, setSelected] = useState(() => makeRoomSelection(check));
   const [switchAgents, setSwitchAgents] = useState(true);
-  const roomFreeNow = check.freeBytes >= check.needBytes;
-  const loadedIds = new Set(check.loaded.map((item) => item.model.id));
-  const effectiveSelected = roomFreeNow
-    ? []
-    : selected.filter((id) => loadedIds.has(id));
-  const chosen = new Set(effectiveSelected);
-  const enough = roomFreeNow || makesRoom(check, chosen);
+  const evaluation = evaluateMakeRoom({
+    check,
+    entry,
+    hasForceLoadHandler: Boolean(onForceLoad),
+    selectedUnloadIds: selected,
+    view,
+  });
+  const { allowForceLoad, chosenLoaded, effectiveSelected, enough } =
+    evaluation;
   const pool = poolLabel(view, check.pool, t);
-  const place = placeName(view, check.pool.id, t);
-  const otherBytes = poolOtherBytes(check.pool);
-  const unaccountedBytes = poolUnaccountedBytes(check.pool);
-  const unifiedFitsHardware =
-    check.pool.kind === "unified" &&
-    (view.computer.host?.ram_total_bytes ?? 0) >= check.needBytes;
-  // Whether unloading every model offered here frees enough; when not, what
-  // else holds the memory is the thing to show.
-  const reachable =
-    roomFreeNow ||
-    makesRoom(check, new Set(check.loaded.map((item) => item.model.id)));
-  // Free memory never exceeds the pool's total, whatever else closes.
-  const tooBig = check.needBytes > check.pool.total_bytes;
-  const inUse = [
-    ...(otherBytes
-      ? [{ bytes: otherBytes, id: "other-apps", name: t(m.otherApps) }]
-      : []),
-    ...(unaccountedBytes
-      ? [
-          {
-            bytes: unaccountedBytes,
-            id: "system-engine",
-            name: t(m.systemAndEngine),
-          },
-        ]
-      : []),
-    ...check.kept,
-  ];
   const computerId = view.computer.computer_id;
-  const chosenLoaded = check.loaded.filter((item) => chosen.has(item.model.id));
-  const selectedFreedBytes = chosenLoaded.reduce(
-    (sum, item) => sum + item.model.memory_bytes,
-    0,
-  );
-  const remainingShortfallBytes = Math.max(
-    0,
-    check.needBytes - (check.freeBytes + selectedFreedBytes),
-  );
   const affected = [
     ...new Set(
       chosenLoaded.flatMap((item) =>
@@ -140,21 +101,6 @@ export function MakeRoomDialog({
   );
   const canSwitchOnLoad =
     Boolean(entry.model.pi_model) && affectedAssignable.length > 0;
-  // Older Computers (< 0.66.0) reject `force` and never report
-  // `minimum_memory_bytes` or `can_force`, so pre-load unified fallback
-  // applies only when the snapshot carries admission-v2 metadata.
-  const supportsElasticAdmission =
-    entry.model.minimum_memory_bytes !== undefined;
-  const allowForceLoad =
-    !roomFreeNow &&
-    !enough &&
-    Boolean(onForceLoad) &&
-    (check.canForce === true ||
-      entry.model.error?.can_force === true ||
-      (check.canForce !== false &&
-        entry.model.error?.can_force !== false &&
-        supportsElasticAdmission &&
-        unifiedFitsHardware));
   const switchAgentIds =
     canSwitchOnLoad && switchAgents
       ? affectedAssignable.map((agent) => agent.actorId)
@@ -203,136 +149,25 @@ export function MakeRoomDialog({
       title={t(m.makeRoomTitle)}
     >
       <div className="grid gap-3 px-5 py-4">
-        {roomFreeNow ? (
-          <FormFeedback tone="success">
-            {t(m.roomFreeNow, {
-              free: formatGigabytes(check.freeBytes, t),
-            })}
-          </FormFeedback>
-        ) : check.loaded.length ? (
-          <fieldset className="grid gap-1.5">
-            <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
-              {t(m.unloadTheseLegend)}
-            </legend>
-            <div className="overflow-hidden rounded-lg border border-border bg-card">
-              {check.loaded.map((item) => (
-                <label
-                  className={cn(
-                    "flex min-h-11 cursor-pointer items-center gap-2.5 px-3 py-2 text-sm transition-colors duration-150 motion-reduce:transition-none",
-                    chosen.has(item.model.id)
-                      ? "bg-app-selected text-app-ink"
-                      : "text-app-body hover:bg-app-hover",
-                  )}
-                  key={item.model.id}
-                >
-                  <input
-                    checked={chosen.has(item.model.id)}
-                    className={sourceCheckClassName}
-                    onChange={(event) =>
-                      setSelected((current) =>
-                        event.target.checked
-                          ? [...current, item.model.id]
-                          : current.filter((id) => id !== item.model.id),
-                      )
-                    }
-                    type="checkbox"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-medium">
-                    {item.model.name}
-                  </span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {(() => {
-                      const names = usedByAgentNames(
-                        item,
-                        assignableAgents,
-                        computerId,
-                      );
-                      return names.length
-                        ? t(m.usedByNames, { names: joinList(names, t) })
-                        : t(m.notUsed);
-                    })()}
-                  </span>
-                  <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                    {formatGigabytes(item.model.memory_bytes, t)}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-        ) : null}
-        {tooBig ? (
-          <FormFeedback tone="danger">
-            {t(m.tooBig, {
-              name: entry.model.name,
-              pool,
-              total: formatGigabytes(check.pool.total_bytes, t),
-            })}
-          </FormFeedback>
-        ) : reachable ? null : (
-          <>
-            {inUse.length ? (
-              <ul
-                aria-label={t(m.alsoUsingMemory)}
-                className="overflow-hidden rounded-lg border border-border bg-muted/40"
-              >
-                {inUse.map((holder) => (
-                  <li
-                    className="flex min-h-9 items-center gap-2 px-3 py-1.5 text-sm text-app-body"
-                    key={holder.id}
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {holder.name}
-                    </span>
-                    <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                      {formatGigabytes(holder.bytes, t)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <FormFeedback tone="danger">
-              {otherBytes > 0
-                ? t(
-                    onRecheck ? m.otherAppsCloseRecheck : m.otherAppsCloseRetry,
-                    {
-                      place: place ?? t(m.placeMemory),
-                      size: formatGigabytes(otherBytes, t),
-                    },
-                  )
-                : unifiedFitsHardware
-                  ? t(
-                      onRecheck
-                        ? m.closeOtherAppsRecheck
-                        : m.closeOtherAppsRetry,
-                      { place: place ?? t(m.placeMemory) },
-                    )
-                  : t(m.unloadNotEnough)}
-            </FormFeedback>
-          </>
-        )}
-        {reachable && !enough && otherBytes > 0 ? (
-          <FormFeedback tone="warning">
-            {t(m.otherAppsOnPool, {
-              pool,
-              size: formatGigabytes(otherBytes, t),
-            })}
-          </FormFeedback>
-        ) : reachable && !enough && remainingShortfallBytes > 0 ? (
-          <FormFeedback tone="info">
-            {t(m.selectMore, {
-              name: entry.model.name,
-              size: formatGigabytes(remainingShortfallBytes, t),
-            })}
-          </FormFeedback>
-        ) : null}
-        {allowForceLoad ? (
-          <FormFeedback tone="warning">{t(m.loadAnywayWarning)}</FormFeedback>
-        ) : null}
-        {affected.length ? (
-          <FormFeedback tone="info">
-            {t(m.affectedUntilReload, { names: joinList(affected, t) })}
-          </FormFeedback>
-        ) : null}
+        <MakeRoomBody
+          affectedNames={affected}
+          allowForceLoad={allowForceLoad}
+          canRecheck={Boolean(onRecheck)}
+          check={check}
+          entry={entry}
+          evaluation={evaluation}
+          loadedModelUsers={(item) =>
+            usedByAgentNames(item, assignableAgents, computerId)
+          }
+          onToggleUnload={(modelId, checked) =>
+            setSelected((current) =>
+              checked
+                ? [...current, modelId]
+                : current.filter((id) => id !== modelId),
+            )
+          }
+          view={view}
+        />
         {canSwitchOnLoad ? (
           <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-app-canvas/50 px-3 py-2.5 text-sm text-app-ink transition-colors duration-150 hover:bg-app-hover motion-reduce:transition-none">
             <input

@@ -1,7 +1,8 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Settings › Models: a Computer's model source and its local model library. */
-export const localModelsMessages = defineMessages("localModels", {
+import { localModelStatusMessages } from "./local-model-status-messages";
+
+const localModelsPageMessages = defineMessages("localModels", {
   // The page and its header.
   title: "Models",
   noComputersTitle: "No computers yet",
@@ -89,11 +90,6 @@ export const localModelsMessages = defineMessages("localModels", {
   // A model row.
   statusAvailable: "Not downloaded",
   statusDownloading: "Downloading",
-  statusFailed: "Couldn't load",
-  statusIdle: "Standby",
-  statusLoaded: "Loaded",
-  statusLoading: "Loading",
-  statusProbingConcurrency: "Probing max concurrency",
   statusUnavailable: "Can't download",
   statusDownloadStopped: "Download stopped",
   endingCancel: "Cancelling",
@@ -669,3 +665,9 @@ export const localModelsMessages = defineMessages("localModels", {
 
   // What freeing memory other apps hold would unlock.
 });
+
+/** Settings › Models: a Computer's model source and its local model library. */
+export const localModelsMessages = {
+  ...localModelStatusMessages,
+  ...localModelsPageMessages,
+};

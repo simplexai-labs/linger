@@ -106,7 +106,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		"provider", spec.Provider, "status", terminalType, "provider_status", result.Status,
 		"scheduler_yield_requested", yieldRequested, "failure_code", result.FailureCode,
 		"error", receiptReason(redact.Text(result.Error)))
-	includeDetail := d.runtimeFailureDetail.Load()
+	includeDetail := d.runtimeFailureDetail.Load() || (active != nil && active.runtimeFailureDetail)
 	payload := terminalPayloadFor(spec, result, includeDetail, canonicalUsageProviderFeatures)
 	if terminalType == protocol.EventOperationCancelled {
 		payload = terminalWithUsage(map[string]any{"reason": reason}, spec, result, canonicalUsageProviderFeatures)

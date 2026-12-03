@@ -703,6 +703,34 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           body = withoutSession;
           continue;
         }
+        // An older TeamHub rejects the newer local_model_no_room failure code
+        // with HTTP 400. Downgrade to local_model_unavailable once and retry
+        // so rolling upgrades keep settling failed Runs regardless of deploy order.
+        if (
+          body?.terminal.type === "failed" &&
+          body.terminal.failure?.code === "local_model_no_room" &&
+          error instanceof TeamHubRuntimeStateError &&
+          error.status === 400
+        ) {
+          logAgentEvent("warn", "local_run.failure_code_downgraded", {
+            runId,
+            writeAttempt,
+            fromCode: "local_model_no_room",
+            toCode: "local_model_unavailable",
+            error,
+          });
+          body = {
+            ...body,
+            terminal: {
+              ...body.terminal,
+              failure: {
+                ...body.terminal.failure,
+                code: "local_model_unavailable",
+              },
+            },
+          };
+          continue;
+        }
         // An older TeamHub rejects unknown properties on terminal.failure.
         // Drop the optional detail once and retry so rolling upgrades keep
         // settling failed Runs.

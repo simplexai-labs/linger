@@ -1389,8 +1389,10 @@ func (e *LocalModelLoadError) Error() string {
 	return fmt.Sprintf("local model %s could not be loaded on this Computer (%s)", e.ModelID, e.Code)
 }
 
-// EnsureLoaded codes that are not the tool's own.
+// EnsureLoaded codes that are not the tool's own, plus LOAD_NO_ROOM which
+// Daemon maps to a dedicated Run failure code when the Agent Service accepts it.
 const (
+	CodeLoadNoRoom         = "LOAD_NO_ROOM"
 	CodeModelNotDownloaded = "MODEL_NOT_DOWNLOADED"
 	CodeLoadFailed         = "LOAD_FAILED"
 	CodeLoadTimeout        = "LOAD_TIMEOUT"

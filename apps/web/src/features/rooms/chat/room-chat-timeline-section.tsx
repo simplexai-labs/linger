@@ -1,6 +1,7 @@
-import type { ComponentProps } from "react";
+import { useMemo, type ComponentProps } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
+import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { chatMessages } from "./chat.messages";
@@ -19,6 +20,8 @@ interface RoomChatTimelineSectionProps {
   state: RoomChatConversationState;
 }
 
+const EMPTY_AGENTS: readonly TeamHubTenantAgent[] = [];
+
 /** The scrolling Room timeline, including a linked Message outside it. */
 export function RoomChatTimelineSection({
   actions,
@@ -28,6 +31,7 @@ export function RoomChatTimelineSection({
   const t = useT();
   const {
     actorItems,
+    client,
     linkedInTimeline,
     linkedMessage,
     linkedMessageId,
@@ -39,6 +43,7 @@ export function RoomChatTimelineSection({
     tenantId,
   } = data;
   const {
+    agentDirectory,
     agentStreaming,
     conversation,
     currentActorId,
@@ -64,6 +69,15 @@ export function RoomChatTimelineSection({
     suppressAutoRead: voiceSessionActive,
     tenantId,
   });
+  const localModelRecovery = useMemo(
+    () => ({
+      agents: agentDirectory.data?.items ?? EMPTY_AGENTS,
+      client,
+      currentActorId,
+      tenantId,
+    }),
+    [agentDirectory.data?.items, client, currentActorId, tenantId],
+  );
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -84,6 +98,7 @@ export function RoomChatTimelineSection({
       documentMetadata={documentMetadata}
       initialScrollReady={timeline.initialScrollReady}
       loadingOlder={messages.isFetchingNextPage}
+      localModelRecovery={localModelRecovery}
       linkedSource={
         linkedMessageId && !linkedInTimeline
           ? linkedMessage.isError

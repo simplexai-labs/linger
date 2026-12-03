@@ -176,6 +176,9 @@ type Daemon struct {
 	// localModelUnavailable holds whether the current Agent Service declared
 	// serviceFeatureLocalModelUnavailable in its welcome.
 	localModelUnavailable atomic.Bool
+	// localModelNoRoom holds whether the current Agent Service declared
+	// serviceFeatureLocalModelNoRoom in its welcome.
+	localModelNoRoom atomic.Bool
 	// modelGatewayUnavailable holds whether the current Agent Service declared
 	// serviceFeatureModelGatewayUnavailable in its welcome.
 	modelGatewayUnavailable atomic.Bool
@@ -291,17 +294,18 @@ type Daemon struct {
 }
 
 type activeOperation struct {
-	identity          OperationIdentity
-	ctx               context.Context
-	cancel            context.CancelFunc
-	execution         *provider.Execution
-	reason            string
-	mcpProxies        *mcpproxy.Set
-	releaseLocalModel func()
-	terminalCommitted bool
-	inputMu           sync.Mutex
-	finishing         bool
-	pendingInputs     map[string]*pendingOperationInput
+	identity             OperationIdentity
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	execution            *provider.Execution
+	reason               string
+	mcpProxies           *mcpproxy.Set
+	releaseLocalModel    func()
+	runtimeFailureDetail bool
+	terminalCommitted    bool
+	inputMu              sync.Mutex
+	finishing            bool
+	pendingInputs        map[string]*pendingOperationInput
 }
 
 func New(options Options) (*Daemon, error) {

@@ -272,9 +272,11 @@ before a Run, the downloaded model that Run's Agent names.
   `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row with
   `library unload <model>` first, as `Act` also does for owner-initiated loads)
   and never `--unload`, so the Daemon does not evict
-  a model to make room: a load that does not fit is refused, and the Run
-  fails with `local_model_unavailable` when the Agent Service's welcome names
-  that service feature, else with `model_unavailable` for an older service;
+  a model to make room: a load that does not fit is refused (`LOAD_NO_ROOM`),
+  and the Run fails with `local_model_no_room` when the Agent Service's welcome
+  names that service feature, else with `local_model_unavailable` (which also
+  covers other local-model load failures) when named, else with
+  `model_unavailable` for an older service;
   neither adds the model to the models a Runtime's login refused. A `loading` model, or one whose load the Models page
   just started, is waited for without a second load. `pi_model` is present
   only while the model is on the Computer; a `failed` row whose download

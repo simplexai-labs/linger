@@ -5,6 +5,20 @@ export const agentRuntimeMessages = defineMessages("agentRuntime", {
   title: "Runtime settings",
   moveAgent: "Move Agent",
   saveRuntime: "Save Runtime",
+  loadAndSwitch: "Load & switch",
+  unloadAndSwitch: "Unload & switch",
+  localModelLoadingNotice:
+    "{name} is loading on {computer}. Saving reuses the in-flight load.",
+  localModelStandbyNotice:
+    "{name} is on standby. Saving starts loading it on {computer}.",
+  localModelFailedNotice:
+    "{name} couldn't load last time. Saving retries loading it on {computer}.",
+  localModelFailedWithReason:
+    "{name} couldn't load last time: {reason} Saving retries loading it on {computer}.",
+  localModelOfflineNotice:
+    "{computer} is offline. {name} will stay on standby until it reconnects.",
+  localModelReadOnlyNotice:
+    "{name} isn't loaded on {computer} yet. Only the person who connected {computer} can load or unload its models.",
   computer: "Computer",
   computerLabel: "Agent computer",
   chooseComputer: "Choose a computer",
@@ -17,7 +31,6 @@ export const agentRuntimeMessages = defineMessages("agentRuntime", {
   chooseRuntime: "Choose a runtime",
   model: "Model",
   modelLabel: "Agent model",
-  modelStandby: "Standby",
   noModels: "No models available",
   unavailableOption: "{name} · Unavailable",
   reasoning: "Reasoning",

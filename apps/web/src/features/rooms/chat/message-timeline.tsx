@@ -22,6 +22,7 @@ import {
   type AgentAvatarStatus,
 } from "../members/agent-avatar-status-context";
 import {
+  isLocalModelLoadFailure,
   isRunInterruption,
   runtimeFailureLineReason,
   runtimeFailureMessage,
@@ -61,6 +62,11 @@ import {
 } from "@/features/rooms/runtime-status/runtime-presentation-events";
 
 import { AgentRunResendButton, AgentRunStopButton } from "./room-run-controls";
+import {
+  LocalModelFailureRecoveryAction,
+  resolveLocalModelFailureTarget,
+  type LocalModelFailureRecoveryContext,
+} from "./local-model-failure-recovery-action";
 import { ChatTimelineNotice } from "./chat-notice-bar";
 import {
   useAgentStatusLine,
@@ -122,6 +128,7 @@ interface MessageTimelineProps {
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
   loadingOlder: boolean;
   linkedSource?: LinkedSourceMessage;
+  localModelRecovery?: LocalModelFailureRecoveryContext;
   messageFilePreview?: "enabled" | "disabled";
   messages: TeamHubMessage[];
   /** Messages are about to appear, so an empty Room is not a fresh start. */
@@ -189,6 +196,7 @@ export function MessageTimeline({
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingOlder,
   linkedSource,
+  localModelRecovery,
   messageFilePreview = "enabled",
   messages,
   messagesArriving = false,
@@ -542,6 +550,7 @@ export function MessageTimeline({
               );
             })}
             <TerminalRunNoticeRows
+              localModelRecovery={localModelRecovery}
               onOpenAgentActivity={onOpenAgentActivity}
               redeliverRoomRun={redeliverRoomRun}
               rows={terminalRunNotices}
@@ -672,6 +681,7 @@ const stateLabels: Record<AgentRuntimeState, Message<string>> = {
 
 interface AgentRuntimeStatusSegment {
   activities: readonly RuntimeActivityPresentation[];
+  failure?: RuntimeExecutionFailure;
   key: string;
   /** What the Dock's status line shows for this Agent. */
   line: AgentStatusLineContent;
@@ -1020,6 +1030,7 @@ function resolveAgentRuntimeStatusSegment({
       : undefined;
   return {
     activities,
+    ...(failure ? { failure } : {}),
     key,
     line,
     ...(lineQueue ? { lineQueue } : {}),
@@ -1190,6 +1201,7 @@ export function hasAgentStreamingStatusDockEntries({
 
 export function AgentTerminalRunNotices({
   agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
+  localModelRecovery,
   onOpenAgentActivity,
   redeliverRoomRun,
   runStatuses = EMPTY_RUN_STATUSES,
@@ -1198,6 +1210,7 @@ export function AgentTerminalRunNotices({
   waitingDecisionSince,
 }: {
   agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
+  localModelRecovery?: LocalModelFailureRecoveryContext;
   onOpenAgentActivity?: (
     actorId: string,
     runStatusId?: string,
@@ -1233,6 +1246,7 @@ export function AgentTerminalRunNotices({
   );
   return (
     <TerminalRunNoticeRows
+      localModelRecovery={localModelRecovery}
       onOpenAgentActivity={onOpenAgentActivity}
       redeliverRoomRun={redeliverRoomRun}
       rows={rows}
@@ -1243,12 +1257,14 @@ export function AgentTerminalRunNotices({
 }
 
 function TerminalRunNoticeRows({
+  localModelRecovery,
   onOpenAgentActivity,
   redeliverRoomRun,
   rows,
   scopeKey,
   t,
 }: {
+  localModelRecovery?: LocalModelFailureRecoveryContext;
   onOpenAgentActivity?: (
     actorId: string,
     runStatusId?: string,
@@ -1267,19 +1283,47 @@ function TerminalRunNoticeRows({
         const isDanger = line.tone === "danger";
         const text = statusLineText(line, t);
         const runId = row.runStatus.run_id;
+        const resendAction =
+          row.unconfirmedFollowUps && runId && redeliverRoomRun ? (
+            <AgentRunResendButton
+              controlKey={row.runStatus.agent.id}
+              name={row.runStatus.agent.display_name}
+              redeliver={() => redeliverRoomRun(runId)}
+              runId={runId}
+              scopeKey={scopeKey}
+            />
+          ) : undefined;
+        const localModelTarget =
+          isDanger && isLocalModelLoadFailure(row.failure)
+            ? resolveLocalModelFailureTarget(
+                localModelRecovery,
+                row.runStatus.agent.id,
+              )
+            : undefined;
+        const localModelAction =
+          localModelRecovery &&
+          localModelTarget &&
+          isLocalModelLoadFailure(row.failure) ? (
+            <LocalModelFailureRecoveryAction
+              client={localModelRecovery.client}
+              computerId={localModelTarget.computerId}
+              failureCode={row.failure.code}
+              registration={localModelTarget.registration}
+              tenantId={localModelRecovery.tenantId}
+            />
+          ) : undefined;
+        const action =
+          resendAction && localModelAction ? (
+            <>
+              {resendAction}
+              {localModelAction}
+            </>
+          ) : (
+            (resendAction ?? localModelAction)
+          );
         return (
           <ChatTimelineNotice
-            action={
-              row.unconfirmedFollowUps && runId && redeliverRoomRun ? (
-                <AgentRunResendButton
-                  controlKey={row.runStatus.agent.id}
-                  name={row.runStatus.agent.display_name}
-                  redeliver={() => redeliverRoomRun(runId)}
-                  runId={runId}
-                  scopeKey={scopeKey}
-                />
-              ) : undefined
-            }
+            action={action}
             key={row.runStatus.id}
             onClick={
               onOpenAgentActivity

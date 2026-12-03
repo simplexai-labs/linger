@@ -435,6 +435,10 @@ export class LocalComputerModelError extends LocalComputerPlacementError {
   }
 }
 
+export type LocalModelUnavailableCode =
+  | "local_model_unavailable"
+  | "local_model_no_room";
+
 /**
  * The Computer could not load the Agent's local model (for example, not enough
  * free memory, not downloaded, or load timed out).
@@ -445,12 +449,13 @@ export class LocalModelUnavailableError extends LocalComputerPlacementError {
   constructor(
     runtimeType: LocalRuntimeType,
     message = "Local Computer model could not be loaded",
+    code: LocalModelUnavailableCode = "local_model_unavailable",
   ) {
     super(message);
     this.name = "LocalModelUnavailableError";
     const detail = formatRuntimeFailureDetail(message);
     this.failure = {
-      code: "local_model_unavailable",
+      code,
       runtime_type: runtimeType,
       ...(detail ? { detail } : {}),
     };

@@ -7,6 +7,8 @@ export const createAgentMessages = defineMessages("createAgent", {
   cancel: "Cancel",
   useThisComputer: "Use this computer",
   create: "Create",
+  loadAndCreate: "Load & create",
+  unloadAndCreate: "Unload & create",
   computersUnavailable: "Local Computers are unavailable.",
   retry: "Retry",
   backToComputers: "Back to computer selection",
