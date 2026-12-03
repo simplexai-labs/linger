@@ -633,6 +633,14 @@ func readByokUpstreamErrorMessage(body io.Reader) string {
 // ProbeByokUpstream sends one small request in the endpoint's wire format and
 // inspects the model list (best-effort) for its context window.
 func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint) (ByokCredentials, error) {
+	creds, _, err := ProbeByokUpstreamWithLatency(ctx, client, endpoint)
+	return creds, err
+}
+
+// ProbeByokUpstreamWithLatency sends one small request in the endpoint's wire
+// format, measures its round-trip latency in milliseconds, and inspects the
+// model list (best-effort) for its context window.
+func ProbeByokUpstreamWithLatency(ctx context.Context, client *http.Client, endpoint ByokEndpoint) (ByokCredentials, uint64, error) {
 	body := map[string]any{"model": endpoint.ModelID}
 	switch endpoint.Protocol {
 	case "openai-responses":
@@ -649,23 +657,25 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
 		body["max_tokens"] = 16
 	default:
-		return ByokCredentials{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
+		return ByokCredentials{}, 0, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
 	}
 
 	reqURL := endpoint.RequestURL()
+	started := time.Now()
 	doc, err := callByokJSON(ctx, client, http.MethodPost, reqURL, endpoint.Protocol, endpoint.APIKey, endpoint.Private, body)
+	latencyMs := durationMs(time.Since(started))
 	if err != nil {
-		return ByokCredentials{}, err
+		return ByokCredentials{}, 0, err
 	}
 	replyField := byokProtocolReplyFields[endpoint.Protocol]
 	if doc == nil {
-		return ByokCredentials{}, &ModelSourceError{
+		return ByokCredentials{}, 0, &ModelSourceError{
 			Code:    "BYOK_UPSTREAM_REJECTED",
 			Message: sanitizeModelSourceMessage(fmt.Sprintf("%s answered in an unexpected format.", reqURL), "The BYOK endpoint answered in an unexpected format.", endpoint.APIKey),
 		}
 	}
 	if _, ok := doc[replyField].([]any); !ok {
-		return ByokCredentials{}, &ModelSourceError{
+		return ByokCredentials{}, 0, &ModelSourceError{
 			Code:    "BYOK_UPSTREAM_REJECTED",
 			Message: sanitizeModelSourceMessage(fmt.Sprintf("%s answered in an unexpected format.", reqURL), "The BYOK endpoint answered in an unexpected format.", endpoint.APIKey),
 		}
@@ -705,7 +715,7 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ModelID:       endpoint.ModelID,
 		ContextWindow: window,
 		KeySaved:      endpoint.APIKey != "",
-	}, nil
+	}, latencyMs, nil
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted

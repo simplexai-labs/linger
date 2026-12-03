@@ -521,6 +521,7 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 				model.Forced = nil
 			}
 		}
+		sanitizeInternalLifecycle(model)
 		if model.Capabilities != nil {
 			filtered := make([]teamhubinternal.LocalModelCapability, 0, len(*model.Capabilities))
 			for _, capability := range *model.Capabilities {
@@ -708,6 +709,9 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 		if model.Error != nil && model.Error.Cause != nil && !model.Error.Cause.Valid() {
 			return false
 		}
+		if !validInternalLifecycle(model) {
+			return false
+		}
 		seen[model.Id] = true
 	}
 	return true
@@ -732,6 +736,147 @@ func validInternalPosture(posture teamhubinternal.LocalModelPosture) bool {
 	}
 	if posture.KvCacheQuant != nil && !posture.KvCacheQuant.Valid() {
 		return false
+	}
+	return true
+}
+
+func sanitizeInternalLifecycle(model *teamhubinternal.LocalModel) {
+	if model.UptimeS != nil && *model.UptimeS < 0 {
+		model.UptimeS = nil
+	}
+	if model.LoadDurationMs != nil && *model.LoadDurationMs < 0 {
+		model.LoadDurationMs = nil
+	}
+	if model.LoadBreakdownMs != nil {
+		model.LoadBreakdownMs = sanitizeInternalLoadBreakdown(model.LoadBreakdownMs)
+	}
+	if model.IdleUnloadSeconds != nil && *model.IdleUnloadSeconds < 0 {
+		model.IdleUnloadSeconds = nil
+	}
+	if model.IdleRemainingSeconds != nil && *model.IdleRemainingSeconds < 0 {
+		model.IdleRemainingSeconds = nil
+	}
+	if model.ActiveLeases != nil && *model.ActiveLeases < 0 {
+		model.ActiveLeases = nil
+	}
+	if model.LastUnloadReason != nil && !model.LastUnloadReason.Valid() {
+		model.LastUnloadReason = nil
+	}
+	if model.ConcurrencyProbe != nil {
+		model.ConcurrencyProbe = sanitizeInternalConcurrencyProbe(model.ConcurrencyProbe)
+	}
+	if model.State != teamhubinternal.LocalModelStateLoaded {
+		model.LoadedAt = nil
+		model.UptimeS = nil
+		model.IdleUnloadSeconds = nil
+		model.IdleRemainingSeconds = nil
+		model.ActiveLeases = nil
+		model.ConcurrencyProbe = nil
+	}
+	if model.State == teamhubinternal.LocalModelStateLoaded ||
+		model.State == teamhubinternal.LocalModelStateLoading ||
+		model.State == teamhubinternal.LocalModelStateAbsent {
+		model.LastUnloadReason = nil
+	}
+	if model.State == teamhubinternal.LocalModelStateAbsent {
+		model.LoadDurationMs = nil
+		model.LoadBreakdownMs = nil
+		model.ColdLoad = nil
+		model.LastUsedAt = nil
+	}
+}
+
+func sanitizeInternalLoadBreakdown(raw *teamhubinternal.LocalModelLoadBreakdown) *teamhubinternal.LocalModelLoadBreakdown {
+	clamp := func(v *int64) *int64 {
+		if v == nil || *v < 0 {
+			return nil
+		}
+		copied := *v
+		return &copied
+	}
+	cleaned := &teamhubinternal.LocalModelLoadBreakdown{
+		PrepareMs:          clamp(raw.PrepareMs),
+		EngineLoadMs:       clamp(raw.EngineLoadMs),
+		TouchVerifyMs:      clamp(raw.TouchVerifyMs),
+		WarmMs:             clamp(raw.WarmMs),
+		RegisterMs:         clamp(raw.RegisterMs),
+		ConcurrencyProbeMs: clamp(raw.ConcurrencyProbeMs),
+	}
+	if cleaned.PrepareMs == nil && cleaned.EngineLoadMs == nil && cleaned.TouchVerifyMs == nil &&
+		cleaned.WarmMs == nil && cleaned.RegisterMs == nil && cleaned.ConcurrencyProbeMs == nil {
+		return nil
+	}
+	return cleaned
+}
+
+func sanitizeInternalConcurrencyProbe(raw *teamhubinternal.LocalModelConcurrencyProbe) *teamhubinternal.LocalModelConcurrencyProbe {
+	cleaned := &teamhubinternal.LocalModelConcurrencyProbe{}
+	if raw.ConfiguredConcurrency != nil && *raw.ConfiguredConcurrency >= 1 && *raw.ConfiguredConcurrency <= 64 {
+		v := *raw.ConfiguredConcurrency
+		cleaned.ConfiguredConcurrency = &v
+	}
+	if raw.DetectedConcurrency != nil && *raw.DetectedConcurrency >= 1 && *raw.DetectedConcurrency <= 64 {
+		v := *raw.DetectedConcurrency
+		cleaned.DetectedConcurrency = &v
+	}
+	if raw.ProbedAt != nil && !raw.ProbedAt.IsZero() {
+		ts := raw.ProbedAt.UTC()
+		cleaned.ProbedAt = &ts
+	}
+	if raw.BaselineMs != nil && *raw.BaselineMs >= 0 {
+		v := *raw.BaselineMs
+		cleaned.BaselineMs = &v
+	}
+	if cleaned.ConfiguredConcurrency == nil && cleaned.DetectedConcurrency == nil &&
+		cleaned.ProbedAt == nil && cleaned.BaselineMs == nil {
+		return nil
+	}
+	return cleaned
+}
+
+func validInternalLifecycle(model teamhubinternal.LocalModel) bool {
+	if model.UptimeS != nil && *model.UptimeS < 0 {
+		return false
+	}
+	if model.LoadDurationMs != nil && *model.LoadDurationMs < 0 {
+		return false
+	}
+	if model.LoadBreakdownMs != nil {
+		for _, value := range []*int64{
+			model.LoadBreakdownMs.PrepareMs,
+			model.LoadBreakdownMs.EngineLoadMs,
+			model.LoadBreakdownMs.TouchVerifyMs,
+			model.LoadBreakdownMs.WarmMs,
+			model.LoadBreakdownMs.RegisterMs,
+			model.LoadBreakdownMs.ConcurrencyProbeMs,
+		} {
+			if value != nil && *value < 0 {
+				return false
+			}
+		}
+	}
+	if model.IdleUnloadSeconds != nil && *model.IdleUnloadSeconds < 0 {
+		return false
+	}
+	if model.IdleRemainingSeconds != nil && *model.IdleRemainingSeconds < 0 {
+		return false
+	}
+	if model.ActiveLeases != nil && *model.ActiveLeases < 0 {
+		return false
+	}
+	if model.LastUnloadReason != nil && !model.LastUnloadReason.Valid() {
+		return false
+	}
+	if model.ConcurrencyProbe != nil {
+		if model.ConcurrencyProbe.ConfiguredConcurrency != nil && (*model.ConcurrencyProbe.ConfiguredConcurrency < 1 || *model.ConcurrencyProbe.ConfiguredConcurrency > 64) {
+			return false
+		}
+		if model.ConcurrencyProbe.DetectedConcurrency != nil && (*model.ConcurrencyProbe.DetectedConcurrency < 1 || *model.ConcurrencyProbe.DetectedConcurrency > 64) {
+			return false
+		}
+		if model.ConcurrencyProbe.BaselineMs != nil && *model.ConcurrencyProbe.BaselineMs < 0 {
+			return false
+		}
 	}
 	return true
 }

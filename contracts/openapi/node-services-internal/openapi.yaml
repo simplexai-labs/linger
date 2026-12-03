@@ -493,6 +493,25 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-telemetry:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    get:
+      summary: Read live cross-runtime inference telemetry and runtime queue state for one Local Computer
+      operationId: getLocalComputerModelTelemetry
+      responses:
+        "200":
+          description: Rolling 60-minute live telemetry and queue state; returns online false with empty lists when the Computer is offline.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/model-telemetry.yaml#/components/schemas/LocalComputerLiveModelTelemetry
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/browser-connection:
     parameters:
       - $ref: "#/components/parameters/TenantId"

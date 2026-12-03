@@ -1478,7 +1478,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		if text == "" {
 			return
 		}
-		t.requests.item("", observed)
+		t.requests.text("", observed)
 		t.mu.Lock()
 		if t.textID == "" {
 			// The reply is the last message, as Agent Service reads the
@@ -1495,7 +1495,7 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 			t.mu.Lock()
 			t.sawActivity = true
 			t.mu.Unlock()
-			t.requests.item("", observed)
+			t.requests.thinking("", observed)
 			t.emit(Event{Kind: EventReasoning, ObservedAt: observed, ModelMessageID: update.MessageID, Body: text})
 		}
 	case "tool_call":

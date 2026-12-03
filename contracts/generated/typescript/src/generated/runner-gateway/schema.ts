@@ -286,6 +286,9 @@ export const runnerGatewayEnvelopeSchema = {
         "local_model_loading_status",
         "browser_pairing",
         "direct_pi_model_source",
+        "local_models_lifecycle",
+        "model_responded_ttft_split",
+        "byok_test_latency",
       ],
     },
     ReasoningEffort: {
@@ -2054,6 +2057,11 @@ export const runnerGatewayEnvelopeSchema = {
           minimum: 1,
           maximum: 2147483647,
         },
+        latency_ms: {
+          description:
+            "Wall-clock round-trip latency of the upstream probe request in milliseconds. Sent only when runner.welcome service_features names byok_test_latency.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
       },
     },
     CapabilityModelSource: {
@@ -2948,6 +2956,61 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    LocalModelLoadBreakdown: {
+      description:
+        "Per-phase durations in milliseconds from the most recent load of a local model.",
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        prepare_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        engine_load_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        touch_verify_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        warm_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        register_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        concurrency_probe_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalModelUnloadReason: {
+      description: "Why a downloaded local model left the loaded state.",
+      type: "string",
+      enum: ["idle_timeout", "manual", "make_room", "shutdown", "error"],
+    },
+    LocalModelConcurrencyProbe: {
+      description:
+        "Metadata from the post-load max-concurrency probe for a loaded local model.",
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        configured_concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 64,
+        },
+        detected_concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 64,
+        },
+        probed_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        baseline_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
     LocalModel: {
       description:
         "One validated chat model of the catalog on this platform, with its state on this Computer. Bytes everywhere; the reader formats them.",
@@ -3184,6 +3247,61 @@ export const runnerGatewayEnvelopeSchema = {
           description:
             "True when loaded via --force overriding normal memory headroom checks; omitted when false. Sent only when runner.welcome service_features names local_models_admission_v2.",
           type: "boolean",
+        },
+        loaded_at: {
+          description:
+            "RFC3339 timestamp when the model finished loading. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/Timestamp",
+        },
+        uptime_s: {
+          description:
+            "Seconds elapsed since loaded_at at snapshot observation time. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        load_duration_ms: {
+          description:
+            "Total wall-clock milliseconds for the most recent load of this model. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        load_breakdown_ms: {
+          description:
+            "Per-phase duration breakdown of the most recent load. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/LocalModelLoadBreakdown",
+        },
+        cold_load: {
+          description:
+            "True when the most recent load was a cold load from disk. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          type: "boolean",
+        },
+        last_used_at: {
+          description:
+            "RFC3339 timestamp when an active inference lease last used this model. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/Timestamp",
+        },
+        idle_unload_seconds: {
+          description:
+            "Configured idle auto-unload TTL in seconds when enabled on this Computer. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        idle_remaining_seconds: {
+          description:
+            "Seconds remaining until idle auto-unload while loaded and unleased. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        active_leases: {
+          description:
+            "Number of live inference leases currently pinning this loaded model. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        last_unload_reason: {
+          description:
+            "Why this model most recently left the loaded state. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/LocalModelUnloadReason",
+        },
+        concurrency_probe: {
+          description:
+            "Post-load concurrency probe metadata for this model. Sent only when runner.welcome service_features names local_models_lifecycle.",
+          $ref: "#/$defs/LocalModelConcurrencyProbe",
         },
       },
     },
@@ -7486,6 +7604,16 @@ export const runnerGatewayEnvelopeSchema = {
               $ref: "#/$defs/NonNegativeInteger",
             },
             first_item_at_unix_ms: {
+              $ref: "#/$defs/NonNegativeInteger",
+            },
+            first_thinking_at_unix_ms: {
+              description:
+                "First observable thinking or reasoning output timestamp in Unix milliseconds. Sent only when runner.welcome service_features names model_responded_ttft_split.",
+              $ref: "#/$defs/NonNegativeInteger",
+            },
+            first_text_at_unix_ms: {
+              description:
+                "First observable visible assistant text output timestamp in Unix milliseconds. Sent only when runner.welcome service_features names model_responded_ttft_split.",
               $ref: "#/$defs/NonNegativeInteger",
             },
             granularity: {

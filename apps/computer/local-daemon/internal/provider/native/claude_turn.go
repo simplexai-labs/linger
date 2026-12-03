@@ -106,6 +106,16 @@ func (t *claudeTurn) noteMessage(agent string, message claudeMessage, observed t
 	}
 	if len(message.Content) > 0 {
 		t.requests.item(agent, observed)
+		for _, block := range message.Content {
+			switch block.Type {
+			case "thinking", "redacted_thinking":
+				t.requests.thinking(agent, observed)
+			case "text":
+				if block.Text != "" {
+					t.requests.text(agent, observed)
+				}
+			}
+		}
 	}
 	pending := t.pending[agent]
 	if pending == nil {

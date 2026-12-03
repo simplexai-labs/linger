@@ -229,6 +229,11 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        latency_ms:
+          description: Wall-clock round-trip latency of the upstream probe request in milliseconds.
+          type: integer
+          format: int64
+          minimum: 0
     ModelSourceApplyCommand:
       description: Internal command sent from TeamHub to Agent Service to switch a Computer's model source.
       type: object

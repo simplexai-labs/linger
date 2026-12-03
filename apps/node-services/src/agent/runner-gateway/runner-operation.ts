@@ -273,6 +273,8 @@ export class RunnerOperationState {
   readonly #stoppedTaskGraceMs: number;
   readonly #onSchedulingChange: (() => void) | undefined;
   readonly #epoch: string | undefined;
+  readonly #requestedModel: string | undefined;
+  #observedModel: string | undefined;
   #lastSequence = 0;
   #outcomeEnvelope:
     | Extract<
@@ -351,8 +353,13 @@ export class RunnerOperationState {
       readonly registrationId: string;
       readonly assignmentRevision: number;
     };
+    readonly telemetryModel?: string;
   }) {
     this.#epoch = options.target.executionEpoch;
+    this.#requestedModel =
+      options.telemetryModel?.trim() ||
+      options.target.request.runtime.model?.trim() ||
+      undefined;
     this.#delegatedTask = options.target.runKind === "task";
     this.#priority =
       options.target.priority ??
@@ -415,8 +422,23 @@ export class RunnerOperationState {
     return this.#epoch;
   }
 
+  /** The model name attributed to this Operation for live telemetry. */
+  get telemetryModel(): string | undefined {
+    return this.#observedModel ?? this.#requestedModel;
+  }
+
+  /** Records a concrete model identifier reported by model.responded. */
+  noteObservedModel(model: string | undefined): void {
+    const trimmed = model?.trim();
+    if (trimmed) this.#observedModel = trimmed;
+  }
+
   /** The terminal envelope type, once the Operation ended. */
-  get outcomeType(): string | undefined {
+  get outcomeType():
+    | "operation.completed"
+    | "operation.failed"
+    | "operation.cancelled"
+    | undefined {
     return this.#outcomeEnvelope?.type;
   }
 

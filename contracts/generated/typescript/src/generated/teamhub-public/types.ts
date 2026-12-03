@@ -906,6 +906,29 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/model-telemetry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read cross-runtime live inference telemetry and tenant-scoped historical token usage for one Local Computer.
+     * @description Combines rolling 60-minute inference metrics and live ModelQueue state from Agent Service with tenant-scoped historical token usage aggregated from agent_local_runs. Degrades gracefully to HTTP 200 with online false and valid usage_totals when the Computer is offline or live telemetry is temporarily unavailable.
+     */
+    get: operations["getLocalComputerModelTelemetry"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/app-grants": {
     parameters: {
       query?: never;
@@ -5349,6 +5372,39 @@ export interface components {
       /** Format: int64 */
       budget_bytes?: number;
     };
+    /** @description Per-phase durations in milliseconds from the most recent load of a local model. */
+    LocalModelLoadBreakdown: {
+      /** Format: int64 */
+      prepare_ms?: number;
+      /** Format: int64 */
+      engine_load_ms?: number;
+      /** Format: int64 */
+      touch_verify_ms?: number;
+      /** Format: int64 */
+      warm_ms?: number;
+      /** Format: int64 */
+      register_ms?: number;
+      /** Format: int64 */
+      concurrency_probe_ms?: number;
+    };
+    /**
+     * @description Why a downloaded local model most recently left the loaded state.
+     * @enum {string}
+     */
+    LocalModelUnloadReason:
+      | "idle_timeout"
+      | "manual"
+      | "make_room"
+      | "shutdown"
+      | "error";
+    /** @description Metadata from the post-load max-concurrency probe for a loaded local model. */
+    LocalModelConcurrencyProbe: {
+      configured_concurrency?: number;
+      detected_concurrency?: number;
+      probed_at?: components["schemas"]["Timestamp"];
+      /** Format: int64 */
+      baseline_ms?: number;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -5429,6 +5485,40 @@ export interface components {
       oom_retries?: number;
       /** @description True when loaded via --force overriding normal memory headroom checks; omitted when false. */
       forced?: boolean;
+      /** @description RFC3339 timestamp when the model finished loading. */
+      loaded_at?: components["schemas"]["Timestamp"];
+      /**
+       * Format: int64
+       * @description Seconds elapsed since loaded_at at snapshot observation time.
+       */
+      uptime_s?: number;
+      /**
+       * Format: int64
+       * @description Total wall-clock milliseconds for the most recent load of this model.
+       */
+      load_duration_ms?: number;
+      /** @description Per-phase duration breakdown of the most recent load. */
+      load_breakdown_ms?: components["schemas"]["LocalModelLoadBreakdown"];
+      /** @description True when the most recent load was a cold load from disk. */
+      cold_load?: boolean;
+      /** @description RFC3339 timestamp when an active inference lease last used this model. */
+      last_used_at?: components["schemas"]["Timestamp"];
+      /**
+       * Format: int64
+       * @description Configured idle auto-unload TTL in seconds when enabled on this Computer.
+       */
+      idle_unload_seconds?: number;
+      /**
+       * Format: int64
+       * @description Seconds remaining until idle auto-unload while loaded and unleased.
+       */
+      idle_remaining_seconds?: number;
+      /** @description Number of live inference leases currently pinning this loaded model. */
+      active_leases?: number;
+      /** @description Why this model most recently left the loaded state. */
+      last_unload_reason?: components["schemas"]["LocalModelUnloadReason"];
+      /** @description Post-load concurrency probe metadata for this model. */
+      concurrency_probe?: components["schemas"]["LocalModelConcurrencyProbe"];
     };
     /** @description An Agent whose runtime model is this model on this Computer. */
     LocalModelUser: {
@@ -6032,6 +6122,94 @@ export interface components {
       url: string;
       model_id: string;
       context_window: number;
+      /**
+       * Format: int64
+       * @description Wall-clock round-trip latency of the upstream probe request in milliseconds.
+       */
+      latency_ms?: number;
+    };
+    /**
+     * @description Lookback window applied to tenant-scoped historical token usage totals.
+     * @enum {string}
+     */
+    ModelTelemetryUsageWindow: "24h" | "7d" | "30d" | "all";
+    /** @description Live adaptive admission queue state for one Runtime on a Local Computer. */
+    ModelRuntimeQueueState: {
+      runtime: components["schemas"]["LocalRuntimeType"];
+      /** @description Number of requests currently executing in this runtime queue. */
+      active: number;
+      /** @description Number of active runs temporarily suspended while waiting on background tools. */
+      suspended: number;
+      /** @description Number of queued requests waiting for an admission slot. */
+      waiting: number;
+      /** @description Confirmed adaptive concurrency limit for this runtime. */
+      limit: number;
+      /** @description Next concurrency target currently being probed by background calls; omitted when idle. */
+      probing?: number;
+      /** @description Lowest concurrency limit previously observed to slow down or overload; omitted when unbounded. */
+      ceiling?: number;
+      /** @description Median lone-unit latency in milliseconds per 1,000 work tokens once baseline samples exist. */
+      baseline_ms_per_thousand?: number;
+    };
+    /**
+     * @description Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+     * @enum {string}
+     */
+    ModelTelemetryGranularity: "delta" | "block" | "item";
+    /** @description Rolling 60-minute inference latency, throughput, cache, and reliability metrics for one runtime and model pair. */
+    LiveModelTelemetry: {
+      runtime: components["schemas"]["LocalRuntimeType"];
+      model: string;
+      granularity: components["schemas"]["ModelTelemetryGranularity"];
+      /** @description Total completed, failed, and timed-out requests observed in the rolling window. */
+      sample_count: number;
+      last_request_at: components["schemas"]["Timestamp"];
+      /** @description Median time to first observable output in milliseconds. */
+      p50_ttft_ms?: number;
+      /** @description 95th percentile time to first observable output in milliseconds. */
+      p95_ttft_ms?: number;
+      /** @description Median time to first thinking or reasoning output in milliseconds. */
+      p50_thinking_ttft_ms?: number;
+      /** @description Median time to first visible assistant text output in milliseconds. */
+      p50_visible_ttft_ms?: number;
+      /** @description Median decode throughput in output tokens per second, computed only from delta-granularity responses with at least 4 output tokens and positive post-first-item decode duration. */
+      p50_decode_tok_s?: number;
+      /** @description Percentage of prompt tokens served from prefix cache across the rolling window: cache_read / (input + cache_read) * 100. */
+      prefix_cache_hit_pct?: number;
+      /** @description Percentage of observed requests in the rolling window that ended in error or timeout. */
+      error_rate_pct: number;
+      /** @description Percentage of observed requests in the rolling window that ended in timeout. */
+      timeout_rate_pct: number;
+    };
+    /** @description Tenant-scoped historical token usage aggregated per provider and model from agent_local_runs. */
+    ModelUsageTotal: {
+      provider: string;
+      model: string;
+      /** Format: int64 */
+      input_tokens: number;
+      /** Format: int64 */
+      cache_read_tokens: number;
+      /** Format: int64 */
+      cache_write_tokens: number;
+      /** Format: int64 */
+      output_tokens: number;
+      /** Format: int64 */
+      reasoning_tokens: number;
+      /** Format: int64 */
+      run_count: number;
+      /** @description Percentage of prompt tokens served from prefix cache across the selected window: cache_read_tokens / (input_tokens + cache_read_tokens) * 100. */
+      prefix_cache_hit_pct?: number;
+      last_used_at: components["schemas"]["Timestamp"];
+    };
+    /** @description Cross-runtime live inference telemetry combined with tenant-scoped historical token usage for one Local Computer. */
+    LocalComputerModelTelemetryView: {
+      computer_id: components["schemas"]["Id"];
+      observed_at: components["schemas"]["Timestamp"];
+      online: boolean;
+      usage_window: components["schemas"]["ModelTelemetryUsageWindow"];
+      runtimes: components["schemas"]["ModelRuntimeQueueState"][];
+      live_models: components["schemas"]["LiveModelTelemetry"][];
+      usage_totals: components["schemas"]["ModelUsageTotal"][];
     };
     LocalComputerAppGrant: {
       id: components["schemas"]["Id"];
@@ -11338,6 +11516,35 @@ export interface operations {
       502: components["responses"]["ModelSourceRefused"];
       503: components["responses"]["ModelSourceRefused"];
       504: components["responses"]["ModelSourceRefused"];
+    };
+  };
+  getLocalComputerModelTelemetry: {
+    parameters: {
+      query?: {
+        /** @description Lookback window for historical usage_totals; defaults to 30d. */
+        window?: components["schemas"]["ModelTelemetryUsageWindow"];
+      };
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Cross-runtime live inference telemetry and tenant-scoped usage totals. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerModelTelemetryView"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   listLocalComputerAppGrants: {

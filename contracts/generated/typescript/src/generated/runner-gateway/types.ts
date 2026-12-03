@@ -62,7 +62,10 @@ export type ServiceFeature =
   | "local_models_admission_v2"
   | "local_model_loading_status"
   | "browser_pairing"
-  | "direct_pi_model_source";
+  | "direct_pi_model_source"
+  | "local_models_lifecycle"
+  | "model_responded_ttft_split"
+  | "byok_test_latency";
 export type JsonValue =
   | null
   | boolean
@@ -1124,6 +1127,14 @@ export type RunEvent =
       responded_at_unix_ms: NonNegativeInteger;
       started_at_unix_ms: NonNegativeInteger;
       first_item_at_unix_ms?: NonNegativeInteger;
+      /**
+       * First observable thinking or reasoning output timestamp in Unix milliseconds. Sent only when runner.welcome service_features names model_responded_ttft_split.
+       */
+      first_thinking_at_unix_ms?: number;
+      /**
+       * First observable visible assistant text output timestamp in Unix milliseconds. Sent only when runner.welcome service_features names model_responded_ttft_split.
+       */
+      first_text_at_unix_ms?: number;
       granularity: "item" | "block" | "delta";
       model?: string;
       message_id?: Id;
@@ -1974,6 +1985,49 @@ export interface LocalModel {
    * True when loaded via --force overriding normal memory headroom checks; omitted when false. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   forced?: boolean;
+  /**
+   * RFC3339 timestamp when the model finished loading. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  loaded_at?: string;
+  /**
+   * Seconds elapsed since loaded_at at snapshot observation time. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  uptime_s?: number;
+  /**
+   * Total wall-clock milliseconds for the most recent load of this model. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  load_duration_ms?: number;
+  load_breakdown_ms?: LocalModelLoadBreakdown;
+  /**
+   * True when the most recent load was a cold load from disk. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  cold_load?: boolean;
+  /**
+   * RFC3339 timestamp when an active inference lease last used this model. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  last_used_at?: string;
+  /**
+   * Configured idle auto-unload TTL in seconds when enabled on this Computer. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  idle_unload_seconds?: number;
+  /**
+   * Seconds remaining until idle auto-unload while loaded and unleased. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  idle_remaining_seconds?: number;
+  /**
+   * Number of live inference leases currently pinning this loaded model. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  active_leases?: number;
+  /**
+   * Why this model most recently left the loaded state. Sent only when runner.welcome service_features names local_models_lifecycle.
+   */
+  last_unload_reason?:
+    | "idle_timeout"
+    | "manual"
+    | "make_room"
+    | "shutdown"
+    | "error";
+  concurrency_probe?: LocalModelConcurrencyProbe;
 }
 export interface LocalModelAvailability {
   downloadable: boolean;
@@ -2260,6 +2314,26 @@ export interface LocalModelPressureWarning {
   pool?: LocalModelPoolId;
   free_bytes?: NonNegativeInteger;
   budget_bytes?: NonNegativeInteger;
+}
+/**
+ * Per-phase duration breakdown of the most recent load. Sent only when runner.welcome service_features names local_models_lifecycle.
+ */
+export interface LocalModelLoadBreakdown {
+  prepare_ms?: NonNegativeInteger;
+  engine_load_ms?: NonNegativeInteger;
+  touch_verify_ms?: NonNegativeInteger;
+  warm_ms?: NonNegativeInteger;
+  register_ms?: NonNegativeInteger;
+  concurrency_probe_ms?: NonNegativeInteger;
+}
+/**
+ * Post-load concurrency probe metadata for this model. Sent only when runner.welcome service_features names local_models_lifecycle.
+ */
+export interface LocalModelConcurrencyProbe {
+  configured_concurrency?: number;
+  detected_concurrency?: number;
+  probed_at?: Timestamp;
+  baseline_ms?: NonNegativeInteger;
 }
 /**
  * Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.
@@ -2926,6 +3000,10 @@ export interface ByokTestResult {
   url: string;
   model_id: string;
   context_window: number;
+  /**
+   * Wall-clock round-trip latency of the upstream probe request in milliseconds. Sent only when runner.welcome service_features names byok_test_latency.
+   */
+  latency_ms?: number;
 }
 export interface ByokModelList {
   url: string;

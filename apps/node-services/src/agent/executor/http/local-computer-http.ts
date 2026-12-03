@@ -32,6 +32,10 @@ import {
   LocalTtsSynthesizeTimeoutError,
   type LocalTtsActionCommand,
 } from "../../runner-gateway/runner-local-tts.js";
+import {
+  MODEL_TELEMETRY_WINDOW_SECONDS,
+  type LocalComputerLiveModelTelemetry,
+} from "../../runner-gateway/model-telemetry-aggregator.js";
 import { isRecord } from "@linger/service-kit";
 import {
   isByokProtocol,
@@ -95,6 +99,9 @@ export interface LocalComputerRouteHandlers {
   applyLocalComputerModelSource(context: Context): Promise<Response> | Response;
   testLocalComputerByok(context: Context): Promise<Response> | Response;
   listLocalComputerByokModels(context: Context): Promise<Response> | Response;
+  getLocalComputerModelTelemetry(
+    context: Context,
+  ): Promise<Response> | Response;
 }
 
 export const createLocalComputerRouteHandlers = (options: {
@@ -597,6 +604,28 @@ export const createLocalComputerRouteHandlers = (options: {
       throw modelSourceRequestError(error);
     }
   },
+  getLocalComputerModelTelemetry: (context) => {
+    const tenantId = options.pathId(context, "tenantId");
+    const ownerActorId = options.pathId(context, "ownerActorId");
+    const computerId = options.pathId(context, "computerId");
+    const reader =
+      options.localComputerManagement?.readLocalComputerModelTelemetry;
+    const payload: LocalComputerLiveModelTelemetry = reader
+      ? reader.call(options.localComputerManagement, {
+          tenantId,
+          ownerActorId,
+          computerId,
+        })
+      : {
+          computer_id: computerId,
+          observed_at: new Date().toISOString(),
+          online: false,
+          window_seconds: MODEL_TELEMETRY_WINDOW_SECONDS,
+          runtimes: [],
+          live_models: [],
+        };
+    return writeJson(context, 200, payload);
+  },
   applyLocalComputerModelSource: async (context) => {
     const management = requireModelSourceManagement(
       options.localComputerManagement,
@@ -926,6 +955,16 @@ export function registerLocalComputerModelSourceRoutes(
   app.all(testPath, (context) => methodNotAllowed(context, "POST"));
   app.post(modelsPath, handlers.listLocalComputerByokModels);
   app.all(modelsPath, (context) => methodNotAllowed(context, "POST"));
+}
+
+export function registerLocalComputerModelTelemetryRoutes(
+  app: Hono,
+  handlers: Pick<LocalComputerRouteHandlers, "getLocalComputerModelTelemetry">,
+): void {
+  const path =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/model-telemetry";
+  app.get(path, handlers.getLocalComputerModelTelemetry);
+  app.all(path, (context) => methodNotAllowed(context, "GET"));
 }
 
 const computerPermissions = async (

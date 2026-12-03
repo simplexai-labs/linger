@@ -101,6 +101,11 @@ import {
   type ModelWork,
 } from "./model-queue.js";
 import {
+  MODEL_TELEMETRY_WINDOW_SECONDS,
+  ModelTelemetryAggregator,
+  type LocalComputerLiveModelTelemetry,
+} from "./model-telemetry-aggregator.js";
+import {
   RunnerModelInvocation,
   type RunnerModelInvokeOutcome,
   type RunnerModelInvokeRequest,
@@ -169,6 +174,7 @@ export class RunnerGateway
   readonly #compaction: RunnerSessionCompaction;
   readonly #modelInvocation: RunnerModelInvocation;
   readonly #queue: ModelQueue;
+  readonly #telemetry: ModelTelemetryAggregator;
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
   readonly #localSpeech: RunnerLocalSpeech;
@@ -186,6 +192,7 @@ export class RunnerGateway
       compaction: () => this.#compaction,
       modelInvocation: () => this.#modelInvocation,
       queue: () => this.#queue,
+      telemetry: () => this.#telemetry,
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
       localSpeech: () => this.#localSpeech,
@@ -240,6 +247,7 @@ export class RunnerGateway
         );
       },
     );
+    this.#telemetry = new ModelTelemetryAggregator();
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
@@ -564,5 +572,39 @@ export class RunnerGateway
     runtimeType: "codex" | "claude" | "pi" | "antigravity",
   ): boolean {
     return this.#connections.supportsModelInvoke(computerId, runtimeType);
+  }
+
+  readLocalComputerModelTelemetry(command: {
+    readonly tenantId: string;
+    readonly ownerActorId: string;
+    readonly computerId: string;
+  }): LocalComputerLiveModelTelemetry {
+    const connection = this.#connections.getConnection(command.computerId);
+    const observedAt = new Date().toISOString();
+    const online =
+      connection !== undefined &&
+      connection.connected &&
+      connection.tenantOwners.get(command.tenantId) === command.ownerActorId;
+    if (!online) {
+      return {
+        computer_id: command.computerId,
+        observed_at: observedAt,
+        online: false,
+        window_seconds: MODEL_TELEMETRY_WINDOW_SECONDS,
+        runtimes: [],
+        live_models: [],
+      };
+    }
+    return {
+      computer_id: command.computerId,
+      observed_at: observedAt,
+      online: true,
+      window_seconds: MODEL_TELEMETRY_WINDOW_SECONDS,
+      runtimes: this.#queue.snapshotComputer(
+        command.computerId,
+        connection.hello.runtimes,
+      ),
+      live_models: this.#telemetry.snapshotComputer(command.computerId),
+    };
   }
 }

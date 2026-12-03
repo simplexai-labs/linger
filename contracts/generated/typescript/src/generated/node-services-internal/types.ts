@@ -263,6 +263,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-telemetry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** Read live cross-runtime inference telemetry and runtime queue state for one Local Computer */
+    get: operations["getLocalComputerModelTelemetry"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/browser-connection": {
     parameters: {
       query?: never;
@@ -1976,6 +1997,71 @@ export interface components {
       url: string;
       model_id: string;
       context_window: number;
+      /**
+       * Format: int64
+       * @description Wall-clock round-trip latency of the upstream probe request in milliseconds.
+       */
+      latency_ms?: number;
+    };
+    /** @enum {string} */
+    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity";
+    /** @description Live adaptive admission queue state for one Runtime on a Local Computer. */
+    ModelRuntimeQueueState: {
+      runtime: components["schemas"]["LocalRuntimeType"];
+      /** @description Number of requests currently executing in this runtime queue. */
+      active: number;
+      /** @description Number of active runs temporarily suspended while waiting on background tools. */
+      suspended: number;
+      /** @description Number of queued requests waiting for an admission slot. */
+      waiting: number;
+      /** @description Confirmed adaptive concurrency limit for this runtime. */
+      limit: number;
+      /** @description Next concurrency target currently being probed by background calls; omitted when idle. */
+      probing?: number;
+      /** @description Lowest concurrency limit previously observed to slow down or overload; omitted when unbounded. */
+      ceiling?: number;
+      /** @description Median lone-unit latency in milliseconds per 1,000 work tokens once baseline samples exist. */
+      baseline_ms_per_thousand?: number;
+    };
+    /**
+     * @description Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+     * @enum {string}
+     */
+    ModelTelemetryGranularity: "delta" | "block" | "item";
+    /** @description Rolling 60-minute inference latency, throughput, cache, and reliability metrics for one runtime and model pair. */
+    LiveModelTelemetry: {
+      runtime: components["schemas"]["LocalRuntimeType"];
+      model: string;
+      granularity: components["schemas"]["ModelTelemetryGranularity"];
+      /** @description Total completed, failed, and timed-out requests observed in the rolling window. */
+      sample_count: number;
+      last_request_at: components["schemas"]["Timestamp"];
+      /** @description Median time to first observable output in milliseconds. */
+      p50_ttft_ms?: number;
+      /** @description 95th percentile time to first observable output in milliseconds. */
+      p95_ttft_ms?: number;
+      /** @description Median time to first thinking or reasoning output in milliseconds. */
+      p50_thinking_ttft_ms?: number;
+      /** @description Median time to first visible assistant text output in milliseconds. */
+      p50_visible_ttft_ms?: number;
+      /** @description Median decode throughput in output tokens per second, computed only from delta-granularity responses with at least 4 output tokens and positive post-first-item decode duration. */
+      p50_decode_tok_s?: number;
+      /** @description Percentage of prompt tokens served from prefix cache across the rolling window: cache_read / (input + cache_read) * 100. */
+      prefix_cache_hit_pct?: number;
+      /** @description Percentage of observed requests in the rolling window that ended in error or timeout. */
+      error_rate_pct: number;
+      /** @description Percentage of observed requests in the rolling window that ended in timeout. */
+      timeout_rate_pct: number;
+    };
+    /** @description Live rolling inference telemetry and runtime queue state reported by Agent Service for one Local Computer. */
+    LocalComputerLiveModelTelemetry: {
+      computer_id: components["schemas"]["Id"];
+      observed_at: components["schemas"]["Timestamp"];
+      online: boolean;
+      /** @description Rolling aggregation window duration in seconds (3600 for 60 minutes). */
+      window_seconds: number;
+      runtimes: components["schemas"]["ModelRuntimeQueueState"][];
+      live_models: components["schemas"]["LiveModelTelemetry"][];
     };
     /**
      * @description Which browser extension backs this user Chrome connection.
@@ -3020,6 +3106,31 @@ export interface operations {
       409: components["responses"]["Conflict"];
       502: components["responses"]["BadGateway"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerModelTelemetry: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Rolling 60-minute live telemetry and queue state; returns online false with empty lists when the Computer is offline. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerLiveModelTelemetry"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
     };
   };
   getLocalComputerBrowserConnection: {

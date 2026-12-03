@@ -2555,6 +2555,33 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelUnloadReason.
+const (
+	LocalModelUnloadReasonError       LocalModelUnloadReason = "error"
+	LocalModelUnloadReasonIdleTimeout LocalModelUnloadReason = "idle_timeout"
+	LocalModelUnloadReasonMakeRoom    LocalModelUnloadReason = "make_room"
+	LocalModelUnloadReasonManual      LocalModelUnloadReason = "manual"
+	LocalModelUnloadReasonShutdown    LocalModelUnloadReason = "shutdown"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelUnloadReason enum.
+func (e LocalModelUnloadReason) Valid() bool {
+	switch e {
+	case LocalModelUnloadReasonError:
+		return true
+	case LocalModelUnloadReasonIdleTimeout:
+		return true
+	case LocalModelUnloadReasonMakeRoom:
+		return true
+	case LocalModelUnloadReasonManual:
+		return true
+	case LocalModelUnloadReasonShutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsComputerStatus.
 const (
 	LocalModelsComputerOffline LocalModelsComputerStatus = "offline"
@@ -3731,6 +3758,51 @@ func (e ModelSourceRuntime) Valid() bool {
 	case ModelSourceRuntimeCodex:
 		return true
 	case ModelSourceRuntimePi:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModelTelemetryGranularity.
+const (
+	ModelTelemetryGranularityBlock ModelTelemetryGranularity = "block"
+	ModelTelemetryGranularityDelta ModelTelemetryGranularity = "delta"
+	ModelTelemetryGranularityItem  ModelTelemetryGranularity = "item"
+)
+
+// Valid indicates whether the value is a known member of the ModelTelemetryGranularity enum.
+func (e ModelTelemetryGranularity) Valid() bool {
+	switch e {
+	case ModelTelemetryGranularityBlock:
+		return true
+	case ModelTelemetryGranularityDelta:
+		return true
+	case ModelTelemetryGranularityItem:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModelTelemetryUsageWindow.
+const (
+	ModelTelemetryUsageWindow24h ModelTelemetryUsageWindow = "24h"
+	ModelTelemetryUsageWindow30d ModelTelemetryUsageWindow = "30d"
+	ModelTelemetryUsageWindow7d  ModelTelemetryUsageWindow = "7d"
+	ModelTelemetryUsageWindowAll ModelTelemetryUsageWindow = "all"
+)
+
+// Valid indicates whether the value is a known member of the ModelTelemetryUsageWindow enum.
+func (e ModelTelemetryUsageWindow) Valid() bool {
+	switch e {
+	case ModelTelemetryUsageWindow24h:
+		return true
+	case ModelTelemetryUsageWindow30d:
+		return true
+	case ModelTelemetryUsageWindow7d:
+		return true
+	case ModelTelemetryUsageWindowAll:
 		return true
 	default:
 		return false
@@ -6308,9 +6380,12 @@ type ByokTestRequest struct {
 
 // ByokTestResult Outcome of one request to an upstream BYOK endpoint from the Local Computer.
 type ByokTestResult struct {
-	ContextWindow int    `json:"context_window"`
-	ModelId       string `json:"model_id"`
-	Ok            bool   `json:"ok"`
+	ContextWindow int `json:"context_window"`
+
+	// LatencyMs Wall-clock round-trip latency of the upstream probe request in milliseconds.
+	LatencyMs *int64 `json:"latency_ms,omitempty"`
+	ModelId   string `json:"model_id"`
+	Ok        bool   `json:"ok"`
 
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol ByokProtocol `json:"protocol"`
@@ -7736,6 +7811,44 @@ type LatestMessageSummary struct {
 	RoomSeq RoomSeq `json:"room_seq"`
 }
 
+// LiveModelTelemetry Rolling 60-minute inference latency, throughput, cache, and reliability metrics for one runtime and model pair.
+type LiveModelTelemetry struct {
+	// ErrorRatePct Percentage of observed requests in the rolling window that ended in error or timeout.
+	ErrorRatePct float32 `json:"error_rate_pct"`
+
+	// Granularity Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+	Granularity ModelTelemetryGranularity `json:"granularity"`
+
+	// LastRequestAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastRequestAt Timestamp `json:"last_request_at"`
+	Model         string    `json:"model"`
+
+	// P50DecodeTokS Median decode throughput in output tokens per second, computed only from delta-granularity responses with at least 4 output tokens and positive post-first-item decode duration.
+	P50DecodeTokS *float32 `json:"p50_decode_tok_s,omitempty"`
+
+	// P50ThinkingTtftMs Median time to first thinking or reasoning output in milliseconds.
+	P50ThinkingTtftMs *float32 `json:"p50_thinking_ttft_ms,omitempty"`
+
+	// P50TtftMs Median time to first observable output in milliseconds.
+	P50TtftMs *float32 `json:"p50_ttft_ms,omitempty"`
+
+	// P50VisibleTtftMs Median time to first visible assistant text output in milliseconds.
+	P50VisibleTtftMs *float32 `json:"p50_visible_ttft_ms,omitempty"`
+
+	// P95TtftMs 95th percentile time to first observable output in milliseconds.
+	P95TtftMs *float32 `json:"p95_ttft_ms,omitempty"`
+
+	// PrefixCacheHitPct Percentage of prompt tokens served from prefix cache across the rolling window: cache_read / (input + cache_read) * 100.
+	PrefixCacheHitPct *float32         `json:"prefix_cache_hit_pct,omitempty"`
+	Runtime           LocalRuntimeType `json:"runtime"`
+
+	// SampleCount Total completed, failed, and timed-out requests observed in the rolling window.
+	SampleCount int `json:"sample_count"`
+
+	// TimeoutRatePct Percentage of observed requests in the rolling window that ended in timeout.
+	TimeoutRatePct float32 `json:"timeout_rate_pct"`
+}
+
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -7866,6 +7979,22 @@ type LocalComputerEnrollmentExchangeRequest struct {
 	RedirectUri       string  `json:"redirect_uri"`
 }
 
+// LocalComputerModelTelemetryView Cross-runtime live inference telemetry combined with tenant-scoped historical token usage for one Local Computer.
+type LocalComputerModelTelemetryView struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id                   `json:"computer_id"`
+	LiveModels []LiveModelTelemetry `json:"live_models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt  Timestamp                `json:"observed_at"`
+	Online      bool                     `json:"online"`
+	Runtimes    []ModelRuntimeQueueState `json:"runtimes"`
+	UsageTotals []ModelUsageTotal        `json:"usage_totals"`
+
+	// UsageWindow Lookback window applied to tenant-scoped historical token usage totals.
+	UsageWindow ModelTelemetryUsageWindow `json:"usage_window"`
+}
+
 // LocalComputerPage defines model for LocalComputerPage.
 type LocalComputerPage struct {
 	Items []LocalComputer `json:"items"`
@@ -7908,6 +8037,9 @@ type LocalIdentityProof struct {
 
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.
 type LocalModel struct {
+	// ActiveLeases Number of live inference leases currently pinning this loaded model.
+	ActiveLeases *int `json:"active_leases,omitempty"`
+
 	// ActiveParameters Parameters active per token on an moe model, such as 3B.
 	ActiveParameters *string `json:"active_parameters,omitempty"`
 
@@ -7918,8 +8050,14 @@ type LocalModel struct {
 	// Capabilities Capabilities verified by localmodels on this platform.
 	Capabilities *[]LocalModelCapability `json:"capabilities,omitempty"`
 
+	// ColdLoad True when the most recent load was a cold load from disk.
+	ColdLoad *bool `json:"cold_load,omitempty"`
+
 	// Concurrency Maximum concurrent request slots configured or probed for this model when loaded.
 	Concurrency *int `json:"concurrency,omitempty"`
+
+	// ConcurrencyProbe Metadata from the post-load max-concurrency probe for a loaded local model.
+	ConcurrencyProbe *LocalModelConcurrencyProbe `json:"concurrency_probe,omitempty"`
 
 	// ConcurrencyProbing True while a loaded or loading local model is running its post-load max-concurrency probe before reporting loaded.
 	ConcurrencyProbing *bool `json:"concurrency_probing,omitempty"`
@@ -7960,8 +8098,29 @@ type LocalModel struct {
 	// Id Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	Id LocalModelId `json:"id"`
 
+	// IdleRemainingSeconds Seconds remaining until idle auto-unload while loaded and unleased.
+	IdleRemainingSeconds *int64 `json:"idle_remaining_seconds,omitempty"`
+
+	// IdleUnloadSeconds Configured idle auto-unload TTL in seconds when enabled on this Computer.
+	IdleUnloadSeconds *int64 `json:"idle_unload_seconds,omitempty"`
+
+	// LastUnloadReason Why a downloaded local model most recently left the loaded state.
+	LastUnloadReason *LocalModelUnloadReason `json:"last_unload_reason,omitempty"`
+
+	// LastUsedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastUsedAt *Timestamp `json:"last_used_at,omitempty"`
+
 	// License SPDX identifier or license name, such as Apache-2.0 or Gemma Terms of Use.
 	License *string `json:"license,omitempty"`
+
+	// LoadBreakdownMs Per-phase durations in milliseconds from the most recent load of a local model.
+	LoadBreakdownMs *LocalModelLoadBreakdown `json:"load_breakdown_ms,omitempty"`
+
+	// LoadDurationMs Total wall-clock milliseconds for the most recent load of this model.
+	LoadDurationMs *int64 `json:"load_duration_ms,omitempty"`
+
+	// LoadedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LoadedAt *Timestamp `json:"loaded_at,omitempty"`
 
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
 	MemoryBytes int64 `json:"memory_bytes"`
@@ -8010,7 +8169,10 @@ type LocalModel struct {
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
-	Vision          bool     `json:"vision"`
+
+	// UptimeS Seconds elapsed since loaded_at at snapshot observation time.
+	UptimeS *int64 `json:"uptime_s,omitempty"`
+	Vision  bool   `json:"vision"`
 }
 
 // LocalModelActionAccepted defines model for LocalModelActionAccepted.
@@ -8092,6 +8254,16 @@ type LocalModelAvailabilityReasonMemoryKind string
 
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
+
+// LocalModelConcurrencyProbe Metadata from the post-load max-concurrency probe for a loaded local model.
+type LocalModelConcurrencyProbe struct {
+	BaselineMs            *int64 `json:"baseline_ms,omitempty"`
+	ConfiguredConcurrency *int   `json:"configured_concurrency,omitempty"`
+	DetectedConcurrency   *int   `json:"detected_concurrency,omitempty"`
+
+	// ProbedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ProbedAt *Timestamp `json:"probed_at,omitempty"`
+}
 
 // LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
 type LocalModelDegradationReason string
@@ -8194,6 +8366,16 @@ type LocalModelId = string
 
 // LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
 type LocalModelKvQuant string
+
+// LocalModelLoadBreakdown Per-phase durations in milliseconds from the most recent load of a local model.
+type LocalModelLoadBreakdown struct {
+	ConcurrencyProbeMs *int64 `json:"concurrency_probe_ms,omitempty"`
+	EngineLoadMs       *int64 `json:"engine_load_ms,omitempty"`
+	PrepareMs          *int64 `json:"prepare_ms,omitempty"`
+	RegisterMs         *int64 `json:"register_ms,omitempty"`
+	TouchVerifyMs      *int64 `json:"touch_verify_ms,omitempty"`
+	WarmMs             *int64 `json:"warm_ms,omitempty"`
+}
 
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
@@ -8304,6 +8486,9 @@ type LocalModelStorageFile struct {
 
 // LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
 type LocalModelStorageFileRole string
+
+// LocalModelUnloadReason Why a downloaded local model most recently left the loaded state.
+type LocalModelUnloadReason string
 
 // LocalModelUser An Agent whose runtime model is this model on this Computer.
 type LocalModelUser struct {
@@ -9337,6 +9522,31 @@ type MobileRelayNodeList struct {
 	LinksOff bool `json:"links_off"`
 }
 
+// ModelRuntimeQueueState Live adaptive admission queue state for one Runtime on a Local Computer.
+type ModelRuntimeQueueState struct {
+	// Active Number of requests currently executing in this runtime queue.
+	Active int `json:"active"`
+
+	// BaselineMsPerThousand Median lone-unit latency in milliseconds per 1,000 work tokens once baseline samples exist.
+	BaselineMsPerThousand *float32 `json:"baseline_ms_per_thousand,omitempty"`
+
+	// Ceiling Lowest concurrency limit previously observed to slow down or overload; omitted when unbounded.
+	Ceiling *int `json:"ceiling,omitempty"`
+
+	// Limit Confirmed adaptive concurrency limit for this runtime.
+	Limit int `json:"limit"`
+
+	// Probing Next concurrency target currently being probed by background calls; omitted when idle.
+	Probing *int             `json:"probing,omitempty"`
+	Runtime LocalRuntimeType `json:"runtime"`
+
+	// Suspended Number of active runs temporarily suspended while waiting on background tools.
+	Suspended int `json:"suspended"`
+
+	// Waiting Number of queued requests waiting for an admission slot.
+	Waiting int `json:"waiting"`
+}
+
 // ModelSourceError The common error body with error.code narrowed to ModelSourceErrorCode.
 type ModelSourceError struct {
 	// Code error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504).
@@ -9412,6 +9622,30 @@ type ModelSourceView struct {
 	TerminatedRunCount *int               `json:"terminated_run_count,omitempty"`
 	UpdatedAgentCount  *int               `json:"updated_agent_count,omitempty"`
 	ViewerIsOwner      bool               `json:"viewer_is_owner"`
+}
+
+// ModelTelemetryGranularity Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+type ModelTelemetryGranularity string
+
+// ModelTelemetryUsageWindow Lookback window applied to tenant-scoped historical token usage totals.
+type ModelTelemetryUsageWindow string
+
+// ModelUsageTotal Tenant-scoped historical token usage aggregated per provider and model from agent_local_runs.
+type ModelUsageTotal struct {
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	InputTokens      int64 `json:"input_tokens"`
+
+	// LastUsedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastUsedAt   Timestamp `json:"last_used_at"`
+	Model        string    `json:"model"`
+	OutputTokens int64     `json:"output_tokens"`
+
+	// PrefixCacheHitPct Percentage of prompt tokens served from prefix cache across the selected window: cache_read_tokens / (input_tokens + cache_read_tokens) * 100.
+	PrefixCacheHitPct *float32 `json:"prefix_cache_hit_pct,omitempty"`
+	Provider          string   `json:"provider"`
+	ReasoningTokens   int64    `json:"reasoning_tokens"`
+	RunCount          int64    `json:"run_count"`
 }
 
 // MyDocumentTree defines model for MyDocumentTree.
@@ -12289,6 +12523,12 @@ type UploadAgentSkillPackageParams struct {
 type UploadTenantDocumentParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// GetLocalComputerModelTelemetryParams defines parameters for GetLocalComputerModelTelemetry.
+type GetLocalComputerModelTelemetryParams struct {
+	// Window Lookback window for historical usage_totals; defaults to 30d.
+	Window *ModelTelemetryUsageWindow `form:"window,omitempty" json:"window,omitempty"`
 }
 
 // ListPocketNotesParams defines parameters for ListPocketNotes.

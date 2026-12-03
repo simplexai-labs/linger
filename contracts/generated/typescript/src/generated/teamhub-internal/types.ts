@@ -3011,6 +3011,39 @@ export interface components {
       /** Format: int64 */
       budget_bytes?: number;
     };
+    /** @description Per-phase durations in milliseconds from the most recent load of a local model. */
+    LocalModelLoadBreakdown: {
+      /** Format: int64 */
+      prepare_ms?: number;
+      /** Format: int64 */
+      engine_load_ms?: number;
+      /** Format: int64 */
+      touch_verify_ms?: number;
+      /** Format: int64 */
+      warm_ms?: number;
+      /** Format: int64 */
+      register_ms?: number;
+      /** Format: int64 */
+      concurrency_probe_ms?: number;
+    };
+    /**
+     * @description Why a downloaded local model most recently left the loaded state.
+     * @enum {string}
+     */
+    LocalModelUnloadReason:
+      | "idle_timeout"
+      | "manual"
+      | "make_room"
+      | "shutdown"
+      | "error";
+    /** @description Metadata from the post-load max-concurrency probe for a loaded local model. */
+    LocalModelConcurrencyProbe: {
+      configured_concurrency?: number;
+      detected_concurrency?: number;
+      probed_at?: components["schemas"]["Timestamp"];
+      /** Format: int64 */
+      baseline_ms?: number;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -3091,6 +3124,40 @@ export interface components {
       oom_retries?: number;
       /** @description True when loaded via --force overriding normal memory headroom checks; omitted when false. */
       forced?: boolean;
+      /** @description RFC3339 timestamp when the model finished loading. */
+      loaded_at?: components["schemas"]["Timestamp"];
+      /**
+       * Format: int64
+       * @description Seconds elapsed since loaded_at at snapshot observation time.
+       */
+      uptime_s?: number;
+      /**
+       * Format: int64
+       * @description Total wall-clock milliseconds for the most recent load of this model.
+       */
+      load_duration_ms?: number;
+      /** @description Per-phase duration breakdown of the most recent load. */
+      load_breakdown_ms?: components["schemas"]["LocalModelLoadBreakdown"];
+      /** @description True when the most recent load was a cold load from disk. */
+      cold_load?: boolean;
+      /** @description RFC3339 timestamp when an active inference lease last used this model. */
+      last_used_at?: components["schemas"]["Timestamp"];
+      /**
+       * Format: int64
+       * @description Configured idle auto-unload TTL in seconds when enabled on this Computer.
+       */
+      idle_unload_seconds?: number;
+      /**
+       * Format: int64
+       * @description Seconds remaining until idle auto-unload while loaded and unleased.
+       */
+      idle_remaining_seconds?: number;
+      /** @description Number of live inference leases currently pinning this loaded model. */
+      active_leases?: number;
+      /** @description Why this model most recently left the loaded state. */
+      last_unload_reason?: components["schemas"]["LocalModelUnloadReason"];
+      /** @description Post-load concurrency probe metadata for this model. */
+      concurrency_probe?: components["schemas"]["LocalModelConcurrencyProbe"];
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {

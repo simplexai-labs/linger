@@ -932,6 +932,30 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalRuntimeType.
+const (
+	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
+	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
+	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
+	LocalRuntimeTypePi          LocalRuntimeType = "pi"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeType enum.
+func (e LocalRuntimeType) Valid() bool {
+	switch e {
+	case LocalRuntimeTypeAntigravity:
+		return true
+	case LocalRuntimeTypeClaude:
+		return true
+	case LocalRuntimeTypeCodex:
+		return true
+	case LocalRuntimeTypePi:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalSkillCandidateImportability.
 const (
 	LocalSkillCandidateReady       LocalSkillCandidateImportability = "ready"
@@ -1562,6 +1586,27 @@ func (e ModelSourceRuntime) Valid() bool {
 	}
 }
 
+// Defines values for ModelTelemetryGranularity.
+const (
+	ModelTelemetryGranularityBlock ModelTelemetryGranularity = "block"
+	ModelTelemetryGranularityDelta ModelTelemetryGranularity = "delta"
+	ModelTelemetryGranularityItem  ModelTelemetryGranularity = "item"
+)
+
+// Valid indicates whether the value is a known member of the ModelTelemetryGranularity enum.
+func (e ModelTelemetryGranularity) Valid() bool {
+	switch e {
+	case ModelTelemetryGranularityBlock:
+		return true
+	case ModelTelemetryGranularityDelta:
+		return true
+	case ModelTelemetryGranularityItem:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PersonalKnowledgeQueryRequestScope.
 const (
 	PersonalKnowledgeQueryRequestScopeOriginals PersonalKnowledgeQueryRequestScope = "originals"
@@ -2056,9 +2101,12 @@ type ByokTestRequest struct {
 
 // ByokTestResult Outcome of one request to an upstream BYOK endpoint from the Local Computer.
 type ByokTestResult struct {
-	ContextWindow int    `json:"context_window"`
-	ModelId       string `json:"model_id"`
-	Ok            bool   `json:"ok"`
+	ContextWindow int `json:"context_window"`
+
+	// LatencyMs Wall-clock round-trip latency of the upstream probe request in milliseconds.
+	LatencyMs *int64 `json:"latency_ms,omitempty"`
+	ModelId   string `json:"model_id"`
+	Ok        bool   `json:"ok"`
 
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol ByokProtocol `json:"protocol"`
@@ -2382,6 +2430,44 @@ type InsertDocumentBlocksSemanticOperationPosition string
 // InternalErrorCode defines model for InternalErrorCode.
 type InternalErrorCode string
 
+// LiveModelTelemetry Rolling 60-minute inference latency, throughput, cache, and reliability metrics for one runtime and model pair.
+type LiveModelTelemetry struct {
+	// ErrorRatePct Percentage of observed requests in the rolling window that ended in error or timeout.
+	ErrorRatePct float32 `json:"error_rate_pct"`
+
+	// Granularity Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+	Granularity ModelTelemetryGranularity `json:"granularity"`
+
+	// LastRequestAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastRequestAt Timestamp `json:"last_request_at"`
+	Model         string    `json:"model"`
+
+	// P50DecodeTokS Median decode throughput in output tokens per second, computed only from delta-granularity responses with at least 4 output tokens and positive post-first-item decode duration.
+	P50DecodeTokS *float32 `json:"p50_decode_tok_s,omitempty"`
+
+	// P50ThinkingTtftMs Median time to first thinking or reasoning output in milliseconds.
+	P50ThinkingTtftMs *float32 `json:"p50_thinking_ttft_ms,omitempty"`
+
+	// P50TtftMs Median time to first observable output in milliseconds.
+	P50TtftMs *float32 `json:"p50_ttft_ms,omitempty"`
+
+	// P50VisibleTtftMs Median time to first visible assistant text output in milliseconds.
+	P50VisibleTtftMs *float32 `json:"p50_visible_ttft_ms,omitempty"`
+
+	// P95TtftMs 95th percentile time to first observable output in milliseconds.
+	P95TtftMs *float32 `json:"p95_ttft_ms,omitempty"`
+
+	// PrefixCacheHitPct Percentage of prompt tokens served from prefix cache across the rolling window: cache_read / (input + cache_read) * 100.
+	PrefixCacheHitPct *float32         `json:"prefix_cache_hit_pct,omitempty"`
+	Runtime           LocalRuntimeType `json:"runtime"`
+
+	// SampleCount Total completed, failed, and timed-out requests observed in the rolling window.
+	SampleCount int `json:"sample_count"`
+
+	// TimeoutRatePct Percentage of observed requests in the rolling window that ended in timeout.
+	TimeoutRatePct float32 `json:"timeout_rate_pct"`
+}
+
 // LocalAsrTranscribeRequest defines model for LocalAsrTranscribeRequest.
 type LocalAsrTranscribeRequest struct {
 	AudioWavBase64 string `json:"audio_wav_base64"`
@@ -2421,6 +2507,21 @@ type LocalAsrTranscribeSegment struct {
 	End   float32 `json:"end"`
 	Start float32 `json:"start"`
 	Text  string  `json:"text"`
+}
+
+// LocalComputerLiveModelTelemetry Live rolling inference telemetry and runtime queue state reported by Agent Service for one Local Computer.
+type LocalComputerLiveModelTelemetry struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id                   `json:"computer_id"`
+	LiveModels []LiveModelTelemetry `json:"live_models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt Timestamp                `json:"observed_at"`
+	Online     bool                     `json:"online"`
+	Runtimes   []ModelRuntimeQueueState `json:"runtimes"`
+
+	// WindowSeconds Rolling aggregation window duration in seconds (3600 for 60 minutes).
+	WindowSeconds int `json:"window_seconds"`
 }
 
 // LocalComputerToolCall defines model for LocalComputerToolCall.
@@ -2510,6 +2611,9 @@ type LocalModelId = string
 
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
+
+// LocalRuntimeType defines model for LocalRuntimeType.
+type LocalRuntimeType string
 
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
@@ -2967,6 +3071,31 @@ type ModelCallResult struct {
 	Text *string `json:"text,omitempty"`
 }
 
+// ModelRuntimeQueueState Live adaptive admission queue state for one Runtime on a Local Computer.
+type ModelRuntimeQueueState struct {
+	// Active Number of requests currently executing in this runtime queue.
+	Active int `json:"active"`
+
+	// BaselineMsPerThousand Median lone-unit latency in milliseconds per 1,000 work tokens once baseline samples exist.
+	BaselineMsPerThousand *float32 `json:"baseline_ms_per_thousand,omitempty"`
+
+	// Ceiling Lowest concurrency limit previously observed to slow down or overload; omitted when unbounded.
+	Ceiling *int `json:"ceiling,omitempty"`
+
+	// Limit Confirmed adaptive concurrency limit for this runtime.
+	Limit int `json:"limit"`
+
+	// Probing Next concurrency target currently being probed by background calls; omitted when idle.
+	Probing *int             `json:"probing,omitempty"`
+	Runtime LocalRuntimeType `json:"runtime"`
+
+	// Suspended Number of active runs temporarily suspended while waiting on background tools.
+	Suspended int `json:"suspended"`
+
+	// Waiting Number of queued requests waiting for an admission slot.
+	Waiting int `json:"waiting"`
+}
+
 // ModelSourceApplyCommand Internal command sent from TeamHub to Agent Service to switch a Computer's model source.
 type ModelSourceApplyCommand struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
@@ -3007,6 +3136,9 @@ type ModelSourceStatus struct {
 	// RuntimeModel After a switch, the model the Computer's Agents run: the target model when the active Runtime offers it, else that Runtime's default.
 	RuntimeModel string `json:"runtime_model"`
 }
+
+// ModelTelemetryGranularity Finest output observation granularity recorded for live inference samples of a runtime and model pair.
+type ModelTelemetryGranularity string
 
 // PersistedSequence defines model for PersistedSequence.
 type PersistedSequence = int64
@@ -4751,6 +4883,9 @@ type ClientInterface interface {
 
 	TestLocalComputerByok(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body TestLocalComputerByokJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetLocalComputerModelTelemetry request
+	GetLocalComputerModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetLocalComputerPermissions request
 	GetLocalComputerPermissions(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5598,6 +5733,18 @@ func (c *Client) TestLocalComputerByokWithBody(ctx context.Context, tenantId Ten
 
 func (c *Client) TestLocalComputerByok(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body TestLocalComputerByokJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTestLocalComputerByokRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetLocalComputerModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetLocalComputerModelTelemetryRequest(c.Server, tenantId, ownerActorId, computerId)
 	if err != nil {
 		return nil, err
 	}
@@ -7707,6 +7854,54 @@ func NewTestLocalComputerByokRequestWithBody(server string, tenantId TenantId, o
 	return req, nil
 }
 
+// NewGetLocalComputerModelTelemetryRequest generates requests for GetLocalComputerModelTelemetry
+func NewGetLocalComputerModelTelemetryRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/model-telemetry", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetLocalComputerPermissionsRequest generates requests for GetLocalComputerPermissions
 func NewGetLocalComputerPermissionsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
 	var err error
@@ -8128,6 +8323,9 @@ type ClientWithResponsesInterface interface {
 	TestLocalComputerByokWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestLocalComputerByokResponse, error)
 
 	TestLocalComputerByokWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body TestLocalComputerByokJSONRequestBody, reqEditors ...RequestEditorFn) (*TestLocalComputerByokResponse, error)
+
+	// GetLocalComputerModelTelemetryWithResponse request
+	GetLocalComputerModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerModelTelemetryResponse, error)
 
 	// GetLocalComputerPermissionsWithResponse request
 	GetLocalComputerPermissionsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerPermissionsResponse, error)
@@ -9576,6 +9774,37 @@ func (r TestLocalComputerByokResponse) ContentType() string {
 	return ""
 }
 
+type GetLocalComputerModelTelemetryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalComputerLiveModelTelemetry
+	JSON401      *Unauthenticated
+}
+
+// Status returns HTTPResponse.Status
+func (r GetLocalComputerModelTelemetryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetLocalComputerModelTelemetryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetLocalComputerModelTelemetryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetLocalComputerPermissionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10313,6 +10542,15 @@ func (c *ClientWithResponses) TestLocalComputerByokWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParseTestLocalComputerByokResponse(rsp)
+}
+
+// GetLocalComputerModelTelemetryWithResponse request returning *GetLocalComputerModelTelemetryResponse
+func (c *ClientWithResponses) GetLocalComputerModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerModelTelemetryResponse, error) {
+	rsp, err := c.GetLocalComputerModelTelemetry(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetLocalComputerModelTelemetryResponse(rsp)
 }
 
 // GetLocalComputerPermissionsWithResponse request returning *GetLocalComputerPermissionsResponse
@@ -12604,6 +12842,39 @@ func ParseTestLocalComputerByokResponse(rsp *http.Response) (*TestLocalComputerB
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetLocalComputerModelTelemetryResponse parses an HTTP response from a GetLocalComputerModelTelemetryWithResponse call
+func ParseGetLocalComputerModelTelemetryResponse(rsp *http.Response) (*GetLocalComputerModelTelemetryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetLocalComputerModelTelemetryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalComputerLiveModelTelemetry
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 

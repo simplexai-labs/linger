@@ -393,6 +393,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	}
 	d.setGatewayState("connected")
 	d.byokEndpoint.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokEndpoint))
+	d.byokTestLatency.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokTestLatency))
 	d.directPiModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDirectPiModelSource))
 	d.localModelsDiagnostics.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDiagnostics))
 	d.localModelsEngine.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngine))
@@ -400,7 +401,9 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsExternalHolders.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsExternalHolders))
 	d.localModelsStorage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsStorage))
 	d.localModelsAdmissionV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsAdmissionV2))
+	d.localModelsLifecycle.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsLifecycle))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
+	d.modelRespondedTTFTSplit.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelRespondedTTFTSplit))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
@@ -606,6 +609,8 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.piUsageProvider.Store(false)
 		d.modelInvokeUsageDetails.Store(false)
 		d.sessionCompactUsage.Store(false)
+		d.byokTestLatency.Store(false)
+		d.modelRespondedTTFTSplit.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
 	}
@@ -617,6 +622,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsExternalHolders.Store(false)
 		d.localModelsStorage.Store(false)
 		d.localModelsAdmissionV2.Store(false)
+		d.localModelsLifecycle.Store(false)
 		d.localModelUnavailable.Store(false)
 	}
 	if d.localSpeechStream == stream {
@@ -727,8 +733,10 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 		return err
 	}
 	usageFeatures := d.usageProviderFeatures()
+	ttftSplit := d.modelRespondedTTFTSplit.Load()
 	for _, event := range events {
 		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
+		event = stripUnsupportedModelRespondedFields(event, ttftSplit)
 		if err := stream.Send(ctx, event); err != nil {
 			return err
 		}
@@ -869,6 +877,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 		return connectionLockWait, 0
 	}
 	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
+	event = stripUnsupportedModelRespondedFields(event, d.modelRespondedTTFTSplit.Load())
 	sendStartedAt := time.Now()
 	_ = d.operationStream.Send(ctx, event)
 	return connectionLockWait, time.Since(sendStartedAt)

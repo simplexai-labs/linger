@@ -118,6 +118,7 @@ export class RunnerConnections {
       | "operations"
       | "preparation"
       | "queue"
+      | "telemetry"
     >,
   ) {
     this.#open = context.options.openConnectionsLater !== true;
@@ -565,6 +566,9 @@ export class RunnerConnections {
               "local_model_loading_status",
               "browser_pairing",
               "direct_pi_model_source",
+              "local_models_lifecycle",
+              "model_responded_ttft_split",
+              "byok_test_latency",
             ],
           }
         : {}),
@@ -1142,6 +1146,7 @@ export class RunnerConnections {
       this.disconnect(connection);
     }
     this.owners.lifecycle().forgetComputer(command.computerId);
+    this.owners.telemetry().evictComputer(command.computerId);
   }
 
   /** Checks a placement against the connected Computer before it runs work. */
@@ -1222,6 +1227,7 @@ export class RunnerConnections {
       this.owners.operations().expireInputReceipts(connection.runnerId);
       this.#connections.delete(connection.runnerId);
       this.#lastDisconnectedAtMs.set(connection.runnerId, Date.now());
+      this.owners.telemetry().evictComputer(connection.runnerId);
       this.owners
         .lifecycle()
         .rejectAgentRunnerStateWaitersForComputer(connection.runnerId);

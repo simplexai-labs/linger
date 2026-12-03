@@ -24,6 +24,7 @@ import type {
   LocalTtsSynthesizeCommand,
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
+import type { LocalComputerLiveModelTelemetry } from "./model-telemetry-aggregator.js";
 import type {
   BrowserConnectionStatus,
   ByokConfigInput,
@@ -289,6 +290,12 @@ export interface LocalComputerManagement {
     readonly testResult?: ByokTestResult;
     readonly modelList?: ByokModelList;
   }>;
+
+  readLocalComputerModelTelemetry?(command: {
+    readonly tenantId: string;
+    readonly ownerActorId: string;
+    readonly computerId: string;
+  }): LocalComputerLiveModelTelemetry;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(

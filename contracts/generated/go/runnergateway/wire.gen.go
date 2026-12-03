@@ -999,11 +999,12 @@ func (ByokModelList) RequiredFields() []string { return []string{"url", "models"
 
 // ByokTestResult mirrors the ByokTestResult schema shape.
 type ByokTestResult struct {
-	Ok            bool   `json:"ok"`
-	Protocol      string `json:"protocol"`
-	URL           string `json:"url"`
-	ModelID       string `json:"model_id"`
-	ContextWindow uint64 `json:"context_window"`
+	Ok            bool    `json:"ok"`
+	Protocol      string  `json:"protocol"`
+	URL           string  `json:"url"`
+	ModelID       string  `json:"model_id"`
+	ContextWindow uint64  `json:"context_window"`
+	LatencyMs     *uint64 `json:"latency_ms,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ByokTestResult.
@@ -1496,6 +1497,36 @@ func (LocalModelPressureWarning) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelPressureWarning must carry.
 func (LocalModelPressureWarning) RequiredFields() []string { return []string{"level"} }
 
+// LocalModelLoadBreakdown mirrors the LocalModelLoadBreakdown schema shape.
+type LocalModelLoadBreakdown struct {
+	PrepareMs          *uint64 `json:"prepare_ms,omitempty"`
+	EngineLoadMs       *uint64 `json:"engine_load_ms,omitempty"`
+	TouchVerifyMs      *uint64 `json:"touch_verify_ms,omitempty"`
+	WarmMs             *uint64 `json:"warm_ms,omitempty"`
+	RegisterMs         *uint64 `json:"register_ms,omitempty"`
+	ConcurrencyProbeMs *uint64 `json:"concurrency_probe_ms,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelLoadBreakdown.
+func (LocalModelLoadBreakdown) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelLoadBreakdown must carry.
+func (LocalModelLoadBreakdown) RequiredFields() []string { return nil }
+
+// LocalModelConcurrencyProbe mirrors the LocalModelConcurrencyProbe schema shape.
+type LocalModelConcurrencyProbe struct {
+	ConfiguredConcurrency *uint64 `json:"configured_concurrency,omitempty"`
+	DetectedConcurrency   *uint64 `json:"detected_concurrency,omitempty"`
+	ProbedAt              string  `json:"probed_at,omitempty"`
+	BaselineMs            *uint64 `json:"baseline_ms,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelConcurrencyProbe.
+func (LocalModelConcurrencyProbe) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelConcurrencyProbe must carry.
+func (LocalModelConcurrencyProbe) RequiredFields() []string { return nil }
+
 // LocalModel mirrors the LocalModel schema shape.
 type LocalModel struct {
 	ID                    string                      `json:"id"`
@@ -1540,6 +1571,17 @@ type LocalModel struct {
 	MemoryPressureWarning *LocalModelPressureWarning  `json:"memory_pressure_warning,omitempty"`
 	OomRetries            *uint64                     `json:"oom_retries,omitempty"`
 	Forced                *bool                       `json:"forced,omitempty"`
+	LoadedAt              string                      `json:"loaded_at,omitempty"`
+	UptimeS               *uint64                     `json:"uptime_s,omitempty"`
+	LoadDurationMs        *uint64                     `json:"load_duration_ms,omitempty"`
+	LoadBreakdownMs       *LocalModelLoadBreakdown    `json:"load_breakdown_ms,omitempty"`
+	ColdLoad              *bool                       `json:"cold_load,omitempty"`
+	LastUsedAt            string                      `json:"last_used_at,omitempty"`
+	IdleUnloadSeconds     *uint64                     `json:"idle_unload_seconds,omitempty"`
+	IdleRemainingSeconds  *uint64                     `json:"idle_remaining_seconds,omitempty"`
+	ActiveLeases          *uint64                     `json:"active_leases,omitempty"`
+	LastUnloadReason      string                      `json:"last_unload_reason,omitempty"`
+	ConcurrencyProbe      *LocalModelConcurrencyProbe `json:"concurrency_probe,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModel.

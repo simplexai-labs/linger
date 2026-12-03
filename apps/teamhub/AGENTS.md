@@ -525,6 +525,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   map to `LOCAL_MODEL_NO_ROOM` and `BYOK_GATEWAY_FAILED` maps to HTTP 502
   `BYOK_GATEWAY_FAILED` with the Computer's diagnostic message and a `gateway`
   detail entry in `internal/app/handlers_model_source.go`).
+- Model telemetry: `GET /v0/tenants/{tenantId}/local-computers/{computerId}/model-telemetry`
+  (`internal/app/handlers_model_telemetry.go`, `internal/agentruntimestate/model_telemetry.go`,
+  `internal/roomagent/model_telemetry.go`) accepts optional `window`
+  (`24h | 7d | 30d | all`, default `30d`) for any member of the Computer's
+  Tenant. Historical `usage_totals` are aggregated from `agent_local_runs` via
+  sqlc `AggregateTenantModelUsage` strictly scoped by `ctx.tenant_id` and
+  `reg.computer_id` (never querying global `agent_usage_totals`). When the
+  Computer is online, TeamHub reads live queue and rolling inference metrics
+  from Node Services (5 s timeout); when the Computer is offline or Node
+  Services is unreachable, it degrades gracefully to HTTP 200 with
+  `online: false`, empty live arrays, and valid historical `usage_totals`.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and

@@ -36,3 +36,41 @@ ON CONFLICT (provider,model) DO UPDATE SET
  output_tokens=agent_usage_totals.output_tokens+EXCLUDED.output_tokens,
  reasoning_tokens=agent_usage_totals.reasoning_tokens+EXCLUDED.reasoning_tokens,
  compaction_count=agent_usage_totals.compaction_count+EXCLUDED.compaction_count;
+
+-- name: AggregateTenantModelUsage :many
+-- Aggregates historical token usage strictly scoped to one tenant from
+-- agent_local_runs (never from global agent_usage_totals), optionally filtered
+-- by computer_id and a lower timestamp bound.
+SELECT
+    (entry->>'provider')::text AS provider,
+    (entry->>'model')::text AS model,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'input')::bigint, 0), 0)), 0)::bigint AS input_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'cache_read')::bigint, 0), 0)), 0)::bigint AS cache_read_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'cache_write')::bigint, 0), 0)), 0)::bigint AS cache_write_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'output')::bigint, 0), 0)), 0)::bigint AS output_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'reasoning')::bigint, 0), 0)), 0)::bigint AS reasoning_tokens,
+    COUNT(DISTINCT run.run_id)::bigint AS run_count,
+    MAX(COALESCE(run.finished_at, run.updated_at, run.created_at))::timestamptz AS last_used_at
+FROM agent_local_runs run
+JOIN agent_execution_contexts ctx
+  ON ctx.context_key = run.context_key
+LEFT JOIN agent_registrations reg
+  ON reg.tenant_id = ctx.tenant_id
+ AND reg.actor_id = ctx.agent_actor_id
+CROSS JOIN LATERAL jsonb_each(run.usage) AS op(op_id, entries)
+CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(op.entries) = 'array' THEN op.entries ELSE '[]'::jsonb END
+) AS item(entry)
+WHERE ctx.tenant_id = sqlc.arg(tenant_id)::text
+  AND run.usage IS NOT NULL
+  AND (sqlc.narg(computer_id)::text IS NULL OR reg.computer_id = sqlc.narg(computer_id)::text)
+  AND (sqlc.narg(since)::timestamptz IS NULL OR run.updated_at >= sqlc.narg(since)::timestamptz)
+  AND (
+      sqlc.narg(since)::timestamptz IS NULL
+      OR COALESCE(run.finished_at, run.updated_at, run.created_at) >= sqlc.narg(since)::timestamptz
+  )
+  AND COALESCE(entry->>'provider', '') <> ''
+  AND COALESCE(entry->>'model', '') <> ''
+GROUP BY (entry->>'provider')::text, (entry->>'model')::text
+ORDER BY last_used_at DESC, provider ASC, model ASC
+LIMIT 500;

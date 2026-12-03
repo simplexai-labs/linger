@@ -132,6 +132,17 @@ export class AdaptiveLimit {
     return this.#ceiling;
   }
 
+  /** Median lone-unit latency in ms per 1,000 work tokens once enough samples exist. */
+  get baselineMsPerThousand(): number | undefined {
+    for (const source of ["run", "call"] as const) {
+      const latencies = this.#latencies.get(source);
+      if (latencies && latencies.baseline.length >= BASELINE_MIN_SAMPLES) {
+        return Math.round(median(latencies.baseline) * 10) / 10;
+      }
+    }
+    return undefined;
+  }
+
   /** Whether a background probe for one more unit may start now. */
   canStartProbe(now: number): boolean {
     if (this.#probing !== undefined || this.#limit >= this.range.max)

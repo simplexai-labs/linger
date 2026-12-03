@@ -114,7 +114,7 @@ export class RunnerOperations {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "lifecycle" | "preparation" | "queue"
+      "connections" | "lifecycle" | "preparation" | "queue" | "telemetry"
     >,
   ) {}
 
@@ -356,6 +356,16 @@ export class RunnerOperations {
         registrationId: desiredRunner.registrationId,
         assignmentRevision: desiredRunner.assignmentRevision,
       },
+      ...((resolvedTarget.request.runtime.model ??
+      model?.id ??
+      target.request.runtime.model)
+        ? {
+            telemetryModel:
+              resolvedTarget.request.runtime.model ??
+              model?.id ??
+              target.request.runtime.model,
+          }
+        : {}),
     });
     this.#operations.set(operation.start.operation_id, operation);
     this.#leases.set(operation.start.operation_id, lease);
@@ -600,6 +610,15 @@ export class RunnerOperations {
     // Keep only its authenticated identity; the terminal owns measurement.
     if (prepare && connection) retireOperationPreparation(connection, prepare);
     this.#operations.delete(operationId);
+    if (operation.outcomeType === "operation.failed") {
+      const failureCode = operation.failureCode;
+      this.owners.telemetry().recordRunFailure({
+        computerId: operation.start.runner_id,
+        runtimeType: operation.start.runtime_type,
+        model: operation.telemetryModel,
+        timedOut: failureCode === "timed_out" || failureCode === "timeout",
+      });
+    }
     this.#releaseLease(operation, operation.outcomeType ?? "retired");
     const receipts = operation.inputReceipts();
     if (receipts) {
@@ -730,6 +749,27 @@ export class RunnerOperations {
     operation: RunnerOperationState,
     response: ModelResponded,
   ): void {
+    operation.noteObservedModel(response.model);
+    this.owners.telemetry().recordModelResponse({
+      computerId: operation.start.runner_id,
+      runtimeType: operation.start.runtime_type,
+      model: response.model?.trim() || operation.telemetryModel,
+      granularity: response.granularity,
+      startedAtUnixMs: response.started_at_unix_ms,
+      respondedAtUnixMs: response.responded_at_unix_ms,
+      ...(response.first_item_at_unix_ms === undefined
+        ? {}
+        : { firstItemAtUnixMs: response.first_item_at_unix_ms }),
+      ...(response.first_thinking_at_unix_ms === undefined
+        ? {}
+        : { firstThinkingAtUnixMs: response.first_thinking_at_unix_ms }),
+      ...(response.first_text_at_unix_ms === undefined
+        ? {}
+        : { firstTextAtUnixMs: response.first_text_at_unix_ms }),
+      inputTokens: response.usage.input,
+      cacheReadTokens: response.usage.cache_read,
+      outputTokens: response.usage.output,
+    });
     if (response.first_item_at_unix_ms === undefined) return;
     this.owners.queue().observe(operationEndpoint(operation), {
       type: "latency",
