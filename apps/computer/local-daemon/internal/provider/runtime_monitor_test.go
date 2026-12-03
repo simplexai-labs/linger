@@ -1496,7 +1496,7 @@ func TestRuntimeWatchIgnoresCandidatesBehindTheSelectedOne(t *testing.T) {
 }
 
 func TestRuntimeMonitorBackfillsDeferredRuntimesImmediately(t *testing.T) {
-	if got, want := AllRuntimeTypes(), []string{"codex", "claude", "pi", "antigravity"}; !reflect.DeepEqual(got, want) {
+	if got, want := AllRuntimeTypes(), []string{"codex", "claude", "pi", "antigravity", "dsh", "zcode", "stepcode"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("AllRuntimeTypes() = %v, want %v", got, want)
 	}
 	initialPi := RuntimeDiagnostic{
@@ -1613,6 +1613,7 @@ func TestRuntimeMonitorRecoversFromBackfillErrorOnNextTick(t *testing.T) {
 				{Type: "claude", Status: "not_installed", Protocol: "stream-json", Models: []RuntimeModel{}},
 				initialPi,
 				{Type: "antigravity", Status: "not_installed", Protocol: "acp", Models: []RuntimeModel{}},
+				{Type: "dsh", Status: "not_installed", Protocol: "acp", Models: []RuntimeModel{}},
 			}
 			return DiscoveryResult{Diagnostics: full, Installations: InstallationsFromDiagnostics(full)}, nil
 		},
@@ -1640,7 +1641,7 @@ func TestRuntimeMonitorRecoversFromBackfillErrorOnNextTick(t *testing.T) {
 	if len(discoverRuntimes[1]) != 0 {
 		t.Fatalf("recovery discover runtimes = %v, want empty (full discovery)", discoverRuntimes[1])
 	}
-	if len(published.Diagnostics) != 4 || published.Diagnostics[0].Type != "codex" || published.Diagnostics[2].Type != "pi" {
+	if len(published.Diagnostics) != 5 || published.Diagnostics[0].Type != "codex" || published.Diagnostics[2].Type != "pi" {
 		t.Fatalf("recovered diagnostics = %+v", published.Diagnostics)
 	}
 }

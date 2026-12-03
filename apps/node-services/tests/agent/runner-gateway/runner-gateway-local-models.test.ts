@@ -1008,7 +1008,12 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
             ],
           }
         : diagnostic;
-    return [withPiModel(d0), withPiModel(d1), withPiModel(d2), withPiModel(d3)];
+    return [
+      withPiModel(d0!),
+      withPiModel(d1!),
+      withPiModel(d2!),
+      withPiModel(d3!),
+    ];
   };
 
   const connectWithPi = async (daemonVersion = "0.64.0") => {
@@ -1505,7 +1510,7 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
                   ],
                 }
               : entry,
-        ) as unknown as RuntimeDiagnostics,
+        ),
         workspace_grants: [
           {
             grant_id: "grant-owner",

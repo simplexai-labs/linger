@@ -144,6 +144,47 @@ func TestLiveCodexSessionStopsEarlyWithWhatItStreamed(t *testing.T) {
 	}
 }
 
+// TestLiveDSHModelInvoke runs one real tool-less call through the production
+// DSH headless adapter. It spends model quota and is never part of the default
+// suite. The caller supplies the operator's private DSH environment.
+func TestLiveDSHModelInvoke(t *testing.T) {
+	executable := os.Getenv("DSH_LIVE_EXECUTABLE")
+	if executable == "" {
+		t.Skip("DSH_LIVE_EXECUTABLE is not configured")
+	}
+	environment := make(map[string]string)
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok {
+			environment[name] = value
+		}
+	}
+	for _, name := range []string{"DSH_HOME", "DSH_PATCH_PATH", "DSH_PROVIDER_PATCH_PATH", "DSH_CREDENTIALS_FILE", "DSH_LAUNCHER_PATH"} {
+		value := os.Getenv(name)
+		if value != "" {
+			environment[name] = value
+		}
+	}
+	environment["DSH_PERMISSION_MODE"] = "read-only"
+	invoker := ModelInvoker{
+		TempBase:      t.TempDir(),
+		TeamHubCLIBin: os.Getenv("DSH_LIVE_TEAMHUB_CLI"),
+		Lookup: func(context.Context, string) (ModelInvokeRuntime, bool, error) {
+			return ModelInvokeRuntime{ExecutablePath: executable, Environment: environment, Version: "0.2.2-rc.5"}, true, nil
+		},
+	}
+	defer invoker.Close()
+	result := invoker.Invoke(t.Context(), ModelInvokeRequest{
+		RuntimeType: "dsh", Mode: ModelInvokeText, Model: `["stepfun","step-5"]`, ReasoningEffort: "high",
+		Instructions: "Reply with exactly DSH_MODEL_INVOKE_FINAL10_OK and do not call any tools.",
+		Input:        "ping", Timeout: 2 * time.Minute,
+	})
+	t.Logf("outcome=%s model=%q usage=%+v text=%q reason=%q", result.Outcome, result.Model, result.Usage, result.Text, result.Reason)
+	if result.Outcome != ModelInvokeCompleted || !strings.Contains(result.Text, "DSH_MODEL_INVOKE_FINAL10_OK") {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
 func firstChars(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {

@@ -577,6 +577,7 @@ func run(args []string) (resultErr error) {
 			CodexSessions:       codexModelSessions,
 			AntigravitySessions: antigravityModelSessions,
 			RuntimeHomeRoot:     filepath.Join(computer.StateDirectory, "runtime-homes"),
+			TeamHubCLIBin:       teamhubBin,
 			Lookup: func(ctx context.Context, runtimeType string) (provider.ModelInvokeRuntime, bool, error) {
 				installed, ok, err := providerCatalog.Lookup(ctx, runtimeType)
 				return provider.ModelInvokeRuntime{

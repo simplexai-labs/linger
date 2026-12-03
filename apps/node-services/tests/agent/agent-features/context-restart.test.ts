@@ -164,27 +164,32 @@ describe("context-restart feature", () => {
     });
   });
 
-  it("compacts Antigravity Contexts on idle timer and idle suspend", () => {
-    const { composed, advance, succeed, timers, now } = setup({
-      runtimeType: "antigravity",
-    });
-    succeed();
-    expect(timers.set).toHaveBeenLastCalledWith(
-      expect.anything(),
-      IDLE_TIMER,
-      now() + PERIOD,
-      { surviveIdleRelease: true },
-    );
-    advance(PERIOD);
-    expect(
-      composed.decideMaintenance({ kind: "timer", name: IDLE_TIMER }),
-    ).toMatchObject({ kind: "compact", reason: "idle" });
-    expect(composed.decideMaintenance({ kind: "idle_suspend" })).toMatchObject({
-      kind: "compact",
-      reason: "since_last_compaction",
-      instructions: expect.stringContaining("Task ids"),
-    });
-  });
+  it.each(["antigravity", "dsh"] as const)(
+    "compacts %s Contexts on idle timer and idle suspend",
+    (runtimeType) => {
+      const { composed, advance, succeed, timers, now } = setup({
+        runtimeType,
+      });
+      succeed();
+      expect(timers.set).toHaveBeenLastCalledWith(
+        expect.anything(),
+        IDLE_TIMER,
+        now() + PERIOD,
+        { surviveIdleRelease: true },
+      );
+      advance(PERIOD);
+      expect(
+        composed.decideMaintenance({ kind: "timer", name: IDLE_TIMER }),
+      ).toMatchObject({ kind: "compact", reason: "idle" });
+      expect(
+        composed.decideMaintenance({ kind: "idle_suspend" }),
+      ).toMatchObject({
+        kind: "compact",
+        reason: "since_last_compaction",
+        instructions: expect.stringContaining("Task ids"),
+      });
+    },
+  );
 
   it("does not compact Runtimes without native compaction", () => {
     const { composed, advance, succeed, timers } = setup({

@@ -32,9 +32,10 @@ HOST_FIXTURE_TARGET = "win32-x64" if os.name == "nt" else "linux-x64"
 # The pins the shared validator holds the manifest to.
 FROZEN = json.loads(subprocess.check_output([
     "node", "--input-type=module", "-e",
-    "import { COMPUTER_TOOL_VERSIONS as versions, CUA_ARCHIVES as cua, QUICKJS_TOOL_ASSETS as quickjs } from "
+    "import { COMPUTER_TOOL_VERSIONS as versions, CUA_ARCHIVES as cua, QUICKJS_TOOL_ASSETS as quickjs, dshRuntimeEntry } from "
     + json.dumps("file://" + os.path.join(HERE, "..", "..", "..", "scripts", "computer-tool-bundle.mjs"))
-    + "; console.log(JSON.stringify({ versions, cua, quickjs }))",
+    + "; const targets=['darwin-arm64','darwin-x64','linux-arm64','linux-x64','win32-x64','win32-arm64']; "
+    + "console.log(JSON.stringify({ versions, cua, quickjs, dsh:Object.fromEntries(targets.map(target=>[target,dshRuntimeEntry(target)])) }))",
 ]))
 
 
@@ -51,12 +52,15 @@ def stage(root, target):
     """A resources/ folder holding tools laid out as stage-computer-tools.mjs writes them."""
     tools = os.path.join(root, "cli", "computer-tools")
     pi = pi_entry(target)
+    dsh = FROZEN["dsh"][target]
     files = {
         PLAYWRIGHT_ENTRY: b"console.log('playwright')\n",
         PI_EXTENSION: b"export default {}\n",
         pi: b"#!/bin/sh\n" if not target.startswith("win32-") else b"MZ",
         "node_modules/native/prebuilt.node": MACHO,
     }
+    if dsh:
+        files[dsh] = b"MZ"
     cua = FROZEN["cua"].get(target, {})
     for relative in FROZEN["quickjs"]:
         files[relative] = b"engine"
@@ -77,7 +81,7 @@ def stage(root, target):
     digest = hashlib.sha256(json.dumps(assets, separators=(",", ":")).encode()).hexdigest()
     manifest = {"schema_version": 1, "versions": FROZEN["versions"], "target": target,
                 "playwright_entry": PLAYWRIGHT_ENTRY, "pi_extension": PI_EXTENSION,
-                "pi_entry": pi, "cua_entry": cua.get("entry", ""), "packages": [],
+                "pi_entry": pi, "dsh_entry": dsh, "cua_entry": cua.get("entry", ""), "packages": [],
                 "assets": assets, "artifact_sha256": digest}
     with open(os.path.join(tools, "manifest.json"), "w") as out:
         json.dump(manifest, out)
@@ -190,7 +194,7 @@ class ComputerToolsTest(unittest.TestCase):
                     path = os.path.join(root, name)
                     out.write(path, "Linger/resources/" + os.path.relpath(path, resources))
         self.assertEqual(computer_tools.verify_archive(archive, "Linger/resources/", "win32-x64"),
-                         5 + len(FROZEN["quickjs"]))
+                         6 + len(FROZEN["quickjs"]))
 
         bare = os.path.join(self.root, "bare.tar.gz")
         with tarfile.open(bare, "w:gz") as out:

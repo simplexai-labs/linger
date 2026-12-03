@@ -4733,7 +4733,14 @@ export interface components {
     AgentType: "general" | "anotherme";
     AgentReasoningEffort: string;
     /** @enum {string} */
-    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity";
+    LocalRuntimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode";
     /** @description Agents run on one of the Sponsor's Local Computers. Placement requires computer_id, runtime_type, and workspace_grant_id; TeamHub validates that invariant before persistence. */
     AgentRuntimePlacement: {
       /** @enum {string} */

@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,6 +17,63 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
+
+func TestDiscoverDSHProbeRetriesOnlyColdStartTimeout(t *testing.T) {
+	original := probeDSHDiscovery
+	t.Cleanup(func() { probeDSHDiscovery = original })
+	budget := time.Millisecond
+	t.Run("timeout then ready", func(t *testing.T) {
+		calls := 0
+		probeDSHDiscovery = func(ctx context.Context, _ native.Invocation, _ string) (native.DSHProbe, error) {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return native.DSHProbe{}, ctx.Err()
+			}
+			return native.DSHProbe{Version: "0.2.2-rc.5"}, nil
+		}
+		probe, err := discoverDSHProbe(t.Context(), native.NewInvocation("dsh", nil), t.TempDir(), budget)
+		if err != nil || probe.Version != "0.2.2-rc.5" || calls != 2 {
+			t.Fatalf("probe=%+v err=%v calls=%d", probe, err, calls)
+		}
+	})
+	t.Run("persistent timeout stops after two attempts", func(t *testing.T) {
+		calls := 0
+		probeDSHDiscovery = func(ctx context.Context, _ native.Invocation, _ string) (native.DSHProbe, error) {
+			calls++
+			<-ctx.Done()
+			return native.DSHProbe{}, ctx.Err()
+		}
+		_, err := discoverDSHProbe(t.Context(), native.NewInvocation("dsh", nil), t.TempDir(), budget)
+		if !errors.Is(err, context.DeadlineExceeded) || calls != 2 {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+	t.Run("configuration error is final", func(t *testing.T) {
+		calls := 0
+		probeDSHDiscovery = func(context.Context, native.Invocation, string) (native.DSHProbe, error) {
+			calls++
+			return native.DSHProbe{}, errors.New("invalid provider configuration")
+		}
+		_, err := discoverDSHProbe(t.Context(), native.NewInvocation("dsh", nil), t.TempDir(), budget)
+		if err == nil || calls != 1 {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+	t.Run("caller cancellation is final", func(t *testing.T) {
+		calls := 0
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		probeDSHDiscovery = func(context.Context, native.Invocation, string) (native.DSHProbe, error) {
+			calls++
+			return native.DSHProbe{}, context.Canceled
+		}
+		_, err := discoverDSHProbe(ctx, native.NewInvocation("dsh", nil), t.TempDir(), budget)
+		if !errors.Is(err, context.Canceled) || calls != 1 {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+}
 
 func TestDiscoverUsesConfiguredExecutableAndReportsAllRuntimes(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -53,7 +111,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Diagnostics) != 4 || result.Diagnostics[0].Status != "ready" || result.Installations["codex"].ExecutablePath != canonical {
+	if len(result.Diagnostics) != 7 || result.Diagnostics[0].Status != "ready" || result.Installations["codex"].ExecutablePath != canonical {
 		t.Fatalf("result=%+v", result)
 	}
 }
@@ -129,11 +187,28 @@ func TestResolveWindowsDesktopCLIFindsNewestClaudeCode(t *testing.T) {
 	newer := filepath.Join(appData, "Claude", "claude-code", "2.1.309", "claude.exe")
 	writeExe(older)
 	writeExe(newer)
-	if got, want := resolveWindowsDesktopCLICandidates("claude", appData), []string{newer, older}; !slices.Equal(got, want) {
+	if got, want := resolveWindowsDesktopCLICandidates("claude", appData, ""), []string{newer, older}; !slices.Equal(got, want) {
 		t.Fatalf("windows claude desktop = %q; want %q", got, want)
 	}
-	if got := resolveWindowsDesktopCLICandidates("codex", appData); len(got) != 0 {
+	if got := resolveWindowsDesktopCLICandidates("codex", appData, ""); len(got) != 0 {
 		t.Fatalf("unexpected codex match: %q", got)
+	}
+	programFiles := t.TempDir()
+	localAppData := t.TempDir()
+	for kind, relative := range map[string]string{
+		"dsh":      filepath.Join("DeepSeek Harness", "DeepSeek Harness.exe"),
+		"zcode":    filepath.Join("ZCode", "ZCode.exe"),
+		"stepcode": filepath.Join("StepCode", "StepCode.exe"),
+	} {
+		machinePath := filepath.Join(programFiles, relative)
+		userPath := filepath.Join(localAppData, "Programs", relative)
+		writeExe(machinePath)
+		writeExe(userPath)
+		want := []string{machinePath, userPath}
+		got := resolveWindowsDesktopCLICandidates(kind, appData, localAppData, programFiles)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s desktop = %q; want %q", kind, got, want)
+		}
 	}
 }
 

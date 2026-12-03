@@ -77,6 +77,12 @@ RUN pnpm --filter @linger/wire-contracts build \
 # stages, including the multi-target Go builds and Node runtime archives,
 # cached.
 FROM ${NODE_IMAGE} AS computer-dependencies
+#
+# Local run tweak (阿壮4060, 2026-11-28): allow GOPROXY override for the Go
+# stages below; default keeps upstream behavior.
+#
+ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ENV PNPM_HOME="/pnpm"
@@ -118,6 +124,7 @@ RUN --mount=type=cache,id=computer-go-modules,target=/root/go/pkg/mod \
     exit 1
 COPY apps/computer/local-daemon/internal/platform ./apps/computer/local-daemon/internal/platform
 COPY apps/computer/local-daemon/cmd/linger-pi-launcher ./apps/computer/local-daemon/cmd/linger-pi-launcher
+COPY apps/computer/local-daemon/cmd/linger-dsh-launcher ./apps/computer/local-daemon/cmd/linger-dsh-launcher
 COPY scripts/local-computer-node-distributions.mjs scripts/managed-tools-runtime-files.mjs scripts/prepare-local-computer-release.mjs scripts/publish-windows-installers.mjs ./scripts/
 COPY apps/computer/scripts/bundle-computer-tools.mjs ./apps/computer/scripts/
 COPY apps/computer/tools ./apps/computer/tools

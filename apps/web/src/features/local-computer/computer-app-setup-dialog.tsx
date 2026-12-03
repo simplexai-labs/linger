@@ -13,7 +13,7 @@ import type {
   TeamHubLocalRuntimeType,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
-import { useT } from "@/i18n/use-translation";
+import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { AppBrandIcon } from "./computer-app-brand-icon";
@@ -25,6 +25,7 @@ import {
   appSupported,
 } from "./computer-readiness";
 import { CopyValueButton } from "./computer-setup-instructions";
+import { computerSetupMessages } from "./computer-setup.messages";
 import { computersMessages } from "./computers.messages";
 import { useDesktopComputer } from "./desktop-computer";
 import {
@@ -183,6 +184,35 @@ export function AppSetupDialog({
               ))}
           </div>
         ) : null}
+        {(app === "dsh" || app === "zcode") && (
+          <div className="mb-4 text-xs text-muted-foreground">
+            <RichMessage
+              message={
+                app === "dsh"
+                  ? computerSetupMessages.dshInstall
+                  : computerSetupMessages.zcodeInstall
+              }
+              tags={{
+                code: (text) => <code className="font-mono">{text}</code>,
+                link: (text) => (
+                  <a
+                    className="underline"
+                    href={
+                      app === "dsh"
+                        ? "https://github.com/deepseek-ai/deepseek-harness"
+                        : "https://zcode.z.ai"
+                    }
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    {text}
+                  </a>
+                ),
+              }}
+              values={{ computer: computer.display_name }}
+            />
+          </div>
+        )}
         <ol className="grid grid-cols-3 gap-3">
           <VisualStep
             label={t(
@@ -199,7 +229,9 @@ export function AppSetupDialog({
             hint={
               app === "pi"
                 ? t(computersMessages.piLoginHint)
-                : t(computersMessages.signInPageHint)
+                : app === "dsh"
+                  ? t(computersMessages.dshProfileHint)
+                  : t(computersMessages.signInPageHint)
             }
             label={t(computersMessages.signIn)}
             number={2}

@@ -24,6 +24,9 @@ export const runtimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity",
+  dsh: "DeepSeek Harness",
+  zcode: "ZCode",
+  stepcode: "Stepcode",
 };
 
 /** The full placement plus model an Agent moves to on another Local Computer. */

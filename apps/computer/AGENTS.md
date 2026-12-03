@@ -162,6 +162,26 @@
   when `InstallLocation` matches, removing the empty `.Linger-update-*`
   wrapper, and relaunching `Linger.exe` detached with that same folder as
   its cwd; nothing else calls either.
+- `cmd/linger-dsh-launcher` is the Windows native DSH launcher shipped as
+  `cli/computer-tools/bin/linger-dsh-launcher.exe`. It starts the DSH Electron
+  carrier with the current image-load mitigations except
+  `PreferSystem32Images`, so DSH can start its own Electron-based ACL runner.
+  It changes no sandbox policy: DSH still creates the restricted token for
+  each tool command, and Linger still reviews permission requests.
+  Computer 0.75.0 adds DSH provider-config inheritance and headless model
+  invocation; provider credentials stay in the operator's private DSH home and
+  are injected only into the DSH child environment. The isolated DSH Runtime
+  home projects only the DeepSeek account grant needed by account models; it
+  never copies the full credential store, sessions, or caches. A per-Run ACP
+  route patch is appended after the provider overlay so it wins over the
+  operator's default model. Windows DSH children also receive the active
+  bundle's CLI directory on PATH so TeamHub remains available inside the
+  restricted-token tool sandbox.
+- DSH, ZCode, and Stepcode call the Room reply stop hook before a clean turn
+  ends. A blocked hook continues the same Runtime session once with the
+  reminder, allowing models that answer in private text to send the visible
+  `teamhub message` before the Run completes. Permission review and ACL policy
+  remain unchanged.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket
@@ -221,6 +241,10 @@
   `contextWindowExceeded`, while caller/scheduler cancellation still takes
   precedence).
 
+- On Windows, DSH's ACL runner creates restricted-token children. A limited
+  batch token was observed to fail with `0xC0000142`; the accepted deployment
+  runs the daemon as `Administrator` with `Highest` and keeps the ACL sandbox
+  and Linger reviewer enabled. See `docs/windows-dsh-elevated-deployment.md`.
 - Default tests use deterministic providers and real fixture child processes;
   they never call a live model.
 - Process-test watchdogs are harness budgets for loaded developer machines, not
@@ -304,8 +328,9 @@
   changes, and `check (computer-go-windows)` builds every daemon package for
   Windows and tests only `cmd/linger-computer-launcher`, `cmd/linger-pi-launcher`, `cmd/linger-teamhub-launcher`, `internal/computercli`,
   `internal/computerconfig`, `internal/localmodels`, and `internal/process`
-  there; other packages (`internal/uiruntime`, `internal/provider/native`, and
-  so on) are not tested on Windows in CI. The rest of `check-computer` stays
+  there, plus `cmd/linger-dsh-launcher`; other packages
+  (`internal/uiruntime`, `internal/provider/native`, and so on) are not tested
+  on Windows in CI. The rest of `check-computer` stays
   local. CI does not replace the
   corresponding local verification.
 - When installer or lifecycle behavior changes, verify it under a temporary

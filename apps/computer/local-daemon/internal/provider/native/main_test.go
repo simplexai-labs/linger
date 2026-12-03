@@ -62,6 +62,10 @@ func runFixture(name string, args []string) int {
 		return 0
 	case "claude-catalog":
 		return claudeCatalogFixture(args)
+	case "zcode":
+		if os.Getenv(zcodeFakeEnv) == "1" {
+			return runZCodeFake(os.Getenv(zcodeFakeModeEnv))
+		}
 	}
 	fmt.Fprintf(os.Stderr, "unknown fixture %q\n", name)
 	return 2

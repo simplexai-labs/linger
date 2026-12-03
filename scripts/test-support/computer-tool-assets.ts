@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   COMPUTER_TOOL_VERSIONS,
   QUICKJS_TOOL_ASSETS,
+  dshRuntimeEntry,
   piRuntimeEntry,
 } from "../computer-tool-bundle.mjs";
 
@@ -16,10 +17,12 @@ export const stageFixtureComputerTools = async (
 ) => {
   const root = path.join(bundle, "cli/computer-tools");
   const piEntry = piRuntimeEntry(target);
+  const dshEntry = dshRuntimeEntry(target);
   const files = [
     "extensions/pi-mcp.mjs",
     "node_modules/@playwright/mcp/cli.js",
     piEntry,
+    ...(dshEntry ? [dshEntry] : []),
     ...QUICKJS_TOOL_ASSETS,
   ];
   if (target.startsWith("darwin-"))
@@ -50,6 +53,7 @@ export const stageFixtureComputerTools = async (
       playwright_entry: "node_modules/@playwright/mcp/cli.js",
       pi_extension: "extensions/pi-mcp.mjs",
       pi_entry: piEntry,
+      dsh_entry: dshEntry,
       cua_entry: target.startsWith("darwin-")
         ? "cua/cua-driver"
         : target.startsWith("win32-")

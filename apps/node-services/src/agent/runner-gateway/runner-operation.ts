@@ -1538,7 +1538,7 @@ const encodedBytes = (value: unknown): number => {
 };
 
 // Codex and Antigravity name their own sessions and keep them as a thread
-// id; Claude and Pi run a session id that Linger materialized.
+// id; Claude, Pi and DSH run a session id that Linger materializes.
 function namesOwnSession(runtime: string): boolean {
   return runtime === "codex" || runtime === "antigravity";
 }

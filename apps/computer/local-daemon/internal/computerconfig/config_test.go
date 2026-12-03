@@ -19,11 +19,13 @@ func TestLoadReadsOwnerScopedExistingComputerConfig(t *testing.T) {
 	token := testToken("computer-1", "tenant-1", "owner-1")
 	tokenPath := filepath.Join(root, "token")
 	authPath := filepath.Join(root, "auth.json")
+	dshPath := filepath.Join(root, "dsh")
+	stepcodePath := filepath.Join(root, "StepCode.exe")
 	configPath := filepath.Join(root, "computer.json")
 	if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	encoded := fmt.Sprintf(`{"max_concurrent_operations":1,"runner_id":"computer-1","display_name":"Computer","gateway":{"url":"wss://agent.example.test/v1/runner-gateway","token_file":%q},"state_directory":%q,"codex":{"auth_file":%q},"runtime_paths":{"codex":%q},"workspace_grants":[{"grant_id":"grant-1","tenant_id":"tenant-1","root_path":%q,"mode":"workspace-write","scope":"owner"}]}`, tokenPath, filepath.Join(root, "state"), authPath, filepath.Join(root, "codex"), filepath.Join(root, "workspace"))
+	encoded := fmt.Sprintf(`{"max_concurrent_operations":1,"runner_id":"computer-1","display_name":"Computer","gateway":{"url":"wss://agent.example.test/v1/runner-gateway","token_file":%q},"state_directory":%q,"codex":{"auth_file":%q},"runtime_paths":{"codex":%q,"dsh":%q,"stepcode":%q},"workspace_grants":[{"grant_id":"grant-1","tenant_id":"tenant-1","root_path":%q,"mode":"workspace-write","scope":"owner"}]}`, tokenPath, filepath.Join(root, "state"), authPath, filepath.Join(root, "codex"), dshPath, stepcodePath, filepath.Join(root, "workspace"))
 	if err := os.WriteFile(configPath, []byte(encoded), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +41,7 @@ func TestLoadReadsOwnerScopedExistingComputerConfig(t *testing.T) {
 	if err := json.Unmarshal(updated, &fields); err != nil || fields["max_concurrent_operations"] != nil {
 		t.Fatalf("failed to migrate Computer config: %v", err)
 	}
-	if config.ComputerID != "computer-1" || config.CodexAuthFile != authPath || len(config.Owners) != 1 || config.Owners[0].OwnerActorID != "owner-1" {
+	if config.ComputerID != "computer-1" || config.CodexAuthFile != authPath || config.RuntimePaths["dsh"] != dshPath || config.RuntimePaths["stepcode"] != stepcodePath || len(config.Owners) != 1 || config.Owners[0].OwnerActorID != "owner-1" {
 		t.Fatalf("config=%+v", config)
 	}
 	// Account replacement loads the old configuration while setup holds this lock.

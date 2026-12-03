@@ -1,5 +1,20 @@
 # Linger: Human and Agent collaboration centered on Rooms
 
+## Current DSH integration handoff (2026-12-03)
+
+- Deployed: Computer `0.75.0` + Node Services `dsh-model-075-final10`; both the production `ModelInvoker` call and Room `pwsh` tool delivery are proven.
+- Windows deployment: the daemon runs as `Administrator` with `Highest` through `Wandao-Linger-Computer-Recovered`; PowerShell `7.7.0` is installed at `C:\Program Files\PowerShell\7`.
+- Accepted evidence: Room markers `DSH_STEPFUN_ROOM_ADMIN6_OK` (sequence 794) and `DSH_STEPFUN_ROOM_ADMIN7_OK` (sequence 805) were published by completed Runs.
+- Do not weaken the ACL sandbox or Linger reviewer. A limited batch token reproduces `0xC0000142`; see `docs/windows-dsh-elevated-deployment.md`.
+
+## Current Harness integration handoff (2026-12-04)
+
+- DSH account models select their route through a last-applied per-Run ACP patch; the isolated Runtime home receives only the DeepSeek account grant, never the operator's full credential store.
+- DSH model metadata is per model: providers without reasoning efforts do not inherit the active model's effort list, and stale unsupported efforts are skipped.
+- ZCode lists every personal provider/model from its private provider config and maps localized reasoning labels to stable Linger effort tokens.
+- DSH, ZCode, and Stepcode invoke the Room reply stop hook and continue once when a model finishes with private text instead of a visible `teamhub message`.
+- Web has a persisted light/dark switch in the account menu. Login stays light, the Voice Mode island stays white, and the Computer Harness rail orders active-ready, other ready, installed-needs-action, then not-installed.
+
 This monorepo uses React/Vite for Web, Go for TeamHub and the Local Computer
 Daemon, and TypeScript for the Agent Service, Document Runtime, LLM Wiki,
 Memory, and Voice services.

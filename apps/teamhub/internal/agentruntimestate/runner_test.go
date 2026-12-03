@@ -13,15 +13,15 @@ import (
 
 func TestLocalComputerReadSkipsRetiredRuntimeInventoryAndDiagnostics(t *testing.T) {
 	row := store.RuntimeLocalComputer{
-		ComputerID: "mixed", RuntimeInventory: []byte(`["hermes","codex","opencode","pi"]`),
-		RuntimeDiagnostics: []byte(`[{"type":"hermes","protocol":"acp"},{"type":"codex","status":"ready"},{"type":"opencode"},{"type":"pi","status":"not_installed"}]`),
+		ComputerID: "mixed", RuntimeInventory: []byte(`["hermes","codex","opencode","pi","dsh"]`),
+		RuntimeDiagnostics: []byte(`[{"type":"hermes","protocol":"acp"},{"type":"codex","status":"ready"},{"type":"opencode"},{"type":"pi","status":"not_installed"},{"type":"dsh","status":"ready"}]`),
 		WorkspaceGrants:    []byte(`[]`),
 	}
 	got, err := localComputerFromRow(row)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got.Runtimes) != `["codex","pi"]` || string(got.RuntimeDiagnostics) != `[{"status":"ready","type":"codex"},{"status":"not_installed","type":"pi"}]` {
+	if string(got.Runtimes) != `["codex","pi","dsh"]` || string(got.RuntimeDiagnostics) != `[{"status":"ready","type":"codex"},{"status":"not_installed","type":"pi"},{"status":"ready","type":"dsh"}]` {
 		t.Fatalf("unfiltered Computer: runtimes=%s diagnostics=%s", got.Runtimes, got.RuntimeDiagnostics)
 	}
 	if !strings.Contains(string(row.RuntimeInventory), "hermes") || !strings.Contains(string(row.RuntimeDiagnostics), "hermes") {
@@ -49,16 +49,16 @@ func TestLocalComputerReadPreservesSupportedObservationFormats(t *testing.T) {
 		},
 		{
 			name:        "object inventory with retired runtimes",
-			inventory:   `[{"type":"hermes","protocol":"acp"},{"type":"codex","version":"1"},{"type":"opencode"},{"type":"pi"}]`,
-			diagnostics: `[{"type":"hermes","protocol":"acp","runtime":{"legacy":true}},{"type":"codex","status":"ready"}]`,
-			wantRuntime: `[{"type":"codex","version":"1"},{"type":"pi"}]`,
-			wantDiag:    `[{"type":"codex","status":"ready"}]`,
+			inventory:   `[{"type":"hermes","protocol":"acp"},{"type":"codex","version":"1"},{"type":"opencode"},{"type":"pi"},{"type":"dsh"}]`,
+			diagnostics: `[{"type":"hermes","protocol":"acp","runtime":{"legacy":true}},{"type":"codex","status":"ready"},{"type":"dsh","status":"ready"}]`,
+			wantRuntime: `[{"type":"codex","version":"1"},{"type":"pi"},{"type":"dsh"}]`,
+			wantDiag:    `[{"type":"codex","status":"ready"},{"type":"dsh","status":"ready"}]`,
 		},
 		{
-			name: "legacy diagnostic runtime field", inventory: `["codex","claude","pi","hermes"]`,
-			diagnostics: `[{"runtime":"hermes","status":"ready"},{"runtime":"codex","status":"ready"},{"runtime":"opencode"},{"runtime":"claude","status":"not_installed"}]`,
-			wantRuntime: `["codex","claude","pi"]`,
-			wantDiag:    `[{"runtime":"codex","status":"ready"},{"runtime":"claude","status":"not_installed"}]`,
+			name: "legacy diagnostic runtime field", inventory: `["codex","claude","pi","hermes","dsh"]`,
+			diagnostics: `[{"runtime":"hermes","status":"ready"},{"runtime":"codex","status":"ready"},{"runtime":"opencode"},{"runtime":"claude","status":"not_installed"},{"runtime":"dsh","status":"ready"}]`,
+			wantRuntime: `["codex","claude","pi","dsh"]`,
+			wantDiag:    `[{"runtime":"codex","status":"ready"},{"runtime":"claude","status":"not_installed"},{"runtime":"dsh","status":"ready"}]`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

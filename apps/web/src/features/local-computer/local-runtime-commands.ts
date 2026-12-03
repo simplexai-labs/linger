@@ -6,13 +6,17 @@ import type { DesktopComputer } from "./desktop-computer";
 
 /**
  * The command that signs in to each AI app; Pi signs in with /login inside it,
- * and Antigravity opens its Google sign-in on its first start.
+ * Antigravity opens its Google sign-in on its first start, and DSH serves
+ * ACP through its configured profile.
  */
 export const loginCommands = {
   codex: "codex login",
   claude: "claude auth login",
   pi: "pi",
   antigravity: "agy",
+  dsh: "dsh --profile acp",
+  zcode: "ZCode.exe",
+  stepcode: "StepCode.exe",
 } satisfies Record<TeamHubLocalRuntimeType, string>;
 
 // The first Computer CLI with `runtime login`, which opens a Runtime with the
@@ -66,6 +70,11 @@ export function installCommand(
     return platform === "win32"
       ? "irm https://antigravity.google/cli/install.ps1 | iex"
       : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+  // DSH ships as a desktop application; its CLI accepts the ACP profile
+  // without a package-manager-specific install command.
+  if (runtimeType === "dsh") return "dsh --profile acp";
+  if (runtimeType === "zcode") return "ZCode.exe";
+  if (runtimeType === "stepcode") return "StepCode.exe";
   return runtimeType === "codex"
     ? "npm install -g @openai/codex"
     : "npm install -g @earendil-works/pi-coding-agent";

@@ -248,15 +248,23 @@ function runRequest<T = IDBValidKey>(
 
 function cloneIntent(intent: PersistedRoomMessageIntent) {
   return {
-    ...structuredClone({ ...intent, attachmentInputs: [] }),
+    ...structuredClone({ ...intent, attachmentInputs: [], attachments: [] }),
     attachmentInputs: intent.attachmentInputs.map(({ clientId, file }) => ({
       clientId,
-      file: new File([file], file.name, {
-        lastModified: file.lastModified,
-        type: file.type,
-      }),
+      file: cloneFile(file),
+    })),
+    attachments: intent.attachments.map((attachment) => ({
+      ...attachment,
+      file: cloneFile(attachment.file),
     })),
   } satisfies PersistedRoomMessageIntent;
+}
+
+function cloneFile(file: File) {
+  return new File([file], file.name, {
+    lastModified: file.lastModified,
+    type: file.type,
+  });
 }
 
 function expiryCutoff() {

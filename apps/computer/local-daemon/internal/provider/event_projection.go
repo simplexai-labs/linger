@@ -13,6 +13,7 @@ import (
 
 type eventProjection struct {
 	operationID            string
+	provider               string
 	canYield               bool
 	supportsBackgroundWait bool
 	tools                  map[string]string
@@ -192,10 +193,11 @@ func (projection *eventProjection) flushReasoning() []any {
 
 func (projection *eventProjection) projectActivity(message native.Event) []any {
 	if message.Kind == native.EventToolProgress {
-		if _, active := projection.tools[message.InvocationID]; !active || projection.quiet[message.InvocationID] {
+		callID := runnerCallID(projection.operationID, message)
+		if _, active := projection.tools[callID]; !active || projection.quiet[callID] {
 			return nil
 		}
-		return []any{map[string]any{"type": "activity.updated", "activity_id": stableEventID("activity", projection.operationID+"\x00"+message.InvocationID), "detail": message.Body}}
+		return []any{map[string]any{"type": "activity.updated", "activity_id": stableEventID("activity", projection.operationID+"\x00"+callID), "detail": message.Body}}
 	}
 	if message.Kind == native.EventLog || message.Kind == native.EventError {
 		return nil
@@ -208,9 +210,9 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 		return []any{event}
 	}
 	if message.Kind == native.EventToolOutput && message.ToolName == "" {
-		message.ToolName = projection.tools[message.InvocationID]
+		message.ToolName = projection.tools[runnerCallID(projection.operationID, message)]
 	}
-	event := normalizeMessage(message, projection.operationID).(map[string]any)
+	event := normalizeMessageForProvider(message, projection.operationID, projection.provider).(map[string]any)
 	if session, ok := event["session"].(map[string]any); ok && projection.canYield {
 		session["canYield"] = true
 	}

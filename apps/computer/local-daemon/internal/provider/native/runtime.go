@@ -21,8 +21,18 @@ var ErrSessionNotFound = errors.New("native session not found")
 // configuration cannot park a pre-started process for provider prepare.
 var ErrProviderPrepareNotEligible = errors.New("provider prepare is not eligible")
 
+// StartErrorCode returns a structured Runtime start failure code. Adapters use
+// it for failures such as authentication_required and session_not_found.
+func StartErrorCode(err error) string {
+	var coded interface{ StartFailureCode() string }
+	if errors.As(err, &coded) {
+		return coded.StartFailureCode()
+	}
+	return ""
+}
+
 // Kinds lists the Runtime kinds this package can open.
-var Kinds = []string{"claude", "codex", "pi", "antigravity"}
+var Kinds = []string{"claude", "codex", "pi", "antigravity", "dsh", "zcode", "stepcode"}
 
 func Supports(kind string) bool {
 	for _, known := range Kinds {
@@ -47,6 +57,12 @@ func Open(kind string, profile Profile) (Runtime, error) {
 		return newPiRuntime(profile), nil
 	case "antigravity":
 		return newAntigravityRuntime(profile), nil
+	case "dsh":
+		return newDSHRuntime(profile), nil
+	case "zcode":
+		return newZCodeRuntime(profile), nil
+	case "stepcode":
+		return StepcodeRuntime(profile), nil
 	}
 	return nil, fmt.Errorf("native runtime %q is unsupported", kind)
 }

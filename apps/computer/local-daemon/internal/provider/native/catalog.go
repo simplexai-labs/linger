@@ -47,6 +47,12 @@ func DiscoverModels(ctx context.Context, kind string, inv Invocation) (ModelList
 		return codexCatalog(ctx, inv)
 	case "pi":
 		return DiscoverPiModels(ctx, inv)
+	case "dsh":
+		return DiscoverDSHModels(ctx, inv, "")
+	case "zcode":
+		return DiscoverZCodeModels(ctx, inv, "")
+	case "stepcode":
+		return DiscoverStepcodeModels(ctx, inv, "")
 	}
 	return ModelList{}, fmt.Errorf("model discovery is unsupported for Runtime %q", kind)
 }

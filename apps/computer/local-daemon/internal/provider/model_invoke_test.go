@@ -18,6 +18,75 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
+func TestDSHModelInvokeRequiresInstalledRuntime(t *testing.T) {
+	called := false
+	invoker := ModelInvoker{
+		Lookup: func(context.Context, string) (ModelInvokeRuntime, bool, error) {
+			called = true
+			return ModelInvokeRuntime{}, false, nil
+		},
+		Run: func(context.Context, *exec.Cmd) error {
+			called = true
+			return errors.New("missing DSH must not be executed")
+		},
+	}
+	for _, mode := range []string{ModelInvokeText, ModelInvokeStructured, ModelInvokeWorkspace} {
+		result := invoker.Invoke(context.Background(), ModelInvokeRequest{RuntimeType: "dsh", Mode: mode, Model: "fake-provider/fake-model", Input: "hello"})
+		if result.Outcome != ModelInvokeRuntimeUnavailable || result.Reason != "Runtime is not installed" {
+			t.Fatalf("mode %s: result=%+v, want runtime unavailable", mode, result)
+		}
+	}
+	if !called {
+		t.Fatal("missing DSH invocation did not perform discovery")
+	}
+}
+
+func TestZCodeModelInvokeIsStructuredUnsupported(t *testing.T) {
+	called := false
+	invoker := ModelInvoker{
+		Lookup: func(context.Context, string) (ModelInvokeRuntime, bool, error) {
+			called = true
+			return ModelInvokeRuntime{}, false, nil
+		},
+		Run: func(context.Context, *exec.Cmd) error {
+			called = true
+			return errors.New("ZCode must not be executed")
+		},
+	}
+	for _, mode := range []string{ModelInvokeText, ModelInvokeStructured, ModelInvokeWorkspace} {
+		result := invoker.Invoke(context.Background(), ModelInvokeRequest{RuntimeType: "zcode", Mode: mode, Input: "hello"})
+		if result.Outcome != ModelInvokeUnsupported || result.Reason != "ZCode does not support model invocation" {
+			t.Fatalf("mode %s: result=%+v, want structured unsupported", mode, result)
+		}
+	}
+	if called {
+		t.Fatal("unsupported ZCode invocation performed a lookup or execution")
+	}
+}
+
+func TestStepcodeModelInvokeIsStructuredUnsupported(t *testing.T) {
+	called := false
+	invoker := ModelInvoker{
+		Lookup: func(context.Context, string) (ModelInvokeRuntime, bool, error) {
+			called = true
+			return ModelInvokeRuntime{}, false, nil
+		},
+		Run: func(context.Context, *exec.Cmd) error {
+			called = true
+			return errors.New("Stepcode must not be executed")
+		},
+	}
+	for _, mode := range []string{ModelInvokeText, ModelInvokeStructured, ModelInvokeWorkspace} {
+		result := invoker.Invoke(context.Background(), ModelInvokeRequest{RuntimeType: "stepcode", Mode: mode, Input: "hello"})
+		if result.Outcome != ModelInvokeUnsupported || result.Reason != "Stepcode does not support model invocation" {
+			t.Fatalf("mode %s: result=%+v, want structured unsupported", mode, result)
+		}
+	}
+	if called {
+		t.Fatal("unsupported Stepcode invocation performed a lookup or execution")
+	}
+}
+
 func TestModelInvokeTimeoutAllowsWikiRefreshDeadline(t *testing.T) {
 	if got := modelInvokeTimeout(4 * time.Hour); got != 4*time.Hour {
 		t.Fatalf("four-hour invocation was shortened to %s", got)

@@ -32,7 +32,7 @@ take precedence.
 
 - Keep model/provider behavior behind the existing runtime interfaces. The only
   exception is `src/runtime-model-call.ts`: a stateless prompt on the owner's
-  Agent Runtime (Codex, Claude, Pi, or Antigravity) through the
+  Agent Runtime (Codex, Claude, Pi, Antigravity, or DSH on Computer 0.75.0+) through the
   Daemon's one-shot `model.invoke`, for tool-less service work such as Agent
   Memory, also used by Memory, by the LLM Wiki, and exposed
   to TeamHub as `POST /v1/model-calls`. On Computer 0.67.0 or later

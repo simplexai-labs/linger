@@ -74,6 +74,23 @@ func TestFilterLocalRunUsageSkipsInvalidEntriesWithoutRejectingReceipt(t *testin
 	})
 }
 
+func TestFilterLocalRunUsageDshAcceptsOnlyUnknownProvider(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"provider":"unknown","model":"dsh-model","input":100,"cache_read":25,"cache_write":0,"output":40,"reasoning":15,"compaction_count":2},
+		{"provider":"openai","model":"openai-model","input":10,"cache_read":0,"cache_write":0,"output":5},
+		{"provider":"anthropic","model":"anthropic-model","input":10,"cache_read":0,"cache_write":0,"output":5}
+	]`)
+	usages, rejected := filterLocalRunUsage(raw, "dsh")
+	if len(rejected) != 2 || len(usages) != 1 {
+		t.Fatalf("usages=%+v rejected=%+v", usages, rejected)
+	}
+	if usages[0].Provider != "unknown" || usages[0].Model != "dsh-model" ||
+		usages[0].Reasoning == nil || *usages[0].Reasoning != 15 ||
+		usages[0].CompactionCount == nil || *usages[0].CompactionCount != 2 {
+		t.Fatalf("usage=%+v", usages[0])
+	}
+}
+
 func TestFilterLocalRunUsageAcceptsAntigravityAndLegacyUnknownProvider(t *testing.T) {
 	t.Run("accepts antigravity provider with reasoning and compactions", func(t *testing.T) {
 		raw := json.RawMessage(`[{"provider":"antigravity","model":"gemini-pro","input":100,"cache_read":25,"cache_write":0,"output":40,"reasoning":15,"compaction_count":2}]`)

@@ -4,7 +4,9 @@ import {
   RefreshIcon,
   Settings01Icon,
 } from "@hugeicons/core-free-icons";
+import { useSyncExternalStore } from "react";
 
+import { getTheme, setTheme, subscribeToTheme } from "@/app/theme";
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import {
@@ -122,6 +124,7 @@ export function AccountMenu({
   const identifier = identity.account.email;
   const inSettings = settingsOpen;
   const desktop = useDesktopUpdate();
+  const theme = useSyncExternalStore(subscribeToTheme, getTheme, getTheme);
   const t = useT();
   const update = updatePresentation(desktop?.state, t);
   const action = desktop && update.action;
@@ -198,7 +201,18 @@ export function AccountMenu({
       iconClassName="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
       itemClassName="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
       items={[
-        ...updateItems,
+        {
+          label: t(
+            theme === "light"
+              ? accountMenuMessages.switchToDark
+              : accountMenuMessages.switchToLight,
+          ),
+          onSelect: () => setTheme(theme === "light" ? "dark" : "light"),
+        },
+        ...updateItems.map((item, index) => ({
+          ...item,
+          separatorBefore: index === 0,
+        })),
         {
           label: t(accountMenuMessages.settings),
           icon: <Icon icon={Settings01Icon} size={14} />,

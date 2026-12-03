@@ -43,6 +43,35 @@ export function LocalRuntimeAuthenticationGuidance({
           {t(computerSetupMessages.antigravitySignIn)}
         </p>
       )}
+      {(runtimeType === "dsh" || runtimeType === "zcode") && (
+        <p className="mt-1 text-muted-foreground">
+          <RichMessage
+            message={
+              runtimeType === "dsh"
+                ? computerSetupMessages.dshInstall
+                : computerSetupMessages.zcodeInstall
+            }
+            tags={{
+              code: (text) => <code className="font-mono">{text}</code>,
+              link: (text) => (
+                <a
+                  className="underline"
+                  href={
+                    runtimeType === "dsh"
+                      ? "https://github.com/deepseek-ai/deepseek-harness"
+                      : "https://zcode.z.ai"
+                  }
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  {text}
+                </a>
+              ),
+            }}
+            values={{ computer: computerName }}
+          />
+        </p>
+      )}
     </>
   );
 }

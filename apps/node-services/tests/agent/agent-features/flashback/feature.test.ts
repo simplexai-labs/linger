@@ -183,6 +183,21 @@ describe("createFlashbackFeature", () => {
     );
   });
 
+  it.each(["dsh", "zcode", "stepcode"] as const)(
+    "drops the recall while non-steer runtime %s is still replying",
+    async (runtimeType) => {
+      const { client, context, accept, drain } = setup({
+        runtime: { type: "local", placement: { runtimeType } },
+        activeRunId: () => "run-native-1",
+      });
+      accept(fact("in-1"));
+      await drain();
+      expect(context.steer).not.toHaveBeenCalled();
+      expect(context.followUp).not.toHaveBeenCalled();
+      expect(client.record).not.toHaveBeenCalled();
+    },
+  );
+
   it("falls back to followUp for antigravity once the reply is done", async () => {
     const { client, context, accept, drain } = setup({
       runtime: { type: "local", placement: { runtimeType: "antigravity" } },

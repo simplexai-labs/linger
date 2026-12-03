@@ -260,6 +260,27 @@ describe("Agent memory lifecycle", () => {
     }
   });
 
+  it("skips DSH memory maintenance without reading history or calling a model", async () => {
+    const f = fixture({
+      ghostRuntime: {
+        type: "local",
+        placement: {
+          ...OWNER,
+          runtimeType: "dsh",
+          computerId: "computer-1",
+        },
+      },
+    });
+    try {
+      await f.coordinator.wake("A");
+      expect(f.host.inspectDebugContextHistory).not.toHaveBeenCalled();
+      expect(f.respond).not.toHaveBeenCalled();
+      expect(f.stages()).toEqual([]);
+    } finally {
+      await f.coordinator.close();
+    }
+  });
+
   it("extracts, consolidates and publishes in one wake on the Agent's own Computer", async () => {
     const f = fixture();
     try {

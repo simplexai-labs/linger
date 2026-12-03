@@ -34,7 +34,7 @@ func loadConfigFields(t *testing.T, field string) (Config, error) {
 }
 
 func TestEnabledRuntimeConfigAcceptsSupportedSubsets(t *testing.T) {
-	for _, encoded := range []string{`["codex"]`, `["pi"]`, `["pi","codex"]`} {
+	for _, encoded := range []string{`["codex"]`, `["pi"]`, `["pi","codex"]`, `["dsh"]`, `["dsh","codex"]`, `["zcode"]`, `["zcode","dsh"]`, `["stepcode"]`, `["stepcode","dsh"]`} {
 		t.Run(encoded, func(t *testing.T) {
 			config, err := enabledConfig(t, encoded)
 			if err != nil {

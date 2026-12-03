@@ -96,6 +96,195 @@ describe("RunnerGateway", () => {
     ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
   });
 
+  it("refuses a pre-0.75 Computer that claims the unknown DSH Runtime", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    await expect(
+      gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          daemon_version: "0.74.0",
+          runtimes: ["dsh"],
+          runtime_registrations: [
+            {
+              tenant_id: "tenant-acme",
+              owner_actor_id: "actor-alice",
+              provider_type: "dsh",
+              status: "online",
+              revision: 1,
+              capabilities: ["turn"],
+              runtime_diagnostics: { status: "ready" },
+            },
+          ],
+          runtime_diagnostics: [
+            {
+              type: "dsh",
+              status: "ready",
+              protocol: "acp",
+              checked_at: hello().sent_at,
+              models: [],
+            },
+          ],
+        },
+        new RecordingPeer(),
+      ),
+    ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
+  });
+
+  it("refuses a pre-0.75 Computer that claims the unknown ZCode Runtime", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    await expect(
+      gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          daemon_version: "0.74.0",
+          runtimes: ["zcode"],
+          runtime_registrations: [
+            {
+              tenant_id: "tenant-acme",
+              owner_actor_id: "actor-alice",
+              provider_type: "zcode",
+              status: "online",
+              revision: 1,
+              capabilities: ["turn"],
+              runtime_diagnostics: { status: "ready" },
+            },
+          ],
+          runtime_diagnostics: [
+            {
+              type: "zcode",
+              status: "ready",
+              protocol: "zcode-v4-ndjson",
+              checked_at: hello().sent_at,
+              models: [],
+            },
+          ],
+        },
+        new RecordingPeer(),
+      ),
+    ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
+  });
+
+  it("accepts ZCode on Computer 0.75.0 but denies its unsupported background and detached history capabilities", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      {
+        ...hello(),
+        daemon_version: "0.75.0",
+        runtimes: ["zcode"],
+        runtime_registrations: [
+          {
+            tenant_id: "tenant-acme",
+            owner_actor_id: "actor-alice",
+            provider_type: "zcode",
+            status: "online",
+            revision: 1,
+            capabilities: ["turn"],
+            runtime_diagnostics: { status: "ready" },
+          },
+        ],
+        runtime_diagnostics: [
+          {
+            type: "zcode",
+            status: "ready",
+            protocol: "zcode-v4-ndjson",
+            checked_at: hello().sent_at,
+            models: [],
+          },
+        ],
+      },
+      new RecordingPeer(),
+    );
+    expect(gateway.supportsModelInvoke("runner-local", "zcode")).toBe(false);
+    expect(gateway.canReadDetachedHistory("runner-local", "zcode")).toBe(false);
+    expect(gateway.supportsSessionCompaction("runner-local", "zcode")).toBe(
+      false,
+    );
+    connection.disconnect();
+  });
+
+  it.each([
+    ["0.75.0", true],
+    ["dev", true],
+  ])(
+    "gates DSH model invocation on Computer %s",
+    async (version, supported) => {
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+      const connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          daemon_version: version,
+          runtimes: ["dsh"],
+          runtime_registrations: [
+            {
+              tenant_id: "tenant-acme",
+              owner_actor_id: "actor-alice",
+              provider_type: "dsh",
+              status: "online",
+              revision: 1,
+              capabilities: ["turn"],
+              runtime_diagnostics: { status: "ready" },
+            },
+          ],
+          runtime_diagnostics: [
+            {
+              type: "dsh",
+              status: "ready",
+              protocol: "acp",
+              checked_at: hello().sent_at,
+              models: [],
+            },
+          ],
+        },
+        new RecordingPeer(),
+      );
+      expect(gateway.supportsModelInvoke("runner-local", "dsh")).toBe(
+        supported,
+      );
+      connection.disconnect();
+    },
+  );
+
+  it("accepts DSH on Computer 0.75.0 with model invocation and compaction but denies its unsupported background and detached history capabilities", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      {
+        ...hello(),
+        daemon_version: "0.75.0",
+        runtimes: ["dsh"],
+        runtime_registrations: [
+          {
+            tenant_id: "tenant-acme",
+            owner_actor_id: "actor-alice",
+            provider_type: "dsh",
+            status: "online",
+            revision: 1,
+            capabilities: ["turn"],
+            runtime_diagnostics: { status: "ready" },
+          },
+        ],
+        runtime_diagnostics: [
+          {
+            type: "dsh",
+            status: "ready",
+            protocol: "acp",
+            checked_at: hello().sent_at,
+            models: [],
+          },
+        ],
+      },
+      new RecordingPeer(),
+    );
+    expect(gateway.supportsModelInvoke("runner-local", "dsh")).toBe(true);
+    expect(gateway.canReadDetachedHistory("runner-local", "dsh")).toBe(false);
+    expect(gateway.supportsSessionCompaction("runner-local", "dsh")).toBe(true);
+    connection.disconnect();
+  });
+
   it.each([
     [MINIMUM_CURRENT_COMPUTER_VERSION, true],
     ["dev", true],

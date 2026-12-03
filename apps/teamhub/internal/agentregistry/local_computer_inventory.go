@@ -19,6 +19,9 @@ var defaultLocalRuntimeModels = map[string]httpapi.AgentModel{
 	"codex":       {Id: "codex-default", Label: "Codex default"},
 	"pi":          {Id: "pi-default", Label: "Pi default"},
 	"antigravity": {Id: "antigravity-default", Label: "Antigravity default"},
+	"dsh":         {Id: "dsh-default", Label: "DSH default"},
+	"zcode":       {Id: "zcode-default", Label: "ZCode default"},
+	"stepcode":    {Id: "stepcode-default", Label: "Stepcode default"},
 }
 
 type storedRuntimeDiagnostic struct {

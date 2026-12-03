@@ -31,6 +31,10 @@ import {
   FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION,
   FIRST_PI_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
+  FIRST_DSH_RUNTIME_COMPUTER_VERSION,
+  FIRST_DSH_MODEL_INVOKE_COMPUTER_VERSION,
+  FIRST_ZCODE_RUNTIME_COMPUTER_VERSION,
+  FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
@@ -38,6 +42,7 @@ import {
   FIRST_LOCAL_MODELS_CONCURRENCY_PROBE_COMPUTER_VERSION,
   FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
+  FIRST_DSH_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
@@ -304,6 +309,33 @@ export class RunnerConnections {
         "A Local Computer has exactly one owner",
       );
     const registrations = runtimeRegistrationSnapshot(owner, hello);
+    if (
+      hello.runtimes.includes("dsh") &&
+      !isComputerVersionAtLeast(
+        hello.daemon_version,
+        FIRST_DSH_RUNTIME_COMPUTER_VERSION,
+      )
+    ) {
+      throw new RunnerUpgradeRequiredError();
+    }
+    if (
+      hello.runtimes.includes("zcode") &&
+      !isComputerVersionAtLeast(
+        hello.daemon_version,
+        FIRST_ZCODE_RUNTIME_COMPUTER_VERSION,
+      )
+    ) {
+      throw new RunnerUpgradeRequiredError();
+    }
+    if (
+      hello.runtimes.includes("stepcode") &&
+      !isComputerVersionAtLeast(
+        hello.daemon_version,
+        FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION,
+      )
+    ) {
+      throw new RunnerUpgradeRequiredError();
+    }
     this.owners.operations().validateReconciliationInventory(hello);
     const previous = this.#connections.get(hello.runner_id);
     const connectResult = await this.context.computerRegistry?.connect({
@@ -687,6 +719,19 @@ export class RunnerConnections {
       const previousRuntimes = connection.hello.runtimes;
       connection.hello.runtimes = compatibleRuntimeTypes(
         envelope.runtime_diagnostics,
+      ).filter(
+        (runtimeType) =>
+          (runtimeType !== "dsh" &&
+            runtimeType !== "zcode" &&
+            runtimeType !== "stepcode") ||
+          isComputerVersionAtLeast(
+            connection.hello.daemon_version,
+            runtimeType === "dsh"
+              ? FIRST_DSH_RUNTIME_COMPUTER_VERSION
+              : runtimeType === "zcode"
+                ? FIRST_ZCODE_RUNTIME_COMPUTER_VERSION
+                : FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION,
+          ),
       );
       if (!sameRuntimeTypes(previousRuntimes, connection.hello.runtimes)) {
         this.notifyLocalComputerReady(connection.runnerId);
@@ -976,7 +1021,14 @@ export class RunnerConnections {
   /** Whether the Computer can compact a parked session of this Runtime now. */
   supportsSessionCompaction(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
@@ -992,6 +1044,11 @@ export class RunnerConnections {
           isComputerVersionAtLeast(
             connection.hello.daemon_version,
             FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
+          )) ||
+        (runtimeType === "dsh" &&
+          isComputerVersionAtLeast(
+            connection.hello.daemon_version,
+            FIRST_DSH_SESSION_COMPACTION_COMPUTER_VERSION,
           ))) &&
       connection.hello.runtime_diagnostics.some(
         ({ type, status }) => type === runtimeType && status === "ready",
@@ -1063,7 +1120,14 @@ export class RunnerConnections {
   /** Whether the Computer can run a model invocation on this Runtime now. */
   supportsModelInvoke(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
@@ -1078,6 +1142,13 @@ export class RunnerConnections {
           connection.hello.daemon_version,
           FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
         )) &&
+      (runtimeType !== "dsh" ||
+        isComputerVersionAtLeast(
+          connection.hello.daemon_version,
+          FIRST_DSH_MODEL_INVOKE_COMPUTER_VERSION,
+        )) &&
+      runtimeType !== "zcode" &&
+      runtimeType !== "stepcode" &&
       connection.hello.runtime_diagnostics.some(
         ({ type, status }) => type === runtimeType && status === "ready",
       )

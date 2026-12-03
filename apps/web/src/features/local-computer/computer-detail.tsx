@@ -964,10 +964,11 @@ function HarnessRailItems({
   const ordered = [...appOrder].sort((left, right) => {
     const rank = (app: TeamHubLocalRuntimeType) => {
       if (!appSupported(computer, app)) return 4;
-      const status = appStatus(computer, app);
-      if (status === "not_installed") return 3;
       if (app === activeReadyApp) return 0;
-      return status === "ready" ? 2 : 1;
+      const status = appStatus(computer, app);
+      if (status === "ready") return 1;
+      if (status === "not_installed") return 3;
+      return 2;
     };
     return rank(left) - rank(right);
   });

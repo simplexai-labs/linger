@@ -266,8 +266,13 @@ describe("Room shell Account menu", () => {
     const menu = screen.getByRole("menu", { name: "Account menu" });
     expect(within(menu).getByText("Jenny Bin")).toBeVisible();
     expect(within(menu).getByText(identity.account.email)).toBeVisible();
+    const theme = within(menu).getByRole("menuitem", {
+      name: "Switch to dark mode",
+    });
+    await waitFor(() => expect(theme).toHaveFocus());
+    fireEvent.keyDown(theme, { key: "ArrowDown" });
     const settings = within(menu).getByRole("menuitem", { name: "Settings" });
-    await waitFor(() => expect(settings).toHaveFocus());
+    expect(settings).toHaveFocus();
     fireEvent.keyDown(settings, { key: "ArrowDown" });
     expect(
       within(menu).getByRole("menuitem", { name: "Log out" }),

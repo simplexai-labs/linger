@@ -405,6 +405,12 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		spec.CreateProviderSessionID = resumeSessionID
 		spec.ResumeSessionID = ""
 	}
+	if (command.RuntimeType == "dsh" || command.RuntimeType == "zcode" || command.RuntimeType == "stepcode") && !spec.ResumeAfterYield && !request.Session.materialized() {
+		// The reserved UUID is a local first-run marker, not a native session.
+		// These Runtimes name their own sessions; only a materialized session
+		// may be resumed.
+		spec.ResumeSessionID = ""
+	}
 	if spec.ResumeSessionID == "" && request.PreviousSession != nil &&
 		request.PreviousSession.ProviderType != "" && request.PreviousSession.SessionID != "" {
 		spec.PreviousSession = &provider.PreviousSession{

@@ -702,6 +702,9 @@ function PanelAgentRuntimeDetails({
     claude: "Claude Code",
     pi: "Pi",
     antigravity: "Antigravity",
+    dsh: "DeepSeek Harness",
+    zcode: "ZCode",
+    stepcode: "Stepcode",
   }[type];
   const computer =
     localRuntime?.display_name ||

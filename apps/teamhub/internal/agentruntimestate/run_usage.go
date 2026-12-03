@@ -101,6 +101,8 @@ func validRunUsageProvider(runtimeType, provider string) bool {
 		return provider == "antigravity" || provider == "unknown"
 	case "pi":
 		return provider == "pi" || provider == "unknown"
+	case "dsh":
+		return provider == "unknown"
 	default:
 		return provider == "unknown"
 	}

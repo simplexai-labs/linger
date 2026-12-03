@@ -542,7 +542,14 @@ export class AgentMemoryCoordinator {
        */
       canReadHistory?: (
         computerId: string,
-        runtimeType: "codex" | "claude" | "pi" | "antigravity",
+        runtimeType:
+          | "codex"
+          | "claude"
+          | "pi"
+          | "antigravity"
+          | "dsh"
+          | "zcode"
+          | "stepcode",
       ) => boolean;
       now?: () => number;
     },
@@ -689,6 +696,10 @@ export class AgentMemoryCoordinator {
       return true;
     }
     const runtime = ghost.runtime.placement.runtimeType;
+    // DSH supports interactive ACP turns but not detached history inspection
+    // or the Daemon's one-shot model invocation used by memory maintenance.
+    if (runtime === "dsh" || runtime === "zcode" || runtime === "stepcode")
+      return true;
     if (
       runtime !== "codex" &&
       runtime !== "claude" &&

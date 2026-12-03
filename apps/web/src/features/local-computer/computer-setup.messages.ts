@@ -42,6 +42,10 @@ export const computerSetupMessages = defineMessages("computerSetup", {
   signInGuidance: "Run <code>{command}</code> on {computer}.",
   piSignIn: "Or enter /login in Pi.",
   antigravitySignIn: "Or set GEMINI_API_KEY.",
+  dshInstall:
+    "Install DeepSeek Harness from <link>its official repository</link>, then run <code>dsh --profile acp</code> on {computer}. DSH uses the model configured in that profile.",
+  zcodeInstall:
+    "Install ZCode Desktop from <link>its official website</link>, then open ZCode once to sign in on {computer}.",
   installRuntime:
     "Install a Runtime on {computer} as the OS user that runs Local Computer. It appears here within a minute.",
   installRuntimePowerShell:

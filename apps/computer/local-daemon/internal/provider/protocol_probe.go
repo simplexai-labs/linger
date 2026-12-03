@@ -59,6 +59,21 @@ func (e *probePreparationError) Unwrap() error {
 }
 
 func probeRuntime(ctx context.Context, runtimeType, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
+	if runtimeType == "zcode" {
+		outcome := probeZCode(ctx, executable, environment, timeout, options)
+		outcome.protocolVerified = outcome.Status != "incompatible"
+		return outcome
+	}
+	if runtimeType == "stepcode" {
+		outcome := probeStepcode(ctx, executable, environment, timeout, options)
+		outcome.protocolVerified = outcome.Status != "incompatible"
+		return outcome
+	}
+	if runtimeType == "dsh" {
+		outcome := probeDSH(ctx, executable, environment, timeout, options)
+		outcome.protocolVerified = outcome.Status != "incompatible"
+		return outcome
+	}
 	if runtimeType == "pi" {
 		return probePiRuntime(ctx, executable, environment, timeout)
 	}

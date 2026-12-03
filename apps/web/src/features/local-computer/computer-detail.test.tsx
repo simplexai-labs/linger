@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
@@ -230,8 +231,42 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
   );
   const apps = screen.getByRole("region", { name: "Harness" });
   expect(apps).toHaveTextContent("Needs a newer Linger");
-  // Pi can still be added; Antigravity cannot until Linger is updated.
+  expect(apps).toHaveTextContent("DeepSeek Harness");
+  // Pi can still be added; Antigravity and DSH cannot until Linger is updated.
   expect(screen.getAllByRole("button", { name: "Add" })).toHaveLength(1);
+});
+
+it("opens DSH setup with official install guidance and the ACP profile command", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "windows-1",
+    display_name: "Windows PC",
+    status: "online",
+    platform: "win32",
+    daemon_version: "0.72.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [{ type: "dsh", status: "not_installed", models: [] }],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      agentAvailabilities={new Map()}
+      computer={computer}
+      onOpenAgent={vi.fn()}
+      onRemove={vi.fn()}
+    />,
+  );
+  const harness = screen.getByRole("region", { name: "Harness" });
+  expect(harness).toHaveTextContent("DeepSeek Harness");
+  fireEvent.click(
+    within(harness).getAllByRole("button", { name: "Add" }).at(-1)!,
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("dsh --profile acp");
+  expect(
+    within(dialog).getByRole("link", { name: "its official repository" }),
+  ).toHaveAttribute("href", "https://github.com/deepseek-ai/deepseek-harness");
 });
 
 it("prioritizes active and installed harnesses above available ones and shows Agent status inline", () => {
@@ -246,7 +281,7 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
     workspace_grants: [],
     runtimes: [
       { type: "claude", status: "not_installed", models: [] },
-      { type: "codex", status: "not_installed", models: [] },
+      { type: "codex", status: "authentication_required", models: [] },
       { type: "pi", status: "ready", version: "1.6.0", models: [] },
       { type: "antigravity", status: "ready", models: [] },
     ],
@@ -318,16 +353,21 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   // OS and app version sit directly on the hero card without requiring hover.
   expect(screen.getByText("macOS · App 0.65.0")).toBeVisible();
 
-  // Active and installed harnesses precede available ones on the horizontal rail.
+  // Active ready first, then every other ready harness, then installed harnesses
+  // that still need action, then available installations.
   const harnessRegion = screen.getByRole("region", { name: "Harness" });
   const harnessText = harnessRegion.textContent ?? "";
   expect(harnessText.indexOf("Pi")).toBeLessThan(
     harnessText.indexOf("Antigravity"),
   );
   expect(harnessText.indexOf("Antigravity")).toBeLessThan(
+    harnessText.indexOf("Codex"),
+  );
+  expect(harnessText.indexOf("Codex")).toBeLessThan(
     harnessText.indexOf("Claude Code"),
   );
   expect(harnessRegion).toHaveTextContent("In use");
+  expect(harnessRegion).toHaveTextContent("DeepSeek Harness");
 
   // Agent attention reason renders inline on the card without hovering.
   const agentButton = screen.getByRole("button", { name: /Code Reviewer/ });

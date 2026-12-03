@@ -21,6 +21,9 @@ it.each([
   ["claude", "0.60.1"],
   ["pi", "0.59.0+build.3"],
   ["antigravity", "1.0.0"],
+  ["dsh", "0.72.0"],
+  ["zcode", "0.73.0"],
+  ["stepcode", "0.74.0"],
 ] as const)(
   "signs in to %s through the Computer CLI on Windows %s",
   (runtimeType, version) => {
@@ -39,6 +42,7 @@ it.each([
   ["claude", { platform: "win32", daemon_version: "0.59.0-rc.1" }],
   ["pi", { platform: "win32" }],
   ["antigravity", { platform: "win32", daemon_version: "dev" }],
+  ["dsh", { platform: "win32", daemon_version: "0.58.0" }],
   ["codex", { platform: "darwin", daemon_version: "0.59.0" }],
   ["claude", { platform: "linux", daemon_version: "0.59.0" }],
   ["pi", { daemon_version: "0.59.0" }],
@@ -92,4 +96,23 @@ it("updates Antigravity through agy update while other runtimes reuse their inst
     installCommand("codex", "linux"),
   );
   expect(updateCommand("pi", "win32")).toBe(installCommand("pi", "win32"));
+});
+
+it("starts ZCode through its installed desktop executable", () => {
+  expect(loginCommands.zcode).toBe("ZCode.exe");
+  expect(installCommand("zcode", "win32")).toBe("ZCode.exe");
+  expect(updateCommand("zcode", "linux")).toBe("ZCode.exe");
+});
+
+it("starts Stepcode through its installed desktop executable", () => {
+  expect(loginCommands.stepcode).toBe("StepCode.exe");
+  expect(installCommand("stepcode", "win32")).toBe("StepCode.exe");
+  expect(updateCommand("stepcode", "linux")).toBe("StepCode.exe");
+});
+
+it("starts the installed DSH ACP profile without assuming a package manager", () => {
+  expect(loginCommands.dsh).toBe("dsh --profile acp");
+  expect(installCommand("dsh", "win32")).toBe("dsh --profile acp");
+  expect(installCommand("dsh", "darwin")).toBe("dsh --profile acp");
+  expect(updateCommand("dsh", "linux")).toBe("dsh --profile acp");
 });

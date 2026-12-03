@@ -128,7 +128,14 @@ describe("computerReadiness", () => {
 
   it("resolves preferredComputerRuntime from model-source first, then Another Me and local Agents", () => {
     const agent = (
-      runtimeType: "claude" | "codex" | "pi",
+      runtimeType:
+        | "claude"
+        | "codex"
+        | "pi"
+        | "antigravity"
+        | "dsh"
+        | "zcode"
+        | "stepcode",
       agentType: "anotherme" | "general" = "general",
     ) =>
       ({
@@ -153,7 +160,68 @@ describe("computerReadiness", () => {
     expect(
       preferredComputerRuntime([agent("claude"), agent("pi"), agent("pi")]),
     ).toBe("pi");
+    expect(preferredComputerRuntime([agent("dsh", "anotherme")])).toBe("dsh");
+    expect(preferredComputerRuntime([agent("zcode", "anotherme")])).toBe(
+      "zcode",
+    );
+    expect(preferredComputerRuntime([agent("stepcode", "anotherme")])).toBe(
+      "stepcode",
+    );
     expect(preferredComputerRuntime([])).toBeUndefined();
+  });
+
+  it("offers DSH only on Computer 0.72.0 or a build that already reports it", () => {
+    expect(
+      appSupported(computer([], { daemon_version: "0.71.0" }), "dsh"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.72.0" }), "dsh"),
+    ).toBe(true);
+    expect(
+      appSupported(
+        computer([{ models: [], status: "ready", type: "dsh" }], {
+          daemon_version: "0.71.0",
+        }),
+        "dsh",
+      ),
+    ).toBe(true);
+    expect(appSupported(computer([]), "dsh")).toBe(true);
+  });
+
+  it("offers ZCode only on Computer 0.73.0 or a build that already reports it", () => {
+    expect(
+      appSupported(computer([], { daemon_version: "0.72.0" }), "zcode"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.73.0" }), "zcode"),
+    ).toBe(true);
+    expect(
+      appSupported(
+        computer([{ models: [], status: "ready", type: "zcode" }], {
+          daemon_version: "0.72.0",
+        }),
+        "zcode",
+      ),
+    ).toBe(true);
+    expect(appSupported(computer([]), "zcode")).toBe(true);
+  });
+
+  it("offers Stepcode only on Computer 0.74.0 or a build that already reports it", () => {
+    expect(
+      appSupported(computer([], { daemon_version: "0.73.0" }), "stepcode"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.74.0" }), "stepcode"),
+    ).toBe(true);
+    expect(
+      appSupported(
+        computer([{ models: [], status: "ready", type: "stepcode" }], {
+          daemon_version: "0.73.0",
+        }),
+        "stepcode",
+      ),
+    ).toBe(true);
+    expect(appSupported(computer([]), "stepcode")).toBe(true);
   });
 
   it("offers Antigravity only on a Computer whose Linger can run it", () => {

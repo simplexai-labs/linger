@@ -37,7 +37,7 @@ func TestLocalAgentRuntimeSnapshotPreservesReasoningEffort(t *testing.T) {
 
 func TestLocalAgentRuntimeConfigPreservesReasoningEffort(t *testing.T) {
 	computer, grant := "computer-local", "workspace-local"
-	for _, runtimeType := range []httpapi.LocalRuntimeType{httpapi.LocalRuntimeTypeCodex, httpapi.LocalRuntimeTypeClaude, httpapi.LocalRuntimeTypePi} {
+	for _, runtimeType := range []httpapi.LocalRuntimeType{httpapi.LocalRuntimeTypeCodex, httpapi.LocalRuntimeTypeClaude, httpapi.LocalRuntimeTypePi, httpapi.LocalRuntimeTypeAntigravity, httpapi.LocalRuntimeTypeDsh} {
 		t.Run(string(runtimeType), func(t *testing.T) {
 			for _, value := range []string{"medium", "minimal", "custom_2"} {
 				effort := value

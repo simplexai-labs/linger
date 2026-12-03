@@ -67,6 +67,9 @@ const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity",
+  dsh: "DeepSeek Harness",
+  zcode: "ZCode",
+  stepcode: "Stepcode",
 };
 
 export function QuickCreateLocalAgentDialog({

@@ -106,6 +106,18 @@ func PrepareClaudeRuntimeHome(ctx context.Context, root string, identity Runtime
 	return home, nil
 }
 
+// PrepareIsolatedRuntimeHome claims an owner-scoped home for a Runtime whose
+// state lives entirely inside that home.
+func PrepareIsolatedRuntimeHome(ctx context.Context, root string, identity RuntimeHomeIdentity) (*RuntimeHome, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateRuntimeHomeIdentity(root, identity); err != nil {
+		return nil, err
+	}
+	return claimRuntimeHome(root, identity)
+}
+
 func claimRuntimeHome(root string, identity RuntimeHomeIdentity) (*RuntimeHome, error) {
 	if err := validateRuntimeHomeIdentity(root, identity); err != nil {
 		return nil, err
@@ -219,7 +231,7 @@ func validateRuntimeHomeIdentity(root string, identity RuntimeHomeIdentity) erro
 		return errors.New("Runtime home root must be absolute")
 	}
 	if identity.TenantID == "" || identity.OwnerActorID == "" || identity.AgentID == "" ||
-		identity.ScopeID == "" || (identity.ProviderType != "codex" && identity.ProviderType != "claude" && identity.ProviderType != "pi" && identity.ProviderType != "antigravity") {
+		identity.ScopeID == "" || (identity.ProviderType != "codex" && identity.ProviderType != "claude" && identity.ProviderType != "pi" && identity.ProviderType != "antigravity" && identity.ProviderType != "dsh" && identity.ProviderType != "zcode" && identity.ProviderType != "stepcode") {
 		return errors.New("Runtime home identity is incomplete")
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
 // executeRuntimeLogin opens a Runtime on this terminal so the user can sign in
@@ -47,8 +48,12 @@ func (c *cli) executeRuntimeLogin(ctx context.Context, parsed command) (int, err
 		version = " (" + check.diagnostic.Version + ")"
 	}
 	c.out("Opening " + name + version + ". Sign in, then exit to return here.\n")
-	cmd := exec.Command(check.diagnostic.ExecutablePath)
-	cmd.Env = environmentList(computerconfig.RuntimeEnvironment(request.environment, ""))
+	invocation, err := native.RuntimeLoginInvocation(parsed.runtime, check.diagnostic.ExecutablePath, computerconfig.RuntimeEnvironment(request.environment, ""))
+	if err != nil {
+		return 0, wrapError(categoryInternal, "Unable to launch "+name+": "+err.Error(), err)
+	}
+	cmd := exec.Command(invocation.Program, invocation.Leading...)
+	cmd.Env = append([]string(nil), invocation.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.deps.stdin, c.deps.stdout, c.deps.stderr
 	process.PrepareForeground(cmd)
 	code, err := c.deps.runInteractive(cmd)

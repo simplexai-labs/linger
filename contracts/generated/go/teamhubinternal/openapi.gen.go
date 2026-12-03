@@ -412,7 +412,10 @@ const (
 	AgentRuntimeLocalComputerRuntimesAntigravity AgentRuntimeLocalComputerRuntimes = "antigravity"
 	AgentRuntimeLocalComputerRuntimesClaude      AgentRuntimeLocalComputerRuntimes = "claude"
 	AgentRuntimeLocalComputerRuntimesCodex       AgentRuntimeLocalComputerRuntimes = "codex"
+	AgentRuntimeLocalComputerRuntimesDsh         AgentRuntimeLocalComputerRuntimes = "dsh"
 	AgentRuntimeLocalComputerRuntimesPi          AgentRuntimeLocalComputerRuntimes = "pi"
+	AgentRuntimeLocalComputerRuntimesStepcode    AgentRuntimeLocalComputerRuntimes = "stepcode"
+	AgentRuntimeLocalComputerRuntimesZcode       AgentRuntimeLocalComputerRuntimes = "zcode"
 )
 
 // Valid indicates whether the value is a known member of the AgentRuntimeLocalComputerRuntimes enum.
@@ -424,7 +427,13 @@ func (e AgentRuntimeLocalComputerRuntimes) Valid() bool {
 		return true
 	case AgentRuntimeLocalComputerRuntimesCodex:
 		return true
+	case AgentRuntimeLocalComputerRuntimesDsh:
+		return true
 	case AgentRuntimeLocalComputerRuntimesPi:
+		return true
+	case AgentRuntimeLocalComputerRuntimesStepcode:
+		return true
+	case AgentRuntimeLocalComputerRuntimesZcode:
 		return true
 	default:
 		return false
@@ -694,7 +703,10 @@ const (
 	ConnectAgentRuntimeLocalComputerRequestRuntimesAntigravity ConnectAgentRuntimeLocalComputerRequestRuntimes = "antigravity"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesClaude      ConnectAgentRuntimeLocalComputerRequestRuntimes = "claude"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesCodex       ConnectAgentRuntimeLocalComputerRequestRuntimes = "codex"
+	ConnectAgentRuntimeLocalComputerRequestRuntimesDsh         ConnectAgentRuntimeLocalComputerRequestRuntimes = "dsh"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesPi          ConnectAgentRuntimeLocalComputerRequestRuntimes = "pi"
+	ConnectAgentRuntimeLocalComputerRequestRuntimesStepcode    ConnectAgentRuntimeLocalComputerRequestRuntimes = "stepcode"
+	ConnectAgentRuntimeLocalComputerRequestRuntimesZcode       ConnectAgentRuntimeLocalComputerRequestRuntimes = "zcode"
 )
 
 // Valid indicates whether the value is a known member of the ConnectAgentRuntimeLocalComputerRequestRuntimes enum.
@@ -706,7 +718,13 @@ func (e ConnectAgentRuntimeLocalComputerRequestRuntimes) Valid() bool {
 		return true
 	case ConnectAgentRuntimeLocalComputerRequestRuntimesCodex:
 		return true
+	case ConnectAgentRuntimeLocalComputerRequestRuntimesDsh:
+		return true
 	case ConnectAgentRuntimeLocalComputerRequestRuntimesPi:
+		return true
+	case ConnectAgentRuntimeLocalComputerRequestRuntimesStepcode:
+		return true
+	case ConnectAgentRuntimeLocalComputerRequestRuntimesZcode:
 		return true
 	default:
 		return false
@@ -1504,7 +1522,10 @@ const (
 	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
 	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
 	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
+	LocalRuntimeTypeDsh         LocalRuntimeType = "dsh"
 	LocalRuntimeTypePi          LocalRuntimeType = "pi"
+	LocalRuntimeTypeStepcode    LocalRuntimeType = "stepcode"
+	LocalRuntimeTypeZcode       LocalRuntimeType = "zcode"
 )
 
 // Valid indicates whether the value is a known member of the LocalRuntimeType enum.
@@ -1516,7 +1537,13 @@ func (e LocalRuntimeType) Valid() bool {
 		return true
 	case LocalRuntimeTypeCodex:
 		return true
+	case LocalRuntimeTypeDsh:
+		return true
 	case LocalRuntimeTypePi:
+		return true
+	case LocalRuntimeTypeStepcode:
+		return true
+	case LocalRuntimeTypeZcode:
 		return true
 	default:
 		return false
@@ -2029,7 +2056,10 @@ const (
 	RuntimePermissionActionRuntimeAntigravity RuntimePermissionActionRuntime = "antigravity"
 	RuntimePermissionActionRuntimeClaude      RuntimePermissionActionRuntime = "claude"
 	RuntimePermissionActionRuntimeCodex       RuntimePermissionActionRuntime = "codex"
+	RuntimePermissionActionRuntimeDsh         RuntimePermissionActionRuntime = "dsh"
 	RuntimePermissionActionRuntimePi          RuntimePermissionActionRuntime = "pi"
+	RuntimePermissionActionRuntimeStepcode    RuntimePermissionActionRuntime = "stepcode"
+	RuntimePermissionActionRuntimeZcode       RuntimePermissionActionRuntime = "zcode"
 )
 
 // Valid indicates whether the value is a known member of the RuntimePermissionActionRuntime enum.
@@ -2041,7 +2071,13 @@ func (e RuntimePermissionActionRuntime) Valid() bool {
 		return true
 	case RuntimePermissionActionRuntimeCodex:
 		return true
+	case RuntimePermissionActionRuntimeDsh:
+		return true
 	case RuntimePermissionActionRuntimePi:
+		return true
+	case RuntimePermissionActionRuntimeStepcode:
+		return true
+	case RuntimePermissionActionRuntimeZcode:
 		return true
 	default:
 		return false
@@ -2422,7 +2458,10 @@ const (
 	TouchAgentRuntimeLocalComputerRequestRuntimesAntigravity TouchAgentRuntimeLocalComputerRequestRuntimes = "antigravity"
 	TouchAgentRuntimeLocalComputerRequestRuntimesClaude      TouchAgentRuntimeLocalComputerRequestRuntimes = "claude"
 	TouchAgentRuntimeLocalComputerRequestRuntimesCodex       TouchAgentRuntimeLocalComputerRequestRuntimes = "codex"
+	TouchAgentRuntimeLocalComputerRequestRuntimesDsh         TouchAgentRuntimeLocalComputerRequestRuntimes = "dsh"
 	TouchAgentRuntimeLocalComputerRequestRuntimesPi          TouchAgentRuntimeLocalComputerRequestRuntimes = "pi"
+	TouchAgentRuntimeLocalComputerRequestRuntimesStepcode    TouchAgentRuntimeLocalComputerRequestRuntimes = "stepcode"
+	TouchAgentRuntimeLocalComputerRequestRuntimesZcode       TouchAgentRuntimeLocalComputerRequestRuntimes = "zcode"
 )
 
 // Valid indicates whether the value is a known member of the TouchAgentRuntimeLocalComputerRequestRuntimes enum.
@@ -2434,7 +2473,13 @@ func (e TouchAgentRuntimeLocalComputerRequestRuntimes) Valid() bool {
 		return true
 	case TouchAgentRuntimeLocalComputerRequestRuntimesCodex:
 		return true
+	case TouchAgentRuntimeLocalComputerRequestRuntimesDsh:
+		return true
 	case TouchAgentRuntimeLocalComputerRequestRuntimesPi:
+		return true
+	case TouchAgentRuntimeLocalComputerRequestRuntimesStepcode:
+		return true
+	case TouchAgentRuntimeLocalComputerRequestRuntimesZcode:
 		return true
 	default:
 		return false

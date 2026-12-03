@@ -10,6 +10,7 @@ import { startTeamHubAuthenticationRuntime } from "@/app/teamhub-authentication-
 import { createAppQueryClient } from "@/app/query-client";
 import { markDesktopShell } from "@/app/desktop-shell";
 import { preloadFullPageRouteErrorView } from "@/app/route-error-content";
+import { restoreTheme } from "@/app/theme";
 // Fonts load from JS so Vite fingerprints their files; a CSS @import is inlined
 // by Tailwind without rewriting the relative font URLs.
 import "@fontsource-variable/geist";
@@ -29,6 +30,7 @@ import { useT } from "@/i18n/use-translation";
 
 installVitePreloadRecovery({ buildId: import.meta.url });
 markDesktopShell();
+restoreTheme();
 loadHanFont(navigator.languages);
 
 const rootElement = document.getElementById("root");

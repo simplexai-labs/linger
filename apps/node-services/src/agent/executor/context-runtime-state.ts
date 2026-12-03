@@ -1210,9 +1210,9 @@ const extractPersistedSessionIdentity = (
     return null;
   }
   // Legacy checkpoints written before `provider` was recorded on Codex and
-  // Antigravity carry only `threadId` (Claude and Pi persist `provider` +
-  // `sessionId`), so never misattribute a threadId-only checkpoint to Claude
-  // or Pi or a sessionId-only checkpoint to Codex or Antigravity.
+  // Antigravity carry only `threadId` (Claude, Pi and DSH persist `provider` +
+  // `sessionId`), so never misattribute a threadId-only checkpoint to Claude,
+  // Pi or DSH or a sessionId-only checkpoint to Codex or Antigravity.
   const hasThreadId = Boolean(directThreadId || nativeThreadId);
   if (
     hasThreadId &&
@@ -1226,7 +1226,10 @@ const extractPersistedSessionIdentity = (
     !hasThreadId &&
     nativeSessionId &&
     fallbackProviderType !== "claude" &&
-    fallbackProviderType !== "pi"
+    fallbackProviderType !== "pi" &&
+    fallbackProviderType !== "dsh" &&
+    fallbackProviderType !== "zcode" &&
+    fallbackProviderType !== "stepcode"
   ) {
     return null;
   }

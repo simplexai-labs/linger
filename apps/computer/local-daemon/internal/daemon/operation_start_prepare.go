@@ -162,6 +162,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			d.applyLocalModelPiProfile(&spec)
 			spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 			spec.MCPConfig = proxies.Config()
+			slog.Info("runner.operation.mcp_config", "operation_id", command.OperationID, "execution_lease_id", command.ExecutionLeaseID, "mcp_servers", string(spec.MCPConfig))
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence
 			spec.LocalAllowed = proxies.LocalAllowed

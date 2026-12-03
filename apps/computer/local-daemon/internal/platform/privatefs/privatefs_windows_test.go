@@ -429,6 +429,53 @@ func TestWindowsProtectFileRepairsWeakACLAndRejectsHardLinks(t *testing.T) {
 	}
 }
 
+func TestWindowsEnsureDirReusesPrivateDirectoryWithoutWriteDAC(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-dir")
+	if err := EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A limited token may lack WRITE_DAC even on its own private directory.
+	// The read-only validation path must not request that access when no
+	// repair is needed. Give the owner read/execute only; SYSTEM retains full
+	// control. The directory remains private to those two SIDs.
+	descriptor, err := windows.SecurityDescriptorFromString("O:" + sid.String() + "D:P(A;OICI;GRGX;;;" + sid.String() + ")(A;OICI;FA;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		restore, err := SecurityDescriptor()
+		if err != nil {
+			t.Errorf("restore security descriptor: %v", err)
+			return
+		}
+		restoreACL, _, err := restore.DACL()
+		if err != nil {
+			t.Errorf("restore DACL: %v", err)
+			return
+		}
+		if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, restoreACL, nil); err != nil {
+			t.Errorf("restore private directory ACL: %v", err)
+		}
+	})
+	if err := EnsureDir(dir); err != nil {
+		t.Fatalf("already-private directory required WRITE_DAC: %v", err)
+	}
+	if err := CheckPath(dir, "directory", true); err != nil {
+		t.Fatalf("private directory validation failed: %v", err)
+	}
+}
+
 func TestWindowsEnsureDirSkipsRewriteWhenAlreadyPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private-dir")
 	if err := EnsureDir(dir); err != nil {

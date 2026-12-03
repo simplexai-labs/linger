@@ -165,7 +165,14 @@ export interface RunnerRunOperationRecord {
   readonly epoch: string;
   readonly runId: string;
   readonly operationId: string;
-  readonly runtimeType: "codex" | "claude" | "pi" | "antigravity";
+  readonly runtimeType:
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "dsh"
+    | "zcode"
+    | "stepcode";
   /** The Runtime turn the Operation started, once the Daemon reported it. */
   readonly turnId?: string;
   readonly usage?: readonly Record<string, unknown>[];

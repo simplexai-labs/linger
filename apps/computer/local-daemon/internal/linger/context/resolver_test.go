@@ -248,6 +248,53 @@ func TestExecutionResolverUsesSessionMarkerState(t *testing.T) {
 	}
 }
 
+func TestExecutionResolverDSHFirstRunCreatesNativeSession(t *testing.T) {
+	resolver := ExecutionResolver{
+		Providers: map[string]ProviderInstallation{
+			"dsh": {Type: "dsh", ExecutablePath: "/local/bin/dsh"},
+		},
+		WorkspaceGrants: map[string]WorkspaceGrant{
+			"grant-local": {GrantID: "grant-local", TenantID: "tenant-acme", Path: "/local/workspace"},
+		},
+		Views: testContextViews{root: "/local/workspace"},
+		Registrations: map[string]RegistrationBinding{
+			"registration-dsh": {RegistrationID: "registration-dsh", TenantID: "tenant-acme", OwnerActorID: "actor-alice", ProviderType: "dsh", Status: registration.StatusOnline},
+		},
+	}
+	command := protocol.Command{
+		TenantID: "tenant-acme", RegistrationID: "registration-dsh", AssignmentRevision: 2,
+		WorkspaceGrantID: "grant-local", RuntimeType: "dsh",
+		ExecutionContextKey: "context-1", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+	}
+	request := func(materialized bool) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{
+			"kind":"run.start","runtime":{"type":"dsh"},
+			"session_options":{"thread_name":"DSH"},
+			"session":{"provider":"dsh","sessionId":"123e4567-e89b-12d3-a456-426614174000","lingerMaterialized":%t},
+			"input":{"type":"text","text":"Run"},"run_resources":{"mcp_servers":[]}
+		}`, materialized))
+	}
+	first, err := resolver.Resolve(context.Background(), command, request(false))
+	if err != nil || first.ResumeSessionID != "" || first.CreateProviderSessionID != "" {
+		t.Fatalf("unmaterialized DSH spec=%+v err=%v", first, err)
+	}
+	resumed, err := resolver.Resolve(context.Background(), command, request(true))
+	if err != nil || resumed.ResumeSessionID != "123e4567-e89b-12d3-a456-426614174000" {
+		t.Fatalf("materialized DSH spec=%+v err=%v", resumed, err)
+	}
+	yieldedRequest := json.RawMessage(`{
+		"kind":"run.start","runtime":{"type":"dsh"},
+		"session_options":{"thread_name":"DSH"},
+		"session":{"provider":"dsh","sessionId":"123e4567-e89b-12d3-a456-426614174000","lingerMaterialized":false},
+		"run_context":{"resume_after_yield":true},
+		"input":{"type":"text","text":"Continue"},"run_resources":{"mcp_servers":[]}
+	}`)
+	yielded, err := resolver.Resolve(context.Background(), command, yieldedRequest)
+	if err != nil || !yielded.ResumeAfterYield || yielded.ResumeSessionID != "123e4567-e89b-12d3-a456-426614174000" {
+		t.Fatalf("yielded unmaterialized DSH must strictly resume: spec=%+v err=%v", yielded, err)
+	}
+}
+
 func TestExecutionResolverAppendsToolGuide(t *testing.T) {
 	resolver := ExecutionResolver{
 		Providers:       map[string]ProviderInstallation{"codex": {Type: "codex", ExecutablePath: "/local/bin/codex"}},

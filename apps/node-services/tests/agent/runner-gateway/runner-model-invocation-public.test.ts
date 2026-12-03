@@ -1573,7 +1573,7 @@ describe("RunnerGateway model invocation", () => {
             ],
           }
         : diag,
-    ) as RunnerHello["runtime_diagnostics"];
+    );
     let now = 10_000;
     const { gateway, peer, connection } = await connect(
       {

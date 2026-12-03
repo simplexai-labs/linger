@@ -1,0 +1,1468 @@
+package native
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+)
+
+var errZCodeSystemPromptFallback = errors.New("ZCode createSession has no systemPrompt field; instructions were prepended to the first user input")
+
+type zcodeRuntime struct{ profile Profile }
+
+func newZCodeRuntime(profile Profile) Runtime {
+	if profile.Logger == nil {
+		profile.Logger = slog.Default()
+	}
+	return &zcodeRuntime{profile: profile}
+}
+
+// ZCodeRuntime returns the native ZCode V4 NDJSON adapter.
+func ZCodeRuntime(profile Profile) Runtime { return newZCodeRuntime(profile) }
+
+type zcodeStartError struct {
+	Code string
+	Err  error
+}
+
+func (e *zcodeStartError) Error() string {
+	if e == nil || e.Err == nil {
+		return "ZCode start failed"
+	}
+	return "ZCode " + e.Code + ": " + e.Err.Error()
+}
+
+func (e *zcodeStartError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func (e *zcodeStartError) StartFailureCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
+
+func (r *zcodeRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Run, error) {
+	if spec.PrepareOnly {
+		return nil, ErrProviderPrepareNotEligible
+	}
+	if spec.AssignSessionID != "" {
+		return nil, errors.New("ZCode names its own sessions")
+	}
+	if len(spec.ComputerArgs) > 0 || len(spec.AgentArgs) > 0 {
+		return nil, errors.New("ZCode accepts no custom launch arguments")
+	}
+	if spec.Dir == "" || !filepath.IsAbs(spec.Dir) {
+		return nil, errors.New("ZCode requires an absolute working directory")
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return nil, errors.New("ZCode requires a non-empty prompt")
+	}
+	if spec.RuntimeHome != "" && !filepath.IsAbs(spec.RuntimeHome) {
+		return nil, errors.New("ZCode Runtime home must be absolute")
+	}
+	env := environmentMap(r.profile.Env)
+	inv := ZCodeInvocation(r.profile.Program, env)
+	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(inv.Program), `.test.exe`) {
+		// The package test binary doubles as the fake server. Production
+		// launchers never take this branch.
+		dir := filepath.Dir(inv.Program)
+		inv.Program = filepath.Base(inv.Program)
+		inv.Leading = []string{filepath.Join(dir, "zcode.cjs"), "app-server", "--stdio", "--surface", "terminal"}
+		inv.Env = zcodeEnvEntries(inv.Env, "PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if spec.RuntimeHome == "" {
+		return nil, errors.New("ZCode requires an isolated Runtime home")
+	}
+	inv, err := zcodePrivateInvocation(inv, spec.RuntimeHome)
+	if err != nil {
+		return nil, err
+	}
+	proc, err := startZCodeProcess(ctx, inv, spec.Dir)
+	if err != nil {
+		return nil, err
+	}
+	proc.logRuntimeLaunch(r.profile.Logger)
+	runCtx, cancel := budgetContext(ctx, spec.Budget)
+	turn := &zcodeTurn{
+		profile: r.profile, spec: spec, proc: proc, runCtx: runCtx, cancel: cancel,
+		providerConfigPath: strings.TrimSpace(zcodeInvocationEnvironment(inv)["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"]),
+		turnID:             "zcode-turn-" + piRandomHex(12), clientID: "linger-" + piRandomHex(8),
+		events: make(chan Event, 256), outcome: make(chan Outcome, 1), done: make(chan struct{}),
+		wake: make(chan struct{}, 1), requests: newModelRequestClock(GranularityDelta),
+		rows: map[int64]zcodeRow{}, emittedText: map[string]int64{}, emittedReasoning: map[string]int64{},
+		emittedTools: map[string]zcodeToolProjection{}, tools: map[string]BackgroundTool{},
+		usage: map[string]TokenCount{}, lastUsage: map[string]TokenCount{},
+	}
+	proc.conn.handle = turn.handle
+	if err := turn.open(prompt); err != nil {
+		confirmed := proc.stop()
+		cancel()
+		if spec.ResumeID != "" {
+			return nil, &zcodeStartError{Code: "session_not_found", Err: errors.Join(ErrSessionNotFound, withZCodeStderr(err, proc))}
+		}
+		_ = confirmed
+		return nil, withZCodeStderr(err, proc)
+	}
+	spec.Readiness.spawned()
+	spec.Readiness.session(spec.ResumeID != "")
+	turn.emitStarted()
+	go turn.drive()
+	return &Run{Events: turn.events, Outcome: turn.outcome, Steer: turn.steer}, nil
+}
+
+// zcodeEnsurePrivateDir creates the directory on every platform before applying
+// the platform privacy check. The Unix protectPrivateDir is validation-only.
+func zcodeEnsurePrivateDir(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		return err
+	}
+	return protectPrivateDir(path)
+}
+
+func zcodePrivateInvocation(inv Invocation, privateRoot string) (Invocation, error) {
+	if err := zcodeEnsurePrivateDir(privateRoot); err != nil {
+		return Invocation{}, fmt.Errorf("protect ZCode Runtime home: %w", err)
+	}
+	env := zcodeInvocationEnvironment(inv)
+	dataRoot := filepath.Join(privateRoot, "data")
+	storageDir := filepath.Join(dataRoot, ".zcode")
+	if err := zcodeEnsurePrivateDir(storageDir); err != nil {
+		return Invocation{}, fmt.Errorf("protect ZCode storage: %w", err)
+	}
+	env["ZCODE_DATA_BASE_DIR"] = dataRoot
+	env["ZCODE_STORAGE_DIR"] = storageDir
+	env["ZCODE_SESSION_DB_PATH"] = filepath.Join(storageDir, "cli", "db", "db.sqlite")
+	// ZCode resolves ~/.zcode/cli/config.json from the OS home. Keep user
+	// hooks, plugins, and settings out of the managed Runtime home.
+	env["HOME"] = privateRoot
+	env["USERPROFILE"] = privateRoot
+	personal := strings.TrimSpace(env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"])
+	if personal != "" {
+		copyPath := filepath.Join(privateRoot, "provider_config.json")
+		copied, err := zcodeSyncProviderConfig(personal, copyPath)
+		if err != nil {
+			return Invocation{}, err
+		}
+		if !copied {
+			if _, err := privatefs.ReadFile(copyPath, 4<<20); err != nil {
+				return Invocation{}, fmt.Errorf("ZCode personal provider configuration is unavailable in the isolated Runtime home: %w", err)
+			}
+		}
+		env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = copyPath
+	}
+	credentialsDir := filepath.Join(storageDir, "v2")
+	credentialsPath := filepath.Join(credentialsDir, "credentials.json")
+	if err := zcodeSyncCredentials(env, credentialsDir); err != nil {
+		return Invocation{}, err
+	}
+	// The SDK resolves credentials relative to ZCODE_DATA_BASE_DIR by default.
+	// Pin the isolated path so no launch can fall back to another user's HOME.
+	env["ZCODE_CREDENTIALS_FILE"] = credentialsPath
+	out := inv.WithEnvironment(env)
+	out.Leading = append([]string(nil), inv.Leading...)
+	return out, nil
+}
+
+// zcodeSyncProviderConfig refreshes the isolated provider copy only when the
+// source changed. A missing source leaves the runtime-owned copy untouched so
+// ZCode can persist sign-in and refreshes inside its Runtime home.
+func zcodeSyncProviderConfig(source, destination string) (bool, error) {
+	content, err := privatefs.ReadFile(source, 4<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ZCode personal provider configuration: %w", err)
+	}
+	digest := sha256.Sum256(content)
+	if existing, readErr := privatefs.ReadFile(destination, 4<<20); readErr == nil {
+		existingDigest := sha256.Sum256(existing)
+		if digest == existingDigest {
+			return false, nil
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return false, fmt.Errorf("read isolated ZCode provider configuration: %w", readErr)
+	}
+	if err := privatefs.WriteFile(destination, content, false); err != nil {
+		return false, fmt.Errorf("prepare isolated ZCode provider configuration: %w", err)
+	}
+	return true, nil
+}
+
+// zcodeSyncCredentials copies only the invoking OS user's default credential
+// store. ZCODE_DATA_BASE_DIR is deliberately not accepted as a source: it may
+// point at another account. The destination path is always privateRoot-owned.
+func zcodeSyncCredentials(env map[string]string, destinationDir string) error {
+	if err := zcodeEnsurePrivateDir(destinationDir); err != nil {
+		return fmt.Errorf("protect ZCode credential storage: %w", err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return errors.New("ZCode credential inheritance requires the current user's home")
+	}
+	sourceDir := filepath.Join(home, ".zcode", "v2")
+	for _, name := range []string{"credentials.json", "credential-source"} {
+		source := filepath.Join(sourceDir, name)
+		destination := filepath.Join(destinationDir, name)
+		copied, err := zcodeSyncProviderConfig(source, destination)
+		if err != nil {
+			return err
+		}
+		if name == "credentials.json" && copied {
+			// The source pin is meaningful only beside the credential record.
+			if _, err := zcodeSyncProviderConfig(filepath.Join(sourceDir, "credential-source"), filepath.Join(destinationDir, "credential-source")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type zcodeTurn struct {
+	profile            Profile
+	spec               RunSpec
+	proc               *zcodeProcess
+	runCtx             context.Context
+	cancel             context.CancelFunc
+	providerConfigPath string
+	turnID             string
+	clientID           string
+
+	events  chan Event
+	outcome chan Outcome
+	done    chan struct{}
+	wake    chan struct{}
+
+	mu                 sync.Mutex
+	emitMu             sync.RWMutex
+	eventsClosed       bool
+	sessionID          string
+	workspace          zcodeWorkspace
+	rows               map[int64]zcodeRow
+	emittedText        map[string]int64
+	emittedReasoning   map[string]int64
+	emittedTools       map[string]zcodeToolProjection
+	currentTurnID      string
+	revision           uint64
+	output             strings.Builder
+	textID             string
+	requests           *modelRequestClock
+	tools              map[string]BackgroundTool
+	usage              map[string]TokenCount
+	lastUsage          map[string]TokenCount
+	compactions        int64
+	startedEmitted     bool
+	terminal           bool
+	terminalStatus     string
+	terminalError      string
+	permissionDenied   bool
+	pendingPermissions int
+	sawActivity        bool
+	steerMu            sync.Mutex
+}
+
+func (t *zcodeTurn) open(prompt string) error {
+	workspace := zcodeWorkspace{WorkspacePath: t.spec.Dir, WorkspaceKey: t.spec.Dir}
+	if err := workspace.validate(); err != nil {
+		return err
+	}
+	connectionID := "linger-" + piRandomHex(12)
+	if _, err := t.proc.conn.call(t.runCtx, "v4/connection/flow", map[string]any{"connectionId": connectionID, "state": "drained"}); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.workspace = workspace
+	t.mu.Unlock()
+	servers, err := zcodeMCPServers(t.spec.MCPServers)
+	if err != nil {
+		return err
+	}
+	model := zcodeSelection(t.spec.Model)
+	if model != nil && !validCatalogToken(model.ProviderID+"/"+model.ModelID) {
+		return errors.New("ZCode model selector is invalid")
+	}
+	if t.spec.Effort != "" && !ValidEffortToken(t.spec.Effort) {
+		return errors.New("ZCode reasoning effort is invalid")
+	}
+	effort := t.spec.Effort
+	if effort == "" && model != nil {
+		effort = zcodeDefaultReasoningLevel(t.spec.Model, t.providerConfigPath)
+	}
+	firstPrompt := prompt
+	if t.spec.SystemPrompt != "" {
+		firstPrompt = dshPromptWithInstructions(t.spec.SystemPrompt, prompt)
+		t.profile.Logger.Warn(errZCodeSystemPromptFallback.Error())
+	}
+	config := zcodeSessionConfig{FollowupMode: "guide", Mode: "build"}
+	if model == nil && t.spec.Model != "" && t.spec.Model != "default" && t.spec.Model != "zcode-default" {
+		return errors.New("ZCode model selector must be provider/model")
+	}
+	if effort != "" {
+		reasoningLevel := effort
+		if model != nil {
+			reasoningLevel = zcodeReasoningLevel(t.spec.Model, effort, t.providerConfigPath)
+		}
+		config.Thought = reasoningLevel
+		if model != nil {
+			model.Options = &struct {
+				ReasoningLevel string `json:"reasoningLevel"`
+			}{ReasoningLevel: reasoningLevel}
+		}
+	}
+	if t.spec.ResumeID != "" {
+		raw, err := t.proc.conn.call(t.runCtx, "session/resume", map[string]any{"sessionId": t.spec.ResumeID, "workspace": workspace})
+		if err != nil {
+			if zcodeSessionNotFound(err) {
+				return &zcodeStartError{Code: "session_not_found", Err: errors.Join(ErrSessionNotFound, err)}
+			}
+			return err
+		}
+		var snapshot zcodeSnapshot
+		if err := json.Unmarshal(raw, &snapshot); err != nil {
+			return fmt.Errorf("invalid ZCode session/resume response: %w", err)
+		}
+		if snapshot.Session.SessionID != t.spec.ResumeID {
+			return &zcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed %q, requested %q", ErrSessionNotFound, snapshot.Session.SessionID, t.spec.ResumeID)}
+		}
+		t.mu.Lock()
+		t.sessionID = snapshot.Session.SessionID
+		t.mu.Unlock()
+		if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": t.sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
+			return err
+		}
+		t.mu.Lock()
+		t.applySnapshotLocked(&snapshot)
+		t.mu.Unlock()
+		// The snapshot is persisted history, not output from this Run. Only
+		// metadata is restored; replaying it would duplicate old assistant and
+		// tool events into the current Operation.
+		if t.spec.SystemPrompt != "" {
+			firstPrompt = dshPromptWithInstructions(t.spec.SystemPrompt, prompt)
+		}
+		resumeInput := map[string]any{"text": firstPrompt, "requestedDelivery": "startNow"}
+		if model != nil {
+			resumeInput["modelSelection"] = model
+		}
+		resumed, err := t.command(t.runCtx, "zcode-resume-"+piRandomHex(12), "sendText", resumeInput, &t.sessionID)
+		if err != nil {
+			return err
+		}
+		if resumed.Status != "accepted" || resumed.Result == nil || resumed.Result.Type != "inputAccepted" || resumed.Result.Delivery != "startNow" || resumed.Result.SessionID != "" && resumed.Result.SessionID != t.spec.ResumeID {
+			return fmt.Errorf("ZCode resume sendText did not confirm session %q", t.spec.ResumeID)
+		}
+		return nil
+	}
+	commandID := "zcode-create-" + piRandomHex(12)
+	payload := zcodeCreatePayload{
+		WorkspaceID: workspace.WorkspaceKey, Cwd: workspace.WorkspacePath, PermissionScope: "session",
+		Config: config, MCPServers: servers,
+	}
+	response, err := t.command(t.runCtx, commandID, "createSession", payload, nil)
+	if err != nil {
+		if t.spec.ResumeID != "" && zcodeSessionNotFound(err) {
+			return &zcodeStartError{Code: "session_not_found", Err: errors.Join(ErrSessionNotFound, err)}
+		}
+		return err
+	}
+	if response.Status != "accepted" || response.Result == nil || response.Result.SessionID == "" {
+		return &zcodeCommandFailure{Result: response}
+	}
+	if t.spec.ResumeID != "" && response.Result.SessionID != t.spec.ResumeID {
+		return &zcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed %q, requested %q", ErrSessionNotFound, response.Result.SessionID, t.spec.ResumeID)}
+	}
+	t.mu.Lock()
+	t.sessionID = response.Result.SessionID
+	t.mu.Unlock()
+	if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": t.sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
+		return err
+	}
+	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": t.sessionID})
+	if err != nil {
+		return err
+	}
+	var snapshot zcodeSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return fmt.Errorf("invalid ZCode session/read response: %w", err)
+	}
+	t.mu.Lock()
+	t.applySnapshotLocked(&snapshot)
+	t.mu.Unlock()
+	t.replayHistory(snapshot)
+	input := map[string]any{"text": firstPrompt, "requestedDelivery": "startNow"}
+	if model != nil {
+		input["modelSelection"] = model
+	}
+	started, err := t.command(t.runCtx, "zcode-create-"+piRandomHex(12), "sendText", input, &t.sessionID)
+	if err != nil {
+		return err
+	}
+	if started.Status != "accepted" || started.Result == nil || started.Result.Type != "inputAccepted" || started.Result.Delivery != "startNow" || started.Result.SessionID != "" && started.Result.SessionID != t.sessionID {
+		return &zcodeCommandFailure{Result: started}
+	}
+	return nil
+}
+
+func (t *zcodeTurn) command(ctx context.Context, commandID, kind string, payload any, sessionID *string) (zcodeCommandResult, error) {
+	t.mu.Lock()
+	workspace := t.workspace
+	t.mu.Unlock()
+	raw, err := t.proc.conn.call(ctx, "v4/command", zcodeCommandEnvelope{
+		Workspace: workspace, CommandID: commandID, ClientID: t.clientID, SessionID: sessionID,
+		Type: kind, Payload: payload, IssuedAt: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return zcodeCommandResult{}, err
+	}
+	response, err := zcodeDecodeCommandResponse(raw)
+	if err != nil {
+		return zcodeCommandResult{}, err
+	}
+	return response.result(commandID, sessionID)
+}
+
+func (t *zcodeTurn) drive() {
+	started := time.Now()
+	outcome := Outcome{}
+	stopHookActive := false
+	for {
+		for {
+			t.mu.Lock()
+			terminal := t.terminal
+			t.mu.Unlock()
+			if terminal {
+				break
+			}
+			select {
+			case <-t.wake:
+				continue
+			case <-t.runCtx.Done():
+				outcome.Status = interruptedStatus(t.runCtx)
+				outcome.Error = "ZCode turn was " + outcome.Status
+			case <-t.proc.conn.closed:
+				outcome.Status = statusFailed
+				outcome.Error = "ZCode exited before the turn finished"
+			case <-t.proc.exited:
+				outcome.Status = statusFailed
+				outcome.Error = "ZCode exited before the turn finished"
+			}
+			break
+		}
+		for {
+			t.mu.Lock()
+			pending := t.pendingPermissions
+			t.mu.Unlock()
+			if pending == 0 {
+				break
+			}
+			select {
+			case <-t.runCtx.Done():
+			case <-time.After(time.Millisecond):
+			}
+		}
+		t.mu.Lock()
+		denied := t.permissionDenied
+		terminalStatus := t.terminalStatus
+		terminalError := t.terminalError
+		t.mu.Unlock()
+		if denied && outcome.Status != statusFailed {
+			outcome.Status, outcome.Error = statusFailed, "ZCode tool permission was denied"
+		}
+		if outcome.Status == "" {
+			switch terminalStatus {
+			case statusFailed, statusAborted:
+				outcome.Status = terminalStatus
+				outcome.Error = terminalError
+				if outcome.Error == "" {
+					outcome.Error = "ZCode turn " + terminalStatus
+				}
+			default:
+				outcome.Status = statusCompleted
+				if strings.TrimSpace(t.output.String()) == "" && !t.sawAnyActivity() {
+					outcome.Status = statusFailed
+					outcome.Error = "ZCode ended the turn without a model response"
+				}
+			}
+		}
+		if outcome.Status != statusCompleted || t.spec.StopHook == nil || t.runCtx.Err() != nil {
+			break
+		}
+		decision := t.spec.StopHook(t.runCtx, StopHookRequest{Runtime: "zcode", StopHookActive: stopHookActive})
+		reason := strings.TrimSpace(decision.Reason)
+		if decision.Action != "block" || reason == "" || t.runCtx.Err() != nil {
+			break
+		}
+		t.mu.Lock()
+		t.terminal = false
+		t.terminalStatus = ""
+		t.terminalError = ""
+		t.mu.Unlock()
+		if err := t.sendContinuation(reason); err != nil {
+			outcome.Status = statusFailed
+			outcome.Error = "ZCode stop-hook continuation failed: " + err.Error()
+			break
+		}
+		stopHookActive = true
+		outcome.Status = ""
+		outcome.Error = ""
+	}
+	t.mu.Lock()
+	outcome.SessionID, outcome.TurnID = t.sessionID, t.turnID
+	outcome.Output = t.output.String()
+	outcome.Usage, outcome.LastUsage = t.usage, t.lastUsage
+	if t.compactions > 0 {
+		compactions := t.compactions
+		outcome.CompactionCount = &compactions
+	}
+	currentTurn := t.currentTurnID
+	t.mu.Unlock()
+	if currentTurn != "" {
+		outcome.TurnID = currentTurn
+	}
+	if outcome.Status == "" {
+		outcome.Status = statusFailed
+		outcome.Error = "ZCode turn ended without a terminal status"
+	}
+	if status := interruptedStatus(t.runCtx); status != "" && outcome.Status != statusCompleted {
+		outcome.Status, outcome.FailureCode, outcome.Diagnostics = status, "", RuntimeFailureDiagnostics{}
+		if outcome.Error == "" {
+			outcome.Error = "ZCode turn was " + status
+		}
+	}
+	outcome.ElapsedMs = time.Since(started).Milliseconds()
+	confirmed := t.proc.stop()
+	outcome.ExitConfirmed, outcome.ExitUnconfirmed = confirmed, !confirmed
+	if outcome.Status == statusFailed && !confirmed {
+		outcome.Error = withStderr(outcome.Error, "zcode", t.proc.stderrTail())
+	}
+	t.finish(outcome)
+}
+
+func (t *zcodeTurn) sendContinuation(text string) error {
+	t.mu.Lock()
+	sessionID := t.sessionID
+	t.mu.Unlock()
+	started, err := t.command(t.runCtx, "zcode-stop-"+piRandomHex(12), "sendText", map[string]any{
+		"text": text, "requestedDelivery": "startNow",
+	}, &sessionID)
+	if err != nil {
+		return err
+	}
+	if started.Status != "accepted" || started.Result == nil || started.Result.Type != "inputAccepted" || started.Result.Delivery != "startNow" || started.Result.SessionID != "" && started.Result.SessionID != sessionID {
+		return &zcodeCommandFailure{Result: started}
+	}
+	return nil
+}
+
+func (t *zcodeTurn) sawAnyActivity() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sawActivity
+}
+
+func zcodeRuntimePreferences() map[string]any {
+	return map[string]any{
+		"nativeSearchEnhancementsEnabled": false, "toolSearchMode": "off",
+		"totalTokensReminderEnabled": false, "agentAlwaysBackgroundEnabled": false,
+		"appControlEnabled": false, "memoryEnabled": false,
+		"askUserQuestionAutoResolutionEnabled": false, "modelContextBudgetStrategy": "legacy",
+	}
+}
+
+func (t *zcodeTurn) handle(frame zcodeFrame) error {
+	if len(frame.ID) > 0 {
+		switch frame.Method {
+		case "session/requestRuntimePreferences":
+			return t.proc.conn.respond(frame.ID, zcodeRuntimePreferences())
+		case "session/readReplyLanguage":
+			return t.proc.conn.respond(frame.ID, map[string]any{"language": nil})
+		case "interaction/requestOfficialMcpAuthHeaders", "interaction/requestProviderRuntimeHeaders":
+			return t.proc.conn.respond(frame.ID, map[string]any{"headers": map[string]string{}})
+		case "interaction/requestPermission", "interaction/requestUserInput":
+			return t.handleInteractionRequest(frame)
+		default:
+			return t.proc.conn.respondError(frame.ID, -32601, "method not supported by Linger ZCode adapter")
+		}
+	}
+	switch frame.Method {
+	case "session/event":
+		return t.handleEvent(frame.Params)
+	case "session/lifecycle/changed", "startup/storageState", "process/mcpTelemetry", "process/resourceSample", "process/toolExecResource", "v4/conversation/contextCompositionChanged":
+		return nil
+	case "v4/conversation/frame":
+		return t.handleConversationFrame(frame.Params)
+	default:
+		return nil
+	}
+}
+
+type zcodeEvent struct {
+	EventID   string          `json:"eventId"`
+	SessionID string          `json:"sessionId"`
+	TurnID    string          `json:"turnId,omitempty"`
+	Seq       int64           `json:"seq"`
+	Type      string          `json:"type"`
+	Timestamp int64           `json:"timestamp"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func (t *zcodeTurn) handleEvent(raw json.RawMessage) error {
+	t.profile.Logger.Info("zcode.session_event_debug", "raw", string(raw))
+	var single zcodeEvent
+	if json.Unmarshal(raw, &single) == nil && single.Type != "" && single.EventID != "" {
+		if single.SessionID != "" && single.SessionID != t.sessionID {
+			return nil
+		}
+		t.applyEvent(single, zcodeObservedAt(single.Timestamp))
+		return nil
+	}
+	var envelope struct {
+		SessionID string         `json:"sessionId"`
+		EventSeq  int64          `json:"eventSeq"`
+		Events    []zcodeEvent   `json:"events"`
+		Snapshot  *zcodeSnapshot `json:"snapshot,omitempty"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil {
+		return errors.New("invalid ZCode session/event envelope")
+	}
+	if envelope.SessionID != "" && envelope.SessionID != t.sessionID {
+		return nil
+	}
+	if len(envelope.Events) == 0 && envelope.Snapshot == nil {
+		return errors.New("empty ZCode session/event envelope")
+	}
+	if envelope.Snapshot != nil {
+		t.mu.Lock()
+		t.applySnapshotLocked(envelope.Snapshot)
+		t.mu.Unlock()
+	}
+	for _, event := range envelope.Events {
+		if event.SessionID != "" && event.SessionID != t.sessionID {
+			continue
+		}
+		t.applyEvent(event, zcodeObservedAt(event.Timestamp))
+	}
+	return nil
+}
+
+func (t *zcodeTurn) handleConversationFrame(raw json.RawMessage) error {
+	var frame zcodeConversationFrame
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return errors.New("invalid ZCode conversation frame")
+	}
+	wantTopic := "conversation/" + t.sessionID
+	if frame.Topic != wantTopic {
+		return nil
+	}
+	t.mu.Lock()
+	if t.revision == 0 {
+		// session/read is the canonical snapshot. A later initial frame must
+		// not erase text already replayed from it.
+		t.mu.Unlock()
+		return nil
+	}
+	state := zcodeProjectionState{rows: t.rows, emittedText: t.emittedText, emittedReasoning: t.emittedReasoning, emittedTools: t.emittedTools}
+	state.apply(&frame)
+	t.rows, t.emittedText, t.emittedReasoning, t.emittedTools = state.rows, state.emittedText, state.emittedReasoning, state.emittedTools
+	if state.snapshot != nil {
+		t.revision = state.snapshot.Runtime.StateRevision
+	}
+	rows := make([]zcodeRow, 0, len(t.rows))
+	for _, row := range t.rows {
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].RowID < rows[j].RowID })
+	t.mu.Unlock()
+	for _, row := range rows {
+		t.projectRow(row)
+	}
+	return nil
+}
+
+func (t *zcodeTurn) applySnapshotLocked(snapshot *zcodeSnapshot) {
+	if snapshot == nil || snapshot.Session.SessionID != "" && snapshot.Session.SessionID != t.sessionID {
+		return
+	}
+	if snapshot.Session.SessionID != "" {
+		t.sessionID = snapshot.Session.SessionID
+	}
+	if snapshot.Projection.CurrentTurnID != "" {
+		t.currentTurnID = snapshot.Projection.CurrentTurnID
+	}
+	t.revision = snapshot.Runtime.StateRevision
+	if t.revision == 0 {
+		t.revision = 1
+	}
+	if snapshot.Projection.ContextWindow > 0 {
+		t.spec.ContextWindow = snapshot.Projection.ContextWindow
+	}
+	if snapshot.Projection.Usage != nil {
+		usage := snapshot.Projection.Usage.Cumulative
+		t.lastUsage = map[string]TokenCount{"zcode": {
+			Input: max(usage.InputTokens-usage.CacheReadTokens-usage.CacheWriteTokens, 0), Output: usage.OutputTokens,
+			CacheRead: usage.CacheReadTokens, CacheWrite: usage.CacheWriteTokens,
+		}}
+	}
+}
+
+func (t *zcodeTurn) replayHistory(snapshot zcodeSnapshot) {
+	for _, message := range snapshot.Messages {
+		if message.Info.Role != "assistant" {
+			continue
+		}
+		for _, part := range message.Parts {
+			switch part.Type {
+			case "text":
+				if part.Text != "" {
+					t.appendText(part.Text, message.Info.MessageID, zcodeObservedAt(message.Info.Time.Created))
+				}
+			case "reasoning":
+				if part.Text != "" {
+					t.appendReasoning(part.Text, message.Info.MessageID, zcodeObservedAt(message.Info.Time.Created))
+				}
+			case "tool":
+				if part.State == nil {
+					continue
+				}
+				row := zcodeRow{Kind: "toolCall", ToolCallID: part.CallID, ToolName: part.Tool, Status: part.State.Status, Input: part.State.Input}
+				if part.State.Output != "" && row.Output == nil {
+					row.Output = &struct {
+						Text string `json:"text"`
+					}{Text: part.State.Output}
+				}
+				t.projectToolRow(row, zcodeObservedAt(part.State.StartedAt))
+			}
+		}
+	}
+}
+
+func (t *zcodeTurn) applyEvent(event zcodeEvent, observed time.Time) {
+	t.requests.item("", observed)
+	switch event.Type {
+	case "turn.started":
+		t.mu.Lock()
+		if event.TurnID != "" {
+			t.currentTurnID = event.TurnID
+		}
+		t.sawActivity = true
+		emitStarted := t.spec.ExposeTurnStarted && !t.startedEmitted
+		if emitStarted {
+			t.startedEmitted = true
+		}
+		t.mu.Unlock()
+		if emitStarted {
+			reused := false
+			t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: t.sessionID, ProcessReused: &reused, SentAt: observed})
+		}
+	case "message.upserted", "part.upserted", "part.started":
+		t.applyMessageEvent(event, observed)
+	case "part.delta":
+		var delta struct {
+			MessageID string `json:"messageId"`
+			PartID    string `json:"partId"`
+			Field     string `json:"field"`
+			Delta     string `json:"delta"`
+		}
+		if json.Unmarshal(event.Payload, &delta) == nil {
+			switch delta.Field {
+			case "text":
+				t.appendText(delta.Delta, delta.MessageID, observed)
+			case "reasoning":
+				t.appendReasoning(delta.Delta, delta.MessageID, observed)
+			}
+		}
+	case "model.streaming":
+		var streaming struct {
+			Kind               string         `json:"kind"`
+			Delta              string         `json:"delta,omitempty"`
+			Done               bool           `json:"done,omitempty"`
+			ToolCallID         string         `json:"toolCallId,omitempty"`
+			ToolName           string         `json:"toolName,omitempty"`
+			Input              map[string]any `json:"input,omitempty"`
+			AssistantMessageID string         `json:"assistantMessageId,omitempty"`
+		}
+		if json.Unmarshal(event.Payload, &streaming) == nil {
+			switch streaming.Kind {
+			case "text_delta":
+				t.appendText(streaming.Delta, streaming.AssistantMessageID, observed)
+			case "reasoning_delta":
+				t.appendReasoning(streaming.Delta, streaming.AssistantMessageID, observed)
+			case "tool_call":
+				row := zcodeRow{Kind: "toolCall", ToolCallID: streaming.ToolCallID, ToolName: streaming.ToolName, Status: "running", Input: streaming.Input}
+				t.projectToolRow(row, observed)
+			}
+		}
+	case "tool.updated":
+		t.applyToolEvent(event, observed)
+	case "turn.completed", "turn.failed":
+		var payload struct {
+			Status      string          `json:"status"`
+			Error       string          `json:"error,omitempty"`
+			ErrorCode   string          `json:"errorCode,omitempty"`
+			ErrorDetail json.RawMessage `json:"errorDetail,omitempty"`
+		}
+		_ = json.Unmarshal(event.Payload, &payload)
+		t.mu.Lock()
+		t.terminal = true
+		if event.Type == "turn.failed" {
+			t.terminalStatus = statusFailed
+			if payload.Status == "interrupted" {
+				t.terminalStatus = statusAborted
+			}
+			detail := payload.Error
+			if detail == "" && len(payload.ErrorDetail) > 0 {
+				var object struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(payload.ErrorDetail, &object) == nil {
+					detail = object.Message
+				} else {
+					detail = string(payload.ErrorDetail)
+				}
+			}
+			if detail == "" {
+				detail = payload.ErrorCode
+			}
+			t.terminalError = detail
+		}
+		t.mu.Unlock()
+		t.signalWake()
+	case "permission.requested", "permission.resolved":
+		// Register before the reader can dispatch a terminal event, but keep
+		// the reader free to dispatch the session/read response.
+		t.permissionMuLock()
+		go t.syncPermissions(observed)
+	case "model.request.metrics":
+		var metrics struct {
+			ProviderID       string `json:"providerId"`
+			ModelID          string `json:"modelId"`
+			InputTokens      int64  `json:"inputTokens"`
+			OutputTokens     int64  `json:"outputTokens"`
+			ReasoningTokens  int64  `json:"reasoningTokens"`
+			CacheReadTokens  int64  `json:"cacheReadTokens"`
+			CacheWriteTokens int64  `json:"cacheWriteTokens"`
+		}
+		if json.Unmarshal(event.Payload, &metrics) == nil {
+			usage := TokenCount{
+				Input:  max(metrics.InputTokens-metrics.CacheReadTokens-metrics.CacheWriteTokens, 0),
+				Output: metrics.OutputTokens, CacheRead: metrics.CacheReadTokens, CacheWrite: metrics.CacheWriteTokens,
+			}
+			t.mu.Lock()
+			t.usage["zcode"] = usage
+			t.lastUsage["zcode"] = usage
+			t.mu.Unlock()
+		}
+	case "compaction.terminal":
+		var payload struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(event.Payload, &payload) == nil && payload.Status == "completed" {
+			t.mu.Lock()
+			t.compactions++
+			t.mu.Unlock()
+		}
+	}
+}
+
+func (t *zcodeTurn) applyMessageEvent(event zcodeEvent, observed time.Time) {
+	var payload struct {
+		Message json.RawMessage `json:"message"`
+		Part    json.RawMessage `json:"part"`
+	}
+	if json.Unmarshal(event.Payload, &payload) != nil {
+		return
+	}
+	if len(payload.Part) > 0 {
+		var part zcodeMessagePart
+		if json.Unmarshal(payload.Part, &part) == nil {
+			t.applyPart(part, observed)
+		}
+	}
+	if len(payload.Message) > 0 {
+		var message zcodeMessage
+		if json.Unmarshal(payload.Message, &message) == nil {
+			for _, part := range message.Parts {
+				t.applyPart(part, observed)
+			}
+		}
+	}
+}
+
+func (t *zcodeTurn) applyPart(part zcodeMessagePart, observed time.Time) {
+	switch part.Type {
+	case "text":
+		t.appendText(part.Text, part.MessageID, observed)
+	case "reasoning":
+		t.appendReasoning(part.Text, part.MessageID, observed)
+	case "tool":
+		if part.State == nil {
+			return
+		}
+		row := zcodeRow{Kind: "toolCall", ToolCallID: part.CallID, ToolName: part.Tool, Status: part.State.Status, Input: part.State.Input}
+		if part.State.Output != "" {
+			row.Output = &struct {
+				Text string `json:"text"`
+			}{Text: part.State.Output}
+		}
+		t.projectToolRow(row, observed)
+	}
+}
+
+func (t *zcodeTurn) applyToolEvent(event zcodeEvent, observed time.Time) {
+	var tool struct {
+		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName,omitempty"`
+		Kind       string          `json:"kind"`
+		Input      map[string]any  `json:"input,omitempty"`
+		Result     json.RawMessage `json:"result,omitempty"`
+		Error      *struct {
+			Message string `json:"message"`
+		} `json:"error,omitempty"`
+		OutputPreview string `json:"outputPreview,omitempty"`
+	}
+	if json.Unmarshal(event.Payload, &tool) != nil {
+		return
+	}
+	status := map[string]string{"scheduled": "inputStreaming", "started": "running", "progress": "running", "result": "success", "error": "failed"}[tool.Kind]
+	row := zcodeRow{Kind: "toolCall", ToolCallID: tool.ToolCallID, ToolName: tool.ToolName, Status: status, Input: tool.Input}
+	if len(tool.Result) > 0 {
+		row.Output = &struct {
+			Text string `json:"text"`
+		}{Text: zcodeResultText(tool.Result)}
+	}
+	if tool.Error != nil {
+		row.Status = "failed"
+		if row.Output == nil {
+			row.Output = &struct {
+				Text string `json:"text"`
+			}{Text: tool.Error.Message}
+		}
+	}
+	if row.Output == nil && tool.OutputPreview != "" {
+		row.Output = &struct {
+			Text string `json:"text"`
+		}{Text: tool.OutputPreview}
+	}
+	t.projectToolRow(row, observed)
+}
+
+func (t *zcodeTurn) appendText(text, messageID string, observed time.Time) {
+	if text == "" {
+		return
+	}
+	t.requests.item("", observed)
+	t.mu.Lock()
+	key := messageID
+	if key == "" {
+		key = t.sessionID
+	}
+	if len([]rune(text)) > 0 {
+		if t.textID == "" {
+			t.textID = "zcode-text-" + piRandomHex(12)
+		}
+		t.output.WriteString(text)
+		t.sawActivity = true
+		t.emittedText[key] += int64(len(text))
+	}
+	t.mu.Unlock()
+	t.emit(Event{Kind: EventText, ObservedAt: observed, ID: t.textID, ModelMessageID: messageID, Body: text})
+}
+
+func (t *zcodeTurn) appendReasoning(text, messageID string, observed time.Time) {
+	if text == "" {
+		return
+	}
+	t.requests.item("", observed)
+	t.mu.Lock()
+	t.sawActivity = true
+	t.mu.Unlock()
+	t.emit(Event{Kind: EventReasoning, ObservedAt: observed, ModelMessageID: messageID, Body: text})
+}
+
+func (t *zcodeTurn) projectRow(row zcodeRow) {
+	switch row.Kind {
+	case "assistantText":
+		key := row.AssistantResponseID
+		if key == "" {
+			key = fmt.Sprintf("row:%d", row.RowID)
+		}
+		t.mu.Lock()
+		already := t.emittedText[key]
+		runes := []rune(row.Text)
+		if int64(len(runes)) > already {
+			delta := string(runes[already:])
+			t.emittedText[key] = int64(len(runes))
+			t.mu.Unlock()
+			t.appendText(delta, key, zcodeObservedAt(row.CreatedAt))
+		} else {
+			t.mu.Unlock()
+		}
+	case "reasoning":
+		key := row.AssistantResponseID
+		if key == "" {
+			key = fmt.Sprintf("row:%d", row.RowID)
+		}
+		t.mu.Lock()
+		already := t.emittedReasoning[key]
+		runes := []rune(row.Text)
+		if int64(len(runes)) > already {
+			delta := string(runes[already:])
+			t.emittedReasoning[key] = int64(len(runes))
+			t.mu.Unlock()
+			t.appendReasoning(delta, key, zcodeObservedAt(row.CreatedAt))
+		} else {
+			t.mu.Unlock()
+		}
+	case "toolCall":
+		t.projectToolRow(row, zcodeObservedAt(row.StartedAt))
+	case "turnHeader":
+		if row.State == "completedSuccess" || row.State == "failed" || row.State == "completedInterrupted" {
+			t.mu.Lock()
+			t.terminal = true
+			t.mu.Unlock()
+			t.signalWake()
+		}
+	}
+}
+
+func (t *zcodeTurn) projectToolRow(row zcodeRow, observed time.Time) {
+	t.mu.Lock()
+	previous := t.emittedTools[row.ToolCallID]
+	toolName := row.ToolName
+	if toolName == "" {
+		toolName = "tool"
+	}
+	input := redact.InputMap(row.Input)
+	alreadyStarted := previous.Started
+	alreadyFinished := previous.Finished
+	if !alreadyStarted {
+		previous.Started = true
+		t.tools[row.ToolCallID] = BackgroundTool{CallID: row.ToolCallID, ToolName: toolName, StartedAt: observed}
+		t.sawActivity = true
+	}
+	t.requests.call("")
+	t.mu.Unlock()
+	if !alreadyStarted {
+		t.emit(Event{Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: row.ToolCallID,
+			Input: input, ActivityKind: zcodeToolActivity(toolName), ActivityTitle: toolName})
+	}
+	status := zcodeToolStatus(row.Status)
+	if status == "completed" || status == "failed" {
+		output := ""
+		if row.Output != nil {
+			output = row.Output.Text
+		}
+		if row.Error != nil && output == "" {
+			output = row.Error.Message
+		}
+		if output != "" && len([]rune(output)) > int(previous.OutputLen) {
+			output = string([]rune(output)[previous.OutputLen:])
+		} else if alreadyFinished {
+			output = ""
+		}
+		if !alreadyFinished {
+			t.mu.Lock()
+			previous.Finished = true
+			previous.OutputLen += len([]rune(output))
+			t.emittedTools[row.ToolCallID] = previous
+			delete(t.tools, row.ToolCallID)
+			t.mu.Unlock()
+			t.requests.ready("", observed)
+			t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, ToolName: toolName, InvocationID: row.ToolCallID, Status: status, Output: sanitizeDiagnostic(output)})
+		}
+		return
+	}
+	t.mu.Lock()
+	t.emittedTools[row.ToolCallID] = previous
+	t.mu.Unlock()
+}
+
+func (t *zcodeTurn) nativeTurnID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.currentTurnID != "" {
+		return t.currentTurnID
+	}
+	return t.turnID
+}
+
+func (t *zcodeTurn) signalWake() {
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (t *zcodeTurn) emitStarted() {
+	t.mu.Lock()
+	if !t.spec.ExposeTurnStarted || t.startedEmitted {
+		t.mu.Unlock()
+		return
+	}
+	t.startedEmitted = true
+	t.mu.Unlock()
+	reused := false
+	t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: t.sessionID, ProcessReused: &reused, SentAt: time.Now()})
+}
+
+func (t *zcodeTurn) emit(event Event) {
+	t.emitMu.RLock()
+	defer t.emitMu.RUnlock()
+	select {
+	case t.events <- event:
+	case <-t.runCtx.Done():
+	}
+}
+
+func (t *zcodeTurn) finish(outcome Outcome) {
+	t.mu.Lock()
+	if t.eventsClosed {
+		t.mu.Unlock()
+		return
+	}
+	t.eventsClosed = true
+	close(t.done)
+	t.cancel()
+	t.mu.Unlock()
+	t.emitMu.Lock()
+	close(t.events)
+	t.emitMu.Unlock()
+	t.outcome <- outcome
+	close(t.outcome)
+}
+
+func (t *zcodeTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, error) {
+	t.steerMu.Lock()
+	defer t.steerMu.Unlock()
+	t.mu.Lock()
+	actual := t.currentTurnID
+	ended := t.eventsClosed || t.terminal
+	revision := t.revision
+	sessionID := t.sessionID
+	t.mu.Unlock()
+	if ended {
+		actual = ""
+	}
+	if request.ExpectedTurnID == "" || actual == "" || request.ExpectedTurnID != actual {
+		return SteerAck{}, &SteerError{Effect: "definitely_not_applied", Reason: "target_mismatch", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: actual, Message: "ZCode steer requires the current native turn id"}
+	}
+	if strings.TrimSpace(request.Input) == "" {
+		return SteerAck{}, &SteerError{Effect: "definitely_not_applied", Reason: "rejected", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: actual, Message: "ZCode steer input is empty"}
+	}
+	commandID := "zcode-guide-" + piRandomHex(12)
+	result, err := t.command(ctx, commandID, "sendText", map[string]any{"text": request.Input, "requestedDelivery": "guide"}, &sessionID)
+	if err != nil {
+		return SteerAck{}, &SteerError{Effect: "definitely_not_applied", Reason: "rejected", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: actual, Message: "ZCode guide input was rejected"}
+	}
+	if result.Status != "accepted" || result.Result == nil || result.Result.Delivery != "guide" {
+		return SteerAck{}, &SteerError{Effect: "uncertain", Reason: "ack_mismatch", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: actual, Message: "ZCode did not confirm guide delivery"}
+	}
+	_ = revision
+	return SteerAck{TurnID: actual}, nil
+}
+
+func (t *zcodeTurn) syncPermissions(observed time.Time) {
+	defer t.permissionMuUnlock()
+	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": t.sessionID})
+	if err != nil {
+		return
+	}
+	var snapshot zcodeSnapshot
+	if json.Unmarshal(raw, &snapshot) != nil {
+		return
+	}
+	t.mu.Lock()
+	t.applySnapshotLocked(&snapshot)
+	permissions := append([]zcodePermission(nil), snapshot.Projection.PendingPermissions...)
+	t.mu.Unlock()
+	for _, request := range permissions {
+		t.resolvePermission(request, observed)
+	}
+}
+
+func (t *zcodeTurn) handleInteractionRequest(frame zcodeFrame) error {
+	if frame.Method == "interaction/requestPermission" {
+		var request zcodePermission
+		if err := json.Unmarshal(frame.Params, &request); err != nil {
+			return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode permission request")
+		}
+		if request.InteractionID == "" {
+			request.InteractionID = request.RequestID
+		}
+		t.permissionMuLock()
+		go func() {
+			defer t.permissionMuUnlock()
+			t.resolvePermissionRequest(frame.ID, request)
+		}()
+		return nil
+	}
+	var request struct {
+		InteractionID string `json:"interactionId"`
+		Prompt        string `json:"prompt"`
+		FreeText      bool   `json:"freeText"`
+	}
+	if err := json.Unmarshal(frame.Params, &request); err != nil {
+		return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode interaction request")
+	}
+	if t.spec.HumanInteraction == nil {
+		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+	}
+	responseCh := make(chan json.RawMessage, 1)
+	err := t.spec.HumanInteraction.Request(request.InteractionID, map[string]any{
+		"interaction_id": request.InteractionID, "prompt": request.Prompt, "free_text": request.FreeText,
+	}, func(response json.RawMessage) error {
+		responseCh <- response
+		return nil
+	})
+	if err != nil {
+		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+	}
+	select {
+	case response := <-responseCh:
+		return t.proc.conn.respond(frame.ID, response)
+	case <-t.runCtx.Done():
+		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+	}
+}
+
+func (t *zcodeTurn) resolvePermission(request zcodePermission, observed time.Time) {
+	if request.InteractionID == "" {
+		request.InteractionID = request.RequestID
+	}
+	if request.InteractionID == "" {
+		return
+	}
+	t.resolvePermissionRequest(json.RawMessage(request.InteractionID), request)
+}
+
+func (t *zcodeTurn) resolvePermissionRequest(_ json.RawMessage, request zcodePermission) {
+	input := redact.InputMap(request.Input)
+	encoded, _ := json.Marshal(input)
+	allow := false
+	if reviewer := t.spec.PermissionReviewer; reviewer != nil {
+		tool, command := zcodePermissionTool(request.ToolName, input)
+		verdict := reviewer.Review(t.runCtx, permission.Request{Action: permission.Action{
+			Runtime: "zcode", Surface: permission.Surface(tool, command), Tool: tool,
+			Command: command, Input: string(encoded),
+		}})
+		allow = verdict.Decision == permission.Allow
+	}
+	if !allow {
+		t.mu.Lock()
+		t.permissionDenied = true
+		t.mu.Unlock()
+	}
+	optionID := ""
+	for _, option := range request.Options {
+		kind := strings.ToLower(option.Kind)
+		if allow && (kind == "allowonce" || kind == "allow_once" || kind == "allow") {
+			optionID = option.OptionID
+			break
+		}
+		if !allow && (kind == "deny" || kind == "reject" || kind == "rejectonce" || kind == "reject_once") {
+			optionID = option.OptionID
+			break
+		}
+	}
+	commandID := "zcode-permission-" + piRandomHex(12)
+	payload := map[string]any{"interactionId": request.InteractionID, "answer": map[string]any{"optionId": optionID}}
+	if !allow {
+		payload["answer"] = map[string]any{"action": "decline"}
+	}
+	sessionID := t.sessionID
+	resolved, err := t.command(t.runCtx, commandID, "resolveInteraction", payload, &sessionID)
+	if err != nil || resolved.Status != "accepted" {
+		t.mu.Lock()
+		t.permissionDenied = true
+		if err != nil {
+			t.terminalError = "ZCode permission resolution failed: " + err.Error()
+		} else {
+			t.terminalError = "ZCode permission resolution was not accepted"
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (t *zcodeTurn) permissionMuLock() {
+	t.mu.Lock()
+	t.pendingPermissions++
+	t.mu.Unlock()
+}
+
+func (t *zcodeTurn) permissionMuUnlock() {
+	t.mu.Lock()
+	t.pendingPermissions--
+	t.mu.Unlock()
+}
+
+func zcodeMCPServers(raw json.RawMessage) ([]zcodeMCPServer, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var namespace struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &namespace); err != nil {
+		return nil, fmt.Errorf("ZCode MCP configuration: %w", err)
+	}
+	keys := make([]string, 0, len(namespace.MCPServers))
+	for name := range namespace.MCPServers {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	servers := make([]zcodeMCPServer, 0, len(keys))
+	for _, name := range keys {
+		var input zcodeMCPServerInput
+		if err := json.Unmarshal(namespace.MCPServers[name], &input); err != nil {
+			return nil, fmt.Errorf("ZCode MCP server %q: %w", name, err)
+		}
+		if input.Command != "" && input.URL != "" {
+			return nil, fmt.Errorf("ZCode MCP server %q has ambiguous stdio and HTTP transports", name)
+		}
+		transport := input.Type
+		if transport == "" {
+			if input.Command != "" {
+				transport = "stdio"
+			} else if input.URL != "" {
+				transport = "http"
+			}
+		}
+		if transport != "stdio" && transport != "http" && transport != "sse" {
+			return nil, fmt.Errorf("ZCode MCP server %q has unsupported transport", name)
+		}
+		server := zcodeMCPServer{Name: name, Command: input.Command, Cwd: input.Cwd,
+			URL: input.URL, Scope: input.Scope, Isolation: input.Isolation, ProtocolVersion: input.ProtocolVersion,
+			AlwaysLoad: input.AlwaysLoad, TimeoutMs: input.TimeoutMs}
+		if transport == "stdio" {
+			if server.Command == "" {
+				return nil, fmt.Errorf("ZCode MCP server %q has no command", name)
+			}
+			args := append([]string{}, input.Args...)
+			env := make([]zcodeEnvVar, 0, len(input.Env))
+			for key, value := range input.Env {
+				env = append(env, zcodeEnvVar{Name: key, Value: value})
+			}
+			sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
+			server.Args, server.Env = &args, &env
+		} else {
+			if server.URL == "" {
+				return nil, fmt.Errorf("ZCode MCP server %q has no URL", name)
+			}
+			server.Type = transport
+			headers := make([]zcodeEnvVar, 0, len(input.Headers))
+			for key, value := range input.Headers {
+				headers = append(headers, zcodeEnvVar{Name: key, Value: value})
+			}
+			sort.Slice(headers, func(i, j int) bool { return headers[i].Name < headers[j].Name })
+			server.Headers = &headers
+		}
+		servers = append(servers, server)
+	}
+	return servers, nil
+}
+
+func zcodeSelection(value string) *zcodeModelSelection {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "default" || value == "zcode-default" {
+		return nil
+	}
+	provider, model, ok := strings.Cut(value, "/")
+	if !ok || !validCatalogToken(provider) || !validCatalogToken(model) {
+		return nil
+	}
+	return &zcodeModelSelection{ProviderID: provider, ModelID: model}
+}
+
+func zcodePermissionTool(name string, input map[string]any) (string, string) {
+	command, _ := input["command"].(string)
+	switch strings.ToLower(name) {
+	case "pwsh", "powershell":
+		return "PowerShell", command
+	case "bash", "shell", "run_command", "terminal":
+		return "Bash", command
+	default:
+		return name, command
+	}
+}
+
+func zcodeToolActivity(name string) string {
+	switch strings.ToLower(name) {
+	case "pwsh", "powershell", "bash", "shell", "run_command", "terminal":
+		return ActivityCommand
+	case "read", "read_file", "read_image":
+		return ActivityRead
+	case "write", "edit", "apply_patch":
+		return ActivityFileChange
+	case "grep", "glob", "search":
+		return ActivitySearch
+	case "fetch", "web_fetch":
+		return ActivityBrowse
+	default:
+		return ActivityTool
+	}
+}
+
+func zcodeToolStatus(status string) string {
+	switch status {
+	case "success", "completed":
+		return "completed"
+	case "error", "failed":
+		return "failed"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return status
+	}
+}
+
+func zcodeResultText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var value json.RawMessage
+	if json.Unmarshal(raw, &value) == nil {
+		return piText(value)
+	}
+	return string(raw)
+}
+
+func zcodeSessionNotFound(err error) bool {
+	var failure *zcodeCommandFailure
+	if errors.As(err, &failure) {
+		switch failure.Result.ReasonCode {
+		case "not_found", "session_not_found", "session_already_exists", "project.session-lineage-invalid":
+			return true
+		}
+	}
+	var rpc *zcodeRPCError
+	if errors.As(err, &rpc) {
+		switch rpc.Code {
+		case -32602, -32001, -32004:
+			return true
+		}
+	}
+	return false
+}

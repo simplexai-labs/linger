@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-var runtimeNames = map[string]string{"codex": "Codex", "claude": "Claude Code", "pi": "Pi", "antigravity": "Antigravity"}
+var runtimeNames = map[string]string{"codex": "Codex", "claude": "Claude Code", "pi": "Pi", "antigravity": "Antigravity", "dsh": "DeepSeek Harness", "zcode": "ZCode", "stepcode": "Stepcode"}
 
 var runtimeStatuses = map[string]string{
 	"ready":                   "READY",
@@ -38,6 +38,12 @@ func installStep(runtimeType, goos string) string {
 		return "Install: curl -fsSL https://claude.ai/install.sh | bash"
 	case "codex":
 		return "Install Codex: https://github.com/openai/codex"
+	case "dsh":
+		return "Install: https://github.com/deepseek-ai/deepseek-harness"
+	case "zcode":
+		return "Install ZCode from the official Z.ai desktop installer, then retry"
+	case "stepcode":
+		return "Install Stepcode: https://github.com/stepfun-ai/StepCode"
 	case "antigravity":
 		if goos == "windows" {
 			return "Install: irm https://antigravity.google/cli/install.ps1 | iex"
@@ -56,6 +62,9 @@ var signInSteps = map[string]string{
 	"pi":     "Run pi, then /login",
 	// agy signs in on its first interactive start.
 	"antigravity": "Run agy and sign in with Google, or set GEMINI_API_KEY",
+	"dsh":         "Run dsh --profile acp",
+	"zcode":       "Run zcode login",
+	"stepcode":    "Run StepCode.exe and sign in",
 }
 
 // signInStep names the command a user follows to sign a Runtime in. On Windows
