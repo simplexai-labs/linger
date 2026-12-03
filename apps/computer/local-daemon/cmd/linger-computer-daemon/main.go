@@ -485,6 +485,16 @@ func run(args []string) (resultErr error) {
 		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },
 	})
 	defer localTts.Close()
+	systemTelemetry := localmodels.NewTelemetryCollector(localmodels.TelemetryOptions{
+		Tool:        localModelsTool,
+		Environment: baseProviderEnvironment,
+		Publish: func(update localmodels.TelemetryUpdate) {
+			if localDaemon != nil {
+				localDaemon.PublishSystemTelemetry(update)
+			}
+		},
+	})
+	defer systemTelemetry.Close()
 	antigravityExecutable := &antigravityExecutableTracker{path: discovered.Installations["antigravity"].ExecutablePath}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
 		if antigravityExecutable.changed(next) && localDaemon != nil {
@@ -553,6 +563,7 @@ func run(args []string) (resultErr error) {
 		LocalSpeech:         localSpeech,
 		LocalTts:            localTts,
 		ModelSource:         modelSource,
+		SystemTelemetry:     systemTelemetry,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:         operationTempBase,
 			ClaudeConfigRoot: filepath.Join(computer.StateDirectory, "model-invoke", "claude", ".claude"),

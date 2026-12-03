@@ -40,6 +40,7 @@ import {
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
+  FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
@@ -115,6 +116,7 @@ export class RunnerConnections {
       | "localModels"
       | "localSpeech"
       | "localTts"
+      | "systemTelemetry"
       | "operations"
       | "preparation"
       | "queue"
@@ -461,6 +463,7 @@ export class RunnerConnections {
       this.owners.localModels().disconnected(previous);
       this.owners.localSpeech().disconnected(previous);
       this.owners.localTts().disconnected(previous);
+      this.owners.systemTelemetry().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
       previous.peer.close(1012, "Runner connection replaced");
@@ -546,6 +549,12 @@ export class RunnerConnections {
                 FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
               )
                 ? (["local_voice_tts"] as const)
+                : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
+              )
+                ? (["system_telemetry"] as const)
                 : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
@@ -874,6 +883,10 @@ export class RunnerConnections {
     }
     if (isLocalTtsStreamOutcome(envelope)) {
       this.owners.localTts().receiveStreamOutcome(connection, envelope);
+      return;
+    }
+    if (envelope.type === "runner.system_telemetry") {
+      this.owners.systemTelemetry().receiveFrame(connection, envelope);
       return;
     }
     if (envelope.type === "prepared" && envelope.target === "provider") {
@@ -1213,6 +1226,7 @@ export class RunnerConnections {
     this.owners.localModels().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
+    this.owners.systemTelemetry().disconnected(connection);
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();

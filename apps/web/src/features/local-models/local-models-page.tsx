@@ -1,5 +1,6 @@
 import {
   Alert02Icon,
+  ArrowRight01Icon,
   InformationCircleIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
@@ -753,6 +754,15 @@ function ComputerModels({
               >
                 {t(m.details)}
               </Button>
+            ) : null}
+            {showHeaderUtilities && view?.viewer_is_owner ? (
+              <Link
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                to={`/t/${encodeURIComponent(tenantId)}/settings/system?computer=${encodeURIComponent(computerId)}`}
+              >
+                <span>{t(m.systemMonitor)}</span>
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </Link>
             ) : null}
           </div>
         ) : null}

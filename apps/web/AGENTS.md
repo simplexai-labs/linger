@@ -235,6 +235,22 @@ build:assets` to check the initial JS budget.
      `voice-dictation-reply-watcher.ts` and `linger.voice.dictation.tts`, and
      exposes the reply `soundOff` mute toggle in both `VoiceModeControls` and
      `VoiceModeMiniWindow`.
+- `src/features/system-telemetry`: Settings › System (`settings/system?computer=<id>`),
+  lazily loaded from `router.tsx`. Subscribes to TeamHub's on-demand 1 Hz SSE
+  stream (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/system-telemetry/stream`)
+  with a resource-identity-only effect (`tenantId`, `computerId`, `computerOnline`,
+  `paused`, retry nonce) backed by the shared `openEventStream` lifecycle, suspends
+  streaming when the tab is hidden, keeps a bounded 60-tick rolling history buffer,
+  classifies `LOCAL_COMPUTER_OFFLINE` (preserving the last snapshot dimmed with retry
+  recovery), `SYSTEM_TELEMETRY_UNSUPPORTED` (upgrade guidance), and
+  `SYSTEM_TELEMETRY_FORBIDDEN`, and renders the Magpie-inspired Pi Agent →
+  Pi Runtime · Direct (or legacy gateway) → Loaded Local Models optical routing
+  stage, 24-tick hardware & bandwidth precision dials (rendering `—` with
+  `basis: "none"` for unavailable sensors, plus optional v1.1 speculative
+  decoding / PolyStrata cache & PCIe share / Windows WDDM shared-memory spill
+  indicators when reported), and collapsed-by-default Request Waterfall,
+  Dual-Track Oscilloscope + `/slots` KV rack, and What-If capacity sandbox
+  computed locally from snapshot `what_if` coefficients.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

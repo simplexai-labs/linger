@@ -446,6 +446,14 @@ before a Run, the downloaded model that Run's Agent names.
   immediately for standby Pi local models instead of spawning Pi, and
   `model_invoke` with `wake_local_model: false` checks `IsLoadedHealthy` and
   answers `unavailable` without waking a standby model.
+- System telemetry. When `runner.welcome`'s `service_features` names
+  `system_telemetry` (Computer 0.75.0 or later), `capability.system_telemetry.subscribe`
+  starts or renews a bounded lease that runs `localmodels stack view --json --live-tick --stream`
+  and emits monotonic `runner.system_telemetry` frames. `capability.system_telemetry.unsubscribe`,
+  connection loss, or lease expiry stops the collector subprocess group
+  immediately so idle Computers run zero background polling. Older `localmodels`
+  kits that reject `--live-tick` (exit status 2) report `status: "unsupported"`
+  (`LIVE_TICK_UNSUPPORTED`) without retry storms.
 - Error causes. `library status` keeps only a failed row's `code` and
   `detail`; the `cause` and `path` of a `GATEWAY_REGISTRATION_FAILED` reach
   the Daemon only on the job's error line (`GATEWAY_HOME_NOT_PRIVATE`: the
