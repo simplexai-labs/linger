@@ -341,6 +341,7 @@ test("downloads and loads the approved model with streaming byte progress, then 
       total: 1000,
       unit: "bytes",
       subject: "model",
+      phase: "download",
       bytesPerSecond: 250,
     },
   });
@@ -938,6 +939,7 @@ test("stackProgress maps library download, verify, load, and warm events and rej
       total: 100,
       unit: "bytes",
       subject: "model",
+      phase: "download",
       bytesPerSecond: 3,
     },
   });
@@ -946,7 +948,13 @@ test("stackProgress maps library download, verify, load, and warm events and rej
     stage: "runtime",
     state: "running",
     message: "Downloading the inference engine…",
-    progress: { completed: 20, total: 100, unit: "bytes", subject: "engine" },
+    progress: {
+      completed: 20,
+      total: 100,
+      unit: "bytes",
+      subject: "engine",
+      phase: "download",
+    },
   });
   expect(
     stackProgress({ ...base, phase: "verify", bytes_per_second: 5 }),
@@ -955,7 +963,13 @@ test("stackProgress maps library download, verify, load, and warm events and rej
     stage: "runtime",
     state: "running",
     message: "Checking the local model…",
-    progress: { completed: 20, total: 100, unit: "bytes", subject: "model" },
+    progress: {
+      completed: 20,
+      total: 100,
+      unit: "bytes",
+      subject: "model",
+      phase: "verify",
+    },
   });
   expect(stackProgress({ ...base, phase: "load", done: 3, total: 7 })).toEqual({
     kind: "stage",

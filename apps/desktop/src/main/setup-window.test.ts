@@ -183,6 +183,7 @@ function setupHost(options: {
   const listByokModels = vi.fn(async () => {});
   const switchRuntime = vi.fn();
   const beginSetup = vi.fn(async () => {});
+  const cancelInstall = vi.fn(async () => {});
   const defaultStatus = (): LocalServerStatus => ({
     available: true,
     phase: "idle",
@@ -212,6 +213,7 @@ function setupHost(options: {
       listByokModels,
       switchRuntime,
       beginSetup,
+      cancelInstall,
       status: () => options.localStatus?.() ?? defaultStatus(),
     } as Record<string, unknown>),
   };
@@ -281,6 +283,7 @@ function setupHost(options: {
     config,
     inspect,
     cancelPrestage,
+    cancelInstall,
     refreshLocationSpace,
     setup,
   };
@@ -905,6 +908,48 @@ describe("SetupWindowModule", () => {
       })) as SetupState;
       expect(result.localServer.failure).toBe("local_model_gpu_memory");
       expect(result.localServer.gpuMemory).toEqual(gpuMemory);
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
+  it("routes local.install.cancel to LocalServer.cancelInstall and forwards transfer.phase", async () => {
+    const { host, cancelInstall } = setupHost({
+      show: true,
+      localStatus: () => ({
+        available: true,
+        phase: "installing",
+        message: "Checking the local model…",
+        steps: ["prepare", "services", "connect", "agents"],
+        step: "services",
+        progress: 0.45,
+        transfer: {
+          label: "Checking the local model…",
+          completed: 10_000_000,
+          total: 10_000_000,
+          subject: "model",
+          phase: "verify",
+        },
+        attempt: 1,
+        localModels: { state: "unchecked" },
+        location: { path: "/tmp/linger", custom: false },
+        keys: { composio: false },
+        source: "local",
+      }),
+    });
+    await host.start();
+    try {
+      const window = state.windows[0]!;
+      const runHandler = state.ipcHandlers.get(SETUP_IPC.run)!;
+      const result = (await runHandler(
+        {
+          sender: window.webContents,
+          senderFrame: { url: "app://setup/" },
+        },
+        { op: "local.install.cancel" },
+      )) as SetupState;
+      expect(cancelInstall).toHaveBeenCalledOnce();
+      expect(result.localServer.transfer?.phase).toBe("verify");
     } finally {
       await host.stop("quit");
     }

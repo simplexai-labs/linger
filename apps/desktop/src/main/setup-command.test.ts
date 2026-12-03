@@ -353,6 +353,7 @@ describe("parseSetupCommand", () => {
       { op: "local.runtime.open", runtime: "codex" },
       { op: "local.runtime.copy", runtime: "codex", what: "code" },
       { op: "local.leave-local" },
+      { op: "local.install.cancel" },
       { op: "local.model.check", model: "inkling-2-mini:UD-Q4_K_M" },
       {
         op: "local.start",
@@ -370,6 +371,7 @@ describe("parseSetupCommand", () => {
       // Pi has no sign-in of its own.
       { op: "local.runtime.signin", runtime: "pi" },
       { op: "local.runtime.code", runtime: "claude", code: " " },
+      { op: "local.install.cancel", force: true },
       // Setup creates the owner account itself; the page never picks one.
       {
         op: "local.start",

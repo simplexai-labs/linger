@@ -24,6 +24,7 @@
         --line: #ecece9;
         --field: #f4f4f0;
         --ok: #2f9e44;
+        --warn: #9a5b13;
         --error: #b5320a;
         --filled: #9b9a90;
         --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -1646,6 +1647,24 @@
         .wz-body {
         min-height: 330px;
       }
+      section[data-stage="settings"]:has(
+          #local-row:not([hidden]) #local-plan-actions:not([hidden])
+        )
+        .wz-stage {
+        padding-top: clamp(28px, calc(100vh - 590px), 56px);
+      }
+      section[data-stage="settings"]:has(
+          #local-row:not([hidden]) #local-plan-actions:not([hidden])
+        )
+        .wz-hd {
+        margin-bottom: 14px;
+      }
+      section[data-stage="settings"]:has(
+          #local-row:not([hidden]) #local-plan-actions:not([hidden])
+        )
+        .wz-body {
+        min-height: 0;
+      }
       /* When step 1 shows driver actions or a background download pill under
          Continue, reclaim vertical breathing room so every action stays inside
          the fixed window without clipping or scrolling. */
@@ -1723,6 +1742,16 @@
         padding: 0 12px;
         border-radius: 9px;
         font-size: 12.5px;
+      }
+      .aux-actions-slot {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        max-width: 100%;
+      }
+      .aux-actions-slot[hidden] {
+        display: none;
       }
       #plan-line:empty {
         display: none;
@@ -2099,6 +2128,36 @@
       }
       .m-why[data-tone="err"] {
         color: var(--error);
+      }
+      .m-actions-slot {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .m-actions-slot[hidden] {
+        display: none;
+      }
+      .m-actions-slot .plan-why {
+        margin: 0;
+        text-align: left;
+        font-size: 12.5px;
+        line-height: 17px;
+        color: var(--muted);
+      }
+      .m-actions-slot .plan-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 8px 10px;
+        max-width: 100%;
+      }
+      .m-actions-slot .btn-sec {
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 9px;
+        font-size: 12.5px;
       }
       .m-specs {
         display: grid;
@@ -2994,10 +3053,17 @@
         align-items: center;
         text-align: center;
       }
+      .sc-progress {
+        width: min(320px, calc(100% - 48px));
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 9px;
+      }
       .sc-bar {
-        width: 260px;
-        height: 3px;
-        border-radius: 3px;
+        width: 100%;
+        height: 5px;
+        border-radius: 999px;
         background: rgba(26, 26, 22, 0.08);
         overflow: hidden;
       }
@@ -3005,33 +3071,87 @@
         display: block;
         height: 100%;
         width: 100%;
-        border-radius: 3px;
+        border-radius: 999px;
         background: var(--ink);
         transform: scaleX(0);
         transform-origin: 0 50%;
         transition: transform 0.6s var(--ease);
       }
       .sc-line {
-        position: relative;
-        height: 22px;
-        width: min(340px, calc(100% - 48px));
-        margin: 16px 0 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin: 0;
         font-size: 14px;
+        line-height: 20px;
         color: var(--body);
         font-variant-numeric: tabular-nums;
       }
-      .sc-line > span:not(.sr-only) {
+      .sc-step-wrap {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        height: 20px;
+        text-align: left;
+      }
+      .sc-line[data-has-count="false"] .sc-step-wrap {
+        text-align: center;
+      }
+      .sc-step-wrap > span {
         position: absolute;
+        top: 0;
         left: 0;
         right: 0;
+        line-height: 20px;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      .sc-count {
+        flex: none;
+        font-size: 13.5px;
+        line-height: 20px;
+        font-weight: 600;
+        color: var(--ink);
+        font-variant-numeric: tabular-nums;
+      }
+      .sc-count:empty {
+        display: none;
+      }
+      .sc-detail {
+        margin: 10px 0 0;
+        max-width: min(460px, calc(100% - 48px));
+        font-size: 12.5px;
+        line-height: 18px;
+        color: var(--muted);
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      .sc-detail[hidden] {
+        display: none;
+      }
+      .sc-detail[data-tone="warn"] {
+        color: var(--warn);
+        background: rgba(217, 119, 6, 0.08);
+        border: 1px solid rgba(180, 83, 9, 0.22);
+        border-radius: 999px;
+        padding: 3px 12px;
+        font-weight: 500;
+      }
       .sc-meanwhile {
-        margin: 18px 0 0;
+        margin: 16px 0 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px 18px;
+        max-width: min(480px, calc(100% - 48px));
         font-size: 12.5px;
         color: var(--faint);
+      }
+      .sc-meanwhile[hidden] {
+        display: none;
       }
       .sc-meanwhile button {
         border: 0;
@@ -3041,6 +3161,84 @@
         color: var(--muted);
         border-bottom: 1px solid #d9d9d2;
         cursor: pointer;
+        transition:
+          color 0.15s,
+          border-color 0.15s;
+      }
+      .sc-meanwhile button:hover:not(:disabled) {
+        color: var(--ink);
+        border-bottom-color: var(--ink);
+      }
+      .sc-meanwhile button.cancel-link:hover:not(:disabled) {
+        color: var(--error);
+        border-bottom-color: var(--error);
+      }
+      .sc-cancel-confirm {
+        margin: 14px 0 0;
+        width: min(420px, calc(100% - 48px));
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: #fff;
+        border: 1px solid var(--line);
+        box-shadow: 0 8px 24px -14px rgba(26, 26, 22, 0.18);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+      .sc-cancel-confirm[hidden] {
+        display: none;
+      }
+      .sc-cancel-confirm p {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: var(--muted);
+        text-align: center;
+        text-wrap: pretty;
+      }
+      .sc-cancel-actions {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .sc-cancel-actions .btn-sec,
+      .sc-cancel-actions .btn-danger-soft {
+        height: 32px;
+        padding: 0 13px;
+        border-radius: 9px;
+        font-size: 12.5px;
+      }
+      .btn-danger-soft {
+        border: 1px solid rgba(181, 50, 10, 0.24);
+        background: rgba(181, 50, 10, 0.07);
+        color: var(--error);
+        font: inherit;
+        font-weight: 550;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition:
+          background 0.15s,
+          border-color 0.15s;
+      }
+      .btn-danger-soft:hover:not(:disabled) {
+        background: rgba(181, 50, 10, 0.13);
+        border-color: rgba(181, 50, 10, 0.4);
+      }
+      .btn-danger-soft:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .sc-cancel-actions button:focus:not(:focus-visible) {
+        outline: none;
+      }
+      .sc-cancel-actions button:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 2px;
       }
       body[data-look="wizard"] .sc-part h1,
       body[data-look="wizard"] .sc-part h2 {
@@ -3056,7 +3254,15 @@
         clip: rect(0 0 0 0);
         white-space: nowrap;
       }
-      section[data-failed="true"] :is(.sc-bar, .sc-line, .sc-meanwhile) {
+      section[data-failed="true"]
+        :is(
+          .sc-progress,
+          .sc-bar,
+          .sc-line,
+          .sc-detail,
+          .sc-meanwhile,
+          .sc-cancel-confirm
+        ) {
         display: none;
       }
       section[data-step="installing"] .problem {
@@ -3369,6 +3575,11 @@
                 >
                   <span id="local-model-why"></span>
                 </div>
+                <div
+                  class="m-actions-slot"
+                  id="local-step2-actions-slot"
+                  hidden
+                ></div>
                 <div class="m-specs" id="local-facts">
                   <div>
                     <b id="local-model-quality"></b
@@ -3651,35 +3862,44 @@
             <p class="plan-line" id="plan-line"></p>
             <p class="error" id="local-error" role="alert"></p>
             <p class="plan-why" id="plan-why" hidden></p>
-            <p class="plan-why" id="local-driver-status" hidden></p>
-            <div class="plan-actions" id="local-plan-actions" hidden>
-              <button
-                class="btn-sec"
-                id="local-driver-install"
-                type="button"
-                hidden
-                data-t="installDriverUpdate"
-              ></button>
-              <button
-                class="btn-sec"
-                id="local-driver-action"
-                type="button"
-                hidden
-              ></button>
-              <button
-                class="link quiet"
-                id="local-driver-guide"
-                type="button"
-                hidden
-                data-t="driverUpdateGuide"
-              ></button>
-              <button
-                class="link quiet"
-                id="local-recheck"
-                type="button"
-                hidden
-                data-t="checkAgain"
-              ></button>
+            <div class="aux-actions-slot" id="local-step1-actions-slot" hidden>
+              <p class="plan-why" id="local-driver-status" hidden></p>
+              <div class="plan-actions" id="local-plan-actions" hidden>
+                <button
+                  class="btn-sec"
+                  id="local-driver-install"
+                  type="button"
+                  hidden
+                  data-t="installDriverUpdate"
+                ></button>
+                <button
+                  class="btn-sec"
+                  id="local-driver-action"
+                  type="button"
+                  hidden
+                ></button>
+                <button
+                  class="link quiet"
+                  id="local-driver-guide"
+                  type="button"
+                  hidden
+                  data-t="driverUpdateGuide"
+                ></button>
+                <button
+                  class="link quiet"
+                  id="local-recheck"
+                  type="button"
+                  hidden
+                  data-t="checkAgain"
+                ></button>
+                <button
+                  class="link quiet"
+                  id="local-use-other"
+                  type="button"
+                  hidden
+                  data-t="useOtherSource"
+                ></button>
+              </div>
             </div>
           </div>
           <div class="wz-behind stage-bar" id="stage-bar">
@@ -3737,33 +3957,81 @@
       <section data-step="installing" aria-labelledby="installing-title">
         <div class="sc-part" id="sc-install">
           <h1 id="installing-title" data-t="installingTitle"></h1>
-          <div
-            class="sc-bar"
-            role="progressbar"
-            id="installing-bar"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-labelledby="installing-title"
-          >
-            <i id="installing-fill"></i>
+          <div class="sc-progress" id="installing-progress">
+            <p class="sc-line" id="installing-line" aria-live="polite">
+              <span class="sc-step-wrap"
+                ><span id="installing-step"></span></span
+              ><span class="sc-count" id="installing-count"></span>
+            </p>
+            <div
+              class="sc-bar"
+              role="progressbar"
+              id="installing-bar"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-labelledby="installing-title"
+            >
+              <i id="installing-fill"></i>
+            </div>
           </div>
-          <p class="sc-line" id="installing-line" aria-live="polite">
-            <span id="installing-step"></span
-            ><span class="sr-only" id="installing-count"></span>
-          </p>
+          <p
+            class="sc-detail"
+            id="installing-detail"
+            aria-live="polite"
+            hidden
+          ></p>
           <p class="sc-meanwhile leave" id="local-model-leave" hidden>
             <button
               type="button"
               data-leave="choose"
               data-t="useMeanwhile"
             ></button>
+            <button
+              type="button"
+              class="cancel-link"
+              id="local-install-cancel"
+              data-t="cancelDownload"
+            ></button>
           </p>
+          <div
+            class="sc-cancel-confirm"
+            id="local-cancel-confirm"
+            role="alertdialog"
+            aria-labelledby="local-cancel-confirm-text"
+            hidden
+          >
+            <p
+              id="local-cancel-confirm-text"
+              data-t="cancelDownloadConfirm"
+            ></p>
+            <div class="sc-cancel-actions">
+              <button
+                type="button"
+                class="btn-danger-soft"
+                id="local-cancel-yes"
+                data-t="confirmCancelDownload"
+              ></button>
+              <button
+                type="button"
+                class="btn-sec"
+                id="local-cancel-no"
+                data-t="keepDownloading"
+              ></button>
+            </div>
+          </div>
           <p class="error" id="leave-error" role="alert"></p>
           <p class="problem" id="installing-error" role="alert"></p>
           <footer class="sc-report report" id="installing-actions" hidden>
             <div class="sc-report-actions">
               <button
                 class="btn-primary"
+                id="install-retry"
+                type="button"
+                data-t="tryAgain"
+                hidden
+              ></button>
+              <button
+                class="btn-sec"
                 id="install-back"
                 type="button"
                 data-t="backToChoices"
@@ -4642,6 +4910,36 @@
         bytes < 1024 ** 3
           ? Math.max(0, Math.round(bytes / 1024 ** 2)) + " MB"
           : (bytes / 1024 ** 3).toFixed(1) + " GB";
+      const transferSize = (bytes) =>
+        bytes < 1024 ** 2 && bytes > 0
+          ? Math.max(1, Math.round(bytes / 1024)) + " KB"
+          : size(bytes);
+      const formatRate = (bytesPerSecond) =>
+        bytesPerSecond >= 1024 ** 2
+          ? (bytesPerSecond / 1024 ** 2).toFixed(1) + " MB/s"
+          : bytesPerSecond >= 1024
+            ? Math.round(bytesPerSecond / 1024) + " KB/s"
+            : Math.round(bytesPerSecond) + " B/s";
+      const formatEta = (remainingBytes, bytesPerSecond) => {
+        if (
+          !(remainingBytes > 0) ||
+          !(bytesPerSecond > 0) ||
+          !Number.isFinite(bytesPerSecond)
+        )
+          return "";
+        const seconds = Math.max(1, Math.ceil(remainingBytes / bytesPerSecond));
+        if (seconds < 60) return t("etaSeconds", { seconds: String(seconds) });
+        const minutes = Math.max(1, Math.round(seconds / 60));
+        if (minutes < 60) return t("etaMinutes", { minutes: String(minutes) });
+        const hours = Math.floor(minutes / 60);
+        const remMinutes = minutes % 60;
+        return remMinutes > 0
+          ? t("etaHoursMinutes", {
+              hours: String(hours),
+              minutes: String(remMinutes),
+            })
+          : t("etaHours", { hours: String(hours) });
+      };
       // A long folder keeps its start (the drive or home) and its end (the
       // folder itself), with … between, in about `max` characters.
       const shortPath = (value, max = 34) => {
@@ -4718,6 +5016,26 @@
       // then the kit's recommendation.
       let pickedModel;
       let sheetOpen = false;
+      // The most recent non-BYOK install command sent from this window, so Try
+      // Again retries the same source and model directly without retaining API
+      // keys in renderer memory. `null` marks a BYOK install or switch whose
+      // key has already left the page; `undefined` falls back to local.source.
+      let lastInstallCommand;
+      // Lightweight inline confirmation before cancelling an active download.
+      let cancelConfirmOpen = false;
+      const retryCommand = (local) => {
+        if (local.source === "byok" || lastInstallCommand === null) return null;
+        if (lastInstallCommand) return lastInstallCommand;
+        if (local.source === "local")
+          return {
+            op: "local.start",
+            runtime: "local",
+            ...(pickedModel ? { model: pickedModel } : {}),
+          };
+        if (local.source === "subscription")
+          return { op: "local.start", runtime: "subscription" };
+        return { op: "local.start", runtime: "recommended" };
+      };
       // The welcome: the mark draws and the title rises for this long, then
       // it hands off to step 1, whether or not the check has finished.
       const INTRO_MS = setup.introMs ?? (REDUCE ? 1200 : 2600);
@@ -5995,6 +6313,10 @@
       // mark, the mark fills, its dot pops with a ripple, the check draws,
       // and the ready words rise.
       const completeInstall = () => {
+        lastInstallCommand = undefined;
+        cancelConfirmOpen = false;
+        $("local-model-leave").hidden = true;
+        $("local-cancel-confirm").hidden = true;
         if (REDUCE || finishing || typeof $("sc-mark").animate !== "function")
           return show("ready");
         finishing = true;
@@ -6002,11 +6324,16 @@
         traceTo(100);
         $("installing-bar").setAttribute("aria-valuenow", "100");
         setLine(t("lineAlmost"));
+        $("installing-count").textContent = "100%";
+        $("installing-line").dataset.hasCount = "true";
+        $("installing-detail").hidden = true;
         setTimeout(() => {
           const parts = [
             $("installing-bar"),
             $("installing-line"),
+            $("installing-detail"),
             $("local-model-leave"),
+            $("local-cancel-confirm"),
           ];
           const out = parts.map((el) =>
             anim(
@@ -6103,10 +6430,118 @@
         render();
       };
 
-      // The bar eases toward the end of the current step between updates,
-      // so long steps never look stuck; it never passes the step's end.
+      // The bar eases toward the end of the current step between updates when
+      // a step has no byte counter; whenever real transfer progress exists,
+      // the bar follows actual bytes without synthetic creep.
       let shown = 0;
       let eased = 0;
+      const STALL_THRESHOLD_MS = 15_000;
+      const RATE_WINDOW_MS = 10_000;
+      let transferTrack = null;
+      const resetTransferTrack = () => {
+        transferTrack = null;
+      };
+      const updateTransferTelemetry = (local, transfer) => {
+        if (
+          local.phase !== "installing" ||
+          !transfer ||
+          transfer.subject === "bundled"
+        ) {
+          transferTrack = null;
+          return { text: "", tone: "" };
+        }
+        const phase = transfer.phase === "verify" ? "verify" : "download";
+        const now = Date.now();
+        const key = `${local.attempt}:${transfer.subject ?? ""}:${transfer.name ?? ""}:${transfer.total ?? ""}:${transfer.partial ? "p" : "f"}:${phase}`;
+        const completed = Math.max(0, transfer.completed ?? 0);
+        const total =
+          typeof transfer.total === "number" && transfer.total > 0
+            ? transfer.total
+            : undefined;
+        if (phase === "verify") {
+          transferTrack = null;
+          return {
+            text:
+              total && !transfer.partial
+                ? `${transferSize(completed)} / ${transferSize(total)}`
+                : "",
+            tone: "",
+          };
+        }
+        const reportedRate =
+          typeof transfer.bytesPerSecond === "number" &&
+          Number.isFinite(transfer.bytesPerSecond) &&
+          transfer.bytesPerSecond > 0
+            ? transfer.bytesPerSecond
+            : undefined;
+        if (
+          !transferTrack ||
+          transferTrack.key !== key ||
+          completed < transferTrack.lastBytes
+        ) {
+          transferTrack = {
+            key,
+            lastBytes: completed,
+            lastChangeAt: now,
+            samples: [{ at: now, bytes: completed }],
+            smoothedRate: reportedRate,
+          };
+        } else if (completed > transferTrack.lastBytes) {
+          transferTrack.lastBytes = completed;
+          transferTrack.lastChangeAt = now;
+          transferTrack.samples.push({ at: now, bytes: completed });
+          const cutoff = now - RATE_WINDOW_MS;
+          while (
+            transferTrack.samples.length > 2 &&
+            transferTrack.samples[1].at < cutoff
+          ) {
+            transferTrack.samples.shift();
+          }
+          const first = transferTrack.samples[0];
+          const dtSec = (now - first.at) / 1000;
+          const measuredRate =
+            dtSec >= 0.5 && completed > first.bytes
+              ? (completed - first.bytes) / dtSec
+              : undefined;
+          const rawRate = reportedRate ?? measuredRate;
+          if (rawRate && rawRate > 0) {
+            transferTrack.smoothedRate = transferTrack.smoothedRate
+              ? transferTrack.smoothedRate * 0.65 + rawRate * 0.35
+              : rawRate;
+          }
+        } else if (
+          reportedRate &&
+          now - transferTrack.lastChangeAt <= STALL_THRESHOLD_MS
+        ) {
+          transferTrack.smoothedRate = transferTrack.smoothedRate
+            ? transferTrack.smoothedRate * 0.65 + reportedRate * 0.35
+            : reportedRate;
+        }
+        const idleMs = now - transferTrack.lastChangeAt;
+        const stillDownloading = total === undefined || completed < total;
+        if (stillDownloading && idleMs > STALL_THRESHOLD_MS) {
+          const stalledSeconds = Math.max(16, Math.round(idleMs / 1000));
+          return {
+            text: t("transferStalled", { seconds: String(stalledSeconds) }),
+            tone: "warn",
+          };
+        }
+        const parts = [];
+        if (total && !transfer.partial) {
+          parts.push(`${transferSize(completed)} / ${transferSize(total)}`);
+        } else if (completed > 0) {
+          parts.push(transferSize(completed));
+        }
+        const rate = transferTrack.smoothedRate;
+        if (rate && rate > 0) {
+          parts.push(formatRate(rate));
+          if (total && !transfer.partial && completed < total) {
+            const eta = formatEta(total - completed, rate);
+            if (eta) parts.push(eta);
+          }
+        }
+        return { text: parts.join(" · "), tone: "" };
+      };
       const shownProgress = (local, at) => {
         const now = Date.now();
         const seconds = eased ? (now - eased) / 1000 : 0;
@@ -6121,15 +6556,22 @@
         const cap = (at + 1) / local.steps.length - 0.02;
         shown = Math.max(local.progress, shown);
         // A download with a known size moves the bar through its step as
-        // the bytes arrive; one file of several says nothing about the rest.
+        // the bytes arrive without adding synthetic creep.
         const transfer = local.transfer;
-        if (transfer?.total && !transfer.partial)
+        const hasTransferBytes = Boolean(
+          transfer &&
+          typeof transfer.completed === "number" &&
+          typeof transfer.total === "number" &&
+          transfer.total > 0,
+        );
+        if (hasTransferBytes && !transfer.partial)
           shown = Math.max(
             shown,
-            (at + (transfer.completed / transfer.total) * 0.98) /
+            (at + Math.min(1, transfer.completed / transfer.total) * 0.98) /
               local.steps.length,
           );
-        if (shown < cap) shown += (cap - shown) * (1 - Math.exp(-seconds / 90));
+        if (!hasTransferBytes && shown < cap)
+          shown += (cap - shown) * (1 - Math.exp(-seconds / 90));
         return shown;
       };
       // Each install fills the bar afresh.
@@ -6139,6 +6581,8 @@
         attempt = local.attempt;
         shown = 0;
         eased = 0;
+        cancelConfirmOpen = false;
+        resetTransferTrack();
       };
       // The easing bar moves once a second while installing.
       setInterval(() => {
@@ -6422,7 +6866,13 @@
         mcard.setAttribute("aria-busy", String(pending));
         setText(
           $("local-model-name"),
-          pending ? "" : option ? option.name : t("localNotAvailable"),
+          pending
+            ? ""
+            : option
+              ? option.name
+              : held
+                ? t("onHold")
+                : t("localNotAvailable"),
         );
         $("local-model-name").title = !pending && option ? option.name : "";
         setText(
@@ -6450,6 +6900,7 @@
             });
         if (pending) {
           $("local-model-why-row").hidden = true;
+          $("local-facts").hidden = false;
           for (const id of ["local-model-quality", "local-model-speed"]) {
             setText($(id), "");
             $(id).parentElement.hidden = false;
@@ -6477,6 +6928,7 @@
         setText($("local-model-speed"), speed);
         $("local-model-quality").parentElement.hidden = quality === "–";
         $("local-model-speed").parentElement.hidden = speed === "–";
+        $("local-facts").hidden = quality === "–" && speed === "–";
         const memory = option?.memoryBytes;
         $("local-model-memory").hidden = !memory || !total;
         if (memory && total) {
@@ -6829,7 +7281,14 @@
               ? t("heldWhy", { reasons: reasonsText(models, true) })
               : unavailableText;
         $("plan-why").hidden = !$("plan-why").textContent;
-        renderDriver(local, models, busy, choosing && !behind);
+        const localInSettings = settings && source === "local";
+        renderDriver(
+          local,
+          models,
+          busy,
+          (choosing || localInSettings) && !behind,
+          localInSettings,
+        );
 
         // Position the glider after driver actions update card heights.
         const selected = document.querySelector(
@@ -6947,21 +7406,41 @@
                   : t("planSignInFirst");
       };
 
-      // NVIDIA driver help for a local model held by the driver.
-      const renderDriver = (local, models, busy, visible) => {
+      // NVIDIA driver help and recovery actions for a held or unavailable local
+      // model, rendered below Step 1's cards or directly beneath #local-model-why
+      // inside Step 2's local model card.
+      const renderDriver = (
+        local,
+        models,
+        busy,
+        visible,
+        inSettings = false,
+      ) => {
+        const targetSlot = inSettings
+          ? $("local-step2-actions-slot")
+          : $("local-step1-actions-slot");
+        if ($("local-plan-actions").parentElement !== targetSlot) {
+          targetSlot.append($("local-driver-status"), $("local-plan-actions"));
+        }
         const held = models.state === "checked" && !!models.blockedNow;
+        const known =
+          models.state === "checked" || models.state === "unavailable";
+        const localUnavailableOrHeld =
+          known && (models.state === "unavailable" || !models.eligible || held);
         const canRecheck =
           held ||
           (models.state === "checked" &&
             !models.eligible &&
             !!models.reasons?.some((reason) =>
               RECHECKABLE_REASONS.has(reason.code),
-            ));
+            )) ||
+          (inSettings && models.state === "unavailable");
         const showDriverActions =
           visible &&
           models.state === "checked" &&
           !models.eligible &&
           cudaDriverHeld(models);
+        const showFallback = visible && inSettings && localUnavailableOrHeld;
         const nvidiaApp =
           state.platform === "win32"
             ? (state.driverUpdate?.nvidiaApp ?? "none")
@@ -7032,8 +7511,16 @@
         $("local-driver-guide").disabled = busy;
         $("local-recheck").hidden = !visible || !canRecheck;
         $("local-recheck").disabled = busy || driverInstalling;
+        $("local-use-other").hidden = !showFallback;
+        $("local-use-other").disabled = busy;
         $("local-plan-actions").hidden =
-          $("local-recheck").hidden && !showDriverActions;
+          $("local-recheck").hidden &&
+          !showDriverActions &&
+          $("local-use-other").hidden;
+        const anySlotVisible =
+          !$("local-driver-status").hidden || !$("local-plan-actions").hidden;
+        $("local-step2-actions-slot").hidden = !inSettings || !anySlotVisible;
+        $("local-step1-actions-slot").hidden = inSettings || !anySlotVisible;
       };
 
       // Each runtime row: what it is on this computer, and the one thing
@@ -7162,11 +7649,12 @@
           ? t("stepModelNamed", { model: option.name })
           : t("stepModel");
       };
-      // The line under the bar while bytes move says what they are, from
-      // the installer's own tag: files Linger carries are copied, not
-      // downloaded, so they keep the step's words; anything fetched names
-      // what it is. The bar shows how far; the line carries no file sizes.
+      // The line above the bar while bytes move says what they are, from
+      // the installer's own tag: verification gets an explicit label; files
+      // Linger carries are copied, not downloaded, so they keep the step's
+      // words; anything fetched names what it is.
       const transferLine = (local, transfer, step) => {
+        if (transfer.phase === "verify") return t("verifyingFiles");
         switch (transfer.subject) {
           case "model":
             return modelLine(local);
@@ -7215,12 +7703,18 @@
               ? "startingLinger"
               : "installingTitle",
         );
-        // The local model's wait offers another source meanwhile; the model
-        // keeps downloading.
-        // It stays for the whole local install, not only while bytes move.
-        $("local-model-leave").hidden = !(
-          local.source === "local" && local.phase === "installing"
-        );
+        // The local model's wait offers continuing in the background with
+        // another source, or cancelling the download with confirmation, until
+        // setup commits to connecting and preparing agents.
+        const localInstalling =
+          local.source === "local" &&
+          local.phase === "installing" &&
+          local.step !== "connect" &&
+          local.step !== "agents";
+        if (!localInstalling) cancelConfirmOpen = false;
+        $("local-model-leave").hidden = !localInstalling || cancelConfirmOpen;
+        $("local-cancel-confirm").hidden =
+          !localInstalling || !cancelConfirmOpen;
         const section = document.querySelector('[data-step="installing"]');
         const steps = ALL_STEPS.filter(([id]) => local.steps.includes(id));
         section.dataset.failed = String(failed);
@@ -7265,9 +7759,17 @@
                   ? t("waitingRuntime")
                   : steps[at][1](),
         );
-        $("installing-count").textContent =
-          starting || failed ? "" : percent + "%";
-        // A failure explains why and offers returning to choices or reporting it.
+        const countText = starting || failed ? "" : percent + "%";
+        $("installing-count").textContent = countText;
+        $("installing-line").dataset.hasCount = String(Boolean(countText));
+        const detail = updateTransferTelemetry(local, transfer);
+        const detailEl = $("installing-detail");
+        if (detailEl.textContent !== detail.text)
+          detailEl.textContent = detail.text;
+        if (detail.tone) detailEl.dataset.tone = detail.tone;
+        else delete detailEl.dataset.tone;
+        detailEl.hidden = failed || starting || !detail.text;
+        // A failure explains why and offers retrying, returning to choices, or reporting it.
         const problem = $("installing-error");
         const message = failed ? failureText(local) : "";
         if (problem.textContent !== message) problem.textContent = message;
@@ -7281,6 +7783,12 @@
             ? saved.error
             : t("savedDiagnostics", { file: saved.file });
         shownDiagnostics = savedKey;
+        const canRetry =
+          failed &&
+          local.failure !== "installer_unreachable" &&
+          retryCommand(local) !== null;
+        $("install-retry").hidden = !canRetry;
+        $("install-back").className = canRetry ? "btn-sec" : "btn-primary";
         $("installing-actions").hidden = !failed;
         renderSignIn(local, busy);
         renderSend();
@@ -7538,6 +8046,17 @@
       };
 
       // Runs one command at a time; errors land next to the step.
+      const applyState = (next) => {
+        const signedInNow = next.signedIn && !state?.signedIn;
+        const localReady =
+          next.localServer.phase === "ready" &&
+          state?.localServer.phase !== "ready";
+        state = next;
+        if (pending === "signin.open" && next.signedIn) pending = null;
+        if (localReady && step === "installing") completeInstall();
+        else if (signedInNow && step === "signin") show("connect");
+        else render();
+      };
       const run = async (command, errorId) => {
         if (pending !== null) return;
         pending = command.op;
@@ -7546,16 +8065,17 @@
         else if (errorId) $(errorId).textContent = "";
         render();
         try {
-          state = await setup.run(command);
+          const next = await setup.run(command);
+          pending = null;
+          applyState(next);
           return true;
         } catch (error) {
           if (errorId === "runtime-signin-error")
             signInError = ipcMessage(error);
           else if (errorId) $(errorId).textContent = ipcMessage(error);
-          return false;
-        } finally {
           pending = null;
           render();
+          return false;
         }
       };
 
@@ -7601,27 +8121,26 @@
             return;
           }
         }
-        const ok = await run(
-          {
-            op: "local.start",
-            // "local" sets up Pi with the local model; "subscription" the
-            // runtimes signed in above; BYOK always runs on Pi.
-            runtime:
-              chosen === "local"
-                ? "local"
-                : chosen === "byok"
-                  ? "pi"
-                  : "subscription",
-            ...(byokPayload ? { byok: byokPayload } : {}),
-            // The model picked in the picker; else the kit's pick.
-            ...(pickedModel && chosen === "local"
-              ? { model: pickedModel }
-              : {}),
-          },
-          "local-error",
-        );
+        const command = {
+          op: "local.start",
+          // "local" sets up Pi with the local model; "subscription" the
+          // runtimes signed in above; BYOK always runs on Pi.
+          runtime:
+            chosen === "local"
+              ? "local"
+              : chosen === "byok"
+                ? "pi"
+                : "subscription",
+          ...(byokPayload ? { byok: byokPayload } : {}),
+          // The model picked in the picker; else the kit's pick.
+          ...(pickedModel && chosen === "local" ? { model: pickedModel } : {}),
+        };
+        const ok = await run(command, "local-error");
         // Saved or not, the keys leave the page once sent.
-        if (ok) clearKeys();
+        if (ok) {
+          clearKeys();
+          lastInstallCommand = byokPayload ? null : command;
+        }
         if (ok && state.localServer.phase !== "idle") {
           // The title's mark flies on into the install scene and empties
           // to the outline the install then traces.
@@ -7711,21 +8230,32 @@
         if (!signInByok.complete()) return;
         const payload = signInByok.config();
         signInByok.clearKey();
-        await run(
-          { op: "local.signin.byok", byok: payload },
-          "runtime-signin-error",
-        );
+        const prev = lastInstallCommand;
+        lastInstallCommand = null;
+        if (
+          !(await run(
+            { op: "local.signin.byok", byok: payload },
+            "runtime-signin-error",
+          ))
+        )
+          lastInstallCommand = prev;
       });
       $("runtime-signin-logs").addEventListener("click", () =>
         run({ op: "logs.open" }, "runtime-signin-error"),
       );
       for (const option of document.querySelectorAll("[data-switch]"))
-        option.addEventListener("click", () =>
-          run(
-            { op: "local.signin.switch", runtime: option.dataset.switch },
-            "runtime-signin-error",
-          ),
-        );
+        option.addEventListener("click", async () => {
+          const runtime = option.dataset.switch;
+          const prev = lastInstallCommand;
+          lastInstallCommand = { op: "local.start", runtime };
+          if (
+            !(await run(
+              { op: "local.signin.switch", runtime },
+              "runtime-signin-error",
+            ))
+          )
+            lastInstallCommand = prev;
+        });
       // Report issue sends the diagnostics where this build has somewhere
       // to send them, after asking; else it saves them to Downloads.
       $("report-issue").addEventListener("click", () => {
@@ -7881,8 +8411,14 @@
         primary.click();
       });
       document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (step === "installing" && cancelConfirmOpen) {
+          cancelConfirmOpen = false;
+          render();
+          $("local-install-cancel").focus({ preventScroll: true });
+          return;
+        }
         if (
-          event.key !== "Escape" ||
           sheetOpen ||
           step !== "welcome" ||
           stage !== "settings" ||
@@ -7958,6 +8494,7 @@
       }
 
       const returnToChoices = () => {
+        lastInstallCommand = undefined;
         introDone = true;
         enterStage("choose");
         show("welcome");
@@ -7965,14 +8502,53 @@
         $("welcome-live").textContent = $("welcome-title").textContent;
         enter(stageParts(), 0, 75, -14);
       };
-      // From a stopped install: return to step 1 to pick another source or
-      // adjust settings without losing the failure details until a new start.
+      // From a stopped install: retry the same install directly, or return to
+      // step 1 to pick another source or adjust settings.
+      $("install-retry").addEventListener("click", async () => {
+        const command = retryCommand(state.localServer);
+        if (!command) return;
+        $("leave-error").textContent = "";
+        await run(command, "leave-error");
+      });
       $("install-back").addEventListener("click", returnToChoices);
+      // Cancel an active local-model download after explicit confirmation.
+      $("local-install-cancel").addEventListener("click", () => {
+        cancelConfirmOpen = true;
+        $("leave-error").textContent = "";
+        render();
+        $("local-cancel-no").focus({ preventScroll: true });
+      });
+      $("local-cancel-no").addEventListener("click", () => {
+        cancelConfirmOpen = false;
+        render();
+        $("local-install-cancel").focus({ preventScroll: true });
+      });
+      $("local-cancel-yes").addEventListener("click", async () => {
+        if (!(await run({ op: "local.install.cancel" }, "leave-error"))) return;
+        cancelConfirmOpen = false;
+        if (state.localServer.phase !== "idle") {
+          render();
+          return;
+        }
+        lastInstallCommand = undefined;
+        picked = false;
+        settled = false;
+        returnToChoices();
+      });
+      // From Step 2 when local model turns out blocked or unavailable: switch
+      // back to Step 1 and let Subscription / BYOK take over cleanly.
+      $("local-use-other").addEventListener("click", () => {
+        picked = false;
+        settled = false;
+        setStage("choose", "back");
+      });
       // From the local model's wait: install another source instead while
       // the model downloads on.
       for (const leave of document.querySelectorAll("[data-leave]"))
         leave.addEventListener("click", async () => {
           if (!(await run({ op: "local.leave-local" }, "leave-error"))) return;
+          if (state.localServer.phase !== "idle") return;
+          lastInstallCommand = undefined;
           // Back to step 1, to pick another source meanwhile; the advice
           // settles again, away from the local model.
           picked = false;
@@ -8186,17 +8762,7 @@
         )
           render();
       });
-      setup.onState((next) => {
-        const signedInNow = next.signedIn && !state?.signedIn;
-        const localReady =
-          next.localServer.phase === "ready" &&
-          state?.localServer.phase !== "ready";
-        state = next;
-        if (pending === "signin.open" && next.signedIn) pending = null;
-        if (localReady && step === "installing") completeInstall();
-        else if (signedInNow && step === "signin") show("connect");
-        else render();
-      });
+      setup.onState(applyState);
       setup.getState().then((initial) => {
         state = initial;
         const phase = initial.localServer.phase;

@@ -134,9 +134,12 @@ Gateway and runs Agents. The daemon exits with the app.
   service natively. It drives the installer's local API itself (`InstallerApi`):
   the session from `installer/launch.html`, one job for instance `desktop`
   with the chosen AI runtime and local models, then the job's progress, which
-  the setup page shows as one progress bar with one short line that changes
-  with the step (a download, such as the local model's, folds into the same
-  line with its bytes); there is no checklist and no timings. The page's
+  the setup page shows as one progress bar with a visible percentage (`tabular-nums`),
+  one step line above the bar, and honest transfer telemetry below it during active
+  downloads (`completed / total · rate · ETA`, switching to a calm amber stall
+  notice after 15 s with zero new bytes, and an explicit verification label when
+  `transfer.phase === "verify"`). Whenever real transfer progress (`completed`/`total`)
+  exists, the bar follows actual bytes without synthetic exponential creep. The page's
   animated element is Linger's mark, the wedge and dot of
   `apps/web/public/favicon.svg` embedded verbatim. While installing it is a
   pale outline that an ink trace draws around as the bar fills (the trace
@@ -149,10 +152,11 @@ Gateway and runs Agents. The daemon exits with the app.
   `prefers-reduced-motion` nothing flies, bounces, pulses or draws, and parts
   fade in briefly instead. Each Install
   is a new attempt: its timers and bar start over, and the bar never moves
-  back within one. A failure shows the full error message with Back to choices
-  (returning to step 1 to pick another source or adjust settings) and Report
-  issue: Send Diagnostics' consent flow when a receiver is set up, else Save
-  Diagnostics to Downloads. There is no
+  back within one. A failure shows the full error message with Try Again as the
+  primary action (omitted for `installer_unreachable` or when an in-memory BYOK
+  payload is no longer available), Back to choices (returning to step 1 to pick
+  another source or adjust settings), and Report issue: Send Diagnostics'
+  consent flow when a receiver is set up, else Save Diagnostics to Downloads. There is no
   installer window. When the job waits for the runtime sign-in (its
   `runtime` stage `waiting_user`, or `RUNTIME_AUTH_REQUIRED`), it asks the
   installer (`GET /api/runtime-login`) whether the runtime is signed in
@@ -343,12 +347,19 @@ Gateway and runs Agents. The daemon exits with the app.
   is configured too (`linkedRuntimes`, `linked-runtimes.json` in the
   instance). BYOK and Subscription download no local model; Settings ›
   Models adds one later. While the Local model's installation downloads,
-  its wait offers "Use Subscription or BYOK meanwhile"
-  (`local.leave-local`), back to step 1: the installer's job is cancelled,
-  the model keeps downloading into the model library in the background
-  (`--download-local-model`, for Settings › Models), step 1's Local
-  model card says "Downloading · NN%" and step 2 of the other source shows
-  "Local model NN%". Setup asks nothing about the
+  its wait offers "Continue in background with Subscription or BYOK"
+  (`local.leave-local`), back to step 1 (the installer's job is cancelled,
+  the model keeps downloading into the model library in the background via
+  `--download-local-model`, step 1's Local model card says "Downloading · NN%"
+  or "Downloading in background", and step 2 of the other source shows
+  "Local model NN%" or "Local model · downloading in background"), alongside
+  a secondary "Cancel download" action with inline confirmation
+  (`local.install.cancel` -> `LocalServer.cancelInstall()`, stopping the
+  active install without starting a background download and returning to step 1).
+  If the hardware check finishes with a driver or memory blocker while the user
+  is already on step 2 for Local model, the driver update, Check again, and
+  "Use Subscription or BYOK instead" recovery actions render directly beneath
+  the reason inside step 2's card. Setup asks nothing about the
   sign-in: the installer gives a new installation's owner `admin@gmail.com`
   (`DEFAULT_OWNER_EMAIL`) and a generated password in the owner-only
   `local-account.json`, and an existing or upgraded installation keeps its

@@ -72,6 +72,7 @@ const openPage = async (
   language: Language = "en",
   // How long the welcome's intro plays; none unless a test watches it.
   introMs = 0,
+  reduceMotion = true,
 ) => {
   stopPage();
   const intervals: ReturnType<typeof setInterval>[] = [];
@@ -99,7 +100,7 @@ const openPage = async (
   // reveals its actions with it on the next frame.
   Element.prototype.scrollIntoView ??= () => {};
   Object.assign(window, {
-    matchMedia: () => ({ matches: true }),
+    matchMedia: () => ({ matches: reduceMotion }),
     lingerSetup: {
       introMs,
       nvidiaDriverDownloadUrl: NVIDIA_DRIVER_DOWNLOAD_URL,
@@ -825,7 +826,7 @@ describe("setup page two-step welcome", () => {
     for (const [code, expectWhy] of [
       [
         "gateway-port-in-use",
-        "Another program is using the local model gateway port.",
+        "Another program is using the port local models need.",
       ],
       [
         "harness-unavailable",
@@ -2087,7 +2088,7 @@ describe("setup page installing", () => {
         },
       } as never);
     for (const [subject, name, line] of [
-      ["gateway", undefined, "Downloading the model gateway"],
+      ["gateway", undefined, "Setting up local model service"],
       ["engine", undefined, "Downloading the inference engine"],
       ["kit", undefined, "Downloading the model tools"],
       ["dependency", undefined, "Downloading components"],
@@ -2100,7 +2101,7 @@ describe("setup page installing", () => {
     }
   });
 
-  it("says what went wrong, with Back to choices and Report issue", async () => {
+  it("says what went wrong, with Try Again as primary alongside Back to choices and Report issue", async () => {
     const { push } = await openPage(
       withLocal("failed", { message: "Services did not start" }),
     );
@@ -2111,8 +2112,11 @@ describe("setup page installing", () => {
     const shown = [...section.querySelectorAll<HTMLButtonElement>("button")]
       .filter((el) => !el.closest("[hidden]"))
       .map((el) => el.id);
-    expect(shown).toEqual(["install-back", "report-issue"]);
+    expect(shown).toEqual(["install-retry", "install-back", "report-issue"]);
+    expect($("install-retry").textContent).toBe("Try Again");
+    expect($("install-retry").className).toBe("btn-primary");
     expect($("install-back").textContent).toBe("Back to choices");
+    expect($("install-back").className).toBe("btn-sec");
     expect($("report-issue").textContent).toBe("Report issue");
     for (const id of ["local-retry", "local-back", "send-diagnostics"])
       expect(document.getElementById(id)).toBeNull();
@@ -3670,5 +3674,620 @@ describe("setup page intent-triggered Pi prewarm", () => {
     expect(prewarmCalls(continueFlow.run)).toEqual([
       { op: "local.pi.prewarm", source: "byok" },
     ]);
+  });
+});
+
+describe("setup page P0 local model UX overhaul (LM-02, LM-03, LM-04, LM-17)", () => {
+  const withLocal = (
+    phase: SetupState["localServer"]["phase"],
+    fields: Partial<SetupState["localServer"]> = {},
+  ): SetupState => {
+    const base = state(phase);
+    return { ...base, localServer: { ...base.localServer, ...fields } };
+  };
+
+  it("shows visible percentage, honest GB/rate/ETA telemetry without synthetic creep, stall notice after 15s, and explicit verification label (LM-02)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-02T12:00:00.000Z"));
+      const mb = 1024 ** 2;
+      const initialDownload = withLocal("installing", {
+        source: "local",
+        step: "services",
+        progress: 0.34,
+        transfer: {
+          label: "Downloading the local model…",
+          completed: Math.round(6.3 * GB),
+          total: Math.round(18.6 * GB),
+          bytesPerSecond: Math.round(24.8 * mb),
+          subject: "model",
+          phase: "download",
+        },
+      });
+      const { push } = await openPage(initialDownload, "installing", "en");
+
+      // Percentage is visibly rendered (not sr-only).
+      expect($("installing-count").classList.contains("sr-only")).toBe(false);
+      expect($("installing-count").textContent).toBe("34%");
+      expect($("installing-detail").hidden).toBe(false);
+      expect($("installing-detail").textContent).toBe(
+        "6.3 GB / 18.6 GB · 24.8 MB/s · ~8 min left",
+      );
+      expect($("installing-detail").dataset.tone).toBeUndefined();
+
+      // Advance 22 seconds with zero new bytes: bar must NOT fake-creep and stall notice appears.
+      vi.advanceTimersByTime(22_000);
+      expect($("installing-count").textContent).toBe("34%");
+      expect($("installing-bar").getAttribute("aria-valuenow")).toBe("34");
+      expect($("installing-detail").textContent).toBe(
+        "Slow connection — waiting for data… (stalled 22s)",
+      );
+      expect($("installing-detail").dataset.tone).toBe("warn");
+
+      // As soon as new bytes arrive (even without reported bytesPerSecond), stall clears and delta rate is computed.
+      push(
+        withLocal("installing", {
+          source: "local",
+          step: "services",
+          progress: 0.35,
+          transfer: {
+            label: "Downloading the local model…",
+            completed: Math.round(6.8 * GB),
+            total: Math.round(18.6 * GB),
+            subject: "model",
+            phase: "download",
+          },
+        }),
+      );
+      expect($("installing-detail").dataset.tone).toBeUndefined();
+      expect($("installing-detail").textContent).toContain("6.8 GB / 18.6 GB");
+      expect($("installing-detail").textContent).toContain("MB/s");
+
+      // Verification stage displays explicit verification label with no stall or speed.
+      push(
+        withLocal("installing", {
+          source: "local",
+          step: "services",
+          progress: 0.49,
+          transfer: {
+            label: "Checking the local model…",
+            completed: Math.round(18.6 * GB),
+            total: Math.round(18.6 * GB),
+            subject: "model",
+            phase: "verify",
+          },
+        }),
+      );
+      expect($("installing-step").textContent).toBe(
+        "Verifying downloaded files…",
+      );
+      expect($("installing-detail").textContent).toBe("18.6 GB / 18.6 GB");
+      expect($("installing-detail").dataset.tone).toBeUndefined();
+
+      // Chinese localized telemetry, stall, and verification labels.
+      const zh = await openPage(initialDownload, "installing", "zh-CN");
+      expect($("installing-detail").textContent).toBe(
+        `6.3 GB / 18.6 GB · 24.8 MB/s · ${zhCN.setup.etaMinutes.replace("{minutes}", "8")}`,
+      );
+      vi.advanceTimersByTime(22_000);
+      expect($("installing-detail").textContent).toBe(
+        zhCN.setup.transferStalled.replace("{seconds}", "22"),
+      );
+      expect($("installing-detail").dataset.tone).toBe("warn");
+      zh.push(
+        withLocal("installing", {
+          source: "local",
+          step: "services",
+          progress: 0.49,
+          transfer: {
+            label: "Checking the local model…",
+            completed: Math.round(18.6 * GB),
+            total: Math.round(18.6 * GB),
+            subject: "model",
+            phase: "verify",
+          },
+        }),
+      );
+      expect($("installing-step").textContent).toBe(zhCN.setup.verifyingFiles);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels an active local model download only after confirmation and supports 1-click Try Again on failure (LM-03)", async () => {
+    const startInstalling = withLocal("installing", {
+      source: "local",
+      step: "services",
+      progress: 0.3,
+      transfer: {
+        label: "Downloading the local model…",
+        completed: 5 * GB,
+        total: 15 * GB,
+        bytesPerSecond: 20 * 1024 ** 2,
+        subject: "model",
+        phase: "download",
+      },
+    });
+    const idleWelcome = welcome(capable);
+    const { run, push } = await openPage(idleWelcome, "welcome");
+
+    // Start a local model install from Step 2 so lastInstallCommand is captured.
+    $("source-continue").click();
+    run.mockImplementationOnce(async () => startInstalling);
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('section[data-step="installing"].active'),
+      ).not.toBeNull(),
+    );
+
+    // Clicking Cancel download opens inline confirmation without aborting immediately.
+    expect($("local-install-cancel").hidden).toBe(false);
+    expect($("local-cancel-confirm").hidden).toBe(true);
+    $("local-install-cancel").click();
+    expect($("local-cancel-confirm").hidden).toBe(false);
+    expect($("local-model-leave").hidden).toBe(true);
+    expect(run).not.toHaveBeenCalledWith({ op: "local.install.cancel" });
+
+    // Dismissing with Keep downloading keeps the download running.
+    $("local-cancel-no").click();
+    expect($("local-cancel-confirm").hidden).toBe(true);
+    expect($("local-model-leave").hidden).toBe(false);
+
+    // Dismissing with Escape also keeps the download running.
+    $("local-install-cancel").click();
+    expect($("local-cancel-confirm").hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect($("local-cancel-confirm").hidden).toBe(true);
+
+    // Confirming Cancel sends local.install.cancel and returns to Step 1 choices.
+    $("local-install-cancel").click();
+    run.mockImplementationOnce(async () => idleWelcome);
+    $("local-cancel-yes").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({ op: "local.install.cancel" }),
+    );
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('section[data-step="welcome"].active'),
+      ).not.toBeNull(),
+    );
+    expect(stage()).toBe("choose");
+
+    // Re-enter installing, fail it, and verify 1-click Try Again replays the prior local.start command.
+    $("source-continue").click();
+    run.mockImplementationOnce(async () => startInstalling);
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('section[data-step="installing"].active'),
+      ).not.toBeNull(),
+    );
+    push(
+      withLocal("failed", {
+        source: "local",
+        message: "Connection reset while downloading the local model.",
+      }),
+    );
+    expect($("install-retry").hidden).toBe(false);
+    expect($("install-retry").className).toBe("btn-primary");
+    expect($("install-back").className).toBe("btn-sec");
+
+    run.mockImplementationOnce(async () => ({
+      ...startInstalling,
+      localServer: { ...startInstalling.localServer, attempt: 2 },
+    }));
+    $("install-retry").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenLastCalledWith({
+        op: "local.start",
+        runtime: "local",
+      }),
+    );
+  });
+
+  it("renders driver actions, Check again, and Subscription/BYOK fallback beneath #local-model-why when checking finishes on Step 2 (LM-04)", async () => {
+    const checkingWin: SetupState = {
+      ...welcome({ state: "checking" }),
+      platform: "win32",
+      driverUpdate: {
+        nvidiaApp: "nvidia_app",
+        directInstallSupported: true,
+        installState: { phase: "idle" },
+      },
+    };
+    const { run, push } = await openPage(checkingWin, "welcome");
+
+    // Enter Step 2 while the hardware check is still in flight.
+    card("local").click();
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.pending).toBe("true");
+
+    // Check resolves with cuda-driver-update-required while user is on Step 2.
+    push({
+      ...checkingWin,
+      localServer: {
+        ...checkingWin.localServer,
+        localModels: {
+          state: "checked",
+          eligible: false,
+          blockedNow: true,
+          memoryBytes: 16 * GB,
+          diskFreeBytes: 240 * GB,
+          gpu: "NVIDIA GeForce RTX 4080",
+          reasons: [
+            reason({
+              code: "cuda-driver-update-required",
+              detectedCudaVersion: "12.4",
+              requiredCudaVersion: "12.8",
+            }),
+          ],
+        },
+      },
+    });
+
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-plan-actions").hidden).toBe(false);
+    // Actions are mounted inside #local-row right beneath #local-model-why-row.
+    expect($("local-row").contains($("local-plan-actions"))).toBe(true);
+    expect($("local-driver-install").hidden).toBe(false);
+    expect($("local-driver-action").hidden).toBe(false);
+    expect($("local-driver-guide").hidden).toBe(false);
+    expect($("local-recheck").hidden).toBe(false);
+    expect($("local-use-other").hidden).toBe(false);
+    expect($("local-use-other").textContent).toBe(
+      "Use Subscription or BYOK instead",
+    );
+
+    $("local-recheck").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
+    );
+
+    // Clicking the fallback switches cleanly back to Step 1 with Subscription selected.
+    $("local-use-other").click();
+    expect(stage()).toBe("choose");
+    expect(card("subscription").getAttribute("aria-checked")).toBe("true");
+    // Step 1 remounts #local-plan-actions back into Step 1's aux container without the Step-2-only fallback.
+    expect(
+      $("local-step1-actions-slot").contains($("local-plan-actions")),
+    ).toBe(true);
+    expect($("local-use-other").hidden).toBe(true);
+
+    // Also cover insufficient memory while already on Step 2.
+    const memoryRace = await openPage(
+      welcome({ state: "checking" }),
+      "welcome",
+    );
+    card("local").click();
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    memoryRace.push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 16 * GB,
+        diskFreeBytes: 240 * GB,
+        reasons: [
+          reason({
+            code: "free-memory-required",
+            freeBytes: 6 * GB,
+            requiredBytes: 12 * GB,
+          }),
+        ],
+      }),
+    );
+    expect($("local-row").contains($("local-plan-actions"))).toBe(true);
+    expect($("local-plan-actions").hidden).toBe(false);
+    expect($("local-recheck").hidden).toBe(false);
+    expect($("local-use-other").hidden).toBe(false);
+  });
+
+  it("uses consumer-friendly desktop setup copy without gateway, harness, or terminal-pi jargon (LM-17)", async () => {
+    const behindNoTotal = welcome(capable, {
+      backgroundModel: {
+        model: "qwen3-8b:Q4_K_M",
+        state: "downloading",
+        completed: GB,
+      },
+    });
+    await openPage(behindNoTotal, "welcome", "en");
+    expect($("source-local-about").textContent).toBe(
+      "Downloading in background",
+    );
+    expect($("model-behind-text").textContent).toBe(
+      "Local model · downloading in background",
+    );
+
+    // Sign-in dialog copy avoids Harness and terminal `pi` instructions.
+    const { push } = await openPage(
+      withLocal("installing", {
+        step: "signin",
+        steps: ["prepare", "services", "signin", "connect", "agents"],
+        signIn: { runtime: "pi", state: "required" },
+      }),
+      "installing",
+      "en",
+    );
+    expect($("runtime-signin-lead").textContent).not.toMatch(/terminal/i);
+    expect($("runtime-signin-lead").textContent).toMatch(/local model|BYOK/i);
+    expect($("runtime-signin-other").textContent).toBe("Use another AI tool");
+    push(
+      withLocal("installing", {
+        step: "signin",
+        steps: ["prepare", "services", "signin", "connect", "agents"],
+        signIn: { runtime: "codex", state: "failed", reason: "unavailable" },
+      }),
+    );
+    expect($("runtime-signin-error").textContent).not.toMatch(/harness/i);
+    expect($("runtime-signin-error").textContent).toContain("AI tool");
+
+    // Verify zero prohibited jargon in EN setup messages and zh-CN setup catalog.
+    const allEn = Object.values(setupMessages)
+      .map((m) =>
+        typeof m.source === "string"
+          ? m.source
+          : Object.values(m.source).join(" "),
+      )
+      .join("\n");
+    const allZh = Object.values(zhCN.setup)
+      .map((v) => (typeof v === "string" ? v : Object.values(v).join(" ")))
+      .join("\n");
+    for (const pattern of [
+      /\bbifrost\b/i,
+      /\bunsigned\b/i,
+      /\bquarantine\b/i,
+      /\bgatekeeper\b/i,
+      /\bharness(es)?\b/i,
+      /downloading on/i,
+      /model gateway/i,
+    ]) {
+      expect(allEn).not.toMatch(pattern);
+      expect(allZh).not.toMatch(pattern);
+    }
+  });
+
+  it("never retains BYOK keys for retry, clears rejected installs, and updates retry target on sign-in switches", async () => {
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    };
+
+    // 1. BYOK install clears API key and hides Try Again on failure (no key retained).
+    const baseWelcome = welcome(capable);
+    const { run, push } = await openPage(baseWelcome, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    fill("byok-url", "https://api.example.com/v1");
+    fill("byok-key", "sk-never-retain");
+    fill("byok-model", "gpt-5");
+    run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.byok.check") {
+        return {
+          ...baseWelcome,
+          localServer: {
+            ...baseWelcome.localServer,
+            byokCheck: {
+              state: "ready",
+              protocol: "openai-chat",
+              url: "https://api.example.com/v1/chat/completions",
+              modelId: "gpt-5",
+              contextWindow: 128_000,
+            },
+          },
+        };
+      }
+      return withLocal("installing", { source: "byok", step: "services" });
+    });
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('section[data-step="installing"].active'),
+      ).not.toBeNull(),
+    );
+    expect(($("byok-key") as HTMLInputElement).value).toBe("");
+    push(
+      withLocal("failed", {
+        source: "byok",
+        message: "API key rejected.",
+      }),
+    );
+    expect($("install-retry").hidden).toBe(true);
+    expect($("install-back").className).toBe("btn-primary");
+    $("install-back").click();
+    expect(stage()).toBe("choose");
+
+    // 2. Rejected local.start does not cache a stale command; sign-in switch updates retry command.
+    const switched = await openPage(baseWelcome, "welcome");
+    $("source-continue").click();
+    let rejectNextStart = true;
+    switched.run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.start" && rejectNextStart) {
+        rejectNextStart = false;
+        throw new Error("Temporary IPC error");
+      }
+      if (command.op === "local.start") {
+        return withLocal("installing", {
+          source: "local",
+          step: "signin",
+          steps: ["prepare", "services", "signin", "connect", "agents"],
+          signIn: { runtime: "pi", state: "required" },
+        });
+      }
+      if (command.op === "local.signin.switch") {
+        return withLocal("installing", {
+          source: "subscription",
+          step: "services",
+        });
+      }
+      return baseWelcome;
+    });
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect($("local-error").textContent).toContain("Temporary IPC error"),
+    );
+    // Start a real local-model install next, then switch runtime inside the sign-in dialog.
+    $("local-install").click();
+    await vi.waitFor(() => expect($("runtime-signin").hidden).toBe(false));
+    const codexSwitch = document.querySelector<HTMLButtonElement>(
+      '[data-switch="codex"]',
+    )!;
+    codexSwitch.click();
+    await vi.waitFor(() => {
+      expect(switched.run).toHaveBeenCalledWith({
+        op: "local.signin.switch",
+        runtime: "codex",
+      });
+      expect($("runtime-signin").hidden).toBe(true);
+    });
+    switched.push(
+      withLocal("failed", {
+        source: "subscription",
+        message: "Codex setup failed.",
+      }),
+    );
+    $("install-retry").click();
+    await vi.waitFor(() =>
+      expect(switched.run).toHaveBeenLastCalledWith({
+        op: "local.start",
+        runtime: "codex",
+      }),
+    );
+
+    // 3. Switching to BYOK inside the sign-in dialog clears retry so failure cannot replay the abandoned choice.
+    const toByok = await openPage(baseWelcome, "welcome");
+    $("source-continue").click();
+    toByok.run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.start") {
+        return withLocal("installing", {
+          source: "local",
+          step: "signin",
+          steps: ["prepare", "services", "signin", "connect", "agents"],
+          signIn: { runtime: "pi", state: "required" },
+        });
+      }
+      if (command.op === "local.signin.byok") {
+        return withLocal("installing", {
+          source: "byok",
+          step: "services",
+        });
+      }
+      return baseWelcome;
+    });
+    $("local-install").click();
+    await vi.waitFor(() => expect($("runtime-signin").hidden).toBe(false));
+    $("runtime-signin-byok-toggle").click();
+    fill("signin-byok-url", "https://api.anthropic.com");
+    fill("signin-byok-key", "sk-ant-secret");
+    fill("signin-byok-model", "claude-sonnet-4-6");
+    $("runtime-signin-byok").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => {
+      expect(toByok.run).toHaveBeenCalledWith(
+        expect.objectContaining({ op: "local.signin.byok" }),
+      );
+      expect($("runtime-signin").hidden).toBe(true);
+    });
+    expect(($("signin-byok-key") as HTMLInputElement).value).toBe("");
+    // Even if a failure arrives before source updates to "byok", Try Again stays hidden.
+    toByok.push(
+      withLocal("failed", {
+        source: "local",
+        message: "Provider unreachable.",
+      }),
+    );
+    expect($("install-retry").hidden).toBe(true);
+    expect($("install-back").className).toBe("btn-primary");
+  });
+
+  it("hides cancel/leave during connect and agents and runs completeInstall() on a ready reply", async () => {
+    const origAnimate = Element.prototype.animate;
+    Element.prototype.animate = (() => ({
+      cancel: () => {},
+      finished: Promise.resolve(),
+    })) as unknown as typeof Element.prototype.animate;
+    try {
+      const installing = withLocal("installing", {
+        source: "local",
+        step: "services",
+        progress: 0.78,
+        transfer: {
+          subject: "model",
+          phase: "download",
+          label: "Downloading the local model",
+          completed: 7.8 * GB,
+          total: 10 * GB,
+          bytesPerSecond: 20 * 1024 * 1024,
+        },
+      });
+      const { run, push } = await openPage(
+        installing,
+        "installing",
+        "en",
+        0,
+        false,
+      );
+      expect($("installing-count").textContent).toBe("78%");
+      expect($("installing-detail").hidden).toBe(false);
+      expect($("local-model-leave").hidden).toBe(false);
+
+      // Once setup commits to connect or agents, cancel and leave controls hide.
+      $("local-install-cancel").click();
+      expect($("local-cancel-confirm").hidden).toBe(false);
+      push(
+        withLocal("installing", {
+          source: "local",
+          step: "connect",
+          progress: 0.85,
+        }),
+      );
+      expect($("local-model-leave").hidden).toBe(true);
+      expect($("local-cancel-confirm").hidden).toBe(true);
+      push(
+        withLocal("installing", {
+          source: "local",
+          step: "agents",
+          progress: 0.92,
+        }),
+      );
+      expect($("local-model-leave").hidden).toBe(true);
+      expect($("local-cancel-confirm").hidden).toBe(true);
+
+      // Return to services with 78% telemetry and confirm cancel while the main
+      // process returns ready directly from run() (before onState arrives).
+      push(installing);
+      $("local-install-cancel").click();
+      expect($("local-cancel-confirm").hidden).toBe(false);
+      run.mockResolvedValueOnce(
+        state("ready", { email: "owner@linger.local" }),
+      );
+      $("local-cancel-yes").click();
+      await vi.waitFor(() =>
+        expect(run).toHaveBeenCalledWith({ op: "local.install.cancel" }),
+      );
+      // Must invoke completeInstall() directly: "Almost there", 100%, hidden detail,
+      // hidden cancel confirm, and animated transition into ready (never welcome).
+      expect(
+        document.querySelector('section[data-step="welcome"].active'),
+      ).toBeNull();
+      expect($("installing-step").textContent).toBe("Almost there");
+      expect($("installing-bar").getAttribute("aria-valuenow")).toBe("100");
+      expect($("installing-count").textContent).toBe("100%");
+      expect($("installing-detail").hidden).toBe(true);
+      expect($("local-cancel-confirm").hidden).toBe(true);
+      await vi.waitFor(
+        () =>
+          expect(
+            document.querySelector('section[data-step="ready"].active'),
+          ).not.toBeNull(),
+        { timeout: 2500 },
+      );
+    } finally {
+      Element.prototype.animate = origAnimate;
+    }
   });
 });

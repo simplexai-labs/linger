@@ -461,6 +461,9 @@ export class SetupWindowModule implements Module {
       case "local.leave-local":
         await ctx.get<LocalServerModule>("LocalServer").leaveLocalModel();
         return;
+      case "local.install.cancel":
+        await ctx.get<LocalServerModule>("LocalServer").cancelInstall();
+        return;
       case "local.model.check":
         this.#options.piPrewarmer?.prewarm("setup:local");
         // The answer arrives through state as modelCheck.

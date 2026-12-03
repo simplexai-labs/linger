@@ -273,6 +273,7 @@ export function stackProgress(value: unknown): InstallerEvent | undefined {
         total,
         unit: "bytes",
         subject: engine ? "engine" : "model",
+        phase: event.phase,
         ...(rate !== undefined && event.phase === "download"
           ? { bytesPerSecond: rate }
           : {}),

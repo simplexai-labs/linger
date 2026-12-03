@@ -11681,6 +11681,304 @@ describe("LocalServerModule setup sources", () => {
     await f.host.stop("quit");
   });
 
+  it("cancels an active local model install cleanly without starting a background download and forwards transfer phase", async () => {
+    const commands = setupCommands({
+      "--download-local-model": [
+        { event: "progress", phase: "download", completed: 4, total: 10 },
+      ],
+    });
+    const api = installerApi(
+      [
+        {
+          id: "job",
+          instance: LOCAL_INSTANCE,
+          setupChoice: "local-models",
+          state: "running",
+          stage: "runtime",
+          createdAt: "2026-11-03T00:00:00Z",
+          stages: [
+            {
+              id: "runtime",
+              state: "running",
+              progress: {
+                completed: 100,
+                total: 100,
+                unit: "bytes",
+                subject: "model",
+                phase: "verify",
+              },
+            },
+          ],
+        },
+      ],
+      DONE,
+      undefined,
+      Array.from({ length: 10_000 }, () => ({
+        state: "running",
+        stage: "runtime",
+        stages: [
+          {
+            id: "runtime",
+            state: "running",
+            progress: {
+              completed: 100,
+              total: 100,
+              unit: "bytes",
+              subject: "model",
+              phase: "verify",
+            },
+          },
+        ],
+      })),
+    );
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({ state: "checked" }),
+    );
+    const install = f.module.beginSetup({ runtime: "local" });
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        phase: "installing",
+        step: "services",
+        source: "local",
+        transfer: expect.objectContaining({
+          subject: "model",
+          phase: "verify",
+        }),
+      }),
+    );
+    await f.module.cancelInstall();
+    await install;
+    expect(f.api.canceled).toEqual(["job"]);
+    expect(f.module.status()).toMatchObject({ phase: "idle" });
+    expect(f.module.status().source).toBeUndefined();
+    expect(f.module.status().transfer).toBeUndefined();
+    expect(f.module.status().backgroundModel).toBeUndefined();
+    await f.host.stop("quit");
+  });
+
+  it("posts a fresh local-models job instead of re-attaching while the canceled job is still winding down", async () => {
+    for (const windDownState of ["running", "waiting_user"] as const) {
+      const commands = setupCommands({});
+      const job1 = {
+        id: "job-1",
+        instance: LOCAL_INSTANCE,
+        setupChoice: "local-models",
+        state: "running" as "running" | "waiting_user",
+        cancelRequested: false,
+        stage: windDownState === "waiting_user" ? "services" : "runtime",
+        createdAt: "2026-11-03T00:00:00Z",
+        stages: [
+          {
+            id: "runtime",
+            state: "running",
+            progress: {
+              completed: 50,
+              total: 100,
+              unit: "bytes",
+              subject: "model",
+              phase: "download",
+            },
+          },
+        ],
+      };
+      const job2 = {
+        id: "job-2",
+        instance: LOCAL_INSTANCE,
+        setupChoice: "local-models",
+        state: "queued",
+        stage: "preflight",
+        createdAt: "2026-11-03T00:00:01Z",
+        stages: [],
+      };
+      const base = installerApi([], DONE);
+      const created: unknown[] = [];
+      const canceled: string[] = [];
+      const polled: string[] = [];
+      let job2Created = false;
+      const api = {
+        ...base,
+        created,
+        canceled,
+        handle: async (url: URL, init: RequestInit = {}) => {
+          if (url.pathname === "/api/jobs" && init.method === "POST") {
+            created.push(JSON.parse(String(init.body)));
+            job2Created = true;
+            return Response.json(job2, { status: 202 });
+          }
+          if (url.pathname === "/api/jobs") {
+            return Response.json({
+              items: job2Created ? [job2, job1] : [job1],
+            });
+          }
+          if (
+            url.pathname === "/api/jobs/job-1/cancel" &&
+            init.method === "POST"
+          ) {
+            canceled.push("job-1");
+            // Real installer returns 202 with cancelRequested: true while the
+            // job stays active (running in runtime, or waiting_user in services).
+            job1.cancelRequested = true;
+            job1.state = windDownState;
+            return Response.json({ ...job1 }, { status: 202 });
+          }
+          if (url.pathname === "/api/jobs/job-1") {
+            polled.push("job-1");
+            return Response.json({ ...job1 });
+          }
+          if (url.pathname === "/api/jobs/job-2") {
+            polled.push("job-2");
+            return Response.json({
+              ...job2,
+              ...DONE,
+              id: "job-2",
+              setupChoice: "local-models",
+            });
+          }
+          return base.handle(url, init);
+        },
+      };
+      const f = fixture(
+        (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+        {},
+        (home) => {
+          checkout(home);
+          writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+        },
+        api,
+      );
+      await f.host.start();
+      const first = f.module.beginSetup({ runtime: "local" });
+      await waitForInstaller(() => {
+        expect(polled).toContain("job-1");
+        expect(f.module.status()).toMatchObject({
+          phase: "installing",
+          step: "services",
+          source: "local",
+        });
+      });
+      await f.module.cancelInstall();
+      await first;
+      expect(canceled).toEqual(["job-1"]);
+      expect(job1.cancelRequested).toBe(true);
+      expect(job1.state).toBe(windDownState);
+
+      // Resume while job-1 is still active with cancelRequested: true;
+      // InstallerApi must post a new job instead of re-attaching or re-canceling.
+      await f.module.beginSetup({ runtime: "local" });
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({
+        instance: LOCAL_INSTANCE,
+        setupChoice: "local-models",
+      });
+      expect(canceled).toEqual(["job-1"]);
+      expect(polled).toContain("job-2");
+      expect(f.module.status().phase).toBe("ready");
+      await f.host.stop("quit");
+    }
+  });
+
+  it("preserves ready phase when cancelInstall or leaveLocalModel races after commit through enroll and awaitAgents", async () => {
+    const runRace = async (
+      action: "cancel" | "leave",
+      pauseAt: "enroll" | "agents",
+    ) => {
+      const commands = setupCommands({
+        "--download-local-model": [
+          { event: "progress", phase: "download", completed: 4, total: 10 },
+        ],
+      });
+      const api = installerApi([], DONE);
+      let enteredPause!: () => void;
+      const paused = new Promise<void>((resolve) => (enteredPause = resolve));
+      let releasePause!: () => void;
+      const released = new Promise<void>((resolve) => (releasePause = resolve));
+      const fetched: string[] = [];
+      const server = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(String(input));
+        fetched.push(url.pathname);
+        if (init?.signal?.aborted) throw init.signal.reason;
+        if (url.pathname === "/v0/me")
+          return Response.json({
+            actors: [{ kind: "human", tenant_id: "t1" }],
+          });
+        if (url.pathname === "/v0/tenants/t1/another-me") {
+          if (pauseAt === "agents") {
+            enteredPause();
+            await new Promise<void>((resolve, reject) => {
+              const onAbort = () => reject(init!.signal!.reason);
+              init?.signal?.addEventListener("abort", onAbort, { once: true });
+              void released.then(() => {
+                init?.signal?.removeEventListener("abort", onAbort);
+                resolve();
+              });
+            });
+          }
+          return Response.json({ agent_actor_id: "actor_anotherme_1" });
+        }
+        if (url.pathname === "/v0/tenants/t1/rooms")
+          return Response.json({ items: [{ name: "Getting Started" }] });
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+      const f = fixture(
+        (home) => ({
+          ...withCheckout(home),
+          setupCommand: commands.run,
+          fetch: server,
+          sessionCookie: async () => "session=s",
+        }),
+        {},
+        (home) => {
+          checkout(home);
+          writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+        },
+        api,
+      );
+      if (pauseAt === "enroll") {
+        f.enroll.mockImplementationOnce(async () => {
+          enteredPause();
+          await released;
+        });
+      }
+      await f.host.start();
+      const install = f.module.beginSetup({ runtime: "local" });
+      await paused;
+      const stop =
+        action === "cancel"
+          ? f.module.cancelInstall()
+          : f.module.leaveLocalModel();
+      // Once committed, cancel/leave returns immediately without aborting
+      // enroll or #awaitAgents.
+      await stop;
+      expect(f.module.status().phase).toBe("installing");
+      releasePause();
+      await install;
+      expect(fetched).toContain("/v0/me");
+      expect(fetched).toContain("/v0/tenants/t1/another-me");
+      expect(f.module.status().phase).toBe("ready");
+      expect(f.api.canceled).toEqual([]);
+      expect(f.module.status().backgroundModel).toBeUndefined();
+      await f.host.stop("quit");
+    };
+    await runRace("cancel", "enroll");
+    await runRace("leave", "enroll");
+    await runRace("cancel", "agents");
+    await runRace("leave", "agents");
+  });
+
   it("stops in-flight runtime commands and rechecks runtimes when chooseLocation changes the home", async () => {
     let statusCalls = 0;
     let stoppedLogin = false;

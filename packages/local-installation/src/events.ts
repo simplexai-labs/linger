@@ -32,6 +32,8 @@ export interface InstallerEvent {
     subject?: ProgressSubject;
     // Which one, such as the runtime a `harness` download installs.
     name?: string;
+    // Whether the transfer is actively downloading bytes or verifying them.
+    phase?: "download" | "verify";
   };
 }
 export interface InstallObserver {

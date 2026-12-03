@@ -221,6 +221,8 @@ export interface SetupTransfer {
   readonly subject?: SetupTransferSubject;
   // Which one: the runtime a `harness` download installs.
   readonly name?: string;
+  // Whether the transfer is actively downloading bytes or verifying them.
+  readonly phase?: "download" | "verify";
 }
 
 // The localmodels tool's reason code with the counts it carries. Its words
@@ -508,6 +510,9 @@ export type SetupCommand =
   // From the local model's wait: stop that installation for another source;
   // the model downloads on in the background.
   | { readonly op: "local.leave-local" }
+  // Cancels the active installation and returns to choosing without starting
+  // a background download.
+  | { readonly op: "local.install.cancel" }
   // Tests the BYOK endpoint with one request, or lists its models.
   | {
       readonly op: "local.byok.check";

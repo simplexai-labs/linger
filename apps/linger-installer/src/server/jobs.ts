@@ -318,17 +318,23 @@ export class JobManager {
     // A start that chooses another runtime (or the local model) is the
     // person's latest choice too: it stops the running job, which keeps the
     // download of a local model chosen before, and runs once that has ended
-    // and left the instance. A start without a choice follows the running job.
+    // and left the instance. A job already stopping is replaceable as well:
+    // the new job queues behind it without re-canceling. A start without a
+    // choice follows a live running job.
     // cancel() marks it canceled before its first await and the new record
     // is set in the same step, so a concurrent start gets the new job back.
-    const stopping =
+    const replacing = Boolean(
       existing &&
-      ((existing.job.state === "waiting_user" && !existing.executing) ||
+      (existing.cancelRequested ||
+        (existing.job.state === "waiting_user" && !existing.executing) ||
         (choiceOf(input) !== undefined &&
-          choiceOf(input) !== choiceOf(existing.input)))
+          choiceOf(input) !== choiceOf(existing.input))),
+    );
+    const stopping =
+      existing && replacing && !existing.cancelRequested
         ? this.cancel(existing.job.id)
         : undefined;
-    if (existing && !stopping) return structuredClone(existing.job);
+    if (existing && !replacing) return structuredClone(existing.job);
     const id = randomUUID(),
       // Preserve successor order even when jobs are created within one clock tick.
       at = new Date(

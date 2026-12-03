@@ -229,6 +229,7 @@ export interface Transfer {
   // What the bytes are; `bundled` copies from the package, with no network.
   readonly subject?: SetupTransferSubject;
   readonly name?: string;
+  readonly phase?: "download" | "verify";
 }
 
 // What to install, chosen on the setup page; the installer applies it at once.
@@ -759,8 +760,9 @@ export class LocalServerModule implements Module {
   readonly #runtimes: SetupRuntimes;
   readonly #background: BackgroundModel;
   readonly #run: SetupCommandRunner;
-  // The running installation's own stop, and what it installs.
+  // The running installation's own stop, commit latch, and what it installs.
   #installAbort: AbortController | undefined;
+  #installCommitted = false;
   #source: LocalServerStatus["source"];
   #installer: InstallerApi | undefined;
   #installerHome: string | undefined;
@@ -1487,6 +1489,32 @@ export class LocalServerModule implements Module {
     if (library) void this.#background.start(library, seed);
   }
 
+  // Aborts the active installation and waits for it to settle. Returns false
+  // once the install has committed its server record or already reached
+  // "ready", so callers leave the enrolled server intact instead of resetting
+  // to idle.
+  async #stopActiveInstall(
+    running: Promise<void>,
+    failEvent: string,
+  ): Promise<boolean> {
+    if (this.#installCommitted) return false;
+    this.#installAbort?.abort();
+    await running.catch(() => undefined);
+    if (this.#phase === "ready") return false;
+    try {
+      await this.#installer?.cancelActive();
+    } catch (error) {
+      // The next Install names another choice, which replaces the job too.
+      this.#ctx?.log.warn(failEvent, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    this.#endSignIn();
+    this.#source = undefined;
+    this.#set("idle", "");
+    return true;
+  }
+
   // Leaves the local model's installation for another source, from its
   // wait: the installer stops its job (the bytes downloaded so far stay),
   // the model downloads on in the background, and setup is back at
@@ -1497,25 +1525,38 @@ export class LocalServerModule implements Module {
     // How far the model had got, for the background download to start from.
     const last =
       this.#transfer?.subject === "model" ? this.#transfer : undefined;
-    this.#installAbort?.abort();
-    await running.catch(() => undefined);
-    try {
-      await this.#installer?.cancelActive();
-    } catch (error) {
-      // The next Install names another choice, which replaces the job too.
-      this.#ctx?.log.warn("local_server.leave_local_cancel_failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    this.#endSignIn();
-    this.#source = undefined;
-    this.#set("idle", "");
+    if (
+      !(await this.#stopActiveInstall(
+        running,
+        "local_server.leave_local_cancel_failed",
+      ))
+    )
+      return;
     this.#downloadInBackground(
       last && {
         completed: last.completed,
         // A partial count is not the whole model's, so it carries no total.
         ...(last.total && !last.partial ? { total: last.total } : {}),
       },
+    );
+  }
+
+  // Cancels the active installation and returns setup to choosing without
+  // continuing a background download; partial model chunks stay cached for
+  // later resumption.
+  async cancelInstall(): Promise<void> {
+    const running = this.#running;
+    if (!running) {
+      if (this.#phase === "installing") {
+        this.#endSignIn();
+        this.#source = undefined;
+        this.#set("idle", "");
+      }
+      return;
+    }
+    await this.#stopActiveInstall(
+      running,
+      "local_server.install_cancel_failed",
     );
   }
 
@@ -2384,6 +2425,7 @@ export class LocalServerModule implements Module {
     this.#cancelBackgroundReconcile();
     const installAbort = new AbortController();
     this.#installAbort = installAbort;
+    this.#installCommitted = false;
     const signal = AbortSignal.any([this.#abort.signal, installAbort.signal]);
     const home = this.#location ?? this.#home;
     const resolvedHome = path.resolve(home);
@@ -2550,6 +2592,12 @@ export class LocalServerModule implements Module {
           : undefined;
         if (!nextChoice) break;
         this.#endSignIn();
+        this.#source =
+          typeof nextChoice === "string"
+            ? nextChoice === "codex" || nextChoice === "claude"
+              ? "subscription"
+              : undefined
+            : "byok";
         this.#step = "services";
         job =
           typeof nextChoice === "string"
@@ -2667,6 +2715,8 @@ export class LocalServerModule implements Module {
         this.#advance("connect", 0, "Connecting this computer…");
         await signInOwner();
       }
+      signal.throwIfAborted();
+      this.#installCommitted = true;
       // The installation this window used in the same location is the same
       // server, at another origin when the installer moved its web port.
       const previous = await this.#readRecord();
@@ -2692,7 +2742,9 @@ export class LocalServerModule implements Module {
         .preloadAuthenticated(job.origin);
       this.#advance("agents", 0, "Preparing your agents…");
       await this.#timed("await_agents", () =>
-        this.#awaitAgents(job.origin, signal),
+        // Once committed, only app shutdown aborts agent polling; user cancel
+        // or leave cannot unwind an enrolled installation.
+        this.#awaitAgents(job.origin, this.#abort.signal),
       );
       await prune;
       this.#set("ready", "Linger is running on this computer.");
@@ -2715,7 +2767,10 @@ export class LocalServerModule implements Module {
       );
       throw error;
     } finally {
-      if (this.#installAbort === installAbort) this.#installAbort = undefined;
+      if (this.#installAbort === installAbort) {
+        this.#installAbort = undefined;
+        this.#installCommitted = false;
+      }
       this.#releaseBusy();
     }
   }
@@ -6342,6 +6397,7 @@ interface Job {
   readonly id: string;
   readonly instance: string;
   readonly state: string;
+  readonly cancelRequested?: boolean;
   readonly createdAt: string;
   readonly preparation?: string;
   readonly stage?: string;
@@ -6365,6 +6421,7 @@ interface Job {
       readonly partial?: boolean;
       readonly subject?: SetupTransferSubject;
       readonly name?: string;
+      readonly phase?: "download" | "verify";
     };
   }[];
 }
@@ -6803,6 +6860,7 @@ export class InstallerApi {
     if (
       !fresh &&
       latest &&
+      !latest.cancelRequested &&
       // A job for another choice is the person's earlier answer: after a quit
       // part way through the local model download, choosing a subscription
       // must not follow that download. The installer replaces it.
@@ -6821,7 +6879,7 @@ export class InstallerApi {
       // The installer answers a new request with a job still waiting for
       // the person, so an attempt that stopped there would be handed back,
       // failed as it ended, on every later attempt.
-      if (latest?.state === "waiting_user")
+      if (latest?.state === "waiting_user" && !latest.cancelRequested)
         await this.#json(
           `/api/jobs/${encodeURIComponent(latest.id)}/cancel`,
           {},
@@ -6915,6 +6973,9 @@ export class InstallerApi {
             bytes.name &&
             /^(codex|claude|pi)$/.test(bytes.name)
               ? { name: bytes.name }
+              : {}),
+            ...(bytes.phase === "download" || bytes.phase === "verify"
+              ? { phase: bytes.phase }
               : {}),
           },
         );
@@ -7023,6 +7084,7 @@ export class InstallerApi {
       if (
         job.instance === LOCAL_INSTANCE &&
         !job.preparation &&
+        !job.cancelRequested &&
         ["queued", "running", "waiting_user"].includes(job.state)
       )
         await this.#json(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, {});

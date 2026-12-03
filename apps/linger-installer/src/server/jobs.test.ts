@@ -538,6 +538,108 @@ test("shutdown stops a replacement that is still waiting before it runs", async 
   expect(fake.runs).toEqual(["codex"]);
 });
 
+test("restarting local-models while a canceled runtime job is winding down queues a new job", async () => {
+  const runs: Array<string | undefined> = [];
+  let markAborted!: () => void;
+  const aborted = new Promise<void>((resolve) => (markAborted = resolve));
+  let finishFirst!: () => void;
+  const firstFinished = new Promise<void>((resolve) => (finishFirst = resolve));
+  let firstEnded = false;
+  const startedAfterFirstEnded: boolean[] = [];
+  const { jobs } = await setup(async (input, signal, emit) => {
+    runs.push(input.setupChoice);
+    if (runs.length === 1) {
+      emit({
+        kind: "stage",
+        stage: "runtime",
+        state: "running",
+        message: "Downloading the local model…",
+      });
+      await new Promise<void>((resolve) =>
+        signal.addEventListener(
+          "abort",
+          () => {
+            markAborted();
+            resolve();
+          },
+          { once: true },
+        ),
+      );
+      await firstFinished;
+      firstEnded = true;
+      return { state: "cancelled", code: 1, message: "Canceled" };
+    }
+    startedAfterFirstEnded.push(firstEnded);
+    return { state: "ready", code: 0, message: "Complete" };
+  });
+  cleanup.push(async () => finishFirst());
+  const first = await jobs.start({
+    instance: "default",
+    setupChoice: "local-models",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const canceling = await jobs.cancel(first.id);
+  await aborted;
+  expect(canceling).toMatchObject({
+    id: first.id,
+    state: "running",
+    cancelRequested: true,
+  });
+  const [resumed, again] = await settled(
+    Promise.all([
+      jobs.start({ instance: "default", setupChoice: "local-models" }),
+      jobs.start({ instance: "default", setupChoice: "local-models" }),
+    ]),
+  );
+  expect(resumed.id).not.toBe(first.id);
+  expect(again.id).toBe(resumed.id);
+  expect(resumed).toMatchObject({
+    state: "queued",
+    setupChoice: "local-models",
+  });
+  expect(runs).toEqual(["local-models"]);
+  finishFirst();
+  await jobs.wait(resumed.id);
+  expect(jobs.get(first.id)?.state).toBe("canceled");
+  expect(jobs.get(resumed.id)?.state).toBe("succeeded");
+  expect(runs).toEqual(["local-models", "local-models"]);
+  expect(startedAfterFirstEnded).toEqual([true]);
+});
+
+test("restarting local-models while a canceled services job is stopping queues behind it without re-canceling", async () => {
+  const fake = servicesRun();
+  const { jobs } = await setup(fake.run);
+  cleanup.push(async () => fake.finish());
+  const first = await jobs.start({
+    instance: "default",
+    setupChoice: "local-models",
+  });
+  await fake.enteredServices;
+  const canceling = await jobs.cancel(first.id);
+  expect(canceling).toMatchObject({
+    id: first.id,
+    state: "waiting_user",
+    cancelRequested: true,
+  });
+  const sequenceBefore = jobs.get(first.id)?.lastSequence;
+  const resumed = await settled(
+    jobs.start({ instance: "default", setupChoice: "local-models" }),
+  );
+  expect(resumed.id).not.toBe(first.id);
+  expect(resumed).toMatchObject({
+    state: "queued",
+    setupChoice: "local-models",
+  });
+  expect(jobs.get(first.id)?.lastSequence).toBe(sequenceBefore);
+  expect(fake.runs).toEqual(["local-models"]);
+  fake.finish();
+  await jobs.wait(resumed.id);
+  expect(jobs.get(first.id)?.state).toBe("canceled");
+  expect(jobs.get(resumed.id)?.state).toBe("succeeded");
+  expect(fake.runs).toEqual(["local-models", "local-models"]);
+  expect(fake.startedAfterFirstEnded).toEqual([true]);
+});
+
 test("shutdown cancels owned work and flushes final state before releasing ownership", async () => {
   const { jobs, dir } = await setup(async (_input, signal) => {
     await new Promise<void>((_resolve, reject) =>

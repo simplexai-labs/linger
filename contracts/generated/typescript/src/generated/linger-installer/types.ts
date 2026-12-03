@@ -612,6 +612,11 @@ export interface components {
         | "engine";
       /** @description Which one of the subject, such as the runtime a `harness` download installs (codex, claude or pi). */
       name?: string;
+      /**
+       * @description Whether the transfer is actively downloading bytes or verifying them.
+       * @enum {string}
+       */
+      phase?: "download" | "verify";
     };
     RuntimeLogin: {
       /** @enum {string} */

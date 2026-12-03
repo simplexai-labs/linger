@@ -130,6 +130,7 @@ const setupCommand = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("local.leave-local") }).strict(),
+  z.object({ op: z.literal("local.install.cancel") }).strict(),
   z
     .object({
       op: z.literal("local.byok.check"),
