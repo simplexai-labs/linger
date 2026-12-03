@@ -3,8 +3,10 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,9 +215,9 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		prober.cfg.minOverheadMargin = 2 * time.Second
 		prober.cfg.noiseAllowance = 20 * time.Millisecond
 
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
-		if detected != 2 || !measured {
-			t.Fatalf("probe = (%d, %t), want (2, true)", detected, measured)
+		detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+		if detected != 2 || outcome != probeOutcomeMeasured {
+			t.Fatalf("probe = (%d, %v), want (2, probeOutcomeMeasured)", detected, outcome)
 		}
 		if sawModels.Load() == 0 {
 			t.Fatal("expected /models readiness check")
@@ -285,9 +287,9 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		prober.cfg.noiseAllowance = 5 * time.Millisecond
 		prober.cfg.minOverheadMargin = 2 * time.Second
 
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
-		if detected != 1 || !measured {
-			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
+		detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		if detected != 1 || outcome != probeOutcomeMeasured {
+			t.Fatalf("probe = (%d, %v), want (1, probeOutcomeMeasured)", detected, outcome)
 		}
 	})
 
@@ -327,10 +329,10 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		prober.cfg.noiseAllowance = 5 * time.Millisecond
 
 		started := time.Now()
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
 		elapsed := time.Since(started)
-		if detected != 1 || !measured {
-			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
+		if detected != 1 || outcome != probeOutcomeMeasured {
+			t.Fatalf("probe = (%d, %v), want (1, probeOutcomeMeasured)", detected, outcome)
 		}
 		if elapsed > time.Second {
 			t.Fatalf("probe took %s, expected early cancellation", elapsed)
@@ -379,10 +381,10 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		prober.cfg.noiseAllowance = 5 * time.Millisecond
 
 		started := time.Now()
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
 		elapsed := time.Since(started)
-		if detected != 1 || !measured {
-			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
+		if detected != 1 || outcome != probeOutcomeMeasured {
+			t.Fatalf("probe = (%d, %v), want (1, probeOutcomeMeasured)", detected, outcome)
 		}
 		if elapsed > time.Second {
 			t.Fatalf("probe took %s, expected early cancellation", elapsed)
@@ -469,8 +471,8 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 					})
 				}
 
-				if detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); detected != 0 || measured {
-					t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+				if detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); detected != 0 || outcome != probeOutcomeUnmeasured {
+					t.Fatalf("probe = (%d, %v), want (0, probeOutcomeUnmeasured)", detected, outcome)
 				}
 				if !tc.failOnFirst {
 					select {
@@ -567,9 +569,9 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 				prober := newConcurrencyProber("", stateDir)
 				prober.cfg.promptWords = 16
 				prober.cfg.noiseAllowance = 500 * time.Millisecond
-				detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
-				if detected != 2 || !measured {
-					t.Fatalf("probe = (%d, %t), want (2, true)", detected, measured)
+				detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+				if detected != 2 || outcome != probeOutcomeMeasured {
+					t.Fatalf("probe = (%d, %v), want (2, probeOutcomeMeasured)", detected, outcome)
 				}
 				if !sawModelsAuth.Load() {
 					t.Fatal("expected /models GET to receive Bearer token")
@@ -594,9 +596,9 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 
 		prober := newConcurrencyProber("", "")
 		prober.cfg.readinessTimeout = 5 * time.Second
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
-		if detected != 0 || measured {
-			t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+		detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		if detected != 0 || outcome != probeOutcomeUnmeasured {
+			t.Fatalf("probe = (%d, %v), want (0, probeOutcomeUnmeasured)", detected, outcome)
 		}
 		if attempts.Load() != 1 {
 			t.Fatalf("401 readiness attempts = %d, want 1", attempts.Load())
@@ -626,18 +628,18 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 
 				prober := newConcurrencyProber("", "")
 				prober.cfg.promptWords = 8
-				if detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); detected != 0 || measured {
-					t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+				if detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); detected != 0 || outcome != probeOutcomeUnmeasured {
+					t.Fatalf("probe = (%d, %v), want (0, probeOutcomeUnmeasured)", detected, outcome)
 				}
 			})
 		}
 
 		prober := newConcurrencyProber("", "")
-		if detected, measured := prober.probe(context.Background(), testModel, "https://example.com/v1", 2); detected != 0 || measured {
-			t.Fatalf("non-loopback probe = (%d, %t), want (0, false)", detected, measured)
+		if detected, outcome := prober.probe(context.Background(), testModel, "https://example.com/v1", 2); detected != 0 || outcome != probeOutcomeUnmeasured {
+			t.Fatalf("non-loopback probe = (%d, %v), want (0, probeOutcomeUnmeasured)", detected, outcome)
 		}
-		if detected, measured := prober.probe(context.Background(), testModel, "http://127.0.0.1:1/v1", 1); detected != 1 || measured {
-			t.Fatalf("configured=1 probe = (%d, %t), want (1, false)", detected, measured)
+		if detected, outcome := prober.probe(context.Background(), testModel, "http://127.0.0.1:1/v1", 1); detected != 1 || outcome != probeOutcomeUnmeasured {
+			t.Fatalf("configured=1 probe = (%d, %v), want (1, probeOutcomeUnmeasured)", detected, outcome)
 		}
 	})
 }
@@ -1019,7 +1021,7 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 	})
 }
 
-func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) {
+func TestConcurrencyProbeCappedDeadlineBelowThresholdIsSlowUnmeasured(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		fastCalls int32
@@ -1061,36 +1063,112 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 			prober := newConcurrencyProber("", "")
 			prober.now = clock.Now
 			prober.cfg.promptWords = 8
-			prober.cfg.baselineTimeout = 110 * time.Millisecond
-			prober.cfg.maxSlowdownRatio = 1.6
+			// The 80ms fake-clock baseline gives a 245ms threshold; capping the
+			// 280ms attempt deadline at 200ms keeps it at or below the threshold.
+			prober.cfg.baselineTimeout = 200 * time.Millisecond
+			prober.cfg.maxSlowdownRatio = 3.0
+			prober.cfg.deadlineRatio = 3.5
 			prober.cfg.noiseAllowance = 5 * time.Millisecond
 			prober.cfg.minOverheadMargin = 10 * time.Millisecond
 
-			detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
-			if detected != 0 || measured {
-				t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+			detected, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+			if detected != 0 || outcome != probeOutcomeSlowUnmeasured {
+				t.Fatalf("probe = (%d, %v), want (0, probeOutcomeSlowUnmeasured)", detected, outcome)
 			}
 		})
 	}
+
+	t.Run("capped deadline paired with server error stays transient", func(t *testing.T) {
+		logs := captureSlog(t)
+		var completions atomic.Int32
+		firstTimedOut := make(chan struct{})
+		var timeoutErr atomic.Bool
+		var secondReturned500 atomic.Bool
+
+		prober := newConcurrencyProber("", "")
+		prober.cfg.promptWords = 8
+		prober.cfg.baselineTimeout = 250 * time.Millisecond
+		prober.cfg.maxSlowdownRatio = 3.0
+		prober.cfg.deadlineRatio = 3.5
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+		prober.cfg.minOverheadMargin = 10 * time.Millisecond
+		prober.client = &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/v1/models":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+						Header:     make(http.Header),
+					}, nil
+				case "/v1/chat/completions":
+					_, _ = io.Copy(io.Discard, r.Body)
+					n := completions.Add(1)
+					if n == 1 {
+						time.Sleep(100 * time.Millisecond)
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`)),
+							Header:     make(http.Header),
+						}, nil
+					}
+					if n == 2 {
+						<-r.Context().Done()
+						timeoutErr.Store(errors.Is(r.Context().Err(), context.DeadlineExceeded))
+						close(firstTimedOut)
+						return nil, r.Context().Err()
+					}
+					// Wait until the first parallel call hits the capped deadline
+					// and delivers its timeout result, then answer with HTTP 500
+					// so probe exercises the firstCappedTimeout && !secondTimeoutOrCanceled path.
+					<-firstTimedOut
+					time.Sleep(20 * time.Millisecond)
+					secondReturned500.Store(true)
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Body:       io.NopCloser(strings.NewReader("backend crash")),
+						Header:     make(http.Header),
+					}, nil
+				default:
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Body:       io.NopCloser(strings.NewReader("not found")),
+						Header:     make(http.Header),
+					}, nil
+				}
+			}),
+		}
+
+		detected, outcome := prober.probe(context.Background(), testModel, "http://127.0.0.1:18080/v1", 4)
+		if detected != 0 || outcome != probeOutcomeUnmeasured {
+			t.Fatalf("probe = (%d, %v), want (0, probeOutcomeUnmeasured)", detected, outcome)
+		}
+		if !timeoutErr.Load() {
+			t.Fatal("expected first parallel call to hit context.DeadlineExceeded")
+		}
+		if !secondReturned500.Load() {
+			t.Fatal("expected second parallel call to return HTTP 500 after first capped timeout")
+		}
+		if n := logs.count(slog.LevelWarn, "local_models.concurrency_probe_parallel_failed"); n != 1 {
+			t.Fatalf("expected 1 parallel_failed warning, got %d", n)
+		}
+	})
 }
 
-func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
-	var shouldTimeout atomic.Bool
-	shouldTimeout.Store(true)
+func TestLibraryProbeTransientErrorNotCachedAndRetriesOnReload(t *testing.T) {
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
 	var chatCalls atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1/models":
+		case "/health", "/v1/models":
 			w.WriteHeader(http.StatusOK)
 		case "/v1/chat/completions":
 			_, _ = io.Copy(io.Discard, r.Body)
 			chatCalls.Add(1)
-			if shouldTimeout.Load() {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(2 * time.Second):
-				}
+			if shouldFail.Load() {
+				http.Error(w, "temporary backend error", http.StatusInternalServerError)
 				return
 			}
 			time.Sleep(15 * time.Millisecond)
@@ -1108,7 +1186,6 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 	record := &recorder{}
 	library := newProbeTestLibrary(t, fake, cacheDir, record)
 	library.progressInterval = time.Hour
-	library.prober.cfg.baselineTimeout = 50 * time.Millisecond
 
 	first := library.Refresh(context.Background())
 	probingRow := modelState(first, testModel)
@@ -1117,28 +1194,34 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 	}
 
 	if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
-		t.Fatalf("EnsureLoaded after timeout returned %v", err)
+		t.Fatalf("EnsureLoaded after transient error returned %v", err)
 	}
-	waitFor(t, "loaded snapshot with nil concurrency after timeout", func() bool {
+	waitFor(t, "loaded snapshot with nil concurrency after transient error", func() bool {
 		m := modelState(record.last(), testModel)
-		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil
+		library.mu.Lock()
+		_, unknown := library.probeUnknown[testModel]
+		slowCount := len(library.probeSlowUnmeasured)
+		activeCount := len(library.probes)
+		library.mu.Unlock()
+		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil &&
+			unknown && slowCount == 0 && activeCount == 0
 	})
 	cachePath := filepath.Join(cacheDir, concurrencyProbeFileName)
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
-		t.Fatalf("expected no probe cache file after transient timeout, stat err = %v", err)
+		t.Fatalf("expected no probe cache file after transient 500, stat err = %v", err)
 	}
 
-	callsAfterTimeout := chatCalls.Load()
+	callsAfterError := chatCalls.Load()
 	stillUnmeasured := library.Refresh(context.Background())
 	if row := modelState(stillUnmeasured, testModel); row == nil || row.State != "loaded" || row.Concurrency != nil {
 		t.Fatalf("repeat refresh row = %+v, want loaded with nil concurrency", row)
 	}
-	if chatCalls.Load() != callsAfterTimeout {
-		t.Fatalf("repeat refresh triggered %d unexpected HTTP probe calls", chatCalls.Load()-callsAfterTimeout)
+	if chatCalls.Load() != callsAfterError {
+		t.Fatalf("repeat refresh triggered %d unexpected HTTP probe calls", chatCalls.Load()-callsAfterError)
 	}
 
-	// Unload then reload once the server is healthy: probe runs again and caches 2.
-	shouldTimeout.Store(false)
+	// Unload then reload once the server is healthy: transient errors retry and cache 2.
+	shouldFail.Store(false)
 	idleStatus, _ := json.Marshal(status(model(testModel, "idle")))
 	fake.script("unload", fakeScript{
 		Lines:       []fakeLine{{Line: resultLine(testModel)}},
@@ -1283,7 +1366,7 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 				{ID: testModel, Fit: "gpu", Pool: "gpu:0", State: "loaded", Concurrency: uint64Ptr(2)},
 			},
 		}
-		(&Library{}).reconcileProbes(&snap)
+		(&Library{}).reconcileProbes(&snap, true)
 		if snap.Models[0].Concurrency == nil || *snap.Models[0].Concurrency != 1 {
 			t.Fatalf("Concurrency = %v, want 1", snap.Models[0].Concurrency)
 		}
@@ -1439,4 +1522,611 @@ func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
 	if fp := probeFingerprintFor("1.0.0", loadedDiffQuant); fp == baseFP {
 		t.Fatalf("expected different fingerprint when kv_cache_quant changed")
 	}
+}
+
+type capturedLogRecord struct {
+	level   slog.Level
+	message string
+}
+
+type logCaptureHandler struct {
+	mu      sync.Mutex
+	records []capturedLogRecord
+}
+
+func (h *logCaptureHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *logCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, capturedLogRecord{level: r.Level, message: r.Message})
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *logCaptureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *logCaptureHandler) WithGroup(string) slog.Handler { return h }
+
+func (h *logCaptureHandler) count(level slog.Level, message string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, rec := range h.records {
+		if rec.level == level && rec.message == message {
+			n++
+		}
+	}
+	return n
+}
+
+func captureSlog(t *testing.T) *logCaptureHandler {
+	t.Helper()
+	handler := &logCaptureHandler{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return handler
+}
+
+func TestConcurrencyProbeCancelDoesNotLogBaselineWarning(t *testing.T) {
+	t.Run("deliberate cancel during baseline is silent", func(t *testing.T) {
+		logs := captureSlog(t)
+		entered := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		prober := newConcurrencyProber("", "")
+		prober.cfg.promptWords = 8
+		prober.cfg.baselineTimeout = 5 * time.Second
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan probeOutcome, 1)
+		go func() {
+			_, outcome := prober.probe(ctx, testModel, server.URL+"/v1", 2)
+			done <- outcome
+		}()
+
+		<-entered
+		cancel()
+		if outcome := <-done; outcome != probeOutcomeUnmeasured {
+			t.Fatalf("outcome = %v, want probeOutcomeUnmeasured", outcome)
+		}
+		if n := logs.count(slog.LevelWarn, "local_models.concurrency_probe_baseline_failed"); n != 0 {
+			t.Fatalf("expected 0 baseline_failed warnings on deliberate cancel, got %d", n)
+		}
+		if n := logs.count(slog.LevelWarn, "local_models.concurrency_probe_parallel_failed"); n != 0 {
+			t.Fatalf("expected 0 parallel_failed warnings on deliberate cancel, got %d", n)
+		}
+	})
+
+	t.Run("real baseline failure still logs warning", func(t *testing.T) {
+		logs := captureSlog(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		prober := newConcurrencyProber("", "")
+		prober.cfg.promptWords = 8
+		if _, outcome := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); outcome != probeOutcomeUnmeasured {
+			t.Fatalf("outcome = %v, want probeOutcomeUnmeasured", outcome)
+		}
+		if n := logs.count(slog.LevelWarn, "local_models.concurrency_probe_baseline_failed"); n != 1 {
+			t.Fatalf("expected 1 baseline_failed warning on HTTP 500, got %d", n)
+		}
+	})
+}
+
+func TestLibraryProbeDeferredWhileInstallerLockUnsettled(t *testing.T) {
+	t.Run("defers probe until lock settles then probes once cleanly", func(t *testing.T) {
+		logs := captureSlog(t)
+		var chatCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health", "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				chatCalls.Add(1)
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.StartSettling()
+		drainAndAwait(t, probes)
+
+		snap := library.Refresh(context.Background())
+		row := modelState(snap, testModel)
+		if row == nil || row.State != "loaded" || row.Endpoint == nil || row.Concurrency != nil || row.ConcurrencyProbing != nil {
+			t.Fatalf("pre-settle snapshot row = %+v, want loaded with intact endpoint and nil concurrency", row)
+		}
+		if chatCalls.Load() != 0 {
+			t.Fatalf("chatCalls while installer lock held = %d, want 0", chatCalls.Load())
+		}
+
+		release()
+		waitFor(t, "settled and probed after lock release", func() bool {
+			m := modelState(record.last(), testModel)
+			return library.settled() && m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		})
+		waitFor(t, "postSettleRefreshScheduled cleared after post-settle refresh completes", func() bool {
+			library.mu.Lock()
+			defer library.mu.Unlock()
+			return !library.postSettleRefreshScheduled
+		})
+		if got := chatCalls.Load(); got != 3 {
+			t.Fatalf("chatCalls after settling = %d, want exactly 3 (baseline + 2 concurrent, no cancel/restart churn)", got)
+		}
+		if n := logs.count(slog.LevelWarn, "local_models.concurrency_probe_baseline_failed"); n != 0 {
+			t.Fatalf("expected 0 baseline_failed warnings, got %d", n)
+		}
+	})
+
+	t.Run("unloaded under lock never launches probe", func(t *testing.T) {
+		var chatCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/chat/completions" {
+				chatCalls.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.StartSettling()
+		drainAndAwait(t, probes)
+
+		library.Refresh(context.Background())
+		if chatCalls.Load() != 0 {
+			t.Fatalf("chatCalls while lock held = %d, want 0", chatCalls.Load())
+		}
+
+		// Installer unloads the model before releasing its lock.
+		fake.write("status.json", status(model(testModel, "idle")))
+		release()
+		waitFor(t, "post-settle refresh sees idle", func() bool {
+			m := modelState(record.last(), testModel)
+			return library.settled() && m != nil && m.State == "idle"
+		})
+		waitFor(t, "postSettleRefreshScheduled cleared after idle post-settle refresh", func() bool {
+			library.mu.Lock()
+			defer library.mu.Unlock()
+			return !library.postSettleRefreshScheduled
+		})
+		if chatCalls.Load() != 0 {
+			t.Fatalf("chatCalls after installer unload = %d, want 0", chatCalls.Load())
+		}
+	})
+
+	t.Run("inflight pre-settle refresh after busy lock does not probe stale snapshot", func(t *testing.T) {
+		var chatCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/chat/completions" {
+				chatCalls.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.StartSettling()
+		drainAndAwait(t, probes)
+
+		waitGate := filepath.Join(fake.state, "status-wait")
+		if err := os.WriteFile(waitGate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(waitGate) })
+
+		refreshDone := make(chan struct{})
+		go func() {
+			library.Refresh(context.Background())
+			close(refreshDone)
+		}()
+		enteredGate := filepath.Join(fake.state, "status-entered")
+		waitFor(t, "pre-settle refresh enters status", func() bool {
+			_, err := os.Stat(enteredGate)
+			return err == nil
+		})
+
+		// Installer finishes unloading and releases lock while the pre-settle
+		// status read is still in flight.
+		fake.write("status.json", status(model(testModel, "idle")))
+		release()
+		waitFor(t, "installer lock settled", library.settled)
+		_ = os.Remove(waitGate)
+		<-refreshDone
+
+		waitFor(t, "scheduled post-settle refresh publishes idle", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "idle"
+		})
+		waitFor(t, "postSettleRefreshScheduled cleared after stale snapshot refresh", func() bool {
+			library.mu.Lock()
+			defer library.mu.Unlock()
+			return !library.postSettleRefreshScheduled
+		})
+		if chatCalls.Load() != 0 {
+			t.Fatalf("chatCalls on stale pre-settle snapshot = %d, want 0", chatCalls.Load())
+		}
+	})
+}
+
+func TestEnsureLoadedDoesNotTrustPreSettleRowWhilePostSettleRefreshPending(t *testing.T) {
+	var chatCalls atomic.Int32
+	probeGate := make(chan struct{})
+	var closeProbeOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health", "/v1/models":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/chat/completions":
+			_, _ = io.Copy(io.Discard, r.Body)
+			chatCalls.Add(1)
+			select {
+			case <-probeGate:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer closeProbeOnce.Do(func() { close(probeGate) })
+
+	fake := newFakeTool(t)
+	fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+	release := holdInstallerLock(t, installerLockPath(&fake.tool))
+
+	record := &recorder{}
+	library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+	library.progressInterval = time.Hour
+	quickLockRetry(library)
+	probes := busyProbes(library)
+	library.StartSettling()
+	drainAndAwait(t, probes)
+
+	// A pre-settle Refresh defers the probe and caches a loaded row.
+	library.Refresh(context.Background())
+
+	waitGate := filepath.Join(fake.state, "status-wait")
+	if err := os.WriteFile(waitGate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(waitGate) })
+	enteredGate := filepath.Join(fake.state, "status-entered")
+	release()
+	waitFor(t, "scheduled post-settle refresh blocks in its status read", func() bool {
+		_, err := os.Stat(enteredGate)
+		library.mu.Lock()
+		defer library.mu.Unlock()
+		return err == nil && library.settled() && library.postSettleRefreshScheduled
+	})
+	// A lock probe that found the installer idle while a pre-settle Refresh had
+	// already deferred leaves the same pending post-settle Refresh with
+	// settleWaited false; that window is too short to hit from a test, so model
+	// it on the busy-lock path.
+	library.mu.Lock()
+	library.settleWaited = false
+	library.mu.Unlock()
+
+	ensureDone := make(chan error, 1)
+	go func() { ensureDone <- library.EnsureLoaded(context.Background(), testPiModel) }()
+	select {
+	case err := <-ensureDone:
+		t.Fatalf("EnsureLoaded returned %v from the pre-settle row while the post-settle refresh was pending", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	_ = os.Remove(waitGate)
+	waitFor(t, "post-settle concurrency probe starts", func() bool { return chatCalls.Load() >= 1 })
+	select {
+	case err := <-ensureDone:
+		t.Fatalf("EnsureLoaded returned %v while the post-settle concurrency probe was running", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	closeProbeOnce.Do(func() { close(probeGate) })
+	select {
+	case err := <-ensureDone:
+		if err != nil {
+			t.Fatalf("EnsureLoaded after the post-settle probe returned %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for EnsureLoaded after the post-settle probe")
+	}
+	library.mu.Lock()
+	activeProbes := len(library.probes)
+	library.mu.Unlock()
+	if activeProbes != 0 {
+		t.Fatalf("active probes after EnsureLoaded returned = %d, want 0", activeProbes)
+	}
+}
+
+func TestLibraryProbeSlowHardwareMemoizedAcrossReloadUntilTTLExpires(t *testing.T) {
+	unloadAndReload := func(t *testing.T, fake *fakeTool, library *Library, loadedRow map[string]any) {
+		t.Helper()
+		idleStatus, _ := json.Marshal(status(model(testModel, "idle")))
+		fake.script("unload", fakeScript{
+			Lines:       []fakeLine{{Line: resultLine(testModel)}},
+			StatusAfter: idleStatus,
+		})
+		if refusal, answered := library.Act(context.Background(), Action{Name: ActionUnload, Model: testModel}, soon()); !answered || refusal != nil {
+			t.Fatalf("unload answered=%t refusal=%+v", answered, refusal)
+		}
+		loadedStatus, _ := json.Marshal(status(loadedRow))
+		fake.script("load", fakeScript{
+			Lines: []fakeLine{
+				{Line: progressLine(testModel, "load", 0, 2)},
+				{Line: resultLine(testModel)},
+			},
+			StatusAfter: loadedStatus,
+		})
+		if refusal, answered := library.Act(context.Background(), Action{Name: ActionLoad, Model: testModel}, soon()); !answered || refusal != nil {
+			t.Fatalf("load answered=%t refusal=%+v", answered, refusal)
+		}
+	}
+
+	t.Run("baseline timeout survives unload/reload within TTL, misses on fingerprint change, retries after TTL", func(t *testing.T) {
+		var shouldTimeout atomic.Bool
+		shouldTimeout.Store(true)
+		var chatCalls atomic.Int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health", "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				chatCalls.Add(1)
+				if shouldTimeout.Load() {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(2 * time.Second):
+					}
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+		cacheDir := t.TempDir()
+		record := &recorder{}
+		clock := newTestClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+		library := New(Options{
+			Tool:                &fake.tool,
+			Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+			JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
+			ProbeCacheDirectory: cacheDir,
+			Publish:             record.publish,
+			RuntimeChanged:      record.runtimeChanged,
+			ProgressInterval:    time.Hour,
+			EnsureLoadTimeout:   20 * time.Second,
+			Now:                 clock.Now,
+		})
+		t.Cleanup(library.Close)
+		library.prober.cfg.promptWords = 8
+		library.prober.cfg.baselineTimeout = 50 * time.Millisecond
+		library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+
+		first := library.Refresh(context.Background())
+		if row := modelState(first, testModel); row == nil || row.State != "loading" || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("first snapshot row = %+v, want concurrency_probing", row)
+		}
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatalf("EnsureLoaded after slow baseline timeout returned %v", err)
+		}
+		waitFor(t, "slow baseline recorded in memory", func() bool {
+			m := modelState(record.last(), testModel)
+			library.mu.Lock()
+			slowCount := len(library.probeSlowUnmeasured)
+			activeCount := len(library.probes)
+			library.mu.Unlock()
+			return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil &&
+				slowCount == 1 && activeCount == 0
+		})
+		cachePath := filepath.Join(cacheDir, concurrencyProbeFileName)
+		if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+			t.Fatalf("slow-hardware unmeasured outcome must not write disk cache, stat err = %v", err)
+		}
+
+		// Unload and reload after 15 minutes (within 1h TTL) with identical fingerprint:
+		// must NOT re-probe.
+		shouldTimeout.Store(false)
+		library.prober.cfg.baselineTimeout = 500 * time.Millisecond
+		clock.Advance(15 * time.Minute)
+		callsBeforeReload := chatCalls.Load()
+		unloadAndReload(t, fake, library, loadedModelWithConcurrency(server.URL, "llamacpp", 4))
+		waitFor(t, "reloaded snapshot published", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil
+		})
+		library.mu.Lock()
+		activeWithinTTL := len(library.probes)
+		library.mu.Unlock()
+		if activeWithinTTL != 0 || chatCalls.Load() != callsBeforeReload {
+			t.Fatalf("reload within TTL: active=%d unexpectedCalls=%d, want all 0",
+				activeWithinTTL, chatCalls.Load()-callsBeforeReload)
+		}
+
+		// Reload with a changed fingerprint (different context_tokens): must probe cleanly.
+		changedRow := loadedModelWithConcurrency(server.URL, "llamacpp", 4)
+		changedRow["context_tokens"] = 16384
+		unloadAndReload(t, fake, library, changedRow)
+		waitFor(t, "changed fingerprint probed and measured 2", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "loaded" && m.ContextTokens == 16384 && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		})
+
+		// Return to the original fingerprint after TTL expiry (> 1h from initial probe):
+		// must retry and measure 2.
+		clock.Advance(time.Hour)
+		unloadAndReload(t, fake, library, loadedModelWithConcurrency(server.URL, "llamacpp", 4))
+		waitFor(t, "original fingerprint retried after TTL expiry", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "loaded" && m.ContextTokens == 32768 && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		})
+	})
+
+	t.Run("capped phase 2 deadline survives unload/reload within TTL", func(t *testing.T) {
+		var slowPhase2 atomic.Bool
+		slowPhase2.Store(true)
+		var completions atomic.Int32
+		var chatCalls atomic.Int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health", "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				chatCalls.Add(1)
+				if slowPhase2.Load() {
+					n := completions.Add(1)
+					if n <= 2 {
+						time.Sleep(100 * time.Millisecond)
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+						return
+					}
+					select {
+					case <-r.Context().Done():
+					case <-time.After(time.Second):
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+					}
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", 4)))
+		cacheDir := t.TempDir()
+		record := &recorder{}
+		clock := newTestClock(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+		library := New(Options{
+			Tool:                &fake.tool,
+			Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+			JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
+			ProbeCacheDirectory: cacheDir,
+			Publish:             record.publish,
+			RuntimeChanged:      record.runtimeChanged,
+			ProgressInterval:    time.Hour,
+			EnsureLoadTimeout:   20 * time.Second,
+			Now:                 clock.Now,
+		})
+		t.Cleanup(library.Close)
+		library.prober.cfg.promptWords = 8
+		library.prober.cfg.baselineTimeout = 250 * time.Millisecond
+		library.prober.cfg.maxSlowdownRatio = 3.0
+		library.prober.cfg.deadlineRatio = 3.5
+		library.prober.cfg.noiseAllowance = 5 * time.Millisecond
+		library.prober.cfg.minOverheadMargin = 10 * time.Millisecond
+
+		library.Refresh(context.Background())
+		waitFor(t, "capped deadline recorded as slow unmeasured", func() bool {
+			m := modelState(record.last(), testModel)
+			library.mu.Lock()
+			slowCount := len(library.probeSlowUnmeasured)
+			activeCount := len(library.probes)
+			library.mu.Unlock()
+			return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil &&
+				slowCount == 1 && activeCount == 0
+		})
+		if _, err := os.Stat(filepath.Join(cacheDir, concurrencyProbeFileName)); !os.IsNotExist(err) {
+			t.Fatalf("capped deadline must not write disk cache, stat err = %v", err)
+		}
+
+		// Reload within TTL skips re-probing.
+		slowPhase2.Store(false)
+		clock.Advance(20 * time.Minute)
+		callsBeforeReload := chatCalls.Load()
+		unloadAndReload(t, fake, library, loadedModelWithConcurrency(server.URL, "llamacpp", 4))
+		waitFor(t, "reloaded snapshot stays loaded with nil concurrency", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency == nil
+		})
+		library.mu.Lock()
+		activeWithinTTL := len(library.probes)
+		library.mu.Unlock()
+		if activeWithinTTL != 0 || chatCalls.Load() != callsBeforeReload {
+			t.Fatalf("reload within TTL: active=%d unexpectedCalls=%d, want all 0",
+				activeWithinTTL, chatCalls.Load()-callsBeforeReload)
+		}
+
+		// After TTL expires, refresh retries and measures 2.
+		library.prober.cfg.baselineTimeout = 500 * time.Millisecond
+		library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+		clock.Advance(time.Hour)
+		library.Refresh(context.Background())
+		waitFor(t, "capped deadline retried after TTL expiry", func() bool {
+			m := modelState(record.last(), testModel)
+			return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		})
+	})
 }

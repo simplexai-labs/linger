@@ -53,8 +53,11 @@ func prefixWarmupFingerprintFor(toolVersion string, target PrefixWarmupTarget) p
 }
 
 // reconcilePrefixWarmups schedules one-shot background prefix warm-ups for
-// loaded PolyStrata models without delaying availability or changing model.State.
-func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot) {
+// loaded PolyStrata models without delaying availability or changing
+// model.State. Like concurrency probes, warm-ups wait for startup installer
+// settling and for a read that started after it, so they never hit a server
+// the installer is stopping.
+func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, readAfterSettle bool) {
 	if l.warmupPrefix == nil || !snapshot.Available {
 		return
 	}
@@ -93,8 +96,9 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot) {
 			delete(l.prefixWarmed, id)
 		}
 	}
+	waitingOnSettle, untrustedPreSettle := l.settleGateLocked(readAfterSettle)
 	for id, active := range l.prefixWarmups {
-		if want, ok := desired[id]; !ok || active.fp != want.fp {
+		if want, ok := desired[id]; !ok || active.fp != want.fp || waitingOnSettle || untrustedPreSettle {
 			active.cancel()
 			delete(l.prefixWarmups, id)
 		}
@@ -109,6 +113,14 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot) {
 			continue
 		}
 		if _, running := l.prefixWarmups[id]; running {
+			continue
+		}
+		if waitingOnSettle {
+			l.refreshOnSettle = true
+			continue
+		}
+		if untrustedPreSettle {
+			l.schedulePostSettleRefreshLocked()
 			continue
 		}
 		l.wg.Add(1)

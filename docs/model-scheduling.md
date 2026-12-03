@@ -17,12 +17,17 @@ their requests would reach the model beside the Run's own without waiting.
 When a Computer loads a local library model whose configured concurrency
 exceeds one, its Daemon runs a one-time loopback concurrency probe before
 reporting the model loaded (showing `"Probing max concurrency"` via
-`concurrency_probing: true` while `state: "loading"`). Measured probe outcomes
-(`1` or `2`) are cached by model, engine, placement, context length, configured
-slots, and tool version, and override the raw slot count on the loaded model;
-transient probe errors and timeouts are not cached, omit `concurrency` for
-that load (falling back to `{ initial: 1, max: 8 }`), and retry on the next
-load. Only Computers that negotiate `local_models_concurrency_probe` (`0.64.0`
+`concurrency_probing: true` while `state: "loading"`), deferring probe launch
+until startup installer lock settling finishes. Measured probe outcomes (`1` or
+`2`) are cached on disk by model, engine, placement, context length, configured
+slots, KV-cache quantization, and tool version, and override the raw slot count
+on the loaded model; non-transient slow-hardware timeouts (a baseline timeout or
+a Phase 2 timeout against a capped attempt deadline at or below the slowdown
+threshold with no HTTP or transport error) are not written to disk, omit
+`concurrency` (falling back to `{ initial: 1, max: 8 }`), and are memoized in
+memory per fingerprint across unload/reload for 1 hour (cleared on TTL expiry or
+fingerprint change), while transient server, readiness, or transport errors are
+suppressed only for that load and retry on the next load. Only Computers that negotiate `local_models_concurrency_probe` (`0.64.0`
 or later) have their loaded `concurrency` applied by `ModelQueue`; older
 Computers stay on `{ initial: 1, max: 8 }`. A verified `1` caps the endpoint at
 `{ initial: 1, max: 1 }` without background probing, while a verified `N >= 2`

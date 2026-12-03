@@ -39,6 +39,7 @@ const (
 	defaultProbeReadinessTimeout      = 10 * time.Second
 	defaultProbeReadinessPollInterval = 200 * time.Millisecond
 	defaultProbeBaselineTimeout       = 30 * time.Second
+	defaultProbeSlowUnmeasuredTTL     = time.Hour
 	defaultProbeMaxSlowdownRatio      = 1.3
 	defaultProbeDeadlineRatio         = 1.5
 	defaultProbeMinOverheadMargin     = 100 * time.Millisecond
@@ -55,6 +56,7 @@ type probeConfig struct {
 	readinessTimeout      time.Duration
 	readinessPollInterval time.Duration
 	baselineTimeout       time.Duration
+	slowUnmeasuredTTL     time.Duration
 	maxSlowdownRatio      float64
 	deadlineRatio         float64
 	minOverheadMargin     time.Duration
@@ -67,6 +69,7 @@ func defaultProbeConfig() probeConfig {
 		readinessTimeout:      defaultProbeReadinessTimeout,
 		readinessPollInterval: defaultProbeReadinessPollInterval,
 		baselineTimeout:       defaultProbeBaselineTimeout,
+		slowUnmeasuredTTL:     defaultProbeSlowUnmeasuredTTL,
 		maxSlowdownRatio:      defaultProbeMaxSlowdownRatio,
 		deadlineRatio:         defaultProbeDeadlineRatio,
 		minOverheadMargin:     defaultProbeMinOverheadMargin,
@@ -498,35 +501,60 @@ type probeCallResult struct {
 	err      error
 }
 
+type probeOutcome uint8
+
+const (
+	// probeOutcomeUnmeasured covers cancellations, skipped probes, readiness
+	// failures, HTTP errors, invalid responses, and transport errors. Transient
+	// failures are suppressed only for the current load and retry on reload.
+	probeOutcomeUnmeasured probeOutcome = iota
+	// probeOutcomeMeasured means the probe produced a definitive concurrency
+	// limit (1 or 2) suitable for persistent disk caching.
+	probeOutcomeMeasured
+	// probeOutcomeSlowUnmeasured means the engine answered without HTTP or
+	// transport errors but was too slow to measure within baselineTimeout (either
+	// baseline timed out or Phase 2 hit a capped attemptDeadline <= threshold).
+	// Retained in memory per fingerprint across unload/reload for a bounded TTL.
+	probeOutcomeSlowUnmeasured
+)
+
 // probe measures whether a loaded model sustains 2 concurrent requests without
-// significant slowdown. measured is true only when baseline succeeded and the
-// parallel pair produced a definitive concurrency measurement, including when
-// one or both Phase 2 requests exceed an attempt deadline strictly above the
-// slowdown threshold. Baseline timeouts, capped deadlines, cancellations, and
-// server or transport errors return measured=false so transient failures are
-// never cached as 1.
-func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, bool) {
+// significant slowdown. probeOutcomeMeasured is returned only when baseline
+// succeeded and the parallel pair produced a definitive concurrency limit,
+// including when one or both Phase 2 requests exceed an attempt deadline
+// strictly above the slowdown threshold. Baseline timeouts and capped Phase 2
+// deadlines with no HTTP or transport errors return probeOutcomeSlowUnmeasured;
+// cancellations and server or transport errors return probeOutcomeUnmeasured.
+func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, probeOutcome) {
 	if configured <= 1 {
-		return 1, false
+		return 1, probeOutcomeUnmeasured
 	}
 	baseURL, ok := parseLoopbackBaseURL(rawBaseURL)
 	if !ok {
 		slog.Warn("local_models.concurrency_probe_rejected_url", "model", modelID)
-		return 0, false
+		return 0, probeOutcomeUnmeasured
 	}
 	requestModel, apiKey := lookupDeployAuth(p.toolStateDir, modelID, baseURL)
 
 	ready, authFailed := p.waitReady(ctx, baseURL, apiKey)
 	if authFailed || !ready || ctx.Err() != nil {
-		return 0, false
+		return 0, probeOutcomeUnmeasured
 	}
 
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
 	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(probeVariantBaseline, p.cfg.promptWords))
+	baselineTimedOut := ctx.Err() == nil &&
+		errors.Is(baselineCtx.Err(), context.DeadlineExceeded) &&
+		errors.Is(err, context.DeadlineExceeded)
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
-		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
-		return 0, false
+		if ctx.Err() == nil {
+			slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
+			if baselineTimedOut {
+				return 0, probeOutcomeSlowUnmeasured
+			}
+		}
+		return 0, probeOutcomeUnmeasured
 	}
 
 	threshold := time.Duration(p.cfg.maxSlowdownRatio*float64(t1)) + p.cfg.noiseAllowance
@@ -553,19 +581,28 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 			errors.Is(attemptCtx.Err(), context.DeadlineExceeded) &&
 			errors.Is(callErr, context.DeadlineExceeded)
 	}
+	isCappedTimeout := func(callErr error) bool {
+		return ctx.Err() == nil &&
+			attemptDeadline <= threshold &&
+			errors.Is(attemptCtx.Err(), context.DeadlineExceeded) &&
+			errors.Is(callErr, context.DeadlineExceeded)
+	}
 
 	first := <-results
 	if first.err != nil {
 		firstTimedOut := isAttemptTimeout(first.err)
+		firstCappedTimeout := isCappedTimeout(first.err)
 		cancelAttempt()
 		second := <-results
-		if ctx.Err() == nil && firstTimedOut &&
-			(second.err == nil || errors.Is(second.err, context.DeadlineExceeded) || errors.Is(second.err, context.Canceled)) {
-			return 1, true
+		secondTimeoutOrCanceled := second.err == nil ||
+			errors.Is(second.err, context.DeadlineExceeded) ||
+			errors.Is(second.err, context.Canceled)
+		if ctx.Err() == nil && firstTimedOut && secondTimeoutOrCanceled {
+			return 1, probeOutcomeMeasured
 		}
 		if ctx.Err() == nil {
 			logErr := first.err
-			if firstTimedOut && second.err != nil {
+			if (firstTimedOut || firstCappedTimeout) && second.err != nil && !errors.Is(second.err, context.Canceled) {
 				logErr = second.err
 			}
 			slog.Warn("local_models.concurrency_probe_parallel_failed",
@@ -575,19 +612,26 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 				"deadline_ms", attemptDeadline.Milliseconds(),
 				"error", logErr,
 			)
+			if firstCappedTimeout && secondTimeoutOrCanceled {
+				return 0, probeOutcomeSlowUnmeasured
+			}
 		}
-		return 0, false
+		return 0, probeOutcomeUnmeasured
 	}
 	if first.duration > threshold {
 		cancelAttempt()
 		<-results
-		return 1, true
+		if ctx.Err() != nil {
+			return 0, probeOutcomeUnmeasured
+		}
+		return 1, probeOutcomeMeasured
 	}
 	second := <-results
 	if second.err != nil {
 		if isAttemptTimeout(second.err) {
-			return 1, true
+			return 1, probeOutcomeMeasured
 		}
+		capped := isCappedTimeout(second.err)
 		if ctx.Err() == nil {
 			slog.Warn("local_models.concurrency_probe_parallel_failed",
 				"model", modelID,
@@ -596,13 +640,19 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 				"deadline_ms", attemptDeadline.Milliseconds(),
 				"error", second.err,
 			)
+			if capped {
+				return 0, probeOutcomeSlowUnmeasured
+			}
 		}
-		return 0, false
+		return 0, probeOutcomeUnmeasured
+	}
+	if ctx.Err() != nil {
+		return 0, probeOutcomeUnmeasured
 	}
 	if second.duration > threshold {
-		return 1, true
+		return 1, probeOutcomeMeasured
 	}
-	return min(configured, maxProbedConcurrency), true
+	return min(configured, maxProbedConcurrency), probeOutcomeMeasured
 }
 
 func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey string) (ready, authFailed bool) {
@@ -733,11 +783,48 @@ func isConcurrencyDisabledDiscreteGPU(snapshot *wire.LocalModelsSnapshot, poolID
 	return ok && totalBytes <= maxSingleConcurrencyDiscreteGPUBytes
 }
 
+func (l *Library) currentTime() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func (l *Library) schedulePostSettleRefreshLocked() {
+	if l.postSettleRefreshScheduled || l.closed || l.ctx == nil || l.ctx.Err() != nil {
+		return
+	}
+	l.postSettleRefreshScheduled = true
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		defer func() {
+			l.mu.Lock()
+			l.postSettleRefreshScheduled = false
+			l.mu.Unlock()
+		}()
+		if l.ctx.Err() == nil {
+			l.Refresh(l.ctx)
+		}
+	}()
+}
+
+// settleGateLocked reports whether background work against a loaded row must
+// wait for startup installer settling: waiting while the lock probe is still
+// pending, untrusted when the row came from a read that started before a busy
+// lock settled and the installer may have unloaded the model since.
+func (l *Library) settleGateLocked(readAfterSettle bool) (waiting, untrusted bool) {
+	waiting = l.settleStarted && !l.settled()
+	untrusted = l.settleStarted && l.settled() && !readAfterSettle && l.settleWaited
+	return waiting, untrusted
+}
+
 // reconcileProbes caps concurrency to 1 on <=8 GiB discrete GPUs, applies
-// cached probe concurrency results elsewhere, and overlays state="loading"
-// with concurrency_probing=true while a one-time loopback probe runs for a
-// loaded model whose configured concurrency exceeds 1.
-func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
+// cached probe concurrency results elsewhere, defers new probes while startup
+// installer settling is pending or on an untrusted pre-settle snapshot, and
+// overlays state="loading" with concurrency_probing=true while a one-time
+// loopback probe runs for a loaded model whose configured concurrency exceeds 1.
+func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot, readAfterSettle bool) {
 	if !snapshot.Available {
 		return
 	}
@@ -783,25 +870,48 @@ func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 	}
 
 	l.mu.Lock()
+	now := l.currentTime()
+	for fp, expiresAt := range l.probeSlowUnmeasured {
+		if !now.Before(expiresAt) {
+			delete(l.probeSlowUnmeasured, fp)
+		}
+	}
 	for id, fp := range l.probeUnknown {
 		if currentFP, ok := loadedFPs[id]; !ok || currentFP != fp {
 			delete(l.probeUnknown, id)
 		}
 	}
+	waitingOnSettle, untrustedPreSettle := l.settleGateLocked(readAfterSettle)
 	for id, active := range l.probes {
 		target, ok := desired[id]
-		if !ok || active.fp != target.fp {
+		if !ok || active.fp != target.fp || waitingOnSettle || untrustedPreSettle {
 			active.cancel()
 			delete(l.probes, id)
 		}
 	}
+	triggerPostSettleRefresh := false
 	for id, target := range desired {
 		model := &snapshot.Models[target.index]
 		if unknownFP, marked := l.probeUnknown[id]; marked && unknownFP == target.fp {
 			model.Concurrency = nil
 			continue
 		}
-		if l.closed || l.ctx.Err() != nil {
+		if expiresAt, slow := l.probeSlowUnmeasured[target.fp]; slow && now.Before(expiresAt) {
+			model.Concurrency = nil
+			continue
+		}
+		if l.closed || l.ctx == nil || l.ctx.Err() != nil {
+			model.Concurrency = nil
+			continue
+		}
+		if waitingOnSettle {
+			l.refreshOnSettle = true
+			model.Concurrency = nil
+			continue
+		}
+		if untrustedPreSettle {
+			triggerPostSettleRefresh = true
+			model.Concurrency = nil
 			continue
 		}
 		configured := *model.Concurrency
@@ -818,6 +928,9 @@ func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 		model.Endpoint = nil
 		model.Concurrency = nil
 	}
+	if triggerPostSettleRefresh {
+		l.schedulePostSettleRefreshLocked()
+	}
 	l.mu.Unlock()
 }
 
@@ -830,21 +943,30 @@ func (l *Library) runConcurrencyProbe(
 ) {
 	defer l.wg.Done()
 	defer probe.cancel()
-	detected, measured := l.prober.probe(ctx, modelID, baseURL, configured)
+	detected, outcome := l.prober.probe(ctx, modelID, baseURL, configured)
 	if ctx.Err() != nil {
 		return
 	}
-	if measured {
-		l.prober.cache.put(fp, detected, l.now())
+	if outcome == probeOutcomeMeasured {
+		l.prober.cache.put(fp, detected, l.currentTime())
 	}
 
 	l.mu.Lock()
 	current := l.probes[modelID]
 	if current == probe {
 		delete(l.probes, modelID)
-		if measured {
+		switch outcome {
+		case probeOutcomeMeasured:
 			delete(l.probeUnknown, modelID)
-		} else {
+			delete(l.probeSlowUnmeasured, fp)
+		case probeOutcomeSlowUnmeasured:
+			delete(l.probeUnknown, modelID)
+			if ttl := l.prober.cfg.slowUnmeasuredTTL; ttl > 0 {
+				l.probeSlowUnmeasured[fp] = l.currentTime().Add(ttl)
+			} else {
+				l.probeUnknown[modelID] = fp
+			}
+		default:
 			l.probeUnknown[modelID] = fp
 		}
 	}
@@ -852,10 +974,13 @@ func (l *Library) runConcurrencyProbe(
 	l.mu.Unlock()
 
 	if current == probe && !closed && l.ctx.Err() == nil {
-		if measured {
+		switch outcome {
+		case probeOutcomeMeasured:
 			slog.Info("local_models.concurrency_probed", "model", modelID, "configured", configured, "detected", detected)
-		} else {
-			slog.Info("local_models.concurrency_probe_unmeasured", "model", modelID, "configured", configured)
+		case probeOutcomeSlowUnmeasured:
+			slog.Info("local_models.concurrency_probe_unmeasured", "model", modelID, "configured", configured, "reason", "slow_hardware")
+		default:
+			slog.Info("local_models.concurrency_probe_unmeasured", "model", modelID, "configured", configured, "reason", "transient_error")
 		}
 		l.Refresh(l.ctx)
 	}
@@ -887,6 +1012,10 @@ func (l *Library) cancelProbeLocked(modelID string) bool {
 func (l *Library) cancelAllProbes() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.cancelAllProbesLocked()
+}
+
+func (l *Library) cancelAllProbesLocked() {
 	for id, active := range l.probes {
 		active.cancel()
 		delete(l.probes, id)

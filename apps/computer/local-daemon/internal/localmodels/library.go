@@ -156,14 +156,15 @@ type Library struct {
 	// status read (catalogKey); nil before the first one.
 	catalog *string
 	// unreadable is whether the last status read failed.
-	unreadable    bool
-	jobs          map[string]*job
-	probes        map[string]*activeProbe
-	probeUnknown  map[string]probeFingerprint
-	prober        *concurrencyProber
-	warmupPrefix  func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	prefixWarmups map[string]*activePrefixWarmup
-	prefixWarmed  map[string]prefixWarmupFingerprint
+	unreadable          bool
+	jobs                map[string]*job
+	probes              map[string]*activeProbe
+	probeUnknown        map[string]probeFingerprint
+	probeSlowUnmeasured map[probeFingerprint]time.Time
+	prober              *concurrencyProber
+	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	prefixWarmups       map[string]*activePrefixWarmup
+	prefixWarmed        map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -194,13 +195,20 @@ type Library struct {
 	// it ends.
 	settleOnce sync.Once
 	settledCh  chan struct{}
-	// settleWaited reports whether the installer lock probe found the lock
-	// busy before settling; postSettleSnapshot reports whether current came
-	// from an available status read that started after settling ended.
-	settleWaited       bool
-	postSettleSnapshot bool
-	installerLockWait  time.Duration
-	installerLockRetry time.Duration
+	// settleStarted reports whether StartSettling or awaitSettled started the
+	// installer lock probe; settleWaited reports whether it found the lock busy
+	// before settling; postSettleSnapshot reports whether current came from an
+	// available status read that started after settling ended.
+	// refreshOnSettle reports whether a concurrency probe or prefix warm-up was
+	// deferred while settling, so settling schedules a Refresh when it ends;
+	// postSettleRefreshScheduled reports whether that Refresh has not returned.
+	settleStarted              bool
+	settleWaited               bool
+	postSettleSnapshot         bool
+	refreshOnSettle            bool
+	postSettleRefreshScheduled bool
+	installerLockWait          time.Duration
+	installerLockRetry         time.Duration
 }
 
 type modelActivity struct {
@@ -239,7 +247,7 @@ func New(options Options) *Library {
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
-		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
+		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint), probeSlowUnmeasured: make(map[probeFingerprint]time.Time),
 		prefixWarmups: make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
@@ -303,6 +311,7 @@ func (l *Library) Close() {
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()
 	}
+	l.cancelAllProbesLocked()
 	l.cancelAllPrefixWarmupsLocked()
 	l.mu.Unlock()
 	l.wg.Wait()
@@ -343,7 +352,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	}
 	var effectiveSpecs []DirectPiModelSpec
 	if snapshot.Available {
-		l.reconcileProbes(&snapshot)
+		l.reconcileProbes(&snapshot, readAfterSettle)
 		toolStateDir := ""
 		if l.tool != nil {
 			toolStateDir = l.tool.StateDirectory
@@ -364,7 +373,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 				syncProfile()
 			}
 		}
-		l.reconcilePrefixWarmups(&snapshot)
+		l.reconcilePrefixWarmups(&snapshot, readAfterSettle)
 	} else {
 		l.cancelAllProbes()
 		l.cancelAllPrefixWarmups()
@@ -1188,7 +1197,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		return
 	}
 	applyProgress(&snapshot, event)
-	l.reconcileProbes(&snapshot)
+	l.reconcileProbes(&snapshot, readAfterSettle)
 	l.publishMu.Lock()
 	l.mu.Lock()
 	key := loadedKey(snapshot)
@@ -1448,7 +1457,9 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	known = read && l.current.Available
 	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
-	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
+	// A scheduled post-settle Refresh may start a concurrency probe on this
+	// row, so a pre-settle snapshot is not trusted until that read commits.
+	snapshotTrusted := (!l.settleWaited && !l.postSettleRefreshScheduled) || l.postSettleSnapshot
 	l.mu.Unlock()
 	if known && cached == nil {
 		return nil

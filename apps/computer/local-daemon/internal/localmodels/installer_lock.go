@@ -51,16 +51,26 @@ func (l *Library) StartSettling() {
 
 func (l *Library) startSettle() {
 	l.settleOnce.Do(func() {
-		if !l.track(1) {
+		l.mu.Lock()
+		l.settleStarted = true
+		if l.closed {
 			close(l.settledCh)
+			l.mu.Unlock()
 			return
 		}
+		l.wg.Add(1)
+		l.mu.Unlock()
 		go func() {
 			defer l.wg.Done()
-			defer close(l.settledCh)
 			waited := l.awaitInstallerIdle(l.ctx)
 			l.mu.Lock()
 			l.settleWaited = waited
+			close(l.settledCh)
+			needsRefresh := l.refreshOnSettle
+			l.refreshOnSettle = false
+			if needsRefresh {
+				l.schedulePostSettleRefreshLocked()
+			}
 			l.mu.Unlock()
 		}()
 	})

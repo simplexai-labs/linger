@@ -412,3 +412,77 @@ func TestPrefixWarmupUsesEffectivePostureContextTokens(t *testing.T) {
 		t.Fatal("timed out waiting for prefix warmup target")
 	}
 }
+
+func TestPrefixWarmupDeferredUntilInstallerLockSettles(t *testing.T) {
+	var chatCalls, probeInFlight atomic.Int32
+	probeGate := make(chan struct{})
+	var closeProbeOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health", "/v1/models":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/chat/completions":
+			_, _ = io.Copy(io.Discard, r.Body)
+			chatCalls.Add(1)
+			probeInFlight.Add(1)
+			defer probeInFlight.Add(-1)
+			select {
+			case <-probeGate:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer closeProbeOnce.Do(func() { close(probeGate) })
+
+	fake := newFakeTool(t)
+	fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "polystrata", 4)))
+	release := holdInstallerLock(t, installerLockPath(&fake.tool))
+
+	record := &recorder{}
+	library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+	library.progressInterval = time.Hour
+	var warmups, overlapped atomic.Int32
+	library.warmupPrefix = func(context.Context, PrefixWarmupTarget) (bool, error) {
+		warmups.Add(1)
+		if probeInFlight.Load() > 0 {
+			overlapped.Add(1)
+		}
+		return true, nil
+	}
+	quickLockRetry(library)
+	probes := busyProbes(library)
+	library.StartSettling()
+	drainAndAwait(t, probes)
+
+	snap := library.Refresh(context.Background())
+	if row := modelState(snap, testModel); row == nil || row.State != "loaded" {
+		t.Fatalf("pre-settle snapshot row = %+v, want loaded", row)
+	}
+	library.mu.Lock()
+	active := len(library.prefixWarmups)
+	deferred := library.refreshOnSettle
+	library.mu.Unlock()
+	if got := warmups.Load(); got != 0 || active != 0 || !deferred {
+		t.Fatalf("while installer lock held: warmups=%d active=%d refreshOnSettle=%t, want 0, 0, true", got, active, deferred)
+	}
+
+	release()
+	waitFor(t, "post-settle concurrency probe starts", func() bool { return chatCalls.Load() >= 1 })
+	if got := warmups.Load(); got != 0 {
+		t.Fatalf("warmups while post-settle concurrency probe runs = %d, want 0", got)
+	}
+
+	closeProbeOnce.Do(func() { close(probeGate) })
+	waitFor(t, "warm-up after post-settle probe finishes", func() bool {
+		m := modelState(record.last(), testModel)
+		return warmups.Load() == 1 && m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil
+	})
+	if got := overlapped.Load(); got != 0 {
+		t.Fatalf("warm-ups overlapping the concurrency probe = %d, want 0", got)
+	}
+}
