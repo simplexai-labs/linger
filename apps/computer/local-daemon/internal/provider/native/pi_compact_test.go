@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 func piTakeParkedForTest(t *testing.T, contextKey string) *ParkedSession {
@@ -1281,6 +1283,9 @@ func TestSyncPiCompactionModelOverridesAndSafetyBoundary(t *testing.T) {
 		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("settings.json mode = %o, want 0600", info.Mode().Perm())
 		}
+		if err := privatefs.CheckPath(settingsPath, "file", true); err != nil {
+			t.Fatalf("settings.json privatefs check failed: %v", err)
+		}
 
 		raw, err := os.ReadFile(settingsPath)
 		if err != nil {
@@ -1447,6 +1452,30 @@ func TestSyncPiCompactionModelOverridesAndSafetyBoundary(t *testing.T) {
 		}
 		if IsManagedPiAgentDir(siblingToolsDir, activeStateDir, legacyRoot) {
 			t.Fatalf("IsManagedPiAgentDir(%q) expanded sibling tools from non-state root %q", siblingToolsDir, legacyRoot)
+		}
+	})
+
+	t.Run("matches managed Pi agent directories with platform path casing", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		agentDir := filepath.Join(stateDir, "pi-home", ".pi", "agent")
+		toolsAgentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+
+		if runtime.GOOS != "windows" {
+			if IsManagedPiAgentDir(filepath.Join(stateDir, "PI-HOME", ".pi", "agent"), stateDir) {
+				t.Fatal("IsManagedPiAgentDir accepted uppercase PI-HOME on case-sensitive OS")
+			}
+			return
+		}
+		lowerAgent, upperState := strings.ToLower(agentDir), strings.ToUpper(stateDir)
+		if !IsManagedPiAgentDir(lowerAgent, upperState) || !IsManagedPiAgentDir(strings.ToUpper(toolsAgentDir), strings.ToLower(stateDir)) {
+			t.Fatalf("IsManagedPiAgentDir rejected case-variant Windows paths for %q", stateDir)
+		}
+		if err := SyncPiCompactionModelOverride(lowerAgent, "localmodels/qwen", 32768, upperState); err != nil {
+			t.Fatalf("SyncPiCompactionModelOverride with differing Windows case failed: %v", err)
+		}
+		if err := privatefs.CheckPath(filepath.Join(lowerAgent, "settings.json"), "file", true); err != nil {
+			t.Fatalf("settings.json privatefs check failed: %v", err)
 		}
 	})
 

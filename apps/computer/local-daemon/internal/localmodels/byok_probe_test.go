@@ -775,3 +775,22 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 		t.Fatalf("upstream 3xx status = %d, want 502", respRedirect.StatusCode)
 	}
 }
+
+func TestLoadByokCredentialsToleratesUTF8BOM(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := privatefs.EnsureDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"schema":"localmodels.byok-credentials/v2","protocol":"openai-chat","base_url":"http://127.0.0.1:11434","path":"/v1","endpoint":"/chat/completions","api_key":"sk-bom-test","model_id":"qwen3","context_window":65536,"key_saved":true}`
+	withBOM := append([]byte{0xEF, 0xBB, 0xBF}, []byte(raw)...)
+	if err := privatefs.WriteFile(filepath.Join(stateDir, byokCredentialsFileName), withBOM, false); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := LoadByokCredentials(stateDir)
+	if err != nil {
+		t.Fatalf("LoadByokCredentials(BOM) error: %v", err)
+	}
+	if creds == nil || creds.Protocol != "openai-chat" || creds.BaseURL != "http://127.0.0.1:11434" || creds.ModelID != "qwen3" || creds.APIKey != "sk-bom-test" {
+		t.Fatalf("LoadByokCredentials(BOM) = %+v", creds)
+	}
+}

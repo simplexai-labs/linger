@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -411,3 +412,34 @@ func openWrite(path string, exclusive bool) (*os.File, error) {
 	return file, nil
 }
 func OpenLog(path string) (*os.File, error) { return openWrite(path, false) }
+
+const (
+	windowsRenameMaxAttempts = 8
+	windowsRenameRetryWait   = 25 * time.Millisecond
+)
+
+func isRetryableWindowsRenameError(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
+func publishReplace(source, destination string) error {
+	return publishReplaceWith(os.Rename, time.Sleep, source, destination)
+}
+
+// publishReplaceWith retries transient Windows sharing/access violations during
+// atomic replacement (such as antivirus or a concurrent reader briefly holding
+// the target handle) with bounded linear backoff.
+func publishReplaceWith(rename func(string, string) error, sleep func(time.Duration), source, destination string) error {
+	var err error
+	for attempt := 0; attempt < windowsRenameMaxAttempts; attempt++ {
+		err = rename(source, destination)
+		if err == nil || !isRetryableWindowsRenameError(err) {
+			return err
+		}
+		if attempt+1 < windowsRenameMaxAttempts {
+			sleep(windowsRenameRetryWait * time.Duration(attempt+1))
+		}
+	}
+	return err
+}

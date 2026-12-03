@@ -1257,3 +1257,41 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		}
 	})
 }
+
+func TestResolveExecutableCandidatesDemotesConfiguredBundledPi(t *testing.T) {
+	root := t.TempDir()
+	home, userBin, managedBin, bundledBin := filepath.Join(root, "home"), filepath.Join(root, "user-bin"), filepath.Join(root, "managed-bin"), filepath.Join(root, "bundled-bin")
+	exeName := "pi"
+	if runtime.GOOS == "windows" {
+		exeName = "pi.exe"
+	}
+	userPi, managedPi, bundledPi := filepath.Join(userBin, exeName), filepath.Join(managedBin, exeName), filepath.Join(bundledBin, exeName)
+	for _, path := range []string{userPi, managedPi, bundledPi} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("pi"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configuredPi := bundledPi
+	if runtime.GOOS == "windows" {
+		configuredPi = strings.ToLower(bundledPi)
+	}
+	candidates := resolveExecutableCandidates(t.Context(), "pi", "pi", DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"pi": configuredPi},
+		ManagedPaths:    map[string]string{"pi": managedPi},
+		BundledPaths:    map[string]string{"pi": bundledPi},
+		Environment:     map[string]string{"PATH": userBin, "HOME": home},
+	})
+	var entries, sources []string
+	for _, c := range candidates {
+		entries, sources = append(entries, c.entry), append(sources, c.source)
+	}
+	if want := []string{userPi, managedPi, bundledPi}; !slices.Equal(entries, want) {
+		t.Fatalf("entries = %q, want %q", entries, want)
+	}
+	if want := []string{"path", "managed", "bundled"}; !slices.Equal(sources, want) {
+		t.Fatalf("sources = %q, want %q", sources, want)
+	}
+}

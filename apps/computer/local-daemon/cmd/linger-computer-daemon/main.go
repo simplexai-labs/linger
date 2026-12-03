@@ -978,11 +978,11 @@ func runtimeCredentialFiles(environment map[string]string) map[string]string {
 	}
 	codexHome := environment["CODEX_HOME"]
 	if codexHome == "" {
-		codexHome = filepath.Join(environment["HOME"], ".codex")
+		codexHome = filepath.Join(home, ".codex")
 	}
 	claudeHome := environment["CLAUDE_CONFIG_DIR"]
 	if claudeHome == "" {
-		claudeHome = filepath.Join(environment["HOME"], ".claude")
+		claudeHome = filepath.Join(home, ".claude")
 	}
 	files := map[string]string{
 		"codex":  filepath.Join(codexHome, "auth.json"),
@@ -1118,12 +1118,13 @@ func installedTeamHubCLIBinAt(executable string) string {
 }
 
 func daemonDiscoveryPaths(configured map[string]string, stateDir string, toolInstallation *localtools.Installation) (configuredPaths, managedPaths, bundledPaths map[string]string) {
+	bundledPaths = bundledRuntimePaths(toolInstallation)
 	var bundledPiVersion string
 	if toolInstallation != nil {
 		bundledPiVersion = toolInstallation.PiVersion
 	}
-	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion)
-	return layers.Configured, layers.Managed, bundledRuntimePaths(toolInstallation)
+	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion, bundledPaths["pi"])
+	return layers.Configured, layers.Managed, bundledPaths
 }
 
 // startupDiscoverySplit splits startup Runtime discovery into an immediate

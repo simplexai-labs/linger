@@ -634,6 +634,15 @@ func candidateKey(canonical string) string {
 	return cleaned
 }
 
+func sameCanonicalExecutable(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	canonicalA, errA := canonicalExecutable(a)
+	canonicalB, errB := canonicalExecutable(b)
+	return errA == nil && errB == nil && candidateKey(canonicalA) == candidateKey(canonicalB)
+}
+
 func resolveExecutableCandidates(_ context.Context, kind, name string, options DiscoveryOptions) []executableCandidate {
 	seen := make(map[string]struct{})
 	var candidates []executableCandidate
@@ -657,7 +666,12 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 		})
 	}
 	if selected := options.ConfiguredPaths[kind]; selected != "" {
-		add(selected, "configured")
+		// Treat a configured path matching BundledPaths as non-explicit so CLI
+		// callers and the Daemon both let user PATH and ManagedPaths take
+		// precedence over the bundled fallback.
+		if !sameCanonicalExecutable(selected, options.BundledPaths[kind]) {
+			add(selected, "configured")
+		}
 		if options.ManagedPaths[kind] == "" && options.BundledPaths[kind] == "" {
 			// An explicit configured path without managed or bundled fallbacks
 			// stays exclusive so discovery does not silently switch to PATH.

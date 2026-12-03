@@ -636,18 +636,14 @@ func TestPiLaunchArguments(t *testing.T) {
 		t.Fatalf("default NODE_PATH = %q, want %q", nodePath, wantNodePath)
 	}
 
-	// On POSIX the managed extension runs the shell-text-hook without MCP servers;
-	// on Windows PowerShell skips the POSIX shell text check while still loading
-	// the managed extension for UTF-8 encoding.
+	// The managed extension runs the shell-text-hook without MCP servers on
+	// both POSIX and Windows.
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel, ShellTextHook: "/opt/linger/linger-computer-daemon"}))
 	data, _ = os.ReadFile(argv)
 	if outcome.Status != statusCompleted || !strings.HasSuffix(string(data), "--extension\n"+extension+"\n--tools\n"+baseTools) {
 		t.Fatalf("shell text argv = %q (%+v)", data, outcome)
 	}
-	wantHook := "/opt/linger/linger-computer-daemon"
-	if piUsesPowerShell(runtime.GOOS) {
-		wantHook = ""
-	}
+	const wantHook = "/opt/linger/linger-computer-daemon"
 	if hook, _ := os.ReadFile(argv + ".shell_text_hook"); string(hook) != wantHook {
 		t.Fatalf("%s = %q, want %q", piShellTextHookEnvKey, hook, wantHook)
 	}

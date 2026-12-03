@@ -123,3 +123,7 @@ func openWrite(path string, exclusive bool) (*os.File, error) {
 	return file, nil
 }
 func OpenLog(path string) (*os.File, error) { return openWrite(path, false) }
+
+func publishReplace(source, destination string) error {
+	return os.Rename(source, destination)
+}

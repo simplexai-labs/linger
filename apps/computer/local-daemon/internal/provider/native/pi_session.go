@@ -184,28 +184,15 @@ func piSessionHeaderMatches(path, id, resolvedDir string) bool {
 
 // piWritePrivate replaces path atomically with an owner-only file.
 func piWritePrivate(path string, data []byte) error {
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	temp := fmt.Sprintf("%s.%x.tmp", path, nonce)
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	parent, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temp)
-	err = file.Chmod(0o600)
-	if err == nil {
-		_, err = file.Write(data)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err := privatefs.EnsureDir(parent); err != nil {
 		return err
 	}
-	return os.Rename(temp, path)
+	if err := privatefs.ProtectFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return privatefs.WriteFile(path, data, false)
 }

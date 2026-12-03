@@ -3,10 +3,12 @@
 package privatefs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -482,4 +484,76 @@ func TestWindowsEnsureDirSkipsRewriteWhenAlreadyPrivate(t *testing.T) {
 	if err := CheckPath(dir, "directory", true); err != nil {
 		t.Fatalf("CheckPath after EnsureDir repair: %v", err)
 	}
+}
+
+func TestWindowsPublishReplaceRetriesTransientSharingAndAccessErrors(t *testing.T) {
+	t.Run("retries sharing and access violations with linear backoff", func(t *testing.T) {
+		var attempts int
+		var sleeps []time.Duration
+		errs := []error{
+			&os.LinkError{Op: "rename", Err: windows.ERROR_SHARING_VIOLATION},
+			&os.LinkError{Op: "rename", Err: windows.ERROR_ACCESS_DENIED},
+			nil,
+		}
+		err := publishReplaceWith(func(_, _ string) error {
+			e := errs[attempts]
+			attempts++
+			return e
+		}, func(d time.Duration) { sleeps = append(sleeps, d) }, "src", "dst")
+		if err != nil || attempts != 3 || len(sleeps) != 2 || sleeps[0] != windowsRenameRetryWait || sleeps[1] != 2*windowsRenameRetryWait {
+			t.Fatalf("publishReplaceWith = (%v, attempts=%d, sleeps=%v)", err, attempts, sleeps)
+		}
+	})
+
+	t.Run("does not retry permanent errors and bounds retries", func(t *testing.T) {
+		attempts := 0
+		err := publishReplaceWith(func(_, _ string) error {
+			attempts++
+			return &os.LinkError{Op: "rename", Err: windows.ERROR_PATH_NOT_FOUND}
+		}, func(time.Duration) { t.Fatal("unexpected sleep") }, "src", "dst")
+		if !errors.Is(err, windows.ERROR_PATH_NOT_FOUND) || attempts != 1 {
+			t.Fatalf("permanent err = (%v, attempts=%d), want ERROR_PATH_NOT_FOUND once", err, attempts)
+		}
+
+		attempts, sleeps := 0, 0
+		err = publishReplaceWith(func(_, _ string) error {
+			attempts++
+			return &os.LinkError{Op: "rename", Err: windows.ERROR_SHARING_VIOLATION}
+		}, func(time.Duration) { sleeps++ }, "src", "dst")
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || attempts != windowsRenameMaxAttempts || sleeps != windowsRenameMaxAttempts-1 {
+			t.Fatalf("exhausted = (%v, attempts=%d, sleeps=%d)", err, attempts, sleeps)
+		}
+	})
+
+	t.Run("real os.Rename retries deterministically after pinned reader closes handle", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retry-replace")
+		path := filepath.Join(dir, "state.json")
+		temp := filepath.Join(dir, ".state.json.next.tmp")
+		if err := WriteFile(path, []byte("initial"), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFile(temp, []byte("updated"), true); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := OpenRead(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reader.Close() })
+
+		retries := 0
+		err = publishReplaceWith(os.Rename, func(d time.Duration) {
+			retries++
+			if d != windowsRenameRetryWait*time.Duration(retries) {
+				t.Errorf("retry %d backoff = %v, want %v", retries, d, windowsRenameRetryWait*time.Duration(retries))
+			}
+			_ = reader.Close()
+		}, temp, path)
+		if err != nil || retries != 1 {
+			t.Fatalf("publishReplaceWith(os.Rename) = (%v, retries=%d), want (nil, 1)", err, retries)
+		}
+		if got, err := ReadFile(path, 0); err != nil || string(got) != "updated" {
+			t.Fatalf("ReadFile = (%q, %v), want updated", got, err)
+		}
+	})
 }

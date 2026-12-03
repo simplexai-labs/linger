@@ -113,12 +113,22 @@ func FilterDialAddrs(ips []netip.Addr, requirePrivate bool) ([]netip.Addr, error
 
 // DialContext returns a net.Dialer.DialContext wrapper that resolves hostnames
 // and enforces ValidateDialAddr / FilterDialAddrs at connect time to prevent
-// DNS rebinding and SSRF.
+// DNS rebinding and SSRF. Validated IPv4 addresses are tried before IPv6 so
+// IPv4-only local servers (such as localhost on Windows) do not stall waiting
+// on ::1 first.
 func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Context, network, address string) (net.Conn, error) {
 	dialer := &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
 	}
+	return dialContextWith(requirePrivate, net.DefaultResolver.LookupNetIP, dialer.DialContext)
+}
+
+func dialContextWith(
+	requirePrivate bool,
+	lookupFn func(ctx context.Context, network, host string) ([]netip.Addr, error),
+	dialFn func(ctx context.Context, network, address string) (net.Conn, error),
+) func(ctx context.Context, network, address string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -128,9 +138,9 @@ func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Co
 			if err := ValidateDialAddr(ip, requirePrivate); err != nil {
 				return nil, err
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			return dialFn(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		ips, err := lookupFn(ctx, "ip", host)
 		if err != nil {
 			return nil, err
 		}
@@ -142,8 +152,8 @@ func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Co
 			return nil, err
 		}
 		var lastErr error
-		for _, ip := range allowed {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		for _, ip := range orderIPv4First(allowed) {
+			conn, dialErr := dialFn(ctx, network, net.JoinHostPort(ip.String(), port))
 			if dialErr == nil {
 				return conn, nil
 			}
@@ -151,6 +161,21 @@ func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Co
 		}
 		return nil, lastErr
 	}
+}
+
+func orderIPv4First(addrs []netip.Addr) []netip.Addr {
+	ordered := make([]netip.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		if ip := addr.Unmap(); ip.Is4() {
+			ordered = append(ordered, ip)
+		}
+	}
+	for _, addr := range addrs {
+		if ip := addr.Unmap(); !ip.Is4() {
+			ordered = append(ordered, ip)
+		}
+	}
+	return ordered
 }
 
 // NewHTTPClient builds an outbound HTTP client with redirects disabled,

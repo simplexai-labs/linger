@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 // The test binary doubles as a fake Pi when piFakeEnv is set. It is
@@ -756,6 +758,7 @@ func piFakePrefixWarmup(mode string, args []string) int {
 		mcpConfigPath := os.Getenv(piMCPConfigEnvKey)
 		var mcpConfig string
 		var mcpConfigMode uint32
+		var mcpConfigPrivateErr string
 		if mcpConfigPath != "" {
 			if data, err := os.ReadFile(mcpConfigPath); err == nil {
 				mcpConfig = string(data)
@@ -763,15 +766,19 @@ func piFakePrefixWarmup(mode string, args []string) int {
 			if info, err := os.Lstat(mcpConfigPath); err == nil {
 				mcpConfigMode = uint32(info.Mode().Perm())
 			}
+			if err := privatefs.CheckPath(mcpConfigPath, "file", true); err != nil {
+				mcpConfigPrivateErr = err.Error()
+			}
 		}
 		encoded, _ := json.Marshal(map[string]any{
-			"prompt":              prompt,
-			"strata_pin":          os.Getenv(piStrataPinEnvKey),
-			"node_path":           os.Getenv(piNodePathKey),
-			"inherited_node_path": os.Getenv(piInheritedNodePathKey),
-			"mcp_config_path":     mcpConfigPath,
-			"mcp_config":          mcpConfig,
-			"mcp_config_mode":     mcpConfigMode,
+			"prompt":                 prompt,
+			"strata_pin":             os.Getenv(piStrataPinEnvKey),
+			"node_path":              os.Getenv(piNodePathKey),
+			"inherited_node_path":    os.Getenv(piInheritedNodePathKey),
+			"mcp_config_path":        mcpConfigPath,
+			"mcp_config":             mcpConfig,
+			"mcp_config_mode":        mcpConfigMode,
+			"mcp_config_private_err": mcpConfigPrivateErr,
 		})
 		_ = os.WriteFile(path, encoded, 0o600)
 	}

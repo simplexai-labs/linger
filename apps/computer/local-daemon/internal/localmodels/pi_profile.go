@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -19,16 +18,15 @@ import (
 )
 
 const (
-	byokPiProviderID       = "localmodels-byok"
-	localPiProviderPrefix  = "localmodels-lib-"
-	legacyLocalPiPrefix    = "localmodels-library/"
-	defaultDirectAPIKey    = "localmodels-direct"
-	defaultLocalContext    = uint64(65536)
-	maxLocalAPIKeyBytes    = 64 << 10
-	piFileLockRetries      = 40
-	piFileLockRetryGap     = 25 * time.Millisecond
-	piFileLockStaleAge     = 30 * time.Second
-	windowsRenameRetryWait = 25 * time.Millisecond
+	byokPiProviderID      = "localmodels-byok"
+	localPiProviderPrefix = "localmodels-lib-"
+	legacyLocalPiPrefix   = "localmodels-library/"
+	defaultDirectAPIKey   = "localmodels-direct"
+	defaultLocalContext   = uint64(65536)
+	maxLocalAPIKeyBytes   = 64 << 10
+	piFileLockRetries     = 40
+	piFileLockRetryGap    = 25 * time.Millisecond
+	piFileLockStaleAge    = 30 * time.Second
 )
 
 // NormalizeLocalPiModel strips the legacy Bifrost "localmodels-library/" prefix
@@ -184,10 +182,10 @@ func acquirePiFileLock(targetPath string) (func(), error) {
 }
 
 // writePrivateJSON atomically publishes owner-only JSON via privatefs (0600 on
-// POSIX, protected owner-only DACL on Windows, with fsync). Existing files
-// owned by the current user with looser permissions (such as settings.json
-// written by Pi with 0644 or inherited Windows ACLs) are tightened before
-// replacement, and transient Windows rename sharing violations are retried.
+// POSIX, protected owner-only DACL and bounded rename retries on Windows, with
+// fsync). Existing files owned by the current user with looser permissions
+// (such as settings.json written by Pi with 0644 or inherited Windows ACLs) are
+// tightened before replacement.
 func writePrivateJSON(path string, value any) error {
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -200,21 +198,7 @@ func writePrivateJSON(path string, value any) error {
 	if err := privatefs.ProtectFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	var writeErr error
-	attempts := 1
-	if runtime.GOOS == "windows" {
-		attempts = 8
-	}
-	for i := 0; i < attempts; i++ {
-		writeErr = privatefs.WriteFile(path, encoded, false)
-		if writeErr == nil {
-			return nil
-		}
-		if i+1 < attempts {
-			time.Sleep(windowsRenameRetryWait * time.Duration(i+1))
-		}
-	}
-	return writeErr
+	return privatefs.WriteFile(path, encoded, false)
 }
 
 func readManagedPiModels(piDir string) map[string]piProviderEntry {

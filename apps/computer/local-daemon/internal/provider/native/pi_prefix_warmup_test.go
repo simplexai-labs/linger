@@ -106,13 +106,14 @@ func TestWarmupPiPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			var record struct {
-				StrataPin         string `json:"strata_pin"`
-				NodePath          string `json:"node_path"`
-				InheritedNodePath string `json:"inherited_node_path"`
-				Prompt            string `json:"prompt"`
-				MCPConfigPath     string `json:"mcp_config_path"`
-				MCPConfig         string `json:"mcp_config"`
-				MCPConfigMode     uint32 `json:"mcp_config_mode"`
+				StrataPin           string `json:"strata_pin"`
+				NodePath            string `json:"node_path"`
+				InheritedNodePath   string `json:"inherited_node_path"`
+				Prompt              string `json:"prompt"`
+				MCPConfigPath       string `json:"mcp_config_path"`
+				MCPConfig           string `json:"mcp_config"`
+				MCPConfigMode       uint32 `json:"mcp_config_mode"`
+				MCPConfigPrivateErr string `json:"mcp_config_private_err"`
 			}
 			if err := json.Unmarshal(rawRecord, &record); err != nil {
 				t.Fatal(err)
@@ -140,7 +141,10 @@ func TestWarmupPiPrefix(t *testing.T) {
 				if record.MCPConfig != string(tc.mcpConfig) {
 					t.Fatalf("written MCP config = %q, want %q", record.MCPConfig, tc.mcpConfig)
 				}
-				if record.MCPConfigMode != 0o600 {
+				if record.MCPConfigPrivateErr != "" {
+					t.Fatalf("MCP config privatefs check failed: %s", record.MCPConfigPrivateErr)
+				}
+				if runtime.GOOS != "windows" && record.MCPConfigMode != 0o600 {
 					t.Fatalf("MCP config mode = %#o, want 0o600", record.MCPConfigMode)
 				}
 				if _, err := os.Stat(wantPath); !os.IsNotExist(err) {

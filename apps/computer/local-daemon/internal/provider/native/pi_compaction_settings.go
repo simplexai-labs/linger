@@ -144,16 +144,23 @@ func IsManagedPiAgentDir(agentDir string, stateDirs ...string) bool {
 	return piHasManagedAgentLayout(canonical, allowedRoots)
 }
 
-func piManagedAllowedRoots(stateDirs []string) map[string]struct{} {
-	roots := make(map[string]struct{}, len(stateDirs)*4)
+func piPathEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func piManagedAllowedRoots(stateDirs []string) []string {
+	roots := make([]string, 0, len(stateDirs)*4)
 	addRoot := func(dir string) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			return
 		}
 		clean := filepath.Clean(dir)
-		roots[clean] = struct{}{}
+		roots = append(roots, clean)
 		if canonical, err := piCanonicalPath(clean); err == nil {
-			roots[canonical] = struct{}{}
+			roots = append(roots, canonical)
 		}
 	}
 	for _, stateDir := range stateDirs {
@@ -163,32 +170,38 @@ func piManagedAllowedRoots(stateDirs []string) map[string]struct{} {
 		}
 		cleanState := filepath.Clean(trimmed)
 		addRoot(cleanState)
-		if filepath.Base(cleanState) == "state" {
+		if piPathEqual(filepath.Base(cleanState), "state") {
 			addRoot(filepath.Join(filepath.Dir(cleanState), "tools"))
 		}
 	}
 	return roots
 }
 
-func piHasManagedAgentLayout(dir string, allowedRoots map[string]struct{}) bool {
+func piHasManagedAgentLayout(dir string, allowedRoots []string) bool {
 	if dir == "" || !filepath.IsAbs(dir) || len(allowedRoots) == 0 {
 		return false
 	}
-	if filepath.Base(dir) != "agent" {
+	if !piPathEqual(filepath.Base(dir), "agent") {
 		return false
 	}
 	piDir := filepath.Dir(dir)
-	if filepath.Base(piDir) != ".pi" {
+	if !piPathEqual(filepath.Base(piDir), ".pi") {
 		return false
 	}
 	profileDir := filepath.Dir(piDir)
 	profileBase := filepath.Base(profileDir)
-	if profileBase != "pi-home" && profileBase != "gateway-home" && profileBase != "byok-home" {
+	if !piPathEqual(profileBase, "pi-home") &&
+		!piPathEqual(profileBase, "gateway-home") &&
+		!piPathEqual(profileBase, "byok-home") {
 		return false
 	}
 	parentDir := filepath.Dir(profileDir)
-	_, ok := allowedRoots[parentDir]
-	return ok
+	for _, root := range allowedRoots {
+		if piPathEqual(parentDir, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func piCanonicalPath(path string) (string, error) {
@@ -325,7 +338,7 @@ func SyncPiCompactionModelOverrides(agentDir string, modelContextWindows map[str
 		return err
 	}
 	encoded = append(encoded, '\n')
-	return piWriteFileAtomic0600(settingsPath, encoded)
+	return piWritePrivate(settingsPath, encoded)
 }
 
 func piSettingsOverridesUpToDate(settingsPath string, updates map[string]int) bool {
@@ -456,42 +469,6 @@ func piJSONIntEquals(value any, want int) bool {
 	default:
 		return false
 	}
-}
-
-func piWriteFileAtomic0600(targetPath string, content []byte) error {
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".settings-*.json.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(tmpPath, 0o600); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }
 
 // piLoadCompactionSettings snapshots Pi's global compaction settings from

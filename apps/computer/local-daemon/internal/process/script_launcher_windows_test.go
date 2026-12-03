@@ -5,6 +5,7 @@ package process
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,5 +253,29 @@ func TestBatchLauncherDoesNotExpandMetacharacterArguments(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result.Args, args) {
 		t.Fatalf("argv=%q want=%q", result.Args, args)
+	}
+}
+
+func TestIsWindowsExecutableModeAcceptsMSIXAppAlias(t *testing.T) {
+	for _, tc := range []struct {
+		mode fs.FileMode
+		want bool
+	}{
+		{0o555, true},
+		{fs.ModeIrregular | 0o555, true},
+		{fs.ModeDir | 0o755, false},
+		{fs.ModeDir | fs.ModeIrregular, false},
+		{fs.ModeNamedPipe, false},
+		{fs.ModeSymlink, false},
+	} {
+		if got := isWindowsExecutableMode(tc.mode); got != tc.want {
+			t.Fatalf("isWindowsExecutableMode(%v) = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+	if pwsh, err := exec.LookPath("pwsh.exe"); err == nil {
+		got, err := lookPath("pwsh.exe", []string{"PATH=" + filepath.Dir(pwsh)})
+		if err != nil || !strings.EqualFold(filepath.Clean(got), filepath.Clean(pwsh)) {
+			t.Fatalf("lookPath(pwsh.exe) = (%q, %v), want %q", got, err, pwsh)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,6 +202,13 @@ func environmentValue(environment []string, name string) string {
 	}
 	return ""
 }
+
+// isWindowsExecutableMode accepts regular files and Windows Store/MSIX App
+// Execution Aliases (IO_REPARSE_TAG_APPEXECLINK -> fs.ModeIrregular).
+func isWindowsExecutableMode(mode fs.FileMode) bool {
+	return !mode.IsDir() && (mode.Type() == 0 || mode.Type() == fs.ModeIrregular)
+}
+
 func lookPath(name string, environment []string) (string, error) {
 	if environment == nil {
 		return exec.LookPath(name)
@@ -210,7 +218,7 @@ func lookPath(name string, environment []string) (string, error) {
 			continue
 		}
 		candidate := filepath.Join(directory, name)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Stat(candidate); err == nil && isWindowsExecutableMode(info.Mode()) {
 			return candidate, nil
 		}
 	}

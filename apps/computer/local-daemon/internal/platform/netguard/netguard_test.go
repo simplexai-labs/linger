@@ -1,9 +1,13 @@
 package netguard
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestClassifyHostBlocksMetadataAndDisallowedIPs(t *testing.T) {
@@ -53,5 +57,89 @@ func TestFilterDialAddrsHandlesDualStackAndPlainHTTP(t *testing.T) {
 	}
 	if _, err := FilterDialAddrs([]netip.Addr{netip.MustParseAddr("100.100.100.200")}, false); !errors.Is(err, ErrDisallowedIP) {
 		t.Fatalf("Alibaba IMDS = %v, want ErrDisallowedIP", err)
+	}
+}
+
+func TestOrderIPv4FirstPreservesRelativeOrder(t *testing.T) {
+	got := orderIPv4First([]netip.Addr{
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("::ffff:192.168.1.2"),
+		netip.MustParseAddr("2001:db8::2"),
+	})
+	want := []netip.Addr{
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("192.168.1.2"),
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("2001:db8::2"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("orderIPv4First = %v, want %v", got, want)
+	}
+}
+
+func TestDialContextOrdersIPv4FirstAndPreservesGuards(t *testing.T) {
+	lookup := func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{
+			netip.MustParseAddr("169.254.169.254"),
+			netip.MustParseAddr("fe80::1"),
+			netip.MustParseAddr("::1"),
+			netip.MustParseAddr("127.0.0.1"),
+		}, nil
+	}
+
+	var dialed []string
+	dial := dialContextWith(true, lookup, func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = append(dialed, address)
+		if address == "127.0.0.1:8080" {
+			return nil, errors.New("v4 refused")
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	})
+	conn, err := dial(t.Context(), "tcp", "localhost:8080")
+	if err != nil {
+		t.Fatalf("dial(localhost) error = %v", err)
+	}
+	_ = conn.Close()
+	if want := []string{"127.0.0.1:8080", "[::1]:8080"}; !slices.Equal(dialed, want) {
+		t.Fatalf("dial order = %v, want %v (disallowed IPs must be filtered and IPv4 tried first)", dialed, want)
+	}
+
+	publicDialed := false
+	blocked := dialContextWith(
+		true,
+		func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		func(_ context.Context, _, _ string) (net.Conn, error) {
+			publicDialed = true
+			return nil, errors.New("should not dial")
+		},
+	)
+	if _, err := blocked(t.Context(), "tcp", "example.com:80"); !errors.Is(err, ErrPlainHTTPPublic) || publicDialed {
+		t.Fatalf("blocked public dial = (err=%v, dialed=%v), want (ErrPlainHTTPPublic, false)", err, publicDialed)
+	}
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	realConn, err := DialContext(true, 5*time.Second)(t.Context(), "tcp", net.JoinHostPort("localhost", port))
+	if err != nil {
+		t.Fatalf("DialContext(localhost:%s) failed: %v", port, err)
+	}
+	_ = realConn.Close()
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("DialContext(localhost:%s) took %v, expected immediate IPv4 loopback connect", port, elapsed)
 	}
 }

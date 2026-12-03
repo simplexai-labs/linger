@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/finalpath"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -95,6 +97,8 @@ var stripManagedOverlayEnvKeys = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI
 
 var managedProfileHomes = []string{"pi-home", "byok-home", "gateway-home"}
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // ReadOverlay reads the persisted model-source.json from stateDir, returning
 // nil when absent or invalid so callers preserve existing behavior. Only
 // PI_CODING_AGENT_DIR is loaded into Environment; legacy CODEX_HOME and
@@ -107,6 +111,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 	if err != nil {
 		return nil
 	}
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	var doc storedModelSourceFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil
@@ -133,7 +138,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 	needsCleanup := strings.TrimSpace(doc.Environment["CODEX_HOME"]) != "" ||
 		strings.TrimSpace(doc.Environment["CLAUDE_CONFIG_DIR"]) != ""
 	if doc.Mode == "local" || doc.Mode == "byok" {
-		if doc.Runtime != "pi" || env["PI_CODING_AGENT_DIR"] != ManagedPiDir(stateDir) {
+		if doc.Runtime != "pi" || !sameCleanPath(env["PI_CODING_AGENT_DIR"], ManagedPiDir(stateDir)) {
 			needsCleanup = true
 		}
 		if doc.Mode == "local" && gatewayURL != "" {
@@ -385,8 +390,11 @@ func OverlayRuntimePaths(configured map[string]string, stateDir string) map[stri
 // ResolveRuntimePathsWithBundled separates explicit configured Runtime paths
 // from harness-managed Pi paths. Harness-managed Pi installs stay in Managed
 // (checked after user PATH and before BundledPaths) and are included only when
-// their version directory is strictly newer than a valid bundledPiVersion.
-func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bundledPiVersion string) RuntimePathLayers {
+// their version directory is strictly newer than a valid bundledPiVersion. Any
+// configured or overlay Pi path matching bundledPiPaths or the bundled-pi
+// wrapper directory is treated as non-explicit so bundled Pi stays behind user
+// PATH.
+func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bundledPiVersion string, bundledPiPaths ...string) RuntimePathLayers {
 	configuredOut := maps.Clone(configured)
 	if configuredOut == nil {
 		configuredOut = make(map[string]string)
@@ -398,6 +406,17 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 		bundledPiRoot = filepath.Join(filepath.Dir(filepath.Dir(filepath.Clean(stateDir))), "bundled-pi")
 	}
 	bundledPiValid := bundledPiVersion != "" && parseVersionName(bundledPiVersion).isVersion
+	isBundledPi := func(exe string) bool {
+		if bundledPiRoot != "" && bundledPiValid && pathWithin(bundledPiRoot, exe) {
+			return true
+		}
+		for _, bundledPath := range bundledPiPaths {
+			if sameResolvedPath(exe, bundledPath) {
+				return true
+			}
+		}
+		return false
+	}
 
 	if exe := configuredOut["pi"]; exe != "" {
 		if harness != "" && pathWithin(harness, exe) {
@@ -405,7 +424,7 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 			if !isSupersededHarnessPiPath(exe, harness, bundledPiVersion) && isExecutableFile(exe) {
 				managedOut["pi"] = exe
 			}
-		} else if bundledPiRoot != "" && bundledPiValid && pathWithin(bundledPiRoot, exe) {
+		} else if isBundledPi(exe) {
 			delete(configuredOut, "pi")
 		}
 	}
@@ -419,7 +438,7 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 					}
 					continue
 				}
-				if bundledPiRoot != "" && bundledPiValid && pathWithin(bundledPiRoot, exe) {
+				if isBundledPi(exe) {
 					continue
 				}
 				if !isExecutableFile(configuredOut["pi"]) && isExecutableFile(exe) {
@@ -448,6 +467,31 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 	}
 
 	return RuntimePathLayers{Configured: configuredOut, Managed: managedOut}
+}
+
+func sameCleanPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	cleanA, cleanB := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(cleanA, cleanB)
+	}
+	return cleanA == cleanB
+}
+
+func sameResolvedPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if sameCleanPath(a, b) {
+		return true
+	}
+	resolvedA, errA := finalpath.Resolve(a)
+	resolvedB, errB := finalpath.Resolve(b)
+	return errA == nil && errB == nil && sameCleanPath(resolvedA, resolvedB)
 }
 
 // FilterManagedPiPath drops a harness-managed Pi executable when a valid
@@ -495,10 +539,18 @@ func isExecutableFile(candidate string) bool {
 		return false
 	}
 	info, err := os.Stat(candidate)
-	if err != nil || !info.Mode().IsRegular() {
+	return err == nil && isExecutableMode(info.Mode())
+}
+
+func isExecutableMode(mode fs.FileMode) bool {
+	if mode.IsDir() {
 		return false
 	}
-	return runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0
+	if runtime.GOOS == "windows" {
+		// Windows Store/MSIX App Execution Aliases report fs.ModeIrregular.
+		return mode.Type() == 0 || mode.Type() == fs.ModeIrregular
+	}
+	return mode.IsRegular() && mode.Perm()&0o111 != 0
 }
 
 func harnessExecutableInDir(dir, rt string) string {

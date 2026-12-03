@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1357,5 +1358,88 @@ func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
 	}
 	if got := ms.ManagedPiDirFor("localmodels-lib-qwen3-4b/Qwen3-4B"); got != "" {
 		t.Fatalf("ManagedPiDirFor(local) on ModelSource = %q, want empty", got)
+	}
+}
+
+func TestIsExecutableModeAcceptsMSIXAliasOnWindows(t *testing.T) {
+	isWin := runtime.GOOS == "windows"
+	for _, tc := range []struct {
+		mode fs.FileMode
+		want bool
+	}{
+		{0o755, true},
+		{0o644, isWin},
+		{fs.ModeIrregular | 0o555, isWin},
+		{fs.ModeDir | 0o755, false},
+		{fs.ModeDir | fs.ModeIrregular, false},
+		{fs.ModeNamedPipe, false},
+	} {
+		if got := isExecutableMode(tc.mode); got != tc.want {
+			t.Fatalf("isExecutableMode(%v) = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestResolveRuntimePathsWithBundledDropsConfiguredBundledPi(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	piName := executableNames("pi")[0]
+	bundledPi := writeTestExecutable(t, filepath.Join(t.TempDir(), "computer-tools", "bin", piName))
+	explicitUserPi := writeTestExecutable(t, filepath.Join(t.TempDir(), "user-bin", piName))
+
+	candidates := []string{bundledPi, filepath.Join(filepath.Dir(bundledPi), ".", piName)}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, strings.ToLower(bundledPi), strings.ToUpper(bundledPi))
+	}
+	for _, candidate := range candidates {
+		if got := ResolveRuntimePathsWithBundled(map[string]string{"pi": candidate}, stateDir, "1.5.2", bundledPi); got.Configured["pi"] != "" || got.Managed["pi"] != "" {
+			t.Fatalf("configured bundled pi %q was not dropped: %+v", candidate, got)
+		}
+	}
+
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema": modelSourceSchema, "mode": "local", "runtime": "pi",
+		"runtime_paths": map[string]string{"pi": bundledPi},
+	})
+	if got := ResolveRuntimePathsWithBundled(nil, stateDir, "1.5.2", bundledPi); got.Configured["pi"] != "" || got.Managed["pi"] != "" {
+		t.Fatalf("overlay bundled pi was not dropped: %+v", got)
+	}
+	if got := ResolveRuntimePathsWithBundled(map[string]string{"pi": explicitUserPi}, stateDir, "1.5.2", bundledPi); got.Configured["pi"] != explicitUserPi {
+		t.Fatalf("explicit user pi = %q, want %q", got.Configured["pi"], explicitUserPi)
+	}
+}
+
+func TestReadOverlayToleratesUTF8BOMAndPlatformCasing(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	if runtime.GOOS == "windows" {
+		piDir = strings.ToLower(piDir)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"schema": modelSourceSchema, "mode": "byok", "runtime": "pi",
+		"runtime_model": "localmodels-byok/gpt-4o", "model_label": "gpt-4o",
+		"environment": map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "model-source.json"), append(append([]byte{}, utf8BOM...), payload...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	overlay := ReadOverlay(stateDir)
+	if overlay == nil || overlay.Mode != "byok" || overlay.Runtime != "pi" || overlay.RuntimeModel != "localmodels-byok/gpt-4o" || overlay.NeedsCleanup {
+		t.Fatalf("ReadOverlay(BOM) = %+v, want clean byok/pi overlay", overlay)
+	}
+	if runtime.GOOS != "windows" && sameCleanPath(piDir, strings.ToUpper(piDir)) {
+		t.Fatalf("sameCleanPath matched differing case on %s", runtime.GOOS)
+	}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, JobDirectory: t.TempDir()})
+	defer ms.Close()
+	status, err := ms.Status(t.Context())
+	if err != nil || status.Mode != "byok" || status.Runtime != "pi" || status.RuntimeModel != "localmodels-byok/gpt-4o" {
+		t.Fatalf("ModelSource.Status(BOM) = (%+v, %v), want byok/pi", status, err)
 	}
 }

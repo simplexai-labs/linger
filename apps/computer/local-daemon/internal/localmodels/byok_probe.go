@@ -232,6 +232,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	if err != nil {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	var doc struct {
 		Schema        string `json:"schema"`
 		Protocol      string `json:"protocol"`

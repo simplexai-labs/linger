@@ -938,10 +938,45 @@ func TestRuntimeCredentialFilesIncludesAntigravity(t *testing.T) {
 	if winFiles["antigravity"] != wantWin {
 		t.Fatalf("antigravity USERPROFILE credential file = %q, want %q", winFiles["antigravity"], wantWin)
 	}
+	if want := filepath.Join(userProfile, ".codex", "auth.json"); winFiles["codex"] != want {
+		t.Fatalf("codex USERPROFILE credential file = %q, want %q", winFiles["codex"], want)
+	}
+	if want := filepath.Join(userProfile, ".claude", ".credentials.json"); winFiles["claude"] != want {
+		t.Fatalf("claude USERPROFILE credential file = %q, want %q", winFiles["claude"], want)
+	}
 
 	emptyFiles := runtimeCredentialFiles(map[string]string{})
 	if _, ok := emptyFiles["antigravity"]; ok {
 		t.Fatalf("unexpected antigravity credential file when home is empty: %+v", emptyFiles)
+	}
+}
+
+func TestDaemonDiscoveryPathsTreatsBundledPiAsNonExplicit(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
+	piName := "pi"
+	if runtime.GOOS == "windows" {
+		piName = "pi.exe"
+	}
+	bundledPi := filepath.Join(t.TempDir(), "computer-tools", "bin", piName)
+	for _, dir := range []string{stateDir, filepath.Dir(bundledPi)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(bundledPi, []byte("pi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configuredPi := bundledPi
+	if runtime.GOOS == "windows" {
+		configuredPi = strings.ToLower(bundledPi)
+	}
+	configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(
+		map[string]string{"pi": configuredPi},
+		stateDir,
+		&localtools.Installation{PiEntry: bundledPi, PiVersion: "1.5.2"},
+	)
+	if configuredPaths["pi"] != "" || managedPaths["pi"] != "" || bundledPaths["pi"] != bundledPi {
+		t.Fatalf("daemonDiscoveryPaths = (%+v, %+v, %+v), want bundled Pi only in bundledPaths", configuredPaths, managedPaths, bundledPaths)
 	}
 }
 
