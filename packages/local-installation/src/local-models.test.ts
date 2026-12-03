@@ -56,6 +56,7 @@ interface FakeModelRow {
   fits_now?: boolean;
   availability?: { downloadable: boolean; reason?: { code: string } };
   license?: string;
+  origin?: string;
   error?: {
     code?: string;
     detail?: string;
@@ -88,6 +89,7 @@ function libraryStatusOutput(
       recommended: m.recommended ?? false,
       fits_now: m.fits_now ?? true,
       availability: m.availability ?? { downloadable: true },
+      ...(m.origin ? { origin: m.origin } : {}),
       ...(m.license ? { license: m.license } : {}),
       ...(m.error ? { error: m.error } : {}),
     })),
@@ -1743,6 +1745,49 @@ test("restoreLocalModels skips unload and load for retired INVALID_STATE failed 
   expect(outcome?.state).toBe("failed");
   expect(outcome?.details).toMatchObject({ code: "INVALID_STATE" });
   expect(outcome?.message).toContain("Model is retired and must be removed.");
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
+    ["library", "status"],
+  ]);
+});
+
+test("restoreLocalModels never auto-loads idle or custom-origin models on desktop resume", async () => {
+  const customId = "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M";
+  const customPiModel = `localmodels-library/${customId}`;
+  const f = await fixture([
+    {
+      id: customId,
+      origin: "custom",
+      state: "idle",
+      pi_model: customPiModel,
+    },
+    {
+      id: "Qwen3-4B:Q4_K_M",
+      origin: "curated",
+      state: "idle",
+      pi_model: "localmodels-library/Qwen3-4B:Q4_K_M",
+    },
+  ]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: customPiModel,
+      model_label: "Qwen2.5 7B",
+      gateway_url: null,
+      environment: {
+        PI_CODING_AGENT_DIR: path.join(stateDir, "pi-home", ".pi", "agent"),
+      },
+    }),
+  );
+  const outcome = await restoreLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  expect(outcome).toBeUndefined();
   expect(f.call.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
     ["library", "status"],
   ]);

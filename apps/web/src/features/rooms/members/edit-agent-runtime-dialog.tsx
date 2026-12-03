@@ -23,6 +23,7 @@ import {
   type PiLocalModelsState,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
+import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
@@ -53,6 +54,7 @@ import {
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
 import {
+  customLocalModelIds,
   normalizeLocalPiModel,
   reasoningEffortLabel,
 } from "./use-agent-model-selection";
@@ -124,6 +126,7 @@ export function EditAgentRuntimeDialog({
     selection.runtimeType === "pi"
       ? standbyPiModelIds(localModels.data)
       : undefined;
+  const customModelIds = customLocalModelIds(localModels.data);
   const unavailableModelLabel =
     (localModels.data?.available
       ? localModels.data.models.find(
@@ -300,16 +303,24 @@ export function EditAgentRuntimeDialog({
               </SelectItem>
             ) : null}
             {selection.modelOptions.map((item) => {
-              const isStandby = Boolean(
-                standbyModels?.has(normalizeLocalPiModel(item.id)),
-              );
+              const normalizedId = normalizeLocalPiModel(item.id);
+              const isStandby = Boolean(standbyModels?.has(normalizedId));
+              const isCustom = customModelIds.has(normalizedId);
+              const status =
+                isCustom || isStandby ? (
+                  <span className="inline-flex items-center gap-1">
+                    {isCustom ? (
+                      <span className="rounded-sm border border-border bg-muted px-1 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+                        {t(customModelsMessages.customModelBadge)}
+                      </span>
+                    ) : null}
+                    {isStandby ? <ModelStandbyBadge /> : null}
+                  </span>
+                ) : undefined;
               return (
                 <SelectItem key={item.id} value={item.id}>
-                  {isStandby ? (
-                    <ChoiceLabel
-                      name={item.label}
-                      status={<ModelStandbyBadge />}
-                    />
+                  {status ? (
+                    <ChoiceLabel name={item.label} status={status} />
                   ) : (
                     item.label
                   )}

@@ -130,6 +130,7 @@ const (
 	CommandCapabilityLocalTtsAction     = wire.TypeExecute + ":" + wire.KindLocalTtsAction
 	CommandCapabilityLocalTtsSynthesize = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
 	CommandCapabilityLocalTtsStream     = wire.TypeExecute + ":" + wire.KindLocalTtsStream
+	CommandCapabilityLocalModelsCustom  = wire.TypeExecute + ":" + wire.KindLocalModelsCustom
 	CommandCapabilityModelSource        = wire.TypeExecute + ":" + wire.KindModelSource
 	CommandSessionCompact               = wire.TypeExecute + ":" + wire.KindSessionCompact
 	CommandModelInvoke                  = wire.TypeExecute + ":" + wire.KindModelInvoke
@@ -178,6 +179,8 @@ const (
 	EventCapabilityLocalTtsStreamChunk         = wire.TypeLocalTtsStreamChunk
 	EventCapabilityLocalTtsStreamSucceeded     = wire.TypeExecuted + ":" + wire.KindLocalTtsStream + ":" + wire.OutcomeSucceeded
 	EventCapabilityLocalTtsStreamFailed        = wire.TypeExecuted + ":" + wire.KindLocalTtsStream + ":" + wire.OutcomeFailed
+	EventCapabilityLocalModelsCustomSucceeded  = wire.TypeExecuted + ":" + wire.KindLocalModelsCustom + ":" + wire.OutcomeSucceeded
+	EventCapabilityLocalModelsCustomFailed     = wire.TypeExecuted + ":" + wire.KindLocalModelsCustom + ":" + wire.OutcomeFailed
 	EventCapabilityModelSourceSucceeded        = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityModelSourceFailed           = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeFailed
 	EventSessionCompacted                      = wire.TypeExecuted + ":" + wire.KindSessionCompact

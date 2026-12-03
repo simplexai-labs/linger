@@ -140,9 +140,10 @@ export function MakeRoomDialog({
   );
   const canSwitchOnLoad =
     Boolean(entry.model.pi_model) && affectedAssignable.length > 0;
-  // Older Computers (< 0.66.0) reject `force` and never report
+  // Older Computers (< 0.70.0) reject `force` and never report
   // `minimum_memory_bytes` or `can_force`, so pre-load unified fallback
-  // applies only when the snapshot carries admission-v2 metadata.
+  // applies only when the snapshot carries admission-v2 metadata or custom
+  // model metadata (Computer 0.75.0+).
   const supportsElasticAdmission =
     entry.model.minimum_memory_bytes !== undefined;
   const allowForceLoad =
@@ -153,8 +154,9 @@ export function MakeRoomDialog({
       entry.model.error?.can_force === true ||
       (check.canForce !== false &&
         entry.model.error?.can_force !== false &&
-        supportsElasticAdmission &&
-        unifiedFitsHardware));
+        (entry.model.custom?.accepted_risk === true ||
+          ((supportsElasticAdmission || entry.model.origin === "custom") &&
+            unifiedFitsHardware))));
   const switchAgentIds =
     canSwitchOnLoad && switchAgents
       ? affectedAssignable.map((agent) => agent.actorId)

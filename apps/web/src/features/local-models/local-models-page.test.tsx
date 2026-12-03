@@ -395,6 +395,50 @@ describe("LocalModelsPage", () => {
     expect(dialog).toHaveTextContent("412 GB");
   });
 
+  it("opens Details immediately from the header while on the Custom sub-tab", async () => {
+    const fixture = setup();
+    fixture.runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search",
+      () =>
+        Response.json({
+          arch: "x64",
+          format: "compatible",
+          hub: "all",
+          platform: "linux",
+          query: "",
+          results: [],
+          supported_formats: ["gguf"],
+          warnings: [],
+        }),
+    );
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Custom/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /Custom/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
+    expect(dialog).toBeVisible();
+    expect(dialog).toHaveTextContent("412 GB");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByRole("dialog", { name: "lab-118 details" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Official Curated/i }));
+    expect(
+      screen.queryByRole("dialog", { name: "lab-118 details" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows memory other apps use in a pool's bar", async () => {
     const shared = gpuPool(0, 24, [{ gb: 4, id: "small", name: "Small" }]);
     // Another process holds 15 GB of the card next to the model.

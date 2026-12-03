@@ -144,6 +144,7 @@ interface ObservedLibraryModel {
   downloadable: boolean;
   fitsNow: boolean;
   license?: string;
+  origin?: string;
 }
 
 interface ObservedFailedLibraryModel extends ObservedLibraryModel {
@@ -588,6 +589,9 @@ async function observeLibraryModels(
       fitsNow: entry.fits_now === true,
       ...(typeof entry.license === "string" && entry.license.trim()
         ? { license: entry.license.trim() }
+        : {}),
+      ...(typeof entry.origin === "string" && entry.origin.trim()
+        ? { origin: entry.origin.trim() }
         : {}),
     };
     allModels.push(model);
@@ -1521,6 +1525,7 @@ async function restoreLibraryModelsUnderLock(
       }
       return { handled: false, restoredIds: [] };
     }
+    if (target.origin === "custom") return { handled: true, restoredIds: [] };
     targetIds = [target.id];
   }
 
@@ -1564,6 +1569,10 @@ async function restoreLibraryModelsUnderLock(
     const failed = idle ? undefined : failedById.get(modelId);
     if (!idle && !failed) {
       // Model was removed from the library since the stop; drop it from pending.
+      await settlePending(modelId);
+      continue;
+    }
+    if ((idle ?? failed)?.origin === "custom") {
       await settlePending(modelId);
       continue;
     }

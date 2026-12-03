@@ -32,6 +32,7 @@ import {
 } from "@/features/local-computer/pi-runtime-setup-guidance";
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import { ServerConnection } from "@/features/local-computer/server-connection";
+import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -57,6 +58,7 @@ import {
   StatusDot,
 } from "./members/runtime-setting-rows";
 import {
+  customLocalModelIds,
   normalizeLocalPiModel,
   reasoningEffortLabel,
 } from "./members/use-agent-model-selection";
@@ -178,7 +180,7 @@ export function QuickCreateLocalAgentDialog({
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
     // The Runtime list words Pi's status from its local models, and the Pi
-    // Model picker marks downloaded unloaded models as Standby.
+    // Model picker marks downloaded unloaded models as Standby and custom models.
     enabled: Boolean(
       !setupOpen &&
       selectedComputerId &&
@@ -195,6 +197,7 @@ export function QuickCreateLocalAgentDialog({
     selectedRuntime?.type === "pi"
       ? standbyPiModelIds(localModels.data)
       : undefined;
+  const customModelIds = customLocalModelIds(localModels.data);
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -441,16 +444,24 @@ export function QuickCreateLocalAgentDialog({
                 >
                   {modelOptions.map((model) => {
                     const label = runtimeModelLabel(model, t);
-                    const isStandby = Boolean(
-                      standbyModels?.has(normalizeLocalPiModel(model.id)),
-                    );
+                    const normalizedId = normalizeLocalPiModel(model.id);
+                    const isStandby = Boolean(standbyModels?.has(normalizedId));
+                    const isCustom = customModelIds.has(normalizedId);
+                    const status =
+                      isCustom || isStandby ? (
+                        <span className="inline-flex items-center gap-1">
+                          {isCustom ? (
+                            <span className="rounded-sm border border-border bg-muted px-1 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+                              {t(customModelsMessages.customModelBadge)}
+                            </span>
+                          ) : null}
+                          {isStandby ? <ModelStandbyBadge /> : null}
+                        </span>
+                      ) : undefined;
                     return (
                       <SelectItem key={model.id} value={model.id}>
-                        {isStandby ? (
-                          <ChoiceLabel
-                            name={label}
-                            status={<ModelStandbyBadge />}
-                          />
+                        {status ? (
+                          <ChoiceLabel name={label} status={status} />
                         ) : (
                           label
                         )}

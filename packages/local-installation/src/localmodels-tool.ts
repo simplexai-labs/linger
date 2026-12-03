@@ -818,7 +818,7 @@ export function localmodelsResumeModelsFile(home: string): string {
   );
 }
 const RESUME_MODELS_SCHEMA = "linger.localmodels-resume/v1";
-const LIBRARY_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/;
+const LIBRARY_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
 /** Reports whether `id` is a valid localmodels library model identifier. */
 export function isLibraryModelId(id: unknown): id is string {
@@ -1644,6 +1644,9 @@ const STOPPED_DOWNLOAD_ERROR_CODES = new Set([
   "DOWNLOAD_FAILED",
   "NETWORK_UNAVAILABLE",
   "DISK_INSUFFICIENT",
+  "HUB_AUTH_REQUIRED",
+  "HUB_FORBIDDEN",
+  "HUB_UNREACHABLE",
 ]);
 
 const NON_RECOVERABLE_FAILED_ERROR_CODES = new Set([
