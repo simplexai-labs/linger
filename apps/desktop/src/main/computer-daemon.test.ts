@@ -90,11 +90,12 @@ const setup = (
     createEmbeddedDriver?: ComputerDaemonOptions["createEmbeddedDriver"];
     enrolled?: boolean;
     credential?: boolean;
-    env?: Promise<Record<string, string>>;
+    env?: Record<string, string> | Promise<Record<string, string>>;
     permissions?: ComputerDaemonOptions["permissions"];
     relaunch?: () => void;
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
+    resolveProxy?: ComputerDaemonOptions["resolveProxy"];
   } = {},
 ) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "computer-daemon-"));
@@ -151,6 +152,7 @@ const setup = (
     ...(options.devLocalmodels
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
+    ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
   });
   return { daemon, ctx, bus, config, children, credentials, directory, spawn };
 };
@@ -312,7 +314,9 @@ describe("ComputerDaemonModule", () => {
     });
     try {
       await daemon.start(ctx);
-      await vi.waitFor(() => expect(children).toHaveLength(1));
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
       const written = JSON.parse(readFileSync(children[0]!.configFile, "utf8"));
       expect(written.local_models).toEqual({
         python: devPython,
@@ -350,7 +354,9 @@ describe("ComputerDaemonModule", () => {
     });
     try {
       await daemon.start(ctx);
-      await vi.waitFor(() => expect(children).toHaveLength(1));
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
       const written = JSON.parse(readFileSync(children[0]!.configFile, "utf8"));
       expect(written.local_models).toEqual({
         python: devPython,
@@ -1166,6 +1172,78 @@ describe("ComputerDaemonModule Computer Use tracking", () => {
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual([]);
 
+    await daemon.stop();
+  });
+});
+
+describe("ComputerDaemonModule system proxy propagation", () => {
+  it("propagates resolved system proxy with loopback NO_PROXY while preserving user NO_PROXY", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890; DIRECT");
+    const { daemon, ctx, children } = setup({
+      env: {
+        HOME: "/Users/me",
+        no_proxy: "corp.internal,10.0.0.0/8",
+      },
+      resolveProxy,
+    });
+    await daemon.start(ctx);
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(resolveProxy).toHaveBeenCalledTimes(1);
+    expect(children[0]!.env).toEqual({
+      HOME: "/Users/me",
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      no_proxy: "corp.internal,10.0.0.0/8,localhost,127.0.0.1,::1",
+      [TOKEN_ENV]: TOKEN,
+    });
+    expect(ctx.log.info).toHaveBeenCalledWith(
+      "computer_daemon.system_proxy",
+      expect.objectContaining({ source: "system" }),
+    );
+    expect(JSON.stringify(vi.mocked(ctx.log.info).mock.calls)).not.toContain(
+      "7890",
+    );
+    await daemon.stop();
+  });
+
+  it("does not overwrite user-supplied HTTPS_PROXY and skips resolveProxy", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
+    const { daemon, ctx, children } = setup({
+      env: {
+        HOME: "/Users/me",
+        HTTPS_PROXY: "http://user-proxy.corp:8080",
+        NO_PROXY: "my.internal",
+      },
+      resolveProxy,
+    });
+    await daemon.start(ctx);
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(resolveProxy).not.toHaveBeenCalled();
+    expect(children[0]!.env).toEqual({
+      HOME: "/Users/me",
+      HTTPS_PROXY: "http://user-proxy.corp:8080",
+      NO_PROXY: "my.internal",
+      [TOKEN_ENV]: TOKEN,
+    });
+    await daemon.stop();
+  });
+
+  it("leaves proxy env unset when resolveProxy returns DIRECT", async () => {
+    const resolveProxy = vi.fn(async () => "DIRECT");
+    const { daemon, ctx, children } = setup({
+      env: { HOME: "/Users/me" },
+      resolveProxy,
+    });
+    await daemon.start(ctx);
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(children[0]!.env).toEqual({
+      HOME: "/Users/me",
+      [TOKEN_ENV]: TOKEN,
+    });
+    expect(ctx.log.info).toHaveBeenCalledWith(
+      "computer_daemon.system_proxy",
+      expect.objectContaining({ source: "none" }),
+    );
     await daemon.stop();
   });
 });

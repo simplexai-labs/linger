@@ -31,6 +31,11 @@ import {
   SYSTEM_PERMISSION_IDS,
   type SystemPermissions,
 } from "./system-permissions.js";
+import {
+  applyProcessProxyEnvironment,
+  resolveProcessProxyEnv,
+  type ResolvedProcessProxy,
+} from "./system-proxy.js";
 
 // The child process seam; tests use a fake child.
 export interface DaemonChild {
@@ -88,6 +93,9 @@ export interface ComputerDaemonOptions {
   // Development override pointing the daemon's localmodels runner at a local
   // llm-inference-lab checkout, even when connecting directly to `pnpm dev`.
   readonly devLocalmodels?: LocalmodelsComputerTool;
+  // Chromium's proxy resolver (session.resolveProxy), used when neither the
+  // inherited environment nor the login shell configures HTTPS_PROXY/HTTP_PROXY.
+  readonly resolveProxy?: (url: string) => Promise<string>;
 }
 
 // One desktop application currently controlled by an active Computer Use task.
@@ -298,6 +306,7 @@ export class ComputerDaemonModule implements Module {
   #cancelIdleRestart?: () => void;
   #restarting: Promise<void> = Promise.resolve();
   #env: Readonly<Record<string, string>> | undefined;
+  #systemProxy: ResolvedProcessProxy | undefined;
   #failure: string | undefined;
   // Consecutive launches that never reported a status.
   #startFailures = 0;
@@ -394,9 +403,16 @@ export class ComputerDaemonModule implements Module {
     config: DesktopConfig,
   ): Record<string, string> {
     const baseEnv = daemonEnvironment(env, config.runtimeEnvironment);
+    const envWithProxy = applyProcessProxyEnvironment(
+      baseEnv,
+      this.#systemProxy,
+    );
     const envWithDev = this.#options.devLocalmodels
-      ? applyDevLocalmodelsEnvironment(baseEnv, this.#options.devLocalmodels)
-      : baseEnv;
+      ? applyDevLocalmodelsEnvironment(
+          envWithProxy,
+          this.#options.devLocalmodels,
+        )
+      : envWithProxy;
     return {
       ...envWithDev,
       ...(this.#extraEnv ?? {}),
@@ -559,6 +575,26 @@ export class ComputerDaemonModule implements Module {
         this.#setConnection("disconnected");
         this.#setState("stopped");
         return;
+      }
+      if (this.#options.resolveProxy) {
+        const baseEnv = daemonEnvironment(this.#env, config.runtimeEnvironment);
+        const startedAt = Date.now();
+        const proxy = await resolveProcessProxyEnv(
+          baseEnv,
+          this.#options.resolveProxy,
+        );
+        if (
+          this.#stopping ||
+          this.#child ||
+          this.#driver ||
+          generation !== this.#launchGeneration
+        )
+          return;
+        this.#systemProxy = proxy;
+        ctx.log.info("computer_daemon.system_proxy", {
+          source: proxy.source,
+          ms: Date.now() - startedAt,
+        });
       }
       const env = this.#launchEnvironment(this.#env, config);
       if (this.#options.devLocalmodels) {

@@ -3,14 +3,24 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   SYSTEM_NO_PROXY_VARIABLE,
   SYSTEM_PROXY_VARIABLE,
+  applyProcessProxyEnvironment,
+  collectNoProxyEntries,
+  findEnvValue,
+  hasConfiguredProxy,
   httpProxyUrl,
   noProxyEntries,
   normalizeNoProxy,
   parseProxyUrl,
+  type ProcessProxyConfig,
 } from "@linger/local-installation/service-proxy";
+
+export { applyProcessProxyEnvironment };
 
 // The voice websocket the services open; a PAC script is evaluated for it.
 const SONIOX_URL = "wss://stt-rt.soniox.com/transcribe-websocket";
+// Generic HTTPS target for resolving an outbound OS proxy when no specific URL
+// is known yet (for example when launching the Computer daemon).
+const DEFAULT_PROCESS_PROXY_PROBE_URL = "https://api.openai.com";
 // A PAC, WPAD, or login-shell lookup can take seconds; startup never waits longer.
 const RESOLVE_TIMEOUT_MS = 1_500;
 
@@ -95,21 +105,37 @@ export interface SystemProxyOptions {
   readonly timeoutMs?: number;
   /** Maximum wait for `loginShellEnv` before falling back to Chromium. */
   readonly loginShellTimeoutMs?: number;
+  /** Target URL passed to Chromium's `resolveProxy`. */
+  readonly probeUrl?: string;
 }
 
-/**
- * The proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY` (and optional
- * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub and node-services.
- * Precedence: app environment (`process.env`) -> login shell HTTP(S) proxy ->
- * Chromium system proxy -> none.
- */
-export async function systemProxy(
-  env: NodeJS.ProcessEnv,
+export interface ResolvedProcessProxy extends ProcessProxyConfig {
+  /** Extra NO_PROXY entries collected from the login shell, merged at apply time. */
+  readonly extraNoProxy: readonly string[];
+  /** For the log only; never the address. */
+  readonly source: SystemProxy["source"];
+}
+
+interface AmbientProxyResolution {
+  readonly source: SystemProxy["source"];
+  readonly httpsProxy?: string;
+  readonly httpProxy?: string;
+  readonly shellNoProxy: readonly string[];
+}
+
+async function resolveAmbientProxy(
+  env: Readonly<Record<string, string | undefined>>,
   resolveProxy: ((url: string) => Promise<string>) | undefined,
-  options?: SystemProxyOptions,
-): Promise<SystemProxy> {
-  if (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim())
-    return { env: {}, source: "environment" };
+  options: SystemProxyOptions | undefined,
+  config: {
+    readonly explicitKeys: readonly string[];
+    readonly defaultProbeUrl: string;
+    readonly includeHttpProxy: boolean;
+  },
+): Promise<AmbientProxyResolution> {
+  if (hasConfiguredProxy(env, config.explicitKeys)) {
+    return { source: "environment", shellNoProxy: [] };
+  }
 
   const timeoutMs = options?.timeoutMs ?? RESOLVE_TIMEOUT_MS;
   const loginShellTimeoutMs = options?.loginShellTimeoutMs ?? timeoutMs;
@@ -123,41 +149,94 @@ export async function systemProxy(
     if (resolved.status === "resolved") shellEnv = resolved.value;
   }
 
-  const shellNoProxy =
-    normalizeNoProxy(shellEnv?.NO_PROXY) ??
-    normalizeNoProxy(shellEnv?.no_proxy);
-  const shellProxy =
-    httpProxyUrl(shellEnv?.HTTPS_PROXY) ?? httpProxyUrl(shellEnv?.https_proxy);
-  if (shellProxy) {
+  const shellNoProxy = [...new Set(collectNoProxyEntries(shellEnv))];
+  const shellHttpsProxy = httpProxyUrl(
+    findEnvValue(shellEnv, "HTTPS_PROXY")?.value,
+  );
+  const shellHttpProxy = config.includeHttpProxy
+    ? httpProxyUrl(findEnvValue(shellEnv, "HTTP_PROXY")?.value)
+    : undefined;
+  if (shellHttpsProxy || shellHttpProxy) {
     return {
-      env: {
-        [SYSTEM_PROXY_VARIABLE]: shellProxy,
-        ...(shellNoProxy ? { [SYSTEM_NO_PROXY_VARIABLE]: shellNoProxy } : {}),
-      },
       source: "login shell",
+      ...(shellHttpsProxy ? { httpsProxy: shellHttpsProxy } : {}),
+      ...(shellHttpProxy ? { httpProxy: shellHttpProxy } : {}),
+      shellNoProxy,
     };
   }
 
-  if (!resolveProxy) return { env: {}, source: "none" };
+  if (!resolveProxy) return { source: "none", shellNoProxy };
   let resolutionPromise: Promise<string>;
   try {
-    resolutionPromise = resolveProxy(SONIOX_URL);
+    resolutionPromise = resolveProxy(
+      options?.probeUrl ?? config.defaultProbeUrl,
+    );
   } catch {
-    return { env: {}, source: "unavailable" };
+    return { source: "unavailable", shellNoProxy };
   }
   const resolution = await awaitBounded(resolutionPromise, timeoutMs);
-  if (resolution.status !== "resolved")
-    return { env: {}, source: "unavailable" };
+  if (resolution.status !== "resolved") {
+    return { source: "unavailable", shellNoProxy };
+  }
   const proxy = proxyUrlFromResolution(resolution.value);
-  return proxy
-    ? {
-        env: {
-          [SYSTEM_PROXY_VARIABLE]: proxy,
-          ...(shellNoProxy ? { [SYSTEM_NO_PROXY_VARIABLE]: shellNoProxy } : {}),
-        },
-        source: "system",
-      }
-    : { env: {}, source: "none" };
+  if (!proxy) return { source: "none", shellNoProxy };
+  return {
+    source: "system",
+    httpsProxy: proxy,
+    ...(config.includeHttpProxy ? { httpProxy: proxy } : {}),
+    shellNoProxy,
+  };
+}
+
+/**
+ * Resolves an HTTP(S) proxy for child processes that read standard proxy
+ * variables directly (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) such as BYOK
+ * probes and the Computer daemon. Leaves the environment untouched when the
+ * user already set `HTTPS_PROXY` or `HTTP_PROXY`.
+ */
+export async function resolveProcessProxyEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  resolveProxy: ((url: string) => Promise<string>) | undefined,
+  options?: SystemProxyOptions,
+): Promise<ResolvedProcessProxy> {
+  const resolved = await resolveAmbientProxy(env, resolveProxy, options, {
+    explicitKeys: ["HTTPS_PROXY", "HTTP_PROXY"],
+    defaultProbeUrl: DEFAULT_PROCESS_PROXY_PROBE_URL,
+    includeHttpProxy: true,
+  });
+  return {
+    ...(resolved.httpsProxy ? { httpsProxy: resolved.httpsProxy } : {}),
+    ...(resolved.httpProxy ? { httpProxy: resolved.httpProxy } : {}),
+    extraNoProxy: resolved.shellNoProxy,
+    source: resolved.source,
+  };
+}
+
+/**
+ * The proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY` (and optional
+ * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub and node-services.
+ * Precedence: app environment (`process.env`) -> login shell HTTP(S) proxy ->
+ * Chromium system proxy -> none.
+ */
+export async function systemProxy(
+  env: NodeJS.ProcessEnv,
+  resolveProxy: ((url: string) => Promise<string>) | undefined,
+  options?: SystemProxyOptions,
+): Promise<SystemProxy> {
+  const resolved = await resolveAmbientProxy(env, resolveProxy, options, {
+    explicitKeys: ["HTTPS_PROXY"],
+    defaultProbeUrl: SONIOX_URL,
+    includeHttpProxy: false,
+  });
+  if (!resolved.httpsProxy) return { env: {}, source: resolved.source };
+  const shellNoProxy = normalizeNoProxy(resolved.shellNoProxy.join(","));
+  return {
+    env: {
+      [SYSTEM_PROXY_VARIABLE]: resolved.httpsProxy,
+      ...(shellNoProxy ? { [SYSTEM_NO_PROXY_VARIABLE]: shellNoProxy } : {}),
+    },
+    source: resolved.source,
+  };
 }
 
 function chromiumProxyServer(value: string | undefined): string | undefined {
@@ -249,7 +328,7 @@ export interface ProxiedFetchOptions {
   readonly createProxySession: () => ProxyFetchSession;
   /** Logged once when proxy routing settles; never receives the proxy address. */
   readonly onResolved?: (info: {
-    readonly source: "environment" | "login shell" | "system";
+    readonly source: "environment" | "login shell" | "electron_net";
     readonly ms: number;
   }) => void;
   /** Called if configuring the isolated proxy session fails before falling back. */
@@ -265,10 +344,11 @@ type ElectronFetch = (
  * Returns a `typeof fetch` for Desktop outbound HTTPS calls that follow
  * redirects natively (such as `UpdaterModule`), backed by Chromium's network
  * stack. Honors `process.env` proxy, then bounded `loginShellEnv` proxy via an
- * isolated in-memory Electron session, then the OS system proxy via
- * `defaultFetch` (`net.fetch`). Do not wire to `redirect: "manual"` callers
- * such as `followHttps`: Electron's `net.fetch` rejects 3xx responses under
- * `redirect: "manual"`.
+ * isolated in-memory Electron session, otherwise delegates to `defaultFetch`
+ * (`net.fetch`, reported as `"electron_net"` because it handles both direct
+ * connections and OS system proxies without resolving an explicit proxy URL).
+ * Do not wire to `redirect: "manual"` callers such as `followHttps`: Electron's
+ * `net.fetch` rejects 3xx responses under `redirect: "manual"`.
  */
 export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
   const env = options.env ?? process.env;
@@ -285,7 +365,7 @@ export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
   let reported = false;
 
   const report = (
-    source: "environment" | "login shell" | "system",
+    source: "environment" | "login shell" | "electron_net",
     ms: number,
   ): void => {
     if (reported) return;
@@ -330,7 +410,7 @@ export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
         };
       } else if (hasEnvHttpsProxy || !options.loginShellEnv) {
         settled = { kind: "default" };
-        report("system", 0);
+        report("electron_net", 0);
       } else if (shellTimedOut) {
         // Yield one microtask so a loginShellEnv that already resolved in the
         // current turn upgrades `settled` before falling back, without waiting
@@ -355,12 +435,12 @@ export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
                 };
               } else {
                 settled = { kind: "default" };
-                report("system", Date.now() - startedAt);
+                report("electron_net", Date.now() - startedAt);
               }
             },
             () => {
               settled = { kind: "default" };
-              report("system", Date.now() - startedAt);
+              report("electron_net", Date.now() - startedAt);
             },
           );
           initialShellWait = awaitBounded(shellSettled, timeoutMs).then(

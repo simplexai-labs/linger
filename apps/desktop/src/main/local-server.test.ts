@@ -204,12 +204,26 @@ if (args.includes("--check-byok")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+      no_proxy: process.env.no_proxy,
     }),
   );
   process.stdout.write(JSON.stringify({ ok: true, protocol: "openai-responses", url: "https://byok.example/v1/responses", modelId: "m" }) + "\n");
   process.exit(0);
 }
 if (args.includes("--list-byok-models")) {
+  fs.mkdirSync(path.join(home, "installer"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, "installer", "byok-models-env.json"),
+    JSON.stringify({
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+      no_proxy: process.env.no_proxy,
+    }),
+  );
   process.stdout.write(JSON.stringify({ url: "https://byok.example/v1/models", models: [{ id: "m" }] }) + "\n");
   process.exit(0);
 }
@@ -2819,6 +2833,94 @@ describe("LocalServerModule", () => {
       "https://shell-profile.example",
     );
     await resumeFixture.host.stop("quit");
+  });
+
+  it("propagates resolved system proxy with loopback NO_PROXY to BYOK check/list without overwriting user HTTPS_PROXY", async () => {
+    const proxyKeys = [
+      "HTTPS_PROXY",
+      "https_proxy",
+      "HTTP_PROXY",
+      "http_proxy",
+      "NO_PROXY",
+      "no_proxy",
+    ] as const;
+    const savedEnv = new Map<string, string | undefined>();
+    for (const key of proxyKeys) {
+      savedEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+    try {
+      process.env.NO_PROXY = "corp.internal";
+      const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890; DIRECT");
+      const f = fixture(
+        (home) => ({
+          ...withCheckout(home),
+          resolveProxy,
+        }),
+        {},
+        checkout,
+        installerApi(),
+      );
+      await f.host.start();
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/responses",
+        apiKey: "test-key",
+        modelId: "m",
+        protocol: "openai-responses",
+      });
+      expect(resolveProxy).toHaveBeenCalledWith("https://byok.example/");
+      const checkEnv = JSON.parse(
+        readFileSync(path.join(f.home, "installer", "byok-env.json"), "utf8"),
+      ) as Record<string, string | undefined>;
+      expect(checkEnv.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+      expect(checkEnv.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+      expect(checkEnv.NO_PROXY).toBe("corp.internal,localhost,127.0.0.1,::1");
+
+      await f.module.listByokModels({
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/responses",
+        apiKey: "test-key",
+        protocol: "openai-responses",
+      });
+      const modelsEnv = JSON.parse(
+        readFileSync(
+          path.join(f.home, "installer", "byok-models-env.json"),
+          "utf8",
+        ),
+      ) as Record<string, string | undefined>;
+      expect(modelsEnv.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+      expect(modelsEnv.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+      expect(modelsEnv.NO_PROXY).toBe("corp.internal,localhost,127.0.0.1,::1");
+
+      // Explicit user HTTPS_PROXY wins and skips resolveProxy.
+      resolveProxy.mockClear();
+      process.env.HTTPS_PROXY = "http://user-proxy:8080";
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/responses",
+        apiKey: "test-key",
+        modelId: "m",
+        protocol: "openai-responses",
+      });
+      expect(resolveProxy).not.toHaveBeenCalled();
+      const explicitEnv = JSON.parse(
+        readFileSync(path.join(f.home, "installer", "byok-env.json"), "utf8"),
+      ) as Record<string, string | undefined>;
+      expect(explicitEnv.HTTPS_PROXY).toBe("http://user-proxy:8080");
+      expect(explicitEnv.NO_PROXY).toBe("corp.internal");
+      await f.host.stop("quit");
+    } finally {
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("re-resolves dynamic V2 daemonExecutable on every setup inspection", async () => {

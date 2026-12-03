@@ -1,5 +1,9 @@
 import { resolveDaemonExecutable } from "./daemon-executable.js";
 import { runProcess } from "./process.js";
+import {
+  applyProcessProxyEnvironment,
+  systemProxyConfig,
+} from "./service-proxy.js";
 
 export interface DaemonModelSourceOptions {
   readonly daemonExecutable?: string;
@@ -17,6 +21,20 @@ export interface DaemonModelSourceOptions {
 const UNSUPPORTED_MODEL_SOURCE_SUBCOMMAND =
   /requires --config|unknown command|flag provided but not defined/i;
 
+function isByokModelSourceCommand(args: readonly string[]): boolean {
+  const command = args[0];
+  if (command === "check" || command === "models") return true;
+  if (command !== "apply") return false;
+  for (let index = 1; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--mode") return args[index + 1] === "byok";
+    if (arg?.startsWith("--mode=")) {
+      return arg.slice("--mode=".length) === "byok";
+    }
+  }
+  return false;
+}
+
 /**
  * Delegates stateless model-source operations (`status`, `check`, `models`,
  * `apply`) to `linger-computer-daemon model-source ...`, avoiding Python and
@@ -29,12 +47,18 @@ export async function runDaemonModelSource(
 ): Promise<Awaited<ReturnType<typeof runProcess>> | null> {
   options.signal?.throwIfAborted();
   const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
   const daemon = options.run
-    ? (options.daemonExecutable ?? env.LINGER_COMPUTER_DAEMON ?? null)
-    : resolveDaemonExecutable(env, options.daemonExecutable, platform);
+    ? (options.daemonExecutable ?? baseEnv.LINGER_COMPUTER_DAEMON ?? null)
+    : resolveDaemonExecutable(baseEnv, options.daemonExecutable, platform);
   if (!daemon) return null;
 
+  const env = isByokModelSourceCommand(args)
+    ? applyProcessProxyEnvironment(
+        baseEnv,
+        systemProxyConfig(baseEnv, { includeHttpProxy: true }),
+      )
+    : baseEnv;
   const run = options.run ?? runProcess;
   const result = await run(daemon, ["model-source", ...args], {
     env,

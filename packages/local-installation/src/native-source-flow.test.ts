@@ -5659,6 +5659,90 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
   }
 });
 
+test("strips empty https_proxy and duplicate no_proxy and tracks mixed-case No_Proxy for TeamHub and node-services", async () => {
+  const f = await fixture();
+  vi.stubEnv("HTTPS_PROXY", undefined);
+  vi.stubEnv("https_proxy", undefined);
+  vi.stubEnv("NO_PROXY", undefined);
+  vi.stubEnv("no_proxy", undefined);
+  vi.stubEnv("No_Proxy", undefined);
+  vi.stubEnv("LINGER_SYSTEM_HTTPS_PROXY", "http://127.0.0.1:7890");
+  vi.stubEnv("LINGER_SYSTEM_NO_PROXY", undefined);
+
+  const installWithToolEnv = async (toolEnv: Record<string, string>) => {
+    vi.mocked(prepareNativeDependencies).mockResolvedValue({
+      env: toolEnv,
+      postgresBin: "/private/postgres/bin",
+      toolchainRoot: "/private/tools",
+      registries: ["https://registry.npmjs.org/"],
+    });
+    vi.mocked(startNativeProcess).mockClear();
+    const result = await installNativeSource({
+      home: f.home,
+      repo: f.repo,
+      name: "native-flow",
+      setupChoice: "local-models",
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    });
+    expect(result.code).toBe(0);
+    return Object.fromEntries(
+      vi
+        .mocked(startNativeProcess)
+        .mock.calls.map(([options]) => [options.name, options]),
+    );
+  };
+
+  try {
+    const cleaned = await installWithToolEnv({
+      https_proxy: "",
+      NO_PROXY: "a.example",
+      no_proxy: "b.example",
+    });
+    for (const name of ["teamhub", "node-services"]) {
+      expect(cleaned[name]!.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+      expect("https_proxy" in cleaned[name]!.env).toBe(false);
+      expect(cleaned[name]!.env.NO_PROXY).toBe(
+        "a.example,b.example,localhost,127.0.0.1,::1",
+      );
+      expect("no_proxy" in cleaned[name]!.env).toBe(false);
+      expect(JSON.parse(cleaned[name]!.settings!)).toMatchObject({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "a.example,b.example,localhost,127.0.0.1,::1",
+      });
+    }
+    expect(cleaned.web!.env.HTTPS_PROXY).toBeUndefined();
+
+    const mixedFirst = await installWithToolEnv({
+      No_Proxy: "corp.example",
+    });
+    for (const name of ["teamhub", "node-services"]) {
+      expect(mixedFirst[name]!.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+      expect(mixedFirst[name]!.env.No_Proxy).toBe(
+        "corp.example,localhost,127.0.0.1,::1",
+      );
+      expect("NO_PROXY" in mixedFirst[name]!.env).toBe(false);
+      expect(JSON.parse(mixedFirst[name]!.settings!)).toMatchObject({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "corp.example,localhost,127.0.0.1,::1",
+      });
+    }
+
+    const mixedSecond = await installWithToolEnv({
+      No_Proxy: "other.example",
+    });
+    for (const name of ["teamhub", "node-services"]) {
+      expect(JSON.parse(mixedSecond[name]!.settings!)).toMatchObject({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "other.example,localhost,127.0.0.1,::1",
+      });
+      expect(mixedSecond[name]!.settings).not.toBe(mixedFirst[name]!.settings);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 test("logs per-service readiness timings, summary, and region resolution metadata during startup", async () => {
   const f = await fixture();
   vi.mocked(prepareRuntime).mockResolvedValue({

@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type ChromiumProxyConfig,
   type ProxyFetchSession,
+  applyProcessProxyEnvironment,
   chromiumProxyConfigFromEnv,
   createProxiedFetch,
   proxyUrlFromResolution,
+  resolveProcessProxyEnv,
   systemProxy,
 } from "./system-proxy.js";
 
@@ -227,8 +229,165 @@ describe("chromiumProxyConfigFromEnv", () => {
   });
 });
 
+describe("resolveProcessProxyEnv", () => {
+  it("propagates Chromium system proxy as HTTPS_PROXY, HTTP_PROXY, and loopback NO_PROXY", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890; DIRECT");
+    const resolved = await resolveProcessProxyEnv({}, resolveProxy, {
+      probeUrl: "https://api.example.com/v1",
+    });
+    expect(resolved).toEqual({
+      httpsProxy: "http://127.0.0.1:7890",
+      httpProxy: "http://127.0.0.1:7890",
+      extraNoProxy: [],
+      source: "system",
+    });
+    expect(applyProcessProxyEnvironment({}, resolved)).toEqual({
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+    });
+    expect(resolveProxy).toHaveBeenCalledWith("https://api.example.com/v1");
+  });
+
+  it("merges existing user NO_PROXY and login-shell NO_PROXY with loopback under existing casing", async () => {
+    const env = { no_proxy: "corp.example, localhost" };
+    const resolved = await resolveProcessProxyEnv(
+      env,
+      async () => "HTTPS secure.corp:8443",
+      {
+        loginShellEnv: Promise.resolve({
+          NO_PROXY: ".internal,corp.example",
+        }),
+      },
+    );
+    expect(resolved).toEqual({
+      httpsProxy: "https://secure.corp:8443",
+      httpProxy: "https://secure.corp:8443",
+      extraNoProxy: [".internal", "corp.example"],
+      source: "system",
+    });
+    expect(applyProcessProxyEnvironment(env, resolved)).toEqual({
+      HTTPS_PROXY: "https://secure.corp:8443",
+      HTTP_PROXY: "https://secure.corp:8443",
+      no_proxy: "corp.example,localhost,.internal,127.0.0.1,::1",
+    });
+  });
+
+  it("preserves user-supplied HTTPS_PROXY or HTTP_PROXY (including behind an empty alternate-case key) without calling resolveProxy", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
+    for (const env of [
+      { HTTPS_PROXY: "http://user:8080" },
+      { https_proxy: "http://user:8080" },
+      { HTTPS_PROXY: "", https_proxy: "http://user:8080" },
+      { HTTPS_PROXY: "   ", https_proxy: "http://user:8080" },
+      { Https_Proxy: "http://user:8080" },
+      { HTTP_PROXY: "http://user:8081" },
+      { HTTP_PROXY: "", http_proxy: "http://user:8081" },
+      { http_proxy: "http://user:8081" },
+    ]) {
+      await expect(resolveProcessProxyEnv(env, resolveProxy)).resolves.toEqual({
+        extraNoProxy: [],
+        source: "environment",
+      });
+    }
+    await expect(
+      systemProxy(
+        { HTTPS_PROXY: "", https_proxy: "http://user:8080" },
+        resolveProxy,
+      ),
+    ).resolves.toEqual({
+      env: {},
+      source: "environment",
+    });
+    expect(resolveProxy).not.toHaveBeenCalled();
+  });
+
+  it("uses loginShellEnv proxies with loopback NO_PROXY before Chromium", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:9999");
+    const env = { NO_PROXY: "existing.local" };
+    const resolved = await resolveProcessProxyEnv(env, resolveProxy, {
+      loginShellEnv: Promise.resolve({
+        HTTPS_PROXY: "",
+        https_proxy: "http://127.0.0.1:7890",
+        HTTP_PROXY: "http://127.0.0.1:7891",
+        NO_PROXY: "shell.local",
+      }),
+    });
+    expect(resolved).toEqual({
+      httpsProxy: "http://127.0.0.1:7890",
+      httpProxy: "http://127.0.0.1:7891",
+      extraNoProxy: ["shell.local"],
+      source: "login shell",
+    });
+    expect(applyProcessProxyEnvironment(env, resolved)).toEqual({
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      HTTP_PROXY: "http://127.0.0.1:7891",
+      NO_PROXY: "existing.local,shell.local,localhost,127.0.0.1,::1",
+    });
+    expect(resolveProxy).not.toHaveBeenCalled();
+  });
+
+  it("returns none for DIRECT/SOCKS and unavailable on errors or timeouts", async () => {
+    await expect(
+      resolveProcessProxyEnv({}, async () => "DIRECT"),
+    ).resolves.toEqual({ extraNoProxy: [], source: "none" });
+    await expect(
+      resolveProcessProxyEnv({}, async () => "SOCKS5 127.0.0.1:7891"),
+    ).resolves.toEqual({ extraNoProxy: [], source: "none" });
+    await expect(
+      resolveProcessProxyEnv({}, () => Promise.reject(new Error("boom"))),
+    ).resolves.toEqual({ extraNoProxy: [], source: "unavailable" });
+    await expect(
+      resolveProcessProxyEnv({}, () => new Promise<string>(() => undefined), {
+        timeoutMs: 20,
+      }),
+    ).resolves.toEqual({ extraNoProxy: [], source: "unavailable" });
+  });
+
+  it("applies resolved proxy env cleanly, removes empty alternate-case proxy keys, and never overwrites explicit proxies", () => {
+    expect(
+      applyProcessProxyEnvironment(
+        {
+          HTTPS_PROXY: "",
+          https_proxy: "http://explicit:8080",
+          NO_PROXY: "mine.local",
+        },
+        {
+          httpsProxy: "http://127.0.0.1:7890",
+          httpProxy: "http://127.0.0.1:7890",
+          extraNoProxy: [],
+        },
+      ),
+    ).toEqual({
+      HTTPS_PROXY: "",
+      https_proxy: "http://explicit:8080",
+      NO_PROXY: "mine.local",
+    });
+
+    expect(
+      applyProcessProxyEnvironment(
+        {
+          https_proxy: "",
+          http_proxy: "  ",
+          NO_PROXY: "upper.local",
+          no_proxy: "lower.local",
+        },
+        {
+          httpsProxy: "http://127.0.0.1:7890",
+          httpProxy: "http://127.0.0.1:7890",
+          extraNoProxy: ["shell.local"],
+        },
+      ),
+    ).toEqual({
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "upper.local,lower.local,shell.local,localhost,127.0.0.1,::1",
+    });
+  });
+});
+
 describe("createProxiedFetch", () => {
-  it("uses defaultFetch (OS system proxy) when no env or login-shell proxy is set", async () => {
+  it("uses defaultFetch (electron_net) when no env or login-shell proxy is set", async () => {
     const defaultFetch = vi.fn(async () => new Response("ok"));
     const createProxySession = vi.fn();
     const onResolved = vi.fn();
@@ -247,7 +406,30 @@ describe("createProxiedFetch", () => {
       credentials: "omit",
     });
     expect(onResolved).toHaveBeenCalledTimes(1);
-    expect(onResolved.mock.calls[0]?.[0]?.source).toBe("system");
+    expect(onResolved.mock.calls[0]?.[0]?.source).toBe("electron_net");
+  });
+
+  it("reports electron_net when loginShellEnv is omitted or rejects", async () => {
+    const onResolvedNoShell = vi.fn();
+    const noShellFetcher = createProxiedFetch({
+      env: {},
+      defaultFetch: vi.fn(async () => new Response("direct")),
+      createProxySession: vi.fn(),
+      onResolved: onResolvedNoShell,
+    });
+    await noShellFetcher("https://github.com/direct");
+    expect(onResolvedNoShell.mock.calls[0]?.[0]?.source).toBe("electron_net");
+
+    const onResolvedRejected = vi.fn();
+    const rejectedShellFetcher = createProxiedFetch({
+      env: {},
+      loginShellEnv: Promise.reject(new Error("shell failed")),
+      defaultFetch: vi.fn(async () => new Response("direct")),
+      createProxySession: vi.fn(),
+      onResolved: onResolvedRejected,
+    });
+    await rejectedShellFetcher("https://github.com/direct");
+    expect(onResolvedRejected.mock.calls[0]?.[0]?.source).toBe("electron_net");
   });
 
   it("configures one isolated proxy session from loginShellEnv even under concurrent calls", async () => {

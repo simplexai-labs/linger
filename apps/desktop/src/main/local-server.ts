@@ -116,7 +116,12 @@ import {
 } from "./navigation.js";
 import { humanTenant, type EnrollmentModule } from "./enrollment.js";
 import { compareVersions } from "./update-manifest.js";
-import { systemProxy } from "./system-proxy.js";
+import {
+  applyProcessProxyEnvironment,
+  resolveProcessProxyEnv,
+  systemProxy,
+  type ResolvedProcessProxy,
+} from "./system-proxy.js";
 import type { WindowManagerModule } from "./window-manager.js";
 import type {
   DefaultWorkspaceGrantFailure,
@@ -1909,6 +1914,39 @@ export class LocalServerModule implements Module {
     return base;
   }
 
+  async #byokProxyEnv(
+    targetUrl: string | undefined,
+  ): Promise<ResolvedProcessProxy> {
+    let probeUrl: string | undefined;
+    if (targetUrl) {
+      try {
+        const parsed = new URL(targetUrl.trim());
+        if (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          parsed.hostname
+        ) {
+          probeUrl = parsed.toString();
+        }
+      } catch {
+        // Invalid BYOK URLs fall back to the default HTTPS probe target.
+      }
+    }
+    const startedAt = Date.now();
+    const proxy = await resolveProcessProxyEnv(
+      process.env,
+      this.#options.resolveProxy,
+      {
+        loginShellEnv: this.#options.loginShellEnv,
+        ...(probeUrl ? { probeUrl } : {}),
+      },
+    );
+    this.#ctx?.log.info("local_server.byok_proxy", {
+      source: proxy.source,
+      ms: Date.now() - startedAt,
+    });
+    return proxy;
+  }
+
   // Runs the installer's headless BYOK command: the endpoint and key go on
   // stdin, never in argv, and its last stdout line is the JSON answer. A
   // failure to run it comes back as { ok: false, message }.
@@ -1919,7 +1957,11 @@ export class LocalServerModule implements Module {
   ): Promise<Record<string, unknown>> {
     const home = this.#location ?? this.#home;
     try {
-      const daemonEnv = await this.#daemonEnv();
+      const [daemonEnv, proxy] = await Promise.all([
+        this.#daemonEnv(),
+        this.#byokProxyEnv(input.baseUrl),
+      ]);
+      const commandEnv = applyProcessProxyEnvironment(daemonEnv, proxy);
       const output = await new Promise<string>((resolve, reject) => {
         const child = spawn(
           process.execPath,
@@ -1934,7 +1976,7 @@ export class LocalServerModule implements Module {
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
             env: {
-              ...daemonEnv,
+              ...commandEnv,
               ELECTRON_RUN_AS_NODE: "1",
               LINGER_HOME: home,
             },

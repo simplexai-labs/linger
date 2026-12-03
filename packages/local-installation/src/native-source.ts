@@ -126,7 +126,13 @@ import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
 import { excerptLine, lineRedactor, redact } from "./redaction.js";
 import { runProcess } from "./process.js";
-import { DEFAULT_NO_PROXY, systemProxyEnvironment } from "./service-proxy.js";
+import {
+  DEFAULT_NO_PROXY,
+  applyProcessProxyEnvironment,
+  findEnvValue,
+  systemProxyConfig,
+  systemProxyEnvironment,
+} from "./service-proxy.js";
 import {
   installAppleDeveloperTools,
   needsAppleDeveloperTools,
@@ -2382,8 +2388,9 @@ async function runNativeSource(
         // workers tunnel Soniox and xAI through it; a changed proxy restarts
         // them. Without one their settings stay as they were, so nothing
         // restarts for it.
+        const proxyConfig = systemProxyConfig(env);
         const proxyEnv = systemProxyEnvironment(env);
-        const noProxy = proxyEnv.NO_PROXY ?? proxyEnv.no_proxy;
+        const noProxy = findEnvValue(proxyEnv, "NO_PROXY")?.value;
         const proxied = proxyEnv.HTTPS_PROXY
           ? {
               proxy: proxyEnv.HTTPS_PROXY,
@@ -2540,14 +2547,13 @@ async function runNativeSource(
             const baseServiceEnv: NodeJS.ProcessEnv =
               name === "teamhub"
                 ? {
-                    ...env,
-                    ...proxyEnv,
+                    ...applyProcessProxyEnvironment(env, proxyConfig),
                     TEAMHUB_LOCAL_IDENTITY_KEY: identityKey,
                     TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
                     ...(voice ? { TEAMHUB_VOICE_TOOLS_BIN: voice.bin } : {}),
                   }
                 : name === "node-services"
-                  ? { ...env, ...proxyEnv }
+                  ? applyProcessProxyEnvironment(env, proxyConfig)
                   : { ...env, ...webControlEnv };
             const baseSettings =
               name === "teamhub"
@@ -3504,6 +3510,7 @@ async function loadSwitchServiceEnvironment(
   signal?: AbortSignal,
 ): Promise<{
   readonly baseEnv: NodeJS.ProcessEnv;
+  readonly proxiedBaseEnv: NodeJS.ProcessEnv;
   readonly proxyEnv: Record<string, string>;
   readonly identityKey: string | undefined;
   readonly voiceBin: string | undefined;
@@ -3548,8 +3555,12 @@ async function loadSwitchServiceEnvironment(
       : {}),
   };
   delete baseEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
+  const proxiedBaseEnv = applyProcessProxyEnvironment(
+    baseEnv,
+    systemProxyConfig(baseEnv),
+  );
   const proxyEnv = systemProxyEnvironment(baseEnv);
-  return { baseEnv, proxyEnv, identityKey, voiceBin };
+  return { baseEnv, proxiedBaseEnv, proxyEnv, identityKey, voiceBin };
 }
 
 /**
@@ -3580,7 +3591,7 @@ export async function switchNativeRelease(
       );
     }
 
-    const { baseEnv, proxyEnv, identityKey, voiceBin } =
+    const { baseEnv, proxiedBaseEnv, proxyEnv, identityKey, voiceBin } =
       await loadSwitchServiceEnvironment(instance, home, signal);
 
     const switchTeamhub = targetServices.has("teamhub");
@@ -3664,8 +3675,7 @@ export async function switchNativeRelease(
           args: [...teamhubCmd.args],
           cwd: teamhubCmd.cwd,
           env: {
-            ...baseEnv,
-            ...proxyEnv,
+            ...proxiedBaseEnv,
             ...teamhubCmd.env,
             TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
             ...(identityKey ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey } : {}),
@@ -3699,8 +3709,7 @@ export async function switchNativeRelease(
           args: [...nsCmd.args],
           cwd: nsCmd.cwd,
           env: {
-            ...baseEnv,
-            ...proxyEnv,
+            ...proxiedBaseEnv,
             ...nsCmd.env,
           },
           redactions: identityKey ? [identityKey] : [],
@@ -3898,6 +3907,10 @@ async function restoreBaselineServicesLocked(
   delete baselineEnv.LINGER_VOICE_RUNTIME_DIR;
   delete baselineEnv.LINGER_WEB_ROOT;
   delete baselineEnv.LINGER_WEB_ARTIFACT_ID;
+  const proxiedBaselineEnv = applyProcessProxyEnvironment(
+    baselineEnv,
+    systemProxyConfig(baselineEnv),
+  );
 
   const repo = source.repo;
   const sourceNativeScript = path.join(repo, "scripts", "source-native.mjs");
@@ -3954,8 +3967,7 @@ async function restoreBaselineServicesLocked(
 
     if (restoreTeamhub) {
       const teamhubEnv: NodeJS.ProcessEnv = {
-        ...baselineEnv,
-        ...proxyEnv,
+        ...proxiedBaselineEnv,
         GIN_MODE: "release",
         TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
         ...(identityKey ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey } : {}),
@@ -4009,8 +4021,7 @@ async function restoreBaselineServicesLocked(
 
     if (restoreNodeServices) {
       const nsEnv: NodeJS.ProcessEnv = {
-        ...baselineEnv,
-        ...proxyEnv,
+        ...proxiedBaselineEnv,
       };
       if (existsSync(offlineSupervisor)) {
         log?.(

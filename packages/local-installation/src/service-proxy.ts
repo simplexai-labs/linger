@@ -1,9 +1,10 @@
 // The Desktop passes the proxy it resolved (from login shell or system proxy)
-// under these names, not as HTTPS_PROXY / NO_PROXY, so that only TeamHub and
-// node-services get it: every https call TeamHub makes to the outside (voice
-// keys and file transcription, Composio, web search, connected-app file
-// transfers) and the voice workers' Soniox and xAI websockets. The installer's
-// own downloads, pnpm, the local models, LiveKit and the web server keep
+// under these names, not as HTTPS_PROXY / NO_PROXY, so that only TeamHub,
+// node-services, and BYOK model-source commands get it: every https call
+// TeamHub makes to the outside (voice keys and file transcription, Composio,
+// web search, connected-app file transfers), the voice workers' Soniox and xAI
+// websockets, and BYOK endpoint checks/model listing. The installer's own
+// downloads, pnpm, the local models, LiveKit and the web server keep
 // connecting as they did.
 export const SYSTEM_PROXY_VARIABLE = "LINGER_SYSTEM_HTTPS_PROXY";
 export const SYSTEM_NO_PROXY_VARIABLE = "LINGER_SYSTEM_NO_PROXY";
@@ -71,32 +72,160 @@ export function normalizeNoProxy(
   return entries.length > 0 ? entries.join(",") : undefined;
 }
 
+export interface ProcessProxyConfig {
+  /** Resolved HTTPS proxy URL to apply when the target env configures none. */
+  readonly httpsProxy?: string;
+  /** Resolved HTTP proxy URL to apply when the target env configures none. */
+  readonly httpProxy?: string;
+  /** Extra NO_PROXY entries (for example from a login shell), merged at apply time. */
+  readonly extraNoProxy?: readonly string[];
+}
+
+/**
+ * Looks up an environment variable case-insensitively, preferring the exact
+ * spelling and skipping empty or whitespace-only values.
+ */
+export function findEnvValue(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  target: string,
+): { readonly key: string; readonly value: string } | undefined {
+  if (!env) return undefined;
+  const exact = env[target];
+  if (exact?.trim()) return { key: target, value: exact };
+  const upper = target.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key !== target && key.toUpperCase() === upper && value?.trim()) {
+      return { key, value };
+    }
+  }
+  return undefined;
+}
+
+/** Reports whether any of `names` has a non-empty value case-insensitively. */
+export function hasConfiguredProxy(
+  env: Readonly<Record<string, string | undefined>>,
+  names: readonly string[],
+): boolean {
+  return names.some((name) => Boolean(findEnvValue(env, name)));
+}
+
+/** Collects sanitized `NO_PROXY` entries across all case variants in `env`. */
+export function collectNoProxyEntries(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string[] {
+  if (!env) return [];
+  const entries: string[] = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === "NO_PROXY") {
+      entries.push(...noProxyEntries(value));
+    }
+  }
+  return entries;
+}
+
+function preferredNoProxyKey(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  if (env.NO_PROXY !== undefined) return "NO_PROXY";
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "NO_PROXY" && env[key] !== undefined) {
+      return key;
+    }
+  }
+  return "NO_PROXY";
+}
+
+/**
+ * Reads `LINGER_SYSTEM_HTTPS_PROXY` and `LINGER_SYSTEM_NO_PROXY` from `env`
+ * into a validated `ProcessProxyConfig`, or undefined when no valid HTTP(S)
+ * system proxy was passed.
+ */
+export function systemProxyConfig(
+  env: NodeJS.ProcessEnv,
+  options?: { readonly includeHttpProxy?: boolean },
+): ProcessProxyConfig | undefined {
+  // Read by their literal names: the env inventory check finds only literal reads.
+  const httpsProxy = httpProxyUrl(env.LINGER_SYSTEM_HTTPS_PROXY);
+  const inheritedNoProxy = env.LINGER_SYSTEM_NO_PROXY;
+  if (!httpsProxy) return undefined;
+  return {
+    httpsProxy,
+    ...(options?.includeHttpProxy ? { httpProxy: httpsProxy } : {}),
+    extraNoProxy: noProxyEntries(inheritedNoProxy),
+  };
+}
+
+/**
+ * Unified child-process proxy environment exit. Merges validated HTTP(S) proxy
+ * settings onto `env` without overwriting user-configured proxy variables,
+ * removes empty/alternate-case duplicate keys, and always guarantees one merged
+ * `NO_PROXY` (or existing `no_proxy`) key containing `localhost,127.0.0.1,::1`.
+ */
+export function applyProcessProxyEnvironment(
+  env: Readonly<Record<string, string>>,
+  proxy: ProcessProxyConfig | undefined,
+): Record<string, string>;
+export function applyProcessProxyEnvironment(
+  env: NodeJS.ProcessEnv,
+  proxy: ProcessProxyConfig | undefined,
+): NodeJS.ProcessEnv;
+export function applyProcessProxyEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+  proxy: ProcessProxyConfig | undefined,
+): Record<string, string | undefined> {
+  const httpsProxy = httpProxyUrl(proxy?.httpsProxy);
+  const httpProxy = httpProxyUrl(proxy?.httpProxy);
+  if (!httpsProxy && !httpProxy) {
+    return { ...env };
+  }
+  const explicitKeys = httpProxy
+    ? (["HTTPS_PROXY", "HTTP_PROXY"] as const)
+    : (["HTTPS_PROXY"] as const);
+  if (hasConfiguredProxy(env, explicitKeys)) {
+    return { ...env };
+  }
+
+  const noProxyKey = preferredNoProxyKey(env);
+  const extraNoProxy = (proxy?.extraNoProxy ?? []).flatMap(noProxyEntries);
+  const mergedNoProxy = [
+    ...new Set([...collectNoProxyEntries(env), ...extraNoProxy, ...LOOPBACK]),
+  ].join(",");
+
+  const merged: Record<string, string | undefined> = { ...env };
+  for (const key of Object.keys(merged)) {
+    const upper = key.toUpperCase();
+    if (
+      (upper === "NO_PROXY" && key !== noProxyKey) ||
+      (httpsProxy && upper === "HTTPS_PROXY" && key !== "HTTPS_PROXY") ||
+      (httpProxy && upper === "HTTP_PROXY" && key !== "HTTP_PROXY")
+    ) {
+      delete merged[key];
+    }
+  }
+  if (httpsProxy) merged.HTTPS_PROXY = httpsProxy;
+  if (httpProxy) merged.HTTP_PROXY = httpProxy;
+  merged[noProxyKey] = mergedNoProxy;
+  return merged;
+}
+
 /**
  * The variables TeamHub and node-services add to `env` for the system or login
  * shell proxy: none when the person set HTTPS_PROXY themselves (the services
- * already inherit it) or no valid HTTP/HTTPS proxy was passed. NO_PROXY keeps
- * the person's entries, under the name they used, merges any login-shell
- * NO_PROXY entries passed in `LINGER_SYSTEM_NO_PROXY`, and adds loopback.
+ * already inherit it) or no valid HTTP/HTTPS proxy was passed. Delegates to
+ * `applyProcessProxyEnvironment` with HTTPS-only proxy (keeping HTTP_PROXY
+ * unset for local LiveKit/service traffic) and loopback-guaranteed NO_PROXY.
  */
 export function systemProxyEnvironment(
   env: NodeJS.ProcessEnv,
 ): Record<string, string> {
-  // Read by their literal names: the env inventory check finds only literal reads.
-  const proxy = httpProxyUrl(env.LINGER_SYSTEM_HTTPS_PROXY);
-  const inheritedNoProxy = env.LINGER_SYSTEM_NO_PROXY;
-  if (!proxy || env.HTTPS_PROXY?.trim() || env.https_proxy?.trim()) return {};
-  // Windows treats the two spellings as one variable; never set both.
-  const noProxyName =
-    env.NO_PROXY === undefined && env.no_proxy !== undefined
-      ? "no_proxy"
-      : "NO_PROXY";
-  const entries = [
-    ...noProxyEntries(env[noProxyName]),
-    ...noProxyEntries(inheritedNoProxy),
-    ...LOOPBACK,
-  ];
+  const proxy = systemProxyConfig(env);
+  if (!proxy || hasConfiguredProxy(env, ["HTTPS_PROXY"])) return {};
+  const applied = applyProcessProxyEnvironment(env, proxy);
+  const noProxyKey = preferredNoProxyKey(env);
+  const noProxy = applied[noProxyKey];
+  if (!applied.HTTPS_PROXY || !noProxy) return {};
   return {
-    HTTPS_PROXY: proxy,
-    [noProxyName]: [...new Set(entries)].join(","),
+    HTTPS_PROXY: applied.HTTPS_PROXY,
+    [noProxyKey]: noProxy,
   };
 }
