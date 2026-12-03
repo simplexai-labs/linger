@@ -328,8 +328,8 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 		path := "/v0/agent-runtime/runs/reply-status?context_key=" + url.QueryEscape(contextKey) + "&local_run_id=" + url.QueryEscape(runID)
 		return agentRuntimeStateRequest(t, handler, http.MethodGet, path, teamHubInternalToken, nil)
 	}
-	// inboxes are the Inboxes where the reply landed, in order.
-	assertReplied := func(runID string, want bool, inboxes ...string) {
+	// inboxes are the Inboxes where a final reply landed, in order.
+	assertReplyStatus := func(runID string, wantReplied, wantVisible bool, inboxes ...string) {
 		t.Helper()
 		code, raw := queryReplyStatus(runID)
 		if code != http.StatusOK {
@@ -337,12 +337,19 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 		}
 		var result teamhubinternal.AgentLocalRunReplyStatus
 		decode(t, raw, &result)
-		if result.Replied != want {
-			t.Fatalf("reply status for %s replied=%v, want %v", runID, result.Replied, want)
+		if result.Replied != wantReplied {
+			t.Fatalf("reply status for %s replied=%v, want %v", runID, result.Replied, wantReplied)
+		}
+		if result.HasVisibleOutput == nil || *result.HasVisibleOutput != wantVisible {
+			t.Fatalf("reply status for %s has_visible_output=%v, want %v", runID, result.HasVisibleOutput, wantVisible)
 		}
 		if result.RepliedInboxIds == nil || !slices.Equal(*result.RepliedInboxIds, append([]string{}, inboxes...)) {
 			t.Fatalf("reply status for %s inboxes=%s, want %v", runID, raw, inboxes)
 		}
+	}
+	assertReplied := func(runID string, want bool, inboxes ...string) {
+		t.Helper()
+		assertReplyStatus(runID, want, want, inboxes...)
 	}
 	startRun := func(inputID string) string {
 		t.Helper()
@@ -411,12 +418,12 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 		}
 	}
 	assertReplied(run1, false)
-	// An acknowledgement sent with --continuing is not the reply.
+	// An acknowledgement sent with --continuing is visible output, not the final reply.
 	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run1-ack", run1, "On it")
 	if _, err := pool.Exec(t.Context(), `UPDATE messages SET continues=true WHERE id='msg-run1-ack'`); err != nil {
 		t.Fatalf("mark continuing message: %v", err)
 	}
-	assertReplied(run1, false)
+	assertReplyStatus(run1, false, true)
 	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run1-reply", run1, "Direct reply")
 	assertReplied(run1, true, "room:"+roomID)
 	finishRun(run1)
@@ -446,14 +453,14 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 	// Run 4: unattributed conversation message written during the Run counts.
 	run4 := startRun("reply-run-4")
 	assertReplied(run4, false)
-	// An unattributed acknowledgement sent with --continuing is not the reply either.
+	// An unattributed acknowledgement sent with --continuing is visible output, not the final reply.
 	if _, err := pool.Exec(t.Context(), `
 		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,local_run_id,continues,created_at)
 		VALUES('msg-run4-ack','tenant_acme',$1,'actor_acme_official','On it',
 		       '[{"type":"text","content":"On it"}]'::jsonb,'conversation',NULL,true,clock_timestamp())`, roomID); err != nil {
 		t.Fatalf("insert unattributed continuing message: %v", err)
 	}
-	assertReplied(run4, false)
+	assertReplyStatus(run4, false, true)
 	if _, err := pool.Exec(t.Context(), `
 		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,local_run_id,created_at)
 		VALUES('msg-run4-unattributed','tenant_acme',$1,'actor_acme_official','Early reply',

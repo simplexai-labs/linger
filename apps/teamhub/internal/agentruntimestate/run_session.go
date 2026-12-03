@@ -373,10 +373,14 @@ func (s *Service) GetLocalRun(ctx context.Context, contextKey, runID string) (Lo
 // LocalRunReplyStatus is where TeamHub persisted a visible reply for a Local
 // Run.
 type LocalRunReplyStatus struct {
-	// Replied reports a reply attributed to the Run, or written by its Agent in
-	// the Context's Room or its Threads while the Run ran.
+	// Replied reports a final reply (excluding --continuing acknowledgements)
+	// attributed to the Run, or written by its Agent in the Context's Room or
+	// its Threads while the Run ran.
 	Replied bool
-	// RepliedInboxIDs are the Inboxes that hold such a reply: the Room or
+	// HasVisibleOutput reports any visible Room output from the Run, including
+	// a --continuing acknowledgement. Always true when Replied is true.
+	HasVisibleOutput bool
+	// RepliedInboxIDs are the Inboxes that hold a final reply: the Room or
 	// Thread it is in and each Task whose work Room that is.
 	RepliedInboxIDs []string
 }
@@ -388,7 +392,7 @@ func (s *Service) GetLocalRunReplyStatus(ctx context.Context, contextKey, runID 
 		return LocalRunReplyStatus{}, ErrInvalid
 	}
 	queries := store.New(s.pool)
-	replied, err := queries.GetAgentLocalRunReplyDelivered(ctx, store.GetAgentLocalRunReplyDeliveredParams{
+	delivered, err := queries.GetAgentLocalRunReplyDelivered(ctx, store.GetAgentLocalRunReplyDeliveredParams{
 		ContextKey: contextKey, RunID: runID,
 	})
 	if isNoRows(err) {
@@ -406,7 +410,11 @@ func (s *Service) GetLocalRunReplyStatus(ctx context.Context, contextKey, runID 
 	if inboxIDs == nil {
 		inboxIDs = []string{}
 	}
-	return LocalRunReplyStatus{Replied: replied, RepliedInboxIDs: inboxIDs}, nil
+	return LocalRunReplyStatus{
+		Replied:          delivered.Replied,
+		HasVisibleOutput: delivered.HasVisibleOutput,
+		RepliedInboxIDs:  inboxIDs,
+	}, nil
 }
 
 func (s *Service) ContextHasPendingWork(ctx context.Context, contextKey string) (bool, error) {

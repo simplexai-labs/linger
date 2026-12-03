@@ -97,26 +97,25 @@ take precedence.
   Inbox needs its own reply, and blocks the Runtime's Stop hook at most once
   so the model can still send a visible reply in the same turn. A Run woken
   only by a Task report is blocked once too when it sent no visible message,
-  since the report is private. TeamHub does not count a message sent with
-  `--continuing` as the reply. When the Stop
-  hook confirms delivery (`replyConfirmed`), the Run loop skips both
+  since the report is private. For that in-turn Stop hook check, TeamHub's
+  `replied` and `replied_inbox_ids` exclude messages sent with `--continuing`
+  so an acknowledgement still gets one reminder to send the final reply. When
+  the Stop hook confirms delivery (`replyConfirmed`), the Run loop skips both
   `reply_undelivered` and `reply_not_sent` and avoids a redundant post-hoc check.
   Otherwise (for instance, when a Stop hook blocked once, its check failed, or
   an older Daemon/Runtime never ran Stop hooks), before failing a Room Run for
   a missing reply while a Human's Message that mentioned the Agent (a direct
   chat always does) waits, the Run loop re-checks TeamHub's persisted reply
-  status so compound scripts, decision cards, presentation sequences, and
-  reactions that activity classification missed are not misreported. When no
-  reply reached the Room while such a Human waits, a Run with at least one
-  failed write attempt finishes failed with `reply_undelivered`, and one with
-  no failed write attempt finishes failed with `reply_not_sent`. After a Stop
-  hook block that no reply confirmed, a delivered write may be only a
-  `--continuing` acknowledgement, so the Run loop asks TeamHub as well and
-  fails the Run with `reply_not_sent` only when TeamHub answers that no reply
-  landed; a failed check keeps the Run succeeded. Runs where no
-  Human waits on a reply are not failed as `reply_undelivered` or
-  `reply_not_sent`. The Runtime's final text is private scratch and is never
-  posted for it.
+  status when no delivered `message` activity was observed, counting any visible
+  Room output (`replied` or `has_visible_output`, which includes `--continuing`
+  messages) so compound scripts, decision cards, presentation sequences,
+  reactions, and already-visible `--continuing` acknowledgements are not
+  misreported as missing replies. When no visible output reached the Room while
+  such a Human waits, a Run with at least one failed write attempt finishes
+  failed with `reply_undelivered`, and one with no failed write attempt finishes
+  failed with `reply_not_sent`. Runs where no Human waits on a reply are not
+  failed as `reply_undelivered` or `reply_not_sent`. The Runtime's final text is
+  private scratch and is never posted for it.
 - Ordinary Room/Meta execution reads effective Agent configuration before a new
   Local Run. Skill saves do not activate idle Contexts. If versions changed,
   reuse graceful activation to resume the same native history; running/steered

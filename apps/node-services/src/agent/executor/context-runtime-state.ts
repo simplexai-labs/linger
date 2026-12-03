@@ -148,9 +148,9 @@ export interface ContextRuntimeStatePort {
   cancelLocalRun(runId: string): RuntimeStateAwaitable<RunCancellationStatus>;
   getLocalRun(runId: string): RuntimeStateAwaitable<LocalRun | null>;
   /**
-   * Reports whether TeamHub persisted a visible reply for the Run, so an
-   * apparent missing reply from activity classification can be confirmed
-   * before failing the Run.
+   * Reports whether TeamHub persisted any visible Room output for the Run
+   * (including a `--continuing` acknowledgement), so an apparent missing reply
+   * from activity classification can be confirmed before failing the Run.
    */
   hasLocalRunReplied(
     runId: string,
@@ -831,7 +831,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       runId,
       signal,
     );
-    return result.replied;
+    return result.replied || result.has_visible_output === true;
   }
 
   async enqueueSteer(

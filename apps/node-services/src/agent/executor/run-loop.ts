@@ -2246,12 +2246,13 @@ export class RunLoop {
    * (`reply_undelivered`), or no write reached the Room without a failed write
    * (`reply_not_sent`). Its final text is private scratch and is not posted for
    * it. Because activity classification inspects shell text for display and can
-   * miss compound scripts or decision cards, TeamHub confirms whether a visible
-   * reply landed before failing the Run unless the Stop hook already confirmed
-   * delivery. After the Stop hook blocked once without confirming a reply, a
-   * delivered write may still be only a --continuing acknowledgement, so
-   * TeamHub is asked too; only its definite answer fails the Run then. Task
-   * Runs report through their final response and keep it.
+   * miss compound scripts or decision cards, TeamHub confirms whether any
+   * visible output (including a `--continuing` message) landed before failing
+   * the Run unless the Stop hook already confirmed delivery. The Stop hook
+   * still blocks once when only a `--continuing` message landed, but once the
+   * turn ends any visible message already in the Room avoids a false
+   * `reply_not_sent` failure. Task Runs report through their final response and
+   * keep it.
    */
   async #completedTerminal(
     runId: string,
@@ -2264,22 +2265,13 @@ export class RunLoop {
       roomRun && !stopHook.replyConfirmed && replyDelivery.replyUndelivered;
     const suspectedNotSent =
       roomRun && !stopHook.replyConfirmed && replyDelivery.replyNotSent;
-    const blockedUnconfirmed =
-      roomRun &&
-      stopHook.blocked &&
-      !stopHook.replyConfirmed &&
-      replyDelivery.awaitingHuman &&
-      !suspectedUndelivered &&
-      !suspectedNotSent;
     let confirmedReplied = false;
-    let checkedNotReplied = false;
-    if (suspectedUndelivered || suspectedNotSent || blockedUnconfirmed) {
+    if (suspectedUndelivered || suspectedNotSent) {
       try {
         confirmedReplied = await this.#state.hasLocalRunReplied(
           runId,
           this.#terminalRecoveryStop.signal,
         );
-        checkedNotReplied = !confirmedReplied;
       } catch (error) {
         this.#logger.log("warn", "local_run.reply_check_failed", {
           runId,
@@ -2291,8 +2283,7 @@ export class RunLoop {
       stopHook.blocked &&
       (stopHook.replyConfirmed ||
         confirmedReplied ||
-        replyDelivery.counts().deliveredMessageWrites > 0) &&
-      !checkedNotReplied
+        replyDelivery.counts().deliveredMessageWrites > 0)
     ) {
       this.#logger.log("info", "local_run.stop_hook_recovered", { runId });
     }
@@ -2312,10 +2303,7 @@ export class RunLoop {
         failure: runFailure("reply_undelivered", this.#runtimeType),
       };
     }
-    if (
-      (suspectedNotSent && !confirmedReplied) ||
-      (blockedUnconfirmed && checkedNotReplied)
-    ) {
+    if (suspectedNotSent && !confirmedReplied) {
       this.#logger.log("warn", "local_run.reply_not_sent", {
         runId,
         ...replyDelivery.counts(),

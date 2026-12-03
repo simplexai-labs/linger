@@ -282,7 +282,9 @@ func (a *App) getAgentLocalRunReplyStatus(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, teamhubinternal.AgentLocalRunReplyStatus{
-		Replied: status.Replied, RepliedInboxIds: &status.RepliedInboxIDs,
+		Replied:          status.Replied,
+		HasVisibleOutput: &status.HasVisibleOutput,
+		RepliedInboxIds:  &status.RepliedInboxIDs,
 	})
 }
 

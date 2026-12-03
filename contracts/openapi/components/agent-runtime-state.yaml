@@ -734,12 +734,19 @@ components:
         replied:
           type: boolean
           description: >-
-            Whether TeamHub persisted a visible reply from this Local Run: a
+            Whether TeamHub persisted a final visible reply from this Local Run
+            (excluding `--continuing` acknowledgements): a non-continuing
             conversation Message or decision card attributed to the Run, a
             queued presentation sequence attributed to the Run, or an
-            unattributed conversation Message, presentation sequence, or emoji
-            Reaction written by the Context's Agent in the Room or its Threads
-            since the Run started.
+            unattributed non-continuing conversation Message, presentation
+            sequence, or emoji Reaction written by the Context's Agent in the
+            Room or its Threads since the Run started.
+        has_visible_output:
+          type: boolean
+          description: >-
+            Whether TeamHub persisted any visible Room output from this Local
+            Run, including a `--continuing` conversation Message. Always true
+            when `replied` is true.
         replied_inbox_ids:
           type: array
           items:

@@ -1593,9 +1593,12 @@ describe("TeamHub Context Runtime state", () => {
   });
 
   it("reads Local Run reply delivery status from TeamHub", async () => {
-    const getRunReplyStatus = vi.fn<
-      TeamHubRuntimeStateClient["getRunReplyStatus"]
-    >(async () => ({ replied: true }));
+    const getRunReplyStatus = vi
+      .fn<TeamHubRuntimeStateClient["getRunReplyStatus"]>()
+      .mockResolvedValueOnce({ replied: true })
+      .mockResolvedValueOnce({ replied: false, has_visible_output: true })
+      .mockResolvedValueOnce({ replied: false, has_visible_output: false })
+      .mockResolvedValueOnce({ replied: false });
     const { state } = await terminalFixture({ getRunReplyStatus });
     const controller = new AbortController();
 
@@ -1607,6 +1610,15 @@ describe("TeamHub Context Runtime state", () => {
       "local-run-1",
       controller.signal,
     );
+    await expect(
+      state.hasLocalRunReplied("local-run-2", controller.signal),
+    ).resolves.toBe(true);
+    await expect(
+      state.hasLocalRunReplied("local-run-3", controller.signal),
+    ).resolves.toBe(false);
+    await expect(
+      state.hasLocalRunReplied("local-run-4", controller.signal),
+    ).resolves.toBe(false);
     await state.close();
   });
 

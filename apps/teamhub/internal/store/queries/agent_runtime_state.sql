@@ -656,12 +656,15 @@ WHERE context_key=sqlc.arg(context_key)::text
 -- conversation Message or decision card attributed to the Run, a queued
 -- presentation sequence attributed to the Run, or an unattributed conversation
 -- Message, presentation sequence, or emoji Reaction written by the Agent in
--- the Room or its Threads during the Run. A Message the Agent sent with
--- --continuing is an acknowledgement, not the reply. Excluding rows attributed to another
--- Run prevents delayed bubbles from an earlier sequence from satisfying this
--- Run. The unattributed sequence and reaction branches have no (room_id,
--- created_at) index; this query runs only on the suspected-missing-reply path
--- and exits early on the indexed local_run_id checks for attributed replies.
+-- the Room or its Threads during the Run. `replied` excludes Messages sent
+-- with --continuing so the in-turn reply guard still reminds the Agent to send
+-- the final reply; `has_visible_output` includes them so terminal settlement
+-- does not fail as reply_not_sent when a visible Message already reached the
+-- Room. Excluding rows attributed to another Run prevents delayed bubbles from
+-- an earlier sequence from satisfying this Run. The unattributed sequence and
+-- reaction branches have no (room_id, created_at) index; this query runs only
+-- on the reply-guard and suspected-missing-reply paths and exits early on the
+-- indexed local_run_id checks for attributed replies.
 WITH target_run AS (
     SELECT run.run_id, run.started_at, run.finished_at,
            context.tenant_id, context.agent_actor_id, context.room_id
@@ -681,65 +684,97 @@ room_scope AS (
       ON thread.parent_room_id=target_run.room_id
      AND thread.deleted_at IS NULL
     WHERE target_run.room_id IS NOT NULL
-)
-SELECT (
-    EXISTS (
-        SELECT 1
-        FROM messages message
-        WHERE message.local_run_id=target_run.run_id
-          AND message.message_kind='conversation'
-          AND NOT message.continues
-    )
-    OR EXISTS (
-        SELECT 1
-        FROM agent_presentation_sequences sequence
-        WHERE sequence.local_run_id=target_run.run_id
-    )
-    OR (
-        target_run.started_at IS NOT NULL
-        AND target_run.room_id IS NOT NULL
-        AND EXISTS (
+),
+final_reply AS (
+    SELECT (
+        EXISTS (
             SELECT 1
             FROM messages message
-            WHERE message.tenant_id=target_run.tenant_id
-              AND message.author_actor_id=target_run.agent_actor_id
+            WHERE message.local_run_id=target_run.run_id
               AND message.message_kind='conversation'
               AND NOT message.continues
-              AND message.local_run_id IS NULL
-              AND message.created_at>=target_run.started_at
-              AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
-              AND message.room_id IN (SELECT id FROM room_scope)
         )
-    )
-    OR (
-        target_run.started_at IS NOT NULL
-        AND target_run.room_id IS NOT NULL
-        AND EXISTS (
+        OR EXISTS (
             SELECT 1
             FROM agent_presentation_sequences sequence
-            WHERE sequence.tenant_id=target_run.tenant_id
-              AND sequence.agent_actor_id=target_run.agent_actor_id
-              AND sequence.local_run_id IS NULL
-              AND sequence.created_at>=target_run.started_at
-              AND (target_run.finished_at IS NULL OR sequence.created_at<=target_run.finished_at)
-              AND sequence.room_id IN (SELECT id FROM room_scope)
+            WHERE sequence.local_run_id=target_run.run_id
         )
-    )
-    OR (
-        target_run.started_at IS NOT NULL
-        AND target_run.room_id IS NOT NULL
-        AND EXISTS (
+        OR (
+            target_run.started_at IS NOT NULL
+            AND target_run.room_id IS NOT NULL
+            AND EXISTS (
+                SELECT 1
+                FROM messages message
+                WHERE message.tenant_id=target_run.tenant_id
+                  AND message.author_actor_id=target_run.agent_actor_id
+                  AND message.message_kind='conversation'
+                  AND NOT message.continues
+                  AND message.local_run_id IS NULL
+                  AND message.created_at>=target_run.started_at
+                  AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
+                  AND message.room_id IN (SELECT id FROM room_scope)
+            )
+        )
+        OR (
+            target_run.started_at IS NOT NULL
+            AND target_run.room_id IS NOT NULL
+            AND EXISTS (
+                SELECT 1
+                FROM agent_presentation_sequences sequence
+                WHERE sequence.tenant_id=target_run.tenant_id
+                  AND sequence.agent_actor_id=target_run.agent_actor_id
+                  AND sequence.local_run_id IS NULL
+                  AND sequence.created_at>=target_run.started_at
+                  AND (target_run.finished_at IS NULL OR sequence.created_at<=target_run.finished_at)
+                  AND sequence.room_id IN (SELECT id FROM room_scope)
+            )
+        )
+        OR (
+            target_run.started_at IS NOT NULL
+            AND target_run.room_id IS NOT NULL
+            AND EXISTS (
+                SELECT 1
+                FROM message_reactions reaction
+                WHERE reaction.tenant_id=target_run.tenant_id
+                  AND reaction.actor_id=target_run.agent_actor_id
+                  AND reaction.created_at>=target_run.started_at
+                  AND (target_run.finished_at IS NULL OR reaction.created_at<=target_run.finished_at)
+                  AND reaction.room_id IN (SELECT id FROM room_scope)
+            )
+        )
+    )::boolean AS replied
+    FROM target_run
+)
+SELECT
+    final_reply.replied::boolean AS replied,
+    (
+        final_reply.replied
+        OR EXISTS (
             SELECT 1
-            FROM message_reactions reaction
-            WHERE reaction.tenant_id=target_run.tenant_id
-              AND reaction.actor_id=target_run.agent_actor_id
-              AND reaction.created_at>=target_run.started_at
-              AND (target_run.finished_at IS NULL OR reaction.created_at<=target_run.finished_at)
-              AND reaction.room_id IN (SELECT id FROM room_scope)
+            FROM messages message
+            WHERE message.local_run_id=target_run.run_id
+              AND message.message_kind='conversation'
+              AND message.continues
         )
-    )
-)::boolean AS replied
-FROM target_run;
+        OR (
+            target_run.started_at IS NOT NULL
+            AND target_run.room_id IS NOT NULL
+            AND EXISTS (
+                SELECT 1
+                FROM messages message
+                WHERE message.tenant_id=target_run.tenant_id
+                  AND message.author_actor_id=target_run.agent_actor_id
+                  AND message.message_kind='conversation'
+                  AND message.continues
+                  AND message.local_run_id IS NULL
+                  AND message.created_at>=target_run.started_at
+                  AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
+                  AND message.room_id IN (SELECT id FROM room_scope)
+            )
+        )
+    )::boolean AS has_visible_output
+FROM target_run
+CROSS JOIN final_reply;
 
 -- name: ListAgentLocalRunReplyInboxes :many
 -- The Inboxes that hold a visible reply from the Run, counted as in
