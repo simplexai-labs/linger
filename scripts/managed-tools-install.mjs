@@ -175,24 +175,28 @@ function commandOutput(command, arguments_, cwd, timeoutMs = 15_000) {
       timedOut = true;
       // Some sandboxes cannot create the requested process group. Capture the
       // owned descendants before TERM lets their parent exit and orphan them.
+      // Wait for that capture before arming SIGKILL; otherwise a slow /proc
+      // walk can let the escalation race ahead of the fallback PID list.
       void collectChildren(child.pid, descendants).finally(() => {
+        if (settled) return;
         if (!terminated) kill("SIGTERM");
+        setTimeout(() => {
+          if (settled) return;
+          terminated = true;
+          kill("SIGKILL");
+          settled = true;
+          cleanup();
+          // Escaped descendants must not keep our pipe handles or lock alive.
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          reject(
+            Object.assign(
+              new Error(`Command timed out after ${timeoutMs}ms: ${command}`),
+              { ...captured(), killed: true, signal: "SIGKILL" },
+            ),
+          );
+        }, 250);
       });
-      setTimeout(() => {
-        terminated = true;
-        kill("SIGKILL");
-        settled = true;
-        cleanup();
-        // Escaped descendants must not keep our pipe handles or lock alive.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        reject(
-          Object.assign(
-            new Error(`Command timed out after ${timeoutMs}ms: ${command}`),
-            { ...captured(), killed: true, signal: "SIGKILL" },
-          ),
-        );
-      }, 250);
     }, timeoutMs);
   });
 }
