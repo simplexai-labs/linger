@@ -121,78 +121,193 @@ describe("path helpers", () => {
   });
 });
 
+const hostPlatform: NodeJS.Platform =
+  process.platform === "win32" ? "win32" : "darwin";
+
+describe("LocalModelsStorage (real filesystem)", () => {
+  it("opens <baseDir>/models and excludes sibling engines/deployments", async () => {
+    const baseDir = await makeTempDir();
+    const modelsRoot = path.join(baseDir, "models");
+    const enginesDir = path.join(baseDir, "engines");
+    const deployDir = path.join(baseDir, "deployments", "d1");
+    await fs.mkdir(path.join(modelsRoot, "inkling-2-mini"), {
+      recursive: true,
+    });
+    await fs.mkdir(enginesDir, { recursive: true });
+    await fs.mkdir(deployDir, { recursive: true });
+    const weightFile = path.join(modelsRoot, "qwen3.gguf");
+    const bundleDir = path.join(modelsRoot, "inkling-2-mini");
+    const apiKeyFile = path.join(deployDir, "api-key");
+    const engineBin = path.join(enginesDir, "llama-server");
+    await fs.writeFile(weightFile, "weights");
+    await fs.writeFile(apiKeyFile, "secret");
+    await fs.writeFile(engineBin, "binary");
+
+    const openPath = vi.fn(async () => "");
+    const showItemInFolder = vi.fn();
+    const storage = new LocalModelsStorage({
+      platform: hostPlatform,
+      resolveBaseDir: () => baseDir,
+      openPath,
+      showItemInFolder,
+    });
+
+    const realModelsRoot = normalizePlatformPath(
+      await fs.realpath(modelsRoot),
+      hostPlatform,
+    );
+    const realWeight = normalizePlatformPath(
+      await fs.realpath(weightFile),
+      hostPlatform,
+    );
+    const realBundleDir = normalizePlatformPath(
+      await fs.realpath(bundleDir),
+      hostPlatform,
+    );
+
+    expect(await storage.openFolder()).toEqual({ ok: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
+    expect(showItemInFolder).not.toHaveBeenCalled();
+
+    // Revealing a file MUST call showItemInFolder and NEVER openPath.
+    expect(await storage.revealPath(weightFile)).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(realWeight);
+    expect(openPath).toHaveBeenCalledOnce();
+
+    // A directory below modelsRoot (a macOS .app bundle would launch under
+    // openPath) is revealed in its parent, never opened.
+    expect(await storage.revealPath(bundleDir)).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenLastCalledWith(realBundleDir);
+    expect(openPath).toHaveBeenCalledOnce();
+
+    // Revealing the root itself opens it.
+    expect(await storage.revealPath(modelsRoot)).toEqual({ ok: true });
+    expect(openPath).toHaveBeenLastCalledWith(realModelsRoot);
+
+    // Sibling secrets and binaries under baseDir are strictly outside modelsRoot.
+    expect(await storage.revealPath(apiKeyFile)).toEqual({
+      ok: false,
+      code: "OUTSIDE_ROOT",
+    });
+    expect(await storage.revealPath(engineBin)).toEqual({
+      ok: false,
+      code: "OUTSIDE_ROOT",
+    });
+    expect(
+      await storage.revealPath(
+        path.join(modelsRoot, "..", "deployments", "d1", "api-key"),
+      ),
+    ).toEqual({
+      ok: false,
+      code: "OUTSIDE_ROOT",
+    });
+  });
+
+  it("handles aliased baseDir and target paths without false containment failures", async () => {
+    const outer = await makeTempDir();
+    const privateBase = path.join(outer, "private-var", "linger", "models");
+    const privateModelsRoot = path.join(privateBase, "models");
+    const privateDeployDir = path.join(privateBase, "deployments", "d1");
+    await fs.mkdir(privateModelsRoot, { recursive: true });
+    await fs.mkdir(privateDeployDir, { recursive: true });
+    const weightFile = path.join(privateModelsRoot, "qwen3.gguf");
+    const apiKeyFile = path.join(privateDeployDir, "api-key");
+    await fs.writeFile(weightFile, "weights");
+    await fs.writeFile(apiKeyFile, "secret");
+
+    const varAlias = path.join(outer, "var-alias");
+    await fs.symlink(
+      path.join(outer, "private-var"),
+      varAlias,
+      process.platform === "win32" ? "junction" : undefined,
+    );
+    const symlinkBase = path.join(varAlias, "linger", "models");
+    const symlinkModelsRoot = path.join(symlinkBase, "models");
+    const symlinkWeight = path.join(symlinkModelsRoot, "qwen3.gguf");
+    const realModelsRoot = normalizePlatformPath(
+      await fs.realpath(privateModelsRoot),
+      hostPlatform,
+    );
+    const realWeight = normalizePlatformPath(
+      await fs.realpath(weightFile),
+      hostPlatform,
+    );
+
+    // Configured baseDir uses the aliased spelling; both aliased and resolved targets work.
+    const openPath = vi.fn(async () => "");
+    const showItemInFolder = vi.fn();
+    const symlinkRooted = new LocalModelsStorage({
+      platform: hostPlatform,
+      resolveBaseDir: () => symlinkBase,
+      openPath,
+      showItemInFolder,
+    });
+    expect(await symlinkRooted.openFolder()).toEqual({ ok: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
+    expect(await symlinkRooted.revealPath(symlinkWeight)).toEqual({
+      ok: true,
+    });
+    expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
+    expect(await symlinkRooted.revealPath(weightFile)).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
+    expect(openPath).toHaveBeenCalledOnce();
+    expect(
+      await symlinkRooted.revealPath(
+        path.join(symlinkModelsRoot, "..", "deployments", "d1", "api-key"),
+      ),
+    ).toEqual({ ok: false, code: "OUTSIDE_ROOT" });
+
+    // Configured baseDir uses the resolved spelling while target preserves the alias.
+    const showResolved = vi.fn();
+    const openResolved = vi.fn(async () => "");
+    const resolvedRooted = new LocalModelsStorage({
+      platform: hostPlatform,
+      resolveBaseDir: () => privateBase,
+      openPath: openResolved,
+      showItemInFolder: showResolved,
+    });
+    expect(await resolvedRooted.revealPath(symlinkWeight)).toEqual({
+      ok: true,
+    });
+    expect(showResolved).toHaveBeenCalledExactlyOnceWith(realWeight);
+    expect(openResolved).not.toHaveBeenCalled();
+  });
+
+  it("returns NOT_FOUND before first download and NOT_AVAILABLE when unconfigured", async () => {
+    const baseDir = await makeTempDir();
+    const storage = new LocalModelsStorage({
+      platform: hostPlatform,
+      resolveBaseDir: () => baseDir,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+    });
+    expect(await storage.openFolder()).toEqual({
+      ok: false,
+      code: "NOT_FOUND",
+    });
+
+    const unconfigured = new LocalModelsStorage({
+      platform: hostPlatform,
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+    });
+    expect(await unconfigured.openFolder()).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+    });
+    expect(
+      await unconfigured.revealPath(path.join(baseDir, "models", "model.gguf")),
+    ).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+    });
+  });
+});
+
 describe.skipIf(process.platform === "win32")(
   "LocalModelsStorage (real filesystem POSIX)",
   () => {
-    it("opens <baseDir>/models on macOS and excludes sibling engines/deployments", async () => {
-      const baseDir = await makeTempDir();
-      const modelsRoot = path.join(baseDir, "models");
-      const enginesDir = path.join(baseDir, "engines");
-      const deployDir = path.join(baseDir, "deployments", "d1");
-      await fs.mkdir(path.join(modelsRoot, "inkling-2-mini"), {
-        recursive: true,
-      });
-      await fs.mkdir(enginesDir, { recursive: true });
-      await fs.mkdir(deployDir, { recursive: true });
-      const weightFile = path.join(modelsRoot, "qwen3.gguf");
-      const bundleDir = path.join(modelsRoot, "inkling-2-mini");
-      const apiKeyFile = path.join(deployDir, "api-key");
-      const engineBin = path.join(enginesDir, "llama-server");
-      await fs.writeFile(weightFile, "weights");
-      await fs.writeFile(apiKeyFile, "secret");
-      await fs.writeFile(engineBin, "binary");
-
-      const openPath = vi.fn(async () => "");
-      const showItemInFolder = vi.fn();
-      const storage = new LocalModelsStorage({
-        platform: "darwin",
-        resolveBaseDir: () => baseDir,
-        openPath,
-        showItemInFolder,
-      });
-
-      const realModelsRoot = await fs.realpath(modelsRoot);
-      const realWeight = await fs.realpath(weightFile);
-      const realBundleDir = await fs.realpath(bundleDir);
-
-      expect(await storage.openFolder()).toEqual({ ok: true });
-      expect(openPath).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
-      expect(showItemInFolder).not.toHaveBeenCalled();
-
-      // Revealing a file MUST call showItemInFolder and NEVER openPath.
-      expect(await storage.revealPath(weightFile)).toEqual({ ok: true });
-      expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(realWeight);
-      expect(openPath).toHaveBeenCalledOnce();
-
-      // A directory below modelsRoot (a macOS .app bundle would launch under
-      // openPath) is revealed in its parent, never opened.
-      expect(await storage.revealPath(bundleDir)).toEqual({ ok: true });
-      expect(showItemInFolder).toHaveBeenLastCalledWith(realBundleDir);
-      expect(openPath).toHaveBeenCalledOnce();
-
-      // Revealing the root itself opens it.
-      expect(await storage.revealPath(modelsRoot)).toEqual({ ok: true });
-      expect(openPath).toHaveBeenLastCalledWith(realModelsRoot);
-
-      // Sibling secrets and binaries under baseDir are strictly outside modelsRoot.
-      expect(await storage.revealPath(apiKeyFile)).toEqual({
-        ok: false,
-        code: "OUTSIDE_ROOT",
-      });
-      expect(await storage.revealPath(engineBin)).toEqual({
-        ok: false,
-        code: "OUTSIDE_ROOT",
-      });
-      expect(
-        await storage.revealPath(
-          path.join(modelsRoot, "..", "deployments", "d1", "api-key"),
-        ),
-      ).toEqual({
-        ok: false,
-        code: "OUTSIDE_ROOT",
-      });
-    });
-
     it("allows symlinks pointing inside modelsRoot and rejects symlinks escaping it", async () => {
       const baseDir = await makeTempDir();
       const outsideDir = await makeTempDir();
@@ -236,93 +351,176 @@ describe.skipIf(process.platform === "win32")(
         code: "NOT_FOUND",
       });
     });
+  },
+);
 
-    it("handles macOS /var-style symlinked baseDir and target paths without false containment failures", async () => {
-      const outer = await makeTempDir();
-      const privateBase = path.join(outer, "private-var", "linger", "models");
-      const privateModelsRoot = path.join(privateBase, "models");
-      const privateDeployDir = path.join(privateBase, "deployments", "d1");
-      await fs.mkdir(privateModelsRoot, { recursive: true });
-      await fs.mkdir(privateDeployDir, { recursive: true });
-      const weightFile = path.join(privateModelsRoot, "qwen3.gguf");
-      const apiKeyFile = path.join(privateDeployDir, "api-key");
-      await fs.writeFile(weightFile, "weights");
-      await fs.writeFile(apiKeyFile, "secret");
+function flipDriveCase(windowsPath: string): string {
+  const drive = windowsPath[0];
+  if (!drive || windowsPath[1] !== ":") {
+    throw new Error(`Expected Windows drive path: ${windowsPath}`);
+  }
+  const toggled =
+    drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase();
+  return `${toggled}${windowsPath.slice(1)}`;
+}
 
-      const varAlias = path.join(outer, "var-alias");
-      await fs.symlink(path.join(outer, "private-var"), varAlias);
-      const symlinkBase = path.join(varAlias, "linger", "models");
-      const symlinkModelsRoot = path.join(symlinkBase, "models");
-      const symlinkWeight = path.join(symlinkModelsRoot, "qwen3.gguf");
-      const realModelsRoot = await fs.realpath(privateModelsRoot);
-      const realWeight = await fs.realpath(weightFile);
+describe.runIf(process.platform === "win32")(
+  "LocalModelsStorage (real filesystem Windows)",
+  () => {
+    it("allows NTFS directory junctions resolving inside modelsRoot and rejects junctions escaping it", async () => {
+      const baseDir = await makeTempDir();
+      const outsideDir = await makeTempDir();
+      const modelsRoot = path.join(baseDir, "models");
+      const insideDir = path.join(modelsRoot, "real-model");
+      await fs.mkdir(insideDir, { recursive: true });
+      const insideWeight = path.join(insideDir, "weights.gguf");
+      const outsidePayload = path.join(outsideDir, "evil.exe");
+      await fs.writeFile(insideWeight, "ok");
+      await fs.writeFile(outsidePayload, "MZ");
 
-      // Configured baseDir uses the /var symlink spelling; both symlink and resolved targets work.
+      const insideJunction = path.join(modelsRoot, "inside-junction");
+      const escapeJunction = path.join(modelsRoot, "escape-junction");
+      const doomedTarget = path.join(outsideDir, "doomed");
+      const brokenJunction = path.join(modelsRoot, "broken-junction");
+      await fs.mkdir(doomedTarget, { recursive: true });
+      // NTFS directory junctions require neither Developer Mode nor elevation.
+      await fs.symlink(insideDir, insideJunction, "junction");
+      await fs.symlink(outsideDir, escapeJunction, "junction");
+      await fs.symlink(doomedTarget, brokenJunction, "junction");
+      await fs.rm(doomedTarget, { recursive: true, force: true });
+
       const openPath = vi.fn(async () => "");
       const showItemInFolder = vi.fn();
-      const symlinkRooted = new LocalModelsStorage({
-        platform: "darwin",
-        resolveBaseDir: () => symlinkBase,
+      const storage = new LocalModelsStorage({
+        platform: "win32",
+        resolveBaseDir: () => baseDir,
         openPath,
         showItemInFolder,
       });
-      expect(await symlinkRooted.openFolder()).toEqual({ ok: true });
-      expect(openPath).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
-      expect(await symlinkRooted.revealPath(symlinkWeight)).toEqual({
-        ok: true,
-      });
-      expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
-      expect(await symlinkRooted.revealPath(weightFile)).toEqual({ ok: true });
-      expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
-      expect(openPath).toHaveBeenCalledOnce();
+
+      const realInsideDir = normalizePlatformPath(
+        await fs.realpath(insideDir),
+        "win32",
+      );
+      const realInsideWeight = normalizePlatformPath(
+        await fs.realpath(insideWeight),
+        "win32",
+      );
+
+      expect(await storage.revealPath(insideJunction)).toEqual({ ok: true });
+      expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(realInsideDir);
       expect(
-        await symlinkRooted.revealPath(
-          path.join(symlinkModelsRoot, "..", "deployments", "d1", "api-key"),
-        ),
-      ).toEqual({ ok: false, code: "OUTSIDE_ROOT" });
+        await storage.revealPath(path.join(insideJunction, "weights.gguf")),
+      ).toEqual({ ok: true });
+      expect(showItemInFolder).toHaveBeenLastCalledWith(realInsideWeight);
+      expect(openPath).not.toHaveBeenCalled();
 
-      // Configured baseDir uses the resolved /private/var spelling while target preserves /var.
-      const showResolved = vi.fn();
-      const openResolved = vi.fn(async () => "");
-      const resolvedRooted = new LocalModelsStorage({
-        platform: "darwin",
-        resolveBaseDir: () => privateBase,
-        openPath: openResolved,
-        showItemInFolder: showResolved,
+      expect(await storage.revealPath(escapeJunction)).toEqual({
+        ok: false,
+        code: "OUTSIDE_ROOT",
       });
-      expect(await resolvedRooted.revealPath(symlinkWeight)).toEqual({
-        ok: true,
+      expect(
+        await storage.revealPath(path.join(escapeJunction, "evil.exe")),
+      ).toEqual({
+        ok: false,
+        code: "OUTSIDE_ROOT",
       });
-      expect(showResolved).toHaveBeenCalledExactlyOnceWith(realWeight);
-      expect(openResolved).not.toHaveBeenCalled();
-    });
-
-    it("returns NOT_FOUND before first download and NOT_AVAILABLE when unconfigured", async () => {
-      const baseDir = await makeTempDir();
-      const storage = new LocalModelsStorage({
-        platform: "darwin",
-        resolveBaseDir: () => baseDir,
-        openPath: vi.fn(async () => ""),
-        showItemInFolder: vi.fn(),
-      });
-      expect(await storage.openFolder()).toEqual({
+      expect(await storage.revealPath(brokenJunction)).toEqual({
         ok: false,
         code: "NOT_FOUND",
       });
+    });
 
-      const unconfigured = new LocalModelsStorage({
-        platform: "darwin",
-        resolveBaseDir: () => undefined,
-        openPath: vi.fn(async () => ""),
-        showItemInFolder: vi.fn(),
+    it("handles mixed drive-letter casing and \\\\?\\ extended-length paths on the real filesystem", async () => {
+      const baseDir = await makeTempDir();
+      const outsideDir = await makeTempDir();
+      const modelsRoot = path.join(baseDir, "models");
+      await fs.mkdir(modelsRoot, { recursive: true });
+      const weightFile = path.join(modelsRoot, "qwen3.gguf");
+      const outsideFile = path.join(outsideDir, "outside.gguf");
+      await fs.writeFile(weightFile, "weights");
+      await fs.writeFile(outsideFile, "nope");
+
+      const realModelsRoot = normalizePlatformPath(
+        await fs.realpath(modelsRoot),
+        "win32",
+      );
+      const realWeight = normalizePlatformPath(
+        await fs.realpath(weightFile),
+        "win32",
+      );
+
+      const openFlipped = vi.fn<(directoryPath: string) => Promise<string>>(
+        async () => "",
+      );
+      const showFlipped = vi.fn<(filePath: string) => void>();
+      const flippedDriveStorage = new LocalModelsStorage({
+        platform: "win32",
+        resolveBaseDir: () => flipDriveCase(baseDir),
+        openPath: openFlipped,
+        showItemInFolder: showFlipped,
       });
-      expect(await unconfigured.openFolder()).toEqual({
-        ok: false,
-        code: "NOT_AVAILABLE",
+
+      expect(await flippedDriveStorage.openFolder()).toEqual({ ok: true });
+      expect(openFlipped).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
+      expect(openFlipped.mock.calls[0]?.[0]).not.toMatch(/^\\\\\?\\/);
+
+      expect(await flippedDriveStorage.revealPath(weightFile)).toEqual({
+        ok: true,
       });
-      expect(await unconfigured.revealPath("/tmp/model.gguf")).toEqual({
+      expect(showFlipped).toHaveBeenLastCalledWith(realWeight);
+
+      expect(
+        await flippedDriveStorage.revealPath(flipDriveCase(weightFile)),
+      ).toEqual({ ok: true });
+      expect(showFlipped).toHaveBeenLastCalledWith(realWeight);
+
+      expect(
+        await flippedDriveStorage.revealPath(`\\\\?\\${weightFile}`),
+      ).toEqual({ ok: true });
+      expect(showFlipped).toHaveBeenLastCalledWith(realWeight);
+      expect(showFlipped.mock.calls.at(-1)?.[0]).not.toMatch(/^\\\\\?\\/);
+
+      expect(
+        await flippedDriveStorage.revealPath(
+          `\\\\?\\${flipDriveCase(weightFile)}`,
+        ),
+      ).toEqual({ ok: true });
+      expect(showFlipped).toHaveBeenLastCalledWith(realWeight);
+
+      expect(
+        await flippedDriveStorage.revealPath(`\\\\?\\${outsideFile}`),
+      ).toEqual({ ok: false, code: "OUTSIDE_ROOT" });
+
+      const openExtended = vi.fn<(directoryPath: string) => Promise<string>>(
+        async () => "",
+      );
+      const showExtended = vi.fn<(filePath: string) => void>();
+      const extendedBaseStorage = new LocalModelsStorage({
+        platform: "win32",
+        resolveBaseDir: () => `\\\\?\\${baseDir}`,
+        openPath: openExtended,
+        showItemInFolder: showExtended,
+      });
+
+      expect(await extendedBaseStorage.openFolder()).toEqual({ ok: true });
+      expect(openExtended).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
+      expect(openExtended.mock.calls[0]?.[0]).not.toMatch(/^\\\\\?\\/);
+
+      expect(await extendedBaseStorage.revealPath(weightFile)).toEqual({
+        ok: true,
+      });
+      expect(showExtended).toHaveBeenLastCalledWith(realWeight);
+
+      expect(
+        await extendedBaseStorage.revealPath(`\\\\?\\${weightFile}`),
+      ).toEqual({ ok: true });
+      expect(showExtended).toHaveBeenLastCalledWith(realWeight);
+      expect(showExtended.mock.calls.at(-1)?.[0]).not.toMatch(/^\\\\\?\\/);
+
+      expect(await extendedBaseStorage.revealPath(outsideFile)).toEqual({
         ok: false,
-        code: "NOT_AVAILABLE",
+        code: "OUTSIDE_ROOT",
       });
     });
   },

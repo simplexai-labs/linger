@@ -57,31 +57,20 @@ async function writeDesktopInstance(home: string, port: number): Promise<void> {
 }
 
 // Writes the desktop instance and, unless pending, a native.env matching
-// user.env, so a warm resume may take the fast-ready path.
-function writeAppliedInstance(home: string, applied = true): void {
-  const root = instanceRoot({ name: "desktop", home });
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  writeFileSync(
-    path.join(root, "instance.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      name: "desktop",
-      mode: "source-native",
-      root,
-      project: composeProject(root, "desktop"),
-      origin: "http://localhost:3000",
-      port: 3000,
-      releaseDir: "/source",
-      computerConfig: path.join(root, "computer", "config.json"),
-      computerExecutable: "linger-computer",
-    }),
-    { mode: 0o600 },
-  );
-  if (applied)
-    writeFileSync(path.join(root, "native.env"), "", { mode: 0o600 });
+// user.env using private file helpers so Windows DACL checks accept them and
+// a warm resume may take the fast-ready path.
+async function writeAppliedInstance(
+  home: string,
+  applied = true,
+): Promise<void> {
+  await writeDesktopInstance(home, 3000);
+  if (applied) {
+    const root = instanceRoot({ name: "desktop", home });
+    await atomicPrivate(path.join(root, "native.env"), "");
+  }
 }
 
-function setupResumeFixture(
+async function setupResumeFixture(
   installerScript: string,
   options: {
     fetch?: typeof fetch;
@@ -123,7 +112,7 @@ function setupResumeFixture(
         origin: "http://localhost:3000",
       }),
     );
-    writeAppliedInstance(home, !options.userEnvironmentPending);
+    await writeAppliedInstance(home, !options.userEnvironmentPending);
   }
 
   const logs: Array<{
@@ -218,7 +207,7 @@ function setupResumeFixture(
 
 describe("LocalServerModule resume coordination", () => {
   it("passes resume_ready and emits structured stage logs", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       setTimeout(() => {
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       }, 40);
@@ -259,7 +248,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("logs valid warm and cold installer resumeTimings and ignores malformed shapes", async () => {
-    const warm = setupResumeFixture(`
+    const warm = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({
         code: 0,
         details: { origin: "http://localhost:3000" },
@@ -294,7 +283,7 @@ describe("LocalServerModule resume coordination", () => {
     });
     await warm.host.stop("quit");
 
-    const cold = setupResumeFixture(`
+    const cold = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({
         code: 0,
         details: { origin: "http://localhost:3000" },
@@ -336,7 +325,7 @@ describe("LocalServerModule resume coordination", () => {
       { path: "warm", probeMs: 10 },
       { path: "cold", probeMs: 10, totalMs: "20" },
     ]) {
-      const f = setupResumeFixture(`
+      const f = await setupResumeFixture(`
         process.stdout.write(JSON.stringify({
           code: 0,
           details: { origin: "http://localhost:3000" },
@@ -365,7 +354,7 @@ describe("LocalServerModule resume coordination", () => {
       vi.stubEnv("HTTPS_PROXY", undefined);
       vi.stubEnv("https_proxy", undefined);
       const resolveProxy = vi.fn(async () => resolution);
-      const f = setupResumeFixture(
+      const f = await setupResumeFixture(
         `
       require("node:fs").writeFileSync(require("node:path").join(__dirname, "proxy.txt"), process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "");
       process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
@@ -398,7 +387,7 @@ describe("LocalServerModule resume coordination", () => {
     vi.stubEnv("HTTPS_PROXY", undefined);
     vi.stubEnv("https_proxy", undefined);
     const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:9999");
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
       require("node:fs").writeFileSync(
         require("node:path").join(__dirname, "proxy.json"),
@@ -445,7 +434,7 @@ describe("LocalServerModule resume coordination", () => {
     vi.stubEnv("HTTPS_PROXY", undefined);
     vi.stubEnv("https_proxy", undefined);
     const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
       require("node:fs").writeFileSync(require("node:path").join(__dirname, "proxy.txt"), process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "");
       process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
@@ -479,7 +468,7 @@ describe("LocalServerModule resume coordination", () => {
   it("resumes without a proxy when resolving it hangs", async () => {
     vi.stubEnv("HTTPS_PROXY", undefined);
     vi.stubEnv("https_proxy", undefined);
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
       process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
     `,
@@ -501,7 +490,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("logs a BYOK gateway that did not come back and still resumes", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000", byokGateway: { code: "BYOK_UNREACHABLE", message: "Endpoint did not answer." } } }) + "\\n");
     `);
 
@@ -523,7 +512,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("logs degraded local models and still resumes the workspace", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000", localModelsDegraded: { code: "LOCAL_MODELS_RECOVERY_REQUIRED", message: "The upstream tool could not verify the local stack binding.", reasons: ["binding-unavailable"] } } }) + "\\n");
     `);
 
@@ -553,7 +542,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("notifies the Computer Daemon once when resume restores local models with an unchanged runtime environment", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({
         code: 0,
         details: {
@@ -583,7 +572,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("does not emit computer.runtime twice when resume both updates runtimeEnvironment and restores local models", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({
         code: 0,
         details: {
@@ -609,7 +598,7 @@ describe("LocalServerModule resume coordination", () => {
 
   it("redacts query, hash, and secrets and bounds resume_failed errors to 500 chars", async () => {
     const longPadding = "x".repeat(600);
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       process.stdout.write(JSON.stringify({
         code: 1,
         message: "Failed at https://linger.example.com/auth?token=secret123#frag with Bearer super-secret-token-123 ${longPadding}"
@@ -636,7 +625,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("reports resumable() true for the resuming origin only, true for a valid matching record, and false for malformed or incomplete records", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       setTimeout(() => {
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       }, 60);
@@ -677,7 +666,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("completes cold reopen onto a new port even when a detached grandchild keeps stdout open", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       const { spawn } = require("node:child_process");
       const { writeFileSync } = require("node:fs");
       const path = require("node:path");
@@ -724,7 +713,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("parses the installer outcome line even when a detached grandchild writes trailing non-JSON output", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       const { spawn } = require("node:child_process");
       const { writeFileSync } = require("node:fs");
       const path = require("node:path");
@@ -773,7 +762,7 @@ describe("LocalServerModule resume coordination", () => {
 
   it("adopts a verified live moved port from instance.json before showing Starting", async () => {
     const proved: LocalServerIdentity[] = [];
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:63009" } }) + "\\n");
@@ -820,7 +809,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("does not adopt a moved port on the fast path when server identity verification fails", async () => {
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:63011" } }) + "\\n");
@@ -858,7 +847,7 @@ describe("LocalServerModule resume coordination", () => {
   });
 
   it("reports isStarting() true only while resuming and false once settled", async () => {
-    const f = setupResumeFixture(`
+    const f = await setupResumeFixture(`
       setTimeout(() => {
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       }, 60);
@@ -914,7 +903,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("Retry resumes it again although the last resume succeeded", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, { fetch: server.fetch });
+      const f = await setupResumeFixture(counting, { fetch: server.fetch });
       await f.host.start();
       await waitForInstaller(() =>
         expect(f.module.status().phase).toBe("ready"),
@@ -933,7 +922,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("Retry leaves a ready server that answers alone", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, { fetch: server.fetch });
+      const f = await setupResumeFixture(counting, { fetch: server.fetch });
       await f.host.start();
       await waitForInstaller(() =>
         expect(f.module.status().phase).toBe("ready"),
@@ -947,7 +936,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("a failed load resumes it once its supervisor had time to restart it", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         unreachableGraceMs: 100,
       });
@@ -973,7 +962,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("a server its supervisor brings back within the grace is not resumed", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         unreachableGraceMs: 150,
       });
@@ -994,7 +983,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("the watch resumes it while no window load fails, at most once a minute", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         watchMs: 30,
         unreachableGraceMs: 30,
@@ -1030,7 +1019,7 @@ describe("LocalServerModule resume coordination", () => {
         });
         return new Response(null, { status: 200 });
       }) as typeof fetch;
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: slow,
         watchMs: 30,
         unreachableGraceMs: 30,
@@ -1059,7 +1048,7 @@ describe("LocalServerModule resume coordination", () => {
         }
         return server.fetch(input, init);
       }) as typeof fetch;
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: flaky,
         unreachableGraceMs: 60,
       });
@@ -1079,7 +1068,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("a stop ends the watch and a pending recovery", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         watchMs: 30,
         unreachableGraceMs: 100,
@@ -1097,7 +1086,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("suspends watch, unreachable, and retry recovery during V2 release transitions and resumes afterward", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         watchMs: 25,
         unreachableGraceMs: 25,
@@ -1142,7 +1131,7 @@ describe("LocalServerModule resume coordination", () => {
 
     it("aborts an in-flight recovery grace wait immediately when suspendRecovery is called", async () => {
       const server = answering();
-      const f = setupResumeFixture(counting, {
+      const f = await setupResumeFixture(counting, {
         fetch: server.fetch,
         watchMs: 25,
         unreachableGraceMs: 2_000,
@@ -1192,7 +1181,7 @@ describe("LocalServerModule resume coordination", () => {
           }
           return new Response(null, { status: 200 });
         }) as typeof fetch;
-        const f = setupResumeFixture(counting, {
+        const f = await setupResumeFixture(counting, {
           fetch: probe,
           watchMs: 30,
           unreachableGraceMs: 30,
@@ -1224,7 +1213,7 @@ describe("LocalServerModule resume coordination", () => {
         }
         return new Response(null, { status: 200 });
       }) as typeof fetch;
-      const f = setupResumeFixture(counting, { fetch: probe });
+      const f = await setupResumeFixture(counting, { fetch: probe });
       await f.host.start();
       await waitForInstaller(() =>
         expect(f.module.status().phase).toBe("ready"),
@@ -1245,7 +1234,7 @@ describe("LocalServerModule resume coordination", () => {
       const probe = vi.fn(
         async () => new Response(null, { status: 200 }),
       ) as typeof fetch;
-      const f = setupResumeFixture(
+      const f = await setupResumeFixture(
         `
           process.stdout.write(JSON.stringify({
             code: 0,
@@ -1277,7 +1266,7 @@ describe("LocalServerModule resume coordination", () => {
       const probe = vi.fn(
         async () => new Response(null, { status: 200 }),
       ) as typeof fetch;
-      const f = setupResumeFixture(
+      const f = await setupResumeFixture(
         `
           process.stdout.write(JSON.stringify({
             code: 0,
@@ -1372,7 +1361,7 @@ describe("LocalServerModule resume coordination", () => {
     }
 
     it("stamps localServer on resume, preserves it on server.moved, and sets it false on server.changed", async () => {
-      const f = setupResumeFixture(`
+      const f = await setupResumeFixture(`
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       `);
       await f.host.start();
@@ -1396,7 +1385,7 @@ describe("LocalServerModule resume coordination", () => {
     });
 
     it("keeps preferredRuntime and runtimeEnvironment on reset and does not wipe an external localhost dev server after server.changed", async () => {
-      const f = setupResumeFixture(
+      const f = await setupResumeFixture(
         `
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
         `,
@@ -1473,7 +1462,7 @@ describe("LocalServerModule resume coordination", () => {
     ])(
       "marks localServer false on server.changed ($label) so a stopped external localhost dev server is not wiped on next launch",
       async ({ localServer }) => {
-        const f = setupResumeFixture(
+        const f = await setupResumeFixture(
           `
             process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
           `,
@@ -1536,7 +1525,7 @@ describe("LocalServerModule resume coordination", () => {
     );
 
     it("clears the active local origin on server.changed so local -> remote -> external localhost on the same port sets localServer false", async () => {
-      const f = setupResumeFixture(
+      const f = await setupResumeFixture(
         `
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
         `,
@@ -1996,7 +1985,7 @@ describe("LocalServerModule warm restart fast path", () => {
         version: "0.16.20",
       }),
     );
-    writeAppliedInstance(home);
+    await writeAppliedInstance(home);
 
     const logs: Array<{
       level: string;
@@ -2100,7 +2089,7 @@ describe("LocalServerModule warm restart fast path", () => {
   it("keeps the ready window intact if background reconciliation fails transiently", async () => {
     const root = tempDirectory();
     const repo = createValidRepo(root);
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 1, message: "transient model probe failure" }) + "\\n");
@@ -2146,7 +2135,7 @@ describe("LocalServerModule warm restart fast path", () => {
   it("aborts in-flight background reconciliation cleanly on stop", async () => {
     const root = tempDirectory();
     const repo = createValidRepo(root);
-    const f = setupResumeFixture(`setInterval(() => {}, 1000);`, {
+    const f = await setupResumeFixture(`setInterval(() => {}, 1000);`, {
       fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
       serverIdentity: async () => ({
         origin: "http://localhost:3000",
@@ -2183,7 +2172,7 @@ describe("LocalServerModule warm restart fast path", () => {
     const repo = createValidRepo(root);
 
     // 1. Empty runtimeEnvironment -> blocking resume.
-    const emptyEnv = setupResumeFixture(
+    const emptyEnv = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
@@ -2221,7 +2210,7 @@ describe("LocalServerModule warm restart fast path", () => {
     await emptyEnv.host.stop("quit");
 
     // 2. Identity proof fails -> blocking resume.
-    const unverified = setupResumeFixture(
+    const unverified = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
@@ -2267,7 +2256,7 @@ describe("LocalServerModule warm restart fast path", () => {
     // 1. Legacy source .env keys present -> adopts keys and stays on blocking resume.
     const root = tempDirectory();
     const repo = createValidRepo(root);
-    const keysFixture = setupResumeFixture(
+    const keysFixture = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
@@ -2421,7 +2410,7 @@ describe("LocalServerModule warm restart fast path", () => {
     const root = tempDirectory();
     const repo = createValidRepo(root);
     const unchangedEnv = { LINGER_LOCALMODELS_BIN: "/tools/localmodels" };
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         setTimeout(() => {
           process.stdout.write(JSON.stringify({
@@ -2475,7 +2464,7 @@ describe("LocalServerModule warm restart fast path", () => {
     const root = tempDirectory();
     const repo = createValidRepo(root);
     const gateFile = path.join(root, "release-server-changed.flag");
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         const fs = require("node:fs");
         const gate = ${JSON.stringify(gateFile)};
@@ -2583,7 +2572,7 @@ describe("LocalServerModule warm restart fast path", () => {
         version: "0.16.20",
       }),
     );
-    writeAppliedInstance(home);
+    await writeAppliedInstance(home);
 
     const logs: Array<{ event: string }> = [];
     const config = new ConfigStore(path.join(root, "config.json"), {
@@ -2687,7 +2676,7 @@ describe("LocalServerModule warm restart fast path", () => {
     const gate = path.join(root, "release-resume.flag");
     const server = { up: true };
     // Each --resume counts itself and waits for the gate before succeeding.
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         const fs = require("node:fs");
         fs.appendFileSync(require("node:path").join(__dirname, "runs"), "x");
@@ -2753,7 +2742,7 @@ describe("LocalServerModule warm restart fast path", () => {
   it("resumes in the foreground while user.env holds keys the services have not taken", async () => {
     const root = tempDirectory();
     const repo = createValidRepo(root);
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");`,
       {
         ...warmOptions,
@@ -2777,7 +2766,7 @@ describe("LocalServerModule warm restart fast path", () => {
   it("refuses to call #resume when beforeResume rejects and re-checks beforeResume on retry", async () => {
     let shouldFail = true;
     let beforeResumeCalls = 0;
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         const fs = require("node:fs");
         fs.appendFileSync(require("node:path").join(__dirname, "resume-ran"), "x");
@@ -2838,7 +2827,7 @@ describe("LocalServerModule warm restart fast path", () => {
   it("blocks watch/unreachable recovery and shows start-failed when blockForManualRecovery is called live", async () => {
     let beforeResumeCalls = 0;
     let serverHealthy = true;
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         const fs = require("node:fs");
         fs.appendFileSync(require("node:path").join(__dirname, "live-resume-ran"), "x");
@@ -2906,7 +2895,7 @@ describe("LocalServerModule warm restart fast path", () => {
   });
 
   it("suspendRecovery waits for an in-flight startup resume to finish before yielding", async () => {
-    const f = setupResumeFixture(
+    const f = await setupResumeFixture(
       `
         const fs = require("node:fs");
         const path = require("node:path");
