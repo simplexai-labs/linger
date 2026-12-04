@@ -438,8 +438,259 @@ export function placeTitle(
  * small model and an empty pool compare at a glance with the rest: 0.6 GB and
  * 0 GB, not 614.4 MB and 0 B.
  */
+function roundGigabytes(bytes: number) {
+  return Math.round((bytes / 1024 ** 3) * 10) / 10;
+}
+
 export function formatGigabytes(bytes: number, t: Translate) {
-  return t(m.gigabytes, { value: Math.round((bytes / 1024 ** 3) * 10) / 10 });
+  return t(m.gigabytes, { value: roundGigabytes(bytes) });
+}
+
+const MIN_GB_PAIR_BYTES = Math.round(0.1 * 1024 ** 3);
+
+/** Explicit progress byte pair: "4.2 / 16.5 GB" for model weights, or "32 B / 100 B" for tiny payloads. */
+export function formatDownloadBytesPair(
+  doneBytes: number,
+  totalBytes: number,
+  t: Translate,
+): string | undefined {
+  if (totalBytes <= 0) return undefined;
+  const clampedDone = Math.min(Math.max(0, doneBytes), totalBytes);
+  if (totalBytes >= MIN_GB_PAIR_BYTES) {
+    return t(m.gigabytesPair, {
+      done: roundGigabytes(clampedDone),
+      total: roundGigabytes(totalBytes),
+    });
+  }
+  return t(m.bytesPair, {
+    done: formatBytes(clampedDone),
+    total: formatBytes(totalBytes),
+  });
+}
+
+export interface ExternalMemoryHolder {
+  readonly bytes: number;
+  readonly name: string;
+}
+
+/**
+ * Closeable desktop applications occupying a pool, aggregated by app name and
+ * ordered largest-first so users know immediately what to close.
+ */
+export function poolExternalHolders(
+  pool: LocalModelPool,
+): ExternalMemoryHolder[] {
+  if (!pool.external_holders?.length) return [];
+  const byName = new Map<string, number>();
+  for (const holder of pool.external_holders) {
+    const name = holder.name.trim();
+    if (!name || holder.bytes <= 0) continue;
+    byName.set(name, (byName.get(name) ?? 0) + holder.bytes);
+  }
+  return [...byName.entries()]
+    .map(([name, bytes]) => ({ bytes, name }))
+    .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+}
+
+function aggregateExternalHolders(
+  pools: readonly LocalModelPool[],
+): ExternalMemoryHolder[] {
+  const byName = new Map<string, number>();
+  for (const pool of pools) {
+    for (const holder of poolExternalHolders(pool)) {
+      byName.set(holder.name, (byName.get(holder.name) ?? 0) + holder.bytes);
+    }
+  }
+  return [...byName.entries()]
+    .map(([name, bytes]) => ({ bytes, name }))
+    .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+}
+
+export interface MemoryHolderSummary {
+  readonly bytes: number;
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface MemoryPoolGroupSummary {
+  readonly anonymousOtherBytes: number;
+  readonly componentBytes: number;
+  readonly components: readonly MemoryHolderSummary[];
+  readonly externalHolders: readonly ExternalMemoryHolder[];
+  readonly freeBytes: number;
+  readonly models: readonly MemoryHolderSummary[];
+  readonly otherBytes: number;
+  readonly totalBytes: number;
+  readonly unaccountedBytes: number;
+  readonly usedBytes: number;
+}
+
+export interface MemoryOverviewSummary {
+  /** Number of discrete GPU pools aggregated into `primary`. */
+  readonly gpuCount: number;
+  /** Hardware GPU index when `primary` represents a single discrete GPU. */
+  readonly gpuIndex?: number;
+  /** Primary pool kind (`gpu`, `unified`, or `system`). */
+  readonly kind: LocalModelPool["kind"];
+  readonly primary: MemoryPoolGroupSummary;
+  /** Present on discrete-GPU hosts when hybrid offload or system pool holders use System RAM. */
+  readonly system?: MemoryPoolGroupSummary;
+}
+
+function summarizePoolGroup(
+  pools: readonly LocalModelPool[],
+): MemoryPoolGroupSummary {
+  const modelsById = new Map<string, { bytes: number; name: string }>();
+  const componentsById = new Map<string, { bytes: number; name: string }>();
+  let totalBytes = 0;
+  let usedBytes = 0;
+  let otherBytes = 0;
+  let anonymousOtherBytes = 0;
+  let unaccountedBytes = 0;
+
+  for (const pool of pools) {
+    totalBytes += pool.total_bytes;
+    usedBytes += pool.used_bytes;
+    const poolOther = poolOtherBytes(pool);
+    otherBytes += poolOther;
+    if (pool.external_holders === undefined) {
+      anonymousOtherBytes += poolOther;
+    }
+    unaccountedBytes += poolUnaccountedBytes(pool);
+    for (const holder of pool.holders) {
+      if (holder.bytes <= 0) continue;
+      const target = holder.kind === "model" ? modelsById : componentsById;
+      const existing = target.get(holder.id);
+      if (existing) {
+        existing.bytes += holder.bytes;
+      } else {
+        target.set(holder.id, { bytes: holder.bytes, name: holder.name });
+      }
+    }
+  }
+
+  const sortHolders = (map: Map<string, { bytes: number; name: string }>) =>
+    [...map.entries()]
+      .map(([id, value]) => ({ bytes: value.bytes, id, name: value.name }))
+      .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+
+  const models = sortHolders(modelsById);
+  const components = sortHolders(componentsById);
+  const componentBytes = components.reduce((sum, item) => sum + item.bytes, 0);
+
+  return {
+    anonymousOtherBytes,
+    componentBytes,
+    components,
+    externalHolders: aggregateExternalHolders(pools),
+    freeBytes: Math.max(0, totalBytes - usedBytes),
+    models,
+    otherBytes,
+    totalBytes,
+    unaccountedBytes,
+    usedBytes,
+  };
+}
+
+/**
+ * Page-level memory summary across primary pools (discrete GPUs if present,
+ * else unified/system memory). On discrete-GPU hosts with hybrid offload
+ * models (`host_ram_bytes > 0`) or active system-pool holders, also surfaces
+ * the system memory pool so RAM usage is never hidden behind GPU-only totals.
+ */
+export function memorySummary(
+  view: LocalModelsView,
+): MemoryOverviewSummary | undefined {
+  if (!view.pools.length) return undefined;
+  const gpuPools = view.pools.filter((pool) => pool.kind === "gpu");
+  const hasDiscreteGpus = gpuPools.length > 0;
+  const primaryPools = hasDiscreteGpus ? gpuPools : view.pools;
+  const primary = summarizePoolGroup(primaryPools);
+  if (primary.totalBytes <= 0) return undefined;
+
+  const kind: LocalModelPool["kind"] = hasDiscreteGpus
+    ? "gpu"
+    : view.pools.some((pool) => pool.kind === "unified")
+      ? "unified"
+      : "system";
+  const gpuIndex = gpuPools.length === 1 ? gpuPools[0]?.gpu_index : undefined;
+
+  let system: MemoryPoolGroupSummary | undefined;
+  if (hasDiscreteGpus) {
+    const systemPools = view.pools.filter((pool) => pool.kind === "system");
+    const hasHybridModels = view.models.some(
+      ({ model }) => (model.host_ram_bytes ?? 0) > 0,
+    );
+    const hasSystemHolders = systemPools.some(
+      (pool) => pool.holders.length > 0,
+    );
+    if (systemPools.length > 0 && (hasHybridModels || hasSystemHolders)) {
+      const candidate = summarizePoolGroup(systemPools);
+      if (candidate.totalBytes > 0) system = candidate;
+    }
+  }
+
+  return {
+    gpuCount: gpuPools.length,
+    ...(gpuIndex !== undefined ? { gpuIndex } : {}),
+    kind,
+    primary,
+    ...(system ? { system } : {}),
+  };
+}
+
+/** Formats concrete external apps with sizes for inline or banner guidance. */
+export function formatExternalHoldersInline(
+  holders: readonly ExternalMemoryHolder[],
+  t: Translate,
+  maxShown = 3,
+): string {
+  const shown = holders.slice(0, maxShown).map((holder) =>
+    t(m.memoryExternalItem, {
+      name: holder.name,
+      size: formatGigabytes(holder.bytes, t),
+    }),
+  );
+  const rest = holders.length - shown.length;
+  if (rest > 0) {
+    shown.push(t(m.memoryExternalMore, { count: rest }));
+  }
+  return joinList(shown, t);
+}
+
+/** Formats concrete external apps with parenthesized sizes for warning sentences. */
+export function formatExternalHoldersSentence(
+  holders: readonly ExternalMemoryHolder[],
+  t: Translate,
+  maxShown = 3,
+): string {
+  const shown = holders.slice(0, maxShown).map((holder) =>
+    t(m.memoryExternalHolderParen, {
+      name: holder.name,
+      size: formatGigabytes(holder.bytes, t),
+    }),
+  );
+  const rest = holders.length - shown.length;
+  if (rest > 0) {
+    shown.push(t(m.memoryExternalOtherCount, { count: rest }));
+  }
+  return joinList(shown, t);
+}
+
+/** External apps holding memory on the pools relevant to a MEMORY_INSUFFICIENT model. */
+export function reclaimableExternalHolders(
+  view: LocalModelsView,
+  model: LocalModel,
+): ExternalMemoryHolder[] {
+  const reason = model.availability.reason;
+  if (reason?.code !== "MEMORY_INSUFFICIENT") return [];
+  if (reason.memory_kind === "ram") {
+    return aggregateExternalHolders(
+      view.pools.filter((pool) => pool.kind === "system"),
+    );
+  }
+  const gpuPools = view.pools.filter((pool) => pool.kind === "gpu");
+  return aggregateExternalHolders(gpuPools.length ? gpuPools : view.pools);
 }
 
 export function poolFreeBytes(pool: LocalModelPool) {
@@ -773,6 +1024,54 @@ export function contextLabel(tokens: number, t: Translate) {
     : t(m.contextKiloTokens, { thousands });
 }
 
+/** Compact context length for collapsed rows: "128K" or "512". */
+export function compactContextLabel(
+  tokens: number,
+  t: Translate,
+): string | undefined {
+  if (tokens <= 0) return undefined;
+  const thousands = contextThousands(tokens);
+  return thousands === undefined
+    ? t(m.contextShortTokens, { tokens })
+    : t(m.contextShortKilo, { thousands });
+}
+
+/** Compact parameter scale for collapsed rows: "35B · 3B active" or "27B". */
+export function compactParametersLabel(
+  model: LocalModel,
+  t: Translate,
+): string | undefined {
+  const parts = [
+    model.parameters,
+    model.active_parameters
+      ? t(m.activeParameters, { parameters: model.active_parameters })
+      : undefined,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+/** Compact concurrency slot count for collapsed rows: "1 slot" or "2 slots". */
+export function compactConcurrencyLabel(
+  concurrency: number | undefined,
+  t: Translate,
+): string | undefined {
+  if (concurrency === undefined || concurrency < 1) return undefined;
+  return t(m.postureSlotCount, { count: concurrency });
+}
+
+/** Static warmup baseline speed for collapsed rows, labeled as estimated. */
+export function baselineSpeedShortLabel(
+  model: LocalModel,
+  t: Translate,
+): string | undefined {
+  if (!model.tokens_per_second || model.tokens_per_second <= 0) {
+    return undefined;
+  }
+  return t(m.baselineSpeedShort, {
+    speed: Math.round(model.tokens_per_second),
+  });
+}
+
 /** Compact slot and context summary for an elastic posture: "1 slot · 32K". */
 export function postureSummary(
   posture: NonNullable<LocalModel["effective_posture"]>,
@@ -856,11 +1155,19 @@ export function formatRemainingTime(seconds: number, t: Translate) {
     : t(m.hoursLeft, { hours });
 }
 
-/** Live download progress summary: "checking file", or "25% · 50 MB/s · 5m left". */
+/** Live download progress summary: "checking file", or "25% · 4.2 / 16.5 GB · 50 MB/s · 5m left". */
 export function downloadStatusDetail(model: LocalModel, t: Translate) {
   const download = model.download;
   if (download?.step === "verify") return t(m.checkingFile);
   const parts = [t(m.percent, { percent: downloadPercent(model) })];
+  if (download && download.total_bytes > 0) {
+    const bytePair = formatDownloadBytesPair(
+      download.done_bytes,
+      download.total_bytes,
+      t,
+    );
+    if (bytePair) parts.push(bytePair);
+  }
   if (download?.bytes_per_second && download.bytes_per_second > 0) {
     parts.push(
       t(m.perSecond, { size: formatBytes(download.bytes_per_second) }),
@@ -878,7 +1185,7 @@ export function downloadStatusDetail(model: LocalModel, t: Translate) {
   return parts.join(" · ");
 }
 
-/** Measured generation and prompt-processing throughput for model details. */
+/** Measured warmup baseline throughput for model details. */
 export function speedLabel(model: LocalModel, t: Translate) {
   const parts: string[] = [];
   if (model.tokens_per_second && model.tokens_per_second > 0) {
@@ -893,7 +1200,8 @@ export function speedLabel(model: LocalModel, t: Translate) {
       }),
     );
   }
-  return parts.length ? parts.join(" · ") : undefined;
+  if (!parts.length) return undefined;
+  return t(m.speedBaselineLabel, { speed: parts.join(" · ") });
 }
 
 /** Returns `url` only when it parses as an `https:` URL. */

@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   Alert02Icon,
   AlertCircleIcon,
-  Copy01Icon,
   LinkSquare02Icon,
-  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { NVIDIA_DRIVER_GUIDE_URL } from "@linger/service-kit/nvidia-driver";
@@ -14,10 +12,12 @@ import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
+import { relativeTime } from "@/features/local-computer/computer-relative-time";
+import { reasoningEffortLabel } from "@/features/rooms/members/use-agent-model-selection";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
-import type { Translate } from "@/i18n/language";
-import { useT } from "@/i18n/use-translation";
+import { formatLocale, type Translate } from "@/i18n/language";
+import { useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import {
@@ -27,6 +27,15 @@ import {
   usedByAgentNames,
 } from "./local-model-agents";
 import {
+  CopyableCode,
+  externalSegmentWidths,
+  memoryComponentSegmentColor,
+  memoryExternalSegmentColor,
+  memoryModelSegmentColors,
+  memoryOverheadSegmentColor,
+  TechnicalDetailDisclosure,
+} from "./local-model-memory";
+import {
   capabilityCopy,
   concurrencyCopy,
   degradedDetailCopy,
@@ -34,6 +43,8 @@ import {
   engineHintCopy,
   modelErrorCopy,
   modelNoteCopy,
+  modelSourceModeLabels,
+  modelSourceRuntimeLabels,
   pressureWarningCopy,
   unavailableCopy,
 } from "./local-models-copy";
@@ -42,6 +53,7 @@ import type { LocalModelPool, LocalModelsView } from "./local-models-queries";
 import {
   contextLabel,
   downloadStopped,
+  formatExternalHoldersInline,
   formatGigabytes,
   isModelOnComputer,
   joinList,
@@ -50,25 +62,27 @@ import {
   modelSourceLabel,
   parametersLabel,
   placeName,
+  poolExternalHolders,
   poolFreeBytes,
   poolLabel,
   poolOf,
   poolOtherBytes,
   poolUnaccountedBytes,
+  reclaimableExternalHolders,
   safeModelSourceUrl,
   speedLabel,
   type ModelEntry,
 } from "./local-models-rules";
+import type { ModelSourceStatus } from "./model-source-queries";
 import {
   AdvancedStorageFact,
   ModelStorageFact,
-  selectCodeText,
 } from "./model-storage-location";
 
 /** Category colors from the Nature palette, one per model holding memory. */
-const segmentColors = ["bg-rain-500", "bg-lichen-500", "bg-sun-500"] as const;
+const segmentColors = memoryModelSegmentColors;
 /** Foundation components hold memory too, but are not models of the list. */
-const componentColor = "bg-muted-foreground/40";
+const componentColor = memoryComponentSegmentColor;
 
 function Fact({
   bordered = true,
@@ -101,54 +115,13 @@ function Fact({
 
 function CopyEndpoint({ endpoint, name }: { endpoint: string; name: string }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | undefined>(undefined);
-  const codeRef = useRef<HTMLElement>(null);
-
-  useEffect(
-    () => () => {
-      window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  function markCopied() {
-    window.clearTimeout(timerRef.current);
-    setCopied(true);
-    timerRef.current = window.setTimeout(() => setCopied(false), 1_500);
-  }
-
-  function copy() {
-    const clipboard = navigator.clipboard;
-    if (clipboard?.writeText) {
-      void clipboard.writeText(endpoint).then(
-        () => markCopied(),
-        () => selectCodeText(codeRef.current),
-      );
-      return;
-    }
-    selectCodeText(codeRef.current);
-  }
-
   return (
-    <span className="flex items-center gap-1.5">
-      <code
-        className="min-w-0 truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
-        ref={codeRef}
-      >
-        {endpoint}
-      </code>
-      <Button
-        aria-label={t(copied ? m.copiedEndpointOf : m.copyEndpointOf, { name })}
-        className={copied ? "text-app-success" : undefined}
-        onClick={copy}
-        size="compactIcon"
-        title={t(copied ? commonMessages.copied : m.copyEndpoint)}
-        tone="ghost"
-      >
-        <Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
-      </Button>
-    </span>
+    <CopyableCode
+      copiedLabel={t(m.copiedEndpointOf, { name })}
+      copyLabel={t(m.copyEndpointOf, { name })}
+      label={t(m.factEndpoint)}
+      value={endpoint}
+    />
   );
 }
 
@@ -348,6 +321,14 @@ export function ModelFacts({
   const speed = speedLabel(model, t);
   const sourceUrl = safeModelSourceUrl(model.source_url);
   const reclaimable = memoryReclaimable(view, model);
+  const reclaimableApps = reclaimable
+    ? reclaimableExternalHolders(view, model)
+    : [];
+  const errorCopy = model.error ? modelErrorCopy(model.error, t) : undefined;
+  const errorDetail =
+    model.error?.detail?.trim() && model.error.detail.trim() !== errorCopy
+      ? model.error.detail.trim()
+      : undefined;
   const computerId = view.computer.computer_id;
   const usedNames = usedByAgentNames(entry, assignableAgents, computerId);
   const standbyUsedNote =
@@ -404,7 +385,12 @@ export function ModelFacts({
   );
   const hasFooterTags = Boolean(model.quant || capabilities.length);
   const hasRuntimeLinks = Boolean(
-    onComputer || sourceUrl || model.endpoint || hasFooterTags,
+    onComputer ||
+    sourceUrl ||
+    model.endpoint ||
+    model.id ||
+    model.pi_model ||
+    hasFooterTags,
   );
   const degradedDetail =
     status === "loaded" ? degradedDetailCopy(model, t) : undefined;
@@ -442,12 +428,17 @@ export function ModelFacts({
           />
           <div className="min-w-0 flex-1 space-y-2">
             {model.error ? (
-              <p>
-                <span className="mr-1.5 font-medium">
-                  {t(stopped ? m.factLastDownload : m.factLastLoad)} ·
-                </span>
-                <span>{modelErrorCopy(model.error, t)}</span>
-              </p>
+              <div className="space-y-1.5">
+                <p>
+                  <span className="mr-1.5 font-medium">
+                    {t(stopped ? m.factLastDownload : m.factLastLoad)} ·
+                  </span>
+                  <span>{errorCopy}</span>
+                </p>
+                {errorDetail ? (
+                  <TechnicalDetailDisclosure detail={errorDetail} />
+                ) : null}
+              </div>
             ) : null}
             {loadNoRoomError &&
             !disabled &&
@@ -496,6 +487,25 @@ export function ModelFacts({
                     engineShortName,
                   )}
                 </p>
+                {reclaimable && reclaimableApps.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs tabular-nums text-muted-foreground">
+                      {t(m.memoryReclaimableApps, {
+                        apps: formatExternalHoldersInline(reclaimableApps, t),
+                      })}
+                    </p>
+                    {onRecheck && !disabled ? (
+                      <Button
+                        loading={rechecking}
+                        onClick={onRecheck}
+                        size="compact"
+                        tone="secondary"
+                      >
+                        {t(m.recheckMemory)}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {driverUpdateBlocked ? (
                   <div className="flex flex-wrap items-center gap-2">
                     {onUpdateDriver ? (
@@ -697,6 +707,20 @@ export function ModelFacts({
                 />
               </div>
             ) : null}
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t(m.factModelId)}
+              </span>
+              <CopyableCode label={t(m.factModelId)} value={model.id} />
+            </div>
+            {model.pi_model ? (
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t(m.factPiModel)}
+                </span>
+                <CopyableCode label={t(m.factPiModel)} value={model.pi_model} />
+              </div>
+            ) : null}
             {sourceUrl ? (
               <a
                 className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -754,27 +778,38 @@ function PoolBar({
   // hold memory that no holder accounts for.
   const otherBytes = poolOtherBytes(pool);
   const unaccountedBytes = poolUnaccountedBytes(pool);
+  const externalHolders = poolExternalHolders(pool);
+  const hasNamedExternal = pool.external_holders !== undefined;
+  const externalSegments = hasNamedExternal
+    ? externalSegmentWidths(externalHolders, otherBytes, pool.total_bytes)
+    : [];
+  const activeHolders = pool.holders.filter((holder) => holder.bytes > 0);
   const width = (bytes: number) =>
     `${pool.total_bytes ? Math.min(100, (bytes / pool.total_bytes) * 100) : 0}%`;
+  const hasLegend =
+    activeHolders.length > 0 ||
+    externalHolders.length > 0 ||
+    (!hasNamedExternal && otherBytes > 0) ||
+    unaccountedBytes > 0;
+
   return (
-    <div className="flex min-h-10 items-center gap-3 py-2 text-sm">
-      <span className="w-28 shrink-0 text-xs font-medium text-muted-foreground">
-        {pool.kind === "gpu"
-          ? t(m.gpuIndex, { index: String(pool.gpu_index) })
-          : label}
-      </span>
-      <span
-        aria-label={t(m.poolInUse, {
-          pool: label,
-          total: formatGigabytes(pool.total_bytes, t),
-          used: formatGigabytes(pool.used_bytes, t),
-        })}
-        className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
-        role="img"
-      >
-        {pool.holders
-          .filter((holder) => holder.bytes > 0)
-          .map((holder) => (
+    <div className="py-2.5 text-sm">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:min-h-7 sm:grid-cols-[7rem_minmax(0,1fr)_6rem]">
+        <span className="col-start-1 row-start-1 text-xs font-medium text-muted-foreground">
+          {pool.kind === "gpu"
+            ? t(m.gpuIndex, { index: String(pool.gpu_index) })
+            : label}
+        </span>
+        <span
+          aria-label={t(m.poolInUse, {
+            pool: label,
+            total: formatGigabytes(pool.total_bytes, t),
+            used: formatGigabytes(pool.used_bytes, t),
+          })}
+          className="col-span-2 row-start-2 flex h-2 min-w-0 overflow-hidden rounded-full bg-muted sm:col-span-1 sm:col-start-2 sm:row-start-1"
+          role="img"
+        >
+          {activeHolders.map((holder) => (
             <span
               className={cn(
                 "h-full border-r-2 border-card last:border-r-0",
@@ -782,61 +817,151 @@ function PoolBar({
               )}
               key={holder.id}
               style={{ width: width(holder.bytes) }}
-              title={`${holder.name} · ${formatGigabytes(holder.bytes, t)}`}
+              title={t(m.memoryExternalItem, {
+                name: holder.name,
+                size: formatGigabytes(holder.bytes, t),
+              })}
             />
           ))}
-        {otherBytes ? (
-          <span
-            className="h-full bg-muted-foreground/30"
-            style={{ width: width(otherBytes) }}
-            title={t(m.otherAppsSize, {
-              size: formatGigabytes(otherBytes, t),
-            })}
-          />
-        ) : null}
-        {unaccountedBytes ? (
-          <span
-            className="h-full bg-muted-foreground/15"
-            style={{ width: width(unaccountedBytes) }}
-            title={t(m.systemAndEngineSize, {
-              size: formatGigabytes(unaccountedBytes, t),
-            })}
-          />
-        ) : null}
-      </span>
-      <span className="w-24 shrink-0 text-right text-xs whitespace-nowrap tabular-nums text-muted-foreground">
-        {t(m.memoryFree, { free: formatGigabytes(poolFreeBytes(pool), t) })}
-      </span>
+          {hasNamedExternal ? (
+            externalSegments.map((segment) => (
+              <span
+                className={cn(
+                  "h-full border-r border-card/80 last:border-r-0",
+                  memoryExternalSegmentColor,
+                )}
+                key={segment.name}
+                style={{ width: `${segment.widthPct}%` }}
+                title={t(m.memoryExternalItem, {
+                  name: segment.name,
+                  size: formatGigabytes(segment.bytes, t),
+                })}
+              />
+            ))
+          ) : otherBytes > 0 ? (
+            <span
+              className={cn("h-full", memoryExternalSegmentColor)}
+              style={{ width: width(otherBytes) }}
+              title={t(m.otherAppsSize, {
+                size: formatGigabytes(otherBytes, t),
+              })}
+            />
+          ) : null}
+          {unaccountedBytes ? (
+            <span
+              className={cn("h-full", memoryOverheadSegmentColor)}
+              style={{ width: width(unaccountedBytes) }}
+              title={t(m.systemAndEngineSize, {
+                size: formatGigabytes(unaccountedBytes, t),
+              })}
+            />
+          ) : null}
+        </span>
+        <span className="col-start-2 row-start-1 text-right text-xs whitespace-nowrap tabular-nums text-muted-foreground sm:col-start-3">
+          {t(m.memoryFree, { free: formatGigabytes(poolFreeBytes(pool), t) })}
+        </span>
+      </div>
+      {hasLegend ? (
+        <ul
+          className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 pl-0 text-[11px] tabular-nums text-muted-foreground sm:pl-[7.75rem]"
+          data-pool-legend={pool.id}
+        >
+          {activeHolders.map((holder) => (
+            <li className="flex items-center gap-1.5" key={holder.id}>
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  colorOf(holder.id),
+                )}
+              />
+              <span>
+                {t(m.memoryExternalItem, {
+                  name: holder.name,
+                  size: formatGigabytes(holder.bytes, t),
+                })}
+              </span>
+            </li>
+          ))}
+          {hasNamedExternal ? (
+            externalHolders.map((holder) => (
+              <li className="flex items-center gap-1.5" key={holder.name}>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    memoryExternalSegmentColor,
+                  )}
+                />
+                <span>
+                  {t(m.memoryExternalItem, {
+                    name: holder.name,
+                    size: formatGigabytes(holder.bytes, t),
+                  })}
+                </span>
+              </li>
+            ))
+          ) : otherBytes > 0 ? (
+            <li className="flex items-center gap-1.5">
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  memoryExternalSegmentColor,
+                )}
+              />
+              <span>
+                {t(m.otherAppsSize, {
+                  size: formatGigabytes(otherBytes, t),
+                })}
+              </span>
+            </li>
+          ) : null}
+          {unaccountedBytes > 0 ? (
+            <li className="flex items-center gap-1.5">
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  memoryOverheadSegmentColor,
+                )}
+              />
+              <span>
+                {t(m.systemAndEngineSize, {
+                  size: formatGigabytes(unaccountedBytes, t),
+                })}
+              </span>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
     </div>
   );
 }
 
-/** Memory and hardware of one Computer, for people who want the numbers. */
+/** Memory, hardware, and runtime metadata of one Computer, for people who want the numbers. */
 export function AdvancedDialog({
   isLocalDesktop = false,
   onClose,
+  status,
   view,
 }: {
   isLocalDesktop?: boolean;
   onClose: () => void;
+  status?: ModelSourceStatus;
   view: LocalModelsView;
 }) {
-  const t = useT();
+  const translation = useTranslation();
+  const { t } = translation;
   const host = view.computer.host;
   type PoolHolder = LocalModelPool["holders"][number];
   const seenHolderIds = new Set<string>();
   const models: PoolHolder[] = [];
-  const components: PoolHolder[] = [];
-  let hasOtherApps = false;
-  let hasUnaccounted = false;
   for (const pool of view.pools) {
-    if (poolOtherBytes(pool) > 0) hasOtherApps = true;
-    if (poolUnaccountedBytes(pool) > 0) hasUnaccounted = true;
     for (const holder of pool.holders) {
       if (seenHolderIds.has(holder.id)) continue;
       seenHolderIds.add(holder.id);
       if (holder.kind === "model") models.push(holder);
-      else components.push(holder);
     }
   }
   const colorOf = (holderId: string) => {
@@ -845,6 +970,12 @@ export function AdvancedDialog({
       ? componentColor
       : segmentColors[index % segmentColors.length]!;
   };
+  const systemSummary = host
+    ? [host.os_label, host.arch].filter(Boolean).join(" · ")
+    : undefined;
+  const showLegacyGatewayUrl = Boolean(
+    status && !status.direct_pi && status.gateway_url?.trim(),
+  );
 
   return (
     <ModalDialog
@@ -869,40 +1000,6 @@ export function AdvancedDialog({
                 />
               ))}
             </div>
-            {seenHolderIds.size > 0 || hasOtherApps || hasUnaccounted ? (
-              <p className="mt-2.5 flex flex-wrap gap-x-3.5 gap-y-1 px-0.5 text-xs text-muted-foreground">
-                {[...models, ...components].map((holder) => (
-                  <span className="flex items-center gap-1.5" key={holder.id}>
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-1.5 rounded-full",
-                        colorOf(holder.id),
-                      )}
-                    />
-                    {holder.name}
-                  </span>
-                ))}
-                {hasOtherApps ? (
-                  <span className="flex items-center gap-1.5">
-                    <span
-                      aria-hidden
-                      className="size-1.5 rounded-full bg-muted-foreground/30"
-                    />
-                    {t(m.otherApps)}
-                  </span>
-                ) : null}
-                {hasUnaccounted ? (
-                  <span className="flex items-center gap-1.5">
-                    <span
-                      aria-hidden
-                      className="size-1.5 rounded-full bg-muted-foreground/15"
-                    />
-                    {t(m.systemAndEngine)}
-                  </span>
-                ) : null}
-              </p>
-            ) : null}
           </section>
         ) : null}
         {host ? (
@@ -911,26 +1008,46 @@ export function AdvancedDialog({
               {t(m.hardware)}
             </h3>
             <div className="rounded-2xl bg-muted/35 px-3.5">
-              {host.os_label ? (
+              {systemSummary ? (
                 <Fact bordered={false} label={t(m.factSystem)}>
-                  {host.os_label}
+                  {systemSummary}
                 </Fact>
               ) : null}
               {host.engine_label ? (
-                <Fact label={t(m.factEngine)}>{host.engine_label}</Fact>
+                <Fact bordered={Boolean(systemSummary)} label={t(m.factEngine)}>
+                  {host.engine_label}
+                </Fact>
               ) : null}
               <Fact
-                bordered={Boolean(host.os_label || host.engine_label)}
+                bordered={Boolean(systemSummary || host.engine_label)}
                 label={t(m.factMemory)}
               >
                 {formatGigabytes(host.ram_total_bytes, t)}
               </Fact>
               {host.gpus.map((gpu) => (
                 <Fact
+                  className="items-start py-2"
                   key={gpu.index}
                   label={t(m.gpuIndex, { index: String(gpu.index) })}
                 >
-                  {gpu.name} · {formatGigabytes(gpu.total_bytes, t)}
+                  <span className="block">
+                    {t(m.gpuFreeOfTotal, {
+                      free: formatGigabytes(gpu.free_bytes, t),
+                      name: gpu.name,
+                      total: formatGigabytes(gpu.total_bytes, t),
+                    })}
+                  </span>
+                  {gpu.uuid ? (
+                    <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="shrink-0 text-[11px]">
+                        {t(m.factGpuUuid)}
+                      </span>
+                      <CopyableCode
+                        label={`${t(m.gpuIndex, { index: String(gpu.index) })} ${t(m.factGpuUuid)}`}
+                        value={gpu.uuid}
+                      />
+                    </span>
+                  ) : null}
                 </Fact>
               ))}
               <Fact label={t(m.factFreeDisk)}>
@@ -944,6 +1061,68 @@ export function AdvancedDialog({
             </div>
           </section>
         ) : null}
+        <section>
+          <h3 className="mb-2 text-xs font-medium text-muted-foreground">
+            {t(m.details)}
+          </h3>
+          <div className="rounded-2xl bg-muted/35 px-3.5">
+            <Fact bordered={false} label={t(m.factComputerId)}>
+              <CopyableCode
+                label={t(m.factComputerId)}
+                value={view.computer.computer_id}
+              />
+            </Fact>
+            {view.tool_version ? (
+              <Fact label={t(m.factToolVersion)}>
+                <code className="font-mono text-xs">{view.tool_version}</code>
+              </Fact>
+            ) : null}
+            {view.observed_at ? (
+              <Fact label={t(m.factLastChecked)}>
+                <time
+                  dateTime={view.observed_at}
+                  title={new Date(view.observed_at).toLocaleString(
+                    formatLocale(translation.language),
+                  )}
+                >
+                  {relativeTime(view.observed_at, translation)}
+                </time>
+              </Fact>
+            ) : null}
+            {status ? (
+              <>
+                <Fact label={t(m.factActiveMode)}>
+                  {t(modelSourceModeLabels[status.mode])}
+                  {status.direct_pi ? ` · ${t(m.gatewayDirect)}` : ""}
+                </Fact>
+                <Fact label={t(m.factRuntime)}>
+                  {modelSourceRuntimeLabels[status.runtime]}
+                </Fact>
+                {status.runtime_model ? (
+                  <Fact label={t(m.factRuntimeModel)}>
+                    <CopyableCode
+                      label={t(m.factRuntimeModel)}
+                      value={status.runtime_model}
+                    />
+                  </Fact>
+                ) : null}
+                {status.reasoning_effort ? (
+                  <Fact label={t(m.factReasoningEffort)}>
+                    {reasoningEffortLabel(status.reasoning_effort, t)}
+                  </Fact>
+                ) : null}
+                {showLegacyGatewayUrl && status.gateway_url ? (
+                  <Fact label={t(m.factGatewayUrl)}>
+                    <CopyableCode
+                      label={t(m.factGatewayUrl)}
+                      value={status.gateway_url}
+                    />
+                  </Fact>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </section>
       </div>
     </ModalDialog>
   );

@@ -56,7 +56,7 @@ import type {
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
-import { translate } from "@/i18n/language";
+import { formatLocale, translate } from "@/i18n/language";
 import { RichMessage, useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
@@ -78,6 +78,11 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
+import {
+  MemorySummaryCard,
+  RuntimeModelsSection,
+  TechnicalDetailDisclosure,
+} from "./local-model-memory";
 import { ModelRow } from "./local-model-row";
 import { ModelStorageSummaryRow } from "./model-storage-location";
 import {
@@ -316,10 +321,12 @@ function EmptyModelMark() {
 function EmptyState({
   action,
   children,
+  detail,
   title,
 }: {
   action?: ReactNode;
   children: ReactNode;
+  detail?: ReactNode;
   title: string;
 }) {
   return (
@@ -334,6 +341,7 @@ function EmptyState({
       <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
         {children}
       </p>
+      {detail}
       {action}
     </section>
   );
@@ -415,7 +423,8 @@ function ComputerModels({
   ownedComputers: readonly InventoryComputer[];
   tenantId: string;
 }) {
-  const t = useT();
+  const translation = useTranslation();
+  const { t } = translation;
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -732,6 +741,20 @@ function ComputerModels({
         {computerPicker || showHeaderUtilities ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {computerPicker}
+            {showHeaderUtilities && view?.observed_at ? (
+              <time
+                className="text-xs tabular-nums text-muted-foreground"
+                data-observed-at=""
+                dateTime={view.observed_at}
+                title={new Date(view.observed_at).toLocaleString(
+                  formatLocale(translation.language),
+                )}
+              >
+                {t(m.observedUpdated, {
+                  time: relativeTime(view.observed_at, translation),
+                })}
+              </time>
+            ) : null}
             {showHeaderUtilities && canRecheck ? (
               <Button
                 loading={refresh.isPending}
@@ -763,6 +786,7 @@ function ComputerModels({
           active={status.mode}
           onChange={changeTab}
           showVoiceTab={localSpeechEnabled}
+          status={status}
           value={shownTab}
           voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
           voiceStatus={voiceStatus}
@@ -867,10 +891,16 @@ function ComputerModels({
             switcher={switcher}
             tenantId={tenantId}
           />
+          <RuntimeModelsSection
+            computer={computer}
+            defaultExpanded
+            status={status}
+          />
         </>
       ) : view ? (
         <>
           <ModelStorageSummaryRow isLocalDesktop={isLocalDesktop} view={view} />
+          {view.available ? <MemorySummaryCard view={view} /> : null}
           <Library
             blocker={blocker}
             computer={computer}
@@ -1674,6 +1704,14 @@ function Library({
               </Button>
             ) : undefined
           }
+          detail={
+            view.reason?.detail?.trim() ? (
+              <TechnicalDetailDisclosure
+                className="mt-3 w-full max-w-md"
+                detail={view.reason.detail}
+              />
+            ) : undefined
+          }
           title={unavailable.title}
         >
           {unavailable.body}
@@ -2029,11 +2067,17 @@ function Library({
           )}
         </>
       )}
+      <RuntimeModelsSection
+        computer={computer}
+        defaultExpanded={status?.mode === "subscription"}
+        status={status}
+      />
 
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog
           isLocalDesktop={isLocalDesktop}
           onClose={() => setDialog(null)}
+          status={status}
           view={view}
         />
       ) : null}

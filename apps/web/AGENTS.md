@@ -46,11 +46,28 @@ build:assets` to check the initial JS budget.
   after the owner confirms. The Local model
   tab is one Computer's model library as TeamHub last stored it. The Computer
   decides fit, availability, placement, the recommendation and memory; the page
-  only orders and labels them, picks the Make room default (including
-  external-app cleanup & `Recheck memory` prompts when other apps occupy pool
-  memory or unified memory is constrained), keeps memory in each model row and
-  `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), keeps the per-row `Switch` action to switch
+  only orders and labels them, picks the Make room default (naming concrete
+  `pools[].external_holders[]` apps sorted descending by bytes alongside
+  `System & engine` residual, with `Recheck memory` prompts when other apps
+  occupy pool memory or unified memory is constrained), renders a calm
+  `MemorySummaryCard` (`local-model-memory.tsx`) with an expandable per-app
+  `external_holders[]` breakdown (and hybrid System RAM visibility when
+  discrete-GPU hosts carry `host_ram_bytes > 0` or system-pool holders) plus a
+  per-pool `PoolBar` legend with explicit GB numbers, `tool_version`,
+  `computer_id`, `host.arch`, GPU `uuid`/`free_bytes`, and active
+  `ModelSourceStatus` metadata inside `Details`, surfaces explicit relative
+  `observed_at` freshness next to the header `Recheck memory` button
+  (`POST .../local-models`), surfaces compact decision specs (parameters/MoE
+  active, context window, warmup baseline speed labeled as estimated,
+  concurrency slots, capabilities, estimated memory on available/standby rows,
+  and explicit `done / total` download bytes) on collapsed rows and copyable
+  `model.id`/`model.pi_model` plus discreet read-only `Technical details`
+  disclosures (`reason.detail` / `model.error.detail`, never a "Save
+  diagnostics..." button) in expanded details, renders a calm read-only
+  `Available runtimes` (`LocalComputer.runtimes[].models[]`) overview on Local
+  and BYOK tabs, surfaces saved BYOK `protocol` badges, editable optional
+  `context_window`, and `ByokModelList.url` in `ByokPanel`, keeps the per-row
+  `Switch` action to switch
   the active local model (returning from BYOK on both direct-Pi and legacy
   Bifrost Daemons) alongside `Load` / `Unload`, enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local

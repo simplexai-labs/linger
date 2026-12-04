@@ -286,10 +286,10 @@ describe("LocalModelsPage", () => {
 
     expect(statuses()).toEqual([
       "Qwen3 Coder 30B: Loaded · GPU 0 · 21.4 GB",
-      "Gemma 3 27B: Standby",
-      "GPT-OSS 20B: 12.1 GB",
-      "Gemma 3 4B: 3.3 GB",
-      "Llama 3.3 70B: 42.5 GB · runs slower",
+      "Gemma 3 27B: Standby · ~19.2 GB memory",
+      "GPT-OSS 20B: 12.1 GB download · ~14.3 GB memory",
+      "Gemma 3 4B: 3.3 GB download · ~4.1 GB memory",
+      "Llama 3.3 70B: 42.5 GB download · ~46 GB memory · runs slower",
       "Llama 3.1 405B: Can't download · needs 230 GB",
     ]);
     expect(
@@ -340,8 +340,8 @@ describe("LocalModelsPage", () => {
     await renderPage(fixture, "?computer=computer-mac");
     await findModels();
     expect(statuses()).toEqual([
-      "Spark-X2.6 4B: 2.6 GB",
-      "Qwen3.8 27B: 2.6 GB",
+      "Spark-X2.6 4B: 2.6 GB download · ~4.9 GB memory",
+      "Qwen3.8 27B: 2.6 GB download · ~4.9 GB memory",
     ]);
     expect(
       within(card("Spark-X2.6 4B")).getByText("Recommended"),
@@ -350,7 +350,11 @@ describe("LocalModelsPage", () => {
 
     cleanup();
     await renderPage(fixture, "?computer=computer-win");
-    await waitFor(() => expect(statuses()).toEqual(["Qwen3.5 9B: 2.6 GB"]));
+    await waitFor(() =>
+      expect(statuses()).toEqual([
+        "Qwen3.5 9B: 2.6 GB download · ~4.9 GB memory",
+      ]),
+    );
     expect(within(card("Qwen3.5 9B")).getByText("Recommended")).toBeVisible();
   });
 
@@ -439,7 +443,9 @@ describe("LocalModelsPage", () => {
       }),
     );
     await waitFor(() =>
-      expect(statuses()).toContain("GPT-OSS 20B: Downloading · 32%"),
+      expect(statuses()).toContain(
+        "GPT-OSS 20B: Downloading · 32% · 32 B / 100 B",
+      ),
     );
     expect(
       screen.getByRole("progressbar", {
@@ -472,7 +478,7 @@ describe("LocalModelsPage", () => {
     );
     await waitFor(() =>
       expect(statuses()).toContain(
-        "GPT-OSS 20B: Standby · no room to load yet",
+        "GPT-OSS 20B: Standby · ~14.3 GB memory · no room to load yet",
       ),
     );
   });
@@ -595,7 +601,11 @@ describe("LocalModelsPage", () => {
 
     publishSnapshot(fixture, labView());
     answer();
-    await waitFor(() => expect(statusOf("GPT-OSS 20B")).toBe("12.1 GB"));
+    await waitFor(() =>
+      expect(statusOf("GPT-OSS 20B")).toBe(
+        "12.1 GB download · ~14.3 GB memory",
+      ),
+    );
   });
 
   it("discards a stopped download instead of removing it", async () => {
@@ -1466,11 +1476,12 @@ describe("LocalModelsPage", () => {
     ).toBe("computer-mac");
   });
 
-  it("shows rich model card icons and keeps metadata in expanded details", async () => {
+  it("shows rich model card icons, collapsed decision specs, and expanded details", async () => {
     const richLab = withModel(labView(), "qwen3-coder-30b:Q4_K_M", {
       active_parameters: "3B",
       architecture: "moe",
       capabilities: ["coding", "tool_use", "reasoning"],
+      concurrency: 2,
       family: "qwen",
       license: "Apache-2.0",
       parameters: "30B",
@@ -1492,7 +1503,14 @@ describe("LocalModelsPage", () => {
     expect(qwenTile).toHaveAttribute("data-brand", "qwen");
     expect(qwenTile?.querySelector("img")).toBeInTheDocument();
     expect(within(coderCard).getByText("2 Agents")).toBeVisible();
-    expect(within(coderCard).queryByText("3B active")).not.toBeInTheDocument();
+    // Collapsed row surfaces compact decision metadata without expanding.
+    expect(within(coderCard).getByText("30B · 3B active")).toBeVisible();
+    expect(within(coderCard).getByText("128K")).toBeVisible();
+    expect(within(coderCard).getByText("~46 tok/s est.")).toBeVisible();
+    expect(within(coderCard).getByText("2 slots")).toBeVisible();
+    expect(within(coderCard).getByText("Coding")).toBeVisible();
+    expect(within(coderCard).getByText("Tool use")).toBeVisible();
+    expect(within(coderCard).getByText("Reasoning")).toBeVisible();
 
     const gemmaCard = card("Gemma 3 4B");
     expect(gemmaCard).toHaveAttribute("data-status", "available");
@@ -1500,7 +1518,8 @@ describe("LocalModelsPage", () => {
     expect(gemmaTile).toBeInTheDocument();
     expect(gemmaTile).toHaveAttribute("data-brand", "gemma");
     expect(gemmaTile?.querySelector("img")).toBeInTheDocument();
-    expect(within(gemmaCard).queryByText("128K")).not.toBeInTheDocument();
+    expect(within(gemmaCard).getByText("128K")).toBeVisible();
+    expect(within(gemmaCard).getByText("Vision")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Qwen3 Coder 30B" }));
     const details = screen.getByRole("region", {
@@ -1549,9 +1568,7 @@ describe("LocalModelsPage", () => {
         name: "Download GPT-OSS 20B",
       }),
     ).toHaveClass("bg-primary");
-    expect(
-      within(recommendedCard).queryByText("Tool use"),
-    ).not.toBeInTheDocument();
+    expect(within(recommendedCard).getByText("Tool use")).toBeVisible();
     expect(recommendedCard.firstElementChild).toHaveClass("grid");
     expect(recommendedCard.firstElementChild).not.toHaveClass("flex", "hidden");
 
@@ -1580,7 +1597,7 @@ describe("LocalModelsPage", () => {
     await findModels();
 
     expect(statuses()).toContain(
-      "GPT-OSS 20B: Downloading · 25% · 50 MB/s · 5m left",
+      "GPT-OSS 20B: Downloading · 25% · 4.9 / 19.5 GB · 50 MB/s · 5m left",
     );
   });
 
@@ -2185,8 +2202,9 @@ describe("Model source", () => {
     ).toBeInTheDocument();
     expect(within(byokRegion).getByText("Selected")).toBeInTheDocument();
     expect(
-      within(byokRegion).getByText("api.example.com · OpenAI Chat Completions"),
+      within(byokRegion).getByText("OpenAI Chat Completions"),
     ).toBeInTheDocument();
+    expect(within(byokRegion).getByText("api.example.com")).toBeInTheDocument();
     expect(
       within(byokRegion).getByText(
         "https://api.example.com/v1/chat/completions",
@@ -3489,7 +3507,9 @@ describe("Model source", () => {
       screen.queryByRole("button", { name: "Retry Broken 6B" }),
     ).toBeNull();
 
-    expect(statusOf("Idle Used 8B")).toBe("Standby · loads automatically");
+    expect(statusOf("Idle Used 8B")).toBe(
+      "Standby · ~8 GB memory · loads automatically",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Idle Used 8B" }));
     expect(
       screen.getByRole("region", { name: "Idle Used 8B details" }),
@@ -4483,12 +4503,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     // Inkling 2 Mini renders once inside the spotlight at the top of Models,
     // without duplicating controls or a second row below.
     expect(statuses()).toEqual([
-      "Inkling 2 Mini: 16.5 GB",
+      "Inkling 2 Mini: 16.5 GB download · ~19.2 GB memory",
       "Qwen3 Coder 30B: Loaded · GPU 0 · 21.4 GB",
-      "Gemma 3 27B: Standby",
-      "GPT-OSS 20B: 12.1 GB",
-      "Gemma 3 4B: 3.3 GB",
-      "Llama 3.3 70B: 42.5 GB · runs slower",
+      "Gemma 3 27B: Standby · ~19.2 GB memory",
+      "GPT-OSS 20B: 12.1 GB download · ~14.3 GB memory",
+      "Gemma 3 4B: 3.3 GB download · ~4.1 GB memory",
+      "Llama 3.3 70B: 42.5 GB download · ~46 GB memory · runs slower",
       "Llama 3.1 405B: Can't download · needs 230 GB",
     ]);
     expect(
@@ -4534,7 +4554,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
     await waitFor(() =>
       expect(spotlight).toHaveTextContent(
-        "Downloading · 25% · 50 MB/s · 5m left",
+        "Downloading · 25% · 4.9 / 19.5 GB · 50 MB/s · 5m left",
       ),
     );
     expect(within(spotlight).getByRole("article")).toHaveAttribute(
@@ -4570,7 +4590,11 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         observed_at: "2026-11-13T10:02:00.000Z",
       }),
     );
-    await waitFor(() => expect(statusOf("Inkling 2 Mini")).toBe("16.5 GB"));
+    await waitFor(() =>
+      expect(statusOf("Inkling 2 Mini")).toBe(
+        "16.5 GB download · ~19.2 GB memory",
+      ),
+    );
     const recommendedRow = within(spotlight).getByRole("article");
     expect(recommendedRow).toHaveAttribute("data-featured", "true");
     expect(recommendedRow).toHaveAttribute("data-recommended", "true");
@@ -4887,7 +4911,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(multiFixture);
     await findModels();
 
-    expect(statuses()).toEqual(["Inkling 2 Mini: 16.5 GB"]);
+    expect(statuses()).toEqual([
+      "Inkling 2 Mini: 16.5 GB download · ~19.2 GB memory",
+    ]);
     expect(screen.queryByText("Featured")).not.toBeInTheDocument();
     const versionPicker = within(spotlightRegion()).getByRole("combobox", {
       name: "Choose version for Inkling 2 Mini",
@@ -4912,7 +4938,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       name: /UD-IQ3_XXS/u,
     });
     fireEvent.click(iq3Option);
-    expect(statuses()).toEqual(["Inkling 2 Mini: 11.4 GB"]);
+    expect(statuses()).toEqual([
+      "Inkling 2 Mini: 11.4 GB download · ~13.5 GB memory",
+    ]);
 
     // 6. On a 16 GB GPU where Q4 is unavailable, spotlight defaults to sibling IQ3_XXS.
     cleanup();
@@ -5227,14 +5255,14 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     // Recommended Ornith appears first, followed by Spark and dimmed unavailable Qwen3.8 under one Available section.
     expect(statuses()).toEqual([
-      "Ornith 1.5 9B: 6.2 GB",
-      "Spark-X2.6 4B: 3.3 GB",
+      "Ornith 1.5 9B: 6.2 GB download · ~10.4 GB memory",
+      "Spark-X2.6 4B: 3.3 GB download · ~4.9 GB memory",
       "Qwen3.8 27B: Can't download · needs 21.8 GB",
       "Inkling 2 Mini: Can't download · needs 16.2 GB",
     ]);
     const ornithCard = card("Ornith 1.5 9B");
     expect(within(ornithCard).getByText("Recommended")).toBeVisible();
-    expect(within(ornithCard).queryByText("128K")).not.toBeInTheDocument();
+    expect(within(ornithCard).getByText("128K")).toBeVisible();
     expect(within(ornithCard).queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.queryByText("llama.cpp")).not.toBeInTheDocument();
     expect(
@@ -5329,7 +5357,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     // Only 2 grouped cards (Spotlight Inkling + Qwen3.8 27B), zero duplicate Featured rows, zero llama.cpp noise.
     expect(statuses()).toEqual([
       "Inkling 2 Mini: Loaded · Memory · 27 GB",
-      "Qwen3.8 27B: 16.2 GB",
+      "Qwen3.8 27B: 16.2 GB download · ~21.8 GB memory",
     ]);
     expect(screen.queryByText("llama.cpp")).not.toBeInTheDocument();
 
@@ -5350,7 +5378,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       screen.getByRole("region", { name: "Qwen3.8 27B (UD-IQ3_S) details" }),
     ).toHaveTextContent("17.5 GB");
-    expect(statusOf("Qwen3.8 27B")).toBe("12.1 GB");
+    expect(statusOf("Qwen3.8 27B")).toBe("12.1 GB download · ~17.5 GB memory");
     fireEvent.click(
       within(qwenCard).getByRole("button", {
         name: "Download Qwen3.8 27B (UD-IQ3_S)",
@@ -5473,9 +5501,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await findModels();
 
     expect(statuses()).toEqual([
-      "Inkling 2 Mini: 17 GB",
-      "Qwen3.8 27B: 16.2 GB",
-      "Spark-X2.6 4B: 4.2 GB",
+      "Inkling 2 Mini: 17 GB download · ~21.1 GB VRAM + 5.7 GB RAM",
+      "Qwen3.8 27B: 16.2 GB download · ~21.7 GB memory",
+      "Spark-X2.6 4B: 4.2 GB download · ~8.9 GB memory",
     ]);
     const inklingCard = card("Inkling 2 Mini");
     expect(within(inklingCard).getByText("Recommended")).toBeVisible();
@@ -5608,7 +5636,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await findModels();
 
     expect(statuses()).toEqual([
-      "Spark-X2.6 4B: 4.2 GB",
+      "Spark-X2.6 4B: 4.2 GB download · ~8.9 GB memory",
       "Qwen3.8 27B: Can't download · needs 13.4 GB VRAM",
       "Inkling 2 Mini: Can't download · driver update needed",
     ]);
@@ -6686,5 +6714,777 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       document.querySelectorAll("[data-row-quant]"),
     ).map((el) => el.textContent);
     expect(quantBadges).toEqual(expect.arrayContaining(["Q4_K_M", "Q8_0"]));
+  });
+});
+
+describe("Models page P0 information architecture upgrade", () => {
+  it("surfaces concrete external_holders, hybrid System RAM, and component tooltips across MemorySummaryCard, AdvancedDialog, MakeRoomDialog, and unavailable facts", async () => {
+    const gpu0 = {
+      ...gpuPool(0, 24, [
+        { gb: 12.4, id: "qwen3-coder-30b:Q4_K_M", name: "Qwen3 Coder 30B" },
+        { component: true, gb: 1, id: "embedding", name: "Qwen3 Embedding" },
+      ]),
+      external_holders: [
+        { bytes: gb(2.4), name: "Chrome" },
+        { bytes: gb(4.1), name: "Blender" },
+      ],
+      used_bytes: gb(21.4),
+    };
+    const system = {
+      ...memoryPool("system", 51.2, [
+        { gb: 5.7, id: "offload", name: "PolyStrata Expert Cache" },
+      ]),
+      external_holders: [{ bytes: gb(6.2), name: "Docker Desktop" }],
+      used_bytes: gb(15.4),
+    };
+    const base = labView();
+    const view: LocalModelsView = {
+      ...base,
+      computer: {
+        ...base.computer,
+        host: {
+          ...base.computer.host!,
+          arch: "x86_64",
+          gpus: [
+            {
+              free_bytes: gb(2.6),
+              index: 0,
+              name: "RTX 4090",
+              total_bytes: gb(24),
+              uuid: "GPU-9f4e2a1b-8c7d",
+            },
+          ],
+        },
+      },
+      models: [
+        modelView(
+          localModel({
+            active_parameters: "3B",
+            architecture: "moe",
+            capabilities: ["coding", "tool_use"],
+            concurrency: 2,
+            endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+            host_ram_bytes: gb(5.7),
+            id: "qwen3-coder-30b:Q4_K_M",
+            memory_bytes: gb(12.4),
+            name: "Qwen3 Coder 30B",
+            parameters: "30B",
+            pi_model: "localmodels-library/qwen3-coder-30b",
+            pool: "gpu:0",
+            state: "loaded",
+            tokens_per_second: 46.2,
+          }),
+        ),
+        modelView(
+          localModel({
+            id: "gemma3-27b:Q4_K_M",
+            memory_bytes: gb(18.5),
+            name: "Gemma 3 27B",
+            pool: "gpu:0",
+            state: "idle",
+          }),
+        ),
+        modelView(
+          localModel({
+            availability: {
+              downloadable: false,
+              reason: {
+                code: "MEMORY_INSUFFICIENT",
+                have_bytes: gb(16),
+                memory_kind: "vram",
+                need_bytes: gb(22),
+              },
+            },
+            fit: "none",
+            id: "llama3.3-32b:Q4_K_M",
+            memory_bytes: gb(22),
+            name: "Llama 3.3 32B",
+            pool: undefined,
+            state: "absent",
+          }),
+        ),
+      ],
+      observed_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+      pools: [gpu0, system],
+      tool_version: "0.14.2",
+    };
+
+    const fixture = setup([view]);
+    fixture.runtime.server.on("GET", modelSourcePath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        online: true,
+        status: {
+          byok: { configured: false, key_saved: false },
+          direct_pi: true,
+          gateway_url: "http://127.0.0.1:18080",
+          mode: "local",
+          reasoning_effort: "high",
+          runtime: "pi",
+          runtime_model: "localmodels-library/qwen3-coder-30b",
+        },
+        viewer_is_owner: true,
+      }),
+    );
+
+    await renderPage(fixture);
+    await findModels();
+
+    // 1. Explicit relative observed_at timestamp next to Recheck memory.
+    const observed = document.querySelector("[data-observed-at]");
+    expect(observed).not.toBeNull();
+    expect(observed).toHaveTextContent(/Updated /u);
+
+    // 2. Active source metadata surfaces runtime_model and reasoning_effort.
+    const activeMeta = document.querySelector("[data-active-source-meta]");
+    expect(activeMeta).toHaveTextContent(
+      "Active: Pi · localmodels-library/qwen3-coder-30b · Reasoning: High",
+    );
+
+    // 3. MemorySummaryCard shows primary GPU + hybrid System RAM + inline external holders + expandable breakdown.
+    const summaryRegion = screen.getByRole("region", { name: "Memory usage" });
+    expect(summaryRegion).toHaveTextContent("GPU memory · 21.4 GB / 24 GB");
+    expect(summaryRegion).toHaveTextContent(
+      "System memory · 15.4 GB / 51.2 GB",
+    );
+    expect(summaryRegion).toHaveTextContent(
+      "Other apps: Blender · 4.1 GB, Chrome · 2.4 GB",
+    );
+    expect(
+      within(summaryRegion).getByTitle("Qwen3 Embedding · 1 GB"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(summaryRegion).getByRole("button", { name: "Breakdown" }),
+    );
+    expect(summaryRegion).toHaveTextContent("Blender");
+    expect(summaryRegion).toHaveTextContent("4.1 GB");
+    expect(summaryRegion).toHaveTextContent("Chrome");
+    expect(summaryRegion).toHaveTextContent("2.4 GB");
+    expect(summaryRegion).toHaveTextContent("Docker Desktop");
+    expect(summaryRegion).toHaveTextContent("6.2 GB");
+    expect(summaryRegion).toHaveTextContent("System & engine");
+
+    // 4. AdvancedDialog shows per-pool legend with GB numbers, Hardware arch/UUID/free_bytes, tool_version, computer_id, and omits gateway_url on direct_pi.
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const detailsDialog = screen.getByRole("dialog", {
+      name: "lab-118 details",
+    });
+    const gpuLegend = detailsDialog.querySelector('[data-pool-legend="gpu:0"]');
+    expect(gpuLegend).toHaveTextContent("Qwen3 Coder 30B · 12.4 GB");
+    expect(gpuLegend).toHaveTextContent("Qwen3 Embedding · 1 GB");
+    expect(gpuLegend).toHaveTextContent("Blender · 4.1 GB");
+    expect(gpuLegend).toHaveTextContent("Chrome · 2.4 GB");
+    expect(gpuLegend).toHaveTextContent("System & engine · 1.5 GB");
+    expect(detailsDialog).toHaveTextContent("Ubuntu 24.04 · x86_64");
+    expect(detailsDialog).toHaveTextContent("RTX 4090 · 2.6 GB free / 24 GB");
+    expect(detailsDialog).toHaveTextContent("GPU-9f4e2a1b-8c7d");
+    expect(detailsDialog).toHaveTextContent("0.14.2");
+    expect(detailsDialog).toHaveTextContent("computer-lab");
+    expect(detailsDialog).toHaveTextContent(
+      "localmodels-library/qwen3-coder-30b",
+    );
+    expect(detailsDialog).toHaveTextContent("High");
+    expect(detailsDialog).not.toHaveTextContent("http://127.0.0.1:18080");
+    expect(
+      within(detailsDialog).queryByRole("button", {
+        name: /Save diagnostics/i,
+      }),
+    ).toBeNull();
+    fireEvent.click(
+      within(detailsDialog).getByRole("button", { name: "Close" }),
+    );
+
+    // 5. MakeRoomDialog names concrete external apps sorted descending and guides closing them.
+    fireEvent.click(screen.getByRole("button", { name: "Load Gemma 3 27B" }));
+    const makeRoomDialog = screen.getByRole("dialog", {
+      name: "Make room to load",
+    });
+    const alsoUsing = within(makeRoomDialog).getByRole("list", {
+      name: "Also using this memory",
+    });
+    expect(
+      within(alsoUsing)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Blender4.1 GB",
+      "Chrome2.4 GB",
+      "System & engine1.5 GB",
+      "Qwen3 Embedding1 GB",
+    ]);
+    expect(makeRoomDialog).toHaveTextContent(
+      "Blender (4.1 GB), Chrome (2.4 GB) are using 6.5 GB on GPU 0. Close them, then click Recheck memory.",
+    );
+    fireEvent.click(
+      within(makeRoomDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // 6. Unavailable MEMORY_INSUFFICIENT model surfaces reclaimable external apps.
+    fireEvent.click(screen.getByRole("button", { name: "Llama 3.3 32B" }));
+    const unavailableDetails = screen.getByRole("region", {
+      name: "Llama 3.3 32B details",
+    });
+    expect(unavailableDetails).toHaveTextContent(
+      "Other apps using memory: Blender · 4.1 GB, Chrome · 2.4 GB",
+    );
+    expect(unavailableDetails).toHaveTextContent("llama3.3-32b:Q4_K_M");
+  });
+
+  it("shows model.id, model.pi_model, discreet collapsible error/reason technical details, legacy gateway_url, and zero Save diagnostics CTAs", async () => {
+    const failedView = withModel(labView(), "gemma3-27b:Q4_K_M", {
+      error: {
+        code: "ENGINE_START_FAILED",
+        detail: "llama-server exited with code 1: CUDA error 999",
+      },
+      pi_model: "localmodels-library/gemma3-27b",
+      state: "failed",
+    });
+    const fixture = setup([failedView]);
+    fixture.runtime.server.on("GET", modelSourcePath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        online: true,
+        status: {
+          byok: { configured: false, key_saved: false },
+          direct_pi: false,
+          gateway_url: "http://127.0.0.1:18080",
+          mode: "local",
+          runtime: "pi",
+          runtime_model: "localmodels-library/qwen3-coder-30b",
+        },
+        viewer_is_owner: true,
+      }),
+    );
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Gemma 3 27B" }));
+    const details = screen.getByRole("region", {
+      name: "Gemma 3 27B details",
+    });
+    expect(details).toHaveTextContent("Model ID");
+    expect(details).toHaveTextContent("gemma3-27b:Q4_K_M");
+    expect(details).toHaveTextContent("Pi model");
+    expect(details).toHaveTextContent("localmodels-library/gemma3-27b");
+    expect(
+      within(details).queryByText(/CUDA error 999/u),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(details).getByRole("button", { name: "Technical details" }),
+    );
+    expect(
+      within(details).getByText(
+        "llama-server exited with code 1: CUDA error 999",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Save diagnostics/i }),
+    ).toBeNull();
+
+    // Legacy non-direct-Pi daemon exposes gateway_url inside Details dialog.
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
+    expect(dialog).toHaveTextContent("Gateway URL");
+    expect(dialog).toHaveTextContent("http://127.0.0.1:18080");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    // Unavailable library exposes reason.detail inside a discreet read-only disclosure.
+    cleanup();
+    const unavailableView: LocalModelsView = {
+      available: false,
+      computer: labView().computer,
+      models: [],
+      pools: [],
+      reason: {
+        code: "TOOL_FAILED",
+        detail: "localmodels library-status exited 127: command not found",
+      },
+      viewer_is_owner: true,
+    };
+    await renderPage(setup([unavailableView]));
+    await screen.findByText("Couldn't read the local models on lab-118");
+    expect(screen.queryByText(/exited 127/u)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
+    expect(
+      screen.getByText(
+        "localmodels library-status exited 127: command not found",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Save diagnostics/i }),
+    ).toBeNull();
+  });
+
+  it("surfaces BYOK protocol badge, editable context_window, ByokModelList.url, and LocalComputer.runtimes[].models[]", async () => {
+    const switches: unknown[] = [];
+    const tests: unknown[] = [];
+    const view = labView();
+    const computer: InventoryComputer = {
+      ...inventoryComputer(view),
+      runtimes: [
+        {
+          models: [
+            {
+              allowed_reasoning_effort: ["low", "medium", "high"],
+              default_reasoning_effort: "high",
+              id: "claude-sonnet-4-6",
+              is_default: true,
+              label: "Claude Sonnet 4.6",
+            },
+          ],
+          status: "ready",
+          type: "claude",
+          version: "2.1.8",
+        },
+        {
+          models: [
+            {
+              id: "localmodels-byok/vendor/model",
+              label: "vendor/model",
+            },
+          ],
+          status: "ready",
+          type: "pi",
+          version: "v1.4.2",
+        },
+      ],
+    };
+    const fixture = setup([view], [computer]);
+    fixture.runtime.server
+      .on("GET", modelSourcePath, ({ params }) =>
+        Response.json({
+          computer_id: params.computerId,
+          online: true,
+          status: {
+            byok: {
+              base_url: "https://api.example.com",
+              configured: true,
+              context_window: 131_072,
+              endpoint: "/chat/completions",
+              key_saved: true,
+              model_id: "vendor/model",
+              path: "/v1",
+              protocol: "openai-chat",
+            },
+            direct_pi: true,
+            mode: "byok",
+            reasoning_effort: "medium",
+            runtime: "pi",
+            runtime_model: "localmodels-byok",
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/test",
+        ({ body }) => {
+          tests.push(body);
+          const byok = (body as { byok: { model_id: string } }).byok;
+          return Response.json({
+            context_window: 200_000,
+            model_id: byok.model_id,
+            ok: true,
+            protocol: "openai-chat",
+            url: "https://api.example.com/v1/chat/completions",
+          });
+        },
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models",
+        () =>
+          Response.json({
+            models: [
+              { context_window: 200_000, id: "vendor/next", name: "Next" },
+            ],
+            url: "https://api.example.com/v1/models",
+          }),
+      )
+      .on("POST", modelSourcePath, ({ body }) => {
+        switches.push(body);
+        const byok = (
+          body as {
+            byok: { context_window?: number; model_id: string };
+          }
+        ).byok;
+        return Response.json({
+          computer_id: "computer-lab",
+          online: true,
+          status: {
+            byok: {
+              base_url: "https://api.example.com",
+              configured: true,
+              context_window: byok.context_window ?? 200_000,
+              endpoint: "/chat/completions",
+              key_saved: true,
+              model_id: byok.model_id,
+              path: "/v1",
+              protocol: "openai-chat",
+            },
+            direct_pi: true,
+            mode: "byok",
+            reasoning_effort: "medium",
+            runtime: "pi",
+            runtime_model: `localmodels-byok/${byok.model_id}`,
+          },
+          viewer_is_owner: true,
+        });
+      });
+
+    await renderPage(fixture);
+
+    // Saved BYOK card shows protocol badge, context_window, and reasoning effort outside any toast.
+    const byokRegion = await screen.findByRole("region", { name: "BYOK" });
+    expect(
+      byokRegion.querySelector("[data-byok-protocol-badge]"),
+    ).toHaveTextContent("OpenAI Chat Completions");
+    expect(byokRegion).toHaveTextContent("128K context");
+    expect(byokRegion).toHaveTextContent("Medium");
+
+    // Clicking Test on the summary card omits context_window so /models detection refreshes.
+    fireEvent.click(within(byokRegion).getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(tests).toHaveLength(1));
+    expect(
+      (tests[0] as { byok: Record<string, unknown> }).byok,
+    ).not.toHaveProperty("context_window");
+
+    // Runtimes overview is expanded on BYOK tab, formats versions without duplicating v, and matches legacy Pi BYOK sentinels.
+    const runtimesRegion = screen.getByRole("region", {
+      name: "Available runtimes",
+    });
+    expect(runtimesRegion).toHaveTextContent("Claude Code");
+    expect(runtimesRegion).toHaveTextContent("v2.1.8");
+    expect(runtimesRegion).toHaveTextContent("Claude Sonnet 4.6");
+    expect(runtimesRegion).toHaveTextContent("claude-sonnet-4-6");
+    expect(runtimesRegion).toHaveTextContent("Default reasoning: High");
+    expect(runtimesRegion).toHaveTextContent("Pi");
+    expect(runtimesRegion).toHaveTextContent("v1.4.2");
+    expect(runtimesRegion).not.toHaveTextContent("vv1.4.2");
+    expect(runtimesRegion).toHaveTextContent("localmodels-byok/vendor/model");
+    expect(within(runtimesRegion).getAllByText("Active")).toHaveLength(2);
+
+    // Edit BYOK: context_window starts blank with current saved window in placeholder,
+    // so changing model_id or URL omits context_window from both Test and Save.
+    fireEvent.click(within(byokRegion).getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    expect(
+      await screen.findByText("1 model from https://api.example.com/v1/models"),
+    ).toBeVisible();
+
+    const contextField = screen.getByLabelText("Context window (optional)");
+    expect(contextField).toHaveValue("");
+    expect(contextField).toHaveAttribute(
+      "placeholder",
+      "Auto-detected (currently 131,072)",
+    );
+
+    // Changing model_id resets placeholder to Auto-detected and omits context_window on Test and Save.
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "vendor/next" },
+    });
+    expect(contextField).toHaveAttribute("placeholder", "Auto-detected");
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(tests).toHaveLength(2));
+    expect(
+      (tests[1] as { byok: Record<string, unknown> }).byok,
+    ).not.toHaveProperty("context_window");
+
+    fireEvent.change(screen.getByLabelText("API URL"), {
+      target: { value: "https://other.example.com/v1/chat/completions" },
+    });
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-new" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(switches).toHaveLength(1));
+    expect(
+      (switches[0] as { byok: Record<string, unknown> }).byok,
+    ).not.toHaveProperty("context_window");
+    expect(switches[0]).toMatchObject({
+      byok: {
+        base_url: "https://other.example.com",
+        model_id: "vendor/next",
+      },
+      mode: "byok",
+      runtime: "pi",
+    });
+
+    // Re-opening Edit and explicitly typing context_window validates & submits it.
+    fireEvent.click(
+      within(await screen.findByRole("region", { name: "BYOK" })).getByRole(
+        "button",
+        { name: "Edit" },
+      ),
+    );
+    const overrideField = screen.getByLabelText("Context window (optional)");
+    fireEvent.change(overrideField, { target: { value: "0" } });
+    expect(
+      screen.getByText("Enter a whole number of tokens (1 or more)."),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    fireEvent.change(overrideField, { target: { value: "256000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(switches).toHaveLength(2));
+    expect(switches[1]).toMatchObject({
+      byok: {
+        context_window: 256_000,
+        model_id: "vendor/next",
+      },
+      mode: "byok",
+      runtime: "pi",
+    });
+  });
+
+  it("expands RuntimeModelsSection when delayed Subscription status arrives, renders on unavailable local models, and formats raw CLI versions", async () => {
+    const unavailableView: LocalModelsView = {
+      available: false,
+      computer: labView().computer,
+      models: [],
+      pools: [],
+      reason: { code: "TOOL_NOT_INSTALLED" },
+      viewer_is_owner: true,
+    };
+    const computer: InventoryComputer = {
+      ...inventoryComputer(unavailableView),
+      runtimes: [
+        {
+          models: [
+            {
+              id: "claude-sonnet-4-6",
+              is_default: true,
+              label: "Claude Sonnet 4.6",
+            },
+          ],
+          status: "ready",
+          type: "claude",
+          version: "2.1.300 (Claude Code)",
+        },
+        {
+          models: [
+            {
+              id: "gpt-5.4",
+              is_default: true,
+              label: "GPT-5.4",
+            },
+          ],
+          status: "ready",
+          type: "codex",
+          version: "codex-cli 0.166.0",
+        },
+      ],
+    };
+    let resolveSource!: (response: Response) => void;
+    const sourcePromise = new Promise<Response>((resolve) => {
+      resolveSource = resolve;
+    });
+    const fixture = setup([unavailableView], [computer]);
+    fixture.runtime.server.on("GET", modelSourcePath, () => sourcePromise);
+
+    await renderPage(fixture);
+    await screen.findByText("Local models aren't set up on lab-118");
+
+    // Mounted before model-source arrives: collapsed by default while status is pending.
+    const runtimesRegion = screen.getByRole("region", {
+      name: "Available runtimes",
+    });
+    const toggle = within(runtimesRegion).getByRole("button", {
+      name: /Available runtimes/u,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    // Once delayed Subscription status resolves with <runtimeType>-default selector,
+    // the section expands automatically and marks the default model Active.
+    resolveSource(
+      Response.json({
+        computer_id: "computer-lab",
+        online: true,
+        status: {
+          byok: { configured: false, key_saved: false },
+          direct_pi: true,
+          mode: "subscription",
+          runtime: "claude",
+          runtime_model: "claude-default",
+        },
+        viewer_is_owner: true,
+      }),
+    );
+
+    await waitFor(() =>
+      expect(toggle).toHaveAttribute("aria-expanded", "true"),
+    );
+    expect(runtimesRegion).toHaveTextContent("v2.1.300 (Claude Code)");
+    expect(runtimesRegion).toHaveTextContent("codex-cli 0.166.0");
+    expect(runtimesRegion).not.toHaveTextContent("vcodex-cli");
+    expect(runtimesRegion).toHaveTextContent("Claude Sonnet 4.6");
+    expect(within(runtimesRegion).getAllByText("Active")).toHaveLength(2);
+  });
+
+  it("labels system-only and multi-GPU MemorySummaryCard pools accurately and avoids contradictory MakeRoomDialog external byte copy", async () => {
+    const systemOnlyView = labView({
+      models: [
+        modelView(
+          localModel({
+            id: "small:Q4",
+            memory_bytes: gb(4),
+            name: "Small 4B",
+            pool: "system",
+            state: "loaded",
+          }),
+        ),
+      ],
+      pools: [
+        {
+          holders: [
+            { bytes: gb(4), id: "small:Q4", kind: "model", name: "Small 4B" },
+          ],
+          id: "system",
+          kind: "system",
+          total_bytes: gb(32),
+          used_bytes: gb(10),
+        },
+      ],
+    });
+    await renderPage(setup([systemOnlyView]));
+    const sysRegion = await screen.findByRole("region", {
+      name: "Memory usage",
+    });
+    expect(sysRegion).toHaveTextContent("System memory · 10 GB / 32 GB");
+    expect(sysRegion).not.toHaveTextContent("Unified memory");
+    expect(
+      within(sysRegion).getByRole("img", {
+        name: "System memory: 10 GB of 32 GB in use",
+      }),
+    ).toBeInTheDocument();
+
+    // Multi-GPU host aggregates GPU pools without hardcoding GPU 0 in aria-label.
+    cleanup();
+    const multiGpuView = labView({
+      pools: [
+        { ...gpuPool(0, 24), used_bytes: gb(12) },
+        { ...gpuPool(1, 24), used_bytes: gb(8) },
+      ],
+    });
+    await renderPage(setup([multiGpuView]));
+    const multiRegion = await screen.findByRole("region", {
+      name: "Memory usage",
+    });
+    expect(multiRegion).toHaveTextContent("GPU memory · 20 GB / 48 GB");
+    expect(
+      within(multiRegion).getByRole("img", {
+        name: "GPU memory: 20 GB of 48 GB in use",
+      }),
+    ).toBeInTheDocument();
+
+    // MakeRoomDialog when 0 < residual < sum(external_holders) omits contradictory size total,
+    // and when residual === 0 hides external apps from "Also using this memory".
+    cleanup();
+    const cappedPool: LocalModelsView["pools"][number] = {
+      external_holders: [{ bytes: gb(10), name: "Game" }],
+      gpu_index: 0,
+      holders: [
+        { bytes: gb(12), id: "loaded:Q4", kind: "model", name: "Loaded 12B" },
+        {
+          bytes: gb(5),
+          id: "embed",
+          kind: "component",
+          name: "Qwen3 Embedding",
+        },
+      ],
+      id: "gpu:0",
+      kind: "gpu",
+      total_bytes: gb(24),
+      used_bytes: gb(18),
+    };
+    const cappedView = labView({
+      models: [
+        modelView(
+          localModel({
+            id: "loaded:Q4",
+            memory_bytes: gb(12),
+            name: "Loaded 12B",
+            pool: "gpu:0",
+            state: "loaded",
+          }),
+        ),
+        modelView(
+          localModel({
+            id: "big:Q4",
+            memory_bytes: gb(20),
+            name: "Big 20B",
+            pool: "gpu:0",
+            state: "idle",
+          }),
+        ),
+      ],
+      pools: [cappedPool],
+    });
+    await renderPage(setup([cappedView]));
+    await findModels();
+    fireEvent.click(screen.getByRole("button", { name: "Load Big 20B" }));
+    const cappedDialog = screen.getByRole("dialog", {
+      name: "Make room to load",
+    });
+    expect(cappedDialog).toHaveTextContent(
+      "Game (10 GB) is using memory on GPU 0. Close it, then click Recheck memory.",
+    );
+    expect(cappedDialog).not.toHaveTextContent("is using 1 GB");
+    fireEvent.click(
+      within(cappedDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    cleanup();
+    const zeroResidualView = labView({
+      ...cappedView,
+      pools: [
+        {
+          ...cappedPool,
+          used_bytes: gb(17),
+        },
+      ],
+    });
+    await renderPage(setup([zeroResidualView]));
+    await findModels();
+    fireEvent.click(screen.getByRole("button", { name: "Load Big 20B" }));
+    const zeroDialog = screen.getByRole("dialog", {
+      name: "Make room to load",
+    });
+    const zeroList = within(zeroDialog).getByRole("list", {
+      name: "Also using this memory",
+    });
+    expect(zeroList).not.toHaveTextContent("Game");
+    expect(zeroList).toHaveTextContent("Qwen3 Embedding");
+  });
+
+  it("localizes new P0 memory breakdown, baseline speed, and runtime labels in Simplified Chinese", async () => {
+    await setLanguage("zh-CN");
+    const gpu0 = {
+      ...gpuPool(0, 24, [
+        { gb: 12.4, id: "qwen3-coder-30b:Q4_K_M", name: "Qwen3 Coder 30B" },
+      ]),
+      external_holders: [{ bytes: gb(4.1), name: "Blender" }],
+      used_bytes: gb(17),
+    };
+    const view = labView({
+      pools: [gpu0],
+      tool_version: "0.14.2",
+    });
+    await renderPage(setup([view]));
+    await screen.findByRole("region", {
+      name: zhCN.localModels.memorySummaryRegion,
+    });
+    expect(
+      screen.getByRole("region", {
+        name: zhCN.localModels.memorySummaryRegion,
+      }),
+    ).toHaveTextContent("Blender · 4.1 GB");
+    expect(
+      screen.getByText(
+        zhCN.localModels.baselineSpeedShort.replace("{speed}", "46"),
+      ),
+    ).toBeVisible();
   });
 });

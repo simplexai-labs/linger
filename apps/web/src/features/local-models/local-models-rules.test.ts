@@ -19,12 +19,19 @@ import {
   unavailableShortCopy,
 } from "./local-models-copy";
 import {
+  baselineSpeedShortLabel,
   buildModelGroups,
+  compactConcurrencyLabel,
+  compactContextLabel,
+  compactParametersLabel,
   contextLabel,
   downloadPercent,
   downloadStatusDetail,
   downloadStopped,
   featuredInklingEntry,
+  formatDownloadBytesPair,
+  formatExternalHoldersInline,
+  formatExternalHoldersSentence,
   formatGigabytes,
   hostBlocker,
   isModelOnComputer,
@@ -33,6 +40,7 @@ import {
   makeRoomSelection,
   makesRoom,
   memoryReclaimable,
+  memorySummary,
   modelBaseName,
   modelCapabilities,
   modelEntries,
@@ -40,9 +48,11 @@ import {
   parametersLabel,
   parseLocalModelRefusalDetails,
   placeName,
+  poolExternalHolders,
   poolLabel,
   poolOtherBytes,
   poolUnaccountedBytes,
+  reclaimableExternalHolders,
   safeModelSourceUrl,
   speedLabel,
   usedByBadge,
@@ -414,7 +424,7 @@ describe("local models rules", () => {
         }),
         translate,
       ),
-    ).toBe("25% · 50 MB/s · 5m left");
+    ).toBe("25% · 4.9 / 19.5 GB · 50 MB/s · 5m left");
     expect(
       downloadStatusDetail(
         localModel({
@@ -436,7 +446,7 @@ describe("local models rules", () => {
         }),
         translate,
       ),
-    ).toBe("46 tokens/s · 612 prompt tokens/s");
+    ).toBe("Warmup baseline · 46 tokens/s · 612 prompt tokens/s");
     expect(safeModelSourceUrl("http://example.com/model")).toBeUndefined();
     const safe = safeModelSourceUrl("https://huggingface.co/Qwen/Qwen3-4B/");
     expect(safe).toBe("https://huggingface.co/Qwen/Qwen3-4B/");
@@ -455,9 +465,177 @@ describe("local models rules", () => {
         }),
         translate,
       ),
-    ).toBe("0% · 1 MB/s · 1h left");
+    ).toBe("0% · 0 / 3.5 GB · 1 MB/s · 1h left");
     expect(contextLabel(512, translate)).toBe("512 tokens");
     expect(contextLabel(131_072, translate)).toBe("128K tokens");
+  });
+
+  it("sorts and merges external_holders, summarizes hybrid System RAM, and formats compact row decision metadata", () => {
+    const gpu0 = {
+      ...gpuPool(0, 24, [
+        { gb: 12, id: "coder", name: "Qwen3 Coder" },
+        { component: true, gb: 1, id: "embed", name: "Qwen3 Embedding" },
+      ]),
+      external_holders: [
+        { bytes: gb(1.2), name: "Chrome" },
+        { bytes: gb(4.1), name: "Blender" },
+        { bytes: gb(1.2), name: "Chrome" },
+        { bytes: 0, name: "IdleApp" },
+      ],
+      used_bytes: gb(20.5),
+    };
+    const system = {
+      ...memoryPool("system", 64, [
+        { gb: 5.7, id: "offload", name: "PolyStrata Cache" },
+      ]),
+      external_holders: [{ bytes: gb(6.2), name: "Docker Desktop" }],
+      used_bytes: gb(14),
+    };
+
+    const holders = poolExternalHolders(gpu0);
+    expect(holders).toEqual([
+      { bytes: gb(4.1), name: "Blender" },
+      { bytes: gb(2.4), name: "Chrome" },
+    ]);
+    expect(formatExternalHoldersInline(holders, translate)).toBe(
+      "Blender · 4.1 GB, Chrome · 2.4 GB",
+    );
+    expect(formatExternalHoldersSentence(holders, translate)).toBe(
+      "Blender (4.1 GB), Chrome (2.4 GB)",
+    );
+    expect(
+      formatExternalHoldersInline(
+        [
+          { bytes: gb(4), name: "A" },
+          { bytes: gb(3), name: "B" },
+          { bytes: gb(2), name: "C" },
+          { bytes: gb(1), name: "D" },
+        ],
+        translate,
+        2,
+      ),
+    ).toBe("A · 4 GB, B · 3 GB, +2 more");
+
+    // Discrete GPU without hybrid models or system holders omits system summary.
+    const gpuOnlyView = labView({
+      models: [modelView(localModel({ id: "m1", name: "M1" }))],
+      pools: [gpu0, memoryPool("system", 64)],
+    });
+    const gpuOnlySummary = memorySummary(gpuOnlyView);
+    expect(gpuOnlySummary?.kind).toBe("gpu");
+    expect(gpuOnlySummary?.gpuCount).toBe(1);
+    expect(gpuOnlySummary?.gpuIndex).toBe(0);
+    expect(gpuOnlySummary?.system).toBeUndefined();
+    expect(gpuOnlySummary?.primary.externalHolders).toEqual(holders);
+    expect(gpuOnlySummary?.primary.componentBytes).toBe(gb(1));
+
+    // System-only and multi-GPU hosts classify kind and gpuCount accurately.
+    const systemOnlySummary = memorySummary(
+      labView({
+        models: [modelView(localModel({ id: "m1", name: "M1" }))],
+        pools: [memoryPool("system", 64)],
+      }),
+    );
+    expect(systemOnlySummary?.kind).toBe("system");
+    expect(systemOnlySummary?.gpuCount).toBe(0);
+    expect(systemOnlySummary?.gpuIndex).toBeUndefined();
+
+    const unifiedOnlySummary = memorySummary(
+      labView({
+        models: [modelView(localModel({ id: "m1", name: "M1" }))],
+        pools: [memoryPool("unified", 51.2)],
+      }),
+    );
+    expect(unifiedOnlySummary?.kind).toBe("unified");
+    expect(unifiedOnlySummary?.gpuCount).toBe(0);
+
+    const multiGpuSummary = memorySummary(
+      labView({
+        models: [modelView(localModel({ id: "m1", name: "M1" }))],
+        pools: [gpuPool(0, 24), gpuPool(1, 24)],
+      }),
+    );
+    expect(multiGpuSummary?.kind).toBe("gpu");
+    expect(multiGpuSummary?.gpuCount).toBe(2);
+    expect(multiGpuSummary?.gpuIndex).toBeUndefined();
+
+    // Hybrid host_ram_bytes > 0 surfaces System RAM alongside GPU totals.
+    const hybridView = labView({
+      models: [
+        modelView(
+          localModel({
+            host_ram_bytes: gb(5.7),
+            id: "poly",
+            name: "Poly Model",
+          }),
+        ),
+      ],
+      pools: [gpu0, system],
+    });
+    const hybridSummary = memorySummary(hybridView);
+    expect(hybridSummary?.system?.totalBytes).toBe(gb(64));
+    expect(hybridSummary?.system?.externalHolders).toEqual([
+      { bytes: gb(6.2), name: "Docker Desktop" },
+    ]);
+
+    // Reclaimable external holders respect memory_kind=ram vs vram.
+    expect(
+      reclaimableExternalHolders(
+        hybridView,
+        localModel({
+          availability: {
+            downloadable: false,
+            reason: { code: "MEMORY_INSUFFICIENT", memory_kind: "ram" },
+          },
+          id: "ram-blocked",
+          name: "RAM Blocked",
+        }),
+      ),
+    ).toEqual([{ bytes: gb(6.2), name: "Docker Desktop" }]);
+    expect(
+      reclaimableExternalHolders(
+        hybridView,
+        localModel({
+          availability: {
+            downloadable: false,
+            reason: { code: "MEMORY_INSUFFICIENT", memory_kind: "vram" },
+          },
+          id: "vram-blocked",
+          name: "VRAM Blocked",
+        }),
+      ),
+    ).toEqual(holders);
+
+    // Compact row decision helpers and download byte pairs.
+    expect(formatDownloadBytesPair(gb(4.2), gb(16.5), translate)).toBe(
+      "4.2 / 16.5 GB",
+    );
+    expect(formatDownloadBytesPair(32, 100, translate)).toBe("32 B / 100 B");
+    expect(formatDownloadBytesPair(0, 0, translate)).toBeUndefined();
+    expect(compactContextLabel(204_800, translate)).toBe("200K");
+    expect(compactContextLabel(512, translate)).toBe("512");
+    expect(compactContextLabel(0, translate)).toBeUndefined();
+    expect(
+      compactParametersLabel(
+        localModel({
+          active_parameters: "3B",
+          architecture: "moe",
+          id: "moe",
+          name: "MoE",
+          parameters: "35B",
+        }),
+        translate,
+      ),
+    ).toBe("35B · 3B active");
+    expect(
+      baselineSpeedShortLabel(
+        localModel({ id: "fast", name: "Fast", tokens_per_second: 46.2 }),
+        translate,
+      ),
+    ).toBe("~46 tok/s est.");
+    expect(compactConcurrencyLabel(1, translate)).toBe("1 slot");
+    expect(compactConcurrencyLabel(4, translate)).toBe("4 slots");
+    expect(compactConcurrencyLabel(undefined, translate)).toBeUndefined();
   });
 });
 

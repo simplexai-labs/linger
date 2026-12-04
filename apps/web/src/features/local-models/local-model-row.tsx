@@ -27,6 +27,7 @@ import {
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ModelFacts } from "./local-model-details";
 import {
+  capabilityCopy,
   degradedBadgeCopy,
   engineBadgeCopy,
   modelErrorShortCopy,
@@ -40,12 +41,18 @@ import type {
   LocalModelsView,
 } from "./local-models-queries";
 import {
+  baselineSpeedShortLabel,
+  compactConcurrencyLabel,
+  compactContextLabel,
+  compactParametersLabel,
+  contextLabel,
   downloadPercent,
   downloadStatusDetail,
   downloadStopped,
   formatGigabytes,
   joinList,
   modelBaseName,
+  modelCapabilities,
   placeName,
   placeTitle,
   poolFreeBytes,
@@ -210,8 +217,33 @@ function RowStatusLine({
   );
 }
 
+function estimatedMemoryCopy(
+  model: LocalModel,
+  t: Translate,
+): string | undefined {
+  if (model.memory_bytes <= 0) return undefined;
+  const memory = formatGigabytes(model.memory_bytes, t);
+  if (model.host_ram_bytes && model.host_ram_bytes > 0) {
+    return t(m.estimatedMemoryHybrid, {
+      ram: formatGigabytes(model.host_ram_bytes, t),
+      vram: memory,
+    });
+  }
+  return t(m.estimatedMemory, { memory });
+}
+
 function availableDetailCopy(model: LocalModel, t: Translate): string {
-  return formatGigabytes(model.download_bytes, t);
+  const download = formatGigabytes(model.download_bytes, t);
+  if (model.memory_bytes <= 0) return download;
+  const memory = formatGigabytes(model.memory_bytes, t);
+  if (model.host_ram_bytes && model.host_ram_bytes > 0) {
+    return t(m.availableDownloadAndMemoryHybrid, {
+      download,
+      ram: formatGigabytes(model.host_ram_bytes, t),
+      vram: memory,
+    });
+  }
+  return t(m.availableDownloadAndMemory, { download, memory });
 }
 
 function loadedMemoryCopy(model: LocalModel, t: Translate): string {
@@ -223,6 +255,69 @@ function loadedMemoryCopy(model: LocalModel, t: Translate): string {
     });
   }
   return memory;
+}
+
+function RowSpecLine({ model }: { readonly model: LocalModel }) {
+  const t = useT();
+  const parameters = compactParametersLabel(model, t);
+  const context = compactContextLabel(model.context_tokens, t);
+  const baselineSpeed = baselineSpeedShortLabel(model, t);
+  const concurrency = compactConcurrencyLabel(model.concurrency, t);
+  const capabilities = modelCapabilities(model);
+  const specs: {
+    readonly key: string;
+    readonly label: string;
+    readonly title?: string;
+  }[] = [];
+
+  if (parameters) {
+    specs.push({ key: "params", label: parameters });
+  }
+  if (context) {
+    specs.push({
+      key: "context",
+      label: context,
+      title: contextLabel(model.context_tokens, t),
+    });
+  }
+  if (baselineSpeed) {
+    specs.push({
+      key: "speed",
+      label: baselineSpeed,
+      title: t(m.baselineSpeedTooltip),
+    });
+  }
+  if (concurrency) {
+    specs.push({ key: "slots", label: concurrency });
+  }
+
+  if (!specs.length && !capabilities.length) return null;
+
+  return (
+    <span
+      className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-snug tabular-nums text-muted-foreground/85"
+      data-spec-line=""
+    >
+      {specs.map((spec, index) => (
+        <span className="inline-flex items-center gap-1.5" key={spec.key}>
+          {index > 0 ? (
+            <span aria-hidden className="text-muted-foreground/45">
+              ·
+            </span>
+          ) : null}
+          <span title={spec.title}>{spec.label}</span>
+        </span>
+      ))}
+      {capabilities.map((capability) => (
+        <span
+          className="inline-flex items-center rounded bg-muted/65 px-1.5 py-px text-[10.5px] font-medium leading-tight text-muted-foreground"
+          key={capability}
+        >
+          {capabilityCopy(capability, t)}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function variantDetailCopy(entry: ModelEntry, t: Translate): string {
@@ -244,7 +339,7 @@ function variantDetailCopy(entry: ModelEntry, t: Translate): string {
       t(m.statusUnavailable)
     );
   }
-  const base = availableDetailCopy(model, t);
+  const base = formatGigabytes(model.download_bytes, t);
   return model.recommended ? `${base} · ${t(m.recommended)}` : base;
 }
 
@@ -527,15 +622,21 @@ export function ModelRow({
     model.error?.code === "LOAD_NO_ROOM" &&
     model.error.can_force === true &&
     Boolean(handlers.onForceLoad);
+  const idleDetail = [
+    estimatedMemoryCopy(model, t),
+    model.note
+      ? t(m.noRoomYet)
+      : usedNames.length
+        ? t(m.standbyAutoLoad)
+        : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const detail = {
     available: availableSummary,
     downloading: started ? null : downloadStatusDetail(model, t),
     failed: modelErrorShortCopy(model.error, t) ?? null,
-    idle: model.note
-      ? t(m.noRoomYet)
-      : usedNames.length
-        ? t(m.standbyAutoLoad)
-        : null,
+    idle: idleDetail || null,
     loaded: [placeTitle(view, model.pool, t), loadedMemoryCopy(model, t)]
       .filter(Boolean)
       .join(" · "),
@@ -675,6 +776,7 @@ export function ModelRow({
               status={status}
               tag={tag}
             />
+            <RowSpecLine model={model} />
           </span>
         </button>
         {hasMeta ? (

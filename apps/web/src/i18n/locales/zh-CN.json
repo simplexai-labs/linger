@@ -1273,6 +1273,7 @@
     "computerEmptyOffline": "当前没有离线的电脑。",
     "computerClearFilters": "清除筛选",
     "memoryFree": "可用 {free}",
+    "observedUpdated": "更新于 {time}",
     "recheckMemory": "重新检测内存",
     "details": "详情",
     "retrying": "正在重试…",
@@ -1299,15 +1300,21 @@
     "sentences": "{first}{second}",
     "listSeparator": "、",
     "gigabytes": "{value} GB",
+    "gigabytesPair": "{done} / {total} GB",
+    "bytesPair": "{done} / {total}",
+    "poolGpuMemory": "显存",
     "poolSystem": "系统内存",
     "poolUnified": "统一内存",
     "gpuIndex": "GPU {index}",
     "gpuIndexNamed": "GPU {index} · {name}",
+    "gpuFreeOfTotal": "{name} · 可用 {free} / {total}",
     "placeSystem": "系统内存",
     "placeMemory": "统一内存",
     "placeMemoryTitle": "内存",
     "contextTokens": "{tokens} tokens",
     "contextKiloTokens": "{thousands}K tokens",
+    "contextShortKilo": "{thousands}K",
+    "contextShortTokens": "{tokens}",
     "agentCount": {
       "other": "{count} 个 Agent"
     },
@@ -1322,6 +1329,9 @@
     "perSecond": "{size}/s",
     "tokensPerSecond": "{speed} tokens/s",
     "promptTokensPerSecond": "提示词 {speed} tokens/s",
+    "speedBaselineLabel": "预热基准 · {speed}",
+    "baselineSpeedShort": "约 {speed} tok/s 基准",
+    "baselineSpeedTooltip": "上次加载时测得的预热基准速度（非实时流式生成速度）。",
     "statusAvailable": "未下载",
     "statusDownloading": "下载中",
     "statusFailed": "加载失败",
@@ -1348,6 +1358,10 @@
     "selectedModel": "已选择",
     "runsSlower": "运行较慢",
     "loadedMemoryHybrid": "{vram} 显存 + {ram} 内存",
+    "availableDownloadAndMemory": "下载 {download} · 约需 {memory} 内存",
+    "availableDownloadAndMemoryHybrid": "下载 {download} · 约需 {vram} 显存 + {ram} 内存",
+    "estimatedMemory": "约需 {memory} 内存",
+    "estimatedMemoryHybrid": "约需 {vram} 显存 + {ram} 内存",
     "sectionOnComputer": "已安装",
     "sectionAvailable": "可安装",
     "sectionMainModel": "主模型",
@@ -1394,7 +1408,73 @@
     "discardDownload": "放弃下载",
     "copyEndpointOf": "复制 {name} 的端点",
     "copiedEndpointOf": "已复制 {name} 的端点",
-    "copyEndpoint": "复制端点",
+    "copyValueOf": "复制{label}",
+    "copiedValueOf": "已复制{label}",
+    "technicalDetails": "技术详情",
+    "copyDetails": "复制详情",
+    "copiedDetails": "已复制详情",
+    "factModelId": "模型 ID",
+    "factPiModel": "Pi 模型",
+    "factComputerId": "电脑 ID",
+    "factToolVersion": "工具版本",
+    "factLastChecked": "上次检测",
+    "factGpuUuid": "UUID",
+    "factActiveMode": "当前模式",
+    "factRuntime": "Runtime",
+    "factRuntimeModel": "Runtime 模型",
+    "factReasoningEffort": "思考强度",
+    "factGatewayUrl": "网关地址",
+    "memorySummaryRegion": "内存占用",
+    "memorySummaryGpuTitle": "显存 · {used} / {total}",
+    "memorySummaryUnifiedTitle": "统一内存 · {used} / {total}",
+    "memorySummarySystemTitle": "系统内存 · {used} / {total}",
+    "memoryBreakdownToggle": "查看明细",
+    "memoryBreakdownGroupModels": "已加载模型",
+    "memoryBreakdownGroupComponents": "Linger 服务",
+    "memoryBreakdownGroupExternal": "其他应用",
+    "memoryBreakdownGroupOverhead": "系统与引擎",
+    "memoryExternalInline": "其他应用：{apps}",
+    "memoryExternalMore": "另有 {count} 项",
+    "memoryExternalItem": "{name} · {size}",
+    "memoryExternalHolderParen": "{name}（{size}）",
+    "memoryExternalOtherCount": {
+      "other": "另外 {count} 个应用"
+    },
+    "memoryReclaimableApps": "占用内存的其他应用：{apps}",
+    "memoryComponentsTitle": "Linger 服务 · {size}",
+    "memoryNamedCloseRecheck": {
+      "other": "{apps} 占用了 {size}（{place}）。请关闭这些应用，然后点击“重新检测内存”。"
+    },
+    "memoryNamedCloseRecheckUnsized": {
+      "other": "{apps} 占用了内存（{place}）。请关闭这些应用，然后点击“重新检测内存”。"
+    },
+    "memoryNamedCloseRetry": {
+      "other": "{apps} 占用了 {size}（{place}）。请关闭这些应用，然后重试。"
+    },
+    "memoryNamedCloseRetryUnsized": {
+      "other": "{apps} 占用了内存（{place}）。请关闭这些应用，然后重试。"
+    },
+    "memoryNamedOnPool": {
+      "other": "{apps} 占用了 {size}（{pool}）。请关闭不需要的应用，然后点击“重新检测内存”以腾出空间。"
+    },
+    "memoryNamedOnPoolUnsized": {
+      "other": "{apps} 占用了内存（{pool}）。请关闭不需要的应用，然后点击“重新检测内存”以腾出空间。"
+    },
+    "activeSourceSummary": "当前生效：{summary}",
+    "activeSourceReasoning": "思考强度：{effort}",
+    "runtimesOverviewRegion": "可用 Runtime",
+    "runtimesOverviewTitle": "可用 Runtime",
+    "runtimesOverviewSummary": {
+      "other": "{count} 个 Runtime"
+    },
+    "runtimesModelCount": {
+      "other": "{count} 个模型"
+    },
+    "runtimesNoModels": "未上报可用模型",
+    "runtimesActiveBadge": "当前使用",
+    "runtimesDefaultBadge": "默认",
+    "runtimesEffortBadge": "默认思考强度：{effort}",
+    "runtimesDirectPiNote": "本地模型与 BYOK 均直接连接到 Pi。",
     "gatewayDirect": "直连（Pi）",
     "gatewayPiNotInstalled": "直连 · 未安装 Pi",
     "gatewayReady": "就绪 · 直连（Pi）",
@@ -1539,6 +1619,16 @@
     "byokDiscardChanges": "放弃",
     "model": "模型",
     "listModels": "获取模型列表",
+    "byokListedFrom": "获取自 {url}",
+    "byokListedSummary": {
+      "other": "已从 {url} 获取 {count} 个模型"
+    },
+    "byokContextWindowLabel": "上下文窗口（可选）",
+    "byokContextWindowField": "上下文窗口",
+    "byokContextWindowPlaceholder": "自动检测",
+    "byokContextWindowAutoCurrent": "自动检测（当前 {tokens}）",
+    "byokContextWindowInvalid": "请输入大于等于 1 的整数 tokens 数量。",
+    "byokContextWindowTokens": "{tokens} tokens",
     "byokContextTokens": "{tokens} token 上下文",
     "byokContextKilo": "{thousands}K 上下文",
     "byokTest": "测试",
