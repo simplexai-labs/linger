@@ -345,7 +345,17 @@ The model source is applied only on an explicit setup choice (`setupChoice`,
 from the saved choice keeps the saved source (`local`, `subscription`, or
 `byok`) without re-running subscription apply or switching away from `byok` /
 `subscription`. The installer reads `model-source.json` (`readByokEnvironment`)
-and delegates writes to the Daemon CLI. `prepareLocalModels` (`local-models.ts`)
+and delegates writes to the Daemon CLI. A failed `model-source` command keeps
+the daemon's structured stdout JSON (`ok`, `code`, `message`) ahead of stderr.
+Only a nonzero exit with no structured stdout answer (a crash, or a daemon too
+old to answer in JSON) uses `extractByokStderrFailure`: the submitted key is
+redacted, then the shared `extractLocalmodelsStderrFailure` parser keeps a
+bounded head and tail, strips controls, redacts secrets, and skips telemetry
+and non-error JSON. A runtime-state ownership refusal, including a prefixed or
+over-long line, becomes `LOCALMODELS_STATE_OWNER_UNSAFE` with recovery
+guidance. The same parser serves `localmodels` library and stack failures, so
+a Windows ownership refusal on a local-model path keeps that diagnostic
+instead of a later embedded `Error:`. `prepareLocalModels` (`local-models.ts`)
 plans directly from `localmodels library status` (honoring an explicit setup
 `localModel` selection when given, saving `linger.local-model-plan/v1` in
 `<home>/runtime/localmodels/plan.json`, and requiring approval via

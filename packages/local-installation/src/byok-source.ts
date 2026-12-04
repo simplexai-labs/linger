@@ -14,6 +14,12 @@ import {
   type DaemonModelSourceOptions,
 } from "./daemon-model-source.js";
 import {
+  extractLocalmodelsStderrFailure,
+  formatFailureLine,
+  isRuntimeStateOwnerMessage,
+  normalizeFailurePunctuation,
+} from "./localmodels-failure.js";
+import {
   ensureLocalmodelsTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
@@ -278,17 +284,163 @@ function byokStdin(config: ByokEndpoint & Partial<ByokConfiguration>): string {
   });
 }
 
+/**
+ * Structured error code for a fail-closed localmodels runtime-state ownership
+ * refusal (for example state files owned by BUILTIN\Administrators or another
+ * account on Windows after an elevated run).
+ */
+export const LOCALMODELS_STATE_OWNER_UNSAFE = "LOCALMODELS_STATE_OWNER_UNSAFE";
+
+/** Redacted diagnostic extracted from a failed BYOK subprocess stderr stream. */
+export interface ByokStderrFailure {
+  code?: string;
+  message: string;
+}
+
+// Short placeholder keys (for example "k" or "local" for unauthenticated local
+// servers) would mangle ordinary words; header, assignment, and URL redaction
+// still strip them wherever credentials appear.
+const MIN_BARE_SECRET_REDACTION_LENGTH = 6;
+const SOURCE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+const MAX_STRUCTURED_MESSAGE_CHARS = 500;
+const RUNTIME_STATE_OWNER_GUIDANCE =
+  "Reset ownership of Linger's local runtime state folder (for example after running as Administrator) to your current user account, or pick a fresh install folder, then retry.";
+
+function redactByokSecret(text: string, secret?: string): string {
+  if (!secret) return text;
+  const trimmed = secret.trim();
+  const candidates = new Set<string>();
+  const add = (value: string) => {
+    if (value.length >= MIN_BARE_SECRET_REDACTION_LENGTH) candidates.add(value);
+  };
+  // JSON-escaped and URL-encoded forms go first so a key with quotes or
+  // backslashes inside a JSON stderr event is stripped before decoding.
+  for (const value of new Set([trimmed, secret])) {
+    if (!value) continue;
+    const jsonEscaped = JSON.stringify(value).slice(1, -1);
+    if (jsonEscaped !== value) add(jsonEscaped);
+    const encoded = encodeURIComponent(value);
+    if (encoded !== value) add(encoded);
+  }
+  add(secret);
+  add(trimmed);
+  let sanitized = text;
+  for (const candidate of candidates) {
+    sanitized = sanitized.replaceAll(candidate, "[REDACTED]");
+  }
+  return sanitized;
+}
+
+function boundedMessage(text: string, apiKey?: string): string | undefined {
+  return formatFailureLine(
+    redactByokSecret(text, apiKey),
+    MAX_STRUCTURED_MESSAGE_CHARS,
+  );
+}
+
+function withOwnerGuidance(message: string): string {
+  const normalized = normalizeFailurePunctuation(message);
+  if (normalized.includes(RUNTIME_STATE_OWNER_GUIDANCE)) return normalized;
+  const punctuated = /[.!?…]$/.test(normalized) ? normalized : `${normalized}.`;
+  return `${punctuated} ${RUNTIME_STATE_OWNER_GUIDANCE}`;
+}
+
+function ownerAwareFailure(
+  code: string | undefined,
+  message: string,
+  fallbackCode: string,
+): { code: string; message: string } {
+  const owner =
+    code === LOCALMODELS_STATE_OWNER_UNSAFE ||
+    isRuntimeStateOwnerMessage(message);
+  return {
+    code: code ?? (owner ? LOCALMODELS_STATE_OWNER_UNSAFE : fallbackCode),
+    message: owner ? withOwnerGuidance(message) : message,
+  };
+}
+
+/**
+ * Extracts a bounded, secret-redacted diagnostic from a failed BYOK command's
+ * stderr, normalizing runtime-state ownership refusals to
+ * `LOCALMODELS_STATE_OWNER_UNSAFE` with recovery guidance.
+ */
+export function extractByokStderrFailure(
+  stderr: string,
+  apiKey?: string,
+): ByokStderrFailure | undefined {
+  const diag = extractLocalmodelsStderrFailure(stderr, {
+    requireErrorSignal: true,
+    ...(apiKey ? { redactText: (text) => redactByokSecret(text, apiKey) } : {}),
+  });
+  if (!diag) return undefined;
+  const code =
+    diag.code && SOURCE_ERROR_CODE_PATTERN.test(diag.code)
+      ? diag.code
+      : undefined;
+  const resolved = ownerAwareFailure(code, diag.message, "");
+  return {
+    ...(resolved.code ? { code: resolved.code } : {}),
+    message: resolved.message,
+  };
+}
+
+/**
+ * The Computer daemon answers every handled failure with one JSON document on
+ * stdout, which always wins. Only when stdout has none (a crash, or a daemon
+ * too old to answer) does a nonzero exit's stderr explain the failure.
+ */
+function resolveByokToolFailure(
+  result: { code: number; stdout: string; stderr: string } | null,
+  fallbackMessage: string,
+  fallbackCode: string,
+  apiKey?: string,
+): { code: string; message: string } {
+  const doc = result ? lastJsonObject(result.stdout) : undefined;
+  if (doc && doc.ok !== true) {
+    const code =
+      typeof doc.code === "string" &&
+      SOURCE_ERROR_CODE_PATTERN.test(doc.code.trim())
+        ? doc.code.trim()
+        : undefined;
+    const message =
+      typeof doc.message === "string"
+        ? boundedMessage(doc.message, apiKey)
+        : undefined;
+    if (code || message)
+      return ownerAwareFailure(
+        code,
+        message ?? boundedMessage(fallbackMessage, apiKey) ?? fallbackMessage,
+        fallbackCode,
+      );
+  }
+  const fromStderr =
+    result && result.code !== 0
+      ? extractByokStderrFailure(result.stderr, apiKey)
+      : undefined;
+  if (fromStderr)
+    return {
+      code: fromStderr.code ?? fallbackCode,
+      message: fromStderr.message,
+    };
+  return {
+    code: fallbackCode,
+    message: boundedMessage(fallbackMessage, apiKey) ?? fallbackMessage,
+  };
+}
+
 function endpointFailure(
-  parsed: Record<string, unknown> | undefined,
+  result: { code: number; stdout: string; stderr: string } | null,
   fallback: string,
   fallbackCode: string,
+  apiKey?: string,
 ): Error {
-  const message =
-    typeof parsed?.message === "string" && parsed.message
-      ? parsed.message
-      : fallback;
-  const code = typeof parsed?.code === "string" ? parsed.code : fallbackCode;
-  return Object.assign(new Error(message), { code });
+  const resolved = resolveByokToolFailure(
+    result,
+    fallback,
+    fallbackCode,
+    apiKey,
+  );
+  return Object.assign(new Error(resolved.message), { code: resolved.code });
 }
 
 /**
@@ -384,7 +536,7 @@ export async function checkByokEndpoint(
   );
   if (!result)
     throw endpointFailure(
-      undefined,
+      null,
       "The Computer daemon is unavailable to verify the BYOK endpoint.",
       "BYOK_CHECK_FAILED",
     );
@@ -396,9 +548,10 @@ export async function checkByokEndpoint(
     typeof parsed.url !== "string"
   )
     throw endpointFailure(
-      parsed,
+      result,
       "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
       "BYOK_CHECK_FAILED",
+      validated.apiKey,
     );
   return {
     ok: true,
@@ -441,7 +594,7 @@ export async function listByokModels(
   );
   if (!result)
     throw endpointFailure(
-      undefined,
+      null,
       "The Computer daemon is unavailable to list BYOK models.",
       "BYOK_MODELS_FAILED",
     );
@@ -453,9 +606,10 @@ export async function listByokModels(
     !Array.isArray(parsed.models)
   )
     throw endpointFailure(
-      parsed,
+      result,
       "Could not list the endpoint's models. Check the URL, API key and network.",
       "BYOK_MODELS_FAILED",
+      validated.apiKey,
     );
   const models: ByokModelListing["models"] = [];
   for (const row of parsed.models as unknown[]) {
@@ -766,28 +920,18 @@ async function applySource(
   return result;
 }
 
-const SOURCE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
-
 function sourceApplyFailure(
-  stdout: string,
+  result: { code: number; stdout: string; stderr: string } | null,
   message: string,
   code: string,
+  apiKey?: string,
 ): InstallOutcome {
-  let detail = message;
-  let detailCode = code;
-  const errDoc = lastJsonObject(stdout);
-  if (typeof errDoc?.message === "string" && errDoc.message)
-    detail = errDoc.message;
-  if (
-    typeof errDoc?.code === "string" &&
-    SOURCE_ERROR_CODE_PATTERN.test(errDoc.code)
-  )
-    detailCode = errDoc.code;
+  const resolved = resolveByokToolFailure(result, message, code, apiKey);
   return {
     code: 1,
     state: "failed",
-    message: detail,
-    details: { code: detailCode },
+    message: resolved.message,
+    details: { code: resolved.code },
   };
 }
 
@@ -950,9 +1094,10 @@ export async function prepareByokRuntime(
   }
   if (result.code !== 0)
     return sourceApplyFailure(
-      result.stdout,
+      result,
       "BYOK configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
+      validated.apiKey,
     );
   options.onEvent({
     kind: "stage",
@@ -1005,7 +1150,7 @@ export async function applyNativeSource(
   return result.code === 0
     ? undefined
     : sourceApplyFailure(
-        result.stdout,
+        result,
         "Could not set the model source. Retry setup.",
         "MODEL_SOURCE_FAILED",
       );
@@ -1169,17 +1314,20 @@ export async function mountSavedByokSource(
       },
     );
     if (result.code !== 0)
-      failure = sourceApplyFailure(
-        result.stdout,
-        fallback,
-        "BYOK_GATEWAY_FAILED",
-      );
+      failure = sourceApplyFailure(result, fallback, "BYOK_GATEWAY_FAILED");
   } catch (error) {
     options.signal.throwIfAborted();
+    const errorCode =
+      error instanceof Error &&
+      "code" in error &&
+      typeof error.code === "string" &&
+      SOURCE_ERROR_CODE_PATTERN.test(error.code)
+        ? error.code
+        : "BYOK_GATEWAY_FAILED";
     failure = sourceApplyFailure(
-      "",
+      null,
       error instanceof Error && error.message ? error.message : fallback,
-      "BYOK_GATEWAY_FAILED",
+      errorCode,
     );
   }
   if (!failure) {

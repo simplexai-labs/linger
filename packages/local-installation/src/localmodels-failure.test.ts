@@ -1,9 +1,13 @@
 import { expect, it } from "vitest";
 import {
+  extractLocalmodelsStderrFailure,
   formatLocalmodelsFailureMessage,
+  isRuntimeStateOwnerMessage,
   localmodelsFailure,
   normalizeFailurePunctuation,
   redactLocalmodelsOutput,
+  sliceSafeStderrHead,
+  sliceSafeStderrTail,
 } from "./localmodels-failure.js";
 
 const args = ["gateway", "ensure", "--root", "/private/root", "--jsonl"];
@@ -117,6 +121,92 @@ it("redacts credentials from the cause and the log", () => {
     "https://objects.githubusercontent.com/a/b?[REDACTED]",
   );
   expect(redactLocalmodelsOutput("a\u0007b\u001b[31mc")).toBe("abc");
+  const redactedMixed = redactLocalmodelsOutput(
+    "Authorization: Basic dXNlcjpwYXNz /v1/models?key=k1&token=t2 (https://api.example.com/v1?api_key=xyz) sk-secret123",
+  );
+  expect(redactedMixed).toBe(
+    "Authorization: [REDACTED] /v1/models?key=[REDACTED]&token=[REDACTED] (https://api.example.com/v1?[REDACTED]) [REDACTED]",
+  );
+  expect(redactLocalmodelsOutput(redactedMixed)).toBe(redactedMixed);
+
+  // Standalone Basic / ApiKey credentials (including punctuation-adjacent Basic)
+  // and CLI flags are redacted without false-positiving ordinary English prose,
+  // and repeated redaction is idempotent.
+  const bareCreds = redactLocalmodelsOutput(
+    "error: request used Basic dXNlcjpwYXNz, Basic dXNlcjpwYXNz., Basic dXNlcjpwYXNz: and ApiKey mnopqrstuvwx and --api-key=flagsecret99 during basic check with Basic authentication and Basic HTTP",
+  );
+  expect(bareCreds).not.toContain("dXNlcjpwYXNz");
+  expect(bareCreds).not.toContain("mnopqrstuvwx");
+  expect(bareCreds).not.toContain("flagsecret99");
+  expect(bareCreds).toContain("Basic [REDACTED],");
+  expect(bareCreds).toContain("Basic [REDACTED].");
+  expect(bareCreds).toContain("Basic [REDACTED]:");
+  expect(bareCreds).toContain("ApiKey [REDACTED]");
+  expect(bareCreds).toContain("--api-key=[REDACTED]");
+  expect(bareCreds).toContain("basic check");
+  expect(bareCreds).toContain("Basic authentication");
+  expect(bareCreds).toContain("Basic HTTP");
+  expect(redactLocalmodelsOutput(bareCreds)).toBe(bareCreds);
+  expect(redactLocalmodelsOutput("Bearer [REDACTED]")).toBe(
+    "Bearer [REDACTED]",
+  );
+
+  for (const prose of [
+    "ApiKey header is required.",
+    "ApiKey authentication failed.",
+    "ApiKey headers are case-insensitive.",
+    "ApiKey provided is invalid.",
+    "ApiKey length is invalid.",
+  ]) {
+    expect(redactLocalmodelsOutput(prose)).toBe(prose);
+  }
+});
+
+it("slices stderr head and tail on UTF-16 code-point and line/token boundaries", () => {
+  // Multi-line tail drops any bisected first line so a straddling secret cannot leak.
+  const multiLineSecret =
+    "prefix\nBearer sk-bisect0123456789abcdefghijklmnop: error: denied\nerror: real tail cause\n";
+  const safeTail = sliceSafeStderrTail(multiLineSecret, 55);
+  expect(safeTail).not.toContain("123456789abcdefghijklmnop");
+  expect(safeTail).toContain("error: real tail cause");
+
+  const loneSurrogate =
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+  // Single-line tail lands inside a 4-byte emoji surrogate pair and keeps the trailing error.
+  const emojiSingleLine = `a${"🚀".repeat(20)}  error: bad state\n`;
+  const emojiTail = sliceSafeStderrTail(emojiSingleLine, 30);
+  expect(emojiTail).not.toMatch(loneSurrogate);
+  expect(emojiTail).toBe("error: bad state\n");
+
+  // Head slice lands inside a 4-byte emoji surrogate pair and drops trailing spam tokens.
+  const emojiHead = sliceSafeStderrHead(`error: 🚀${"🚀".repeat(20)}`, 10);
+  expect(emojiHead).not.toMatch(loneSurrogate);
+  expect(emojiHead).toBe("error: 🚀");
+
+  const spamHead = sliceSafeStderrHead(
+    `error: Runtime state has a foreign or unreadable owner ${"Z".repeat(500)}`,
+    120,
+  );
+  expect(spamHead).toBe(
+    "error: Runtime state has a foreign or unreadable owner",
+  );
+});
+
+it("redacts hyphen-heavy 64 KiB input in linear time (no quadratic backtracking)", () => {
+  const input32k = "a-".repeat(16_384);
+  const input64k = "a-".repeat(32_768);
+  const started32k = performance.now();
+  expect(redactLocalmodelsOutput(input32k)).toBe(input32k);
+  const elapsed32k = performance.now() - started32k;
+  expect(elapsed32k).toBeLessThan(100);
+
+  const started64k = performance.now();
+  expect(
+    redactLocalmodelsOutput(`${input64k} https://api.example.com/v1?key=s1`),
+  ).toBe(`${input64k} https://api.example.com/v1?[REDACTED]`);
+  const elapsed64k = performance.now() - started64k;
+  expect(elapsed64k).toBeLessThan(100);
 });
 
 it("redacts URL credentials after long alphanumeric runs in linear time", () => {
@@ -563,4 +653,155 @@ it("reads a stack-result/v1 failure report that has no event field", () => {
     cause:
       "The graphics card doesn't have enough free memory to start the local model (7.0 GB free, 8.0 GB needed). Close programs that use the GPU and try again.",
   });
+});
+
+it("skips telemetry and non-error JSON objects in stderr and strips ANSI and error prefixes", () => {
+  expect(
+    localmodelsFailure(["source", "apply"], {
+      code: 1,
+      stdout: "",
+      stderr: [
+        '{"kind":"stage","stage":"download","state":"connecting"}',
+        '{"kind":"progress","unit":"bytes","completed":10,"total":100}',
+        '{"baseUrl":"https://api.example.com","apiKey":"secret"}',
+      ].join("\n"),
+    }).cause,
+  ).toBeUndefined();
+
+  expect(
+    localmodelsFailure(["source", "check"], {
+      code: 1,
+      stdout: "",
+      stderr:
+        "\u001b[31merror:\u001b[0m Runtime state has a foreign or unreadable owner\r\n",
+    }).cause,
+  ).toBe("Runtime state has a foreign or unreadable owner");
+
+  expect(
+    localmodelsFailure(["source", "check"], {
+      code: 1,
+      stdout: "",
+      stderr: "error:   \r\n",
+    }).cause,
+  ).toBeUndefined();
+
+  expect(
+    localmodelsFailure(["source", "apply"], {
+      code: 1,
+      stdout: "",
+      stderr: `${JSON.stringify({ event: "error", detail: "state directory has foreign owner" })}\n`,
+    }).cause,
+  ).toBe("state directory has foreign owner");
+});
+
+const OWNER = "Runtime state has a foreign or unreadable owner";
+
+it("picks the terminal exception of a long traceback over trailing status lines", () => {
+  const frames = Array.from(
+    { length: 200 },
+    (_, index) =>
+      `  File "/opt/localmodels/frame_${index}.py", line ${index + 10}, in step\n    call_next()\n    ^^^^^^^^^^^`,
+  ).join("\n");
+  expect(
+    extractLocalmodelsStderrFailure(
+      [
+        "/opt/python/lib/warnings.py:109: DeprecationWarning: deprecated helper",
+        "  warnings.warn('deprecated helper')",
+        "Authorization: Bearer",
+        "Traceback (most recent call last):",
+        frames,
+        "PermissionError: Cannot open local runtime lock file",
+        "startup line that is harmless",
+      ].join("\n"),
+      { requireErrorSignal: true },
+    ),
+  ).toEqual({
+    message: "PermissionError: Cannot open local runtime lock file",
+  });
+  for (const benign of [
+    "/opt/python/lib/warnings.py:10: DeprecationWarning: noisy\n  warnings.warn('noisy')\n",
+    "starting up\nready\n",
+  ])
+    expect(
+      extractLocalmodelsStderrFailure(benign, { requireErrorSignal: true }),
+    ).toBeUndefined();
+});
+
+it("keeps an earlier ownership refusal ahead of a later error in the same window", () => {
+  expect(
+    extractLocalmodelsStderrFailure(`error: ${OWNER}\nerror: late\n`)?.message,
+  ).toBe(OWNER);
+  const traceback = extractLocalmodelsStderrFailure(
+    [
+      "Traceback (most recent call last):",
+      '  File "runtime_windows_acl.py", line 12, in verify_owner',
+      `RuntimeError: ${OWNER}`,
+      "error: late",
+    ].join("\n"),
+  );
+  expect(traceback?.message).toContain(OWNER);
+  expect(traceback?.message).not.toBe("late");
+});
+
+it("keeps a prefixed or over-long ownership refusal ahead of a later embedded error", () => {
+  expect(
+    extractLocalmodelsStderrFailure(
+      `2026-01-01T00:00:00Z localmodels: ${OWNER} (OSError: [WinError 5] Access is denied)`,
+    )?.message,
+  ).toBe(
+    `2026-01-01T00:00:00Z localmodels: ${OWNER} (OSError: [WinError 5] Access is denied)`,
+  );
+  const long = extractLocalmodelsStderrFailure(
+    `error: ${"context ".repeat(60)}${OWNER}; ValueError: retry later`,
+  );
+  expect(long?.message.startsWith(OWNER)).toBe(true);
+  expect(isRuntimeStateOwnerMessage(long!.message)).toBe(true);
+
+  const traceback = extractLocalmodelsStderrFailure(
+    [
+      "Traceback (most recent call last):",
+      '  File "runtime_windows_acl.py", line 201, in verify_owner',
+      `RuntimeError: ${"x".repeat(320)} ${OWNER}`,
+    ].join("\n"),
+  );
+  expect(traceback?.message.startsWith(OWNER)).toBe(true);
+});
+
+it("reads streams over 32 KiB from their tail and head, preferring an ownership refusal", () => {
+  const spam = "starting step...\n".repeat(3_500);
+  expect(
+    extractLocalmodelsStderrFailure(`error: ${OWNER}\n${spam}error: late\n`)
+      ?.message,
+  ).toBe(OWNER);
+  expect(
+    extractLocalmodelsStderrFailure(`error: early\n${spam}error: late cause\n`)
+      ?.message,
+  ).toBe("late cause");
+  expect(
+    extractLocalmodelsStderrFailure(`error: early cause\n${spam}`, {
+      requireErrorSignal: true,
+    })?.message,
+  ).toBe("early cause");
+  expect(
+    extractLocalmodelsStderrFailure(
+      `${"y".repeat(40_000)} RuntimeError: TLS certificate store unavailable`,
+    )?.message,
+  ).toBe("RuntimeError: TLS certificate store unavailable");
+  const emoji = extractLocalmodelsStderrFailure(
+    `x${"\u{1F680}".repeat(20_000)}\nerror: \u{1F680} runtime state check failed\n`,
+  )?.message;
+  expect(emoji).toBe("\u{1F680} runtime state check failed");
+});
+
+it("detects ownership refusals in linear time on near-miss lines", () => {
+  expect(isRuntimeStateOwnerMessage(OWNER)).toBe(true);
+  expect(
+    isRuntimeStateOwnerMessage("Unreadable owner recorded for runtime state"),
+  ).toBe(true);
+  expect(isRuntimeStateOwnerMessage("runtime state is foreign")).toBe(false);
+  const nearMiss = "runtime state foreign ".repeat(1_500);
+  const started = performance.now();
+  expect(isRuntimeStateOwnerMessage(nearMiss)).toBe(false);
+  expect(extractLocalmodelsStderrFailure(nearMiss)).toBeDefined();
+  expect(performance.now() - started).toBeLessThan(100);
 });

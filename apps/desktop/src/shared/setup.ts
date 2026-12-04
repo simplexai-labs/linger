@@ -157,7 +157,13 @@ export type SetupByokModels =
       readonly url: string;
       readonly models: readonly SetupByokModel[];
     }
-  | { readonly state: "failed"; readonly message: string };
+  | {
+      readonly state: "failed";
+      readonly message: string;
+      // The listing's own code (BYOK_NOT_FOUND, LOCALMODELS_STATE_OWNER_UNSAFE...),
+      // when it gave one.
+      readonly code?: string;
+    };
 
 // The owner account in the installation's local-account.json. The password
 // is present only while the person chose to show it; error says why the

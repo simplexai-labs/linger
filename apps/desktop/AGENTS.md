@@ -328,8 +328,12 @@ Gateway and runs Agents. The daemon exits with the app.
   bare host gets `/v1`), and Install first checks the endpoint quietly
   (`local.byok.check`), showing an inline error only when it fails: the
   usual codes (`BYOK_UNREACHABLE`, `BYOK_CHECK_TIMEOUT`, `BYOK_AUTH_FAILED`,
-  `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line, any other
-  keeps the check's own message.
+  `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line,
+  `LOCALMODELS_STATE_OWNER_UNSAFE` surfaces localized ownership recovery
+  guidance across both the setup form and the sign-in fallback's Test/List
+  models controls (preserving `code` on `SetupByokModels` and draining/falling
+  back to bounded, redacted stderr when a headless BYOK command exits without
+  stdout JSON), and any other keeps the check's own message.
   Subscription lists Claude Code and Codex, each a name and one status
   line (Not installed, Installing with a bar, Not signed in, Signing in…,
   Signed in), read from this computer through the

@@ -4,10 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkByokEndpoint,
+  extractByokStderrFailure,
   isAllowedByokUrl,
   listByokModels,
   managedPiAgentDirectory,
   mountSavedByokSource,
+  LOCALMODELS_STATE_OWNER_UNSAFE,
   prepareByokNativeRuntime,
   prepareByokRuntime,
   applyNativeSource,
@@ -1536,5 +1538,332 @@ describe("runtime_paths persistence across model-source apply", () => {
       expect.any(Object),
     );
     expect(resolveEnv).not.toHaveBeenCalled();
+  });
+});
+
+describe("BYOK daemon failure diagnostics", () => {
+  const endpoint = {
+    baseUrl: "https://api.deepseek.com",
+    path: "/v1",
+    endpoint: "/chat/completions",
+    protocol: "openai-chat" as const,
+  };
+  const config = {
+    ...endpoint,
+    apiKey: "opaque-user-byok-secret-9876",
+    modelId: "deepseek-chat",
+    runtime: "pi" as const,
+  };
+  const OWNER_STDERR =
+    "error: Runtime state has a foreign or unreadable owner\n";
+  const LIST_FALLBACK =
+    "Could not list the endpoint's models. Check the URL, API key and network.";
+  const CHECK_FALLBACK =
+    "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.";
+  const daemon = (code: number, stdout: string, stderr: string) =>
+    vi.fn(async () => ({ code, stdout, stderr }));
+  const rejection = (promise: Promise<unknown>) =>
+    promise.then(
+      () => {
+        throw new Error("expected a failure");
+      },
+      (error: Error & { code?: string }) => error,
+    );
+  const listFailure = async (
+    runDaemon: ReturnType<typeof daemon>,
+    apiKey?: string,
+  ) =>
+    rejection(
+      listByokModels(
+        await makeHome(),
+        { ...endpoint, ...(apiKey === undefined ? {} : { apiKey }) },
+        new AbortController().signal,
+        { runDaemon },
+      ),
+    );
+
+  it("lets the daemon's structured JSON answer win over stderr", async () => {
+    await expect(
+      listFailure(
+        daemon(
+          1,
+          JSON.stringify({
+            ok: false,
+            code: "BYOK_AUTH_FAILED",
+            message: `Rejected ${config.apiKey} at https://api.deepseek.com/v1/models?key=secret-q`,
+          }),
+          OWNER_STDERR,
+        ),
+        config.apiKey,
+      ),
+    ).resolves.toMatchObject({
+      code: "BYOK_AUTH_FAILED",
+      message:
+        "Rejected [REDACTED] at https://api.deepseek.com/v1/models?[REDACTED]",
+    });
+    for (const payload of [
+      { ok: false, code: "BYOK_MODEL_UNKNOWN" },
+      { ok: false, code: "BYOK_MODEL_UNKNOWN", message: "   " },
+    ]) {
+      await expect(
+        checkByokEndpoint(
+          await makeHome(),
+          config,
+          new AbortController().signal,
+          { runDaemon: daemon(1, JSON.stringify(payload), OWNER_STDERR) },
+        ),
+      ).rejects.toMatchObject({
+        code: "BYOK_MODEL_UNKNOWN",
+        message: CHECK_FALLBACK,
+      });
+    }
+  });
+
+  it("normalizes a structured runtime-state owner refusal with guidance", async () => {
+    const failure = await listFailure(
+      daemon(
+        1,
+        JSON.stringify({
+          ok: false,
+          message: "Runtime state has a foreign or unreadable owner",
+        }),
+        "",
+      ),
+    );
+    expect(failure).toMatchObject({ code: LOCALMODELS_STATE_OWNER_UNSAFE });
+    expect(failure.message).toMatch(
+      /^Runtime state has a foreign or unreadable owner\. Reset ownership .+Administrator.+fresh install folder, then retry\.$/,
+    );
+  });
+
+  it("surfaces redacted stderr when a crashed daemon prints no JSON", async () => {
+    const opaqueKey = "ds_live+opaque/key=9999";
+    const failure = await listFailure(
+      daemon(
+        1,
+        "",
+        [
+          `panic: dial failed for ${opaqueKey} enc=${encodeURIComponent(opaqueKey)} Bearer header-secret-123`,
+          "",
+          "goroutine 1 [running]:",
+          "main.main()",
+        ].join("\n"),
+      ),
+      opaqueKey,
+    );
+    expect(failure.code).toBe("BYOK_MODELS_FAILED");
+    expect(failure.message).toMatch(/^panic: dial failed for \[REDACTED\]/);
+    for (const secret of [
+      opaqueKey,
+      encodeURIComponent(opaqueKey),
+      "header-secret-123",
+    ])
+      expect(failure.message).not.toContain(secret);
+
+    const owner = await listFailure(daemon(1, "", OWNER_STDERR));
+    expect(owner.code).toBe(LOCALMODELS_STATE_OWNER_UNSAFE);
+    const laterError = await listFailure(
+      daemon(1, "", `${OWNER_STDERR}error: late\n`),
+    );
+    expect(laterError.code).toBe(LOCALMODELS_STATE_OWNER_UNSAFE);
+    expect(laterError.message).toContain(
+      "Runtime state has a foreign or unreadable owner",
+    );
+    expect(owner.message).toContain(
+      "Runtime state has a foreign or unreadable owner. Reset ownership",
+    );
+
+    const long = await rejection(
+      checkByokEndpoint(
+        await makeHome(),
+        config,
+        new AbortController().signal,
+        {
+          runDaemon: daemon(
+            1,
+            "",
+            `error: ${config.apiKey} ${"x".repeat(400)}\n`,
+          ),
+        },
+      ),
+    );
+    expect(long.message).not.toContain(config.apiKey);
+    expect(long.message).toHaveLength(300);
+    expect(long.message.endsWith("…")).toBe(true);
+  });
+
+  it("keeps the fallback for empty, noise-only, or exit-zero stderr", async () => {
+    for (const [code, stderr] of [
+      [1, ""],
+      [1, "error:   \r\n"],
+      [1, "starting up\nready\n"],
+      [1, '{"kind":"progress","unit":"bytes","completed":10,"total":100}\n'],
+      [0, OWNER_STDERR],
+    ] as const) {
+      await expect(
+        listFailure(daemon(code, "", stderr)),
+      ).resolves.toMatchObject({
+        code: "BYOK_MODELS_FAILED",
+        message: LIST_FALLBACK,
+      });
+    }
+  });
+
+  it("leaves ordinary words alone for short placeholder keys", async () => {
+    await expect(
+      listFailure(
+        daemon(
+          1,
+          "",
+          "error: network check failed with Authorization: Bearer k and api_key=k\n",
+        ),
+        "k",
+      ),
+    ).resolves.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message:
+        "network check failed with Authorization: [REDACTED] and api_key=[REDACTED]",
+    });
+  });
+
+  it("redacts JSON-escaped keys in stderr error events before capping", async () => {
+    const quotedKey = 'opaque-\\"quoted\\"-secret-999';
+    const failure = await listFailure(
+      daemon(
+        1,
+        "",
+        `${JSON.stringify({ kind: "error", message: `${"p".repeat(288)} ${quotedKey} trailing` })}\n`,
+      ),
+      quotedKey,
+    );
+    expect(failure.message.length).toBeLessThanOrEqual(300);
+    expect(failure.message).not.toContain("opaque-");
+    expect(failure.message).not.toContain("quoted");
+  });
+
+  it("explains failed source applies from stdout JSON first, then stderr", async () => {
+    const prepareNative = async () => ({
+      code: 0,
+      state: "ready" as const,
+      message: "ok",
+    });
+    const apply = async (runDaemon: ReturnType<typeof daemon>) =>
+      prepareByokRuntime(
+        config,
+        {
+          home: await makeHome(),
+          signal: new AbortController().signal,
+          onEvent: () => {},
+        },
+        { prepareNative, runDaemon },
+      );
+
+    const owner = await apply(daemon(1, "", OWNER_STDERR));
+    expect(owner).toMatchObject({
+      state: "failed",
+      details: { code: LOCALMODELS_STATE_OWNER_UNSAFE },
+    });
+    expect(owner.message).toMatch(/Reset ownership/);
+
+    expect(
+      await apply(
+        daemon(1, "", `error: rejected ${config.apiKey} on profile\n`),
+      ),
+    ).toEqual({
+      code: 1,
+      state: "failed",
+      message: "rejected [REDACTED] on profile",
+      details: { code: "BYOK_GATEWAY_FAILED" },
+    });
+
+    expect(
+      await apply(
+        daemon(
+          1,
+          JSON.stringify({ ok: false, code: "MODEL_SOURCE_BUSY" }),
+          OWNER_STDERR,
+        ),
+      ),
+    ).toEqual({
+      code: 1,
+      state: "failed",
+      message:
+        "BYOK configuration failed. Check the endpoint settings and retry.",
+      details: { code: "MODEL_SOURCE_BUSY" },
+    });
+
+    const local = await applyNativeSource(
+      await makeHome(),
+      "local",
+      "pi",
+      { signal: new AbortController().signal },
+      {
+        runDaemon: daemon(
+          1,
+          JSON.stringify({
+            ok: false,
+            code: "LOCALMODELS_TOOL_FAILED",
+            message: "Runtime state has a foreign or unreadable owner",
+          }),
+          "",
+        ),
+      },
+    );
+    expect(local).toMatchObject({
+      state: "failed",
+      details: { code: "LOCALMODELS_TOOL_FAILED" },
+    });
+    expect(local?.message).toMatch(/owner\. Reset ownership/);
+  });
+
+  it("redacts a legacy BYOK migration's stderr and keeps a thrown error's code", async () => {
+    const home = await makeHome();
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
+    const events: { kind: string; message: string }[] = [];
+    const failure = await restoreByokSource(
+      home,
+      {
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event),
+      },
+      {
+        runDaemon: daemon(
+          1,
+          "",
+          "error: Runtime state has a foreign or unreadable owner: Bearer secret-resume-tok\n",
+        ),
+      },
+    );
+    expect(failure?.code).toBe(LOCALMODELS_STATE_OWNER_UNSAFE);
+    expect(failure?.message).toContain(
+      "Runtime state has a foreign or unreadable owner: Bearer [REDACTED].",
+    );
+    expect(events.map((event) => event.message).join("\n")).not.toContain(
+      "secret-resume-tok",
+    );
+
+    await expect(
+      mountSavedByokSource(
+        home,
+        { runtime: "pi", gatewayUrl: "http://127.0.0.1:18480" },
+        { signal: new AbortController().signal, onEvent: () => {} },
+        {
+          runDaemon: async () => {
+            throw Object.assign(new Error("Lock is held elsewhere."), {
+              code: "LOCAL_MODELS_BUSY",
+            });
+          },
+        },
+      ),
+    ).resolves.toEqual({
+      code: "LOCAL_MODELS_BUSY",
+      message: "Lock is held elsewhere.",
+    });
+  });
+
+  it("scans hyphen-heavy stderr in linear time", () => {
+    const started = performance.now();
+    expect(extractByokStderrFailure("a-".repeat(16_384))).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(100);
   });
 });

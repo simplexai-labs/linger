@@ -488,7 +488,9 @@ export async function startInstallerServer(options: ServerOptions) {
               "code" in failure &&
               typeof failure.code === "string"
                 ? failure.code
-                : "BYOK_CHECK_FAILED";
+                : check
+                  ? "BYOK_CHECK_FAILED"
+                  : "BYOK_MODELS_FAILED";
             error(
               res,
               400,

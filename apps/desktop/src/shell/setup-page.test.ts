@@ -1695,6 +1695,87 @@ describe("setup page BYOK", () => {
     );
     expect(($("signin-byok-key") as HTMLInputElement).value).toBe("");
   });
+
+  it("shows localized actionable recovery guidance for LOCALMODELS_STATE_OWNER_UNSAFE across BYOK setup and sign-in fallback", async () => {
+    const ownerCheck = {
+      state: "failed" as const,
+      code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+      message:
+        "Runtime state has a foreign or unreadable owner. Reset ownership.",
+    };
+    const { run } = await openPage(welcome(small), "welcome");
+    open("byok");
+    type("byok-url", "https://api.openai.com");
+    type("byok-model", "gpt-5.4");
+    answering(run, welcome(small), async () => ownerCheck);
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect($("byok-status").textContent).toContain(
+        "Runtime state has a foreign or unreadable owner",
+      ),
+    );
+    expect($("byok-status").textContent).toMatch(/ownership|Administrator/i);
+
+    const { run: runZh } = await openPage(welcome(small), "welcome", "zh-CN");
+    open("byok");
+    type("byok-url", "https://api.openai.com");
+    type("byok-model", "gpt-5.4");
+    answering(runZh, welcome(small), async () => ownerCheck);
+    $("local-install").click();
+    const expectedZh = zhCN.setup.byokRuntimeStateOwner;
+    expect(expectedZh).toBeTruthy();
+    await vi.waitFor(() =>
+      expect($("byok-status").textContent).toBe(expectedZh),
+    );
+
+    const base = state("installing");
+    const signInBase: SetupState = {
+      ...base,
+      localServer: {
+        ...base.localServer,
+        steps: ["prepare", "services", "signin", "connect", "agents"],
+        step: "signin",
+        signIn: { runtime: "claude", state: "required" },
+      },
+    };
+    const { run: signInRun } = await openPage(signInBase, undefined, "zh-CN");
+    signInRun.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.byok.models") {
+        return {
+          ...signInBase,
+          localServer: {
+            ...signInBase.localServer,
+            byokModels: {
+              state: "failed",
+              code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+              message: "Runtime state has a foreign or unreadable owner.",
+            },
+          },
+        };
+      }
+      if (command.op === "local.byok.check") {
+        return {
+          ...signInBase,
+          localServer: {
+            ...signInBase.localServer,
+            byokCheck: ownerCheck,
+          },
+        };
+      }
+      return signInBase;
+    });
+    $("runtime-signin-byok-toggle").click();
+    type("signin-byok-url", "https://api.anthropic.com");
+    type("signin-byok-model", "claude-sonnet-4-6");
+    $("signin-byok-list").click();
+    await vi.waitFor(() =>
+      expect($("signin-byok-status").textContent).toBe(expectedZh),
+    );
+    $("signin-byok-test").click();
+    await vi.waitFor(() =>
+      expect($("signin-byok-toast").textContent).toContain(expectedZh),
+    );
+  });
 });
 
 describe("setup page leaving the local model's wait", () => {

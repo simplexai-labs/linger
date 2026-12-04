@@ -181,6 +181,7 @@
     "byokKeyRefused": "这个 API 密钥被拒绝了。",
     "byokModelMissing": "这个地址上找不到这个模型。",
     "byokRejected": "端点拒绝了测试请求。",
+    "byokRuntimeStateOwner": "本地运行状态文件的所有者异常或无法读取（例如曾以管理员身份运行）。请将 Linger 本地运行状态文件夹的所有者恢复为当前用户，或改选一个新的安装目录后重试。",
     "dismiss": "关闭",
     "invalidParts": "路径和端点必须留空，或填写类似 /v1 的路径。",
     "greyDefaults": "灰色值为默认值。路径和端点是可选的。",

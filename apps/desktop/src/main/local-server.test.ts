@@ -196,6 +196,46 @@ if (args.includes("--check-byok")) {
     process.stdout.write(JSON.stringify({ ok: false, code: "BYOK_UNREACHABLE", message: "Could not reach https://byok.example/v1/responses (URLError)." }) + "\n");
     process.exit(1);
   }
+  if (byok.modelId === "stderr-owner-crash") {
+    process.stderr.write("error: Runtime state has a foreign or unreadable owner\n");
+    process.exit(1);
+  }
+  if (byok.modelId === "stderr-secret-crash") {
+    process.stderr.write("error: failed for https://u:p@api.example/v1?api_key=xyz Bearer sk-secret123 " + (byok.apiKey || "") + "\n");
+    process.exit(1);
+  }
+  if (byok.modelId === "stderr-bisected-secret") {
+    // Place a secret past the 16 KiB head window and straddling the exact 32_768-char tail cut boundary.
+    const secret = "sk-bisect0123456789abcdefghijklmnop";
+    const afterSuffix = ": error: denied\n" + "starting step\n".repeat(2337) + "pad1234\n";
+    // "0123456789abcdefghijklmnop".length (26) + afterSuffix.length (16 + 32718 + 8 = 32742) = 32_768 -> cut lands inside suffix.
+    process.stderr.write("x".repeat(20_000) + "\nBearer " + secret + afterSuffix);
+    process.exit(1);
+  }
+  if (byok.modelId === "stderr-surrogate-cut") {
+    // Odd-length prefix + 4-byte emoji stream + 19-char tail (>64 KiB UTF-8) so naive slice(-32768) lands on a low surrogate.
+    const filler = "a" + "\uD83D\uDE80".repeat(16_384);
+    process.stderr.end(filler + "  error: bad state\n", () => process.exit(1));
+    return;
+  }
+  if (byok.modelId === "stderr-newline-flood") {
+    // One newline-terminated chunk past the 32 KiB tail, then the cause in a
+    // later chunk: its "error:" prefix must survive.
+    process.stderr.write("x".repeat(40_000) + "\n", () =>
+      setTimeout(
+        () => process.stderr.end("error: the cause line\n", () => process.exit(1)),
+        100,
+      ),
+    );
+    return;
+  }
+  if (byok.modelId === "stderr-head-owner-crash") {
+    process.stderr.write(
+      "error: Runtime state has a foreign or unreadable owner\n" +
+        "starting step\n".repeat(3_500),
+    );
+    process.exit(1);
+  }
   fs.mkdirSync(path.join(home, "installer"), { recursive: true });
   fs.writeFileSync(
     path.join(home, "installer", "byok-env.json"),
@@ -212,6 +252,15 @@ if (args.includes("--check-byok")) {
   process.exit(0);
 }
 if (args.includes("--list-byok-models")) {
+  const byok = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+  if (byok.baseUrl === "https://owner-fail.example") {
+    process.stdout.write(JSON.stringify({ ok: false, code: "LOCALMODELS_STATE_OWNER_UNSAFE", message: "Runtime state has a foreign or unreadable owner. Reset ownership." }) + "\n");
+    process.exit(1);
+  }
+  if (byok.baseUrl === "https://stderr-crash.example") {
+    process.stderr.write("error: Runtime state has a foreign or unreadable owner\n");
+    process.exit(1);
+  }
   process.stdout.write(JSON.stringify({ url: "https://byok.example/v1/models", models: [{ id: "m" }] }) + "\n");
   process.exit(0);
 }
@@ -10929,6 +10978,144 @@ describe("LocalServerModule background pre-staging and early prewarm", () => {
       expect(f.module.status().byokModels?.state).toBe("ready");
       await f.module.begin({ runtime: "claude" });
       expect(readPrefetchEvents(f.root)).toEqual([]);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("preserves listByokModels error code and surfaces redacted stderr diagnostics when a headless BYOK command crashes without stdout JSON", async () => {
+    const f = fixture(withCheckout, {}, checkout);
+    await f.host.start();
+    try {
+      await f.module.listByokModels({
+        baseUrl: "https://owner-fail.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+      });
+      expect(f.module.status().byokModels).toEqual({
+        state: "failed",
+        code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+        message:
+          "Runtime state has a foreign or unreadable owner. Reset ownership.",
+      });
+
+      await f.module.listByokModels({
+        baseUrl: "https://stderr-crash.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+      });
+      expect(f.module.status().byokModels).toMatchObject({
+        state: "failed",
+        code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+        message: expect.stringContaining(
+          "Runtime state has a foreign or unreadable owner",
+        ),
+      });
+
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        apiKey: "opaque-desktop-secret-555",
+        modelId: "stderr-owner-crash",
+        protocol: "openai-chat",
+      });
+      expect(f.module.status().byokCheck).toMatchObject({
+        state: "failed",
+        code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+        message: expect.stringContaining(
+          "Runtime state has a foreign or unreadable owner",
+        ),
+      });
+
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        apiKey: "opaque-desktop-secret-555",
+        modelId: "stderr-secret-crash",
+        protocol: "openai-chat",
+      });
+      const secretCheck = f.module.status().byokCheck;
+      expect(secretCheck?.state).toBe("failed");
+      if (secretCheck?.state === "failed") {
+        expect(secretCheck.message).not.toContain("opaque-desktop-secret-555");
+        expect(secretCheck.message).not.toContain("sk-secret123");
+        expect(secretCheck.message).not.toContain("u:p");
+        expect(secretCheck.message).not.toContain("xyz");
+        expect(secretCheck.message).toContain("[REDACTED]");
+      }
+
+      // Secret straddling the 32 KiB tail boundary never leaks its suffix.
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "stderr-bisected-secret",
+        protocol: "openai-chat",
+      });
+      const bisectedCheck = f.module.status().byokCheck;
+      expect(bisectedCheck?.state).toBe("failed");
+      if (bisectedCheck?.state === "failed") {
+        expect(bisectedCheck.message).not.toContain(
+          "123456789abcdefghijklmnop",
+        );
+        expect(bisectedCheck.message).not.toContain("sk-bisect");
+      }
+
+      // Surrogate pair straddling the 32 KiB boundary never yields lone surrogates.
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "stderr-surrogate-cut",
+        protocol: "openai-chat",
+      });
+      const surrogateCheck = f.module.status().byokCheck;
+      expect(surrogateCheck?.state).toBe("failed");
+      if (surrogateCheck?.state === "failed") {
+        expect(surrogateCheck.message).toBe("bad state");
+        expect(surrogateCheck.message).not.toMatch(
+          /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+        );
+      }
+
+      // A >32 KiB newline-terminated chunk does not swallow the next chunk's prefix.
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "stderr-newline-flood",
+        protocol: "openai-chat",
+      });
+      expect(f.module.status().byokCheck).toMatchObject({
+        state: "failed",
+        message: "the cause line",
+      });
+
+      // Head-anchored owner refusal followed by >32 KiB noise still surfaces guidance.
+      await f.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "stderr-head-owner-crash",
+        protocol: "openai-chat",
+      });
+      expect(f.module.status().byokCheck).toMatchObject({
+        state: "failed",
+        code: "LOCALMODELS_STATE_OWNER_UNSAFE",
+        message: expect.stringContaining(
+          "Runtime state has a foreign or unreadable owner",
+        ),
+      });
     } finally {
       await f.host.stop("quit");
     }

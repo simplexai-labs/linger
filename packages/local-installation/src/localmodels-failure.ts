@@ -1,4 +1,5 @@
 /** Turns a failed localmodels run into a short cause and a redacted log. */
+import { stripVTControlCharacters } from "node:util";
 import { redact } from "./redaction.js";
 
 export interface LocalmodelsFailure {
@@ -49,12 +50,50 @@ export function formatGpuMemoryShortfall(
   return `${formatGiB(shortfall.freeBytes)} free, ${formatGiB(shortfall.requiredBytes)} needed`;
 }
 
+/** Diagnostic extracted from a failed localmodels stderr stream. */
+export interface LocalmodelsStderrFailure {
+  code?: string;
+  message: string;
+}
+
+/** Options controlling shared localmodels stderr diagnostic extraction. */
+export interface StderrCauseOptions {
+  /**
+   * When true, require an explicit or recognized error signal (error prefix,
+   * Python exception, runtime-state owner refusal, or failure keyword) instead
+   * of surfacing arbitrary trailing status lines such as "starting up"/"ready".
+   */
+  requireErrorSignal?: boolean;
+  /**
+   * Optional secret redactor applied before JSON parsing and line truncation
+   * (and re-applied to decoded JSON error strings before truncation).
+   */
+  redactText?: (text: string) => string;
+}
+
 /**
  * Trims upstream text and collapses accidental double periods (`..`, while
  * preserving ellipses `...`).
  */
 export function normalizeFailurePunctuation(text: string): string {
   return text.trim().replace(/(?<!\.)\.{2}(\s|$)/g, ".$1");
+}
+
+function isHighSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
+}
+
+function isLowSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
+}
+
+function sliceSafePrefix(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(0, end);
 }
 
 /**
@@ -70,10 +109,10 @@ export function formatLocalmodelsFailureMessage(
   const cleanPrefix = prefix.trim().replace(/\.+$/, "");
   const cleanDetail = detail
     ? normalizeFailurePunctuation(
-        redactLocalmodelsOutput(detail)
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 300),
+        sliceSafePrefix(
+          redactLocalmodelsOutput(detail).replace(/\s+/g, " ").trim(),
+          300,
+        ),
       )
     : "";
   const head = cleanDetail ? `${cleanPrefix}: ${cleanDetail}` : cleanPrefix;
@@ -84,27 +123,167 @@ export function formatLocalmodelsFailureMessage(
 
 const LOG_PART = 1800;
 const LOG_PARTS = 8;
+const MAX_STDERR_SCAN_CHARS = 32_768;
+const MAX_STDERR_WINDOW_CHARS = 16_384;
+
+const RUNTIME_STATE = /\bruntime state\b/i;
+const FOREIGN_OR_UNREADABLE = /\b(?:foreign|unreadable)\b/i;
+const OWNER = /\bowner\b/i;
+const FOREIGN_OR_UNREADABLE_OWNER = /\b(?:foreign|unreadable)\s+owner\b/i;
+const PROGRESS_JSON_KINDS = new Set(["progress", "stage"]);
+const PYTHON_TRACEBACK_HEADER = /^Traceback \(most recent call last\):$/i;
+const PYTHON_CHAIN_LINE =
+  /^(?:During handling of the above exception, another exception occurred:|The above exception was the direct cause of the following exception:)$/i;
+const PYTHON_FRAME_LINE = /^File ".+", line \d+/;
+const PYTHON_CARET_LINE = /^[~^]+$/;
+const PYTHON_WARNING_LINE =
+  /^(?:.+:\d+:\s*[A-Za-z_]*Warning:|(?:Deprecation|Future|PendingDeprecation|User|Runtime|Syntax|Import|Resource|Bytes|Encoding|NotOpenSSL|InsecureRequest)?Warning:)/i;
+const DEBUG_LOG_LINE = /^(?:DEBUG|INFO|TRACE)\s*[:|-]/i;
+const EXPLICIT_ERROR_LINE =
+  /^(?:error|fatal|critical)\s*:|:\s*error\s*:|^[A-Za-z_][\w.]*(?:Error|Exception|SystemExit|KeyboardInterrupt)\s*:/i;
+const EMBEDDED_ERROR_ANCHOR =
+  /(?:^|\s)(?:(?:error|fatal|critical)\s*:|[A-Za-z_][\w.]*(?:Error|Exception|SystemExit|KeyboardInterrupt)\s*:)/gi;
+const RECOGNIZED_ERROR_LINE =
+  /\b(?:failed|failure|denied|refused|forbidden|unauthorized|unreadable|invalid|corrupt(?:ed)?|cannot|could not|unable to|no such file|not found|timed out|timeout|permission|not permitted|eacces|eperm|enoent|econnrefused|econnreset|etimedout|traceback|exception|panic|aborted|killed|segmentation fault)\b/i;
+
+// Chained left-most searches instead of one regex with two `.*` gaps keep a
+// long line full of near matches linear: the earliest match of each part is
+// enough to prove some ordered match exists.
+function searchAfter(text: string, pattern: RegExp, from: number): number {
+  if (from < 0) return -1;
+  const at = text.slice(from).search(pattern);
+  return at < 0 ? -1 : from + at;
+}
+
+/**
+ * Returns where a fail-closed runtime-state owner refusal starts in `text`
+ * ("Runtime state has a foreign or unreadable owner", or "foreign owner ...
+ * runtime state"), or -1 when there is none.
+ */
+function runtimeStateOwnerIndex(text: string): number {
+  const state = text.search(RUNTIME_STATE);
+  if (state >= 0) {
+    const foreign = searchAfter(text, FOREIGN_OR_UNREADABLE, state);
+    if (searchAfter(text, OWNER, foreign) >= 0) return state;
+  }
+  const owner = text.search(FOREIGN_OR_UNREADABLE_OWNER);
+  return searchAfter(text, RUNTIME_STATE, owner) >= 0 ? owner : -1;
+}
+
+/** Returns true when a diagnostic describes a fail-closed runtime-state owner refusal. */
+export function isRuntimeStateOwnerMessage(message: string): boolean {
+  return runtimeStateOwnerIndex(message) >= 0;
+}
+
+// A refusal past the 300-character cap would be cut off, so a long line keeps
+// only the part from the refusal on.
+function ownerSegment(line: string): string | undefined {
+  const at = runtimeStateOwnerIndex(line);
+  if (at < 0) return undefined;
+  return line.length > 300 ? line.slice(at) : line;
+}
+
+/**
+ * Takes at most `maxChars` from the end of `text` on a valid UTF-16 code-point
+ * boundary, dropping any bisected first line (or leading partial token on a
+ * single-line stream) so a credential straddling the cut cannot leak its suffix.
+ */
+export function sliceSafeStderrTail(text: string, maxChars = 32_768): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  if (start < text.length && isLowSurrogate(text.charCodeAt(start))) {
+    start += 1;
+  }
+  let tail = text.slice(start);
+  const contentEnd = tail.trimEnd().length;
+  const interior = tail.slice(0, contentEnd);
+  const firstBreak = interior.search(/[\r\n]/);
+  if (firstBreak >= 0) {
+    const afterBreak =
+      tail[firstBreak] === "\r" && tail[firstBreak + 1] === "\n"
+        ? firstBreak + 2
+        : firstBreak + 1;
+    tail = tail.slice(afterBreak);
+  } else {
+    const firstSpace = interior.search(/\s/);
+    tail =
+      firstSpace >= 0 ? tail.slice(firstSpace + 1).replace(/^[ \t]+/, "") : "";
+  }
+  if (tail.length > 0 && isLowSurrogate(tail.charCodeAt(0))) {
+    tail = tail.slice(1);
+  }
+  return tail;
+}
+
+/**
+ * Takes at most `maxChars` from the start of `text` on a valid UTF-16
+ * code-point boundary, dropping any bisected trailing line (or bisected
+ * trailing token on a single-line stream when a meaningful prefix remains).
+ */
+export function sliceSafeStderrHead(text: string, maxChars = 16_384): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  let head = text.slice(0, end);
+  const lastBreak = Math.max(head.lastIndexOf("\n"), head.lastIndexOf("\r"));
+  if (lastBreak > 0 && head.slice(0, lastBreak).trim().length > 0) {
+    head = head.slice(0, lastBreak);
+  } else {
+    const lastSpace = head.search(/\s[^\s]*$/);
+    if (lastSpace > 0) {
+      const prefix = head.slice(0, lastSpace);
+      if (prefix.replace(/^(?:error|fatal|critical)\s*:\s*/i, "").trim()) {
+        head = prefix;
+      }
+    }
+  }
+  if (head.length > 0 && isHighSurrogate(head.charCodeAt(head.length - 1))) {
+    head = head.slice(0, -1);
+  }
+  return head;
+}
 
 /** Removes credentials, signed URL parameters and terminal bytes. */
 export function redactLocalmodelsOutput(text: string): string {
-  return (
-    redact(text)
-      // Signed download redirects carry their credential in the query.
-      .replace(
-        /(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"']+)\?[^\s"']*/gi,
+  let scrubbedQueries = stripVTControlCharacters(text);
+  if (scrubbedQueries.includes("?")) {
+    if (scrubbedQueries.includes("://")) {
+      // Negative lookbehind + bounded RFC 3986 scheme length enter once per
+      // token so hyphen-heavy strings never backtrack quadratically.
+      scrubbedQueries = scrubbedQueries.replace(
+        /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/[^\s?#"')\]}>]+)\?(?:\[REDACTED\]|[^\s"'<>)\]}])*/gi,
         "$1?[REDACTED]",
-      )
-      .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, "[REDACTED]")
+      );
+    }
+    // Scrub credential-bearing query parameters on scheme-less paths too.
+    scrubbedQueries = scrubbedQueries.replace(
+      /([?&](?:api[_-]?key|key|token|access[_-]?token|auth|secret|sig|signature)=)(?:\[REDACTED\]|[^&\s"'<>)\]}]+)/gi,
+      "$1[REDACTED]",
+    );
+  }
+  return (
+    redact(scrubbedQueries)
+      .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[REDACTED]")
+      .replace(/\b(?:pk|rk)-[A-Za-z0-9_-]{16,}/g, "[REDACTED]")
       .replace(/\b(?:gh[pousr]|glpat)[-_][A-Za-z0-9_-]{16,}/g, "[REDACTED]")
-      // eslint-disable-next-line no-control-regex -- Strip control bytes from upstream output.
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+      // eslint-disable-next-line no-control-regex -- Strip C0/C1 control bytes from upstream output.
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "")
   );
 }
 
-function line(text: string, keepEnd = false): string | undefined {
-  const value = redactLocalmodelsOutput(text).replace(/\s+/g, " ").trim();
-  if (!value || value.length <= 300) return value || undefined;
-  return keepEnd ? `…${value.slice(-299)}` : `${value.slice(0, 299)}…`;
+/** Redacts, collapses whitespace, normalizes punctuation, and caps a failure line. */
+export function formatFailureLine(
+  text: string,
+  limit = 300,
+): string | undefined {
+  const value = normalizeFailurePunctuation(
+    redactLocalmodelsOutput(text).replace(/\s+/g, " ").trim(),
+  );
+  if (!value) return undefined;
+  if (value.length <= limit) return value;
+  return `${sliceSafePrefix(value, Math.max(1, limit - 1))}…`;
 }
 
 interface ParsedErrorEvent {
@@ -307,14 +486,33 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
     };
   }
 
+  const isProgress =
+    (typeof event.kind === "string" && PROGRESS_JSON_KINDS.has(event.kind)) ||
+    (typeof event.event === "string" && PROGRESS_JSON_KINDS.has(event.event));
+  if (isProgress) return undefined;
+
+  const nestedError =
+    event.error &&
+    typeof event.error === "object" &&
+    !Array.isArray(event.error) &&
+    typeof (event.error as Record<string, unknown>).message === "string" &&
+    ((event.error as Record<string, unknown>).message as string).trim()
+      ? ((event.error as Record<string, unknown>).message as string).trim()
+      : undefined;
+
   if (
     (typeof event.schema === "string" &&
       /^localmodels\.[a-z-]+-error\/v1$/.test(event.schema)) ||
-    event.kind === "error"
+    event.kind === "error" ||
+    event.event === "error" ||
+    event.ok === false ||
+    (event.ok !== true &&
+      (typeof event.error === "string" || nestedError !== undefined))
   ) {
     return {
       code: text("code"),
-      message: text("message"),
+      message:
+        text("message") ?? nestedError ?? text("detail") ?? text("error"),
       reason: text("reason"),
       host: text("host"),
     };
@@ -325,13 +523,232 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
 function errorEvent(text: string): ParsedErrorEvent | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const whole = extractEvent(parseJson(trimmed));
-  if (whole) return whole;
-  for (const raw of trimmed.split("\n").reverse()) {
+  if (trimmed.startsWith("{")) {
+    const whole = extractEvent(parseJson(trimmed));
+    if (whole) return whole;
+  }
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const raw = lines[i]!.trim();
+    if (!raw.startsWith("{")) continue;
     const found = extractEvent(parseJson(raw));
     if (found) return found;
   }
   return undefined;
+}
+
+function isJsonObjectLine(line: string): boolean {
+  if (!line.startsWith("{") || !line.endsWith("}")) return false;
+  const parsed = parseJson(line);
+  return Boolean(
+    parsed && typeof parsed === "object" && !Array.isArray(parsed),
+  );
+}
+
+function extractEmbeddedErrorSegment(line: string): string | undefined {
+  let lastIndex = -1;
+  EMBEDDED_ERROR_ANCHOR.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMBEDDED_ERROR_ANCHOR.exec(line)) !== null) {
+    lastIndex = match.index;
+  }
+  if (lastIndex < 0) return undefined;
+  return line.slice(lastIndex).trimStart();
+}
+
+function cleanStderrCandidate(line: string): string | undefined {
+  const stripped = line.replace(/^error:\s*/i, "").trim();
+  if (!stripped) return undefined;
+  return formatFailureLine(stripped);
+}
+
+function extractStderrFailureFromWindow(
+  windowText: string,
+  options?: StderrCauseOptions,
+): LocalmodelsStderrFailure | undefined {
+  if (!windowText.trim()) return undefined;
+  const preRedacted = options?.redactText
+    ? options.redactText(windowText)
+    : windowText;
+  if (!preRedacted.trim()) return undefined;
+
+  const event = errorEvent(preRedacted);
+  if (event) {
+    const raw =
+      event.message ??
+      (event.reason
+        ? event.host
+          ? `${event.host}: ${event.reason}`
+          : event.reason
+        : undefined);
+    if (raw) {
+      // Re-apply caller secret redaction after JSON string decoding in case
+      // the secret used JSON unicode escapes before formatFailureLine caps it.
+      const secretRedacted = options?.redactText
+        ? options.redactText(raw)
+        : raw;
+      const cleaned = cleanStderrCandidate(secretRedacted);
+      if (cleaned) {
+        return {
+          ...(event.code ? { code: event.code } : {}),
+          message: cleaned,
+        };
+      }
+    }
+  }
+
+  // Skip telemetry and non-error JSON objects before redactLocalmodelsOutput()
+  // replaces quoted JSON values with unquoted [REDACTED] placeholders;
+  // structured error events were already handled by errorEvent() above.
+  const nonJsonText = stripVTControlCharacters(preRedacted)
+    .split(/\r\n|\r|\n/)
+    .filter((raw) => !isJsonObjectLine(raw.trim()))
+    .join("\n");
+  const redacted = redactLocalmodelsOutput(nonJsonText);
+  if (!redacted.trim()) return undefined;
+  const rawLines = redacted.split(/\r\n|\r|\n/);
+
+  const candidates: string[] = [];
+  let skipIndentedContext = false;
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      skipIndentedContext = false;
+      continue;
+    }
+    if (PYTHON_WARNING_LINE.test(trimmed) || PYTHON_FRAME_LINE.test(trimmed)) {
+      skipIndentedContext = true;
+      continue;
+    }
+    if (skipIndentedContext && raw !== raw.trimStart()) {
+      continue;
+    }
+    skipIndentedContext = false;
+    if (
+      PYTHON_TRACEBACK_HEADER.test(trimmed) ||
+      PYTHON_CHAIN_LINE.test(trimmed) ||
+      PYTHON_CARET_LINE.test(trimmed) ||
+      DEBUG_LOG_LINE.test(trimmed) ||
+      /^error:\s*$/i.test(trimmed)
+    ) {
+      continue;
+    }
+    candidates.push(trimmed);
+  }
+  // An ownership refusal explains every later failure in this window, including
+  // a trailing `error:` line and a traceback's terminal exception.
+  for (const candidate of candidates) {
+    const owner = ownerSegment(candidate);
+    if (!owner) continue;
+    const cleaned = cleanStderrCandidate(owner);
+    if (cleaned) return { message: cleaned };
+  }
+
+  let lastTraceback = -1;
+  for (let i = rawLines.length - 1; i >= 0; i -= 1) {
+    if (PYTHON_TRACEBACK_HEADER.test(rawLines[i]!.trim())) {
+      lastTraceback = i;
+      break;
+    }
+  }
+  if (lastTraceback >= 0) {
+    let fallbackLine: string | undefined;
+    for (let i = rawLines.length - 1; i > lastTraceback; i -= 1) {
+      const raw = rawLines[i]!;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (raw !== raw.trimStart()) continue;
+      if (
+        PYTHON_CHAIN_LINE.test(trimmed) ||
+        PYTHON_FRAME_LINE.test(trimmed) ||
+        PYTHON_CARET_LINE.test(trimmed) ||
+        PYTHON_WARNING_LINE.test(trimmed) ||
+        DEBUG_LOG_LINE.test(trimmed)
+      ) {
+        continue;
+      }
+      const cleaned = cleanStderrCandidate(trimmed);
+      if (!cleaned) continue;
+      if (
+        EXPLICIT_ERROR_LINE.test(trimmed) ||
+        RECOGNIZED_ERROR_LINE.test(trimmed)
+      ) {
+        return { message: cleaned };
+      }
+      if (!fallbackLine && !options?.requireErrorSignal) {
+        fallbackLine = cleaned;
+      }
+    }
+    if (fallbackLine) return { message: fallbackLine };
+  }
+
+  if (candidates.length === 0) return undefined;
+
+  let picked: string | undefined;
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const candidate = candidates[i]!;
+    if (EXPLICIT_ERROR_LINE.test(candidate) && candidate.length <= 300) {
+      picked = candidate;
+      break;
+    }
+    picked = extractEmbeddedErrorSegment(candidate);
+    if (picked) break;
+    if (EXPLICIT_ERROR_LINE.test(candidate)) {
+      picked = candidate;
+      break;
+    }
+  }
+  if (!picked) {
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      const candidate = candidates[i]!;
+      if (
+        !/^usage:/i.test(candidate) &&
+        RECOGNIZED_ERROR_LINE.test(candidate)
+      ) {
+        picked = candidate;
+        break;
+      }
+    }
+  }
+  if (!picked && !options?.requireErrorSignal) {
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      const candidate = candidates[i]!;
+      if (!/^usage:/i.test(candidate)) {
+        picked = candidate;
+        break;
+      }
+    }
+  }
+  const cleaned = picked ? cleanStderrCandidate(picked) : undefined;
+  return cleaned ? { message: cleaned } : undefined;
+}
+
+/**
+ * Extracts a bounded, control-stripped, secret-redacted diagnostic from a
+ * failed localmodels stderr stream. A long stream is read from its tail and
+ * its head; a runtime-state ownership refusal in either window, or anywhere
+ * in one window, wins, since it explains every later failure.
+ */
+export function extractLocalmodelsStderrFailure(
+  stderr: string,
+  options?: StderrCauseOptions,
+): LocalmodelsStderrFailure | undefined {
+  const text = stderr.trimEnd();
+  if (!text) return undefined;
+  if (text.length <= MAX_STDERR_SCAN_CHARS)
+    return extractStderrFailureFromWindow(text, options);
+  const tail = extractStderrFailureFromWindow(
+    sliceSafeStderrTail(text, MAX_STDERR_WINDOW_CHARS),
+    options,
+  );
+  if (tail && isRuntimeStateOwnerMessage(tail.message)) return tail;
+  const head = extractStderrFailureFromWindow(
+    sliceSafeStderrHead(text, MAX_STDERR_WINDOW_CHARS),
+    options,
+  );
+  return head && (!tail || isRuntimeStateOwnerMessage(head.message))
+    ? head
+    : tail;
 }
 
 export function localmodelsFailure(
@@ -339,19 +756,12 @@ export function localmodelsFailure(
   result: { code: number; stdout: string; stderr: string },
 ): LocalmodelsFailure {
   const event = errorEvent(result.stdout) ?? errorEvent(result.stderr);
-  let cause = event?.message ? line(event.message) : undefined;
+  let cause = event?.message ? formatFailureLine(event.message) : undefined;
   if (!cause && event?.reason)
-    cause = line(event.host ? `${event.host}: ${event.reason}` : event.reason);
-  if (!cause) {
-    const tail = result.stderr
-      .split("\n")
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .slice(-3)
-      .join(" ");
-    // A traceback ends with its cause.
-    cause = line(tail, true);
-  }
+    cause = formatFailureLine(
+      event.host ? `${event.host}: ${event.reason}` : event.reason,
+    );
+  if (!cause) cause = extractLocalmodelsStderrFailure(result.stderr)?.message;
   // Byte progress repeats thousands of times and says nothing about the cause.
   const stdout = result.stdout
     .split("\n")

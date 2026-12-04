@@ -198,6 +198,8 @@ export const setupMessages = defineMessages("setup", {
   byokKeyRefused: "This API key was refused.",
   byokModelMissing: "This model wasn't found at this URL.",
   byokRejected: "The endpoint refused the test request.",
+  byokRuntimeStateOwner:
+    "Runtime state has a foreign or unreadable owner. Reset ownership of Linger's local runtime state folder (for example after running as Administrator) to your current user account, or pick a fresh install folder, then retry.",
   dismiss: "Dismiss",
   invalidParts: "Path and endpoint must be empty or a path such as /v1.",
   greyDefaults: "Grey values are defaults. Path and endpoint are optional.",

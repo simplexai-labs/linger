@@ -42,6 +42,7 @@ import {
   extractArchiveFallback,
   tarCommand,
 } from "@linger/local-installation/archive";
+import { extractByokStderrFailure } from "@linger/local-installation/byok-source";
 import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
@@ -60,6 +61,8 @@ import {
   type GpuMemoryShortfall,
   gpuMemoryShortfall,
   normalizeFailurePunctuation,
+  sliceSafeStderrHead,
+  sliceSafeStderrTail,
 } from "@linger/local-installation/localmodels-failure";
 import {
   canBuildNativeServicesFromSource,
@@ -1871,6 +1874,9 @@ export class LocalServerModule implements Module {
         : {
             state: "failed",
             message: byokFailure(out, "Could not list the endpoint's models."),
+            ...(typeof out.code === "string" && out.code
+              ? { code: out.code }
+              : {}),
           };
   }
 
@@ -1950,21 +1956,79 @@ export class LocalServerModule implements Module {
           },
         );
         let last = "";
+        let stderrHead = "";
+        let stderrTail = "";
+        let stderrTruncated = false;
+        let dropUntilWhitespace = false;
         createInterface({ input: child.stdout }).on("line", (line) => {
           if (line.trim()) last = line;
         });
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk: string) => {
+          if (stderrHead.length <= 16_384) {
+            stderrHead += chunk.slice(0, 16_385 - stderrHead.length);
+          }
+          let piece = chunk;
+          if (dropUntilWhitespace) {
+            const boundary = piece.search(/\s/);
+            if (boundary < 0) return;
+            piece = piece.slice(boundary + 1);
+            dropUntilWhitespace = false;
+          }
+          stderrTail += piece;
+          if (stderrTail.length > 32_768) {
+            stderrTruncated = true;
+            // A cut that left nothing inside one long token keeps dropping
+            // until that token ends; one that ended on whitespace already
+            // has, and the next chunk starts a new token.
+            const endedWithWhitespace = /[\s\r\n]$/.test(stderrTail);
+            stderrTail = sliceSafeStderrTail(stderrTail, 32_768);
+            if (!stderrTail && !endedWithWhitespace) dropUntilWhitespace = true;
+          }
+        });
         child.once("error", reject);
-        child.once("close", () => resolve(last));
+        child.once("close", () => {
+          if (last) {
+            try {
+              const parsed: unknown = JSON.parse(last);
+              if (
+                parsed &&
+                typeof parsed === "object" &&
+                !Array.isArray(parsed)
+              ) {
+                resolve(last);
+                return;
+              }
+            } catch {
+              // Non-JSON stdout falls through to bounded, redacted stderr below.
+            }
+          }
+          const stderrFailure = extractByokStderrFailure(
+            stderrTruncated
+              ? `${sliceSafeStderrHead(stderrHead, 16_384)}\n${stderrTail}`
+              : stderrTail,
+            input.apiKey,
+          );
+          resolve(
+            stderrFailure
+              ? JSON.stringify({
+                  ok: false,
+                  message: stderrFailure.message,
+                  ...(stderrFailure.code ? { code: stderrFailure.code } : {}),
+                })
+              : "{}",
+          );
+        });
         child.stdin.end(JSON.stringify(input));
       });
       const parsed: unknown = JSON.parse(output);
-      return parsed && typeof parsed === "object"
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : {};
     } catch (error) {
       return {
         ok: false,
-        message: error instanceof Error ? error.message : String(error),
+        message: redact(error instanceof Error ? error.message : String(error)),
       };
     }
   }

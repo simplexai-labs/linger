@@ -931,6 +931,10 @@
           transform: translateY(-4px);
         }
       }
+      .byok-toast > div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
       /* Over the setup form's own .choice strong. */
       .byok-fields .byok-toast strong {
         display: block;
@@ -2560,22 +2564,28 @@
         width: 16px;
         height: 16px;
       }
+      body[data-look="wizard"] .fld[data-bad="true"] {
+        height: auto;
+        min-height: 64px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+      }
       body[data-look="wizard"] .fld .byok-status {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 5px;
         margin: 2px 0 0;
         padding: 0;
         font-size: 12px;
         line-height: 16px;
         color: var(--error);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       body[data-look="wizard"] .fld .byok-status svg {
         width: 13px;
         height: 13px;
+        margin-top: 2px;
         flex: none;
       }
       .fld .byok-status[hidden] {
@@ -5142,7 +5152,15 @@
         BYOK_AUTH_FAILED: "byokKeyRefused",
         BYOK_NOT_FOUND: "byokModelMissing",
         BYOK_UPSTREAM_REJECTED: "byokRejected",
+        LOCALMODELS_STATE_OWNER_UNSAFE: "byokRuntimeStateOwner",
       };
+      // In detailed BYOK views (Test toast and List models status), keep
+      // upstream HTTP details verbatim while localizing local state-owner
+      // failures by their structured code.
+      const byokDetailMessage = (answer) =>
+        answer?.code === "LOCALMODELS_STATE_OWNER_UNSAFE"
+          ? t("byokRuntimeStateOwner")
+          : (answer?.message ?? "");
       // Asks the main process to test or list an endpoint. The answer comes
       // back in the state the command returns; nothing else waits for it.
       const byokAsk = async (command, field) => {
@@ -5538,7 +5556,7 @@
             if (models.state === "loading")
               return [{ note: tHtml("listingFrom", { url: modelsUrl() }) }];
             if (models.state === "failed")
-              return [{ note: esc(models.message), tone: "err" }];
+              return [{ note: esc(byokDetailMessage(models)), tone: "err" }];
             const count = models.models.length;
             return [
               { note: tHtml("modelsFrom", { count, url: models.url }) },
@@ -5682,7 +5700,7 @@
                   <div>${
                     ok
                       ? `${esc(check.modelId)} · ${esc(t("contextSize", { size: contextLabel(check.contextWindow) }))} · ${BYOK_FORMATS[check.protocol].label}<br />${urlHtml(check.url)}`
-                      : esc(check.message)
+                      : esc(byokDetailMessage(check))
                   }</div>
                 </div>
                 <button type="button" class="toast-close" aria-label="${esc(t("dismiss"))}">${ICONS.close}</button>`;
@@ -5719,7 +5737,7 @@
             if (!validParts())
               line = { tone: "err", html: esc(t("invalidParts")) };
             else if (models?.state === "failed")
-              line = { tone: "err", html: esc(models.message) };
+              line = { tone: "err", html: esc(byokDetailMessage(models)) };
             else if (listing)
               line = { html: tHtml("listingFrom", { url: modelsUrl() }) };
             else if (baseOutside && baseUrl()) line = { html: urlPreviewHtml };
@@ -5912,6 +5930,7 @@
               }
             }
             status.hidden = !failure;
+            status.title = failure;
             if (status.dataset.text !== failure) {
               status.dataset.text = failure;
               status.innerHTML = failure
