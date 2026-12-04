@@ -686,3 +686,71 @@ func TestPiCatalogPrunesRetiredInvalidStateModels(t *testing.T) {
 		t.Fatalf("after retirement: models = %v, want empty", modelIDs(mergedAfter[1]))
 	}
 }
+
+func TestPiCatalogStaysReadyAcrossLocalModelUnloadLoadingLoadedLifecycle(t *testing.T) {
+	fake := newFakeTool(t)
+	localEntry := provider.RuntimeModel{
+		ID:                     testPiModel,
+		Label:                  "Qwen3 4B",
+		AllowedReasoningEffort: []string{},
+	}
+
+	// Simulate unload -> loading -> loaded transitions while Pi probes report
+	// authentication_required either with an empty catalog or with a racy local
+	// library model entry right as unload edits models.json.
+	for _, state := range []string{"failed", "idle", "loading", "loaded"} {
+		t.Run("empty_pi_catalog_"+state, func(t *testing.T) {
+			fake.write("status.json", status(model(testModel, state), secondRow("idle")))
+			fix := catalogLibrary(t, fake)
+			merged := fix.MergePiCatalog(piDiagnostic("authentication_required"), nil)
+			if merged[1].Status != "ready" || merged[1].Error != nil {
+				t.Fatalf("state %s: pi = %+v, want ready without error", state, merged[1])
+			}
+			if !fix.catalog.LibraryOnly() {
+				t.Fatalf("state %s: LibraryOnly = false, want true", state)
+			}
+			if !slices.Equal(modelIDs(merged[1]), []string{testPiModel, secondPiModel}) {
+				t.Fatalf("state %s: models = %v", state, modelIDs(merged[1]))
+			}
+		})
+
+		t.Run("racy_local_only_pi_catalog_single_model_"+state, func(t *testing.T) {
+			fake.write("status.json", status(model(testModel, state)))
+			fix := catalogLibrary(t, fake)
+			merged := fix.MergePiCatalog(piDiagnostic("authentication_required", localEntry), nil)
+			if merged[1].Status != "ready" || merged[1].Error != nil {
+				t.Fatalf("state %s (single model): pi = %+v, want ready without error", state, merged[1])
+			}
+			if !fix.catalog.LibraryOnly() {
+				t.Fatalf("state %s (single model): LibraryOnly = false, want true", state)
+			}
+		})
+
+		t.Run("racy_local_only_pi_catalog_multi_model_"+state, func(t *testing.T) {
+			fake.write("status.json", status(model(testModel, state), secondRow("idle")))
+			fix := catalogLibrary(t, fake)
+			merged := fix.MergePiCatalog(piDiagnostic("authentication_required", localEntry), nil)
+			if merged[1].Status != "ready" || merged[1].Error != nil {
+				t.Fatalf("state %s (multi model): pi = %+v, want ready without error", state, merged[1])
+			}
+			if !slices.Equal(modelIDs(merged[1]), []string{testPiModel, secondPiModel}) {
+				t.Fatalf("state %s (multi model): models = %v", state, modelIDs(merged[1]))
+			}
+		})
+	}
+
+	// A genuine non-local (cloud or BYOK) sign-in failure must still surface
+	// authentication_required even when local library models are merged.
+	t.Run("preserves_non_local_auth_failure", func(t *testing.T) {
+		fake.write("status.json", status(model(testModel, "idle")))
+		fix := catalogLibrary(t, fake)
+		cloudModel := provider.RuntimeModel{ID: "anthropic/claude-sonnet", Label: "Claude", AllowedReasoningEffort: []string{}}
+		merged := fix.MergePiCatalog(piDiagnostic("authentication_required", cloudModel), nil)
+		if merged[1].Status != "authentication_required" || merged[1].Error == nil || merged[1].Error.Code != "RUNTIME_AUTHENTICATION_REQUIRED" {
+			t.Fatalf("cloud auth failure masked: %+v", merged[1])
+		}
+		if fix.catalog.LibraryOnly() {
+			t.Fatalf("LibraryOnly = true for cloud auth failure, want false")
+		}
+	})
+}

@@ -2032,3 +2032,134 @@ func TestRuntimeMonitorDebouncesTransientEmptyReadyCatalog(t *testing.T) {
 		t.Fatalf("monitor exited with %v", err)
 	}
 }
+
+func TestPiAuthRefreshClearsModelsWhenLocalModelUnloadsDuringBusyLoad(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	root := t.TempDir()
+	piAgentDir := filepath.Join(root, "pi-agent")
+	if err := os.MkdirAll(piAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	modeFile := filepath.Join(root, "mode")
+	if err := os.WriteFile(modeFile, []byte("loaded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piExecutable := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo '1.7.0'; exit 0; fi
+read -r mode < "` + modeFile + `"
+if [ "$1" = "auth" ]; then
+  if [ "$mode" = "loaded" ]; then
+    echo '{"status":"ready"}'
+    exit 0
+  fi
+  echo '{"status":"not_ready","reason":"credentials_not_configured"}'
+  exit 1
+fi
+while IFS= read -r line; do
+  case "$line" in
+  *linger-probe*) echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"thinkingLevel":"off"}}' ;;
+  *linger-state*)
+    if [ "$mode" = "loaded" ]; then
+      echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"localmodels-lib-inkling","id":"Inkling"},"thinkingLevel":"off"}}'
+    else
+      echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"thinkingLevel":"off"}}'
+    fi ;;
+  *linger-models*)
+    if [ "$mode" = "loaded" ]; then
+      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-lib-inkling","id":"Inkling","name":"Inkling 2 Mini","reasoning":false}]}}'
+    else
+      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[]}}'
+    fi ;;
+  esac
+done
+`
+	if err := os.WriteFile(piExecutable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	primeTestExecutable(t, piExecutable)
+	options := DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"pi": piExecutable},
+		Runtimes:        []string{"pi"},
+		Environment:     map[string]string{"HOME": root, "PATH": root, "PI_CODING_AGENT_DIR": piAgentDir},
+		Timeout:         10 * time.Second,
+	}
+	initial, err := Discover(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
+		t.Fatalf("initial = %+v", initial.Diagnostics[0])
+	}
+
+	// Simulate reset_before_load unloading the local model while an Operation is
+	// running (auth-only refresh path): Pi's own catalog becomes empty.
+	if err := os.WriteFile(modeFile, []byte("loading"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := RefreshRuntimeAuthentication(t.Context(), initial, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Diagnostics[0].Status != "authentication_required" {
+		t.Fatalf("refreshed status = %s, want authentication_required", refreshed.Diagnostics[0].Status)
+	}
+	if len(refreshed.Diagnostics[0].Models) != 0 {
+		t.Fatalf("refreshed models = %+v, want empty catalog after unload so PiCatalog.Merge recognizes libraryOnly", refreshed.Diagnostics[0].Models)
+	}
+
+	// Drive MonitorRuntimeDiagnostics across loaded -> unload/loading -> loaded
+	// while FullRefreshAllowed is false (active run) and Shape mirrors PiCatalog.Merge.
+	if err := os.WriteFile(modeFile, []byte("loading"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ticks atomic.Int32
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	shape := func(result DiscoveryResult) DiscoveryResult {
+		diagnostics := append([]RuntimeDiagnostic(nil), result.Diagnostics...)
+		pi := &diagnostics[0]
+		if pi.Status == "authentication_required" && len(pi.Models) == 0 {
+			pi.Status, pi.Error = "ready", nil
+			pi.Models = []RuntimeModel{{ID: "localmodels-lib-inkling/Inkling", Label: "Inkling 2 Mini", AllowedReasoningEffort: []string{}}}
+		}
+		return DiscoveryResult{Diagnostics: diagnostics, Installations: InstallationsFromDiagnostics(diagnostics)}
+	}
+	err = MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+		Initial:               initial,
+		Discovery:             options,
+		RefreshInterval:       5 * time.Millisecond,
+		FullRefreshEveryTicks: 1_000_000,
+		FullRefreshAllowed:    func() bool { return false },
+		RuntimeBusy:           func() bool { return true },
+		RefreshAllowed: func() bool {
+			switch ticks.Add(1) {
+			case 1:
+				// Unloaded/loading window.
+			case 2:
+				// Load finished.
+				_ = os.WriteFile(modeFile, []byte("loaded"), 0o600)
+			case 3:
+				cancel()
+				return false
+			}
+			return true
+		},
+		Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+			t.Fatal("full discovery must not run while FullRefreshAllowed is false")
+			return DiscoveryResult{}, nil
+		},
+		Shape: shape,
+		OnChanged: func(next DiscoveryResult) error {
+			if next.Diagnostics[0].Status == "authentication_required" {
+				t.Errorf("falsely published authentication_required during local model load: %+v", next.Diagnostics[0])
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("monitor exited with %v", err)
+	}
+}

@@ -186,12 +186,14 @@ func listSources(ctx context.Context, tx pgx.Tx, accountID, documentID string) (
 	rows, err := tx.Query(ctx, `
 		SELECT binding.binding_kind,
 		       COALESCE(binding.room_id,binding.work_item_id,binding.wiki_id),
-		       COALESCE(room.name,item.title,'Personal Wiki'),
+		       COALESCE(NULLIF(direct_peer.display_name,''),room.name,item.title,'Personal Wiki'),
 		       COALESCE(wiki_page.page_key,'')
 		FROM document_context_bindings binding
 		JOIN actors principal ON principal.account_id=$1 AND principal.kind='human'
 		                     AND principal.tenant_id=binding.tenant_id
 		LEFT JOIN rooms room ON room.id=binding.room_id AND room.tenant_id=binding.tenant_id
+		LEFT JOIN actors direct_peer ON direct_peer.id=room.direct_agent_actor_id
+		                            AND direct_peer.tenant_id=room.tenant_id
 		LEFT JOIN work_items item ON item.id=binding.work_item_id AND item.tenant_id=binding.tenant_id
 		LEFT JOIN personal_wikis wiki ON wiki.id=binding.wiki_id AND wiki.tenant_id=binding.tenant_id
 		LEFT JOIN document_wiki_pages wiki_page ON wiki_page.wiki_id=binding.wiki_id
@@ -393,7 +395,7 @@ func searchHits(ctx context.Context, tx pgx.Tx, input SearchInput, cursor *curso
 		        OR strpos(lower(owner.display_name),lower($2))>0
 		        OR strpos(lower(creator.display_name),lower($2))>0
 		        OR EXISTS (SELECT 1 FROM `+humanVisibleBindingsSQL+`
-		            AND strpos(lower(coalesce(room.name,item.title)),lower($2))>0)
+		            AND strpos(lower(coalesce(nullif(direct_peer.display_name,''),room.name,item.title)),lower($2))>0)
 		        OR EXISTS (SELECT 1 FROM document_texts search_text
 		            WHERE search_text.document_id=document.id
 		              AND strpos(lower(search_text.search_text),lower($2))>0))

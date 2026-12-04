@@ -173,9 +173,13 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 		}
 	}
 	dropped := 0
+	hasLibraryModel := false
 	for _, entry := range library {
-		if entry.ID == "" || len([]rune(entry.ID)) > provider.MaxRuntimeModelTextRunes ||
-			slices.ContainsFunc(models, func(model provider.RuntimeModel) bool { return sameLocalPiModel(model.ID, entry.ID) }) {
+		if entry.ID == "" || len([]rune(entry.ID)) > provider.MaxRuntimeModelTextRunes {
+			continue
+		}
+		if slices.ContainsFunc(models, func(model provider.RuntimeModel) bool { return sameLocalPiModel(model.ID, entry.ID) }) {
+			hasLibraryModel = true
 			continue
 		}
 		if len(models) >= provider.MaxRuntimeModels {
@@ -194,27 +198,49 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 			continue
 		}
 		models = append(models, entry)
+		hasLibraryModel = true
 	}
 	truncated := ""
 	if dropped > 0 {
 		truncated = strconv.Itoa(dropped)
 	}
 	c.report("local_models.pi_catalog_truncated", truncated, "dropped", dropped)
-	libraryOnly := len(models) > len(pi.Models) && len(pi.Models) == 0 && pi.Status == "authentication_required" &&
+	allPiModelsLocal := true
+	for _, model := range pi.Models {
+		if !isLocalLibraryPiModel(model.ID, library) {
+			allPiModelsLocal = false
+			break
+		}
+	}
+	libraryOnly := hasLibraryModel && allPiModelsLocal && pi.Status == "authentication_required" &&
 		pi.Error != nil && pi.Error.Code == "RUNTIME_AUTHENTICATION_REQUIRED"
 	c.libraryOnly.Store(libraryOnly)
-	if len(models) == len(pi.Models) && !updatedModels {
+	if !libraryOnly && len(models) == len(pi.Models) && !updatedModels {
 		return diagnostics
 	}
 	if libraryOnly {
-		// Pi asks for a sign-in only because it listed no model; a local
-		// model needs none.
+		// Pi asks for a sign-in only because it listed no authenticated
+		// non-local model; local library models need no sign-in.
 		pi.Status, pi.Error = "ready", nil
 	}
 	pi.Models = models
 	shaped := slices.Clone(diagnostics)
 	shaped[index] = pi
 	return shaped
+}
+
+func isLocalLibraryPiModel(id string, library []provider.RuntimeModel) bool {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(NormalizeLocalPiModel(trimmed), localPiProviderPrefix) ||
+		strings.HasPrefix(trimmed, legacyLocalPiPrefix) {
+		return true
+	}
+	return slices.ContainsFunc(library, func(entry provider.RuntimeModel) bool {
+		return sameLocalPiModel(entry.ID, trimmed)
+	})
 }
 
 func clampContextWindowTokens(tokens uint64) int {
