@@ -10,6 +10,7 @@ type Schemas = components["schemas"];
 type PermissionId = Schemas["ComputerPermissionId"];
 type Subject = Schemas["ComputerPermissionSubject"];
 type PermissionStatus = Schemas["ComputerPermissionStatus"];
+type SubjectDiagnostic = Schemas["ComputerPermissionSubjectDiagnostic"];
 
 const permissionIds: readonly PermissionId[] = [
   "screen_recording",
@@ -76,6 +77,151 @@ const permissionStatusSchema = {
   required: ["platform", "host", "subjects"],
 };
 
+const subjectDiagnosticSchema = {
+  type: "object",
+  properties: {
+    subject: { enum: ["linger", "computer_use"] },
+    app_name: { type: "string" },
+    bundle_role: { enum: ["desktop_host", "computer_use_helper"] },
+    required_for: {
+      type: "array",
+      items: { enum: ["host_shell_actions", "desktop_automation"] },
+    },
+    request_for_flag: { enum: ["shell", "computer-use"] },
+    missing_permissions: {
+      type: "array",
+      items: { enum: permissionIds },
+    },
+    relaunch_required: { type: "boolean" },
+    remediation_command: { type: "string" },
+    guidance: { type: "string" },
+  },
+  required: [
+    "subject",
+    "app_name",
+    "bundle_role",
+    "required_for",
+    "request_for_flag",
+    "missing_permissions",
+    "relaunch_required",
+    "guidance",
+  ],
+};
+
+function subjectGuidanceText(
+  appName: string,
+  scopeText: string,
+  helperBundle: boolean,
+  missing: readonly PermissionId[],
+  denied: readonly PermissionId[],
+  notDetermined: readonly PermissionId[],
+  relaunchRequired: boolean,
+): string {
+  const identity = helperBundle
+    ? `${appName} (helper bundle, separate macOS privacy entry from Linger.app)`
+    : appName;
+  if (!missing.length) {
+    return `${identity} has all required macOS permissions granted for ${scopeText}.`;
+  }
+  const notes: string[] = [];
+  if (denied.length) {
+    notes.push(
+      `${denied.join(", ")} denied in macOS System Settings -> Privacy & Security`,
+    );
+  }
+  if (notDetermined.length) {
+    notes.push(`${notDetermined.join(", ")} not yet requested`);
+  }
+  if (relaunchRequired) {
+    notes.push(`relaunch ${appName} after granting Screen Recording`);
+  }
+  const detail = notes.length ? ` (${notes.join("; ")})` : "";
+  return `Grant ${missing.join(",")} to ${identity}${detail} for ${scopeText}. Managed browser tools (ui.page and ui.browser) do not require these grants.`;
+}
+
+function deriveSubjectDiagnostics(value: unknown): SubjectDiagnostic[] {
+  const status = asRecord(value);
+  const subjects = Array.isArray(status.subjects) ? status.subjects : [];
+  if (status.platform !== "darwin" || !subjects.length) return [];
+  const embedded = hostOwnsComputerUse(status.platform, status.host, subjects);
+  const diagnostics: SubjectDiagnostic[] = [];
+  for (const item of subjects) {
+    const subjectRecord = asRecord(item);
+    const id = subjectRecord.subject as Subject;
+    const entries = (
+      Array.isArray(subjectRecord.permissions) ? subjectRecord.permissions : []
+    ).map(asRecord);
+    const missing: PermissionId[] = [];
+    const denied: PermissionId[] = [];
+    const notDetermined: PermissionId[] = [];
+    let relaunchRequired = false;
+    for (const entry of entries) {
+      if (entry.relaunch_required === true) relaunchRequired = true;
+      if (entry.state === "granted") continue;
+      if (!permissionIds.includes(entry.id as PermissionId)) continue;
+      const permId = entry.id as PermissionId;
+      missing.push(permId);
+      if (entry.state === "denied") denied.push(permId);
+      else if (entry.state === "not_determined") notDetermined.push(permId);
+    }
+    if (id === "linger") {
+      const scopeText = embedded
+        ? "host shell actions (such as screencapture and osascript) and embedded desktop automation (ui.window and ui.computer in ui_exec)"
+        : "host shell actions such as screencapture and osascript";
+      diagnostics.push({
+        subject: "linger",
+        app_name: "Linger.app",
+        bundle_role: "desktop_host",
+        required_for: embedded
+          ? ["host_shell_actions", "desktop_automation"]
+          : ["host_shell_actions"],
+        request_for_flag: "shell",
+        missing_permissions: missing,
+        relaunch_required: relaunchRequired,
+        ...(missing.length
+          ? {
+              remediation_command: `teamhub computer permissions request --for shell --permissions ${missing.join(",")}`,
+            }
+          : {}),
+        guidance: subjectGuidanceText(
+          "Linger.app",
+          scopeText,
+          false,
+          missing,
+          denied,
+          notDetermined,
+          relaunchRequired,
+        ),
+      });
+    } else if (id === "computer_use") {
+      diagnostics.push({
+        subject: "computer_use",
+        app_name: "CuaDriver.app",
+        bundle_role: "computer_use_helper",
+        required_for: ["desktop_automation"],
+        request_for_flag: "computer-use",
+        missing_permissions: missing,
+        relaunch_required: relaunchRequired,
+        ...(missing.length
+          ? {
+              remediation_command: `teamhub computer permissions request --for computer-use --permissions ${missing.join(",")}`,
+            }
+          : {}),
+        guidance: subjectGuidanceText(
+          "CuaDriver.app",
+          "desktop automation (ui.window and ui.computer in ui_exec)",
+          true,
+          missing,
+          denied,
+          notDetermined,
+          relaunchRequired,
+        ),
+      });
+    }
+  }
+  return diagnostics;
+}
+
 function permissionLines(computerID: unknown, value: unknown): string[] {
   const status = asRecord(value);
   const subjects = Array.isArray(status.subjects) ? status.subjects : [];
@@ -113,16 +259,25 @@ const forBySubject: Readonly<Record<Subject, string>> = {
 };
 
 // The status alone leaves a small model guessing what a missing permission
-// blocks and how to ask for it, so the output names both.
-function permissionNextSteps(value: unknown): string[] {
+// blocks, which macOS app bundle owns it, and how to ask for it, so the output
+// names all three.
+function permissionNextSteps(
+  value: unknown,
+  providedDiagnostics?: unknown,
+): string[] {
   const status = asRecord(value);
   const subjects = status.subjects;
   if (!Array.isArray(subjects) || !subjects.length) return [];
   const embedded = hostOwnsComputerUse(status.platform, status.host, subjects);
+  const diagnostics =
+    Array.isArray(providedDiagnostics) && providedDiagnostics.length
+      ? (providedDiagnostics as SubjectDiagnostic[])
+      : deriveSubjectDiagnostics(value);
   const lines = subjects.flatMap((item) => {
     const subject = asRecord(item);
     const id = subject.subject as Subject;
     if (!(id in subjectUses)) return [];
+    const diag = diagnostics.find((entry) => entry.subject === id);
     const missing = (
       Array.isArray(subject.permissions) ? subject.permissions : []
     )
@@ -137,8 +292,15 @@ function permissionNextSteps(value: unknown): string[] {
     const uses = embedded
       ? `${subjectUses.linger} and ${subjectUses.computer_use}`
       : subjectUses[id];
+    const identity =
+      diag !== undefined
+        ? diag.bundle_role === "computer_use_helper"
+          ? `${subjectLabels[id]} (${diag.app_name} helper bundle, separate macOS privacy entry from Linger.app)`
+          : `${subjectLabels[id]} (${diag.app_name})`
+        : subjectLabels[id];
+    const guidance = diag?.guidance ? ` ${singleLineText(diag.guidance)}` : "";
     return [
-      `${subjectLabels[id]} permissions are needed only for ${uses}. If the task needs them, run: teamhub computer permissions request --for ${forBySubject[id]} --permissions ${missing.join(",")}`,
+      `${identity} permissions are needed only for ${uses}.${guidance} If the task needs them, run: teamhub computer permissions request --for ${forBySubject[id]} --permissions ${missing.join(",")}`,
     ];
   });
   return [
@@ -177,6 +339,7 @@ async function readStatus(
 ): Promise<{
   computer_id: string;
   permissions: PermissionStatus;
+  subject_diagnostics?: SubjectDiagnostic[];
 }> {
   return teamHubData(
     client.api.POST("/api/agent/v1/computer/permissions/status", {
@@ -195,7 +358,7 @@ const computerPermissionsStatus: CommandDefinition = {
   usage: ["teamhub computer permissions status"],
   options: {},
   notes: [
-    "Linger owns shell permissions. For computer use, the Computer reports Linger or CuaDriver as its permission owner.",
+    "Linger (Linger.app) owns host shell permissions. For desktop automation (computer use), macOS attributes grants either to CuaDriver.app (a separate helper bundle) or to Linger.app in embedded mode.",
     "When a permission is missing, run teamhub computer permissions request. Never operate System Settings or privacy prompts yourself.",
   ],
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -204,6 +367,10 @@ const computerPermissionsStatus: CommandDefinition = {
     properties: {
       computer_id: { type: "string" },
       permissions: permissionStatusSchema,
+      subject_diagnostics: {
+        type: "array",
+        items: subjectDiagnosticSchema,
+      },
     },
     required: ["computer_id", "permissions"],
   },
@@ -211,13 +378,20 @@ const computerPermissionsStatus: CommandDefinition = {
     assertPositionals(args, 0);
     return { input: {} };
   },
-  execute: async (_input, context) => ({
-    ...(await readStatus(context.client)),
-  }),
+  execute: async (_input, context) => {
+    const result = await readStatus(context.client);
+    const subjectDiagnostics = Array.isArray(result.subject_diagnostics)
+      ? result.subject_diagnostics
+      : deriveSubjectDiagnostics(result.permissions);
+    return {
+      ...result,
+      subject_diagnostics: subjectDiagnostics,
+    };
+  },
   render: (result) =>
     [
       ...permissionLines(result.computer_id, result.permissions),
-      ...permissionNextSteps(result.permissions),
+      ...permissionNextSteps(result.permissions, result.subject_diagnostics),
     ].join("\n"),
 };
 

@@ -98,6 +98,95 @@ describe("computer permissions status", () => {
     expect(text).toContain(
       "The managed browser (ui.page and ui.browser) needs none",
     );
+    expect(text).toContain("Linger.app");
+    expect(text).toContain("CuaDriver.app");
+    expect(text).toContain("System Settings -> Privacy & Security");
+  });
+
+  it("preserves existing JSON keys and includes subject_diagnostics with app bundle identities", async () => {
+    const f = fixture([
+      { computer_id: "computer_one", permissions: status("denied", "denied") },
+    ]);
+    expect(
+      await runCli(["computer", "permissions", "status", "--json"], f.deps),
+    ).toBe(0);
+    const payload = JSON.parse(f.output.join("")) as {
+      computer_id: string;
+      permissions: {
+        platform: string;
+        host: string;
+        subjects: { subject: string }[];
+      };
+      subject_diagnostics: {
+        subject: string;
+        app_name: string;
+        bundle_role: string;
+        required_for: string[];
+        request_for_flag: string;
+        missing_permissions: string[];
+        remediation_command?: string;
+        guidance: string;
+      }[];
+    };
+    expect(payload.computer_id).toBe("computer_one");
+    expect(payload.permissions.subjects.map((s) => s.subject)).toEqual([
+      "linger",
+      "computer_use",
+    ]);
+    expect(payload.subject_diagnostics).toHaveLength(2);
+    expect(payload.subject_diagnostics[0]).toMatchObject({
+      subject: "linger",
+      app_name: "Linger.app",
+      bundle_role: "desktop_host",
+      required_for: ["host_shell_actions"],
+      request_for_flag: "shell",
+      missing_permissions: ["screen_recording", "accessibility"],
+      remediation_command:
+        "teamhub computer permissions request --for shell --permissions screen_recording,accessibility",
+    });
+    expect(payload.subject_diagnostics[1]).toMatchObject({
+      subject: "computer_use",
+      app_name: "CuaDriver.app",
+      bundle_role: "computer_use_helper",
+      required_for: ["desktop_automation"],
+      request_for_flag: "computer-use",
+      missing_permissions: ["screen_recording", "accessibility"],
+      remediation_command:
+        "teamhub computer permissions request --for computer-use --permissions screen_recording,accessibility",
+    });
+    expect(payload.subject_diagnostics[1]!.guidance).toContain("CuaDriver.app");
+    expect(payload.subject_diagnostics[1]!.guidance).toContain("Linger.app");
+  });
+
+  it("reports Linger.app as owning both host shell actions and desktop automation in embedded mode", async () => {
+    const embedded = {
+      platform: "darwin",
+      host: "desktop",
+      subjects: [
+        {
+          subject: "linger",
+          permissions: [
+            entry("screen_recording", "denied", true),
+            entry("accessibility", "granted"),
+          ],
+        },
+      ],
+    };
+    const f = fixture([{ computer_id: "computer_one", permissions: embedded }]);
+    expect(
+      await runCli(["computer", "permissions", "status", "--json"], f.deps),
+    ).toBe(0);
+    const payload = JSON.parse(f.output.join(""));
+    expect(payload.subject_diagnostics).toEqual([
+      expect.objectContaining({
+        subject: "linger",
+        app_name: "Linger.app",
+        bundle_role: "desktop_host",
+        required_for: ["host_shell_actions", "desktop_automation"],
+        relaunch_required: true,
+        missing_permissions: ["screen_recording"],
+      }),
+    ]);
   });
 
   it("says a non-Mac needs no permissions", async () => {

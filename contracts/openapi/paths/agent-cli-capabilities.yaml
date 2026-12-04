@@ -87,6 +87,101 @@ skillPackage:
           application/json:
             schema:
               $ref: ../components/agent-cli-capabilities.yaml#/components/schemas/AgentCapabilityResult
+      "400":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/BadRequest
+      "401":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Unauthenticated
+      "403":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Forbidden
+      "404":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/NotFound
+      "409":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Conflict
+      default:
+        $ref: ../components/agent-api-errors.yaml#/components/responses/InternalError
+skillBindings:
+  get:
+    operationId: listAgentOwnSkillBindings
+    tags: [Agent Business API]
+    summary: List this Agent's current Skill bindings
+    description: >-
+      Resolves the calling Agent and Tenant exclusively from the Agent Bearer
+      credential and returns managed platform default Skills alongside explicit
+      Skill bindings, plus effective_count and limit.
+    security:
+      - agentBearer: []
+    responses:
+      "200":
+        description: The calling Agent's current Skill bindings.
+        content:
+          application/json:
+            schema:
+              $ref: ../components/agent-cli-capabilities.yaml#/components/schemas/AgentOwnSkillBindingList
+      "401":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Unauthenticated
+      "403":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Forbidden
+      "404":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/NotFound
+      default:
+        $ref: ../components/agent-api-errors.yaml#/components/responses/InternalError
+skillBindingItem:
+  parameters:
+    - name: bindingRef
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: ^[A-Za-z0-9][A-Za-z0-9_.-]*$
+      description: Explicit binding_id, skill_id, or Skill name belonging to the calling Agent.
+  delete:
+    operationId: unbindAgentOwnSkillBinding
+    tags: [Agent Business API]
+    summary: Unbind one explicit Skill binding belonging to this Agent
+    description: >-
+      Resolves the calling Agent and Tenant exclusively from the Agent Bearer
+      credential and soft-removes one explicit Skill binding owned by that Agent.
+      Managed platform default Skills cannot be unbound; missing, cross-agent, or
+      cross-tenant references return 404.
+    security:
+      - agentBearer: []
+    parameters:
+      - name: expected_binding_version
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+        description: Optional Agent binding revision read before unbinding.
+      - name: X-TeamHub-Operation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+        description: Optional stable operation identity for idempotent retries.
+    responses:
+      "200":
+        description: The explicit Skill binding was unbound (or replayed).
+        content:
+          application/json:
+            schema:
+              $ref: ../components/agent-cli-capabilities.yaml#/components/schemas/AgentUnbindSkillBindingResponse
+      "400":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/BadRequest
+      "401":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Unauthenticated
+      "403":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Forbidden
+      "404":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/NotFound
+      "409":
+        $ref: ../components/agent-api-errors.yaml#/components/responses/Conflict
       default:
         $ref: ../components/agent-api-errors.yaml#/components/responses/InternalError
 skillPackageDownload:

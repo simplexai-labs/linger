@@ -43,7 +43,7 @@ The code says what kind of failure it is, and the exit status what to do next:
 | Exit | Meaning                                     | Codes                                                                                                                                         |
 | ---- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2    | Fix the command or its input.               | `usage`, `invalid_input`, `configuration_error`, `target_ambiguous`, `account_ambiguous`, TeamHub's `invalid_request` and other input codes   |
-| 3    | The current state conflicts; read it again. | `conflict`, `version_conflict`, `idempotency_conflict`, `tracking_item_conflict`, limits such as `task_limit_reached`                         |
+| 3    | The current state conflicts; read it again. | `conflict`, `version_conflict`, `idempotency_conflict`, `tracking_item_conflict`, `skill_set_conflict`, limits such as `task_limit_reached`   |
 | 4    | Not authorized, or waiting for the user.    | `unauthenticated`, `forbidden`, `authorization_required`, `provider_key_required`, `search_key_requested`                                     |
 | 5    | Not found or not visible.                   | `not_found`, `tracking_item_not_found`, `connection_not_found`, `tool_not_found`                                                              |
 | 1    | Anything else.                              | `connection_failed` (nothing was sent), `outcome_unknown` (a write may have happened), `internal_error` (a CLI bug), `dependency_unavailable` |
@@ -74,7 +74,12 @@ The current entry points are the ones help lists.
 teamhub room invite --agent-id <actor-id> --json
 teamhub agent create --name 'Reviewer' --description 'Checks patches' --prompt-file ./reviewer.md --json
 teamhub agent update --agent-id <actor-id> --prompt-file ./reviewer.md --json
+teamhub skill list --json
+teamhub skill unbind <binding-id|name> --json
+teamhub computer permissions status --json
 ```
+
+`skill list` reads this Agent's current Skill bindings (both managed platform defaults with `is_default: true` and installed explicit bindings with `binding_id`, `skill_id`, `manifest_version`, `enabled`, and `access_scope`) together with `effective_count` and `limit`. `skill unbind <binding-id|name>` soft-removes one explicit Skill binding owned by this Agent (optionally guarded with `--expected-binding-version` and retried safely with `--operation-id`); managed platform defaults cannot be unbound, and cross-agent or cross-tenant targets return `not_found`. `computer permissions status` returns both the raw macOS subject states (`linger` and `computer_use`) and `subject_diagnostics` naming each macOS app bundle identity (`Linger.app` for host shell actions and embedded desktop automation, vs `CuaDriver.app` helper bundle for standalone desktop automation) and concrete remediation guidance.
 
 ## Windows Subsystem for Linux
 

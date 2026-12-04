@@ -40,7 +40,8 @@ func (a *App) uploadAgentSkillPackage(c *gin.Context) {
 	case errors.Is(err, agentregistry.ErrSkillIdentityConflict):
 		a.writeError(c, http.StatusConflict, "SKILL_IDENTITY_CONFLICT", "SKILL.md name must match the original Skill identity")
 	case errors.Is(err, agentregistry.ErrSkillDefaultNameConflict), errors.Is(err, agentregistry.ErrAgentSkillEffectiveSetInvalid):
-		a.writeError(c, http.StatusConflict, "SKILL_SET_CONFLICT", "The resulting Skill set has a name, identity, availability, or capacity conflict")
+		message, details := skillSetConflictPublicDetails(err)
+		a.writeErrorWithDetails(c, http.StatusConflict, "SKILL_SET_CONFLICT", message, details)
 	case errors.Is(err, agentregistry.ErrSkillInvalid):
 		a.writeError(c, http.StatusBadRequest, "INVALID_SKILL_CONFIG", "The saved configuration is not valid for this Skill")
 	case errors.Is(err, agentregistry.ErrSkillManifestInactive):

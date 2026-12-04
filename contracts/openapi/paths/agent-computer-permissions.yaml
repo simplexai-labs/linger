@@ -28,6 +28,11 @@ status:
                 computer_id: { type: string }
                 permissions:
                   $ref: "../components/computer-permissions.yaml#/components/schemas/ComputerPermissionStatus"
+                subject_diagnostics:
+                  type: array
+                  maxItems: 2
+                  items:
+                    $ref: "../components/computer-permissions.yaml#/components/schemas/ComputerPermissionSubjectDiagnostic"
       "401":
         $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
       "403":

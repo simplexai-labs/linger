@@ -67,6 +67,7 @@ const (
 	AgentApiErrorCodeProviderUnavailable        AgentApiErrorCode = "provider_unavailable"
 	AgentApiErrorCodeSearchKeyRequested         AgentApiErrorCode = "search_key_requested"
 	AgentApiErrorCodeSearchQuotaExhausted       AgentApiErrorCode = "search_quota_exhausted"
+	AgentApiErrorCodeSkillSetConflict           AgentApiErrorCode = "skill_set_conflict"
 	AgentApiErrorCodeTaskFinishConflict         AgentApiErrorCode = "task_finish_conflict"
 	AgentApiErrorCodeTaskLimitReached           AgentApiErrorCode = "task_limit_reached"
 	AgentApiErrorCodeTeamMdDocumentInvalid      AgentApiErrorCode = "team_md_document_invalid"
@@ -138,6 +139,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeSearchKeyRequested:
 		return true
 	case AgentApiErrorCodeSearchQuotaExhausted:
+		return true
+	case AgentApiErrorCodeSkillSetConflict:
 		return true
 	case AgentApiErrorCodeTaskFinishConflict:
 		return true
@@ -560,6 +563,45 @@ func (e AgentMessageTreeResourceStatus) Valid() bool {
 	}
 }
 
+// Defines values for AgentOwnSkillBindingAccessScope.
+const (
+	AgentOwnSkillBindingAccessScopeOwner    AgentOwnSkillBindingAccessScope = "owner"
+	AgentOwnSkillBindingAccessScopePlatform AgentOwnSkillBindingAccessScope = "platform"
+	AgentOwnSkillBindingAccessScopeTenant   AgentOwnSkillBindingAccessScope = "tenant"
+)
+
+// Valid indicates whether the value is a known member of the AgentOwnSkillBindingAccessScope enum.
+func (e AgentOwnSkillBindingAccessScope) Valid() bool {
+	switch e {
+	case AgentOwnSkillBindingAccessScopeOwner:
+		return true
+	case AgentOwnSkillBindingAccessScopePlatform:
+		return true
+	case AgentOwnSkillBindingAccessScopeTenant:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentOwnSkillBindingSource.
+const (
+	AgentOwnSkillBindingSourceDefault  AgentOwnSkillBindingSource = "default"
+	AgentOwnSkillBindingSourceExplicit AgentOwnSkillBindingSource = "explicit"
+)
+
+// Valid indicates whether the value is a known member of the AgentOwnSkillBindingSource enum.
+func (e AgentOwnSkillBindingSource) Valid() bool {
+	switch e {
+	case AgentOwnSkillBindingSourceDefault:
+		return true
+	case AgentOwnSkillBindingSourceExplicit:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentPresentationSequencePause.
 const (
 	Brief   AgentPresentationSequencePause = "brief"
@@ -926,6 +968,60 @@ func (e ComputerPermissionSubject) Valid() bool {
 	case ComputerPermissionSubjectComputerUse:
 		return true
 	case ComputerPermissionSubjectLinger:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComputerPermissionSubjectDiagnosticBundleRole.
+const (
+	ComputerPermissionBundleRoleComputerUseHelper ComputerPermissionSubjectDiagnosticBundleRole = "computer_use_helper"
+	ComputerPermissionBundleRoleDesktopHost       ComputerPermissionSubjectDiagnosticBundleRole = "desktop_host"
+)
+
+// Valid indicates whether the value is a known member of the ComputerPermissionSubjectDiagnosticBundleRole enum.
+func (e ComputerPermissionSubjectDiagnosticBundleRole) Valid() bool {
+	switch e {
+	case ComputerPermissionBundleRoleComputerUseHelper:
+		return true
+	case ComputerPermissionBundleRoleDesktopHost:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComputerPermissionSubjectDiagnosticRequestForFlag.
+const (
+	ComputerPermissionRequestForComputerUse ComputerPermissionSubjectDiagnosticRequestForFlag = "computer-use"
+	ComputerPermissionRequestForShell       ComputerPermissionSubjectDiagnosticRequestForFlag = "shell"
+)
+
+// Valid indicates whether the value is a known member of the ComputerPermissionSubjectDiagnosticRequestForFlag enum.
+func (e ComputerPermissionSubjectDiagnosticRequestForFlag) Valid() bool {
+	switch e {
+	case ComputerPermissionRequestForComputerUse:
+		return true
+	case ComputerPermissionRequestForShell:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComputerPermissionSubjectDiagnosticRequiredFor.
+const (
+	ComputerPermissionUseDesktopAutomation ComputerPermissionSubjectDiagnosticRequiredFor = "desktop_automation"
+	ComputerPermissionUseHostShellActions  ComputerPermissionSubjectDiagnosticRequiredFor = "host_shell_actions"
+)
+
+// Valid indicates whether the value is a known member of the ComputerPermissionSubjectDiagnosticRequiredFor enum.
+func (e ComputerPermissionSubjectDiagnosticRequiredFor) Valid() bool {
+	switch e {
+	case ComputerPermissionUseDesktopAutomation:
+		return true
+	case ComputerPermissionUseHostShellActions:
 		return true
 	default:
 		return false
@@ -2421,6 +2517,49 @@ type AgentMessageTreeResource struct {
 // AgentMessageTreeResourceStatus defines model for AgentMessageTreeResource.Status.
 type AgentMessageTreeResourceStatus string
 
+// AgentOwnSkillBinding defines model for AgentOwnSkillBinding.
+type AgentOwnSkillBinding struct {
+	AccessScope AgentOwnSkillBindingAccessScope `json:"access_scope"`
+
+	// BindingId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	BindingId *Id  `json:"binding_id,omitempty"`
+	Enabled   bool `json:"enabled"`
+
+	// IsDefault True for managed platform default Skills that cannot be unbound.
+	IsDefault bool `json:"is_default"`
+
+	// ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
+	ManifestVersion ManifestVersion `json:"manifest_version"`
+	Name            string          `json:"name"`
+
+	// SkillId Stable, case-sensitive logical Skill identifier.
+	SkillId SkillIdentifier            `json:"skill_id"`
+	Source  AgentOwnSkillBindingSource `json:"source"`
+
+	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	UpdatedAt *Timestamp `json:"updated_at,omitempty"`
+}
+
+// AgentOwnSkillBindingAccessScope defines model for AgentOwnSkillBinding.AccessScope.
+type AgentOwnSkillBindingAccessScope string
+
+// AgentOwnSkillBindingSource defines model for AgentOwnSkillBinding.Source.
+type AgentOwnSkillBindingSource string
+
+// AgentOwnSkillBindingList defines model for AgentOwnSkillBindingList.
+type AgentOwnSkillBindingList struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId   Id    `json:"agent_actor_id"`
+	BindingVersion int64 `json:"binding_version"`
+
+	// EffectiveCount Number of active default and enabled explicit Skills counted toward the limit.
+	EffectiveCount int                    `json:"effective_count"`
+	Items          []AgentOwnSkillBinding `json:"items"`
+
+	// Limit Maximum effective Skills allowed for one Agent.
+	Limit int `json:"limit"`
+}
+
 // AgentPersonalProfileBuildRequest Records that this Agent has started writing its owner's Personal Profile. The next revision ends the build; otherwise it ends after 30 minutes. Repeating it keeps the original start, so the invocation ID is not stored.
 type AgentPersonalProfileBuildRequest struct {
 	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
@@ -3009,6 +3148,22 @@ type AgentTextMessageSegment struct {
 	Type string `json:"type"`
 }
 
+// AgentUnbindSkillBindingResponse defines model for AgentUnbindSkillBindingResponse.
+type AgentUnbindSkillBindingResponse struct {
+	// BindingId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	BindingId      Id    `json:"binding_id"`
+	BindingVersion int64 `json:"binding_version"`
+
+	// ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
+	ManifestVersion ManifestVersion `json:"manifest_version"`
+	Name            string          `json:"name"`
+	Replayed        bool            `json:"replayed"`
+
+	// SkillId Stable, case-sensitive logical Skill identifier.
+	SkillId SkillIdentifier `json:"skill_id"`
+	Unbound bool            `json:"unbound"`
+}
+
 // AgentUpdateAgentRequest Changes to one General Agent of the calling Agent's Sponsor. Omitted fields are kept; actor_id defaults to the caller.
 type AgentUpdateAgentRequest struct {
 	// ActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -3094,6 +3249,41 @@ type ComputerPermissionStatusPlatform string
 
 // ComputerPermissionSubject The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
 type ComputerPermissionSubject string
+
+// ComputerPermissionSubjectDiagnostic Actionable macOS app identity and remediation metadata for one reported permission subject.
+type ComputerPermissionSubjectDiagnostic struct {
+	// AppName macOS app bundle name shown in System Settings (for example Linger.app or CuaDriver.app).
+	AppName string `json:"app_name"`
+
+	// BundleRole desktop_host for Linger.app (which owns shell commands and, in embedded mode, desktop automation); computer_use_helper for the bundled CuaDriver.app helper.
+	BundleRole ComputerPermissionSubjectDiagnosticBundleRole `json:"bundle_role"`
+
+	// Guidance Actionable remediation summary naming the macOS app identity, its scope, and whether System Settings or relaunch is needed.
+	Guidance           string                 `json:"guidance"`
+	MissingPermissions []ComputerPermissionId `json:"missing_permissions"`
+	RelaunchRequired   bool                   `json:"relaunch_required"`
+
+	// RemediationCommand Exact CLI command to request missing permissions for this subject; omitted when all permissions are granted.
+	RemediationCommand *string `json:"remediation_command,omitempty"`
+
+	// RequestForFlag Value to pass to teamhub computer permissions request --for.
+	RequestForFlag ComputerPermissionSubjectDiagnosticRequestForFlag `json:"request_for_flag"`
+
+	// RequiredFor Capabilities that depend on this macOS subject's grants.
+	RequiredFor []ComputerPermissionSubjectDiagnosticRequiredFor `json:"required_for"`
+
+	// Subject The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
+	Subject ComputerPermissionSubject `json:"subject"`
+}
+
+// ComputerPermissionSubjectDiagnosticBundleRole desktop_host for Linger.app (which owns shell commands and, in embedded mode, desktop automation); computer_use_helper for the bundled CuaDriver.app helper.
+type ComputerPermissionSubjectDiagnosticBundleRole string
+
+// ComputerPermissionSubjectDiagnosticRequestForFlag Value to pass to teamhub computer permissions request --for.
+type ComputerPermissionSubjectDiagnosticRequestForFlag string
+
+// ComputerPermissionSubjectDiagnosticRequiredFor defines model for ComputerPermissionSubjectDiagnostic.RequiredFor.
+type ComputerPermissionSubjectDiagnosticRequiredFor string
 
 // ComputerPermissionSubjectStatus defines model for ComputerPermissionSubjectStatus.
 type ComputerPermissionSubjectStatus struct {
@@ -3775,6 +3965,15 @@ type PublicDownloadAgentCLIFileParams struct {
 
 // PublicDownloadAgentCLIFileParamsFormat defines parameters for PublicDownloadAgentCLIFile.
 type PublicDownloadAgentCLIFileParamsFormat string
+
+// UnbindAgentOwnSkillBindingParams defines parameters for UnbindAgentOwnSkillBinding.
+type UnbindAgentOwnSkillBindingParams struct {
+	// ExpectedBindingVersion Optional Agent binding revision read before unbinding.
+	ExpectedBindingVersion *int64 `form:"expected_binding_version,omitempty" json:"expected_binding_version,omitempty"`
+
+	// XTeamHubOperationId Optional stable operation identity for idempotent retries.
+	XTeamHubOperationId *string `json:"X-TeamHub-Operation-Id,omitempty"`
+}
 
 // GetAgentAccountProfileJSONRequestBody defines body for GetAgentAccountProfile for application/json ContentType.
 type GetAgentAccountProfileJSONRequestBody = AgentAccountProfileQueryRequest

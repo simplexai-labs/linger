@@ -73,6 +73,10 @@ paths:
     $ref: "../paths/agent-cli-capabilities.yaml#/skillPackage"
   /api/agent/v1/skills/packages/{manifestId}:
     $ref: "../paths/agent-cli-capabilities.yaml#/skillPackageDownload"
+  /api/agent/v1/skills/bindings:
+    $ref: "../paths/agent-cli-capabilities.yaml#/skillBindings"
+  /api/agent/v1/skills/bindings/{bindingRef}:
+    $ref: "../paths/agent-cli-capabilities.yaml#/skillBindingItem"
   /api/agent/v1/document-semantic-mutations:
     post:
       tags: [Agent Business API]

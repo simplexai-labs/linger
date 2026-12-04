@@ -186,6 +186,8 @@ export const commandExamples: Record<string, string[]> = {
     '{"id":"ti_00000000000000000000000000000001","expected_revision":1}',
   ],
   publish_skill: ["playground/skill/release-check"],
+  list_skill_bindings: [],
+  unbind_skill_binding: ["agent_skill_binding_one"],
   create_room: [
     "--name",
     "Review room",

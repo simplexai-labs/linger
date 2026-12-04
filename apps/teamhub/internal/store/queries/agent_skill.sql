@@ -115,6 +115,26 @@ WHERE binding.agent_actor_id=sqlc.arg(agent_actor_id)::text
   )
 ORDER BY binding.skill_id;
 
+-- name: ListAgentSkillBindingsWithMetadata :many
+SELECT binding.id,binding.skill_id,skill.name,binding.manifest_version,
+       binding.enabled,skill.access_scope,binding.binding_version,binding.updated_at
+FROM agent_skill_bindings binding
+JOIN skills skill
+  ON skill.skill_id=binding.skill_id
+ AND cardinality(skill.default_agent_types)=0
+JOIN skill_manifests manifest
+  ON manifest.skill_id=binding.skill_id
+ AND manifest.manifest_version=binding.manifest_version
+ AND manifest.package_state='sealed'
+WHERE binding.agent_actor_id=sqlc.arg(agent_actor_id)::text
+  AND binding.tenant_id=sqlc.arg(tenant_id)::text
+  AND binding.deleted_at IS NULL
+  AND (
+      (skill.owner_kind='tenant' AND skill.tenant_id=binding.tenant_id)
+      OR (skill.owner_kind='platform' AND skill.tenant_id IS NULL)
+  )
+ORDER BY skill.name COLLATE "C",binding.skill_id COLLATE "C";
+
 -- name: GetAgentSkillBinding :one
 SELECT binding.id,binding.tenant_id,binding.agent_actor_id,binding.skill_id,
        binding.manifest_version,binding.enabled,binding.config,

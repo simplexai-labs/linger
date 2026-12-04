@@ -284,11 +284,11 @@ Options:
   --help  Show this offline command reference.
   -h  Show help.
   --schema  Show offline input and output schemas.
-Linger owns shell permissions. For computer use, the Computer reports Linger or CuaDriver as its permission owner.
+Linger (Linger.app) owns host shell permissions. For desktop automation (computer use), macOS attributes grants either to CuaDriver.app (a separate helper bundle) or to Linger.app in embedded mode.
 When a permission is missing, run teamhub computer permissions request. Never operate System Settings or privacy prompts yourself.
 ",
     "schema": "exit 0
-{"command":["computer","permissions","status"],"description":"Read the macOS privacy permissions (Screen Recording, Accessibility) of this Agent's Computer for Linger and for computer use.","read_only":true,"input_schema":{"type":"object","properties":{},"additionalProperties":false},"output_schema":{"type":"object","required":["computer_id","permissions"],"properties":{"computer_id":{"type":"string"},"permissions":{"type":"object","required":["platform","host","subjects"],"properties":{"platform":{"enum":["darwin","windows","linux"]},"host":{"enum":["desktop","standalone"]},"subjects":{"type":"array","items":{"type":"object","required":["subject","permissions"],"properties":{"subject":{"enum":["linger","computer_use"]},"permissions":{"type":"array","items":{"type":"object","required":["id","state","prompt","relaunch_required"],"properties":{"id":{"enum":["screen_recording","accessibility"]},"state":{"enum":["granted","denied","not_determined","unknown"]},"prompt":{"enum":["available","settings_only"]},"relaunch_required":{"type":"boolean"}}}}}}}}}}},"cli":{"usage":["teamhub computer permissions status"],"arguments":[],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["Linger owns shell permissions. For computer use, the Computer reports Linger or CuaDriver as its permission owner.","When a permission is missing, run teamhub computer permissions request. Never operate System Settings or privacy prompts yourself."]}}
+{"command":["computer","permissions","status"],"description":"Read the macOS privacy permissions (Screen Recording, Accessibility) of this Agent's Computer for Linger and for computer use.","read_only":true,"input_schema":{"type":"object","properties":{},"additionalProperties":false},"output_schema":{"type":"object","required":["computer_id","permissions"],"properties":{"computer_id":{"type":"string"},"permissions":{"type":"object","required":["platform","host","subjects"],"properties":{"platform":{"enum":["darwin","windows","linux"]},"host":{"enum":["desktop","standalone"]},"subjects":{"type":"array","items":{"type":"object","required":["subject","permissions"],"properties":{"subject":{"enum":["linger","computer_use"]},"permissions":{"type":"array","items":{"type":"object","required":["id","state","prompt","relaunch_required"],"properties":{"id":{"enum":["screen_recording","accessibility"]},"state":{"enum":["granted","denied","not_determined","unknown"]},"prompt":{"enum":["available","settings_only"]},"relaunch_required":{"type":"boolean"}}}}}}}}},"subject_diagnostics":{"type":"array","items":{"type":"object","required":["subject","app_name","bundle_role","required_for","request_for_flag","missing_permissions","relaunch_required","guidance"],"properties":{"subject":{"enum":["linger","computer_use"]},"app_name":{"type":"string"},"bundle_role":{"enum":["desktop_host","computer_use_helper"]},"required_for":{"type":"array","items":{"enum":["host_shell_actions","desktop_automation"]}},"request_for_flag":{"enum":["shell","computer-use"]},"missing_permissions":{"type":"array","items":{"enum":["screen_recording","accessibility"]}},"relaunch_required":{"type":"boolean"},"remediation_command":{"type":"string"},"guidance":{"type":"string"}}}}}},"cli":{"usage":["teamhub computer permissions status"],"arguments":[],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["Linger (Linger.app) owns host shell permissions. For desktop automation (computer use), macOS attributes grants either to CuaDriver.app (a separate helper bundle) or to Linger.app in embedded mode.","When a permission is missing, run teamhub computer permissions request. Never operate System Settings or privacy prompts yourself."]}}
 ",
   },
   "docs comment get": {
@@ -3424,6 +3424,45 @@ Options:
 {"command":["routine","run"],"description":"Publish a Routine instruction once; this does not prove Agent work completed.","read_only":false,"input_schema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","required":["routine_id"],"properties":{"routine_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Id of a Routine in this room, from list_routines or create_routine."}},"additionalProperties":false,"description":"The Routine to change."},"output_schema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","required":["id","name","instruction","enabled"],"properties":{"id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Stable Routine id."},"name":{"type":"string","minLength":1,"maxLength":120,"description":"Routine name."},"instruction":{"type":"string","minLength":1,"maxLength":50000,"description":"Message posted when the Routine fires."},"mention_actor_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","description":"Omit to post plain text. Use \\"self\\" to wake yourself. Otherwise pass the actor id of an Agent still in this room."},"schedule":{"oneOf":[{"type":"object","required":["kind","time","timezone"],"properties":{"kind":{"type":"string","const":"daily","description":"Post once every day."},"time":{"type":"string","pattern":"^(?:[01]\\\\d|2[0-3]):[0-5]\\\\d$","description":"Local 24-hour time as HH:MM, for example 09:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post once a day at a local clock time."},{"type":"object","required":["kind","weekdays","time","timezone"],"properties":{"kind":{"type":"string","const":"weekly","description":"Post on selected weekdays each week."},"weekdays":{"minItems":1,"maxItems":7,"type":"array","items":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"],"description":"One selected local weekday."},"uniqueItems":true,"description":"Selected local weekdays. Use one Routine for multiple days at the same time, e.g. Monday through Friday."},"time":{"type":"string","pattern":"^(?:[01]\\\\d|2[0-3]):[0-5]\\\\d$","description":"Local 24-hour time as HH:MM, for example 09:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post on one or more selected weekdays at the same local clock time."},{"type":"object","required":["kind","interval_minutes"],"properties":{"kind":{"type":"string","const":"every_n_minutes","description":"Repeat a fixed number of minutes on a fixed grid."},"interval_minutes":{"type":"integer","minimum":10,"maximum":10080,"multipleOf":10,"description":"How many minutes between posts, from 10 to 10080 in 10-minute increments."}},"additionalProperties":false,"description":"Repeat every N minutes, starting from now."},{"type":"object","required":["kind","interval_hours"],"properties":{"kind":{"type":"string","const":"every_n_hours","description":"Repeat a fixed number of whole hours on a fixed grid."},"interval_hours":{"type":"integer","minimum":1,"maximum":168,"description":"How many whole hours between posts, from 1 to 168 (compatibility alias for every_n_minutes)."}},"additionalProperties":false,"description":"Repeat every N hours, starting from now."},{"type":"object","required":["kind","run_at"],"properties":{"kind":{"type":"string","const":"once","description":"Post a single time, then stop."},"run_at":{"type":"string","format":"date-time","description":"The future moment to post, RFC 3339 with offset, for example 2026-10-22T14:30:00-04:00."},"timezone":{"type":"string","minLength":1,"maxLength":255,"description":"IANA timezone for the clock time, such as America/New_York. Use the timezone the user stated."}},"additionalProperties":false,"description":"Post once at a set time, for example a check before a meeting; the Routine is done afterwards."}],"description":"When the Routine posts. daily and weekly use a clock time and timezone. every_n_minutes (or compatibility alias every_n_hours) repeats from now. once posts a single time at run_at."},"listener":{"description":"Present instead of schedule on an app listener. It can only be paused and enabled, and goes away when the Human revokes your access to the app.","type":"object","required":["app"],"properties":{"app":{"type":"string","enum":["gmail","outlook","google_calendar","outlook_calendar","slack","feishu_mail"],"description":"Connected app whose new events the Routine hands to proactive judgement."}},"additionalProperties":false},"enabled":{"type":"boolean","description":"Whether the Routine will post on schedule."},"next_run_at":{"description":"UTC time of the next scheduled post. Absent while paused.","type":"string","minLength":1},"tracking_item_id":{"description":"Tracking Item this Routine serves, when it serves one.","type":"string"}},"additionalProperties":false,"description":"One Routine in the current room."},"cli":{"usage":["teamhub routine run [flags]"],"arguments":["<routine-id>"],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":[]}}
 ",
   },
+  "skill list": {
+    "help": "exit 0
+teamhub skill list
+List this Agent's current Skill bindings (managed platform defaults and installed explicit bindings).
+
+Options:
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+Shows both managed platform default Skills (is_default: true, cannot be unbound) and installed explicit bindings (is_default: false, removable with teamhub skill unbind).
+Publish a new or updated local Skill folder with teamhub profile skill publish <folder>.
+",
+    "schema": "exit 0
+{"command":["skill","list"],"description":"List this Agent's current Skill bindings (managed platform defaults and installed explicit bindings).","read_only":true,"input_schema":{"type":"object","properties":{},"additionalProperties":false},"output_schema":{"type":"object","required":["agent_actor_id","binding_version","effective_count","limit","items"],"properties":{"agent_actor_id":{"type":"string"},"binding_version":{"type":"integer","minimum":1},"effective_count":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"items":{"type":"array","items":{"type":"object","required":["skill_id","name","manifest_version","source","is_default","enabled","access_scope"],"properties":{"binding_id":{"type":"string"},"skill_id":{"type":"string"},"name":{"type":"string"},"manifest_version":{"type":"string"},"source":{"enum":["default","explicit"]},"is_default":{"type":"boolean"},"enabled":{"type":"boolean"},"access_scope":{"enum":["platform","tenant","owner"]},"updated_at":{"type":"string","format":"date-time"}}}}}},"cli":{"usage":["teamhub skill list"],"arguments":[],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["Shows both managed platform default Skills (is_default: true, cannot be unbound) and installed explicit bindings (is_default: false, removable with teamhub skill unbind).","Publish a new or updated local Skill folder with teamhub profile skill publish <folder>."]}}
+",
+  },
+  "skill unbind": {
+    "help": "exit 0
+teamhub skill unbind <binding-id|name> [--expected-binding-version <version>]
+Unbind one explicit Skill binding belonging to this Agent by binding_id, skill_id, or Skill name.
+
+Arguments:
+  <binding-id|name>
+
+Options:
+  --expected-binding-version <value>  Optional binding_version from teamhub skill list to guard against concurrent edits.
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+  --operation-id <value>  Stable operation identity for recovery.
+Removes only explicit Skill bindings belonging to this Agent. Managed platform default Skills cannot be unbound.
+The change takes effect on the next Run; the underlying immutable Skill package is preserved for your Sponsor.
+",
+    "schema": "exit 0
+{"command":["skill","unbind"],"description":"Unbind one explicit Skill binding belonging to this Agent by binding_id, skill_id, or Skill name.","read_only":false,"input_schema":{"type":"object","required":["binding_ref"],"properties":{"binding_ref":{"type":"string","minLength":1,"maxLength":128},"expected_binding_version":{"type":"integer","minimum":1}},"additionalProperties":false},"output_schema":{"type":"object","required":["unbound","binding_id","skill_id","name","manifest_version","binding_version","replayed"],"properties":{"unbound":{"type":"boolean"},"binding_id":{"type":"string"},"skill_id":{"type":"string"},"name":{"type":"string"},"manifest_version":{"type":"string"},"binding_version":{"type":"integer","minimum":1},"replayed":{"type":"boolean"}}},"cli":{"usage":["teamhub skill unbind <binding-id|name> [--expected-binding-version <version>]"],"arguments":["<binding-id|name>"],"options":{"--expected-binding-version":{"description":"Optional binding_version from teamhub skill list to guard against concurrent edits."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":["Removes only explicit Skill bindings belonging to this Agent. Managed platform default Skills cannot be unbound.","The change takes effect on the next Run; the underlying immutable Skill package is preserved for your Sponsor."]}}
+",
+  },
   "slack channels": {
     "help": "exit 0
 List visible channels; does not join automatically.
@@ -3988,6 +4027,7 @@ Commands:
   profile
   room
   routine
+  skill
   slack
   task
   tracking-items
@@ -4183,7 +4223,7 @@ Options:
   --help  Show this offline command reference.
   -h  Show help.
   --schema  Show offline input and output schemas.
-Linger owns shell permissions. For computer use, the Computer reports Linger or CuaDriver as its permission owner.
+Linger (Linger.app) owns host shell permissions. For desktop automation (computer use), macOS attributes grants either to CuaDriver.app (a separate helper bundle) or to Linger.app in embedded mode.
 When a permission is missing, run teamhub computer permissions request. Never operate System Settings or privacy prompts yourself.
 
 teamhub computer permissions request --permissions screen_recording[,accessibility] [--for shell|computer-use] [--reason TEXT] [--wait SECONDS]
@@ -5041,6 +5081,34 @@ Options:
   -h  Show help.
   --schema  Show offline input and output schemas.
   --operation-id <value>  Stable operation identity for recovery.
+",
+  "skill": "exit 0
+teamhub skill list
+List this Agent's current Skill bindings (managed platform defaults and installed explicit bindings).
+
+Options:
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+Shows both managed platform default Skills (is_default: true, cannot be unbound) and installed explicit bindings (is_default: false, removable with teamhub skill unbind).
+Publish a new or updated local Skill folder with teamhub profile skill publish <folder>.
+
+teamhub skill unbind <binding-id|name> [--expected-binding-version <version>]
+Unbind one explicit Skill binding belonging to this Agent by binding_id, skill_id, or Skill name.
+
+Arguments:
+  <binding-id|name>
+
+Options:
+  --expected-binding-version <value>  Optional binding_version from teamhub skill list to guard against concurrent edits.
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+  --operation-id <value>  Stable operation identity for recovery.
+Removes only explicit Skill bindings belonging to this Agent. Managed platform default Skills cannot be unbound.
+The change takes effect on the next Run; the underlying immutable Skill package is preserved for your Sponsor.
 ",
   "slack": "exit 0
 slack common operations.

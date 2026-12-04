@@ -40,6 +40,7 @@ import {
 import { renderBusinessResult } from "./business-render.js";
 import { accountIdentityText, displayText } from "./display-text.js";
 import { computerPermissionCommandDefinitions } from "./computer-permission-commands.js";
+import { skillCommandDefinitions } from "./skill-commands.js";
 
 type Json = Record<string, unknown>;
 const singleLineText = (value: unknown): string =>
@@ -1492,6 +1493,7 @@ export const businessCommandDefinitions: readonly CommandDefinition[] = [
   accountProfileShow,
   accountProfileUpdate,
   skillPublish,
+  ...skillCommandDefinitions,
   roomCreate,
   collaborate,
   roomMembers,

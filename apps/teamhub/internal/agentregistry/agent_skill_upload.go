@@ -122,8 +122,14 @@ func (s *Service) uploadAgentSkillPackageTx(ctx context.Context, caller skillUpl
 			return idempotency.Result{}, false, defaultErr
 		}
 		for _, item := range defaults {
-			if item.PackageName == pkg.Name || item.Name == pkg.Name {
-				return idempotency.Result{}, false, ErrSkillDefaultNameConflict
+			if strings.EqualFold(item.PackageName, pkg.Name) || strings.EqualFold(item.Name, pkg.Name) {
+				return idempotency.Result{}, false, &SkillSetConflictError{
+					Cause:              ErrSkillDefaultNameConflict,
+					Kind:               SkillConflictDefaultName,
+					SkillName:          pkg.Name,
+					ConflictingSkillID: item.SkillID,
+					Summary:            fmt.Sprintf("Skill name %q conflicts with managed default Skill %s (%s)", pkg.Name, item.Name, item.SkillID),
+				}
 			}
 		}
 	}

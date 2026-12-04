@@ -92,6 +92,80 @@ components:
           maxItems: 2
           items:
             $ref: "#/components/schemas/ComputerPermissionSubjectStatus"
+    ComputerPermissionSubjectDiagnostic:
+      description: >-
+        Actionable macOS app identity and remediation metadata for one reported
+        permission subject.
+      type: object
+      additionalProperties: false
+      required:
+        - subject
+        - app_name
+        - bundle_role
+        - required_for
+        - request_for_flag
+        - missing_permissions
+        - relaunch_required
+        - guidance
+      properties:
+        subject:
+          $ref: "#/components/schemas/ComputerPermissionSubject"
+        app_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: macOS app bundle name shown in System Settings (for example Linger.app or CuaDriver.app).
+        bundle_role:
+          type: string
+          enum: [desktop_host, computer_use_helper]
+          x-enum-varnames:
+            [
+              ComputerPermissionBundleRoleDesktopHost,
+              ComputerPermissionBundleRoleComputerUseHelper,
+            ]
+          description: >-
+            desktop_host for Linger.app (which owns shell commands and, in
+            embedded mode, desktop automation); computer_use_helper for the
+            bundled CuaDriver.app helper.
+        required_for:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: string
+            enum: [host_shell_actions, desktop_automation]
+            x-enum-varnames:
+              [
+                ComputerPermissionUseHostShellActions,
+                ComputerPermissionUseDesktopAutomation,
+              ]
+          description: Capabilities that depend on this macOS subject's grants.
+        request_for_flag:
+          type: string
+          enum: [shell, computer-use]
+          x-enum-varnames:
+            [
+              ComputerPermissionRequestForShell,
+              ComputerPermissionRequestForComputerUse,
+            ]
+          description: Value to pass to teamhub computer permissions request --for.
+        missing_permissions:
+          type: array
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/ComputerPermissionId"
+        relaunch_required:
+          type: boolean
+        remediation_command:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Exact CLI command to request missing permissions for this subject; omitted when all permissions are granted.
+        guidance:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Actionable remediation summary naming the macOS app identity, its scope, and whether System Settings or relaunch is needed.
     ComputerPermissionAction:
       description: >-
         One step the owner takes on their own Mac. prompt raises the macOS

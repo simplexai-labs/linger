@@ -324,6 +324,49 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/skills/bindings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List this Agent's current Skill bindings
+     * @description Resolves the calling Agent and Tenant exclusively from the Agent Bearer credential and returns managed platform default Skills alongside explicit Skill bindings, plus effective_count and limit.
+     */
+    get: operations["listAgentOwnSkillBindings"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agent/v1/skills/bindings/{bindingRef}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Explicit binding_id, skill_id, or Skill name belonging to the calling Agent. */
+        bindingRef: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Unbind one explicit Skill binding belonging to this Agent
+     * @description Resolves the calling Agent and Tenant exclusively from the Agent Bearer credential and soft-removes one explicit Skill binding owned by that Agent. Managed platform default Skills cannot be unbound; missing, cross-agent, or cross-tenant references return 404.
+     */
+    delete: operations["unbindAgentOwnSkillBinding"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/document-semantic-mutations": {
     parameters: {
       query?: never;
@@ -1701,6 +1744,7 @@ export interface components {
       | "profile_revision_conflict"
       | "profile_document_invalid"
       | "profile_module_empty"
+      | "skill_set_conflict"
       | "payload_too_large"
       | "task_finish_conflict"
       | "task_limit_reached"
@@ -1924,6 +1968,42 @@ export interface components {
         /** @enum {string} */
         status: "open" | "done";
       };
+    AgentOwnSkillBinding: {
+      /** @description Present for explicit bindings; omitted for managed platform default Skills. */
+      binding_id?: components["schemas"]["Id"];
+      skill_id: components["schemas"]["SkillIdentifier"];
+      name: string;
+      manifest_version: components["schemas"]["ManifestVersion"];
+      /** @enum {string} */
+      source: "default" | "explicit";
+      /** @description True for managed platform default Skills that cannot be unbound. */
+      is_default: boolean;
+      enabled: boolean;
+      /** @enum {string} */
+      access_scope: "platform" | "tenant" | "owner";
+      /** @description Present for explicit bindings. */
+      updated_at?: components["schemas"]["Timestamp"];
+    };
+    AgentOwnSkillBindingList: {
+      agent_actor_id: components["schemas"]["Id"];
+      /** Format: int64 */
+      binding_version: number;
+      /** @description Number of active default and enabled explicit Skills counted toward the limit. */
+      effective_count: number;
+      /** @description Maximum effective Skills allowed for one Agent. */
+      limit: number;
+      items: components["schemas"]["AgentOwnSkillBinding"][];
+    };
+    AgentUnbindSkillBindingResponse: {
+      unbound: boolean;
+      binding_id: components["schemas"]["Id"];
+      skill_id: components["schemas"]["SkillIdentifier"];
+      name: string;
+      manifest_version: components["schemas"]["ManifestVersion"];
+      /** Format: int64 */
+      binding_version: number;
+      replayed: boolean;
+    };
     /** @description Opaque document identifier. */
     AgentDocumentAuthorityId: string;
     /** @description One Native Document edit, resolved against the frozen mutation state. Action-specific fields are validated before admission and computation. */
@@ -2902,6 +2982,30 @@ export interface components {
       host: "desktop" | "standalone";
       subjects: components["schemas"]["ComputerPermissionSubjectStatus"][];
     };
+    /** @description Actionable macOS app identity and remediation metadata for one reported permission subject. */
+    ComputerPermissionSubjectDiagnostic: {
+      subject: components["schemas"]["ComputerPermissionSubject"];
+      /** @description macOS app bundle name shown in System Settings (for example Linger.app or CuaDriver.app). */
+      app_name: string;
+      /**
+       * @description desktop_host for Linger.app (which owns shell commands and, in embedded mode, desktop automation); computer_use_helper for the bundled CuaDriver.app helper.
+       * @enum {string}
+       */
+      bundle_role: "desktop_host" | "computer_use_helper";
+      /** @description Capabilities that depend on this macOS subject's grants. */
+      required_for: ("host_shell_actions" | "desktop_automation")[];
+      /**
+       * @description Value to pass to teamhub computer permissions request --for.
+       * @enum {string}
+       */
+      request_for_flag: "shell" | "computer-use";
+      missing_permissions: components["schemas"]["ComputerPermissionId"][];
+      relaunch_required: boolean;
+      /** @description Exact CLI command to request missing permissions for this subject; omitted when all permissions are granted. */
+      remediation_command?: string;
+      /** @description Actionable remediation summary naming the macOS app identity, its scope, and whether System Settings or relaunch is needed. */
+      guidance: string;
+    };
     AgentConnectedApp: {
       connection_id: string;
       app_key: string;
@@ -3690,6 +3794,11 @@ export interface operations {
           "application/json": components["schemas"]["AgentCapabilityResult"];
         };
       };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
       default: components["responses"]["InternalError"];
     };
   };
@@ -3716,6 +3825,65 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  listAgentOwnSkillBindings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The calling Agent's current Skill bindings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentOwnSkillBindingList"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      default: components["responses"]["InternalError"];
+    };
+  };
+  unbindAgentOwnSkillBinding: {
+    parameters: {
+      query?: {
+        /** @description Optional Agent binding revision read before unbinding. */
+        expected_binding_version?: number;
+      };
+      header?: {
+        /** @description Optional stable operation identity for idempotent retries. */
+        "X-TeamHub-Operation-Id"?: string;
+      };
+      path: {
+        /** @description Explicit binding_id, skill_id, or Skill name belonging to the calling Agent. */
+        bindingRef: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The explicit Skill binding was unbound (or replayed). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentUnbindSkillBindingResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
       default: components["responses"]["InternalError"];
     };
   };
@@ -4786,6 +4954,7 @@ export interface operations {
           "application/json": {
             computer_id: string;
             permissions: components["schemas"]["ComputerPermissionStatus"];
+            subject_diagnostics?: components["schemas"]["ComputerPermissionSubjectDiagnostic"][];
           };
         };
       };

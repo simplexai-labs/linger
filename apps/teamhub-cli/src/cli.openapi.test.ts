@@ -339,6 +339,21 @@ async function respond(request: Request): Promise<Response> {
     return Response.json({
       computer_id: "computer_one",
       permissions: computerPermissions,
+      subject_diagnostics: [
+        {
+          subject: "linger",
+          app_name: "Linger.app",
+          bundle_role: "desktop_host",
+          required_for: ["host_shell_actions", "desktop_automation"],
+          request_for_flag: "shell",
+          missing_permissions: ["screen_recording"],
+          relaunch_required: false,
+          remediation_command:
+            "teamhub computer permissions request --for shell --permissions screen_recording",
+          guidance:
+            "Grant screen_recording to Linger.app (screen_recording not yet requested) for host shell actions (such as screencapture and osascript) and embedded desktop automation (ui.window and ui.computer in ui_exec). Managed browser tools (ui.page and ui.browser) do not require these grants.",
+        },
+      ],
     });
   if (endpoint.endsWith("/computer/permissions/request"))
     return Response.json({
@@ -380,6 +395,45 @@ async function respond(request: Request): Promise<Response> {
       },
       { status: 201 },
     );
+  if (endpoint.endsWith("/skills/bindings") && request.method === "GET")
+    return Response.json({
+      agent_actor_id: "actor_agent",
+      binding_version: 2,
+      effective_count: 2,
+      limit: 100,
+      items: [
+        {
+          skill_id: "simplexai_teamhub_files",
+          name: "teamhub-files",
+          manifest_version: "1.0.5",
+          source: "default",
+          is_default: true,
+          enabled: true,
+          access_scope: "platform",
+        },
+        {
+          binding_id: "agent_skill_binding_one",
+          skill_id: "skill_one",
+          name: "release-check",
+          manifest_version: "1.0.0",
+          source: "explicit",
+          is_default: false,
+          enabled: true,
+          access_scope: "owner",
+          updated_at: "2026-12-01T00:00:00Z",
+        },
+      ],
+    });
+  if (endpoint.includes("/skills/bindings/") && request.method === "DELETE")
+    return Response.json({
+      unbound: true,
+      binding_id: "agent_skill_binding_one",
+      skill_id: "skill_one",
+      name: "release-check",
+      manifest_version: "1.0.0",
+      binding_version: 3,
+      replayed: false,
+    });
   if (endpoint.endsWith("/personal-profile/query"))
     return Response.json({
       current: {

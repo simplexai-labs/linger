@@ -54,7 +54,8 @@ func (a *App) putAgentSkillBinding(c *gin.Context) {
 		return
 	}
 	if errors.Is(err, agentregistry.ErrAgentSkillEffectiveSetInvalid) {
-		a.writeError(c, http.StatusConflict, "SKILL_SET_CONFLICT", "the effective Skill set has an identity, name, availability, or capacity conflict")
+		message, details := skillSetConflictPublicDetails(err)
+		a.writeErrorWithDetails(c, http.StatusConflict, "SKILL_SET_CONFLICT", message, details)
 		return
 	}
 	if errors.Is(err, agentregistry.ErrAgentSkillBindingConflict) {

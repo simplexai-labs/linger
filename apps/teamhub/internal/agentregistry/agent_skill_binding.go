@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
@@ -134,7 +133,7 @@ func writeAgentSkillBindingInTx(ctx context.Context, tx pgx.Tx, queries *store.Q
 		AgentActorID: agentID, TenantID: tenantID, AgentType: agentType,
 	}); err != nil {
 		if errors.Is(err, skill.ErrConflict) || errors.Is(err, skill.ErrDependency) {
-			return store.AgentSkillBinding{}, fmt.Errorf("%w: %v", ErrAgentSkillEffectiveSetInvalid, err) //nolint:errorlint // inner Skill errors must not match the effective-set sentinel branches ahead of this sentinel
+			return store.AgentSkillBinding{}, skillSetConflictFromPolicy(err)
 		}
 		return store.AgentSkillBinding{}, err
 	}

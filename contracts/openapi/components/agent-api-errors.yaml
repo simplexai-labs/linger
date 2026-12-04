@@ -23,6 +23,7 @@ components:
         - profile_revision_conflict
         - profile_document_invalid
         - profile_module_empty
+        - skill_set_conflict
         - payload_too_large
         - task_finish_conflict
         - task_limit_reached

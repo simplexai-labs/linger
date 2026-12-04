@@ -16,7 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const maxSkills = 100
+// MaxSkills is the maximum number of effective Skills (defaults plus enabled explicit bindings) per Agent.
+const MaxSkills = 100
+
+const maxSkills = MaxSkills
 
 var (
 	ErrInvalid    = errors.New("invalid Skill Context request")
@@ -167,18 +170,29 @@ func validateResolvedItems(candidates []Item) ([]Item, error) {
 	seenNames := make(map[string]string, len(candidates))
 	for _, item := range candidates {
 		if _, exists := seenIDs[item.SkillID]; exists {
-			return nil, newPolicyConflict("duplicate Skill selection", item.SkillID)
+			return nil, newPolicyConflict(
+				"duplicate Skill selection",
+				PolicyConflictDetail{Kind: PolicyConflictDuplicateSkill, SkillName: item.Name, SkillIDs: []string{item.SkillID}},
+				item.SkillID,
+			)
 		}
 		foldedName := strings.ToLower(item.Name)
 		if previous, exists := seenNames[foldedName]; exists {
-			return nil, newPolicyConflict("Skills share a Runtime name", previous, item.SkillID)
+			return nil, newPolicyConflict(
+				"Skills share a Runtime name",
+				PolicyConflictDetail{Kind: PolicyConflictDuplicateName, SkillName: item.Name, SkillIDs: []string{previous, item.SkillID}},
+				previous, item.SkillID,
+			)
 		}
 		seenIDs[item.SkillID] = item.Source
 		seenNames[foldedName] = item.SkillID
 		items = append(items, item)
 	}
 	if len(items) > maxSkills {
-		return nil, newPolicyConflict(fmt.Sprintf("effective Skill count %d exceeds %d", len(items), maxSkills))
+		return nil, newPolicyConflict(
+			fmt.Sprintf("effective Skill count %d exceeds %d", len(items), maxSkills),
+			PolicyConflictDetail{Kind: PolicyConflictCapacityExceeded, CurrentCount: len(items), Limit: maxSkills},
+		)
 	}
 	sort.Slice(items, func(left, right int) bool { return items[left].SkillID < items[right].SkillID })
 	return items, nil
@@ -207,11 +221,19 @@ func queryItems(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]It
 			continue
 		}
 		if err := json.Unmarshal(rawConfig, &item.Config); err != nil || item.Config == nil {
-			return nil, newPolicyConflict("invalid Skill configuration", item.SkillID)
+			return nil, newPolicyConflict(
+				"invalid Skill configuration",
+				PolicyConflictDetail{Kind: PolicyConflictInvalidConfig, SkillName: item.Name, SkillIDs: []string{item.SkillID}},
+				item.SkillID,
+			)
 		}
 		compiled, err := ValidateManifest(item.configSchema)
 		if err != nil || ValidateConfig(compiled, rawConfig) != nil {
-			return nil, newPolicyConflict("invalid Skill configuration", item.SkillID)
+			return nil, newPolicyConflict(
+				"invalid Skill configuration",
+				PolicyConflictDetail{Kind: PolicyConflictInvalidConfig, SkillName: item.Name, SkillIDs: []string{item.SkillID}},
+				item.SkillID,
+			)
 		}
 		items = append(items, item)
 	}
@@ -219,7 +241,11 @@ func queryItems(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]It
 		return nil, err
 	}
 	if len(unavailable) > 0 {
-		return nil, newPolicyConflict("invalid Skill references", unavailable...)
+		return nil, newPolicyConflict(
+			"invalid Skill references",
+			PolicyConflictDetail{Kind: PolicyConflictUnavailableReference},
+			unavailable...,
+		)
 	}
 	return items, nil
 }

@@ -412,6 +412,72 @@ func (q *Queries) ListAgentSkillBindings(ctx context.Context, arg ListAgentSkill
 	return items, nil
 }
 
+const listAgentSkillBindingsWithMetadata = `-- name: ListAgentSkillBindingsWithMetadata :many
+SELECT binding.id,binding.skill_id,skill.name,binding.manifest_version,
+       binding.enabled,skill.access_scope,binding.binding_version,binding.updated_at
+FROM agent_skill_bindings binding
+JOIN skills skill
+  ON skill.skill_id=binding.skill_id
+ AND cardinality(skill.default_agent_types)=0
+JOIN skill_manifests manifest
+  ON manifest.skill_id=binding.skill_id
+ AND manifest.manifest_version=binding.manifest_version
+ AND manifest.package_state='sealed'
+WHERE binding.agent_actor_id=$1::text
+  AND binding.tenant_id=$2::text
+  AND binding.deleted_at IS NULL
+  AND (
+      (skill.owner_kind='tenant' AND skill.tenant_id=binding.tenant_id)
+      OR (skill.owner_kind='platform' AND skill.tenant_id IS NULL)
+  )
+ORDER BY skill.name COLLATE "C",binding.skill_id COLLATE "C"
+`
+
+type ListAgentSkillBindingsWithMetadataParams struct {
+	AgentActorID string `json:"agent_actor_id"`
+	TenantID     string `json:"tenant_id"`
+}
+
+type ListAgentSkillBindingsWithMetadataRow struct {
+	ID              string             `json:"id"`
+	SkillID         string             `json:"skill_id"`
+	Name            string             `json:"name"`
+	ManifestVersion string             `json:"manifest_version"`
+	Enabled         bool               `json:"enabled"`
+	AccessScope     string             `json:"access_scope"`
+	BindingVersion  int64              `json:"binding_version"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListAgentSkillBindingsWithMetadata(ctx context.Context, arg ListAgentSkillBindingsWithMetadataParams) ([]ListAgentSkillBindingsWithMetadataRow, error) {
+	rows, err := q.db.Query(ctx, listAgentSkillBindingsWithMetadata, arg.AgentActorID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentSkillBindingsWithMetadataRow{}
+	for rows.Next() {
+		var i ListAgentSkillBindingsWithMetadataRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SkillID,
+			&i.Name,
+			&i.ManifestVersion,
+			&i.Enabled,
+			&i.AccessScope,
+			&i.BindingVersion,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentSkillRegistrationsForAgents = `-- name: ListAgentSkillRegistrationsForAgents :many
 SELECT binding.agent_actor_id,skill.name,
        binding.skill_id,manifest.manifest_version,manifest.description,

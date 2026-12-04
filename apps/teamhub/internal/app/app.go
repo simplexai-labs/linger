@@ -190,6 +190,7 @@ type App struct {
 	// the Gateway one step, so an older read never lands last.
 	mobileRelaySync        sync.Mutex
 	agents                 *agentregistry.Service
+	agentSkills            agentOwnSkillService
 	agentMessages          *agentmessages.Service
 	canvas                 *agentconnectedapps.Canvas
 	mailCanvas             *mailcanvas.Service

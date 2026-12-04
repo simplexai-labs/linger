@@ -62,6 +62,8 @@ const templates: Record<RemoteCode, string> = {
     "The Personal Profile document has an invalid field; see the issues for its path. Text is plain: no heading lines, images or scripts.",
   profile_module_empty:
     "A Personal Profile module is empty; see the issues for its path. Give it an overview or at least one point.",
+  skill_set_conflict:
+    "The Skill set has a conflict (name collision, managed default Skill conflict, or capacity limit). Inspect the issues below, run teamhub skill list to inspect current bindings, and remove stale explicit bindings with teamhub skill unbind.",
   payload_too_large:
     "The request is larger than TeamHub accepts; send less content or split it.",
   task_finish_conflict:
@@ -157,6 +159,7 @@ const exitCodes: Record<ErrorCode, 1 | 2 | 3 | 4 | 5> = {
   profile_revision_conflict: 3,
   profile_document_invalid: 2,
   profile_module_empty: 2,
+  skill_set_conflict: 3,
   payload_too_large: 2,
   task_finish_conflict: 3,
   task_limit_reached: 3,

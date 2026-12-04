@@ -56,3 +56,76 @@ func TestComputerPermissionDecisionValidatesTheAgentRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestComputerPermissionSubjectDiagnosticsDescribeAppBundlesAndScopes(t *testing.T) {
+	t.Parallel()
+	status := roomagent.LocalComputerPermissionStatus{
+		Platform: "darwin",
+		Host:     "desktop",
+		Subjects: []roomagent.LocalComputerPermissionSubject{
+			{
+				Subject: "linger",
+				Permissions: []roomagent.LocalComputerPermissionEntry{
+					{ID: "screen_recording", State: "denied", Prompt: "settings_only", RelaunchRequired: true},
+					{ID: "accessibility", State: "denied", Prompt: "settings_only", RelaunchRequired: false},
+				},
+			},
+			{
+				Subject: "computer_use",
+				Permissions: []roomagent.LocalComputerPermissionEntry{
+					{ID: "screen_recording", State: "not_determined", Prompt: "available", RelaunchRequired: false},
+					{ID: "accessibility", State: "granted", Prompt: "available", RelaunchRequired: false},
+				},
+			},
+		},
+	}
+	diagnostics := computerPermissionSubjectDiagnostics(status)
+	if len(diagnostics) != 2 {
+		t.Fatalf("diagnostics=%+v", diagnostics)
+	}
+	linger := diagnostics[0]
+	if linger.Subject != api.ComputerPermissionSubjectLinger || linger.AppName != "Linger.app" ||
+		linger.BundleRole != api.ComputerPermissionBundleRoleDesktopHost ||
+		linger.RequestForFlag != api.ComputerPermissionRequestForShell ||
+		!linger.RelaunchRequired || len(linger.MissingPermissions) != 2 ||
+		linger.RemediationCommand == nil || *linger.RemediationCommand != "teamhub computer permissions request --for shell --permissions screen_recording,accessibility" {
+		t.Fatalf("linger diagnostic=%+v", linger)
+	}
+	if len(linger.RequiredFor) != 1 || linger.RequiredFor[0] != api.ComputerPermissionUseHostShellActions {
+		t.Fatalf("linger required_for=%+v", linger.RequiredFor)
+	}
+	cua := diagnostics[1]
+	if cua.Subject != api.ComputerPermissionSubjectComputerUse || cua.AppName != "CuaDriver.app" ||
+		cua.BundleRole != api.ComputerPermissionBundleRoleComputerUseHelper ||
+		cua.RequestForFlag != api.ComputerPermissionRequestForComputerUse ||
+		cua.RelaunchRequired || len(cua.MissingPermissions) != 1 || cua.MissingPermissions[0] != api.ComputerPermissionIdScreenRecording ||
+		cua.RemediationCommand == nil || *cua.RemediationCommand != "teamhub computer permissions request --for computer-use --permissions screen_recording" {
+		t.Fatalf("cua diagnostic=%+v", cua)
+	}
+	if len(cua.RequiredFor) != 1 || cua.RequiredFor[0] != api.ComputerPermissionUseDesktopAutomation {
+		t.Fatalf("cua required_for=%+v", cua.RequiredFor)
+	}
+
+	embedded := roomagent.LocalComputerPermissionStatus{
+		Platform: "darwin",
+		Host:     "desktop",
+		Subjects: []roomagent.LocalComputerPermissionSubject{
+			{
+				Subject: "linger",
+				Permissions: []roomagent.LocalComputerPermissionEntry{
+					{ID: "screen_recording", State: "granted", Prompt: "available"},
+					{ID: "accessibility", State: "granted", Prompt: "available"},
+				},
+			},
+		},
+	}
+	embeddedDiag := computerPermissionSubjectDiagnostics(embedded)
+	if len(embeddedDiag) != 1 || len(embeddedDiag[0].RequiredFor) != 2 || embeddedDiag[0].RemediationCommand != nil {
+		t.Fatalf("embedded diagnostic=%+v", embeddedDiag)
+	}
+
+	nonMac := computerPermissionSubjectDiagnostics(roomagent.LocalComputerPermissionStatus{Platform: "linux", Host: "standalone"})
+	if nonMac == nil || len(nonMac) != 0 {
+		t.Fatalf("non-mac diagnostics=%#v", nonMac)
+	}
+}

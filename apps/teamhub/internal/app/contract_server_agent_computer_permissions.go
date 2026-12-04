@@ -30,7 +30,116 @@ func (a *App) getAgentComputerPermissions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"computer_id": computerID, "permissions": status})
+	c.JSON(http.StatusOK, gin.H{
+		"computer_id":         computerID,
+		"permissions":         status,
+		"subject_diagnostics": computerPermissionSubjectDiagnostics(status),
+	})
+}
+
+func computerPermissionSubjectDiagnostics(status roomagent.LocalComputerPermissionStatus) []api.ComputerPermissionSubjectDiagnostic {
+	diagnostics := make([]api.ComputerPermissionSubjectDiagnostic, 0, len(status.Subjects))
+	if status.Platform != "darwin" || len(status.Subjects) == 0 {
+		return diagnostics
+	}
+	embedded := status.Host == "desktop" && len(status.Subjects) == 1 && status.Subjects[0].Subject == typedcard.ComputerPermissionSubjectLinger
+	for _, subject := range status.Subjects {
+		missing := make([]api.ComputerPermissionId, 0, len(subject.Permissions))
+		denied := make([]string, 0, len(subject.Permissions))
+		notDetermined := make([]string, 0, len(subject.Permissions))
+		relaunchRequired := false
+		for _, entry := range subject.Permissions {
+			if entry.RelaunchRequired {
+				relaunchRequired = true
+			}
+			if entry.State == "granted" {
+				continue
+			}
+			if entry.ID == typedcard.ComputerPermissionScreenRecording || entry.ID == typedcard.ComputerPermissionAccessibility {
+				missing = append(missing, api.ComputerPermissionId(entry.ID))
+			}
+			switch entry.State {
+			case "denied":
+				denied = append(denied, entry.ID)
+			case "not_determined":
+				notDetermined = append(notDetermined, entry.ID)
+			}
+		}
+		switch subject.Subject {
+		case typedcard.ComputerPermissionSubjectLinger:
+			requiredFor := []api.ComputerPermissionSubjectDiagnosticRequiredFor{api.ComputerPermissionUseHostShellActions}
+			scopeText := "host shell actions such as screencapture and osascript"
+			if embedded {
+				requiredFor = append(requiredFor, api.ComputerPermissionUseDesktopAutomation)
+				scopeText = "host shell actions (such as screencapture and osascript) and embedded desktop automation (ui.window and ui.computer in ui_exec)"
+			}
+			diag := api.ComputerPermissionSubjectDiagnostic{
+				Subject:            api.ComputerPermissionSubjectLinger,
+				AppName:            "Linger.app",
+				BundleRole:         api.ComputerPermissionBundleRoleDesktopHost,
+				RequiredFor:        requiredFor,
+				RequestForFlag:     api.ComputerPermissionRequestForShell,
+				MissingPermissions: missing,
+				RelaunchRequired:   relaunchRequired,
+				Guidance:           computerPermissionGuidance("Linger.app", scopeText, false, missing, denied, notDetermined, relaunchRequired),
+			}
+			if len(missing) > 0 {
+				cmd := "teamhub computer permissions request --for shell --permissions " + joinPermissionIDs(missing)
+				diag.RemediationCommand = &cmd
+			}
+			diagnostics = append(diagnostics, diag)
+		case typedcard.ComputerPermissionSubjectComputerUse:
+			diag := api.ComputerPermissionSubjectDiagnostic{
+				Subject:            api.ComputerPermissionSubjectComputerUse,
+				AppName:            "CuaDriver.app",
+				BundleRole:         api.ComputerPermissionBundleRoleComputerUseHelper,
+				RequiredFor:        []api.ComputerPermissionSubjectDiagnosticRequiredFor{api.ComputerPermissionUseDesktopAutomation},
+				RequestForFlag:     api.ComputerPermissionRequestForComputerUse,
+				MissingPermissions: missing,
+				RelaunchRequired:   relaunchRequired,
+				Guidance:           computerPermissionGuidance("CuaDriver.app", "desktop automation (ui.window and ui.computer in ui_exec)", true, missing, denied, notDetermined, relaunchRequired),
+			}
+			if len(missing) > 0 {
+				cmd := "teamhub computer permissions request --for computer-use --permissions " + joinPermissionIDs(missing)
+				diag.RemediationCommand = &cmd
+			}
+			diagnostics = append(diagnostics, diag)
+		}
+	}
+	return diagnostics
+}
+
+func joinPermissionIDs(ids []api.ComputerPermissionId) string {
+	parts := make([]string, len(ids))
+	for index, id := range ids {
+		parts[index] = string(id)
+	}
+	return strings.Join(parts, ",")
+}
+
+func computerPermissionGuidance(appName, scopeText string, helperBundle bool, missing []api.ComputerPermissionId, denied, notDetermined []string, relaunchRequired bool) string {
+	identity := appName
+	if helperBundle {
+		identity = appName + " (helper bundle, separate macOS privacy entry from Linger.app)"
+	}
+	if len(missing) == 0 {
+		return identity + " has all required macOS permissions granted for " + scopeText + "."
+	}
+	var notes []string
+	if len(denied) > 0 {
+		notes = append(notes, strings.Join(denied, ", ")+" denied in macOS System Settings -> Privacy & Security")
+	}
+	if len(notDetermined) > 0 {
+		notes = append(notes, strings.Join(notDetermined, ", ")+" not yet requested")
+	}
+	if relaunchRequired {
+		notes = append(notes, "relaunch "+appName+" after granting Screen Recording")
+	}
+	detail := ""
+	if len(notes) > 0 {
+		detail = " (" + strings.Join(notes, "; ") + ")"
+	}
+	return "Grant " + joinPermissionIDs(missing) + " to " + identity + detail + " for " + scopeText + ". Managed browser tools (ui.page and ui.browser) do not require these grants."
 }
 
 // requestAgentComputerPermissions posts a computer_permission card that asks

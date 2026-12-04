@@ -113,3 +113,109 @@ components:
       type: object
       additionalProperties: false
       properties: {}
+    AgentOwnSkillBinding:
+      type: object
+      additionalProperties: false
+      required:
+        - skill_id
+        - name
+        - manifest_version
+        - source
+        - is_default
+        - enabled
+        - access_scope
+      properties:
+        binding_id:
+          $ref: ./common.yaml#/components/schemas/Id
+          description: Present for explicit bindings; omitted for managed platform default Skills.
+        skill_id:
+          $ref: ./common.yaml#/components/schemas/SkillIdentifier
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        manifest_version:
+          $ref: ./common.yaml#/components/schemas/ManifestVersion
+        source:
+          type: string
+          enum: [default, explicit]
+          x-enum-varnames:
+            [
+              AgentOwnSkillBindingSourceDefault,
+              AgentOwnSkillBindingSourceExplicit,
+            ]
+        is_default:
+          type: boolean
+          description: True for managed platform default Skills that cannot be unbound.
+        enabled:
+          type: boolean
+        access_scope:
+          type: string
+          enum: [platform, tenant, owner]
+          x-enum-varnames:
+            [
+              AgentOwnSkillBindingAccessScopePlatform,
+              AgentOwnSkillBindingAccessScopeTenant,
+              AgentOwnSkillBindingAccessScopeOwner,
+            ]
+        updated_at:
+          $ref: ./common.yaml#/components/schemas/Timestamp
+          description: Present for explicit bindings.
+    AgentOwnSkillBindingList:
+      type: object
+      additionalProperties: false
+      required:
+        - agent_actor_id
+        - binding_version
+        - effective_count
+        - limit
+        - items
+      properties:
+        agent_actor_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        binding_version:
+          type: integer
+          format: int64
+          minimum: 1
+        effective_count:
+          type: integer
+          minimum: 0
+          description: Number of active default and enabled explicit Skills counted toward the limit.
+        limit:
+          type: integer
+          minimum: 1
+          description: Maximum effective Skills allowed for one Agent.
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentOwnSkillBinding"
+    AgentUnbindSkillBindingResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - unbound
+        - binding_id
+        - skill_id
+        - name
+        - manifest_version
+        - binding_version
+        - replayed
+      properties:
+        unbound:
+          type: boolean
+        binding_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        skill_id:
+          $ref: ./common.yaml#/components/schemas/SkillIdentifier
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        manifest_version:
+          $ref: ./common.yaml#/components/schemas/ManifestVersion
+        binding_version:
+          type: integer
+          format: int64
+          minimum: 1
+        replayed:
+          type: boolean
