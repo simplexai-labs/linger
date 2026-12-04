@@ -4,21 +4,24 @@ import {
   ArrowRight02Icon,
   Building03Icon,
 } from "@hugeicons/core-free-icons";
-import { lazy, type ReactNode, Suspense, useMemo } from "react";
+import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { Icon } from "@/components/ui/icon";
 import { useTabIndicator } from "@/components/ui/tab-indicator";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubDocument,
+  TeamHubMemoryEntry,
+} from "@/features/teamhub/teamhub-types";
 import { documentFileName } from "@/features/library/document-display-name";
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
-import { useT } from "@/i18n/use-translation";
+import { useT, useTranslation } from "@/i18n/use-translation";
 import { useWikiDocuments } from "./knowledge-sidebar-trees";
-import { WikiDailyCard } from "./wiki-daily-card";
+import { formatReportDay, parseDailyReport } from "./wiki-daily-card";
 import {
   wikiEntries,
   type WikiEntry,
@@ -45,6 +48,7 @@ import {
   reportDate,
   usePeriodReports,
 } from "@/features/memory/wiki-period-reports";
+import { formatEntryShortDate } from "@/features/memory/wiki-report-stream-model";
 import { wikiMessages as m } from "./wiki.messages";
 import "./wiki-home-page.css";
 
@@ -57,6 +61,17 @@ const entityHues = [
   "#5e9c1c",
 ];
 
+/** People and companies take the palette in order for their initials and icon stroke. */
+export function entityColor(index: number): string {
+  return entityHues[Math.abs(index) % entityHues.length]!;
+}
+
+/** A person's initials sit on a light tint of their color. */
+export function personAvatarStyle(index: number) {
+  const color = entityColor(index);
+  return { background: `${color}1a`, color };
+}
+
 export function pageName(page: TeamHubDocument) {
   return documentFileName(page).replace(/\.md$/i, "");
 }
@@ -68,15 +83,6 @@ export function initials(name: string) {
       ? `${words[0]![0]}${words[words.length - 1]![0]}`
       : (words[0] ?? "?").slice(0, 2)
   ).toUpperCase();
-}
-
-/** People and companies take the palette in order; a member keeps one hue. */
-function entityColors(key: number | string) {
-  let index = typeof key === "number" ? key : 0;
-  if (typeof key === "string")
-    for (const char of key) index = (index * 31 + char.codePointAt(0)!) | 0;
-  const color = entityHues[Math.abs(index) % entityHues.length]!;
-  return { background: `${color}1a`, color };
 }
 
 /** When the page last changed, as a short date. */
@@ -169,7 +175,7 @@ export function WikiHomePage() {
         <header className="wiki-home-header flex items-center gap-3">
           <div
             aria-label={t(m.views)}
-            className="workspace-file-tabs relative flex max-w-full gap-1 overflow-x-auto"
+            className="workspace-file-tabs relative -ml-3 flex max-w-full gap-1 overflow-x-auto"
             role="tablist"
           >
             {homeTabs.map((candidate) => (
@@ -237,7 +243,8 @@ function WikiOverview({
   const reports = usePeriodReports(tenantId, "daily");
   const previews = useMemo(() => wikiPreviewPages(preview), [preview]);
   const anotherMe = useAnotherMeActorId(tenantId);
-  const t = useT();
+  const { language, t } = useTranslation();
+  const locale = formatLocale(language);
   const base = `/t/${encodeURIComponent(tenantId)}/library/wiki`;
   const documentPath = (page: TeamHubDocument) =>
     `/t/${encodeURIComponent(tenantId)}/documents/${encodeURIComponent(page.id)}`;
@@ -248,15 +255,10 @@ function WikiOverview({
   const topics = collections.entries("topics", previews);
   const people = collections.entries("contacts", previews);
   const companies = collections.entries("clients", previews);
-  const peopleById = new Map(
-    people.map((entry) => [entry.key, entryName(entry)]),
-  );
   const description = (entry: WikiEntry) =>
     entry.preview
       ? entry.preview.description
       : nodes.get(entry.key)?.description;
-  const subtitle = (entry: WikiEntry) =>
-    description(entry) || (entry.published ? editedLabel(entry.published) : "");
   const card = { documentPath, tenantId };
   const status = (empty: Message<string>) =>
     collections.pending ? (
@@ -277,7 +279,11 @@ function WikiOverview({
       <div className="landing-grid">
         <div className="landing-col landing-col-left">
           <section className="landing-section landing-daily">
-            <SectionHeader title={t(m.dailyReport)} to={`${base}/graph`} />
+            <SectionHeader
+              showViewAll={daily.length > 0}
+              title={t(m.dailyReport)}
+              to={`${base}/graph`}
+            />
             {reports.isPending ? (
               <p className="landing-empty">{t(m.loadingReports)}</p>
             ) : reports.error ? (
@@ -285,24 +291,13 @@ function WikiOverview({
                 {t(m.reportsUnavailable)}
               </p>
             ) : daily.length ? (
-              <div className="daily-list">
-                {daily.slice(0, 2).map((entry) => {
-                  const day = reportDate(entry)!;
-                  const open = () =>
-                    void navigate(
-                      `${base}/graph?day=${encodeURIComponent(day)}`,
-                    );
-                  return (
-                    <WikiDailyCard
-                      key={entry.id}
-                      tenantId={tenantId}
-                      day={day}
-                      entry={entry}
-                      onOpen={open}
-                    />
-                  );
-                })}
-              </div>
+              <DailyReportPreview
+                entries={daily.slice(0, 3)}
+                locale={locale}
+                onOpen={(day) =>
+                  void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
+                }
+              />
             ) : (
               <p className="landing-empty">{t(m.noDailyReports)}</p>
             )}
@@ -315,17 +310,6 @@ function WikiOverview({
             entries={projects}
             empty={status(m.noProjects)}
             description={description}
-            members={(entry) =>
-              [
-                ...new Set([
-                  ...(nodes.get(entry.key)?.links ?? []),
-                  ...(nodes.get(entry.key)?.backlinks ?? []),
-                ]),
-              ]
-                .map((id) => peopleById.get(id))
-                .filter((name): name is string => Boolean(name))
-                .slice(0, 3)
-            }
           />
           <EntryCards
             {...card}
@@ -335,26 +319,31 @@ function WikiOverview({
             entries={topics}
             empty={status(m.noTopics)}
             description={description}
-            members={() => []}
           />
         </div>
         <div className="landing-col landing-col-right">
           <section className="landing-section landing-people">
-            <SectionHeader title={t(m.people)} to={`${base}/contacts`} />
+            <SectionHeader
+              showViewAll={people.length > 0}
+              title={t(m.people)}
+              to={`${base}/contacts`}
+            />
             {people.length ? (
-              <div className="people-grid">
-                {people.slice(0, 4).map((entry, index) => (
+              <div className="people-list">
+                {people.slice(0, 6).map((entry, index) => (
                   <WikiEntryLink
                     {...card}
                     className="person-card"
                     entry={entry}
                     key={entry.key}
                   >
-                    <span className="person-avatar" style={entityColors(index)}>
+                    <span
+                      className="person-avatar"
+                      style={personAvatarStyle(index)}
+                    >
                       {initials(entryName(entry))}
                     </span>
                     <span className="person-name">{entryName(entry)}</span>
-                    <span className="person-role">{subtitle(entry)}</span>
                   </WikiEntryLink>
                 ))}
               </div>
@@ -363,7 +352,11 @@ function WikiOverview({
             )}
           </section>
           <section className="landing-section landing-companies">
-            <SectionHeader title={t(m.companies)} to={`${base}/clients`} />
+            <SectionHeader
+              showViewAll={companies.length > 0}
+              title={t(m.companies)}
+              to={`${base}/clients`}
+            />
             {companies.length ? (
               <div className="companies-grid">
                 {companies.slice(0, 6).map((entry, index) => (
@@ -373,13 +366,13 @@ function WikiOverview({
                     entry={entry}
                     key={entry.key}
                   >
-                    <span className="company-icon" style={entityColors(index)}>
+                    <span
+                      className="company-icon"
+                      style={{ color: entityColor(index) }}
+                    >
                       <Icon icon={Building03Icon} size={16} />
                     </span>
-                    <span className="company-info">
-                      <span className="company-name">{entryName(entry)}</span>
-                      <span className="company-desc">{subtitle(entry)}</span>
-                    </span>
+                    <span className="company-name">{entryName(entry)}</span>
                   </WikiEntryLink>
                 ))}
               </div>
@@ -390,6 +383,82 @@ function WikiOverview({
         </div>
       </div>
     </>
+  );
+}
+
+/** Latest report on one quiet warm surface, followed by compact recent lines. */
+function DailyReportPreview({
+  entries,
+  locale,
+  onOpen,
+}: {
+  entries: TeamHubMemoryEntry[];
+  locale: string;
+  onOpen: (day: string) => void;
+}) {
+  const t = useT();
+  // The buttons are named for what they open; the summaries describe them.
+  const summaryId = useId();
+  const [latest, ...recent] = entries;
+  if (!latest) return null;
+  const latestDay = reportDate(latest)!;
+  const latestSummary = parseDailyReport(latest, t).summary;
+
+  return (
+    <div className="mt-3 space-y-1">
+      <button
+        aria-describedby={`${summaryId}-latest`}
+        aria-label={t(m.openDaily, { day: latestDay })}
+        className="w-full cursor-pointer rounded-[var(--app-card-radius)] bg-muted/50 px-5 py-4 text-left transition-colors duration-150 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => onOpen(latestDay)}
+        type="button"
+      >
+        <time
+          className="block text-xs font-medium text-muted-foreground tabular-nums"
+          dateTime={latestDay}
+        >
+          {formatReportDay(latestDay)}
+        </time>
+        <span
+          className="mt-1.5 line-clamp-3 min-w-0 text-[15px] leading-relaxed font-medium text-foreground"
+          id={`${summaryId}-latest`}
+        >
+          {latestSummary}
+        </span>
+      </button>
+
+      {recent.length ? (
+        <div className="flex flex-col gap-0.5 pt-1">
+          {recent.map((entry) => {
+            const day = reportDate(entry)!;
+            const summary = parseDailyReport(entry, t).summary;
+            return (
+              <button
+                aria-describedby={`${summaryId}-${day}`}
+                aria-label={t(m.openDaily, { day })}
+                className="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-baseline gap-4 rounded-[var(--app-card-radius)] px-3 py-2 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                key={entry.id}
+                onClick={() => onOpen(day)}
+                type="button"
+              >
+                <time
+                  className="w-12 shrink-0 text-xs text-muted-foreground tabular-nums"
+                  dateTime={day}
+                >
+                  {formatEntryShortDate(day, "daily", locale)}
+                </time>
+                <span
+                  className="min-w-0 flex-1 truncate text-sm text-foreground"
+                  id={`${summaryId}-${day}`}
+                >
+                  {summary}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -426,7 +495,7 @@ export function WikiEntryLink({
   );
 }
 
-/** Projects and Topics: three cards with a description, edit date and members. */
+/** Projects and Topics: three flush-aligned frameless cards with a title and short description. */
 function EntryCards({
   className,
   title,
@@ -436,7 +505,6 @@ function EntryCards({
   documentPath,
   tenantId,
   description,
-  members,
 }: {
   className: string;
   title: string;
@@ -446,44 +514,29 @@ function EntryCards({
   documentPath: (page: TeamHubDocument) => string;
   tenantId: string;
   description: (entry: WikiEntry) => string | undefined;
-  members: (entry: WikiEntry) => string[];
 }) {
   return (
     <section className={`landing-section ${className}`}>
-      <SectionHeader title={title} to={to} />
+      <SectionHeader showViewAll={entries.length > 0} title={title} to={to} />
       {entries.length ? (
         <div className="projects-grid">
-          {entries.slice(0, 3).map((entry) => (
-            <WikiEntryLink
-              className="project-card"
-              documentPath={documentPath}
-              entry={entry}
-              key={entry.key}
-              tenantId={tenantId}
-            >
-              <span className="project-card-title">{entryName(entry)}</span>
-              <span className="project-card-desc">{description(entry)}</span>
-              <span className="project-card-meta">
-                <span className="project-card-time">
-                  {entry.published ? editedLabel(entry.published) : ""}
-                </span>
-                <span className="project-involvers">
-                  {members(entry).map((name) => (
-                    <span
-                      className="project-involver"
-                      key={name}
-                      style={{
-                        background: `color-mix(in srgb, ${entityColors(name).color} 22%, white)`,
-                      }}
-                      title={name}
-                    >
-                      {initials(name)}
-                    </span>
-                  ))}
-                </span>
-              </span>
-            </WikiEntryLink>
-          ))}
+          {entries.slice(0, 3).map((entry) => {
+            const desc = description(entry);
+            return (
+              <WikiEntryLink
+                className="project-card"
+                documentPath={documentPath}
+                entry={entry}
+                key={entry.key}
+                tenantId={tenantId}
+              >
+                <span className="project-card-title">{entryName(entry)}</span>
+                {desc ? (
+                  <span className="project-card-desc">{desc}</span>
+                ) : null}
+              </WikiEntryLink>
+            );
+          })}
         </div>
       ) : (
         empty
@@ -492,15 +545,25 @@ function EntryCards({
   );
 }
 
-function SectionHeader({ title, to }: { title: string; to: string }) {
+function SectionHeader({
+  title,
+  to,
+  showViewAll = true,
+}: {
+  title: string;
+  to: string;
+  showViewAll?: boolean;
+}) {
   const t = useT();
   return (
     <header className="landing-section-header">
       <h2 className="landing-section-title">{title}</h2>
-      <Link className="landing-view-all" to={to}>
-        {t(m.viewAll)}
-        <Icon icon={ArrowRight02Icon} size={14} />
-      </Link>
+      {showViewAll ? (
+        <Link className="landing-view-all" to={to}>
+          {t(m.viewAll)}
+          <Icon icon={ArrowRight02Icon} size={13} />
+        </Link>
+      ) : null}
     </header>
   );
 }
