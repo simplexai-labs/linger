@@ -1,6 +1,9 @@
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 
-import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
+import {
+  hasDesktopIMessage,
+  useDesktopIMessage,
+} from "@/features/local-computer/desktop-imessage";
 import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
 import { desktopIMessageMessages } from "@/features/local-computer/desktop-imessage.messages";
 import { useT } from "@/i18n/use-translation";
@@ -13,6 +16,9 @@ export function ChannelsSettingsPage() {
   // The sidebar's Connect iMessage opens the card.
   const [searchParams] = useSearchParams();
   const opened = searchParams.get("open") === "imessage";
+  // Only a macOS desktop build with iMessage has this page.
+  if (!hasDesktopIMessage())
+    return <Navigate relative="path" replace to=".." />;
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col pb-10">
       <h1 className="text-2xl text-foreground">

@@ -1,10 +1,14 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DesktopIMessageCard } from "./desktop-imessage-card";
-import type {
-  DesktopIMessageApi,
-  DesktopIMessageStatus,
+import {
+  DesktopIMessageCard,
+  DesktopIMessageDetail,
+} from "./desktop-imessage-card";
+import {
+  useDesktopIMessage,
+  type DesktopIMessageApi,
+  type DesktopIMessageStatus,
 } from "./desktop-imessage";
 
 const STATUS: DesktopIMessageStatus = {
@@ -140,6 +144,48 @@ describe("DesktopIMessageCard", () => {
       }),
     );
     expect(screen.getByText("+14155550100")).toBeVisible();
+    expect(
+      screen.queryByRole("img", { name: "QR code to message Another Me" }),
+    ).toBeNull();
+  });
+
+  it("does not start a second pairing when the first one opened from the sidebar finishes", async () => {
+    const ready = {
+      enabled: true,
+      runtime: "ready" as const,
+      fullDisk: "granted" as const,
+      messagesAutomation: "granted" as const,
+      iMessageSignedIn: "yes" as const,
+      iMessageAccount: "anotherme@icloud.com",
+    };
+    const { api, push } = install(ready);
+    // Settings › iMessage as the sidebar's Connect iMessage opens it.
+    function Opened() {
+      const imessage = useDesktopIMessage();
+      return imessage?.status ? (
+        <DesktopIMessageDetail
+          defaultAdding
+          defaultOpen
+          imessage={imessage}
+          status={imessage.status}
+        />
+      ) : null;
+    }
+    render(<Opened />);
+    await vi.waitFor(() =>
+      expect(api.act).toHaveBeenCalledExactlyOnceWith("start_pairing"),
+    );
+
+    act(() =>
+      push({
+        ...STATUS,
+        ...ready,
+        handles: ["+14155550100"],
+        bridge: "running",
+      }),
+    );
+    expect(screen.getByText("+14155550100")).toBeVisible();
+    expect(api.act).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByRole("img", { name: "QR code to message Another Me" }),
     ).toBeNull();

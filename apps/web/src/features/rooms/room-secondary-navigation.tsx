@@ -300,16 +300,20 @@ export function RoomSecondaryNavigation({
             ) : null}
             {channelRooms.length > 0 || iMessageAvailable ? (
               <NavSection
+                // Only a desktop build with iMessage can connect it; an
+                // existing iMessage Room stays readable everywhere.
                 action={
-                  <Link
-                    aria-label={t(roomListMessages.connectIMessage)}
-                    className={navPlusButtonClass}
-                    onClick={onCloseMobile}
-                    title={t(roomListMessages.connectIMessage)}
-                    to={`/t/${tenant.id}/settings/channels?open=imessage`}
-                  >
-                    <Icon icon={PlusSignIcon} size={16} />
-                  </Link>
+                  iMessageAvailable ? (
+                    <Link
+                      aria-label={t(roomListMessages.connectIMessage)}
+                      className={navPlusButtonClass}
+                      onClick={onCloseMobile}
+                      title={t(roomListMessages.connectIMessage)}
+                      to={`/t/${tenant.id}/settings/channels?open=imessage`}
+                    >
+                      <Icon icon={PlusSignIcon} size={16} />
+                    </Link>
+                  ) : undefined
                 }
                 title={t(roomListMessages.channels)}
               >

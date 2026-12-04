@@ -920,7 +920,11 @@ Gateway and runs Agents. The daemon exits with the app.
   Screen Recording there and defers the macOS restart, they must quit and
   reopen Linger to apply the grant.
 - `src/main/imessage.ts`: IMessage (macOS only), chatting with Another Me
-  from Messages. It keeps `imessage` in `config.json` (`enabled`,
+  from Messages. It is not offered to everyone yet: only a build made with
+  `LINGER_DESKTOP_IMESSAGE=1` (read by `scripts/build-steps.mjs` into
+  `src/shared/imessage-build.ts`) starts the module and exposes
+  `lingerDesktop.imessage`; without it the SPA hides Settings › iMessage and
+  the sidebar's Connect iMessage. It keeps `imessage` in `config.json` (`enabled`,
   `automationAsked`, and up to ten `handles`: the person's own phone numbers
   as `+` and digits and Apple ID emails lowercased, normalized by
   `normalizeIMessageHandle` in `config.ts`; a damaged block resets only

@@ -51,12 +51,25 @@ describe("pairingSender", () => {
     expect(pairingSender(row(2, { text: "4821" }), "4821")).toBe(ME);
   });
 
+  it("strips Messages account prefixes from the sender", () => {
+    expect(
+      pairingSender(
+        row(4, { text: "Hey Linger! 4821", sender: "E:Friend@iCloud.com" }),
+        "4821",
+      ),
+    ).toBe("friend@icloud.com");
+  });
+
   it.each([
     ["a longer number", { text: "48210" }],
     ["another code", { text: "1234" }],
     ["a group", { text: "4821", is_group: true }],
     ["my own row", { text: "4821", is_from_me: true }],
     ["an edit", { text: "4821", type: "edited" }],
+    [
+      "a text listing many codes",
+      { text: "1000 1001 1002 1003 1004 1005 1006 1007 4821" },
+    ],
   ])("ignores %s", (_name, extra) => {
     expect(pairingSender(row(3, extra), "4821")).toBeUndefined();
   });
@@ -538,6 +551,33 @@ describe("IMessageChannel pairing", () => {
     await vi.waitFor(() => expect(f.state().rowid).toBe(2));
     expect(paired).toHaveBeenCalledExactlyOnceWith(ME);
     expect(f.teamhub.postMessage).not.toHaveBeenCalled();
+    await f.channel.stop();
+  });
+
+  it("does not pair one of this Mac's own aliases named in the chat", async () => {
+    const paired = vi.fn();
+    const SELF_PHONE = "+14155550199";
+    const f = setup({
+      handles: [],
+      selfHandles: ["E:self@icloud.com"],
+      pairing: { code: () => "4821", paired },
+      chatInfos: new Map([
+        [
+          7,
+          {
+            service: "iMessage",
+            identifier: SELF_PHONE,
+            accountLogin: "E:self@icloud.com",
+            lastAddressedHandle: SELF_PHONE,
+          },
+        ],
+      ]),
+    });
+    f.channel.start();
+    await f.running();
+    f.inbound(row(1, { sender: SELF_PHONE, text: "Hey Linger! 4821" }));
+    await vi.waitFor(() => expect(f.state().rowid).toBe(1));
+    expect(paired).not.toHaveBeenCalled();
     await f.channel.stop();
   });
 

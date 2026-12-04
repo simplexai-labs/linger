@@ -201,6 +201,10 @@ export function admitInbound(
   };
 }
 
+// The prefilled pairing text is a few words; anything longer could list every
+// code at once.
+const PAIRING_TEXT_MAX_WORDS = 8;
+
 // The handle a one-to-one text carrying the pairing code came from. The code
 // must stand as its own word, so a longer number that contains it does not
 // pair.
@@ -210,10 +214,11 @@ export function pairingSender(
 ): string | undefined {
   if (message.type || message.is_group !== false) return undefined;
   if (message.is_from_me !== false) return undefined;
-  const words = (message.text ?? "").split(/[^\p{L}\p{N}]+/u);
-  if (!words.includes(code)) return undefined;
+  const words = (message.text ?? "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length > PAIRING_TEXT_MAX_WORDS || !words.includes(code))
+    return undefined;
   const raw = message.sender?.trim() ? message.sender : message.chat_identifier;
-  return raw ? normalizeIMessageHandle(raw) : undefined;
+  return normalizeAccountHandle(raw);
 }
 
 // Ordered, deduplicated documents and attachments attached to an Agent Message.
@@ -1181,9 +1186,17 @@ export class IMessageChannel {
         typeof message.chat_id === "number" ? message.chat_id : undefined,
       );
       if (chat === "failed") return "retry";
-      const fromThisAccount = this.#knownSelfHandles().has(
-        normalizeAccountHandle(pairedHandle) ?? pairedHandle,
+      // Messages names this Mac's own aliases in the chat; the same check as
+      // an ordinary inbound text keeps them from pairing.
+      this.#recordSelfHandle(chat?.accountLogin);
+      this.#recordSelfHandle(chat?.lastAddressedHandle);
+      const self = this.#knownSelfHandles();
+      const chatPeer = normalizeAccountHandle(
+        chat?.identifier ?? message.chat_identifier,
       );
+      const fromThisAccount =
+        self.has(pairedHandle) ||
+        (chatPeer !== undefined && self.has(chatPeer));
       if (chat?.service?.toLowerCase() === "imessage" && !fromThisAccount) {
         // The pairing text only proves the handle; it is not a Message.
         log.info("imessage.pairing_received", {});

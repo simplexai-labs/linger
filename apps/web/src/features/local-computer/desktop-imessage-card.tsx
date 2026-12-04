@@ -363,6 +363,11 @@ export function DesktopIMessageDetail({
   const t = useT();
   const [addOpen, setAddOpen] = useState(false);
   // Unfinished setup or pairing starts open, so the next step is in view.
+  // Adding another sender applies only to someone who already has one; a
+  // first pairing finishing must not start a second one.
+  const [initialAdding] = useState(
+    () => defaultAdding && status.enabled && status.handles.length > 0,
+  );
   const [open, setOpen] = useState(
     () =>
       defaultOpen ||
@@ -506,7 +511,7 @@ export function DesktopIMessageDetail({
 
           {status.enabled && status.handles.length > 0 ? (
             <IMessageSenders
-              defaultAdding={defaultAdding}
+              defaultAdding={initialAdding}
               imessage={imessage}
               status={status}
             />
