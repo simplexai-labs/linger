@@ -26,50 +26,58 @@ import { NODE_RUNTIME_VERSION } from "./local-computer-node-distributions.mjs";
 import { writeManagedToolsLaunchers } from "./managed-tools-launchers.mjs";
 
 const tools = ["teamhub", "lev8"];
-async function collectChildren(pid, descendants) {
-  if (!pid) return;
-  if (process.platform === "darwin") {
-    const snapshot = await new Promise((resolve) => {
-      execFile(
-        "/bin/ps",
-        ["-A", "-o", "pid=,ppid="],
-        { timeout: 150, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
-        (error, stdout) => resolve(error ? "" : stdout),
-      );
-    });
-    const childrenByParent = new Map();
+async function readProcessTree() {
+  const snapshot = await new Promise((resolve) => {
+    execFile(
+      "ps",
+      ["-A", "-o", "pid=,ppid="],
+      { timeout: 150, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
+      (error, stdout) => resolve(error ? "" : stdout),
+    );
+  });
+  const childrenByParent = new Map();
+  const add = (parentPid, childPid) => {
+    const children = childrenByParent.get(parentPid) ?? [];
+    children.push(childPid);
+    childrenByParent.set(parentPid, children);
+  };
+  if (snapshot.trim()) {
     for (const line of snapshot.split("\n")) {
       const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line);
       if (!match) continue;
-      const childPid = Number(match[1]);
-      const parentPid = Number(match[2]);
-      const children = childrenByParent.get(parentPid) ?? [];
-      children.push(childPid);
-      childrenByParent.set(parentPid, children);
+      add(Number(match[2]), Number(match[1]));
     }
-    const pending = [pid];
-    while (pending.length > 0) {
-      for (const childPid of childrenByParent.get(pending.pop()) ?? []) {
-        if (childPid === pid || descendants.has(childPid)) continue;
-        descendants.add(childPid);
-        pending.push(childPid);
-      }
-    }
-    return;
+    return childrenByParent;
   }
-  if (process.platform !== "linux") return;
-  const children = await readFile(
-    `/proc/${pid}/task/${pid}/children`,
-    "utf8",
-  ).catch(() => "");
-  for (const childPid of children
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean)
-    .map(Number)) {
-    if (descendants.has(childPid)) continue;
-    descendants.add(childPid);
-    await collectChildren(childPid, descendants);
+  // Minimal images may omit ps, and Synology does not expose
+  // /proc/<pid>/task/<pid>/children. Build the same map from /proc instead.
+  const entries = await readdir("/proc").catch(() => []);
+  const processes = await Promise.all(
+    entries
+      .filter((entry) => /^\d+$/u.test(entry))
+      .map(async (entry) => {
+        const stat = await readFile(`/proc/${entry}/stat`, "utf8").catch(
+          () => "",
+        );
+        const match = /^\d+ \(.*\) \S+ (\d+)/u.exec(stat);
+        return match ? { pid: Number(entry), ppid: Number(match[1]) } : null;
+      }),
+  );
+  for (const process of processes) {
+    if (process) add(process.ppid, process.pid);
+  }
+  return childrenByParent;
+}
+async function collectChildren(pid, descendants, tree) {
+  if (!pid || process.platform === "win32") return;
+  const childrenByParent = tree ?? (await readProcessTree());
+  const pending = [pid];
+  while (pending.length > 0) {
+    for (const childPid of childrenByParent.get(pending.pop()) ?? []) {
+      if (childPid === pid || descendants.has(childPid)) continue;
+      descendants.add(childPid);
+      pending.push(childPid);
+    }
   }
 }
 function commandOutput(command, arguments_, cwd, timeoutMs = 15_000) {
