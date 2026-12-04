@@ -487,6 +487,7 @@ describe("managed tools transaction", () => {
                 expect(
                   processState === null ||
                     processState.split(") ")[1].startsWith("Z "),
+                  `Smoke process ${pid} remains active: ${processState ?? "missing"}`,
                 ).toBe(true);
               } else if (process.platform === "darwin") {
                 const result = await execute("ps", [
