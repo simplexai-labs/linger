@@ -71,6 +71,76 @@ describe("Session fact window queue", () => {
   });
 });
 
+describe("Session fact store failures", () => {
+  const paragraph = (label: string) =>
+    `${label} ${"The export job printed a warning again. ".repeat(70)}`;
+  const refuseWindowInserts = (
+    sql: ReturnType<typeof syncHarness>["sql"],
+    error: Error,
+  ) => {
+    let refused = false;
+    sql.mockImplementation(async (strings: unknown) => {
+      const text = Array.isArray(strings) ? strings.join("?") : "";
+      if (
+        !refused &&
+        text.includes("INSERT INTO memory_index.session_fact_windows")
+      ) {
+        refused = true;
+        throw error;
+      }
+      return [];
+    });
+  };
+
+  it("counts a window whose values PostgreSQL refuses and stores the rest", async () => {
+    const { index, sql, sync } = syncHarness();
+    const lines: string[] = [];
+    const previous = memoryLogger();
+    setMemoryLogger(
+      createJsonLogger({ service: "test", write: (line) => lines.push(line) }),
+    );
+    try {
+      refuseWindowInserts(
+        sql,
+        Object.assign(new Error("private row text"), { code: "23514" }),
+      );
+      const result = await sync("agent_a", [
+        `${paragraph("First")}\n\n${paragraph("Second")}`,
+      ]);
+      expect(result).toMatchObject({ windows: 2, extracted: 1, failed: 1 });
+      expect(index.failures().items).toMatchObject([
+        { agent_id: "agent_a", failed_windows: 1, last_error_kind: "unknown" },
+      ]);
+      expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+        {
+          event: "memory.session_fact_store_failed",
+          error_code: "23514",
+          agent_id: "agent_a",
+          source_id: "agent_a_0",
+          facts: 0,
+        },
+      ]);
+      expect(lines.join("\n")).not.toContain("private row text");
+    } finally {
+      setMemoryLogger(previous);
+    }
+  });
+
+  it("still ends the sync on an error that is not about one window", async () => {
+    const { index, sql, sync } = syncHarness();
+    refuseWindowInserts(
+      sql,
+      Object.assign(new Error("connection lost"), { code: "08006" }),
+    );
+    await expect(
+      sync("agent_a", [`${paragraph("First")}\n\n${paragraph("Second")}`]),
+    ).rejects.toThrow("connection lost");
+    expect(index.failures().items).toMatchObject([
+      { agent_id: "agent_a", failed_windows: null },
+    ]);
+  });
+});
+
 describe("Session fact failure diagnostics", () => {
   it("reports partial extraction and clears a failure only after that Agent succeeds", async () => {
     const { index, extract, sync } = syncHarness();
