@@ -2,7 +2,7 @@
 
 Verify that users can organize and find the same authorized Document across product surfaces.
 Use the [shared execution and evidence rules](README.md).
-The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings`, `?meetings=today|7d|all`, and `?folder=<placementId>`, rendered without a sidebar), `/t/{tenantId}/library/wiki/:collection?` (without sidebar), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar`), `/t/{tenantId}/library/meetings?entry=<id>` (`&file=summary|transcript`, with `LibrarySidebar`; without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview`. Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
+The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings`, `?meetings=today|7d|all`, and `?folder=<placementId>`, rendered without a sidebar), `/t/{tenantId}/library/wiki/:collection?` (without sidebar), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar`, switching to `wikiOnly` `aria-label="Wiki sidebar"` on Wiki-bound Documents), `/t/{tenantId}/library/meetings?entry=<id>` (`&file=summary|transcript`, with `LibrarySidebar`; without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview` (with `wikiOnly` `Wiki sidebar`). Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
 
 ## Create, import and organize
 
@@ -46,7 +46,7 @@ Verify current labels before driving a refactored build.
 
 **Journey:** Attach an authorized Document to a Room and open it from the message, Room sidebar `Documents` launcher (`Files` tab) and **Library**.
 For chat attachments, also confirm images open in the full-screen `MessageImageViewer` lightbox (`Download {name}` + `Close`) rather than a side-panel tab, and non-image cards expose direct `Download {name}` alongside `Open`/`Preview`.
-When an Agent delivers a live previewable file, document card, canvas, or `artifact_tree` in an open Room, confirm it auto-opens in a side-panel `file` tab (preserving earlier tabs), while Human uploads, download-only binaries, `html_fragment` cards, `meeting_notes` completions, and cached Room replays do not auto-open (`auto-open-message-file.test.ts`).
+When an Agent delivers a live previewable file, document card, or `artifact_tree` (or any author delivers a `presentation: "canvas"` document segment without `message.card`) in an open Room, confirm it auto-opens in a side-panel `file` tab (preserving earlier tabs), while ordinary Human uploads, download-only binaries, `html_fragment` cards, `meeting_notes` completions, and cached Room replays do not auto-open (`apps/web/src/features/rooms/auto-open-message-file.test.ts`).
 Use representative supported text, image and Office files when those preview paths change.
 For download-only formats, download and inspect the expected bytes.
 

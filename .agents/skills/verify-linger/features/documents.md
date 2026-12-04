@@ -33,9 +33,9 @@ Use a new context because a reload can reuse IndexedDB.
 For recovery changes, use the existing offline/restart and permanent-save-failure cases.
 Their disposable database does not prove power-loss recovery.
 
-Current UI hints are `Room Document editor`, `Document mode`, `Comments`, `New Document comment` (Edit mode and versioned Documents), and `New selection comment` (Read mode).
+Current UI hints are `Room Document editor`, `Document mode`, `Comments`, `New Document comment` (Edit mode and versioned Documents), `New selection comment` (Read mode), and `Add to Voice` (`DocumentVoiceSelectionControl` when Room Voice Mode is active).
 The Edit menu item includes a current-mode icon; match the name ending in Edit.
-Use the source specs for comment scrolling, toolbar layout, Mermaid editing, selection deletion, HTML import structure preservation (`apps/node-services/tests/document-normalizer/document-html.test.ts`), literal CSV/TSV/XLSX table cells and search flattening (`document-table-literals.test.ts`, `apps/teamhub/internal/document/search_text_test.go`), and descendant ID retention on block replacement (`packages/document-model/src/semantic.test.ts`).
+Use the source specs for comment scrolling, toolbar layout, Mermaid editing, selection deletion, HTML import structure preservation (`apps/node-services/tests/document-normalizer/document-html.test.ts`), literal CSV/TSV/XLSX table cells and search flattening (`apps/node-services/tests/document-normalizer/document-table-literals.test.ts`, `apps/teamhub/internal/document/search_text_test.go`), and descendant ID retention on block replacement (`packages/document-model/src/semantic.test.ts`).
 
 ## Agent file delivery
 

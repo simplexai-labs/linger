@@ -21,7 +21,7 @@ Executable synthetic fixtures, manifests, scorers, automated A/B runner (`run_ab
 
 ## Tier 0: Fast 0-LLM contract and latency gate
 
-Run locally on macOS, Windows, or Linux (with `LINGER_BENCH_STRICT=1` to fail on strict contract assertions; pass `LINGER_COMPUTER_CUA_PATH` or `LINGER_COMPUTER_TOOLS` on macOS/Windows for desktop checks, or set `LINGER_BENCH_BROWSER_ONLY=1` / `LINGER_BENCH_SKIP_DESKTOP=1` when checking browser paths only):
+Run locally on macOS, Windows, or Linux (with `LINGER_BENCH_STRICT=1` to fail on strict contract assertions; pass `LINGER_COMPUTER_CUA_PATH` or `LINGER_COMPUTER_TOOLS` on macOS/Windows for desktop checks, or set `LINGER_BENCH_BROWSER_ONLY=1` / `LINGER_BENCH_SKIP_DESKTOP=1` / `LINGER_BENCH_SKIP_BROWSER=1` / `LINGER_BENCH_FIRE_OPEN_URL=1` to scope legs):
 
 ```bash
 cd apps/computer/local-daemon
@@ -108,7 +108,7 @@ Four self-hosted, black-box-graded workflows distilled from frontier benchmarks 
 | `long-horizon-procurement-osworld2` | OSWorld 2.0                     | Collapsed budget accordion, 8-vendor compliance/lead-time/price filter, freight-inclusive max-quantity math, stale-quote recalculation, single PO submit |
 | `cross-surface-audit-waa`           | WindowsAgentArena & OSWorld     | Local workspace `file://` HTML ledger reconciled against a loopback web portal, mutating only the 2 discrepant rows without touching valid rows          |
 
-Run automated Linger vs Codex head-to-head A/B comparisons for any tier using `run_ab.py`:
+Run automated Linger vs Codex head-to-head A/B comparisons for any tier using `run_ab.py` (note: `run_ab.py` checks `codex` on `PATH` or `LINGER_BENCH_CODEX_BIN` during CLI startup even for `--help` or `--arm linger`):
 
 ```bash
 python3 apps/computer/benchmarks/ui-benchmark/run_ab.py \
@@ -124,6 +124,9 @@ Pass `--arm pi-local --llama-base http://127.0.0.1:18199/v1 --local-model Inklin
 Run de-hinted real application suites (`--chain component` or `--chain product` via TeamHub Room APIs) and aggregate V5 release gates across macOS, Windows 11, and Linux:
 
 ```bash
+# Harness self-test
+node --test apps/computer/benchmarks/real-app-eval/test_real_app_eval.mjs
+
 # Large-model Codex vs Linger A/B (gpt-6.2-sol @ low)
 LINGER_EVAL_OUT_DIR=/tmp/linger-cua-v5-eval \
   node apps/computer/benchmarks/real-app-eval/runners/run_ab.mjs \

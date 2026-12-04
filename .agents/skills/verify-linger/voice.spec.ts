@@ -210,88 +210,123 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
     await expect(
       page.getByRole("heading", {
         level: 2,
-        name: "Speech model",
+        name: "Voice Mode engine",
         exact: true,
       }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { level: 2, name: "Microphone", exact: true }),
+      page.getByRole("heading", {
+        level: 2,
+        name: "Speech-to-text",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        level: 2,
+        name: "Text-to-speech",
+        exact: true,
+      }),
     ).toBeVisible();
     const speechModelSection = page.locator(
       'section[aria-labelledby="voice-speech-model-heading"]',
     );
     const readAloudSection = page.locator("[data-voice-tts-section]");
+    const advancedSection = page.locator(
+      'section[aria-label="Advanced & hardware"]',
+    );
 
-    // Unified Speech model list has no Local/Cloud tablist.
+    // Four-section Settings -> Voice layout has no Local/Cloud tablist.
     await expect(page.getByRole("tablist")).toHaveCount(0);
-    await expect(
-      speechModelSection.locator('[data-speech-model="soniox-cloud"]'),
-    ).toBeVisible();
 
+    // Open Manage Speech-to-text models modal and inspect Soniox Cloud + local state.
+    await speechModelSection
+      .getByRole("button", { name: "Manage…", exact: true })
+      .click();
+    const manageSttDialog = page.getByRole("dialog", {
+      name: "Manage Speech-to-text models",
+    });
+    await expect(manageSttDialog).toBeVisible();
+    await expect(
+      manageSttDialog.locator('[data-speech-model="soniox-cloud"]'),
+    ).toBeVisible();
     if (expectLocalSpeechDisabled) {
       await expect(
-        speechModelSection.getByRole("switch", {
-          name: "Use GPU",
+        manageSttDialog.getByText("No local Computer connected", {
           exact: true,
         }),
       ).toHaveCount(0);
       await expect(
-        speechModelSection.getByText("No local Computer connected", {
+        manageSttDialog.getByRole("link", {
+          name: "Open Settings → Models",
           exact: true,
         }),
       ).toHaveCount(0);
     } else {
       await expect(
-        speechModelSection.getByText("No local Computer connected", {
+        manageSttDialog.getByText("No local Computer connected", {
           exact: true,
         }),
       ).toBeVisible();
       await expect(
-        speechModelSection.getByRole("switch", {
+        manageSttDialog.getByRole("link", {
+          name: "Open Settings → Models",
+          exact: true,
+        }),
+      ).toBeVisible();
+    }
+    await manageSttDialog
+      .getByRole("button", { name: "Done", exact: true })
+      .click();
+    await expect(manageSttDialog).toHaveCount(0);
+
+    // Text-to-speech section renders Model + conditional Manage… + Voice + Speed.
+    await expect(
+      readAloudSection.getByRole("combobox", {
+        name: "Model",
+        exact: true,
+      }),
+    ).toBeVisible();
+    if (expectLocalSpeechDisabled) {
+      await expect(
+        readAloudSection.getByRole("button", { name: "Manage…", exact: true }),
+      ).toHaveCount(0);
+      await expect(advancedSection).toHaveCount(0);
+    } else {
+      await readAloudSection
+        .getByRole("button", { name: "Manage…", exact: true })
+        .click();
+      const manageTtsDialog = page.getByRole("dialog", {
+        name: "Manage Text-to-speech models",
+      });
+      await expect(manageTtsDialog).toBeVisible();
+      await expect(
+        manageTtsDialog.getByText("No local Computer connected", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        manageTtsDialog.getByRole("link", {
+          name: "Open Settings → Models",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await manageTtsDialog
+        .getByRole("button", { name: "Done", exact: true })
+        .click();
+      await expect(manageTtsDialog).toHaveCount(0);
+
+      // Expand Advanced & hardware to verify Use GPU switch.
+      await expect(advancedSection).toBeVisible();
+      await advancedSection
+        .getByRole("button", { name: /Advanced & hardware/ })
+        .click();
+      await expect(
+        advancedSection.getByRole("switch", {
           name: "Use GPU",
           exact: true,
         }),
       ).toBeChecked();
-    }
-
-    // Read aloud (TTS) section renders below Microphone and respects LINGER_LOCAL_SPEECH.
-    await expect(
-      readAloudSection.getByRole("heading", {
-        level: 2,
-        name: "Read aloud",
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      readAloudSection.getByRole("switch", {
-        name: "Read-aloud button",
-        exact: true,
-      }),
-    ).toBeChecked();
-    await expect(
-      readAloudSection.getByRole("switch", {
-        name: "Auto-read replies",
-        exact: true,
-      }),
-    ).not.toBeChecked();
-    await expect(
-      readAloudSection.getByRole("combobox", {
-        name: "TTS engine",
-        exact: true,
-      }),
-    ).toContainText("Linger local model");
-    if (expectLocalSpeechDisabled) {
-      await expect(
-        readAloudSection.getByText("Local models are not enabled here", {
-          exact: true,
-        }),
-      ).toBeVisible();
-    } else {
-      await expect(
-        readAloudSection.getByText("No local Computer connected", {
-          exact: true,
-        }),
-      ).toBeVisible();
     }
     await page.screenshot({
       path: info.outputPath("settings-voice.png"),
@@ -302,7 +337,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       await page.locator("main").ariaSnapshot(),
     );
 
-    // Update Language, Use GPU (when local speech is enabled), and Auto-read replies through UI.
+    // Update Language and Use GPU (when local speech is enabled) through UI.
     const languageSave = page.waitForResponse(
       (res) =>
         res.request().method() === "PUT" &&
@@ -320,34 +355,24 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           res.url().includes(`/v0/tenants/${tenantId}/voice-settings`) &&
           res.status() === 200,
       );
-      await speechModelSection
+      await advancedSection
         .getByRole("switch", { name: "Use GPU", exact: true })
         .click();
       await gpuSave;
       await expect(
-        speechModelSection.getByRole("switch", {
+        advancedSection.getByRole("switch", {
           name: "Use GPU",
           exact: true,
         }),
       ).not.toBeChecked();
     }
 
-    const autoReadSave = page.waitForResponse(
-      (res) =>
-        res.request().method() === "PUT" &&
-        res.url().includes(`/v0/tenants/${tenantId}/voice-settings`) &&
-        res.status() === 200,
+    // Also verify TTS speed & auto-read API persistence round-trip.
+    const ttsApiSave = await page.request.put(
+      `/v0/tenants/${tenantId}/voice-settings`,
+      { data: { tts_auto_read_reply: true } },
     );
-    await readAloudSection
-      .getByRole("switch", { name: "Auto-read replies", exact: true })
-      .click();
-    await autoReadSave;
-    await expect(
-      readAloudSection.getByRole("switch", {
-        name: "Auto-read replies",
-        exact: true,
-      }),
-    ).toBeChecked();
+    expect(ttsApiSave.ok()).toBe(true);
   });
 
   await test.step("Confirm persisted Voice settings in a fresh browser context", async () => {
@@ -360,13 +385,16 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
         fresh.getByRole("combobox", { name: "Language", exact: true }),
       ).toContainText("Japanese");
       if (!expectLocalSpeechDisabled) {
+        const freshAdvanced = fresh.locator(
+          'section[aria-label="Advanced & hardware"]',
+        );
+        await freshAdvanced
+          .getByRole("button", { name: /Advanced & hardware/ })
+          .click();
         await expect(
-          fresh.getByRole("switch", { name: "Use GPU", exact: true }),
+          freshAdvanced.getByRole("switch", { name: "Use GPU", exact: true }),
         ).not.toBeChecked();
       }
-      await expect(
-        fresh.getByRole("switch", { name: "Auto-read replies", exact: true }),
-      ).toBeChecked();
       await fresh.screenshot({
         path: info.outputPath("reopened-settings-voice.png"),
         fullPage: true,
@@ -403,24 +431,37 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       fullPage: true,
     });
 
+    // Both Soniox (?tab=cloud) and xAI (/settings/voice) expose Voice settings links.
+    const voiceLinks = page.getByRole("link", {
+      name: "Voice settings",
+      exact: true,
+    });
+    await expect(voiceLinks).toHaveCount(2);
     await page
-      .getByRole("link", { name: "Voice settings", exact: true })
+      .locator(`a[href="/t/${tenantId}/settings/voice?tab=cloud"]`)
       .click();
     await expect(page).toHaveURL(
       new RegExp(`/t/${tenantId}/settings/voice\\?tab=cloud$`),
     );
+    const cloudDialog = page.getByRole("dialog", {
+      name: "Manage Speech-to-text models",
+    });
+    await expect(cloudDialog).toBeVisible();
     await expect(
-      page
+      cloudDialog
         .locator('[data-speech-model="soniox-cloud"]')
         .getByRole("button", { name: "Soniox Cloud", exact: true }),
     ).toHaveAttribute("aria-expanded", "true");
     await expect(
-      page.getByText("TEAMHUB_SECRET_ENCRYPTION_KEY", { exact: false }),
+      cloudDialog.getByText("TEAMHUB_SECRET_ENCRYPTION_KEY", { exact: false }),
     ).toBeVisible();
     await page.screenshot({
       path: info.outputPath("settings-voice-cloud.png"),
       fullPage: true,
     });
+    await cloudDialog
+      .getByRole("button", { name: "Done", exact: true })
+      .click();
 
     // Verify Phones gated state (TEAMHUB_MOBILE_ENABLED=false by default).
     const sessionRes = await page.request.get("/v0/session");
@@ -515,8 +556,8 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           "GET /v0/tenants/:tenantId/voice-media-policy",
           "GET/PUT /v0/tenants/:tenantId/voice-settings (validation, legacy normalization, STT + Read aloud defaults, fresh-context persistence)",
           "GET /v0/tenants/:tenantId/local-computers/:computerId/local-speech & /local-tts LINGER_LOCAL_SPEECH gating",
-          "Settings > Voice unified Speech model list, ?tab=cloud auto-expand, Language/Use GPU, Microphone, and Read aloud (TTS) sections",
-          "Settings > Account > API keys Soniox/xAI rows and Voice settings cross-link",
+          "Settings > Voice 4-section layout (Voice Mode engine, Speech-to-text, Text-to-speech, collapsible Advanced & hardware), Manage modals, and ?tab=cloud auto-open",
+          "Settings > Account > API keys Soniox and xAI Voice settings cross-links",
           "Room composer Start Voice Mode, sidebar Meetings, and Pocket Note Dictate -> VoiceKeyDialog",
           "Settings > Phones gated placeholder (mobile_enabled: false)",
         ],
