@@ -92,6 +92,15 @@ const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
 // connection on unknown properties.
 const serviceFeatureLocalModelsAdmissionV2 = "local_models_admission_v2"
 
+// serviceFeatureLocalModelsCatalogV2 in runner.welcome's service_features says
+// the Agent Service accepts the localmodels presentation metadata on
+// LocalModel rows (fits_now, group_id, display_name, suitability_rank,
+// best_for_host, quant_method, bits_per_weight, quant_fidelity,
+// engine_display_name, offload_mode, recommendation_reasons,
+// baseline_comparison, quality_score, estimated_tokens_per_second). Older
+// services close the connection on unknown LocalModel properties.
+const serviceFeatureLocalModelsCatalogV2 = "local_models_catalog_v2"
+
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
 // says the Agent Service accepts pre-run.started status.changed events carrying
 // stage loading_local_model while EnsureLoaded wakes a standby model.
@@ -225,6 +234,26 @@ type localModelPiProfileProvider interface {
 	ManagedPiDirFor(piModel string) string
 }
 
+type localModelNativeSchemaProvider interface {
+	SupportsNativeJSONSchema(piModel string) bool
+}
+
+// piSupportsNativeJSONSchema reports whether runtimeType and model target a
+// managed local llama.cpp model that supports GBNF response_format json_schema.
+func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
+	if runtimeType != "pi" || model == "" {
+		return false
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		return false
+	}
+	if schemaProvider, ok := d.localModels.(localModelNativeSchemaProvider); ok {
+		return schemaProvider.SupportsNativeJSONSchema(normalized)
+	}
+	return false
+}
+
 // managedPiDirForModel returns the managed Pi profile directory and normalized
 // selector when runtimeType is "pi" and model names a configured BYOK model
 // (`localmodels-byok/*`, owned by ModelSource even without the localmodels kit)
@@ -272,13 +301,93 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	spec.Environment = env
 }
 
-// refreshLocalModels reports the library on a newly welcomed connection.
-func (d *Daemon) refreshLocalModels(ctx context.Context) {
-	if d.localModels == nil {
+// defaultWelcomeRefreshStagger spaces out sequential cold Python catalog
+// refreshes on Gateway welcome so library, speech, and TTS never compete on
+// CPU and disk simultaneously.
+const defaultWelcomeRefreshStagger = 250 * time.Millisecond
+
+type localModelsWelcomeBootstrapper interface {
+	BootstrapDiskFastPath(ctx context.Context)
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+type localSpeechWelcomeBootstrapper interface {
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+type localTtsWelcomeBootstrapper interface {
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+// bootstrapLocalCapabilities publishes fresh cached snapshots immediately
+// without spawning Python, ensures already-loaded local models are synced to
+// Pi from on-disk records, and runs any remaining full catalog refreshes
+// sequentially and staggered in one background goroutine instead of a 3-way
+// parallel Python startup burst.
+func (d *Daemon) bootstrapLocalCapabilities(ctx context.Context, localModels, localVoiceAsr, localVoiceTts bool) {
+	if (!localModels || d.localModels == nil) &&
+		(!localVoiceAsr || d.localSpeech == nil) &&
+		(!localVoiceTts || d.localTts == nil) {
 		return
 	}
-	// Reading the library runs the tool; the connection must not wait.
-	go d.localModels.Refresh(ctx)
+	d.welcomeBootstrapMu.Lock()
+	if d.welcomeBootstrapCancel != nil {
+		d.welcomeBootstrapCancel()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	d.welcomeBootstrapCancel = cancel
+	stagger := d.welcomeRefreshStagger
+	d.welcomeBootstrapMu.Unlock()
+
+	go func() {
+		defer cancel()
+		var pending []func(context.Context)
+
+		if localModels && d.localModels != nil {
+			if fast, ok := d.localModels.(localModelsWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					fast.BootstrapDiskFastPath(runCtx)
+					pending = append(pending, func(c context.Context) { d.localModels.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localModels.Refresh(c) })
+			}
+		}
+		if localVoiceAsr && d.localSpeech != nil {
+			if fast, ok := d.localSpeech.(localSpeechWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					pending = append(pending, func(c context.Context) { d.localSpeech.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localSpeech.Refresh(c) })
+			}
+		}
+		if localVoiceTts && d.localTts != nil {
+			if fast, ok := d.localTts.(localTtsWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					pending = append(pending, func(c context.Context) { d.localTts.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localTts.Refresh(c) })
+			}
+		}
+
+		for i, refresh := range pending {
+			if i > 0 && stagger > 0 {
+				timer := time.NewTimer(stagger)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			if runCtx.Err() != nil {
+				return
+			}
+			refresh(runCtx)
+		}
+	}()
 }
 
 // PublishLocalModels sends one runner.local_models snapshot on the live
@@ -310,6 +419,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	if !d.localModelsAdmissionV2.Load() {
 		snapshot = stripLocalModelsAdmissionV2(snapshot)
+	}
+	if !d.localModelsCatalogV2.Load() {
+		snapshot = stripLocalModelsCatalogV2(snapshot)
 	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
@@ -570,6 +682,35 @@ func stripLocalModelsAdmissionV2(snapshot wire.LocalModelsSnapshot) wire.LocalMo
 			copied.CanForce = nil
 			model.Error = &copied
 		}
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+// stripLocalModelsCatalogV2 omits the localmodels presentation metadata when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsCatalogV2.
+func stripLocalModelsCatalogV2(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.FitsNow = nil
+		model.GroupID = ""
+		model.DisplayName = ""
+		model.SuitabilityRank = nil
+		model.BestForHost = nil
+		model.QuantMethod = ""
+		model.BitsPerWeight = nil
+		model.QuantFidelity = ""
+		model.EngineDisplayName = ""
+		model.OffloadMode = ""
+		model.RecommendationReasons = nil
+		model.BaselineComparison = nil
+		model.QualityScore = nil
+		model.EstimatedTokensPerSecond = nil
 		models[i] = model
 	}
 	snapshot.Models = models

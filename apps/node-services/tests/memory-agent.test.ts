@@ -339,10 +339,14 @@ describe("runAgentTask", () => {
   });
 
   it("sends each step once with its cap in a session of its own", async () => {
-    const call = vi.fn().mockResolvedValue({
-      output: { actions: [{ tool: "finish", summary: "ok" }] },
+    const replies = [
+      { actions: [{ tool: "read", arguments: { source: "s1" } }] },
+      { actions: [{ tool: "finish", summary: "ok" }] },
+    ];
+    const call = vi.fn(async (_request: ModelChainCallRequest) => ({
+      output: replies.shift()!,
       model: "test",
-    });
+    }));
     const result = await runAgentTask({
       model: stubChain({ call }),
       step: "test",
@@ -351,12 +355,20 @@ describe("runAgentTask", () => {
       environment: environment(),
     });
     expect(result.finished).toBe(true);
-    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls[0]![0]).toMatchObject({
       step: "test/1",
       maxOutputChars: 24_000,
       sessionKey: expect.stringMatching(/\/1$/u),
     });
+    expect(call.mock.calls[1]![0]).toMatchObject({
+      step: "test/2",
+      maxOutputChars: 24_000,
+      sessionKey: expect.stringMatching(/\/2$/u),
+    });
+    expect(call.mock.calls[0]![0].sessionKey?.slice(0, -2)).toBe(
+      call.mock.calls[1]![0].sessionKey?.slice(0, -2),
+    );
   });
 
   it("passes a step's failure past its kind's attempts to the caller", async () => {

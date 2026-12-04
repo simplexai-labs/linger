@@ -11470,6 +11470,132 @@ describe("LocalServerModule setup sources", () => {
         { ...row, sourceOrg: 7 },
       ]).map((option) => option.sourceOrg),
     ).toEqual(["inclusionai", undefined, undefined, undefined]);
+    expect(
+      setupModelOptions([
+        {
+          ...row,
+          engine: "llama.cpp",
+          engineLabel: "llama.cpp b12588 · Metal",
+        },
+        {
+          ...row,
+          engine: "polystrata",
+          engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+        },
+        { ...row, engine: "future", engineLabel: "x".repeat(121) },
+      ]).map((option) => ({
+        engine: option.engine,
+        engineLabel: option.engineLabel,
+      })),
+    ).toEqual([
+      { engine: "llama.cpp", engineLabel: "llama.cpp b12588 · Metal" },
+      {
+        engine: "polystrata",
+        engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+      },
+      { engine: undefined, engineLabel: undefined },
+    ]);
+  });
+
+  it("keeps colon-less models whose quant is empty while rejecting invalid quant values", () => {
+    const base = {
+      library: "Whisper-Large-v3",
+      name: "Whisper Large v3",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    };
+    expect(
+      setupModelOptions([
+        { ...base, quant: "" },
+        { ...base, quant: "q".repeat(61) },
+        { ...base, quant: 42 },
+      ]),
+    ).toEqual([
+      {
+        library: "Whisper-Large-v3",
+        name: "Whisper Large v3",
+        quant: "",
+        downloadBytes: 1,
+        memoryBytes: 1,
+        fits: true,
+      },
+    ]);
+  });
+
+  it("preserves engine, hybrid RAM, context, and catalog v2 metadata while dropping unknown enums", () => {
+    const [valid, sanitized] = setupModelOptions([
+      {
+        library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        displayName: "Inkling 2 Mini",
+        groupId: "inkling-2-mini",
+        quant: "GSQ-RCO-IQ3_S",
+        engine: "polystrata",
+        engineLabel: "PolyStrata 0.2.20-poly.9 · CUDA",
+        engineDisplayName: "PolyStrata",
+        hostRamBytes: 1_288_490_188,
+        contextTokens: 131_072,
+        fit: "gpu",
+        offloadMode: "hybrid_gpu_ram",
+        suitabilityRank: 1,
+        bestForHost: true,
+        quantMethod: "gsq_rco",
+        bitsPerWeight: 3.5,
+        quantFidelity: "high_fidelity_compact",
+        recommendationReasons: [
+          "polystrata_engine",
+          "smaller_footprint",
+          "unknown_future_code",
+        ],
+        baselineComparison: {
+          referenceQuant: "UD-Q4_K_XL",
+          downloadSavedBytes: 6_206_228_070,
+          memorySavedBytes: 5_476_083_302,
+          contextDeltaTokens: 0,
+        },
+        downloadBytes: 11_424_613_007,
+        memoryBytes: 9_556_302_233,
+        fits: true,
+      },
+      {
+        library: "other:Q4_K_M",
+        name: "Other",
+        groupId: "../bad",
+        quant: "Q4_K_M",
+        engine: "future-engine",
+        quantFidelity: "invented_tier",
+        downloadBytes: 1,
+        memoryBytes: 1,
+        fits: true,
+      },
+    ]);
+    expect(valid).toMatchObject({
+      displayName: "Inkling 2 Mini",
+      groupId: "inkling-2-mini",
+      engine: "polystrata",
+      engineLabel: "PolyStrata 0.2.20-poly.9 · CUDA",
+      engineDisplayName: "PolyStrata",
+      hostRamBytes: 1_288_490_188,
+      contextTokens: 131_072,
+      fit: "gpu",
+      offloadMode: "hybrid_gpu_ram",
+      suitabilityRank: 1,
+      bestForHost: true,
+      quantMethod: "gsq_rco",
+      bitsPerWeight: 3.5,
+      quantFidelity: "high_fidelity_compact",
+      recommendationReasons: ["polystrata_engine", "smaller_footprint"],
+      baselineComparison: {
+        referenceQuant: "UD-Q4_K_XL",
+        downloadSavedBytes: 6_206_228_070,
+        memorySavedBytes: 5_476_083_302,
+        contextDeltaTokens: 0,
+      },
+    });
+    expect(sanitized?.groupId).toBeUndefined();
+    expect(sanitized?.engine).toBeUndefined();
+    expect(sanitized?.quantFidelity).toBeUndefined();
   });
 
   it("lists the kit's models, prices a pick and installs exactly that model", async () => {

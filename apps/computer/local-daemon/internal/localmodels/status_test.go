@@ -140,6 +140,85 @@ func TestMapStatusKeepsAndSanitizesEngineMetadata(t *testing.T) {
 	}
 }
 
+func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	rows := document["models"].([]any)
+	first := rows[0].(map[string]any)
+	first["fits_now"] = true
+	first["group_id"] = "inkling-2-mini"
+	first["display_name"] = "Inkling 2 Mini"
+	first["suitability_rank"] = 1
+	first["best_for_host"] = true
+	first["quant_method"] = "gsq_rco"
+	first["bits_per_weight"] = 3.5
+	first["quant_fidelity"] = "high_fidelity_compact"
+	first["engine_display_name"] = "PolyStrata"
+	first["offload_mode"] = "gpu_resident"
+	first["recommendation_reasons"] = []any{"best_quality_for_hardware", "future_reason", "polystrata_engine", "polystrata_engine"}
+	first["baseline_comparison"] = map[string]any{
+		"reference_quant": "UD-Q4_K_XL", "download_saved_bytes": 6206228070,
+		"memory_saved_bytes": 5476083302, "context_delta_tokens": -1024,
+	}
+	first["quality_score"] = 53
+	first["estimated_tokens_per_second"] = 95.0
+
+	// Malformed or newer values drop the field, never the snapshot.
+	second := rows[1].(map[string]any)
+	second["fits_now"] = "yes"
+	second["group_id"] = "Not A Slug"
+	second["suitability_rank"] = 0
+	second["best_for_host"] = 1
+	second["quant_method"] = "future_method"
+	second["bits_per_weight"] = "3.5"
+	second["quant_fidelity"] = "future_tier"
+	second["engine_display_name"] = "FutureEngine"
+	second["offload_mode"] = 7
+	second["recommendation_reasons"] = []any{"future_reason"}
+	second["baseline_comparison"] = map[string]any{"reference_quant": "UD-Q4_K_XL", "download_saved_bytes": -1}
+	second["quality_score"] = nil
+	second["estimated_tokens_per_second"] = nil
+
+	encoded, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := mapStatus(encoded, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m0 := snapshot.Models[0]
+	if m0.FitsNow == nil || !*m0.FitsNow || m0.GroupID != "inkling-2-mini" || m0.DisplayName != "Inkling 2 Mini" ||
+		m0.SuitabilityRank == nil || *m0.SuitabilityRank != 1 || m0.BestForHost == nil || !*m0.BestForHost ||
+		m0.QuantMethod != "gsq_rco" || m0.BitsPerWeight == nil || *m0.BitsPerWeight != 3.5 ||
+		m0.QuantFidelity != "high_fidelity_compact" || m0.EngineDisplayName != "PolyStrata" ||
+		m0.OffloadMode != "gpu_resident" || m0.QualityScore == nil || *m0.QualityScore != 53 ||
+		m0.EstimatedTokensPerSecond == nil || *m0.EstimatedTokensPerSecond != 95 {
+		t.Fatalf("model 0 catalog metadata = %+v", m0)
+	}
+	if !slices.Equal(m0.RecommendationReasons, []string{"best_quality_for_hardware", "polystrata_engine"}) {
+		t.Fatalf("model 0 reasons = %v", m0.RecommendationReasons)
+	}
+	if !reflect.DeepEqual(m0.BaselineComparison, &wire.LocalModelBaselineComparison{
+		ReferenceQuant: "UD-Q4_K_XL", DownloadSavedBytes: 6206228070, MemorySavedBytes: 5476083302, ContextDeltaTokens: -1024,
+	}) {
+		t.Fatalf("model 0 baseline = %+v", m0.BaselineComparison)
+	}
+	m1 := snapshot.Models[1]
+	if m1.FitsNow != nil || m1.GroupID != "" || m1.SuitabilityRank != nil || m1.BestForHost != nil ||
+		m1.QuantMethod != "" || m1.BitsPerWeight != nil || m1.QuantFidelity != "" || m1.EngineDisplayName != "" ||
+		m1.OffloadMode != "" || m1.RecommendationReasons != nil || m1.BaselineComparison != nil ||
+		m1.QualityScore != nil || m1.EstimatedTokensPerSecond != nil {
+		t.Fatalf("model 1 sanitized catalog metadata = %+v", m1)
+	}
+}
+
 func TestMapStatusPreservesExternalHolders(t *testing.T) {
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
@@ -439,5 +518,116 @@ func TestMapStatusPreservesAndSanitizesElasticAdmissionFields(t *testing.T) {
 	cause := event.cause()
 	if cause == nil || cause.ShortfallBytes == nil || *cause.ShortfallBytes != 3000 || cause.CanForce == nil || !*cause.CanForce {
 		t.Fatalf("cause = %+v", cause)
+	}
+}
+
+func TestMapStatusMacOSUnifiedDualEngine(t *testing.T) {
+	payload := `{
+		"schema": "localmodels.library-status/v1",
+		"tool_version": "0.1.0.dev104",
+		"observed_at": "2026-12-02T12:00:00Z",
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os_label": "macOS 15.4 · Apple M4 Max",
+			"engine_label": "llama.cpp b12588 · Metal + PolyStrata 0.2.20-poly.9 · Metal",
+			"ram_total_bytes": 68719476736,
+			"gpus": []
+		},
+		"pools": [
+			{
+				"id": "unified",
+				"kind": "unified",
+				"total_bytes": 51539607552,
+				"used_bytes": 26164568756,
+				"holders": [
+					{"kind": "model", "id": "inkling-2-mini-q4-poly:UD-Q4_K_XL", "name": "Inkling 2 Mini (UD-Q4_K_XL)", "bytes": 26164568756}
+				]
+			}
+		],
+		"models": [
+			{
+				"id": "inkling-2-mini:UD-Q4_K_M",
+				"name": "Inkling 2 Mini (UD-Q4_K_M)",
+				"quant": "UD-Q4_K_M",
+				"state": "idle",
+				"engine": "llama.cpp",
+				"engine_label": "llama.cpp b12588 · Metal",
+				"fit": "unified",
+				"pool": "unified",
+				"recommended": true,
+				"download_bytes": 17252349088,
+				"memory_bytes": 26164568756,
+				"minimum_memory_bytes": 19847946932,
+				"context_tokens": 204800,
+				"vision": true,
+				"capabilities": ["vision", "coding"],
+				"pi_model": "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+				"source_url": "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF",
+				"availability": {"downloadable": true}
+			},
+			{
+				"id": "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+				"name": "Inkling 2 Mini (UD-Q4_K_XL)",
+				"quant": "UD-Q4_K_XL",
+				"state": "loaded",
+				"engine": "polystrata",
+				"engine_label": "PolyStrata 0.2.20-poly.9 · Metal",
+				"fit": "unified",
+				"pool": "unified",
+				"concurrency": 1,
+				"download_bytes": 18100000000,
+				"memory_bytes": 26164568756,
+				"minimum_memory_bytes": 19847946932,
+				"context_tokens": 204800,
+				"vision": true,
+				"capabilities": ["vision", "coding"],
+				"pi_model": "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+				"endpoint": {
+					"base_url": "http://127.0.0.1:18201/v1",
+					"gateway_model": "Inkling-2-Mini"
+				},
+				"pi_spec": {
+					"provider": "localmodels-lib-inkling-2-mini-q4-poly",
+					"model": "Inkling-2-Mini",
+					"pi_model": "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+					"name": "Inkling 2 Mini (UD-Q4_K_XL)",
+					"api": "openai-completions",
+					"base_url": "http://127.0.0.1:18201/v1",
+					"context_tokens": 204800,
+					"vision": true,
+					"efforts": ["low", "medium", "high"],
+					"default_effort": "medium"
+				},
+				"source_url": "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF",
+				"availability": {"downloadable": true}
+			}
+		]
+	}`
+
+	snapshot, specs, err := mapStatusWithSpecs([]byte(payload), time.Now())
+	if err != nil {
+		t.Fatalf("mapStatusWithSpecs: %v", err)
+	}
+	if snapshot.Host == nil || snapshot.Host.Platform != "darwin" || snapshot.Host.Arch != "arm64" {
+		t.Fatalf("host = %+v", snapshot.Host)
+	}
+	if len(snapshot.Pools) != 1 || snapshot.Pools[0].ID != "unified" || snapshot.Pools[0].Kind != "unified" {
+		t.Fatalf("pools = %+v", snapshot.Pools)
+	}
+	llama := modelState(snapshot, "inkling-2-mini:UD-Q4_K_M")
+	if llama == nil || llama.Engine != "llama.cpp" || llama.Fit != "unified" || llama.Pool != "unified" || !llama.Recommended || llama.HostRamBytes != nil {
+		t.Fatalf("llama model = %+v", llama)
+	}
+	poly := modelState(snapshot, "inkling-2-mini-q4-poly:UD-Q4_K_XL")
+	if poly == nil || poly.Engine != "polystrata" || poly.EngineLabel != "PolyStrata 0.2.20-poly.9 · Metal" ||
+		poly.Fit != "unified" || poly.Pool != "unified" || poly.HostRamBytes != nil ||
+		poly.Concurrency == nil || *poly.Concurrency != 1 ||
+		poly.Endpoint == nil || poly.Endpoint.BaseURL != "http://127.0.0.1:18201/v1" {
+		t.Fatalf("polystrata model = %+v", poly)
+	}
+	if len(specs) != 1 || specs[0].Provider != "localmodels-lib-inkling-2-mini-q4-poly" ||
+		specs[0].PiModel != "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini" || !specs[0].Vision {
+		t.Fatalf("polystrata pi_specs = %+v", specs)
 	}
 }

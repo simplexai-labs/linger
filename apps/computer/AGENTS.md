@@ -30,8 +30,13 @@
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
   A download or load is answered once the kit prints its first line; one that
-  misses the answer deadline keeps running and is still supervised, so its
-  progress snapshots are published. `SpeechLibrary` serializes `load`, `unload`,
+  misses the answer deadline keeps running and is still supervised by tailing
+  its JSONL event file directly into the cached snapshot (throttled updates
+  with zero mid-flight `status` polls, followed by one final reconciliation
+  `Refresh` on process exit). `Tool` invocations also propagate
+  `SIMPLEX_REGION` (explicit override, fresh `<home>/runtime/region.json`, or
+  `"auto"`) and `SIMPLEX_REGION_FILE` so Daemon downloads match the installer's
+  resolved mirror region. `SpeechLibrary` serializes `load`, `unload`,
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn
@@ -96,11 +101,18 @@
   launcher Desktop ships as `dist/teamhub-cli/teamhub.exe`; it runs `teamhub.js`
   on the Desktop bundled Node (or `Linger.exe` with `ELECTRON_RUN_AS_NODE=1`,
   falling back to `LINGER_NODE` or `node` on `PATH` from source) inside a
-  kill-on-close Job Object without routing arguments through `cmd.exe`. The
+  kill-on-close Job Object without routing arguments through `cmd.exe`. Both
+  `cmd/linger-computer-launcher` and `cmd/linger-teamhub-launcher` also expose
+  an internal `--linger-internal-protect-windows-dirs` mode (stdin/stdout JSON
+  protocol `linger-win-private-v1`) that delegates directly to
+  `internal/platform/privatefs.ValidateOrRepair` so `apps/teamhub-cli` can
+  protect Windows private directories without spawning PowerShell. The
   Daemon's Windows-only `platform` subcommand (including persistent NDJSON
   `platform --worker` mode) serves the Windows installer helper (owner-only
   files, `validate-private-path`, `process-snapshot`, process identity, and
-  owned-process cleanup); its Windows-only `apply-windows-update <config-json>`
+  owned-process cleanup) and `apps/teamhub-cli`'s secondary `validate-private-path`
+  fallback when `LINGER_COMPUTER_DAEMON` is configured; its Windows-only
+  `apply-windows-update <config-json>`
   subcommand (`internal/platform/winupdate`) serves Desktop background
   self-updates by moving its cwd to the config file's folder (Windows
   refuses to rename a directory that is any process's cwd), waiting for the
@@ -136,10 +148,16 @@
 - Background model calls (`execute` `model_invoke`) follow the same model as
   Agent Runs when the Agent Service supplies `model` (Computer `0.62.0` or
   later), passing it explicitly to Codex (`-m` / `--config model=...`), Claude
-  (`--model`), Pi (`--model`), and Antigravity (Computer `0.67.0` or later,
-  via isolated `agy acp` `session/set_config_option`), normalizing reasoning
-  effort against that model, and calling `ensureLocalModel` for Pi library
-  models on demand.
+  (`--model`), Pi (`--model`, keeping `--system-prompt` purely static, injecting
+  `response_format: json_schema` via `before_provider_request` for managed local
+  `llama.cpp` models, and appending the schema at the end of the user prompt for
+  BYOK and `PolyStrata`), and Antigravity (isolated headless `agy`
+  `--input-format text|stream-json --output-format stream-json` with native
+  `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
+  `finish`, and resident `AntigravityModelSessions` reuse for `SessionKey`-scoped
+  structured calls), normalizing reasoning effort against that model, sharing a
+  stable empty working directory across non-workspace calls, and calling
+  `ensureLocalModel` for Pi library models on demand.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

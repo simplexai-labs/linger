@@ -2,21 +2,58 @@ package native
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"path/filepath"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
+
+//go:embed pi_structured_output.mjs
+var piStructuredOutputExtensionSource []byte
+
+// WritePiStructuredOutputExtension writes schema.json and the embedded minimal
+// before_provider_request extension into scratchDir and returns the extension
+// path to pass to `pi --extension`.
+func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage) (string, error) {
+	if err := privatefs.EnsureDir(scratchDir); err != nil {
+		return "", err
+	}
+	schemaPath := filepath.Join(scratchDir, "schema.json")
+	if err := privatefs.WriteFile(schemaPath, schema, true); err != nil {
+		return "", err
+	}
+	extPath := filepath.Join(scratchDir, "pi_structured_output.mjs")
+	if err := privatefs.WriteFile(extPath, piStructuredOutputExtensionSource, true); err != nil {
+		return "", err
+	}
+	return extPath, nil
+}
 
 // InvokePiModel runs a single tool-free RPC turn on Pi, using model when
 // specified (or Pi's default model when omitted), with the same Pi profile
-// and event handling as managed execution but no persistent session. It
-// returns the model Pi ran.
-func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, model, prompt, effort string) (Outcome, string, error) {
+// and event handling as managed execution but no persistent session. scratchDir
+// isolates per-call residency tracking when callers share an empty working
+// directory. It returns the model Pi ran.
+func InvokePiModel(ctx context.Context, profile Profile, dir, scratchDir, instructionsFile, model, prompt, effort string) (Outcome, string, error) {
+	return InvokePiModelWithExtension(ctx, profile, dir, scratchDir, instructionsFile, "", model, prompt, effort)
+}
+
+// InvokePiModelWithExtension runs a single tool-free RPC turn on Pi and
+// optionally loads extensionFile (used to inject native response_format
+// json_schema for managed local llama.cpp models).
+func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scratchDir, instructionsFile, extensionFile, model, prompt, effort string) (outcome Outcome, reportedModel string, err error) {
 	thinking, err := piThinkingLevel(effort)
 	if err != nil {
 		return Outcome{}, "", err
 	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)
+	if extensionFile != "" {
+		args = append(args, "--extension", extensionFile)
+	}
 	if model != "" && model != piDefaultModel {
 		args = append(args, "--model", model)
 	}
@@ -24,23 +61,48 @@ func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, 
 		args = append(args, "--thinking", thinking)
 	}
 	profile.Logger = slog.Default()
+	env := profile.Env
+	if extensionFile != "" && profile.ManagedMCPExtension != "" {
+		env = maps.Clone(profile.Env)
+		if env == nil {
+			env = make(map[string]string, 2)
+		}
+		piExtensionNodePath(env, profile.ManagedMCPExtension)
+	}
 	procCtx, stop := context.WithCancel(context.Background())
 	defer stop()
-	cmd := ownedCommand(procCtx, profileInvocation(profile.Program, nil, profile.Env), args...)
+	var releaseTemp func() error
+	if profile.RetainProcessTemp != nil {
+		var retainErr error
+		if releaseTemp, retainErr = profile.RetainProcessTemp(); retainErr != nil {
+			return Outcome{}, "", retainErr
+		}
+	}
+	cmd := ownedCommand(procCtx, profileInvocation(profile.Program, nil, env), args...)
 	cmd.Dir, cmd.WaitDelay = dir, piChildPipeDrain
 	proc, err := piLaunch(profile, cmd)
 	if err != nil {
+		if releaseTemp != nil {
+			_ = releaseTemp()
+		}
 		return Outcome{}, "", err
 	}
-	proc.sessionDir, proc.cancel = dir, stop
-	proc.res.bind(dir, profile)
+	residencyKey := scratchDir
+	if residencyKey == "" {
+		residencyKey = dir
+	}
+	proc.sessionDir, proc.cancel, proc.releaseTemp = residencyKey, stop, releaseTemp
+	proc.res.bind(residencyKey, profile)
 	proc.run()
 	defer func() {
-		if proc.stop() {
+		confirmed := proc.stop()
+		if confirmed {
 			piResidents.forget(proc)
 		} else {
 			piResidents.hold(proc)
 		}
+		outcome.ExitConfirmed = confirmed
+		outcome.ExitUnconfirmed = !confirmed
 	}()
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, piStartupBudget)
@@ -57,7 +119,7 @@ func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, 
 		}
 	}
 	cancelProbe()
-	reportedModel := piQualifiedModel(catalog.Model.Provider, catalog.Model.ID)
+	reportedModel = piQualifiedModel(catalog.Model.Provider, catalog.Model.ID)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)

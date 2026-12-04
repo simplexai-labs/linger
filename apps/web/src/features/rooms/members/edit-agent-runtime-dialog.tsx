@@ -46,9 +46,10 @@ import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
   ChoiceLabel,
   ComputerStatus,
-  ModelStandbyBadge,
+  hasMultipleLocalPiEngines,
+  LocalPiModelChoice,
+  localPiModelMap,
   SettingSelect,
-  standbyPiModelIds,
   StatusDot,
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
@@ -120,10 +121,11 @@ export function EditAgentRuntimeDialog({
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
-  const standbyModels =
+  const localPiModels =
     selection.runtimeType === "pi"
-      ? standbyPiModelIds(localModels.data)
+      ? localPiModelMap(localModels.data)
       : undefined;
+  const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
   const unavailableModelLabel =
     (localModels.data?.available
       ? localModels.data.models.find(
@@ -300,19 +302,16 @@ export function EditAgentRuntimeDialog({
               </SelectItem>
             ) : null}
             {selection.modelOptions.map((item) => {
-              const isStandby = Boolean(
-                standbyModels?.has(normalizeLocalPiModel(item.id)),
+              const localModel = localPiModels?.get(
+                normalizeLocalPiModel(item.id),
               );
               return (
                 <SelectItem key={item.id} value={item.id}>
-                  {isStandby ? (
-                    <ChoiceLabel
-                      name={item.label}
-                      status={<ModelStandbyBadge />}
-                    />
-                  ) : (
-                    item.label
-                  )}
+                  <LocalPiModelChoice
+                    label={item.label}
+                    localModel={localModel}
+                    showStandardEngine={showStandardEngine}
+                  />
                 </SelectItem>
               );
             })}

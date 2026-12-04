@@ -73,28 +73,49 @@ build:assets` to check the initial JS budget.
   focus-triggered rechecks, preserves unsaved BYOK edits across tab switches on
   the same Computer (with an API key reveal toggle and a route-leave
   confirmation dialog via `useBlocker`), groups sibling quantizations of
-  the same logical model (via structured `source_url`) into a single card with
-  a clean base title and right-aligned quantization pill (interactive pill
-  switcher for multiple versions, matching static pill for a single version)
-  while keeping any extra active on-computer variants visible, splits the list
+  the same logical model (preferring `localmodels`'s structured `group_id` and
+  falling back to `source_url`) into a single card with
+  a clean base title (`display_name` when reported), a structured
+  `quant_fidelity` badge, a `baseline_comparison` savings cue, an accented
+  `PolyStrata` engine pill with keyboard-focusable hover detail, a 1-line
+  spotlight recommendation strip (`recommendation_reasons` + `quant_fidelity` +
+  savings), a softer `Recommended · Loaded` badge when `best_for_host` stays
+  true post-load, and a right-aligned quantization pill (interactive pill
+  switcher grouping engine buckets by each engine's top-ranked variant on the
+  host and marking only the bucket with an available `best_for_host` /
+  `recommended` build as `{engine} · Recommended` when multiple engines exist,
+  or a matching static pill for a single version)
+  while ordering variants by host `suitability_rank` / `best_for_host` and
+  keeping any extra active on-computer variants visible; `localSwitchTargets`
+  likewise prefers `loaded -> best_for_host/recommended -> suitability_rank ->
+PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
+  quantization bits, `offload_mode`, and pre-download estimated speed, the Room
+  composer pill displays `display_name` with a full runtime tooltip, and Pi
+  model pickers (`EditAgentRuntimeDialog`, `QuickCreateLocalAgentDialog`) show
+  compact quant + engine pills and loaded/standby indicators; splits the list
   into `On this computer`, `Available to download`, and a collapsible
   unavailable/needs-more-memory disclosure (auto-expanded when nothing fits),
   renders tinted family icon tiles, download + memory/VRAM (and hybrid
-  VRAM + RAM for PolyStrata) footprints on available and loaded rows,
+  VRAM + RAM for non-unified PolyStrata) footprints on available and loaded rows,
   explicit VRAM vs RAM shortfall copy (`memory_kind`), Agent usage counts,
   structured engine pills (`PolyStrata` / `llama.cpp` / `Strata`, hiding
   redundant `llama.cpp` pills on single-engine hosts while keeping multi-engine
-  version switcher pills compact when quantizations are distinct),
+  version switcher pills compact when quantizations are distinct and carrying
+  engine pills into `Make room`, `Unload`, and `Remove` dialogs as well as
+  multi-engine Room Pi model pickers),
   capability/parameter/context badges (never matched against
   `name` or `description`), state-distinct cards (`loaded`, `recommended`,
   `failed` with short failure reasons and direct `Remove` for damaged/missing
   files, `unavailable`), download speed/ETA, live direct-Pi `Connection`
   readiness, and top diagnostic callouts with a two-column model-card facts
-  grid (including `Engine`, `Concurrency`, and hybrid `System memory`) from
+  grid (including `Engine` with unified-memory Apple Silicon Metal hints,
+  `Concurrency`, and hybrid `System memory` only for non-unified fits) from
   structured `LocalModel` fields in `local-models-rules.ts`, resolves
   Sponsor-owned Agent eligibility and `Pi` runtime switch payloads in
   `local-model-agents.ts` (`Use with <Another Me>`, `Open chat`,
-  `Switch Agent…` in `Used by`, and `Make room` automatic Agent handoff once
+  `Switch Agent…` in `Used by`, `Switch` on an idle model opening `Make room`
+  when memory is full and switching the model source once loaded, and `Make room`
+  automatic Agent handoff once
   the replacement model loads when `Pi` is ready), and maps every code and enum
   label to English in `local-models-copy.ts`. Without `?computer=` the page
   reopens the last owned Computer chosen in this browser

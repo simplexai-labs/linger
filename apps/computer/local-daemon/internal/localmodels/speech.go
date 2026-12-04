@@ -171,16 +171,17 @@ type SpeechLibrary struct {
 	stop             context.CancelFunc
 
 	refreshMu sync.Mutex
-	publishMu sync.Mutex
 	startMu   sync.Mutex
 	probeMu   sync.Mutex
 	wg        sync.WaitGroup
+	publisher sidecarProgressPublisher[wire.LocalSpeechSnapshot]
 
 	mu                sync.Mutex
 	closed            bool
 	polling           bool
-	jobs              map[string]struct{}
+	jobs              map[string]int
 	current           *wire.LocalSpeechSnapshot
+	lastRefreshAt     time.Time
 	speechSupport     speechSupportState
 	probedToolVersion string
 	sidecarBaseURL    string
@@ -253,7 +254,7 @@ func NewSpeech(options SpeechOptions) *SpeechLibrary {
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
-		jobs:             make(map[string]struct{}),
+		jobs:             make(map[string]int),
 	}
 	if s.progressInterval <= 0 {
 		s.progressInterval = defaultProgressInterval
@@ -278,8 +279,11 @@ func (s *SpeechLibrary) Close() {
 	s.stop()
 	s.mu.Lock()
 	s.closed = true
+	s.publisher.stopTimerLocked()
 	s.mu.Unlock()
 	s.wg.Wait()
+	// Wait for any in-flight publish callback started by a timer right before Close.
+	s.publisher.waitPendingPublish()
 }
 
 func (s *SpeechLibrary) track(n int) bool {
@@ -302,17 +306,62 @@ func speechUnavailable(code, detail string, now time.Time) wire.LocalSpeechSnaps
 }
 
 func (s *SpeechLibrary) commitAndPublish(snapshot wire.LocalSpeechSnapshot) {
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
+	s.publisher.commitAndPublish(&s.mu, &s.closed, &s.current, s.publish, snapshot, func() {
+		if snapshot.Available {
+			s.lastRefreshAt = s.now()
+		}
+	})
+}
+
+// PublishCachedIfFresh republishes the cached speech snapshot on Gateway
+// reconnect when it is recent and still consistent with the local speech
+// sidecar health, or immediately reports SPEECH_UNSUPPORTED from tool.json
+// without spawning Python.
+func (s *SpeechLibrary) PublishCachedIfFresh(ctx context.Context) bool {
+	if s == nil {
+		return false
 	}
-	copied := snapshot
-	s.current = &copied
+	if s.tool == nil {
+		s.Refresh(ctx)
+		return true
+	}
+	if detail, unsupported := s.cachedSpeechUnsupported(); unsupported {
+		s.commitAndPublish(speechUnavailable(CodeSpeechUnsupported, detail, s.now()))
+		return true
+	}
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
+		s.commitAndPublish(speechUnavailable(CodeSpeechUnsupported, detail, s.now()))
+		return true
+	}
+	s.mu.Lock()
+	if s.closed || s.current == nil || !s.current.Available {
+		s.mu.Unlock()
+		return false
+	}
+	if s.lastRefreshAt.IsZero() || s.now().Sub(s.lastRefreshAt) > welcomeSnapshotCacheTTL {
+		s.mu.Unlock()
+		return false
+	}
+	if len(s.jobs) > 0 || s.activeLoad != nil || s.hasAdoptedJobLocked(*s.current) {
+		s.mu.Unlock()
+		return false
+	}
+	cached := cloneJSON(*s.current)
+	cachedCommits := s.publisher.commits
+	baseURL := s.sidecarBaseURL
+	runtimeRunning := cached.Runtime != nil && cached.Runtime.Running
 	s.mu.Unlock()
-	s.publish(snapshot)
+
+	if runtimeRunning {
+		healthURL := resolveSidecarHealthURL(s.tool.StateDirectory, "speech", baseURL)
+		if healthURL == "" || !probeFastLoopbackHealth(ctx, healthURL) {
+			return false
+		}
+	} else if healthURL, ok := readSidecarRuntimeHealthURL(s.tool.StateDirectory, "speech"); ok && probeFastLoopbackHealth(ctx, healthURL) {
+		return false
+	}
+
+	return s.publisher.publishIfUnchanged(&s.mu, &s.closed, s.publish, cached, cachedCommits)
 }
 
 // Refresh probes `localmodels speech status --base-dir <dir> --json` and
@@ -331,6 +380,11 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 		s.commitAndPublish(snap)
 		return snap
 	}
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
+		snap := speechUnavailable(CodeSpeechUnsupported, detail, s.now())
+		s.commitAndPublish(snap)
+		return snap
+	}
 	runCtx, cancel := context.WithTimeout(ctx, s.statusTimeout)
 	defer cancel()
 	args := []string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", s.tool.BaseDirectory, "--json"}
@@ -340,11 +394,12 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 			// Caller cancelled or its bounded refresh budget expired; keep the
 			// last healthy snapshot instead of overwriting it with TOOL_FAILED.
 			s.mu.Lock()
-			cached := s.current
-			s.mu.Unlock()
-			if cached != nil {
-				return *cached
+			if s.current != nil {
+				cached := cloneJSON(*s.current)
+				s.mu.Unlock()
+				return cached
 			}
+			s.mu.Unlock()
 			return speechUnavailable(CodeToolFailed, ctx.Err().Error(), s.now())
 		}
 		if detail, unsupported := s.checkSpeechUnsupported(runCtx); unsupported {
@@ -371,6 +426,7 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 		s.commitAndPublish(snap)
 		return snap
 	}
+	s.tool.CacheVersion(snap.ToolVersion)
 	s.setSpeechSupport(speechSupportYes, snap.ToolVersion)
 	s.mu.Lock()
 	if baseURL != "" && keyFile != "" {
@@ -432,7 +488,7 @@ func (s *SpeechLibrary) hasAdoptedJobLocked(snapshot wire.LocalSpeechSnapshot) b
 		if model.State != "downloading" && model.State != "loading" {
 			continue
 		}
-		if _, supervised := s.jobs[model.ID]; !supervised {
+		if s.jobs[model.ID] == 0 {
 			return true
 		}
 	}
@@ -818,14 +874,14 @@ waitFirst:
 			firstLine = readFirstNonEmptyLine(outPath)
 			break waitFirst
 		case <-ctx.Done():
-			s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+			s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 			return nil, false
 		case <-pollTicker.C:
 			if !deadline.After(s.now()) {
 				// The kit is still starting (a slow interpreter start or host
 				// probe) and keeps running after the answer is missed, so its
 				// progress must still reach TeamHub.
-				s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+				s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 				return nil, false
 			}
 		}
@@ -875,48 +931,114 @@ waitFirst:
 		}
 		return nil, true
 	}
-	s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+	s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 	return nil, true
 }
 
-// superviseStreamingAction refreshes snapshots while a started download or
-// load runs and once it exits, so its progress reaches Web.
-func (s *SpeechLibrary) superviseStreamingAction(modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
-	if !s.track(1) {
-		cleanupAsync()
-		return
+// superviseStreamingAction tails the streaming action's JSONL output file to
+// apply live progress directly to cached state without mid-flight Python status
+// polls, then runs one final reconciliation Refresh once the process exits.
+func (s *SpeechLibrary) superviseStreamingAction(actionName, modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
+	superviseSidecarStream(sidecarStreamConfig{
+		ctx:            s.ctx,
+		track:          s.track,
+		done:           s.wg.Done,
+		mu:             &s.mu,
+		jobs:           s.jobs,
+		modelID:        modelID,
+		outPath:        outPath,
+		errPath:        errPath,
+		expectedSchema: speechEventSchema,
+		doneCh:         doneCh,
+		cleanupAsync:   cleanupAsync,
+		hasCached:      s.hasCachedSnapshot,
+		refresh:        func(ctx context.Context) { s.Refresh(ctx) },
+		onProgress:     func(ev speechEventLine) { s.applyProgressEvent(actionName, modelID, ev) },
+	})
+}
+
+func (s *SpeechLibrary) hasCachedSnapshot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current != nil && s.current.Available
+}
+
+func (s *SpeechLibrary) applyProgressEvent(actionName, fallbackModelID string, ev speechEventLine) {
+	s.publisher.applyProgress(
+		s.ctx,
+		&s.mu,
+		&s.closed,
+		&s.current,
+		s.now,
+		s.progressInterval,
+		s.publish,
+		func(snapshot *wire.LocalSpeechSnapshot) (bool, bool) {
+			return applySpeechProgress(snapshot, actionName, fallbackModelID, ev, s.now())
+		},
+	)
+}
+
+func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbackModelID string, ev speechEventLine, now time.Time) (changed bool, immediate bool) {
+	if snapshot == nil || !snapshot.Available {
+		return false, false
 	}
-	if modelID != "" {
-		s.mu.Lock()
-		s.jobs[modelID] = struct{}{}
-		s.mu.Unlock()
+	id := ev.modelID(fallbackModelID)
+	if id == "" {
+		return false, false
 	}
-	go func() {
-		defer s.wg.Done()
-		defer func() {
-			if modelID != "" {
-				s.mu.Lock()
-				delete(s.jobs, modelID)
-				s.mu.Unlock()
-			}
-			_ = os.Remove(outPath)
-			_ = os.Remove(errPath)
-		}()
-		s.Refresh(s.ctx)
-		ticker := time.NewTicker(s.progressInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-doneCh:
-				s.Refresh(s.ctx)
-				return
-			case <-s.ctx.Done():
-				return
-			case <-ticker.C:
-				s.Refresh(s.ctx)
-			}
+	step := strings.TrimSpace(ev.Step)
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		if model.ID != id {
+			continue
 		}
-	}()
+		switch actionName {
+		case SpeechActionDownload:
+			if step != "" && step != "download" && step != "verify" {
+				return false, false
+			}
+			dlStep := "download"
+			if step == "verify" {
+				dlStep = "verify"
+			}
+			prevState := model.State
+			prevStep := ""
+			if model.Download != nil {
+				prevStep = model.Download.Step
+			}
+			model.State = "downloading"
+			model.Download = buildSidecarDownloadProgress(dlStep, ev)
+			model.Error = nil
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "downloading" || prevStep != dlStep
+		case SpeechActionLoad:
+			if step != "" && step != "prepare" && step != "start" && step != "load" && step != "warm" {
+				return false, false
+			}
+			prevState := model.State
+			for j := range snapshot.Models {
+				if j != i {
+					snapshot.Models[j].Active = false
+					if snapshot.Models[j].State == "loaded" {
+						snapshot.Models[j].State = "idle"
+					}
+				}
+			}
+			model.State = "loading"
+			model.Active = true
+			model.Download = nil
+			model.Error = nil
+			if snapshot.Runtime != nil {
+				snapshot.Runtime.State = "loading"
+				snapshot.Runtime.ActiveModel = id
+			}
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "loading"
+		default:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 // Transcribe sends a 16 kHz mono WAV buffer to the local loopback speech sidecar
@@ -1535,15 +1657,6 @@ func attachSpeechRuntimeError(snap *wire.LocalSpeechSnapshot, doc speechStatusDo
 	}
 }
 
-// speechEventLine is one localmodels.speech-event/v1 document. An error event
-// carries its closed code and message at the top level.
-type speechEventLine struct {
-	Schema  string `json:"schema"`
-	Event   string `json:"event"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 func parseSpeechRuntimeStart(raw string) (baseURL, keyFile string, err error) {
 	var doc struct {
 		Schema  string `json:"schema"`
@@ -1624,9 +1737,47 @@ func (s *SpeechLibrary) cachedSpeechUnsupported() (string, bool) {
 	return "", false
 }
 
+// checkSpeechUnsupportedFromDisk checks cached in-memory or on-disk tool.json
+// metadata before spawning Python.
+func (s *SpeechLibrary) checkSpeechUnsupportedFromDisk() (string, bool) {
+	if s.tool == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	state, version := s.speechSupport, s.probedToolVersion
+	s.mu.Unlock()
+	switch state {
+	case speechSupportYes:
+		return "", false
+	case speechSupportNo:
+		return s.speechUnsupportedDetail(version), true
+	}
+	toolVersion := s.tool.CachedOrDiskVersion()
+	if toolVersion != "" {
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok {
+			if !atLeast {
+				s.setSpeechSupport(speechSupportNo, toolVersion)
+				return s.speechUnsupportedDetail(toolVersion), true
+			}
+			s.setSpeechSupport(speechSupportYes, toolVersion)
+			return "", false
+		}
+	}
+	if supported, known := s.tool.HasSubcommandFromDisk("speech"); known {
+		if !supported {
+			s.setSpeechSupport(speechSupportNo, toolVersion)
+			return s.speechUnsupportedDetail(toolVersion), true
+		}
+		s.setSpeechSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
+	return "", false
+}
+
 // checkSpeechUnsupported determines structurally whether the installed
-// localmodels kit predates firstLocalmodelsSpeechVersion by reading the
-// structured tool_version from `localmodels library status --json`.
+// localmodels kit predates firstLocalmodelsSpeechVersion by reading cached
+// tool.json metadata first and falling back to `localmodels library status
+// --json` only when no on-disk version is available.
 func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, bool) {
 	s.mu.Lock()
 	state, version := s.speechSupport, s.probedToolVersion
@@ -1651,21 +1802,22 @@ func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, boo
 		return "", false
 	}
 
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
+		return detail, true
+	}
+	s.mu.Lock()
+	state = s.speechSupport
+	s.mu.Unlock()
+	if state == speechSupportYes {
+		return "", false
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, s.statusTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "status", "--base-dir", s.tool.BaseDirectory, "--json"}
-	stdout, _, err := s.runTool(probeCtx, args)
-	if err != nil {
+	toolVersion, ok := s.tool.Version(probeCtx, s.environment, s.jobDirectory)
+	if !ok {
 		return "", false
 	}
-	var doc struct {
-		Schema      string `json:"schema"`
-		ToolVersion string `json:"tool_version"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Schema != statusSchema {
-		return "", false
-	}
-	toolVersion := strings.TrimSpace(doc.ToolVersion)
 	atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion)
 	if !ok {
 		return "", false

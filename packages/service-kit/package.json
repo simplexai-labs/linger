@@ -27,6 +27,11 @@
       "linger-production": "./dist/featured-models.js",
       "default": "./src/featured-models.ts"
     },
+    "./local-model-id": {
+      "types": "./src/local-model-id.ts",
+      "linger-production": "./dist/local-model-id.js",
+      "default": "./src/local-model-id.ts"
+    },
     "./local-pi-model": {
       "types": "./src/local-pi-model.ts",
       "linger-production": "./dist/local-pi-model.js",
@@ -46,6 +51,11 @@
       "types": "./src/node.ts",
       "linger-production": "./dist/node.js",
       "default": "./src/node.ts"
+    },
+    "./windows-private": {
+      "types": "./src/windows-private.ts",
+      "linger-production": "./dist/windows-private.js",
+      "default": "./src/windows-private.ts"
     }
   },
   "scripts": {

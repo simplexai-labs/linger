@@ -210,10 +210,10 @@ export async function runAgentTask(request: {
   /** Names this agent task's steps within the model task; unique per run. */
   readonly step: string;
   readonly task: AgentTask;
-  /** The task's own evidence and context. Every step is one stateless call
-   * that sends it again with the history: each call names a Runtime session
-   * of its own, so Codex applies the reply cap while no thread carries one
-   * call into the next. */
+  /** The task's own evidence and context. Every step sends the task input and
+   * history under its own stateless per-step session key so `[instructions +
+   * input]` stays prefix-aligned without accumulating duplicate full inputs
+   * across turns. */
   readonly input: string;
   /** Tokens one step's call may hold; past 85% of it, older steps are
    * shortened. Omitted, half the default context window. */

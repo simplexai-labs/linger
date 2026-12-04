@@ -22,7 +22,11 @@ import { parseOptions, type CliOptions } from "./options.js";
 import { logicalMemoryPath, memoryFilePath, promptRoot } from "./paths.js";
 import { stagePocketNote } from "./pocket-note-source.js";
 import { dreamProactiveForSubject } from "./proactive-dreaming.js";
-import { renderSyncPolicyBoundary, type PromptArtifacts } from "./prompt.js";
+import {
+  renderSyncPolicyBoundary,
+  type PromptArtifacts,
+  type SplitMemoryPrompt,
+} from "./prompt.js";
 import { memoryOutputPrefixes } from "./sync-policy.js";
 import type { AnotherMeSubject, MemoryUpdateOutput } from "./types.js";
 import {
@@ -190,7 +194,7 @@ export async function writeDailyReport(
   const evidence = collection ?? (await collectAndPersistDaily(options, false));
   if (evidence.sessionFiles.length === 0) return undefined;
   const artifacts = dailyArtifacts(options);
-  await writeDailyPrompt(options, evidence, artifacts);
+  const prompt = await writeDailyPrompt(options, evidence, artifacts);
   const outputPath = await runValidatedMemoryModelUpdate(
     {
       tenantId: options.subject.tenantId,
@@ -200,7 +204,7 @@ export async function writeDailyReport(
     async (candidatePath) => {
       await prepareDailyOutput(options, evidence, candidatePath);
     },
-    { timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS },
+    { timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS, prompt },
   );
   await applyDailyOutput(options, evidence, outputPath);
   return outputPath;
@@ -430,28 +434,28 @@ async function writeDailyPrompt(
   options: DailyOptions,
   collection: DailyCollection,
   artifacts: PromptArtifacts,
-): Promise<void> {
-  const { prompt, schema } = await dailyPrompt(options, collection);
+): Promise<SplitMemoryPrompt> {
+  const { instructions, input, prompt, schema } = await dailyPrompt(
+    options,
+    collection,
+  );
   await writeTextFile(artifacts.promptPath, prompt);
   await writeJsonFile(artifacts.schemaPath, schema);
+  return { instructions, input };
 }
 
-/** The Daily prompt and output schema for one collected day. */
-export async function dailyPrompt(
+const DAILY_SOURCE_REFERENCE_NOTE =
+  "## Deterministic Source References\n\nThe session inputs expose only `source_ref` values. Select the report's evidence only through `source_refs` using the supplied `sessionFiles[].source_ref` values. Do not write a Session path, a `teamhub://rooms/...` URI, or a source list yourself. In field text, cite a selected source only as `[[source:<source_ref>]]`. The caller validates those markers and renders the report file, its sources and its Markdown links.";
+
+function buildDailyPromptCollection(
   options: DailyOptions,
   collection: DailyCollection,
-): Promise<{ prompt: string; schema: Record<string, unknown> }> {
-  const template = await fs.readFile(
-    path.join(promptRoot, "sync", "daily", "daily-summary.md"),
-    "utf8",
-  );
-  const sourceCatalog = dailySourceCatalog(collection.sessionFiles);
-  const promptCollection = {
+  sourceCatalog: readonly ReportSourceReference[],
+): Record<string, unknown> {
+  return {
     schemaVersion: collection.schemaVersion,
     date: collection.date,
     timeZone: collection.timeZone,
-    generatedAt: collection.generatedAt,
-    source: collection.source,
     memorySubjectKey: collection.memorySubjectKey,
     representedHuman: {
       actorId: options.subject.representedHumanActorId,
@@ -467,18 +471,40 @@ export async function dailyPrompt(
       return { source_ref: source.sourceRef, content: file.content };
     }),
   };
-  const prompt = template
-    .replaceAll("{{date}}", options.date)
-    .replaceAll("{{timeZone}}", collection.timeZone)
-    .replaceAll("{{historyDate}}", previousDate(options.date))
-    // A replacement function inserts the sources as written: a replacement
-    // string would expand $$, $&, $` and $' inside them.
-    .replaceAll("{{collectionJson}}", () =>
-      JSON.stringify(promptCollection, null, 2),
-    );
+}
+
+/** The Daily static instructions, dynamic input, inspectable combined prompt,
+ * and static output schema for one collected day. */
+export async function dailyPrompt(
+  options: DailyOptions,
+  collection: DailyCollection,
+): Promise<{
+  instructions: string;
+  input: string;
+  collection: Readonly<Record<string, unknown>>;
+  prompt: string;
+  schema: Record<string, unknown>;
+}> {
+  const template = (
+    await fs.readFile(
+      path.join(promptRoot, "sync", "daily", "daily-summary.md"),
+      "utf8",
+    )
+  ).trim();
+  const instructions = `${template}\n\n${DAILY_SOURCE_REFERENCE_NOTE}\n\n${renderSyncPolicyBoundary("daily")}`;
+  const sourceCatalog = dailySourceCatalog(collection.sessionFiles);
+  const promptCollection = buildDailyPromptCollection(
+    options,
+    collection,
+    sourceCatalog,
+  );
+  const input = JSON.stringify(promptCollection, null, 2);
   return {
-    prompt: `${prompt}\n\n## Deterministic Source References\n\nThe session inputs expose only \`source_ref\` values. Select the report's evidence only through \`source_refs\`; the supplied JSON Schema enumerates every allowed value. Do not write a Session path, a \`teamhub://rooms/...\` URI, or a source list yourself. In field text, cite a selected source only as \`[[source:<source_ref>]]\`. The caller validates those markers and renders the report file, its sources and its Markdown links.\n\n${renderSyncPolicyBoundary("daily")}\n`,
-    schema: dailyReportSchema(sourceCatalog.map(({ sourceRef }) => sourceRef)),
+    instructions,
+    input,
+    collection: promptCollection,
+    prompt: `${instructions}\n\nPrepared input:\n\n${input}\n`,
+    schema: dailyReportSchema(),
   };
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -139,10 +140,13 @@ type ModelInvokeRequest struct {
 	WorkspaceFiles  []ModelInvokeFile
 	Timeout         time.Duration
 	// SessionKey names the session a structured call belongs to; calls of one
-	// session share a resident Codex thread.
+	// session share a resident Codex or Antigravity session.
 	SessionKey string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
+	// PiNativeJSONSchema enables native response_format json_schema injection via
+	// a minimal Pi extension when targeting a managed local llama.cpp model.
+	PiNativeJSONSchema bool
 	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
 	// injected after waking a standby local model).
 	Environment map[string]string
@@ -215,10 +219,17 @@ type ModelInvoker struct {
 	// TempBase holds the per-call temporary directories; empty uses the OS
 	// temporary directory.
 	TempBase string
+	// StableWorkDir is the empty working directory shared by non-workspace
+	// model calls so runtime prompts keep a stable working-directory prefix;
+	// empty uses a fresh directory per call.
+	StableWorkDir string
 	// ClaudeConfigRoot is the Claude configuration root model calls share. It
 	// outlives each call so a refreshed OAuth login is kept; empty uses a
 	// temporary root per call.
 	ClaudeConfigRoot string
+	// PiMCPExtension is the installed Pi MCP extension path whose sibling
+	// computer-tools/node_modules supplies jiti when Pi loads an --extension.
+	PiMCPExtension string
 	// Lookup resolves an installed Runtime by type.
 	Lookup func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error)
 	// Run executes the prepared command; nil runs it as an owned process group.
@@ -226,6 +237,9 @@ type ModelInvoker struct {
 	// CodexSessions answers structured Codex calls that name a session; nil
 	// runs every call on its own.
 	CodexSessions *CodexSessions
+	// AntigravitySessions answers structured Antigravity calls that name a
+	// session; nil runs every call on its own.
+	AntigravitySessions *AntigravitySessions
 	// RuntimeHomeRoot holds the Context homes whose models cache a call's
 	// Codex home reuses; empty reuses only the source and session homes.
 	RuntimeHomeRoot string
@@ -238,6 +252,13 @@ type CodexSessions struct {
 	native.CodexModelSessions
 	// prepare serializes rewriting the shared Codex home.
 	prepare sync.Mutex
+}
+
+// AntigravitySessions holds resident headless Antigravity processes for
+// structured session calls, with isolated per-session directories under Root.
+type AntigravitySessions struct {
+	Root string
+	native.AntigravityModelSessions
 }
 
 // Home is the session calls' Codex home.
@@ -256,10 +277,13 @@ func (m ModelInvoker) codexModelsCache() localworkspace.CodexModelsCachePeers {
 	return peers
 }
 
-// Close stops the resident Codex process of session calls.
+// Close stops resident model session processes.
 func (m ModelInvoker) Close() {
 	if m.CodexSessions != nil {
 		m.CodexSessions.Close()
+	}
+	if m.AntigravitySessions != nil {
+		m.AntigravitySessions.Close()
 	}
 }
 
@@ -304,23 +328,24 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if result, ok := m.sessionInvoke(ctx, request, installed); ok {
 		return result
 	}
-	root, cleanup, err := m.prepareTemp()
+	root, retainTemp, cleanup, err := m.prepareTemp()
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	defer cleanup()
-	work := filepath.Join(root, "work")
 	scratch := filepath.Join(root, "tmp")
-	for _, directory := range []string{work, scratch} {
-		if err := os.Mkdir(directory, 0o700); err != nil {
-			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
-		}
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
+	}
+	work, err := m.prepareWorkDir(root, request.Mode)
+	if err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	if request.RuntimeType == "pi" {
-		return invokePiModel(ctx, request, installed, work, scratch)
+		return invokePiModel(ctx, request, installed, m.PiMCPExtension, work, scratch, retainTemp)
 	}
 	if request.RuntimeType == "antigravity" {
-		return invokeAntigravityModel(ctx, request, installed, work, scratch)
+		return invokeAntigravityModel(ctx, request, installed, work, scratch, retainTemp)
 	}
 	if request.Mode == ModelInvokeWorkspace {
 		if err := writeModelInvokeFiles(work, request.WorkspaceFiles); err != nil {
@@ -413,11 +438,14 @@ func modelInvokeTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-// sessionInvoke answers a structured Codex call that names a session in that
-// session's resident thread. It reports false when the call runs on its own
-// instead: it names no session, uses another Runtime or mode, or its thread is
-// answering another call.
+// sessionInvoke answers a structured Codex or Antigravity call that names a
+// session in that session's resident process. It reports false when the call
+// runs on its own instead: it names no session, uses another Runtime or mode,
+// or its session is answering another call.
 func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime) (ModelInvokeResult, bool) {
+	if request.RuntimeType == "antigravity" {
+		return m.antigravitySessionInvoke(ctx, request, installed)
+	}
 	sessions := m.CodexSessions
 	if sessions == nil || sessions.Root == "" || request.SessionKey == "" || request.RuntimeType != "codex" ||
 		request.Mode != ModelInvokeStructured || request.Instructions == "" {
@@ -505,19 +533,47 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	}, true
 }
 
-func (m ModelInvoker) prepareTemp() (string, func(), error) {
-	if m.TempBase == "" {
-		root, err := os.MkdirTemp("", "linger-model-invoke-")
-		if err != nil {
-			return "", nil, err
-		}
-		return root, func() { _ = os.RemoveAll(root) }, nil
-	}
-	temp, err := localworkspace.PrepareOperationTemp(m.TempBase)
+func (m ModelInvoker) prepareTemp() (string, func() (func() error, error), func(), error) {
+	temp, err := localworkspace.PreparePrivateTemp(m.TempBase, "linger-model-invoke-")
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return temp.Path, func() { _ = temp.Close() }, nil
+	return temp.Path, temp.Retain, func() { _ = temp.Close() }, nil
+}
+
+// prepareWorkDir returns the working directory for one invocation. Workspace
+// calls and callers without StableWorkDir or TempBase get a per-call directory
+// under root; non-workspace calls reuse StableWorkDir (or <TempBase>/model-invoke-work)
+// and require it to stay empty so Runtimes that include cwd in their prompt
+// keep a stable prefix without leaking unexpected workspace files.
+func (m ModelInvoker) prepareWorkDir(root, mode string) (string, error) {
+	fallback := ""
+	if m.TempBase != "" {
+		fallback = filepath.Join(m.TempBase, "model-invoke-work")
+	}
+	if mode == ModelInvokeWorkspace || (m.StableWorkDir == "" && fallback == "") {
+		isolated := filepath.Join(root, "work")
+		if err := os.Mkdir(isolated, 0o700); err != nil {
+			return "", err
+		}
+		return isolated, nil
+	}
+	return m.prepareSharedWorkDir(fallback)
+}
+
+func (m ModelInvoker) prepareSharedWorkDir(fallback string) (string, error) {
+	work := cmp.Or(m.StableWorkDir, fallback)
+	if err := privatefs.EnsureDir(work); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(work)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("shared model invocation working directory %s is not empty", work)
+	}
+	return work, nil
 }
 
 type modelInvokeUnavailableError struct{ outcome, reason string }
@@ -1194,12 +1250,11 @@ func classifyModelInvokeFailureWithDiagnostics(
 	return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: reason}
 }
 
-func structuredModelInvokeInstructions(request ModelInvokeRequest) string {
-	instructions := request.Instructions
+func structuredModelInvokeInput(request ModelInvokeRequest) string {
 	if request.Mode == ModelInvokeStructured {
-		instructions += "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
+		return request.Input + "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
 	}
-	return instructions
+	return request.Input
 }
 
 // classifyNativeModelInvokeFailure maps native RPC background model-call

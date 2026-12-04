@@ -609,6 +609,11 @@ const agentChromeTabDepth = 6
 // depth above 0 bounds the read; Cua then keeps only the rows within it, so
 // an earlier token of a deeper row cannot be carried over that read.
 func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, window float64, depth int) (int, string, string) {
+	count, title, closeButton, _ := c.agentChromeTabsAndTitleRaw(ctx, pid, window, depth)
+	return count, title, closeButton
+}
+
+func (c *cuaSession) agentChromeTabsAndTitleRaw(ctx context.Context, pid int, window float64, depth int) (int, string, string, json.RawMessage) {
 	arguments := map[string]any{"pid": pid, "window_id": window, "include_screenshot": false, "max_elements": 6000, "timeout_ms": 6000, "session": c.label}
 	if depth > 0 {
 		arguments["max_depth"] = depth
@@ -616,7 +621,7 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 	read, err := c.client.request(ctx, "tools/call", map[string]any{"name": "get_window_state", "arguments": arguments})
 	if err != nil {
 		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "error", err)
-		return 0, "", ""
+		return 0, "", "", nil
 	}
 	var state struct {
 		Structured struct {
@@ -626,9 +631,15 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 			Degraded  string `json:"degraded_reason"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(read, &state); err != nil || state.Structured.Truncated {
-		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "truncated", state.Structured.Truncated, "error", err)
-		return 0, "", ""
+	if err := json.Unmarshal(read, &state); err != nil {
+		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "error", err)
+		return 0, "", "", nil
+	}
+	if state.Structured.Truncated {
+		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "truncated", true)
+		// Still return the raw read so callers know cua-driver replaced its
+		// latest snapshot and can clear stale addrIdx or inspect the bar.
+		return 0, "", "", read
 	}
 	count, closeButton := tabStrip(state.Structured.Tree)
 	if count == 0 && strings.Contains(state.Structured.Tree, "id=WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD") {
@@ -638,7 +649,7 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 	if count == 0 && state.Structured.Degraded != "" {
 		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "reason", state.Structured.Degraded)
 	}
-	return count, state.Structured.Title, closeButton
+	return count, state.Structured.Title, closeButton, read
 }
 
 // tabStrip counts the tab rows of a browser window's tree, each a radio
@@ -715,9 +726,10 @@ func (c *cuaSession) agentChromeWindowTitle(ctx context.Context, pid int, window
 // marks a window whose change of tabs refused an input and that the Agent
 // has not read since: until it does, every input there is refused.
 type heldTabs struct {
-	count  int
-	title  string
-	unread bool
+	count   int
+	title   string
+	unread  bool
+	addrIdx string
 }
 
 // holdAgentChromeWindow makes window, in the browser that runs as pid, the
@@ -730,8 +742,24 @@ func (c *cuaSession) holdAgentChromeWindow(pid int, window float64, tabs int, ti
 	if c.op.chromePID != pid || c.op.chromeHeld == nil {
 		c.op.chromeHeld = map[float64]heldTabs{}
 	}
-	c.op.chromeHeld[window] = heldTabs{count: tabs, title: title}
+	prev := c.op.chromeHeld[window]
+	c.op.chromeHeld[window] = heldTabs{count: tabs, title: title, addrIdx: prev.addrIdx}
 	c.op.chromePID, c.op.chromeWindow = pid, window
+}
+
+// setAgentChromeAddrIdx records or clears the browser chrome address-bar index
+// learned from a full accessibility read of a held agent_browser window.
+func (c *cuaSession) setAgentChromeAddrIdx(pid, window any, idx string) {
+	_, id, held, ok := c.agentChromeTabWindow(pid, window)
+	if !ok || held.addrIdx == idx {
+		return
+	}
+	c.op.mu.Lock()
+	if current, exists := c.op.chromeHeld[id]; exists {
+		current.addrIdx = idx
+		c.op.chromeHeld[id] = current
+	}
+	c.op.mu.Unlock()
 }
 
 // agentChromeTabWindow names the window whose tabs hold the task: one it
@@ -776,11 +804,19 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 		// and a full read here would cost a walk of the page.
 		return nil
 	}
-	got, front, _ := c.agentChromeTabsAndTitle(ctx, number, id, 0)
+	got, front, _, raw := c.agentChromeTabsAndTitleRaw(ctx, number, id, 0)
+	if len(raw) > 0 {
+		if sig, hint := c.inspectAgentBrowserBotWall(pid, window, raw, false); sig != nil {
+			return fmt.Errorf("%s: %w", hint, errNotSent)
+		}
+	} else {
+		c.setAgentChromeAddrIdx(pid, window, "")
+	}
 	if got == 0 || got == want {
 		if got > 0 {
 			c.op.mu.Lock()
-			c.op.chromeHeld[id] = heldTabs{count: want, title: front}
+			prev := c.op.chromeHeld[id]
+			c.op.chromeHeld[id] = heldTabs{count: want, title: front, addrIdx: prev.addrIdx}
 			c.op.mu.Unlock()
 		}
 		return nil
@@ -790,7 +826,8 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 	// not the task: once the Agent has read the window and judged the front
 	// tab, its next input is held to what the window shows now.
 	c.op.mu.Lock()
-	c.op.chromeHeld[id] = heldTabs{count: got, title: front, unread: true}
+	prev := c.op.chromeHeld[id]
+	c.op.chromeHeld[id] = heldTabs{count: got, title: front, unread: true, addrIdx: prev.addrIdx}
 	c.op.mu.Unlock()
 	return fmt.Errorf("COMPUTER_TAB_CHANGED: the Computer's own browser had %d tab(s) after this task's last input and has %d now, with %q in front; a tab may have opened late after that input, or someone else changed the tabs. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", want, got, front, errNotSent)
 }
@@ -818,67 +855,78 @@ func (c *cuaSession) readAgentChromeWindow(pid, window any) {
 // page went, and the Agent read the window only to learn that. Only full
 // keeps the read whole: after a script whose reads the Agent may act on, a
 // bounded read would drop their rows from Cua's snapshot.
-func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any, full bool) string {
+func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any, full bool) (string, *botWallSignal, string) {
 	number, id, held, ok := c.agentChromeTabWindow(pid, window)
 	before, title := held.count, held.title
 	if !ok || before == 0 {
-		return ""
+		return "", nil, ""
 	}
-	got, front, closeButton := c.settledAgentChromeTabs(ctx, number, id, full, before)
+	got, front, closeButton, lastRaw := c.settledAgentChromeTabs(ctx, number, id, full, before)
+	var bwSignal *botWallSignal
+	var bwHint string
+	if len(lastRaw) > 0 {
+		// lastRaw is cua-driver's latest snapshot: inspect its chrome address
+		// bar and keep held.addrIdx synchronized with it (clearing stale index
+		// automatically when no chrome address bar was present).
+		bwSignal, bwHint = c.inspectAgentBrowserBotWall(pid, window, lastRaw, false)
+	}
 	if got == 0 {
-		return ""
+		return "", bwSignal, bwHint
 	}
 	c.op.mu.Lock()
-	c.op.chromeHeld[id] = heldTabs{count: got, title: front}
+	prev := c.op.chromeHeld[id]
+	c.op.chromeHeld[id] = heldTabs{count: got, title: front, addrIdx: prev.addrIdx}
 	c.op.mu.Unlock()
 	switch {
 	case got != before && front == title:
 		// The front tab is the one the input went to. A tab opened or
 		// closed behind it may be someone else's, since the check before
 		// the input reads the strip only when the front tab changed.
-		return fmt.Sprintf("The window now has %d tab(s), %d before this input; the tab in front still shows %q.", got, before, front)
+		return fmt.Sprintf("The window now has %d tab(s), %d before this input; the tab in front still shows %q.", got, before, front), bwSignal, bwHint
 	case got > before && closeButton != "":
 		// The tab strip follows the page in the tree, past the default
 		// walk, so the Agent's search for the button came back empty.
-		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q. To go back, close it with the %q button inside its tab: the tab strip follows the page in the tree, so read it with get_window_state query %q and max_elements 6000, or app.getState with the same in a script.", got-before, front, closeButton, closeButton)
+		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q. To go back, close it with the %q button inside its tab: the tab strip follows the page in the tree, so read it with get_window_state query %q and max_elements 6000, or app.getState with the same in a script.", got-before, front, closeButton, closeButton), bwSignal, bwHint
 	case got > before:
-		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q.", got-before, front)
+		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q.", got-before, front), bwSignal, bwHint
 	case got < before:
-		return fmt.Sprintf("This input closed %d tab(s); the tab in front shows %q.", before-got, front)
+		return fmt.Sprintf("This input closed %d tab(s); the tab in front shows %q.", before-got, front), bwSignal, bwHint
 	case front != title:
-		return fmt.Sprintf("The tab in front now shows %q.", front)
+		return fmt.Sprintf("The tab in front now shows %q.", front), bwSignal, bwHint
 	}
-	return ""
+	return "", bwSignal, bwHint
 }
 
-// settledAgentChromeTabs reads the window's tab count, its front tab's title
-// and the label of a tab's Close button once two reads a settle apart agree: the browser adds or drops a tab
-// a moment after the input that opened or closed it returns, and the next
-// input's pause already covers that wait. The count is 0 when the strip
-// cannot be read.
-func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string) {
+// settledAgentChromeTabs reads the window's tab count, its front tab's title,
+// the label of a tab's Close button, and the final raw get_window_state reply
+// once two reads a settle apart agree. The count is 0 when the strip cannot be
+// read.
+func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string, json.RawMessage) {
 	depth := agentChromeTabDepth
 	if full {
 		depth = 0
 	}
-	got, title, closeButton := c.agentChromeTabsAndTitle(ctx, number, id, depth)
+	got, title, closeButton, raw := c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 	if (got == 0 || got < before) && depth > 0 {
 		// A strip deeper than the bound, as in a browser laid out otherwise,
 		// reads as no tabs, and one split across the bound as fewer. A
 		// closed tab is rare, so proving it with a whole read costs little.
 		depth = 0
-		got, title, closeButton = c.agentChromeTabsAndTitle(ctx, number, id, depth)
+		got, title, closeButton, raw = c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 	}
 	for range 3 {
 		if got == 0 || sleepContext(ctx, inputSettle) != nil {
 			break
 		}
-		next, nextTitle, nextClose := c.agentChromeTabsAndTitle(ctx, number, id, depth)
+		next, nextTitle, nextClose, nextRaw := c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 		title, closeButton = nextTitle, nextClose
+		if len(nextRaw) > 0 {
+			raw = nextRaw
+		}
 		if next == got {
 			break
 		}
 		got = next
 	}
-	return got, title, closeButton
+	return got, title, closeButton, raw
 }

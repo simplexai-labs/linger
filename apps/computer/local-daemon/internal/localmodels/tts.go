@@ -33,6 +33,10 @@ const (
 	ttsEventSchema   = "localmodels.tts-event/v1"
 	ttsVoicesSchema  = "localmodels.tts-voices/v1"
 
+	// firstLocalmodelsTtsVersion is the first localmodels kit release that
+	// ships the `localmodels tts` subcommand.
+	firstLocalmodelsTtsVersion = "0.1.0.dev102"
+
 	// CodeTtsUnsupported reports that the installed localmodels kit does
 	// not yet implement the `localmodels tts` subcommand.
 	CodeTtsUnsupported = "TTS_UNSUPPORTED"
@@ -190,16 +194,17 @@ type TtsLibrary struct {
 	stop             context.CancelFunc
 
 	refreshMu sync.Mutex
-	publishMu sync.Mutex
 	startMu   sync.Mutex
 	probeMu   sync.Mutex
 	wg        sync.WaitGroup
+	publisher sidecarProgressPublisher[wire.LocalTtsSnapshot]
 
 	mu                 sync.Mutex
 	closed             bool
 	polling            bool
-	jobs               map[string]struct{}
+	jobs               map[string]int
 	current            *wire.LocalTtsSnapshot
+	lastRefreshAt      time.Time
 	ttsSupport         speechSupportState
 	probedToolVersion  string
 	sidecarBaseURL     string
@@ -249,7 +254,7 @@ func NewTts(options TtsOptions) *TtsLibrary {
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
-		jobs:             make(map[string]struct{}),
+		jobs:             make(map[string]int),
 		voicesCache:      make(map[string][]wire.LocalTtsVoice),
 	}
 	if t.progressInterval <= 0 {
@@ -275,8 +280,11 @@ func (t *TtsLibrary) Close() {
 	t.stop()
 	t.mu.Lock()
 	t.closed = true
+	t.publisher.stopTimerLocked()
 	t.mu.Unlock()
 	t.wg.Wait()
+	// Wait for any in-flight publish callback started by a timer right before Close.
+	t.publisher.waitPendingPublish()
 }
 
 func (t *TtsLibrary) track(n int) bool {
@@ -299,17 +307,62 @@ func ttsUnavailable(code, detail string, now time.Time) wire.LocalTtsSnapshot {
 }
 
 func (t *TtsLibrary) commitAndPublish(snapshot wire.LocalTtsSnapshot) {
-	t.publishMu.Lock()
-	defer t.publishMu.Unlock()
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return
+	t.publisher.commitAndPublish(&t.mu, &t.closed, &t.current, t.publish, snapshot, func() {
+		if snapshot.Available {
+			t.lastRefreshAt = t.now()
+		}
+	})
+}
+
+// PublishCachedIfFresh republishes the cached TTS snapshot on Gateway
+// reconnect when it is recent and still consistent with the local TTS sidecar
+// health, or immediately reports TTS_UNSUPPORTED from tool.json without
+// spawning Python.
+func (t *TtsLibrary) PublishCachedIfFresh(ctx context.Context) bool {
+	if t == nil {
+		return false
 	}
-	copied := snapshot
-	t.current = &copied
+	if t.tool == nil {
+		t.Refresh(ctx)
+		return true
+	}
+	if detail, unsupported := t.cachedTtsUnsupported(); unsupported {
+		t.commitAndPublish(ttsUnavailable(CodeTtsUnsupported, detail, t.now()))
+		return true
+	}
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
+		t.commitAndPublish(ttsUnavailable(CodeTtsUnsupported, detail, t.now()))
+		return true
+	}
+	t.mu.Lock()
+	if t.closed || t.current == nil || !t.current.Available {
+		t.mu.Unlock()
+		return false
+	}
+	if t.lastRefreshAt.IsZero() || t.now().Sub(t.lastRefreshAt) > welcomeSnapshotCacheTTL {
+		t.mu.Unlock()
+		return false
+	}
+	if len(t.jobs) > 0 || t.activeLoad != nil || t.hasAdoptedJobLocked(*t.current) {
+		t.mu.Unlock()
+		return false
+	}
+	cached := cloneJSON(*t.current)
+	cachedCommits := t.publisher.commits
+	baseURL := t.sidecarBaseURL
+	runtimeRunning := cached.Runtime != nil && cached.Runtime.Running
 	t.mu.Unlock()
-	t.publish(snapshot)
+
+	if runtimeRunning {
+		healthURL := resolveSidecarHealthURL(t.tool.StateDirectory, "tts", baseURL)
+		if healthURL == "" || !probeFastLoopbackHealth(ctx, healthURL) {
+			return false
+		}
+	} else if healthURL, ok := readSidecarRuntimeHealthURL(t.tool.StateDirectory, "tts"); ok && probeFastLoopbackHealth(ctx, healthURL) {
+		return false
+	}
+
+	return t.publisher.publishIfUnchanged(&t.mu, &t.closed, t.publish, cached, cachedCommits)
 }
 
 // Refresh probes `localmodels tts status --base-dir <dir> --json` and publishes
@@ -328,6 +381,11 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 		t.commitAndPublish(snap)
 		return snap
 	}
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
+		snap := ttsUnavailable(CodeTtsUnsupported, detail, t.now())
+		t.commitAndPublish(snap)
+		return snap
+	}
 	runCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
 	defer cancel()
 	args := []string{"-P", "-s", "-m", "localmodels", "tts", "status", "--base-dir", t.tool.BaseDirectory, "--json"}
@@ -335,11 +393,12 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 	if err != nil {
 		if ctx.Err() != nil {
 			t.mu.Lock()
-			cached := t.current
-			t.mu.Unlock()
-			if cached != nil {
-				return *cached
+			if t.current != nil {
+				cached := cloneJSON(*t.current)
+				t.mu.Unlock()
+				return cached
 			}
+			t.mu.Unlock()
 			return ttsUnavailable(CodeToolFailed, ctx.Err().Error(), t.now())
 		}
 		if detail, unsupported := t.checkTtsUnsupported(runCtx); unsupported {
@@ -366,6 +425,7 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 		t.commitAndPublish(snap)
 		return snap
 	}
+	t.tool.CacheVersion(snap.ToolVersion)
 	t.setTtsSupport(speechSupportYes, snap.ToolVersion)
 	t.mu.Lock()
 	if baseURL != "" && keyFile != "" {
@@ -426,7 +486,7 @@ func (t *TtsLibrary) hasAdoptedJobLocked(snapshot wire.LocalTtsSnapshot) bool {
 		if model.State != "downloading" && model.State != "loading" {
 			continue
 		}
-		if _, supervised := t.jobs[model.ID]; !supervised {
+		if t.jobs[model.ID] == 0 {
 			return true
 		}
 	}
@@ -814,11 +874,11 @@ waitFirst:
 			firstLine = readFirstNonEmptyLine(outPath)
 			break waitFirst
 		case <-ctx.Done():
-			t.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+			t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 			return nil, false
 		case <-pollTicker.C:
 			if !deadline.After(t.now()) {
-				t.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+				t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 				return nil, false
 			}
 		}
@@ -868,46 +928,114 @@ waitFirst:
 		}
 		return nil, true
 	}
-	t.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+	t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 	return nil, true
 }
 
-func (t *TtsLibrary) superviseStreamingAction(modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
-	if !t.track(1) {
-		cleanupAsync()
-		return
+// superviseStreamingAction tails the streaming action's JSONL output file to
+// apply live progress directly to cached state without mid-flight Python status
+// polls, then runs one final reconciliation Refresh once the process exits.
+func (t *TtsLibrary) superviseStreamingAction(actionName, modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
+	superviseSidecarStream(sidecarStreamConfig{
+		ctx:            t.ctx,
+		track:          t.track,
+		done:           t.wg.Done,
+		mu:             &t.mu,
+		jobs:           t.jobs,
+		modelID:        modelID,
+		outPath:        outPath,
+		errPath:        errPath,
+		expectedSchema: ttsEventSchema,
+		doneCh:         doneCh,
+		cleanupAsync:   cleanupAsync,
+		hasCached:      t.hasCachedSnapshot,
+		refresh:        func(ctx context.Context) { t.Refresh(ctx) },
+		onProgress:     func(ev speechEventLine) { t.applyProgressEvent(actionName, modelID, ev) },
+	})
+}
+
+func (t *TtsLibrary) hasCachedSnapshot() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.current != nil && t.current.Available
+}
+
+func (t *TtsLibrary) applyProgressEvent(actionName, fallbackModelID string, ev speechEventLine) {
+	t.publisher.applyProgress(
+		t.ctx,
+		&t.mu,
+		&t.closed,
+		&t.current,
+		t.now,
+		t.progressInterval,
+		t.publish,
+		func(snapshot *wire.LocalTtsSnapshot) (bool, bool) {
+			return applyTtsProgress(snapshot, actionName, fallbackModelID, ev, t.now())
+		},
+	)
+}
+
+func applyTtsProgress(snapshot *wire.LocalTtsSnapshot, actionName, fallbackModelID string, ev speechEventLine, now time.Time) (changed bool, immediate bool) {
+	if snapshot == nil || !snapshot.Available {
+		return false, false
 	}
-	if modelID != "" {
-		t.mu.Lock()
-		t.jobs[modelID] = struct{}{}
-		t.mu.Unlock()
+	id := ev.modelID(fallbackModelID)
+	if id == "" {
+		return false, false
 	}
-	go func() {
-		defer t.wg.Done()
-		defer func() {
-			if modelID != "" {
-				t.mu.Lock()
-				delete(t.jobs, modelID)
-				t.mu.Unlock()
-			}
-			_ = os.Remove(outPath)
-			_ = os.Remove(errPath)
-		}()
-		t.Refresh(t.ctx)
-		ticker := time.NewTicker(t.progressInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-doneCh:
-				t.Refresh(t.ctx)
-				return
-			case <-t.ctx.Done():
-				return
-			case <-ticker.C:
-				t.Refresh(t.ctx)
-			}
+	step := strings.TrimSpace(ev.Step)
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		if model.ID != id {
+			continue
 		}
-	}()
+		switch actionName {
+		case TtsActionDownload:
+			if step != "" && step != "download" && step != "verify" {
+				return false, false
+			}
+			dlStep := "download"
+			if step == "verify" {
+				dlStep = "verify"
+			}
+			prevState := model.State
+			prevStep := ""
+			if model.Download != nil {
+				prevStep = model.Download.Step
+			}
+			model.State = "downloading"
+			model.Download = buildSidecarDownloadProgress(dlStep, ev)
+			model.Error = nil
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "downloading" || prevStep != dlStep
+		case TtsActionLoad:
+			if step != "" && step != "prepare" && step != "start" && step != "load" && step != "warm" {
+				return false, false
+			}
+			prevState := model.State
+			for j := range snapshot.Models {
+				if j != i {
+					snapshot.Models[j].Active = false
+					if snapshot.Models[j].State == "loaded" {
+						snapshot.Models[j].State = "idle"
+					}
+				}
+			}
+			model.State = "loading"
+			model.Active = true
+			model.Download = nil
+			model.Error = nil
+			if snapshot.Runtime != nil {
+				snapshot.Runtime.State = "loading"
+				snapshot.Runtime.ActiveModel = id
+			}
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "loading"
+		default:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 // Synthesize calls the local loopback TTS sidecar (`POST /v1/audio/speech`),
@@ -2102,9 +2230,47 @@ func (t *TtsLibrary) cachedTtsUnsupported() (string, bool) {
 	return "", false
 }
 
-// checkTtsUnsupported probes `localmodels library status --json` and
-// `localmodels tts --help` to distinguish an older localmodels kit that lacks
-// the `tts` subcommand from a broken tool installation.
+// checkTtsUnsupportedFromDisk checks cached in-memory or on-disk tool.json
+// metadata and version floors before spawning Python.
+func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
+	if t.tool == nil {
+		return "", false
+	}
+	t.mu.Lock()
+	state, version := t.ttsSupport, t.probedToolVersion
+	t.mu.Unlock()
+	switch state {
+	case speechSupportYes:
+		return "", false
+	case speechSupportNo:
+		return t.ttsUnsupportedDetail(version), true
+	}
+	toolVersion := t.tool.CachedOrDiskVersion()
+	if toolVersion != "" {
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); ok && atLeast {
+			t.setTtsSupport(speechSupportYes, toolVersion)
+			return "", false
+		}
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok && !atLeast {
+			t.setTtsSupport(speechSupportNo, toolVersion)
+			return t.ttsUnsupportedDetail(toolVersion), true
+		}
+	}
+	if supported, known := t.tool.HasSubcommandFromDisk("tts"); known {
+		if !supported {
+			t.setTtsSupport(speechSupportNo, toolVersion)
+			return t.ttsUnsupportedDetail(toolVersion), true
+		}
+		t.setTtsSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
+	return "", false
+}
+
+// checkTtsUnsupported determines whether the installed localmodels kit lacks
+// the `tts` subcommand using cached tool.json metadata and version floors
+// first, falling back to `Tool.Version` and `localmodels tts --help` only when
+// on-disk metadata cannot decide.
 func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 	t.mu.Lock()
 	state, version := t.ttsSupport, t.probedToolVersion
@@ -2129,21 +2295,26 @@ func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 		return "", false
 	}
 
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
+		return detail, true
+	}
+	t.mu.Lock()
+	state = t.ttsSupport
+	t.mu.Unlock()
+	if state == speechSupportYes {
+		return "", false
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "status", "--base-dir", t.tool.BaseDirectory, "--json"}
-	stdout, _, err := t.runTool(probeCtx, args)
-	if err != nil {
+	toolVersion, ok := t.tool.Version(probeCtx, t.environment, t.jobDirectory)
+	if !ok {
 		return "", false
 	}
-	var doc struct {
-		Schema      string `json:"schema"`
-		ToolVersion string `json:"tool_version"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Schema != statusSchema {
+	if atLeast, parsed := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); parsed && atLeast {
+		t.setTtsSupport(speechSupportYes, toolVersion)
 		return "", false
 	}
-	toolVersion := strings.TrimSpace(doc.ToolVersion)
 	_, _, helpErr := t.runTool(probeCtx, []string{"-P", "-s", "-m", "localmodels", "tts", "--help"})
 	if helpErr != nil {
 		t.setTtsSupport(speechSupportNo, toolVersion)

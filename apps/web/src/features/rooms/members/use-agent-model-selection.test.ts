@@ -3,11 +3,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
+import {
+  localModelEngineBadges,
+  stripEngineSuffix,
+} from "@/features/local-models/local-model-engine";
 import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 
 import { type LocalComputer, resolveModelOnRuntime } from "./agent-move-target";
-import { standbyPiModelIds } from "./runtime-setting-rows";
+import { localPiModelMap } from "./runtime-setting-rows";
 import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
@@ -53,7 +57,7 @@ describe("normalizeLocalPiModel", () => {
     expect(normalizeLocalPiModel(undefined)).toBeUndefined();
   });
 
-  it("normalizes standbyPiModelIds across legacy and direct-Pi prefixes", () => {
+  it("normalizes localPiModelMap keys across legacy and direct-Pi prefixes", () => {
     const view = {
       available: true,
       models: [
@@ -71,16 +75,96 @@ describe("normalizeLocalPiModel", () => {
         },
       ],
     } as unknown as LocalModelsView;
-    const standby = standbyPiModelIds(view);
-    expect(standby.has("localmodels-lib-qwen3-4b/Qwen3-4B")).toBe(true);
+    const byId = localPiModelMap(view);
+    expect(byId.get("localmodels-lib-qwen3-4b/Qwen3-4B")?.state).toBe("idle");
     expect(
-      standby.has(
+      byId.get(
         normalizeLocalPiModel(
           "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
         ),
+      )?.state,
+    ).toBe("idle");
+    expect(byId.get("localmodels-lib-loaded/Loaded")?.state).toBe("loaded");
+  });
+
+  it("derives localModelEngineBadges only for multi-engine or accelerated hosts", () => {
+    const singleLlama = {
+      available: true,
+      models: [
+        {
+          model: {
+            engine: "llama.cpp",
+            engine_label: "llama.cpp b12588 · Metal",
+            pi_model: "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    expect(localModelEngineBadges(singleLlama).size).toBe(0);
+
+    const dualMac = {
+      available: true,
+      models: [
+        {
+          model: {
+            engine: "llama.cpp",
+            engine_label: "llama.cpp b12588 · Metal",
+            pi_model:
+              "localmodels-library/localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+          },
+        },
+        {
+          model: {
+            engine: "polystrata",
+            engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+            pi_model: "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    const badges = localModelEngineBadges(dualMac);
+    expect(badges.get("localmodels-lib-inkling-2-mini/Inkling-2-Mini")).toEqual(
+      {
+        engine: "llama.cpp",
+        label: "llama.cpp",
+        title: "llama.cpp b12588 · Metal",
+      },
+    );
+    expect(
+      badges.get("localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini"),
+    ).toEqual({
+      engine: "polystrata",
+      label: "PolyStrata",
+      title: "PolyStrata 0.2.20-poly.9 · Metal",
+    });
+
+    const withMlxDisplayName = {
+      available: true,
+      models: [
+        ...dualMac.models,
+        {
+          model: {
+            engine_display_name: "MLX",
+            engine_label: "MLX 0.24 · Metal",
+            pi_model: "localmodels-lib-inkling-2-mini-mlx/Inkling-2-Mini",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    expect(
+      localModelEngineBadges(withMlxDisplayName).get(
+        "localmodels-lib-inkling-2-mini-mlx/Inkling-2-Mini",
       ),
-    ).toBe(true);
-    expect(standby.has("localmodels-lib-loaded/Loaded")).toBe(false);
+    ).toEqual({
+      label: "MLX",
+      title: "MLX 0.24 · Metal",
+    });
+    expect(
+      stripEngineSuffix("Inkling 2 Mini (4-bit) · MLX", {
+        engine: undefined,
+        engine_display_name: "MLX",
+      }),
+    ).toBe("Inkling 2 Mini (4-bit)");
   });
 });
 

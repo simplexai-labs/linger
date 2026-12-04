@@ -40,6 +40,16 @@ var liveProfileWait = 8 * time.Second
 
 var errBrowserBusy = errors.New("BROWSER_BUSY: the user's Chrome is in use by another task or browser call. No action was taken; retry after it finishes")
 
+// browserReadTools are Playwright MCP tools that inspect page state without
+// mutating tabs or DOM; once a browser session is already running they use
+// journal.beginRead to skip per-call journal file fsyncs.
+var browserReadTools = map[string]bool{
+	"browser_snapshot":         true,
+	"browser_take_screenshot":  true,
+	"browser_console_messages": true,
+	"browser_network_requests": true,
+}
+
 // nativeBrowserCall runs one browser tool in the Agent Chrome profile or in
 // the owner's connected Chrome. It never depends on the desktop driver and
 // runs in its Agent's browser lane, beside desktop input and other Agents'
@@ -72,7 +82,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if requestedURL != "" {
 		if site := siteOf(requestedURL); site != "" {
 			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
-				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with ui.computer.launch_app({agent_browser: true, urls: [%q]}): %w", site, homeURLFor(requestedURL), errNotSent)
+				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with await ui.humanPage(%q) (or ui.computer.launch_app({agent_browser: true, urls: [%q]})): %w", site, homeURLFor(requestedURL), homeURLFor(requestedURL), errNotSent)
 			}
 		}
 	}
@@ -132,7 +142,13 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := journal.begin(ctx, actionIdentity{AgentID: op.spec.AgentID, OperationID: op.identity.OperationID, Session: op.label + "-browser"})
+	id := actionIdentity{AgentID: op.spec.AgentID, OperationID: op.identity.OperationID, Session: op.label + "-browser"}
+	var receipt *actionReceipt
+	if browserReadTools[name] && op.browser != nil {
+		receipt, err = journal.beginRead(ctx, id)
+	} else {
+		receipt, err = journal.begin(ctx, id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -811,8 +827,9 @@ func inlineSnapshot(result json.RawMessage, workspace, output string) json.RawMe
 }
 
 const (
-	botWallChannelAgentCDP   = "agent_cdp"
-	botWallChannelUserChrome = "user_chrome_extension"
+	botWallChannelAgentCDP     = "agent_cdp"
+	botWallChannelUserChrome   = "user_chrome_extension"
+	botWallChannelAgentBrowser = "agent_browser"
 )
 
 // botWallSignal identifies an anti-bot or challenge wall matched strictly by
@@ -947,13 +964,32 @@ func classifyBotWallURL(rawURL string) string {
 		((hostMatches(host, "aliyun.com") || hostMatches(host, "alicdn.com")) && isAliyunWAFPath(path)) ||
 		pathHasPrefixSegment(path, "/_____tmd_____/punish"):
 		return "aliyun_waf"
-	case hostMatches(host, "xiaohongshu.com") && (pathHasPrefixSegment(path, "/website-login/captcha") ||
-		pathHasPrefixSegment(path, "/web-login/captcha") ||
-		pathHasPrefixSegment(path, "/captcha")):
+	case hostMatches(host, "xiaohongshu.com") && isXiaohongshuChallenge(path, parsed.RawQuery):
 		return "xiaohongshu_verify"
 	default:
 		return ""
 	}
+}
+
+func isXiaohongshuChallenge(path, rawQuery string) bool {
+	if pathHasPrefixSegment(path, "/website-login/captcha") ||
+		pathHasPrefixSegment(path, "/web-login/captcha") ||
+		pathHasPrefixSegment(path, "/website-login/error") ||
+		pathHasPrefixSegment(path, "/web-login/error") ||
+		pathHasPrefixSegment(path, "/website-login/security") ||
+		pathHasPrefixSegment(path, "/web-login/security") ||
+		pathHasPrefixSegment(path, "/website-login/verify") ||
+		pathHasPrefixSegment(path, "/web-login/verify") ||
+		pathHasPrefixSegment(path, "/captcha") {
+		return true
+	}
+	if (pathHasPrefixSegment(path, "/website-login") || pathHasPrefixSegment(path, "/web-login")) && rawQuery != "" {
+		query, err := url.ParseQuery(rawQuery)
+		if err == nil && (query.Has("verifyType") || query.Has("verifyUuid")) {
+			return true
+		}
+	}
+	return false
 }
 
 func isGoogleHost(host string) bool {
@@ -1196,9 +1232,11 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 	}
 	recordURL := resolveBotWallRecordURL(observedURL, requestedURL, lastURL)
 	launchURLsArg := "[homeURL]"
+	homeURLCall := "await ui.humanPage(homeURL)"
 	if recordURL != "" {
 		if home := homeURLFor(recordURL); home != "" {
 			launchURLsArg = fmt.Sprintf("[%q]", home)
+			homeURLCall = fmt.Sprintf("await ui.humanPage(%q)", home)
 		}
 	}
 	meta, _ := reply["_meta"].(map[string]any)
@@ -1210,18 +1248,18 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 	var hint string
 	if channel == botWallChannelUserChrome {
 		if observedURL != "" {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, observedURL, observedURL, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
 		} else {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
 		}
 	} else {
 		switch {
 		case observedURL != "" && recordURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
 		case observedURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
 		default:
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
 		}
 	}
 	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
@@ -1230,4 +1268,326 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 		return result, signal, observedURL, recordURL, false
 	}
 	return encoded, signal, observedURL, recordURL, false
+}
+
+func normalizeAddressBarCandidate(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		hostPart, _, _ := strings.Cut(trimmed, "/")
+		if !strings.Contains(hostPart, ".") {
+			return ""
+		}
+		trimmed = "https://" + trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !webAddress(parsed) {
+		return ""
+	}
+	return trimmed
+}
+
+func isBrowserAddressBarRole(role string) bool {
+	switch role {
+	case "AXTextField", "AXComboBox", "Edit", "ComboBox":
+		return true
+	default:
+		return false
+	}
+}
+
+func elementIndexString(elIndex *int, token string) string {
+	if elIndex != nil && *elIndex >= 0 {
+		return fmt.Sprintf("%d", *elIndex)
+	}
+	if _, suffix, ok := strings.Cut(token, ":"); ok && suffix != "" {
+		allDigits := true
+		for i := range len(suffix) {
+			if suffix[i] < '0' || suffix[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return suffix
+		}
+	}
+	return ""
+}
+
+func hasLinePrefix(text, prefix string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAddressBarRow(row string) (marker byte, idx string, candidate string, ok bool) {
+	trimmed := strings.TrimLeft(row, " ")
+	if len(trimmed) == 0 {
+		return 0, "", "", false
+	}
+	switch trimmed[0] {
+	case '-', '+', '~':
+		marker = trimmed[0]
+		trimmed = strings.TrimLeft(trimmed[1:], " ")
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return 0, "", "", false
+	}
+	closeIdx := strings.IndexByte(trimmed, ']')
+	if closeIdx <= 1 {
+		return 0, "", "", false
+	}
+	idx = trimmed[1:closeIdx]
+	for i := range len(idx) {
+		if idx[i] < '0' || idx[i] > '9' {
+			return 0, "", "", false
+		}
+	}
+	rest := strings.TrimPrefix(trimmed[closeIdx+1:], "*")
+	rest = strings.TrimLeft(rest, " ")
+	role, _, _ := strings.Cut(rest, " ")
+	if !isBrowserAddressBarRole(role) {
+		return 0, "", "", false
+	}
+	_, afterEq, hasEq := strings.Cut(rest, ` = "`)
+	if !hasEq {
+		return 0, "", "", false
+	}
+	quoted, _ := quotedPrefix(`"` + afterEq)
+	candidate = normalizeAddressBarCandidate(quoted)
+	if candidate == "" {
+		return 0, "", "", false
+	}
+	return marker, idx, candidate, true
+}
+
+// extractAgentBrowserAddressBarURL returns the URL shown in the browser
+// address bar of a get_window_state / readback reply, along with the chrome
+// address-bar index when learned from a full read (or clearIdx=true on a
+// reindexed delta). It never inspects web page content: when structured
+// elements are present they are authoritative (no markdown fallthrough),
+// query-filtered markdown-only reads are skipped, and delta diffs ignore
+// removed `- [N]` rows and match only `+`/`~` rows whose index equals
+// knownAddrIdx from the latest full read.
+func extractAgentBrowserAddressBarURL(result json.RawMessage, queryFiltered bool, knownAddrIdx string) (addrURL, detectedIdx string, clearIdx bool) {
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			SinceStatus string `json:"since_status"`
+			TreeDiff    string `json:"tree_diff"`
+			Tree        string `json:"tree_markdown"`
+			Elements    []struct {
+				ElementIndex *int   `json:"element_index"`
+				Token        string `json:"element_token"`
+				Role         string `json:"role"`
+				Value        any    `json:"value"`
+				InWeb        bool   `json:"in_web_content"`
+			} `json:"elements"`
+		} `json:"structuredContent"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError {
+		return "", "", false
+	}
+	var contentTexts []string
+	for _, part := range parsed.Content {
+		if part.Type == "text" && part.Text != "" {
+			contentTexts = append(contentTexts, part.Text)
+		}
+	}
+	combinedText := strings.Join(contentTexts, "\n")
+	isNoChange := parsed.Structured.SinceStatus == "no_change" ||
+		strings.Contains(combinedText, "since_status=no_change") ||
+		hasLinePrefix(combinedText, "no change since ")
+	if isNoChange {
+		return "", "", false
+	}
+	isReindexed := parsed.Structured.SinceStatus == "reindexed" ||
+		strings.Contains(combinedText, "since_status=reindexed") ||
+		hasLinePrefix(parsed.Structured.TreeDiff, "reindexed:") ||
+		hasLinePrefix(combinedText, "reindexed:")
+	if isReindexed {
+		return "", "", true
+	}
+	isDiff := parsed.Structured.SinceStatus == "diff" ||
+		strings.Contains(combinedText, "since_status=diff") ||
+		hasLinePrefix(parsed.Structured.TreeDiff, "since s") ||
+		hasLinePrefix(combinedText, "since s")
+	if len(parsed.Structured.Elements) > 0 {
+		for _, el := range parsed.Structured.Elements {
+			if el.InWeb || !isBrowserAddressBarRole(el.Role) {
+				continue
+			}
+			if val, ok := el.Value.(string); ok {
+				if candidate := normalizeAddressBarCandidate(val); candidate != "" {
+					if !queryFiltered && !isDiff {
+						idx := elementIndexString(el.ElementIndex, el.Token)
+						return candidate, idx, idx == ""
+					}
+					return candidate, "", !isDiff
+				}
+			}
+		}
+		// Structured elements carry authoritative in_web_content metadata;
+		// never fall through to flat/query markdown when elements are present.
+		// Any non-diff read replaced cua-driver's latest snapshot, so clear
+		// stale addrIdx when no chrome address bar was learned.
+		return "", "", !isDiff
+	}
+	if queryFiltered {
+		return "", "", !isDiff
+	}
+	if isDiff {
+		if knownAddrIdx == "" {
+			return "", "", false
+		}
+		var diffSources []string
+		if parsed.Structured.TreeDiff != "" {
+			diffSources = append(diffSources, parsed.Structured.TreeDiff)
+		}
+		diffSources = append(diffSources, contentTexts...)
+		for _, src := range diffSources {
+			if u := extractAddressBarFromDiff(src, knownAddrIdx); u != "" {
+				return u, knownAddrIdx, false
+			}
+		}
+		return "", "", false
+	}
+	var trees []string
+	if parsed.Structured.Tree != "" {
+		trees = append(trees, parsed.Structured.Tree)
+	}
+	trees = append(trees, contentTexts...)
+	for _, tree := range trees {
+		if u, idx := extractAddressBarFromTree(tree); u != "" {
+			return u, idx, idx == ""
+		}
+	}
+	return "", "", true
+}
+
+func extractAddressBarFromDiff(diffText, knownAddrIdx string) string {
+	for _, row := range strings.Split(diffText, "\n") {
+		marker, idx, candidate, ok := parseAddressBarRow(row)
+		if !ok || (marker != '+' && marker != '~') || idx != knownAddrIdx {
+			continue
+		}
+		return candidate
+	}
+	return ""
+}
+
+func extractAddressBarFromTree(tree string) (string, string) {
+	rows := strings.Split(tree, "\n")
+	indent := func(row string) int { return len(row) - len(strings.TrimLeft(row, " ")) }
+	web := -1
+	for _, row := range rows {
+		if web >= 0 && indent(row) > web {
+			continue
+		}
+		web = -1
+		trimmed := strings.TrimLeft(row, " -+~")
+		if strings.Contains(row, "] AXWebArea") || strings.HasPrefix(trimmed, "AXWebArea") ||
+			strings.Contains(row, "] Document") || strings.HasPrefix(trimmed, "Document") {
+			web = indent(row)
+			continue
+		}
+		_, idx, candidate, ok := parseAddressBarRow(row)
+		if ok {
+			return candidate, idx
+		}
+	}
+	return "", ""
+}
+
+// inspectAgentBrowserBotWall inspects an agent_browser window read or
+// post-action readback, updates the recorded chrome address-bar index for
+// delta tracking, and returns a structured signal + COMPUTER_BOT_WALL hint
+// (halting further inputs in this task) when the address bar shows a
+// deterministic challenge or risk-control URL.
+func (c *cuaSession) inspectAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) (*botWallSignal, string) {
+	if c == nil || c.op == nil || len(result) == 0 {
+		return nil, ""
+	}
+	_, _, held, _ := c.agentChromeTabWindow(pid, window)
+	addrURL, detectedIdx, clearIdx := extractAgentBrowserAddressBarURL(result, queryFiltered, held.addrIdx)
+	if clearIdx {
+		c.setAgentChromeAddrIdx(pid, window, "")
+	} else if detectedIdx != "" {
+		c.setAgentChromeAddrIdx(pid, window, detectedIdx)
+	}
+	if addrURL == "" {
+		return nil, ""
+	}
+	family := classifyBotWallURL(addrURL)
+	if family == "" {
+		return nil, ""
+	}
+	c.op.blockAgentChromeOnBotWall(family, addrURL)
+	signal := &botWallSignal{
+		Detected:          true,
+		Family:            family,
+		Channel:           botWallChannelAgentBrowser,
+		RecommendedRoute:  domainRouteHumanlike,
+		RecommendedAction: "report_blocker",
+	}
+	kind := "captcha"
+	if parsed, err := url.Parse(addrURL); err == nil {
+		lowerPath := strings.ToLower(parsed.Path)
+		if pathHasPrefixSegment(lowerPath, "/website-login/error") || pathHasPrefixSegment(lowerPath, "/web-login/error") {
+			kind = "rate_limited"
+		}
+	}
+	hint := fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge or risk-control wall in the Computer's own browser (%s). Further inputs in this task have been halted. Call ui.computer.report_blocker({kind: %q, url: %q}) now, tell the user what the page asks for, and end the task without sending more clicks.", family, addrURL, kind, addrURL)
+	return signal, hint
+}
+
+// attachBotWallResult merges _meta.bot_wall and its COMPUTER_BOT_WALL hint
+// onto result idempotently (skipping if _meta.bot_wall is already attached).
+// It also attaches to isError:true replies (e.g. a run_script whose waitFor
+// failed after redirecting to a challenge page) when the caller observed a
+// bot wall from a separate successful read.
+func attachBotWallResult(result json.RawMessage, signal *botWallSignal, hint string) json.RawMessage {
+	if signal == nil || len(result) == 0 {
+		return result
+	}
+	var reply map[string]any
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	meta, _ := reply["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	if _, exists := meta["bot_wall"]; exists {
+		return result
+	}
+	meta["bot_wall"] = signal
+	reply["_meta"] = meta
+	content, _ := reply["content"].([]any)
+	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		return result
+	}
+	return encoded
+}
+
+// annotateAgentBrowserBotWall inspects the browser address bar in an
+// agent_browser window read. On a deterministic challenge or risk-control URL,
+// it attaches _meta.bot_wall, appends a structured COMPUTER_BOT_WALL notice,
+// and immediately halts further inputs in this task so a blind ui_exec loop
+// cannot hammer the challenge page.
+func (c *cuaSession) annotateAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) json.RawMessage {
+	signal, hint := c.inspectAgentBrowserBotWall(pid, window, result, queryFiltered)
+	return attachBotWallResult(result, signal, hint)
 }

@@ -5050,8 +5050,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     const polyBadge = within(inklingCard).getByText("PolyStrata");
     expect(polyBadge).toHaveAttribute("data-engine", "polystrata");
-    expect(polyBadge).toHaveAttribute(
-      "title",
+    expect(polyBadge).not.toHaveAttribute("title");
+    const polyHintWrapper = polyBadge.parentElement as HTMLElement;
+    expect(polyHintWrapper).toHaveAttribute("tabindex", "0");
+    expect(within(polyHintWrapper).getByRole("tooltip").textContent).toContain(
       "PolyStrata 0.2.19-poly.1 · CUDA",
     );
 
@@ -6686,5 +6688,929 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       document.querySelectorAll("[data-row-quant]"),
     ).map((el) => el.textContent);
     expect(quantBadges).toEqual(expect.arrayContaining(["Q4_K_M", "Q8_0"]));
+  });
+
+  it("supports simultaneous llama.cpp and PolyStrata on Apple Silicon unified memory with engine hints, quant pills, dialogs, and Switch via MakeRoom", async () => {
+    const inklingRepo =
+      "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF";
+    const llamaModel = localModel({
+      active_parameters: "3.4B",
+      capabilities: ["vision"],
+      concurrency: 2,
+      context_tokens: 204_800,
+      download_bytes: gb(17.2),
+      engine: "llama.cpp",
+      engine_label: "llama.cpp b12588 · Metal",
+      fit: "unified",
+      id: "inkling-2-mini:UD-Q4_K_M",
+      memory_bytes: gb(26.2),
+      minimum_memory_bytes: gb(20),
+      name: "Inkling 2 Mini (UD-Q4_K_M)",
+      parameters: "26.4B",
+      pi_model: "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q4_K_M",
+      source_url: inklingRepo,
+      state: "loaded",
+      vision: true,
+    });
+    const polyModel = localModel({
+      active_parameters: "3.4B",
+      capabilities: ["vision"],
+      concurrency: 1,
+      context_tokens: 204_800,
+      download_bytes: gb(18.1),
+      engine: "polystrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      fit: "unified",
+      // Defensive check: unified models must never render hybrid VRAM + RAM or System memory.
+      host_ram_bytes: gb(12),
+      id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      memory_bytes: gb(26.2),
+      minimum_memory_bytes: gb(20),
+      name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+      parameters: "26.4B",
+      pi_model: "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q4_K_XL",
+      source_url: inklingRepo,
+      state: "idle",
+      vision: true,
+    });
+    const initialMac = macView({
+      models: [modelView(llamaModel, ["Another Me"]), modelView(polyModel)],
+      pools: [
+        {
+          holders: [
+            {
+              bytes: gb(26.2),
+              id: llamaModel.id,
+              kind: "model",
+              name: llamaModel.name,
+            },
+          ],
+          id: "unified",
+          kind: "unified",
+          total_bytes: gb(36),
+          used_bytes: gb(26.2),
+        },
+      ],
+    });
+    const fixture = setup([initialMac]);
+    const switches: unknown[] = [];
+    fixture.runtime.server.on("GET", modelSourcePath, () => ({
+      computer_id: "computer-mac",
+      online: true,
+      status: {
+        direct_pi: true,
+        mode: "local",
+        runtime: "pi",
+        runtime_model: llamaModel.pi_model,
+      },
+      viewer_is_owner: true,
+    }));
+    fixture.runtime.server.on("POST", modelSourcePath, ({ body }) => {
+      switches.push(body);
+      return Response.json({
+        computer_id: "computer-mac",
+        online: true,
+        status: {
+          direct_pi: true,
+          mode: "local",
+          runtime: "pi",
+          runtime_model: polyModel.pi_model,
+        },
+        viewer_is_owner: true,
+      });
+    });
+
+    await renderPage(fixture);
+    await findModels();
+
+    const allCards = cards();
+    expect(allCards).toHaveLength(2);
+    const llamaCard = allCards.find(
+      (item) => within(item).queryByText("llama.cpp") !== null,
+    )!;
+    const polyCard = allCards.find(
+      (item) => within(item).queryByText("PolyStrata") !== null,
+    )!;
+    expect(llamaCard).toBeDefined();
+    expect(polyCard).toBeDefined();
+
+    // Split-out single-variant installed cards show both quant pill and engine pill.
+    expect(llamaCard.querySelector("[data-row-quant]")?.textContent).toBe(
+      "UD-Q4_K_M",
+    );
+    expect(polyCard.querySelector("[data-row-quant]")?.textContent).toBe(
+      "UD-Q4_K_XL",
+    );
+
+    // Unified-memory PolyStrata details show Apple Silicon Metal acceleration and never VRAM + RAM or System memory.
+    fireEvent.click(
+      within(polyCard).getByRole("button", { name: "Inkling 2 Mini" }),
+    );
+    expect(polyCard).toHaveTextContent("PolyStrata 0.2.20-poly.9 · Metal");
+    expect(polyCard).toHaveTextContent("Apple Silicon Metal acceleration");
+    expect(polyCard).not.toHaveTextContent("Hybrid GPU + RAM expert offload");
+    expect(polyCard).not.toHaveTextContent("VRAM + RAM");
+    expect(within(polyCard).queryByText("System memory")).toBeNull();
+
+    // Remove dialog shows the PolyStrata engine badge on dual-engine hosts.
+    fireEvent.click(
+      within(polyCard).getByRole("button", { name: "Remove from computer" }),
+    );
+    const removeDialog = screen.getByRole("dialog", {
+      name: "Remove Inkling 2 Mini (UD-Q4_K_XL)?",
+    });
+    expect(within(removeDialog).getByText("PolyStrata")).toHaveAttribute(
+      "data-engine",
+      "polystrata",
+    );
+    expect(removeDialog.textContent).not.toContain("· PolyStrata");
+    fireEvent.click(
+      within(removeDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // Unload dialog on llama.cpp shows the llama.cpp engine badge on dual-engine hosts.
+    fireEvent.click(
+      within(llamaCard).getByRole("button", {
+        name: "Unload Inkling 2 Mini (UD-Q4_K_M)",
+      }),
+    );
+    const unloadDialog = screen.getByRole("dialog", {
+      name: "Unload Inkling 2 Mini (UD-Q4_K_M)?",
+    });
+    expect(within(unloadDialog).getByText("llama.cpp")).toHaveAttribute(
+      "data-engine",
+      "llama.cpp",
+    );
+    fireEvent.click(
+      within(unloadDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // Clicking Switch on idle PolyStrata when llama.cpp fills unified memory opens MakeRoomDialog instead of failing.
+    fireEvent.click(
+      within(polyCard).getByRole("button", {
+        name: "Switch to Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+      }),
+    );
+    const makeRoomDialog = screen.getByRole("dialog", {
+      name: "Make room to load",
+    });
+    expect(within(makeRoomDialog).getByText("PolyStrata")).toHaveAttribute(
+      "data-engine",
+      "polystrata",
+    );
+    expect(within(makeRoomDialog).getByText("llama.cpp")).toHaveAttribute(
+      "data-engine",
+      "llama.cpp",
+    );
+    expect(switches).toEqual([]);
+
+    fireEvent.click(
+      within(makeRoomDialog).getByRole("button", { name: "Unload and load" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: {
+            action: "load",
+            unload_first: [llamaModel.id],
+          },
+          computerId: "computer-mac",
+          modelId: polyModel.id,
+        },
+      ]),
+    );
+
+    // Once PolyStrata finishes loading, the model source switches automatically.
+    publishSnapshot(
+      fixture,
+      macView({
+        models: [
+          modelView({ ...llamaModel, state: "idle" }),
+          modelView({ ...polyModel, state: "loaded" }),
+        ],
+        observed_at: "2026-11-13T10:10:00.000Z",
+        pools: [
+          {
+            holders: [
+              {
+                bytes: gb(26.2),
+                id: polyModel.id,
+                kind: "model",
+                name: polyModel.name,
+              },
+            ],
+            id: "unified",
+            kind: "unified",
+            total_bytes: gb(36),
+            used_bytes: gb(26.2),
+          },
+        ],
+      }),
+    );
+
+    await waitFor(() =>
+      expect(switches).toEqual([
+        { local_model_id: polyModel.id, mode: "local" },
+      ]),
+    );
+
+    // Loaded unified PolyStrata never renders VRAM + RAM in status line even with host_ram_bytes.
+    const reloadedPolyCard = cards().find(
+      (item) => within(item).queryByText("PolyStrata") !== null,
+    )!;
+    expect(reloadedPolyCard).toHaveTextContent("Loaded · Memory · 26.2 GB");
+    expect(reloadedPolyCard).not.toHaveTextContent("VRAM");
+  });
+
+  it("keeps quant pills on failed split-out cards and clears stale pendingSwitch on a later manual Switch", async () => {
+    const inklingRepo =
+      "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF";
+    const llamaModel = localModel({
+      download_bytes: gb(17.2),
+      engine: "llama.cpp",
+      engine_label: "llama.cpp b12588 · Metal",
+      fit: "unified",
+      id: "inkling-2-mini:UD-Q4_K_M",
+      memory_bytes: gb(20),
+      name: "Inkling 2 Mini (UD-Q4_K_M)",
+      pi_model: "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q4_K_M",
+      source_url: inklingRepo,
+      state: "loaded",
+    });
+    const polyFailedModel = localModel({
+      download_bytes: gb(18.1),
+      engine: "polystrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      error: { code: "LOAD_NO_ROOM", detail: "need 26.2 GB" },
+      fit: "unified",
+      id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      memory_bytes: gb(26.2),
+      name: "Inkling 2 Mini (UD-Q4_K_XL)",
+      pi_model: "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q4_K_XL",
+      source_url: inklingRepo,
+      state: "failed",
+    });
+    const polyIdleModel = localModel({
+      download_bytes: gb(13.5),
+      engine: "polystrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      fit: "unified",
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(20),
+      name: "Inkling 2 Mini (UD-Q3_K_XL)",
+      pi_model: "localmodels-lib-inkling-2-mini-q3-poly/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q3_K_XL",
+      source_url: inklingRepo,
+      state: "idle",
+    });
+    const otherLoaded = localModel({
+      download_bytes: gb(4),
+      engine: "llama.cpp",
+      engine_label: "llama.cpp b12588 · Metal",
+      fit: "unified",
+      id: "spark-4b:Q4_K_M",
+      memory_bytes: gb(5),
+      name: "Spark 4B (Q4_K_M)",
+      pi_model: "localmodels-lib-spark-4b/Spark-4B",
+      pool: "unified",
+      quant: "Q4_K_M",
+      state: "loaded",
+    });
+    const initialMac = macView({
+      models: [
+        modelView(llamaModel),
+        modelView(polyFailedModel),
+        modelView(polyIdleModel),
+        modelView(otherLoaded),
+      ],
+      pools: [
+        {
+          holders: [
+            {
+              bytes: gb(20),
+              id: llamaModel.id,
+              kind: "model",
+              name: llamaModel.name,
+            },
+            {
+              bytes: gb(5),
+              id: otherLoaded.id,
+              kind: "model",
+              name: otherLoaded.name,
+            },
+          ],
+          id: "unified",
+          kind: "unified",
+          total_bytes: gb(36),
+          used_bytes: gb(25),
+        },
+      ],
+    });
+    const fixture = setup([initialMac]);
+    const switches: unknown[] = [];
+    fixture.runtime.server.on("GET", modelSourcePath, () => ({
+      computer_id: "computer-mac",
+      online: true,
+      status: {
+        direct_pi: true,
+        mode: "local",
+        runtime: "pi",
+        runtime_model: llamaModel.pi_model,
+      },
+      viewer_is_owner: true,
+    }));
+    fixture.runtime.server.on("POST", modelSourcePath, ({ body }) => {
+      switches.push(body);
+      return Response.json({
+        computer_id: "computer-mac",
+        online: true,
+        status: {
+          direct_pi: true,
+          mode: "local",
+          runtime: "pi",
+          runtime_model: otherLoaded.pi_model,
+        },
+        viewer_is_owner: true,
+      });
+    });
+
+    await renderPage(fixture);
+    await findModels();
+
+    // Split-out failed active card retains its quantization pill.
+    const failedPolyCard = cards().find(
+      (item) =>
+        item.querySelector("[data-row-quant]")?.textContent === "UD-Q4_K_XL",
+    );
+    expect(failedPolyCard).toBeDefined();
+    expect(within(failedPolyCard!).getByText("PolyStrata")).toBeVisible();
+
+    // Start Switch via MakeRoom on idle PolyStrata Q3.
+    const idlePolyCard = cards().find(
+      (item) =>
+        item.querySelector("[data-row-quant]")?.textContent === "UD-Q3_K_XL",
+    )!;
+    fireEvent.click(
+      within(idlePolyCard).getByRole("button", {
+        name: "Switch to Inkling 2 Mini (UD-Q3_K_XL)",
+      }),
+    );
+    const makeRoomDialog = screen.getByRole("dialog", {
+      name: "Make room to load",
+    });
+    fireEvent.click(
+      within(makeRoomDialog).getByRole("button", { name: "Unload and load" }),
+    );
+    await waitFor(() => expect(fixture.actions).toHaveLength(1));
+
+    // Before PolyStrata finishes loading, manually switch to already-loaded Spark 4B.
+    fireEvent.click(
+      within(card("Spark 4B")).getByRole("button", {
+        name: "Switch to Spark 4B (Q4_K_M)",
+      }),
+    );
+    await waitFor(() =>
+      expect(switches).toEqual([
+        { local_model_id: otherLoaded.id, mode: "local" },
+      ]),
+    );
+
+    // When PolyStrata Q3 finishes loading later, the stale pendingSwitch must NOT overwrite Spark 4B.
+    publishSnapshot(
+      fixture,
+      macView({
+        models: [
+          modelView({ ...llamaModel, state: "idle" }),
+          modelView(polyFailedModel),
+          modelView({ ...polyIdleModel, state: "loaded" }),
+          modelView(otherLoaded),
+        ],
+        observed_at: "2026-11-13T10:15:00.000Z",
+        pools: [
+          {
+            holders: [
+              {
+                bytes: gb(20),
+                id: polyIdleModel.id,
+                kind: "model",
+                name: polyIdleModel.name,
+              },
+              {
+                bytes: gb(5),
+                id: otherLoaded.id,
+                kind: "model",
+                name: otherLoaded.name,
+              },
+            ],
+            id: "unified",
+            kind: "unified",
+            total_bytes: gb(36),
+            used_bytes: gb(25),
+          },
+        ],
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        cards().find(
+          (item) =>
+            item.querySelector("[data-row-quant]")?.textContent ===
+            "UD-Q3_K_XL",
+        ),
+      ).toHaveTextContent("Loaded"),
+    );
+    expect(switches).toEqual([
+      { local_model_id: otherLoaded.id, mode: "local" },
+    ]);
+  });
+
+  function setupCrowdedDualEngineFixture(withModelSourceStatus: boolean) {
+    const polyLoaded = localModel({
+      engine: "polystrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      fit: "unified",
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(16.4),
+      name: "Inkling 2 Mini (UD-Q3_K_XL)",
+      pi_model: "localmodels-lib-inkling-2-mini-q3-poly/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-Q3_K_XL",
+      state: "loaded",
+    });
+    const llamaLoaded = localModel({
+      engine: "llama.cpp",
+      engine_label: "llama.cpp b12757 · Metal",
+      fit: "unified",
+      id: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      memory_bytes: gb(26.5),
+      name: "Inkling 2 Mini (UD-IQ3_XXS)",
+      pi_model: "localmodels-lib-inkling-2-mini-iq3xxs/Inkling-2-Mini",
+      pool: "unified",
+      quant: "UD-IQ3_XXS",
+      state: "loaded",
+    });
+    const availableModel = localModel({
+      engine: "llama.cpp",
+      engine_label: "llama.cpp b12757 · Metal",
+      fit: "unified",
+      id: "qwen3.8-27b:UD-Q4_K_M",
+      memory_bytes: gb(16.2),
+      name: "Qwen3.8 27B (UD-Q4_K_M)",
+      pool: "unified",
+      quant: "UD-Q4_K_M",
+      state: "absent",
+    });
+    const fixture = setup([
+      macView({
+        models: [
+          modelView(polyLoaded),
+          modelView(llamaLoaded),
+          modelView(availableModel),
+        ],
+      }),
+    ]);
+    const macComputer = fixture.runtime.seed.localComputers[0]!;
+    macComputer.runtimes = [
+      {
+        models: [
+          {
+            allowed_reasoning_effort: [],
+            id: polyLoaded.pi_model!,
+            label: polyLoaded.name,
+          },
+          {
+            allowed_reasoning_effort: [],
+            id: llamaLoaded.pi_model!,
+            label: llamaLoaded.name,
+          },
+        ],
+        status: "ready",
+        type: "pi",
+      },
+    ];
+    const delegate = fixture.runtime.seed.tenantAgents.find(
+      (agent) => agent.agent_type === "anotherme",
+    )!;
+    delegate.runtime = {
+      model: llamaLoaded.pi_model!,
+      placement: {
+        computer_id: macComputer.computer_id,
+        runtime_type: "pi",
+        type: "local",
+        workspace_grant_id: macComputer.workspace_grants[0]!.grant_id,
+      },
+    };
+    if (withModelSourceStatus) {
+      fixture.runtime.server.on("GET", modelSourcePath, ({ params }) => ({
+        computer_id: params.computerId,
+        online: true,
+        status: {
+          direct_pi: true,
+          mode: "local",
+          runtime: "pi",
+          runtime_model: llamaLoaded.pi_model,
+        },
+        viewer_is_owner: true,
+      }));
+    }
+    return fixture;
+  }
+
+  it("stacks metadata pills on crowded Switch and Open chat rows while keeping non-crowded rows inline", async () => {
+    // With an active local model-source status on llama.cpp and Another Me on llama.cpp,
+    // PolyStrata renders Switch and llama.cpp renders Open chat.
+    await renderPage(setupCrowdedDualEngineFixture(true));
+    await findModels();
+
+    const byQuant = (quant: string) =>
+      cards().find(
+        (card) => card.querySelector("[data-row-quant]")?.textContent === quant,
+      )!;
+    const polySwitchCard = byQuant("UD-Q3_K_XL");
+    const llamaOpenChatCard = byQuant("UD-IQ3_XXS");
+    const availableCard = cards().find((card) =>
+      card.textContent?.includes("Qwen3.8 27B"),
+    )!;
+
+    expect(
+      within(polySwitchCard).getByRole("button", { name: /Switch to/i }),
+    ).toBeVisible();
+    expect(
+      within(polySwitchCard).getByText("PolyStrata").parentElement,
+    ).not.toHaveClass("@2xl:row-start-1");
+    expect(
+      within(llamaOpenChatCard).getByRole("link", { name: "Open chat" }),
+    ).toBeVisible();
+    expect(
+      within(llamaOpenChatCard).getByText("llama.cpp").parentElement,
+    ).not.toHaveClass("@2xl:row-start-1");
+    expect(
+      within(availableCard).getByText("llama.cpp").parentElement,
+    ).toHaveClass("@2xl:row-start-1");
+  });
+
+  it("stacks metadata pills on crowded Use with rows when model-source status is absent", async () => {
+    // Without model-source status, Switch is omitted so PolyStrata renders the
+    // primary assign button ("Use with <Another Me>") while llama.cpp renders Open chat.
+    await renderPage(setupCrowdedDualEngineFixture(false));
+    await findModels();
+
+    const byQuant = (quant: string) =>
+      cards().find(
+        (card) => card.querySelector("[data-row-quant]")?.textContent === quant,
+      )!;
+    const polyAssignCard = byQuant("UD-Q3_K_XL");
+    const llamaOpenChatCard = byQuant("UD-IQ3_XXS");
+    const availableCard = cards().find((card) =>
+      card.textContent?.includes("Qwen3.8 27B"),
+    )!;
+
+    expect(
+      within(polyAssignCard).getByRole("button", {
+        name: /Use Inkling 2 Mini \(UD-Q3_K_XL\) with /i,
+      }),
+    ).toBeVisible();
+    expect(
+      within(polyAssignCard).getByText("PolyStrata").parentElement,
+    ).not.toHaveClass("@2xl:row-start-1");
+    expect(
+      within(llamaOpenChatCard).getByRole("link", { name: "Open chat" }),
+    ).toBeVisible();
+    expect(
+      within(llamaOpenChatCard).getByText("llama.cpp").parentElement,
+    ).not.toHaveClass("@2xl:row-start-1");
+    expect(
+      within(availableCard).getByText("llama.cpp").parentElement,
+    ).toHaveClass("@2xl:row-start-1");
+  });
+
+  it("surfaces catalog v2 quant fidelity, baseline savings, grouped PolyStrata variant picker, spotlight recommendation strip, description, and post-load best_for_host badge", async () => {
+    const view = labView({
+      models: [
+        modelView(
+          localModel({
+            baseline_comparison: {
+              context_delta_tokens: 0,
+              download_saved_bytes: gb(5.8),
+              memory_saved_bytes: gb(5.1),
+              reference_quant: "UD-Q4_K_XL",
+            },
+            best_for_host: true,
+            bits_per_weight: 3.5,
+            concurrency: 2,
+            context_tokens: 131_072,
+            description:
+              "Fast local coding and reasoning model tuned for desktop GPUs.",
+            display_name: "Inkling 2 Mini",
+            download_bytes: gb(10.6),
+            engine: "polystrata",
+            engine_display_name: "PolyStrata",
+            engine_label: "PolyStrata 0.2.20-poly.9 · CUDA",
+            estimated_tokens_per_second: 96,
+            fit: "gpu",
+            fits_now: true,
+            group_id: "inkling-2-mini",
+            id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+            memory_bytes: gb(8.9),
+            name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+            offload_mode: "gpu_resident",
+            pool: "gpu:0",
+            publisher: "Thinking Machines",
+            quant: "GSQ-RCO-IQ3_S",
+            quant_fidelity: "high_fidelity_compact",
+            quant_method: "gsq_rco",
+            recommendation_reasons: [
+              "best_quality_for_hardware",
+              "polystrata_engine",
+              "high_fidelity_compact_quant",
+              "smaller_footprint",
+            ],
+            recommended: true,
+            state: "absent",
+            suitability_rank: 1,
+          }),
+        ),
+        modelView(
+          localModel({
+            concurrency: 2,
+            context_tokens: 131_072,
+            display_name: "Inkling 2 Mini",
+            download_bytes: gb(16.4),
+            engine: "llama.cpp",
+            engine_display_name: "llama.cpp",
+            engine_label: "llama.cpp b12757 · CUDA",
+            fit: "gpu",
+            fits_now: true,
+            group_id: "inkling-2-mini",
+            id: "inkling-2-mini:UD-Q4_K_M",
+            memory_bytes: gb(14),
+            name: "Inkling 2 Mini (UD-Q4_K_M)",
+            offload_mode: "gpu_resident",
+            pool: "gpu:0",
+            publisher: "Thinking Machines",
+            quant: "UD-Q4_K_M",
+            quant_fidelity: "near_lossless",
+            state: "absent",
+            suitability_rank: 2,
+          }),
+        ),
+      ],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+
+    await renderPage(setup([view]));
+    await findModels();
+
+    const spotlight = document.querySelector(
+      '[data-featured-spotlight="inkling-2-mini"]',
+    ) as HTMLElement;
+    expect(spotlight).not.toBeNull();
+    const strip = spotlight.querySelector(
+      "[data-recommendation-strip]",
+    ) as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).toContain("Best for this computer");
+    expect(strip.textContent).toContain("High-fidelity compact");
+    expect(strip.textContent).toContain("PolyStrata acceleration");
+    expect(strip.textContent).toContain(
+      "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL",
+    );
+
+    const inklingCard = card("Inkling 2 Mini");
+    const fidelityPill = inklingCard.querySelector(
+      '[data-quant-fidelity="high_fidelity_compact"]',
+    ) as HTMLElement;
+    expect(fidelityPill).toHaveTextContent("High-fidelity compact");
+    expect(fidelityPill).not.toHaveAttribute("title");
+    expect(fidelityPill.parentElement).toHaveAttribute("tabindex", "0");
+    expect(
+      within(fidelityPill.parentElement as HTMLElement).getByRole("tooltip")
+        .textContent,
+    ).toContain("High-fidelity compact · GSQ-RCO-IQ3_S");
+    expect(inklingCard.textContent).not.toContain("Near-lossless");
+    const polyPill = inklingCard.querySelector(
+      '[data-engine="polystrata"]',
+    ) as HTMLElement;
+    expect(polyPill).toHaveAttribute("data-accelerated", "true");
+    expect(polyPill).not.toHaveAttribute("title");
+    expect(polyPill.parentElement).toHaveAttribute("tabindex", "0");
+    expect(
+      within(polyPill.parentElement as HTMLElement).getByRole("tooltip")
+        .textContent,
+    ).toContain("PolyStrata 0.2.20-poly.9 · CUDA");
+    expect(statusOf("Inkling 2 Mini")).toContain(
+      "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL",
+    );
+    expect(statusOf("Inkling 2 Mini")).toContain("Full GPU · 2 slots");
+
+    // Version picker groups PolyStrata · Recommended ahead of llama.cpp and displays fidelity + savings.
+    const picker = within(inklingCard).getByRole("combobox", {
+      name: "Choose version for Inkling 2 Mini",
+    });
+    fireEvent.click(picker);
+    const groups = Array.from(
+      document.querySelectorAll("[data-select-group]"),
+    ).map((el) => el.textContent);
+    expect(groups).toEqual(["PolyStrata · Recommended", "llama.cpp"]);
+    expect(
+      await screen.findByRole("option", {
+        name: /High-fidelity compact · GSQ-RCO-IQ3_S · PolyStrata · 10\.6 GB · Saves 5\.8 GB download · 5\.1 GB VRAM vs UD-Q4_K_XL · Recommended/u,
+      }),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Expanding ModelFacts shows description, Quantization + bits, Memory mode, and estimated speed.
+    fireEvent.click(
+      within(inklingCard).getByRole("button", { name: "Inkling 2 Mini" }),
+    );
+    expect(
+      inklingCard.querySelector("[data-model-description]"),
+    ).toHaveTextContent(
+      "Fast local coding and reasoning model tuned for desktop GPUs.",
+    );
+    expect(inklingCard).toHaveTextContent(
+      "High-fidelity compact · GSQ-RCO-IQ3_S · 3.5 bpw",
+    );
+    expect(inklingCard).toHaveTextContent("Full GPU · 2 slots");
+    expect(inklingCard).toHaveTextContent("≈ 96 tokens/s est.");
+
+    // Post-load: best_for_host keeps the softer "Recommended · Loaded" badge.
+    cleanup();
+    const loadedView = labView({
+      models: [
+        modelView({
+          ...view.models[0]!.model,
+          recommended: false,
+          state: "loaded",
+        }),
+      ],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+    await renderPage(setup([loadedView]));
+    await findModels();
+    const loadedCard = card("Inkling 2 Mini");
+    expect(
+      loadedCard.querySelector('[data-best-for-host="true"]'),
+    ).toHaveTextContent("Recommended · Loaded");
+
+    // Chinese locale translates fidelity, savings, offload mode, and post-load badge.
+    await reactAct(async () => {
+      await setLanguage("zh-CN");
+    });
+    expect(
+      loadedCard.querySelector('[data-best-for-host="true"]'),
+    ).toHaveTextContent(zhCN.localModels.recommendedLoaded);
+    expect(
+      loadedCard.querySelector('[data-quant-fidelity="high_fidelity_compact"]'),
+    ).toHaveTextContent(zhCN.localModels.quantFidelityHighFidelityCompact);
+  });
+
+  it("orders version-picker engine groups by top-ranked host fit and marks only the recommended available engine", async () => {
+    const llamaBest = localModel({
+      best_for_host: true,
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(16),
+      engine: "llama.cpp",
+      engine_display_name: "llama.cpp",
+      engine_label: "llama.cpp b11370 · CUDA",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini:UD-Q4_K_XL",
+      memory_bytes: gb(14),
+      name: "Inkling 2 Mini (UD-Q4_K_XL)",
+      offload_mode: "gpu_resident",
+      quant: "UD-Q4_K_XL",
+      quant_fidelity: "near_lossless",
+      recommended: true,
+      state: "absent",
+      suitability_rank: 1,
+    });
+    const polyUnavailable = localModel({
+      availability: {
+        downloadable: false,
+        reason: { code: "DRIVER_UPDATE_REQUIRED" },
+      },
+      best_for_host: true,
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(10.6),
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · CUDA",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      memory_bytes: gb(8.9),
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+      offload_mode: "hybrid_gpu_ram",
+      quant: "GSQ-RCO-IQ3_S",
+      quant_fidelity: "high_fidelity_compact",
+      recommended: true,
+      state: "absent",
+      suitability_rank: 2,
+    });
+    const view = labView({
+      models: [modelView(polyUnavailable), modelView(llamaBest)],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+
+    await renderPage(setup([view]));
+    await findModels();
+
+    const inklingCard = card("Inkling 2 Mini");
+    // The card selects the available llama.cpp build; its engine pill keeps native title without <Hint>.
+    const llamaPill = inklingCard.querySelector(
+      '[data-engine="llama.cpp"]',
+    ) as HTMLElement;
+    expect(llamaPill).toHaveAttribute("title", "llama.cpp b11370 · CUDA");
+
+    const picker = within(inklingCard).getByRole("combobox", {
+      name: "Choose version for Inkling 2 Mini",
+    });
+    fireEvent.click(picker);
+    const groups = Array.from(
+      document.querySelectorAll("[data-select-group]"),
+    ).map((el) => el.textContent);
+    expect(groups).toEqual(["llama.cpp · Recommended", "PolyStrata"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // When PolyStrata is available but ranked lower than llama.cpp, llama.cpp still leads.
+    cleanup();
+    const polyLower = localModel({
+      ...polyUnavailable,
+      availability: { downloadable: true },
+      best_for_host: false,
+      recommended: false,
+      suitability_rank: 2,
+    });
+    await renderPage(
+      setup([
+        labView({
+          models: [modelView(polyLower), modelView(llamaBest)],
+          pools: [gpuPool(0, 16), memoryPool("system", 32)],
+        }),
+      ]),
+    );
+    await findModels();
+    fireEvent.click(
+      within(card("Inkling 2 Mini")).getByRole("combobox", {
+        name: "Choose version for Inkling 2 Mini",
+      }),
+    );
+    expect(
+      Array.from(document.querySelectorAll("[data-select-group]")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["llama.cpp · Recommended", "PolyStrata"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // On Apple Silicon, an unavailable fit="none" PolyStrata row keeps unified Metal hint wording.
+    cleanup();
+    const macUnavailablePoly = localModel({
+      availability: {
+        downloadable: false,
+        reason: { code: "MEMORY_INSUFFICIENT", need_bytes: gb(26.2) },
+      },
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(17),
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      memory_bytes: gb(26.2),
+      name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+      pool: undefined,
+      quant: "UD-Q4_K_XL",
+      state: "absent",
+    });
+    const darwinView = labView({
+      models: [modelView(macUnavailablePoly)],
+      pools: [memoryPool("unified", 16)],
+    });
+    darwinView.computer.host = {
+      ...darwinView.computer.host!,
+      platform: "darwin",
+    };
+    await renderPage(setup([darwinView]));
+    await findModels();
+    const darwinPolyBadge = card("Inkling 2 Mini").querySelector(
+      '[data-engine="polystrata"]',
+    ) as HTMLElement;
+    const darwinTooltip = within(
+      darwinPolyBadge.parentElement as HTMLElement,
+    ).getByRole("tooltip").textContent;
+    expect(darwinTooltip).toContain("Apple Silicon Metal acceleration");
+    expect(darwinTooltip).not.toContain("hybrid GPU + RAM");
   });
 });

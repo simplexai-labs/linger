@@ -126,11 +126,21 @@ const answer = (args: string[]) => {
 
 it("validates and splits library ids", () => {
   expect(isLibraryModel("inkling-2-mini:UD-Q4_K_M")).toBe(true);
+  expect(isLibraryModel("Qwen3-4B:Q4_K_M")).toBe(true);
+  expect(isLibraryModel("sensevoice-small")).toBe(true);
+  expect(isLibraryModel("a".repeat(160))).toBe(true);
+  expect(isLibraryModel("")).toBe(false);
   expect(isLibraryModel("../x:y")).toBe(false);
-  expect(isLibraryModel(`a:${"b".repeat(200)}`)).toBe(false);
+  expect(isLibraryModel(":Q4")).toBe(false);
+  expect(isLibraryModel("a".repeat(161))).toBe(false);
+  expect(isLibraryModel(`a:${"b".repeat(160)}`)).toBe(false);
   expect(splitLibraryModel("qwen3.6-35b-a3b:UD-IQ4_XS")).toEqual({
     id: "qwen3.6-35b-a3b",
     quant: "UD-IQ4_XS",
+  });
+  expect(splitLibraryModel("Qwen3-Custom")).toEqual({
+    id: "Qwen3-Custom",
+    quant: "",
   });
   expect(() => splitLibraryModel("--llm")).toThrow();
 });
@@ -170,6 +180,7 @@ it("lists every catalog model with the kit's estimates and whether it fits", asy
     family: "other",
     featured: true,
     sourceOrg: "thinkingmachines",
+    fit: "unified",
     quality: 54,
     decodeTokS: 63.2,
     downloadBytes: 17252349088,
@@ -221,6 +232,107 @@ it("keeps the list empty when the library report fails, and estimates optional",
   expect(listing.models[0]?.quality).toBeUndefined();
   expect(listing.models[0]?.role).toBeUndefined();
   expect(listing.models).toHaveLength(4);
+});
+
+it("preserves engine, hybrid host RAM, context tokens, and catalog v2 presentation metadata", async () => {
+  const v2Library = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "linux",
+      arch: "x86_64",
+      ram_total_bytes: 34359738368,
+      ram_available_bytes: 25769803776,
+    },
+    models: [
+      {
+        id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        display_name: "Inkling 2 Mini",
+        group_id: "inkling-2-mini",
+        publisher: "Thinking Machines",
+        quant: "GSQ-RCO-IQ3_S",
+        engine: "polystrata",
+        engine_label: "PolyStrata 0.2.20-poly.9 · CUDA",
+        engine_display_name: "PolyStrata",
+        host_ram_bytes: 1288490188,
+        context_tokens: 131072,
+        fit: "gpu",
+        offload_mode: "hybrid_gpu_ram",
+        suitability_rank: 1,
+        best_for_host: true,
+        quant_method: "gsq_rco",
+        bits_per_weight: 3.5,
+        quant_fidelity: "high_fidelity_compact",
+        recommendation_reasons: [
+          "best_quality_for_hardware",
+          "polystrata_engine",
+          "high_fidelity_compact_quant",
+          "smaller_footprint",
+          "unknown_future_reason",
+        ],
+        baseline_comparison: {
+          reference_quant: "UD-Q4_K_XL",
+          download_saved_bytes: 6206228070,
+          memory_saved_bytes: 5476083302,
+          context_delta_tokens: 0,
+        },
+        quality_score: 54,
+        estimated_tokens_per_second: 96.5,
+        download_bytes: 11424613007,
+        memory_bytes: 9556302233,
+        recommended: true,
+        availability: { downloadable: true },
+        fits_now: true,
+      },
+    ],
+  };
+  const localmodels = vi.fn(async (_home: string, args: string[]) =>
+    args[0] === "library"
+      ? { code: 0, stdout: JSON.stringify(v2Library), stderr: "" }
+      : { code: 1, stdout: "", stderr: "" },
+  );
+  const listing = await listSetupModels("/owned", { localmodels });
+  expect(listing.models).toEqual([
+    {
+      library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+      displayName: "Inkling 2 Mini",
+      groupId: "inkling-2-mini",
+      publisher: "Thinking Machines",
+      quant: "GSQ-RCO-IQ3_S",
+      featured: true,
+      engine: "polystrata",
+      engineLabel: "PolyStrata 0.2.20-poly.9 · CUDA",
+      engineDisplayName: "PolyStrata",
+      hostRamBytes: 1288490188,
+      contextTokens: 131072,
+      fit: "gpu",
+      offloadMode: "hybrid_gpu_ram",
+      suitabilityRank: 1,
+      bestForHost: true,
+      quantMethod: "gsq_rco",
+      bitsPerWeight: 3.5,
+      quantFidelity: "high_fidelity_compact",
+      recommendationReasons: [
+        "best_quality_for_hardware",
+        "polystrata_engine",
+        "high_fidelity_compact_quant",
+        "smaller_footprint",
+      ],
+      baselineComparison: {
+        referenceQuant: "UD-Q4_K_XL",
+        downloadSavedBytes: 6206228070,
+        memorySavedBytes: 5476083302,
+        contextDeltaTokens: 0,
+      },
+      quality: 54,
+      decodeTokS: 96.5,
+      downloadBytes: 11424613007,
+      memoryBytes: 9556302233,
+      fits: true,
+      recommended: true,
+    },
+  ]);
 });
 
 const plan = (model: object, budget: object) =>
@@ -499,4 +611,80 @@ it("reports the kit's refusal, a substituted model and a short disk", async () =
   await expect(checkSetupModel("/owned", "--help:x")).rejects.toThrow(
     "Invalid local model id.",
   );
+});
+
+it("propagates known inference engines and labels from library status", async () => {
+  const dualMac = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 38654705664,
+      ram_available_bytes: 28991029248,
+    },
+    models: [
+      {
+        id: "inkling-2-mini:UD-Q4_K_M",
+        name: "Inkling 2 Mini (UD-Q4_K_M)",
+        quant: "UD-Q4_K_M",
+        engine: "llama.cpp",
+        engine_label: "llama.cpp b12588 · Metal",
+        download_bytes: 17252349088,
+        memory_bytes: 26164568756,
+        fit: "unified",
+        recommended: true,
+        availability: { downloadable: true },
+        fits_now: true,
+        publisher: "Thinking Machines",
+      },
+      {
+        id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+        name: "Inkling 2 Mini (UD-Q4_K_XL)",
+        quant: "UD-Q4_K_XL",
+        engine: "polystrata",
+        engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+        download_bytes: 18100000000,
+        memory_bytes: 26164568756,
+        fit: "unified",
+        availability: { downloadable: true },
+        fits_now: true,
+        publisher: "Thinking Machines",
+      },
+      {
+        id: "future-model:Q4_K_M",
+        name: "Future Model (Q4_K_M)",
+        quant: "Q4_K_M",
+        engine: "unknown-engine",
+        engine_label: "Future 1.0",
+        download_bytes: 4000000000,
+        memory_bytes: 6000000000,
+        fit: "unified",
+        availability: { downloadable: true },
+        fits_now: true,
+      },
+    ],
+  };
+  const localmodels = vi.fn(async (_home: string, args: string[]) =>
+    args[0] === "library"
+      ? { code: 0, stdout: JSON.stringify(dualMac), stderr: "" }
+      : { code: 1, stdout: "", stderr: "" },
+  );
+  const listing = await listSetupModels("/owned", { localmodels });
+  expect(listing.models).toEqual([
+    expect.objectContaining({
+      library: "inkling-2-mini:UD-Q4_K_M",
+      engine: "llama.cpp",
+      engineLabel: "llama.cpp b12588 · Metal",
+    }),
+    expect.objectContaining({
+      library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      engine: "polystrata",
+      engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+    }),
+    expect.objectContaining({
+      library: "future-model:Q4_K_M",
+      engineLabel: "Future 1.0",
+    }),
+  ]);
+  expect(listing.models[2]).not.toHaveProperty("engine");
 });
