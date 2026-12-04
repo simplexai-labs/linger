@@ -26,16 +26,56 @@ function isExecutableFile(
   }
 }
 
+function envValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform !== "win32") return env[name];
+  if (env[name] !== undefined) return env[name];
+  const upper = name.toUpperCase();
+  return Object.entries(env).find(([key]) => key.toUpperCase() === upper)?.[1];
+}
+
+function isElectronRunAsNode(env: NodeJS.ProcessEnv): boolean {
+  return Object.entries(env).some(
+    ([key, value]) =>
+      key.toUpperCase() === "ELECTRON_RUN_AS_NODE" && value?.trim() === "1",
+  );
+}
+
+function bundledDaemonCandidate(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  execPath: string,
+  binary: string,
+): string | null {
+  const trimmed = execPath.trim();
+  if (!trimmed || !isAbsoluteForPlatform(trimmed, platform)) return null;
+  if (platform !== "win32" && !isElectronRunAsNode(env)) return null;
+  const pathApi =
+    trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) ? path.win32 : path;
+  return pathApi.join(
+    pathApi.dirname(trimmed),
+    "resources",
+    "computer",
+    binary,
+  );
+}
+
 /**
  * Resolves the bundled or explicitly configured `linger-computer-daemon` binary.
- * Order: explicit option -> `LINGER_COMPUTER_DAEMON` -> PATH lookup.
+ * Order: explicit option -> `LINGER_COMPUTER_DAEMON` -> packaged Electron
+ * sibling (`resources/computer/<binary>` beside `execPath`) -> PATH lookup.
  */
 export function resolveDaemonExecutable(
   env: NodeJS.ProcessEnv = process.env,
   explicitPath?: string,
   platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
 ): string | null {
-  for (const candidate of [explicitPath, env.LINGER_COMPUTER_DAEMON]) {
+  const configured = envValue(env, "LINGER_COMPUTER_DAEMON", platform);
+  for (const candidate of [explicitPath, configured]) {
     const trimmed = candidate?.trim();
     if (!trimmed) continue;
     const resolved = isExecutableFile(trimmed, platform);
@@ -45,13 +85,13 @@ export function resolveDaemonExecutable(
     platform === "win32"
       ? "linger-computer-daemon.exe"
       : "linger-computer-daemon";
+  const bundled = bundledDaemonCandidate(env, platform, execPath, binary);
+  if (bundled) {
+    const resolved = isExecutableFile(bundled, platform);
+    if (resolved) return resolved;
+  }
   const delimiter = platform === "win32" ? ";" : ":";
-  const pathValue =
-    platform === "win32"
-      ? (Object.entries(env).find(
-          ([key]) => key.toUpperCase() === "PATH",
-        )?.[1] ?? "")
-      : (env.PATH ?? "");
+  const pathValue = envValue(env, "PATH", platform) ?? "";
   for (const directory of pathValue.split(delimiter).filter(Boolean)) {
     if (!isAbsoluteForPlatform(directory, platform)) continue;
     const candidate =
@@ -68,14 +108,16 @@ export function resolveDaemonExecutable(
  * Resolves `linger-computer-daemon` for a source installation: checks explicit
  * `LINGER_COMPUTER_DAEMON` first, then this instance's active release bundle
  * under `<instance.root>/computer/release` and sibling locations beside
- * `instance.computerExecutable`, and finally falls back to `PATH`.
+ * `instance.computerExecutable`, then packaged Electron resources beside
+ * `execPath`, and finally falls back to `PATH`.
  */
 export function resolveSourceDaemonExecutable(
   instance: { root: string; computerExecutable?: string },
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
 ): string | undefined {
-  const explicitEnv = env.LINGER_COMPUTER_DAEMON?.trim();
+  const explicitEnv = envValue(env, "LINGER_COMPUTER_DAEMON", platform)?.trim();
   if (explicitEnv) {
     const resolved = isExecutableFile(explicitEnv, platform);
     if (resolved) return resolved;
@@ -116,5 +158,7 @@ export function resolveSourceDaemonExecutable(
     const resolved = isExecutableFile(candidate, platform);
     if (resolved) return resolved;
   }
-  return resolveDaemonExecutable(env, undefined, platform) ?? undefined;
+  return (
+    resolveDaemonExecutable(env, undefined, platform, execPath) ?? undefined
+  );
 }

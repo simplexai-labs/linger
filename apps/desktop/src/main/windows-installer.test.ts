@@ -325,3 +325,79 @@ it("always runs --stop for manual overwrite installs and uninstalls", () => {
     "done:",
   );
 });
+
+it("sets LINGER_COMPUTER_DAEMON before --stop when bundled daemon exists and clears it afterwards", () => {
+  expect(script).toContain(
+    '!define DAEMON_EXE "$INSTDIR\\resources\\computer\\linger-computer-daemon.exe"',
+  );
+  for (const un of ["", "un."] as const) {
+    const stop = expandUn(block("Function ${UN}StopLinger", "FunctionEnd"), un);
+    order(
+      stop,
+      "stop:",
+      'System::Call \'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")\'',
+      'IfFileExists "${DAEMON_EXE}" 0 run_stop',
+      'System::Call \'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", t "${DAEMON_EXE}")\'',
+      "run_stop:",
+      "--instance desktop --stop",
+      "System::Call 'Kernel32::SetEnvironmentVariable(t \"ELECTRON_RUN_AS_NODE\", n)'",
+      "System::Call 'Kernel32::SetEnvironmentVariable(t \"LINGER_COMPUTER_DAEMON\", n)'",
+    );
+  }
+});
+
+it("guards installs and /update against locked daemon or pi executables before removing $INSTDIR\\resources", () => {
+  expect(script).toContain(
+    '!define PI_EXE "$INSTDIR\\resources\\cli\\computer-tools\\bin\\pi.exe"',
+  );
+  order(
+    block('Section "Linger"', "SectionEnd"),
+    "Call StopEarlierLinger",
+    "Call CloseLinger",
+    "Call RemoveLegacyInstall",
+    "Call EnsureResourcesUnlocked",
+    "StrCpy $Replacing 1",
+    'RMDir /r "$INSTDIR\\resources"',
+  );
+  const guard = block("Function EnsureResourcesUnlocked", "FunctionEnd");
+  const daemonCheck = guard.slice(0, guard.indexOf("check_pi:"));
+  const piCheckAndFallback = guard.slice(guard.indexOf("check_pi:"));
+  // Manual and recovery installs (without /update) still wait for locked
+  // daemon/pi executables before deleting $INSTDIR\resources.
+  expect(daemonCheck).not.toContain("$Updating");
+  expect(guard).not.toContain("Call StopLinger");
+  order(
+    daemonCheck,
+    "retry:",
+    "wait:",
+    'IfFileExists "${DAEMON_EXE}" 0 check_pi',
+    'FileOpen $0 "${DAEMON_EXE}" a',
+    "IfErrors locked",
+    "FileClose $0",
+  );
+  order(
+    piCheckAndFallback,
+    "check_pi:",
+    'IfFileExists "${PI_EXE}" 0 done',
+    'FileOpen $0 "${PI_EXE}" a',
+    "IfErrors locked",
+    "FileClose $0",
+    "Goto done",
+    "locked:",
+    "IntCmp $1 20 wait_expired",
+    "Sleep 500",
+    "wait_expired:",
+    "StrCmp $Updating 1 0 ask_user",
+    "StrCmp $ForceFullStop 1 ask_user 0",
+    "StrCpy $ForceFullStop 1",
+    'IfFileExists "${BUNDLED_NODE_EXE}" 0 ask_user',
+    'System::Call \'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", t "${DAEMON_EXE}")\'',
+    "--instance desktop --stop",
+    "System::Call 'Kernel32::SetEnvironmentVariable(t \"LINGER_COMPUTER_DAEMON\", n)'",
+    "ask_user:",
+    "/SD IDCANCEL IDRETRY retry",
+    "SetErrorLevel 1",
+    "Abort",
+    "done:",
+  );
+});

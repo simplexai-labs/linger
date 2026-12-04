@@ -143,6 +143,9 @@ FunctionEnd
 ; Written by every install since --quit and --stop: an earlier Linger.exe
 ; starts on --quit instead of quitting, and its script has no --stop.
 !define STOP_MARKER "$INSTDIR\resources\stops-services"
+!define DAEMON_EXE "$INSTDIR\resources\computer\linger-computer-daemon.exe"
+!define PI_EXE "$INSTDIR\resources\cli\computer-tools\bin\pi.exe"
+!define BUNDLED_NODE_EXE "$INSTDIR\resources\runtime\bin\node.exe"
 ; $R0 is the installer script that stops the services.
 !macro STOP_LINGER UN
 Function ${UN}StopLinger
@@ -164,9 +167,13 @@ Function ${UN}StopLinger
   IfFileExists "$R0" 0 stopped
   DetailPrint "Stopping Linger on this computer..."
   System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
+  IfFileExists "${DAEMON_EXE}" 0 run_stop
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", t "${DAEMON_EXE}")'
+  run_stop:
   nsExec::ExecToLog '"$INSTDIR\Linger.exe" "$R0" --instance desktop --stop'
   Pop $0
   System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", n)'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", n)'
   StrCmp $0 "0" stopped
   DetailPrint "Some of Linger's services may still be running."
 !if "${UN}" == "un."
@@ -231,11 +238,61 @@ Function StopEarlierLinger
   done:
 FunctionEnd
 
+; Wait briefly if bundled executables under $INSTDIR\resources are still locked
+; before removing $INSTDIR\resources. During /update (where warm services skip
+; the initial --stop), fall back once to --stop via bundled node.exe; if still
+; locked on any install, ask to retry or abort cleanly instead of
+; half-overwriting $INSTDIR\resources.
+Function EnsureResourcesUnlocked
+  retry:
+  StrCpy $1 0
+  wait:
+  ClearErrors
+  IfFileExists "${DAEMON_EXE}" 0 check_pi
+  FileOpen $0 "${DAEMON_EXE}" a
+  IfErrors locked
+  FileClose $0
+  check_pi:
+  ClearErrors
+  IfFileExists "${PI_EXE}" 0 done
+  FileOpen $0 "${PI_EXE}" a
+  IfErrors locked
+  FileClose $0
+  Goto done
+  locked:
+  IntOp $1 $1 + 1
+  IntCmp $1 20 wait_expired
+  Sleep 500
+  Goto wait
+  wait_expired:
+  StrCmp $Updating 1 0 ask_user
+  StrCmp $ForceFullStop 1 ask_user 0
+  StrCpy $ForceFullStop 1
+  DetailPrint "Linger's resources are still in use; stopping local services before updating..."
+  StrCmp $R0 "" ask_user
+  IfFileExists "${BUNDLED_NODE_EXE}" 0 ask_user
+  IfFileExists "$R0" 0 ask_user
+  IfFileExists "${DAEMON_EXE}" 0 run_node_stop
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", t "${DAEMON_EXE}")'
+  run_node_stop:
+  nsExec::ExecToLog '"${BUNDLED_NODE_EXE}" "$R0" --instance desktop --stop'
+  Pop $0
+  System::Call 'Kernel32::SetEnvironmentVariable(t "LINGER_COMPUTER_DAEMON", n)'
+  Goto retry
+  ask_user:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger's background helper is still using files in $INSTDIR\resources. Close Linger and any running linger-computer-daemon.exe or pi.exe processes, then select Retry." /SD IDCANCEL IDRETRY retry
+  DetailPrint "Installation aborted because files in $INSTDIR\resources are still locked."
+  SetErrorLevel 1
+  Abort
+  done:
+FunctionEnd
+
 Section "Linger"
   SetOutPath "$INSTDIR"
   Call StopEarlierLinger
   Call CloseLinger
   Call RemoveLegacyInstall
+  Call EnsureResourcesUnlocked
   ; An update replaces the whole app folder.
   StrCpy $Replacing 1
   RMDir /r "$INSTDIR\resources"
