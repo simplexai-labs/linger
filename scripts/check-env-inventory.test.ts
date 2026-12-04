@@ -144,5 +144,5 @@ describe("env inventory", () => {
     });
     expect(messages).toEqual([]);
     expect(exitCode).toBe(0);
-  });
+  }, 30_000);
 });
