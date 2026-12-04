@@ -31,6 +31,7 @@ import {
   createVoiceLiveArbiter,
   type VoiceLiveArbiter,
   type VoiceLiveLine,
+  type VoiceLivePhase,
 } from "./live/voice-live-arbiter";
 import {
   openVoiceLive,
@@ -41,11 +42,26 @@ import { roomMessageSender } from "../room-message-sender";
 import { translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "./voice-session.messages";
 
+const fallbackNoticeDurationMs = 6_000;
+
 interface LiveView {
+  arbiter?: VoiceLiveArbiter;
+  audioPlaybackBlocked?: boolean;
   connection?: VoiceLiveConnection;
+  phase?: VoiceLivePhase;
   transcript?: readonly VoiceLiveLine[];
   /** The live model is not connected yet, or is reconnecting. */
   waking?: boolean;
+}
+
+function buildLiveFallbackNotice(error: unknown): string {
+  const reason =
+    error instanceof Error && error.message.trim()
+      ? error.message.trim()
+      : undefined;
+  return reason
+    ? translate(m.continuingAsDictationWithReason, { reason })
+    : translate(m.continuingAsDictation);
 }
 
 /**
@@ -61,11 +77,13 @@ export function runVoiceModeSession({
   entered,
   exitByVoice,
   hardware,
-  modes,
+  modesRef,
   muted,
   onDictationConnection,
+  onFallbackNotice,
   onLevel,
   onLive,
+  onReplyLevel,
   onSilenceChange,
   onState,
   prefix,
@@ -73,6 +91,7 @@ export function runVoiceModeSession({
   queryClient,
   runtime,
   setController,
+  setResetMode,
   soundOff,
   startedAt,
   target,
@@ -83,12 +102,15 @@ export function runVoiceModeSession({
   /** Ends Voice Mode after the spoken exit turn has settled. */
   exitByVoice: () => void;
   hardware: () => ReturnType<typeof useOptionalVoiceControl>;
-  modes: VoiceModeModes;
+  modesRef: { current: VoiceModeModes };
   muted?: () => boolean;
   onDictationConnection?: (connection: VoiceModeConnection | undefined) => void;
+  /** Shown as a dismissible banner when Live falls back to dictation. */
+  onFallbackNotice?: (notice: string) => void;
   onLevel: (level: number) => void;
   /** The live connection and its transcript, or undefined for dictation. */
   onLive: (live: LiveView | undefined) => void;
+  onReplyLevel?: (level: number) => void;
   /** Whether active microphone capture has remained strictly all-zero. */
   onSilenceChange?: (silent: boolean) => void;
   onState: (state: VoiceModeState) => void;
@@ -97,6 +119,7 @@ export function runVoiceModeSession({
   queryClient: QueryClient | undefined;
   runtime: TeamHubRuntime;
   setController: (controller: VoiceModeController | undefined) => void;
+  setResetMode?: (reset: () => void) => void;
   soundOff: () => boolean;
   startedAt: string;
   target: VoiceModeSessionTarget;
@@ -134,7 +157,7 @@ export function runVoiceModeSession({
       });
     };
   };
-  let mode: "live" | "dictation" = modes.live ? "live" : "dictation";
+  let mode: "live" | "dictation" = modesRef.current.live ? "live" : "dictation";
   let arbiter: VoiceLiveArbiter | undefined;
   let connection: VoiceLiveConnection | undefined;
   let dictationConnection: VoiceModeConnection | undefined;
@@ -237,6 +260,9 @@ export function runVoiceModeSession({
       },
     });
   };
+  setResetMode?.(() => {
+    mode = modesRef.current.live ? "live" : "dictation";
+  });
   const prepare = (text: string, eventId: string) => {
     if (arbiter) return arbiter.prepareTurn(eventId, text);
     const send = prepareMessage(text, eventId);
@@ -254,12 +280,17 @@ export function runVoiceModeSession({
       },
     );
   };
-  /** Turns already heard keep their arbiter; new turns are dictation. */
+  /**
+   * Tears down the live call; turns already heard keep their arbiter. New
+   * turns are dictation only where dictation is allowed, so a Live-only
+   * session's automatic reconnect opens Live again.
+   */
   const fallBack = () => {
-    mode = "dictation";
+    if (modesRef.current.dictation) mode = "dictation";
     arbiter?.dispose();
     arbiter = undefined;
     connection = undefined;
+    onReplyLevel?.(0);
     onSilenceChange?.(false);
     onLive(undefined);
   };
@@ -281,6 +312,20 @@ export function runVoiceModeSession({
   ) => {
     let transcript: readonly VoiceLiveLine[] = [];
     let waking = true;
+    let phase: VoiceLivePhase = "listening";
+    let audioPlaybackBlocked = false;
+    const publishLiveView = () => {
+      if (arbiter === live) {
+        onLive({
+          arbiter: live,
+          audioPlaybackBlocked,
+          connection,
+          phase,
+          transcript,
+          waking,
+        });
+      }
+    };
     const live = createVoiceLiveArbiter({
       voiceSessionId: () => connection?.voiceSessionId,
       active: () => connection?.active() ?? false,
@@ -290,11 +335,21 @@ export function runVoiceModeSession({
       page: { state: voicePageState, read: readVoicePage },
       onTranscript: (next) => {
         transcript = next;
-        if (arbiter === live) onLive({ connection, transcript, waking });
+        publishLiveView();
+      },
+      onPhaseChange: (next) => {
+        phase = next;
+        publishLiveView();
+      },
+      onInterrupt: () => {
+        connection?.interruptReply();
+      },
+      onReplyStart: () => {
+        connection?.resumeReplyPlayback();
       },
     });
     arbiter = live;
-    onLive({});
+    publishLiveView();
     return openVoiceLive({
       client: runtime.client,
       roomId,
@@ -305,17 +360,23 @@ export function runVoiceModeSession({
       fail: (error) => {
         if (arbiter !== live) return;
         fallBack();
-        fail(
-          new VoiceModeReopen(
-            error instanceof Error && error.message.trim()
-              ? translate(m.continuingAsDictationWithReason, {
-                  reason: error.message.trim(),
-                })
-              : translate(m.continuingAsDictation),
-          ),
-        );
+        if (!modesRef.current.dictation) {
+          fail(error);
+          return;
+        }
+        fail(new VoiceModeReopen(buildLiveFallbackNotice(error)));
       },
       level: onLevel,
+      replyLevel: onReplyLevel,
+      onAudioPlaybackChanged: (blocked) => {
+        if (arbiter !== live) return;
+        audioPlaybackBlocked = blocked;
+        publishLiveView();
+      },
+      onSpeakingChange: (speaking) => {
+        if (arbiter !== live) return;
+        live.setReplyAudible(speaking);
+      },
       onSilenceChange: (silent) => {
         if (arbiter === live) onSilenceChange?.(silent);
       },
@@ -323,12 +384,12 @@ export function runVoiceModeSession({
       channel: (opened) => {
         if (arbiter !== live) return;
         connection = opened;
-        onLive({ connection, transcript, waking });
+        publishLiveView();
       },
       providerReady: (ready) => {
         if (arbiter !== live) return;
         waking = !ready;
-        onLive({ connection, transcript, waking });
+        publishLiveView();
       },
       audible: live.audible,
       beforeClose: live.settle,
@@ -345,9 +406,11 @@ export function runVoiceModeSession({
           return await openLive(receive, fail, microphone, abort.signal);
         } catch (error) {
           if (abort.signal.aborted) throw error;
-          // Not available or not ready: continue as dictation at once.
+          // Not available or not ready: continue as dictation at once and inform the user.
           fallBack();
-          if (!modes.dictation) throw error;
+          if (!modesRef.current.dictation) throw error;
+          const notice = buildLiveFallbackNotice(error);
+          onFallbackNotice?.(notice);
         }
       ensureReplyWatcher();
       return openVoiceMode({
@@ -391,6 +454,9 @@ export function runVoiceModeSession({
     },
     send: (turn) => prepare(turn.text, turn.id)(),
     prepareSend: (turn) => prepare(turn.text, turn.id),
+    onNotice: (notice) => {
+      onFallbackNotice?.(notice);
+    },
   });
   setController(controller);
   const unsubscribe = controller.subscribe((next) => {
@@ -487,6 +553,7 @@ export function createVoiceModeSessionEngine({
   deps,
   publish,
   publishLevel,
+  publishReplyLevel,
 }: {
   bindings: Map<string, VoiceModeRoomBinding>;
   deps: () => {
@@ -497,27 +564,54 @@ export function createVoiceModeSessionEngine({
   publish: (session: VoiceModeSession | undefined) => void;
   /** The microphone level arrives about every 50 ms; it skips the session. */
   publishLevel: (level: number) => void;
+  /** The live reply audio level arrives out-of-band; it skips the session. */
+  publishReplyLevel?: (level: number) => void;
 }) {
   let run: Run | undefined;
   let state = idleState;
   let muted = false;
   let microphoneSilent = false;
   let soundOff = false;
+  let fallbackNotice: string | undefined;
+  let fallbackNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let live: LiveView | undefined;
   let dictationConnection: VoiceModeConnection | undefined;
   let entered = false;
   let closing = false;
   let exitPromise: Promise<void> | undefined;
   let controller: VoiceModeController | undefined;
+  let resetMode: (() => void) | undefined;
   let stop: (() => void) | undefined;
+  const modesRef: { current: VoiceModeModes } = {
+    current: { dictation: true, live: false },
+  };
   const abortRef: { current: AbortController | undefined } = {
     current: undefined,
+  };
+  const clearFallbackNoticeTimer = () => {
+    if (fallbackNoticeTimer !== undefined) {
+      clearTimeout(fallbackNoticeTimer);
+      fallbackNoticeTimer = undefined;
+    }
+  };
+  const setFallbackNotice = (notice: string | undefined) => {
+    clearFallbackNoticeTimer();
+    fallbackNotice = notice;
+    if (notice) {
+      fallbackNoticeTimer = setTimeout(() => {
+        fallbackNoticeTimer = undefined;
+        fallbackNotice = undefined;
+        snapshot();
+      }, fallbackNoticeDurationMs);
+    }
+    snapshot();
   };
   const snapshot = () =>
     publish(
       run && {
         closing,
         entered,
+        ...(fallbackNotice ? { fallbackNotice } : {}),
         live: live && liveView(),
         ...(live || !dictationConnection?.setSoundOff
           ? {}
@@ -532,6 +626,8 @@ export function createVoiceModeSessionEngine({
       },
     );
   const liveView = (): VoiceModeLivePresentation => ({
+    audioPlaybackBlocked: live?.audioPlaybackBlocked ?? false,
+    phase: live?.phase ?? "listening",
     soundOff,
     transcript: live?.transcript ?? [],
     waking: live?.waking ?? true,
@@ -547,6 +643,14 @@ export function createVoiceModeSessionEngine({
     errorCode: next.errorCode,
     status: next.status,
     microphoneActive: next.microphoneActive,
+    microphoneSilent:
+      Boolean(next.microphoneActive) && !muted && microphoneSilent,
+    speechLoading: next.speechLoading,
+    muted,
+    mode: live ? "live" : "dictation",
+    livePhase: live?.phase,
+    recoveryAttempt: next.recoveryAttempt,
+    audioPlaybackBlocked: live?.audioPlaybackBlocked,
     sending: next.sending,
     flushing: next.flushing,
     sourceId: current.sourceId,
@@ -572,10 +676,13 @@ export function createVoiceModeSessionEngine({
         target,
       };
       run = current;
+      modesRef.current = modes;
       entered = true;
       muted = false;
       microphoneSilent = false;
       soundOff = false;
+      clearFallbackNoticeTimer();
+      fallbackNotice = undefined;
       live = undefined;
       dictationConnection = undefined;
       state = { ...idleState, status: "connecting" };
@@ -589,17 +696,22 @@ export function createVoiceModeSessionEngine({
           void engine.exit();
         },
         hardware: () => deps().hardware ?? hardware,
-        modes,
+        modesRef,
         muted: () => muted,
         onDictationConnection: (next) => {
           dictationConnection = next;
           snapshot();
         },
+        onFallbackNotice: (notice) => setFallbackNotice(notice),
         onLevel: publishLevel,
         onLive: (next) => {
           live = next;
           snapshot();
+          if (run && entered) {
+            bindings.get(run.target.roomId)?.onChange(present(run, state));
+          }
         },
+        onReplyLevel: (level) => publishReplyLevel?.(level),
         onSilenceChange: (silent) => {
           const next = silent && !muted;
           if (next === microphoneSilent) return;
@@ -618,6 +730,9 @@ export function createVoiceModeSessionEngine({
         runtime,
         setController: (next) => {
           controller = next;
+        },
+        setResetMode: (next) => {
+          resetMode = next;
         },
         soundOff: () => soundOff,
         startedAt: current.startedAt,
@@ -665,8 +780,11 @@ export function createVoiceModeSessionEngine({
       })
         .catch(() => undefined)
         .then(() => {
+          clearFallbackNoticeTimer();
+          fallbackNotice = undefined;
           stop?.();
           stop = undefined;
+          resetMode = undefined;
           run = undefined;
           closing = false;
           microphoneSilent = false;
@@ -674,6 +792,7 @@ export function createVoiceModeSessionEngine({
           live = undefined;
           dictationConnection = undefined;
           publishLevel(0);
+          publishReplyLevel?.(0);
           snapshot();
         });
       // A mode switch must wait for the microphone even if the UI reaches its
@@ -688,6 +807,27 @@ export function createVoiceModeSessionEngine({
       if (run?.target.roomId === roomId && entered)
         binding.onChange(present(run, controller?.getState() ?? state));
     },
+    async commit() {
+      await controller?.commit();
+    },
+    dismissFallbackNotice() {
+      setFallbackNotice(undefined);
+    },
+    interruptReply() {
+      live?.arbiter?.interruptReply();
+    },
+    async reconnect(nextModes?: VoiceModeModes) {
+      if (!run || !entered || !controller) return;
+      if (nextModes) {
+        modesRef.current = nextModes;
+      }
+      resetMode?.();
+      clearFallbackNoticeTimer();
+      fallbackNotice = undefined;
+      microphoneSilent = false;
+      publishReplyLevel?.(0);
+      await controller.reconnect();
+    },
     retry() {
       void controller?.retry();
     },
@@ -695,11 +835,17 @@ export function createVoiceModeSessionEngine({
       muted = next;
       if (next) microphoneSilent = false;
       snapshot();
+      if (run && entered) {
+        bindings.get(run.target.roomId)?.onChange(present(run, state));
+      }
       try {
         await controller?.setMuted(next);
       } catch {
         muted = !next;
         snapshot();
+        if (run && entered) {
+          bindings.get(run.target.roomId)?.onChange(present(run, state));
+        }
       }
     },
     /** Silences reply audio playback only; the microphone keeps listening. */
@@ -707,12 +853,27 @@ export function createVoiceModeSessionEngine({
       soundOff = next;
       live?.connection?.setSoundOff(next);
       dictationConnection?.setSoundOff?.(next);
+      if (!next && live?.audioPlaybackBlocked) {
+        void live.connection?.unlockAudio();
+      }
       snapshot();
     },
+    async unlockAudio() {
+      if (soundOff) {
+        soundOff = false;
+        live?.connection?.setSoundOff(false);
+        dictationConnection?.setSoundOff?.(false);
+        snapshot();
+      }
+      await live?.connection?.unlockAudio();
+    },
     dispose() {
+      clearFallbackNoticeTimer();
+      fallbackNotice = undefined;
       closeVoicePip("voice-mode");
       stop?.();
       stop = undefined;
+      resetMode = undefined;
       run = undefined;
     },
   };

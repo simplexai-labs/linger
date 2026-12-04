@@ -147,6 +147,6 @@ export const composerMessages = defineMessages("composer", {
 
   // The microphone when the composer starts voice input.
   microphoneInUse: "Another voice input is using the microphone",
-  microphoneHardwareRecording: "Hardware recording is using the microphone",
+  microphoneHardwareRecording: "Meeting recording is using the microphone",
   microphoneOtherTab: "The microphone is active in another tab",
 });

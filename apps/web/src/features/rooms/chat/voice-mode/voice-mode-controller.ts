@@ -36,7 +36,11 @@ export interface VoiceModeState {
   error?: string;
   /** Structured runtime/ASR failure code for recovery gating without prose matching. */
   errorCode?: string;
+  /** Current automatic reconnect attempt (1..3 while reconnecting, 0 otherwise). */
+  recoveryAttempt?: number;
   canRetry?: boolean;
+  /** True when the session stopped on a non-delivery error and can reconnect in 1 click. */
+  canReconnect?: boolean;
 }
 
 export interface VoiceModeReplySpeech {
@@ -137,6 +141,8 @@ export class VoiceModeController {
       ) => Promise<VoiceModeConnection>;
       send: (turn: Turn) => Promise<void>;
       prepareSend?: (turn: Turn) => TurnSend;
+      /** Notified when a recoverable reopen carries a user-facing fallback notice. */
+      onNotice?: (notice: string) => void;
     },
   ) {}
 
@@ -174,6 +180,7 @@ export class VoiceModeController {
       status: "connecting",
       microphoneActive: false,
       speechLoading: false,
+      recoveryAttempt: this.recoveryAttempts,
       error: undefined,
       errorCode: undefined,
     });
@@ -207,7 +214,7 @@ export class VoiceModeController {
         }
         if (this.muted) await connection.setMuted?.(true);
         this.recoveryAttempts = 0;
-        this.publish({ status: "listening" });
+        this.publish({ status: "listening", recoveryAttempt: 0 });
         void this.deliver();
       } catch (error) {
         this.fail(error);
@@ -270,6 +277,23 @@ export class VoiceModeController {
     if (!this.state.canRetry) return;
     this.publish({ error: undefined, errorCode: undefined });
     await this.deliver(true);
+  }
+
+  /** Reconnects a stopped/errored session while keeping any unsent draft text. */
+  async reconnect() {
+    if (this.opening) return this.opening;
+    if (this.recoveryTimer !== undefined) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+    this.deliveryFailed = false;
+    this.recoveryAttempts = 0;
+    this.publish({
+      error: undefined,
+      errorCode: undefined,
+      recoveryAttempt: 0,
+    });
+    await this.start();
   }
 
   async setMuted(muted: boolean) {
@@ -340,7 +364,12 @@ export class VoiceModeController {
   }
 
   private async deliver(manualRetry = false) {
-    if (this.delivering || (!this.automatic && !manualRetry)) return;
+    if (
+      this.delivering ||
+      !this.queue.length ||
+      (!this.automatic && !manualRetry)
+    )
+      return;
     let done!: () => void;
     this.deliveryCompletion = new Promise<void>((resolve) => {
       done = resolve;
@@ -408,12 +437,16 @@ export class VoiceModeController {
       this.recoveryAttempts < 3
     ) {
       this.recoveryAttempts += 1;
+      if (error instanceof VoiceModeReopen && error.message.trim()) {
+        this.options.onNotice?.(error.message.trim());
+      }
       const operation =
         connection?.close().catch(() => undefined) ?? Promise.resolve();
       this.closing = operation;
       this.publish({
         status: "connecting",
         microphoneActive: false,
+        recoveryAttempt: this.recoveryAttempts,
         error: undefined,
         errorCode: undefined,
       });
@@ -428,9 +461,11 @@ export class VoiceModeController {
       return;
     }
     this.automatic = false;
+    this.recoveryAttempts = 0;
     this.publish({
       status: "error",
       microphoneActive: false,
+      recoveryAttempt: 0,
       error: describe(error),
       errorCode: voiceModeErrorCode(error),
     });
@@ -473,6 +508,10 @@ export class VoiceModeController {
       ...[...this.speech.values()].map((part) => part.text),
       this.partial.text,
     ]);
+    const nextError = "error" in update ? update.error : this.state.error;
+    const nextStatus = update.status ?? this.state.status;
+    const canRetry =
+      this.deliveryFailed && Boolean(nextError) && this.queue.length > 0;
     this.state = {
       ...this.state,
       ...update,
@@ -482,10 +521,8 @@ export class VoiceModeController {
       sendingText,
       sendingMessageId,
       speakingText,
-      canRetry:
-        this.deliveryFailed &&
-        Boolean(update.error ?? this.state.error) &&
-        this.queue.length > 0,
+      canRetry,
+      canReconnect: nextStatus === "error" && !canRetry,
     };
     for (const listener of this.listeners) listener(this.state);
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   VoiceModeController,
+  VoiceModeReopen,
   type VoiceModeEvent,
 } from "./voice-mode-controller";
 import { VoiceModeDisconnectedError } from "./voice-mode-errors";
@@ -464,7 +465,7 @@ describe("Voice Mode microphone refusal", () => {
       status: "error",
       error:
         "Linger can't use the microphone. Allow Linger in System Settings › Privacy & Security › Microphone, then try again.",
-      errorCode: undefined,
+      errorCode: "microphone_denied",
     });
   });
 
@@ -514,5 +515,59 @@ describe("Voice Mode microphone refusal", () => {
       text: "",
     });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves Live->Dictation fallback notices and supports 1-click reconnect after error", async () => {
+    vi.useFakeTimers();
+    try {
+      const notices: string[] = [];
+      let opened = 0;
+      let currentFail!: (error: unknown) => void;
+      const controller = new VoiceModeController({
+        onNotice: (message) => notices.push(message),
+        open: async (_receive, onFailure, onMicrophone) => {
+          opened += 1;
+          currentFail = onFailure;
+          onMicrophone?.({ setMuted: async () => undefined });
+          return {
+            commit: async () => undefined,
+            close: async () => undefined,
+          };
+        },
+        send: async () => undefined,
+      });
+
+      await controller.start();
+      expect(opened).toBe(1);
+
+      currentFail(
+        new VoiceModeReopen(
+          "Live voice is unavailable right now — switched to voice dictation.",
+        ),
+      );
+      expect(controller.getState().recoveryAttempt).toBe(1);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(opened).toBe(2);
+      expect(notices).toContain(
+        "Live voice is unavailable right now — switched to voice dictation.",
+      );
+
+      currentFail(new Error("Connection dropped"));
+      expect(controller.getState()).toMatchObject({
+        status: "error",
+        error: "Connection dropped",
+        canReconnect: true,
+      });
+
+      await controller.reconnect();
+      expect(opened).toBe(3);
+      expect(controller.getState()).toMatchObject({
+        status: "listening",
+        error: undefined,
+        canReconnect: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

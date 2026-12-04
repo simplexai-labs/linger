@@ -819,7 +819,7 @@ describe("VoiceFocusSurface", () => {
     );
 
     expect(
-      screen.getByRole("region", { name: "Hardware voice focus" }),
+      screen.getByRole("region", { name: "Meeting recording" }),
     ).toBeVisible();
     expect(screen.getByText("Recording")).toBeVisible();
     expect(

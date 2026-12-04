@@ -562,7 +562,7 @@ describe("Recording window", () => {
   it("keeps the Ask draft and transcript scroll while collapsed", () => {
     renderWindow(voiceValue());
     const transcript = screen.getByRole("region", {
-      name: "Hardware voice focus",
+      name: "Meeting recording",
     });
     const scroll = transcript.querySelector(".workspace-scrollbar")!;
     Object.defineProperties(scroll, {
@@ -618,7 +618,7 @@ describe("Recording window", () => {
         screen.getByRole("button", { name: "Stop & save" }).parentElement,
       ).not.toHaveClass("flex-col");
       expect(
-        screen.getByRole("region", { name: "Hardware voice focus" }),
+        screen.getByRole("region", { name: "Meeting recording" }),
       ).toHaveClass("overflow-hidden");
       expect(screen.getByRole("button", { name: "Stop & save" })).toBeVisible();
       expect(

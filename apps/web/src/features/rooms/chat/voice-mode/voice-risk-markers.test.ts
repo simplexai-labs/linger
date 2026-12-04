@@ -49,6 +49,10 @@ const notActions: Record<string, string> = {
     "says the Agent of a direct chat was deleted; the link only opens the chat",
   "/src/features/rooms/chat/voice-mode/voice-mode-controls.tsx: voiceMode.dictationHint":
     "describes the button that starts Voice Mode, which sends nothing itself",
+  "/src/features/rooms/chat/voice-mode/voice-mode-controls.tsx: voiceMode.exitHint":
+    "leaves Voice Mode like voiceMode.exit, which is never confirmed",
+  "/src/features/rooms/chat/voice-mode/voice-mode-mini-window.tsx: voiceWindow.replySoundBlockedHint":
+    "unblocks and enables reply sound playback; it does not block anything",
   "/src/features/local-computer/remove-computer-agent-row.tsx: computers.deleteAgentInstead":
     "chooses what removing the computer does; the marked Remove button does it",
   "/src/features/apps/web-search-connectors.tsx: connectors.searchKeyRejected":

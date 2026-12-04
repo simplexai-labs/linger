@@ -417,7 +417,7 @@ export async function openVoiceMode(input: {
       const failure = sessionReadinessFailure(current);
       if (failure)
         throw new VoiceModeFailureError(
-          translate(m.runtimeUnavailable, { code: failure }),
+          translate(m.runtimeUnavailable),
           failure,
         );
       if (current.input_ready_generation === credential.generation) {

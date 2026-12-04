@@ -11,7 +11,7 @@ export const recordingMessages = defineMessages("recording", {
   open: "Open recording",
 
   // The row with the live duration and the controls.
-  surface: "Hardware voice focus",
+  surface: "Meeting recording",
   duration: "Recording duration",
   recording: "Recording",
   recordingPaused: "Recording paused",
@@ -140,13 +140,17 @@ export const recordingMessages = defineMessages("recording", {
   microphoneDenied: "Microphone permission was denied",
   microphoneBlockedOnMac:
     "Linger can't use the microphone. Allow Linger in System Settings › Privacy & Security › Microphone, then try again.",
+  microphoneBlockedOnWindows:
+    "Linger can't use the microphone. Allow Linger in Windows Settings › Privacy & security › Microphone, then try again.",
+  microphoneBlockedOnLinux:
+    "Linger can't use the microphone. Allow Linger in your system microphone settings, then try again.",
   microphoneInterrupted: "Microphone connection was interrupted",
   microphoneUnavailable: "Microphone access is unavailable",
   noAudioInput: "No audio input device is available",
   microphoneTimedOut: "Microphone connection timed out",
   connectMicrophone: "Connect a microphone before enabling voice",
   selectedMicrophoneUnavailable: "The selected microphone is unavailable",
-  hardwareVoiceOtherTab: "Hardware voice is active in another tab",
+  hardwareVoiceOtherTab: "Meeting recording is active in another tab",
   composerUsesMicrophone: "Composer is using the microphone",
   stopBeforeDisconnect:
     "Stop the recording before disconnecting the microphone",
@@ -168,20 +172,26 @@ export const recordingMessages = defineMessages("recording", {
   asrLocalComputerOffline:
     "This computer is offline, so on-device speech recognition is unavailable. Reconnect it, or switch to cloud speech in Settings › Voice.",
   asrLocalModelFailed:
-    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from Settings.",
+    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice.",
   asrLocalSpeechUnavailable:
     "Speech recognition on this computer is not responding. Try again; if it keeps failing, switch to cloud speech in Settings › Voice.",
   asrFailedWithCode:
-    "Live speech recognition failed ({code}). Check your speech provider settings, then try again.",
+    "Live speech recognition failed. Check your speech settings, then try again.",
   asrStopped:
-    "Live speech recognition stopped. Check your speech provider settings, then try again.",
+    "Live speech recognition stopped. Check your speech settings, then try again.",
   asrFailureRecordingContinues:
     "Live transcription stopped, but meeting audio is still being recorded.",
   asrFailureRetryingRecordingContinues:
     "Retrying live transcription. Meeting audio is still being recorded.",
   asrFailureRetrying: "Retrying speech recognition…",
   runtimeUnavailable:
-    "Voice service is unavailable ({code}). Check the voice service and try again.",
+    "Voice service is temporarily unavailable. Check your connection and try again.",
+  liveAuthFailed:
+    "Live voice API key was rejected. Check your xAI key in Settings › Account, or switch to another speech option.",
+  liveQuotaExceeded:
+    "Live voice usage limit was reached. Check your xAI balance, or switch to another speech option.",
+  liveUnavailable:
+    "Live voice is temporarily unavailable. Try again, or switch to another speech option.",
   selectTargetAgain:
     "Select the recording target again in the Agent direct chat",
   anotherMeNotReady: "Your AnotherMe is not ready for recording",

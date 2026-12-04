@@ -18,6 +18,9 @@ export type VoiceMicrophoneBinding = VoiceMicrophoneDevice;
 
 export type VoiceMicrophoneErrorCode = "no-binding" | "timeout";
 
+/** Structured error code emitted when microphone access is refused (`NotAllowedError`). */
+export const MICROPHONE_DENIED_ERROR_CODE = "microphone_denied";
+
 const microphoneErrorText = {
   "no-binding": m.connectMicrophone,
   timeout: m.microphoneTimedOut,
@@ -91,17 +94,25 @@ export function describeVoiceMediaError(error: unknown) {
 }
 
 /**
- * A refused microphone. The Mac desktop app gets it from macOS, not from a
- * browser setting, so it is allowed again in System Settings.
+ * A refused microphone. Desktop shells grant microphone access through OS
+ * privacy settings rather than browser permissions, so guide users to the
+ * matching system settings path instead of mentioning a browser.
  */
 export function describeMicrophoneRefused(inBrowser: Message) {
   const desktop =
     typeof window === "undefined"
       ? undefined
       : (window as { lingerDesktop?: { platform?: string } }).lingerDesktop;
-  return translate(
-    desktop?.platform === "darwin" ? m.microphoneBlockedOnMac : inBrowser,
-  );
+  if (desktop) {
+    if (desktop.platform === "darwin") {
+      return translate(m.microphoneBlockedOnMac);
+    }
+    if (desktop.platform === "win32") {
+      return translate(m.microphoneBlockedOnWindows);
+    }
+    return translate(m.microphoneBlockedOnLinux);
+  }
+  return translate(inBrowser);
 }
 
 /** Whether getUserMedia refused the microphone, by the browser or the system. */

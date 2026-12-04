@@ -67,6 +67,7 @@ export function ModalDialog({
   footer,
   headerActions,
   onClose,
+  role,
   size,
   title,
 }: {
@@ -82,6 +83,8 @@ export function ModalDialog({
   /** Icon buttons that sit before Close in the header, such as a toggle. */
   headerActions?: ReactNode;
   onClose: () => void;
+  /** ARIA role; defaults to the native dialog role unless `"alertdialog"` is requested. */
+  role?: "dialog" | "alertdialog";
   /** One of four standard widths; omit for a full-screen or custom frame. */
   size?: DialogSize;
   /** Rendering a title opts the dialog into the shared header/body/footer chrome. */
@@ -131,6 +134,7 @@ export function ModalDialog({
       }
     } else {
       dialog.setAttribute("open", "");
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     }
 
     return () => {
@@ -167,6 +171,7 @@ export function ModalDialog({
         onClose();
       }}
       ref={dialogRef}
+      role={role}
     >
       {standard ? (
         <>

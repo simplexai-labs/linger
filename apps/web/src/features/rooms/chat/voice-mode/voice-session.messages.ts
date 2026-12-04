@@ -21,9 +21,9 @@ export const voiceSessionMessages = defineMessages("voiceSession", {
     "Microphone disconnected. Your unsent text is kept.",
   accessLost: "Voice access was lost. Your unsent text is kept.",
   runtimeUnavailable:
-    "Voice Runtime is unavailable ({code}). Check the ASR provider and try again.",
+    "Voice service is temporarily unavailable. Check your connection or speech settings and try again.",
   runtimeNotReady:
-    "Voice Runtime did not become ready within {seconds} seconds. Check that the Voice Runtime and ASR provider are running, then try again.",
+    "Voice service did not become ready within {seconds} seconds. Check your connection or speech settings, then try again.",
   finalTextMissing:
     "Final voice text did not arrive. Your draft is kept; try again.",
   shutdownUnconfirmed:
@@ -32,14 +32,12 @@ export const voiceSessionMessages = defineMessages("voiceSession", {
     "Voice input identity changed during shutdown. Your draft is kept.",
 
   // Live voice.
-  liveStopped: "Live voice stopped ({code}).",
   liveNotConfirmed: "The server did not confirm a live voice session.",
   liveConnectionLost: "Live voice connection was lost.",
-  liveRuntimeDisconnected: "Live voice runtime disconnected.",
+  liveRuntimeDisconnected: "Live voice disconnected.",
   microphoneDisconnected: "Microphone disconnected.",
-  liveUnavailable: "Live voice is unavailable ({code}).",
   liveNotReady: "Live voice did not become ready within {seconds} seconds.",
-  continuingAsDictation: "Live voice stopped; continuing as dictation.",
-  continuingAsDictationWithReason:
-    "Live voice stopped; continuing as dictation. {reason}",
+  continuingAsDictation:
+    "Live voice is unavailable right now — switched to voice dictation.",
+  continuingAsDictationWithReason: "{reason} Switched to voice dictation.",
 });

@@ -60,7 +60,13 @@ describe("BackgroundTasksPill", () => {
     expect(within(list).getByText("26 min")).toBeVisible();
     expect(within(list).getByText("4 min")).toBeVisible();
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    const escape = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Escape",
+    });
+    fireEvent(document, escape);
+    expect(escape.defaultPrevented).toBe(true);
     expect(
       screen.queryByRole("region", { name: "Background tasks" }),
     ).toBeNull();

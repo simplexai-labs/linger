@@ -1,3 +1,7 @@
+import {
+  isMicrophoneRefused,
+  MICROPHONE_DENIED_ERROR_CODE,
+} from "@/features/rooms/voice-control/microphone-devices";
 import { VoiceAsrFailureError } from "@/features/rooms/voice-control/voice-asr-failure";
 
 /** Transport loss after a successful open; the controller reconnects only for this type. */
@@ -23,5 +27,6 @@ export class VoiceModeFailureError extends Error {
 export function voiceModeErrorCode(error: unknown): string | undefined {
   if (error instanceof VoiceModeFailureError) return error.code;
   if (error instanceof VoiceAsrFailureError) return error.code;
+  if (isMicrophoneRefused(error)) return MICROPHONE_DENIED_ERROR_CODE;
   return undefined;
 }

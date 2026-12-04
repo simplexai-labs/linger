@@ -219,6 +219,7 @@ export function RoomSecondaryNavigation({
           />
           <RecordingEntry
             anotherMeRoomId={anotherMeRoomId}
+            className="min-w-0 flex-1"
             tenantId={tenant.id}
           />
           <button

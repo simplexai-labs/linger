@@ -8,7 +8,7 @@ import type {
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
 import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-control-context";
 import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-local-speech-cta";
-import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
+import { canOfferLocalSpeechRecovery } from "@/features/rooms/voice-control/voice-asr-failure";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { useT } from "@/i18n/use-translation";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
@@ -189,7 +189,11 @@ export function VoiceLiveDraftRow({
   const canSwitchToLocal = Boolean(
     draft.error &&
     resolvedTenantId &&
-    canOfferSwitchToLocalSpeech(policy, draft.errorCode),
+    canOfferLocalSpeechRecovery(policy, draft.errorCode),
+  );
+  const statusCaption = draft.statusLabel.trim();
+  const showStatusCaption = Boolean(
+    statusCaption && statusCaption !== draft.error?.trim(),
   );
   if (!draft.text && !draft.error) return null;
   return (
@@ -231,6 +235,11 @@ export function VoiceLiveDraftRow({
             </div>
           </div>
         ) : null}
+        {showStatusCaption ? (
+          <p className="mt-1 text-xs text-app-muted" data-voice-draft-status="">
+            {statusCaption}
+          </p>
+        ) : null}
         {draft.error ? (
           <div className="mt-1 flex flex-col items-start gap-1">
             <p className="text-xs text-app-danger" role="alert">
@@ -251,9 +260,12 @@ export function VoiceLiveDraftRow({
         {localDialogTenantId ? (
           <LazyVoiceKeyDialog
             onClose={() => setLocalDialogTenantId(undefined)}
-            onReady={() => {
+            onReady={(_provider, nextPolicy) => {
               setLocalDialogTenantId(undefined);
-              voiceSession?.exit();
+              void voiceSession?.reconnect({
+                dictation: nextPolicy.voice_media_supported === true,
+                live: false,
+              });
             }}
             policy={policy}
             preferLocal

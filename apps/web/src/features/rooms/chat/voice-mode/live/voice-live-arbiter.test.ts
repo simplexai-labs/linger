@@ -30,6 +30,9 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
   const sent: TeamHubVoiceLiveClientEvent[] = [];
   const posts: Array<{ text: string; eventId: string; marker?: unknown }> = [];
   const exits: number[] = [];
+  const phases: string[] = [];
+  const interrupts: number[] = [];
+  const replyStarts: number[] = [];
   let transcript: readonly VoiceLiveLine[] = [];
   const arbiter = createVoiceLiveArbiter({
     voiceSessionId: () => "live-session",
@@ -45,6 +48,15 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     onTranscript: (lines) => {
       transcript = lines;
     },
+    onPhaseChange: (phase) => {
+      phases.push(phase);
+    },
+    onInterrupt: () => {
+      interrupts.push(1);
+    },
+    onReplyStart: () => {
+      replyStarts.push(1);
+    },
     pageTools,
     ...(page ? { page } : {}),
   });
@@ -53,6 +65,9 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     posts,
     sent,
     exits,
+    phases,
+    interrupts,
+    replyStarts,
     transcript: () => transcript,
     liveTexts: () =>
       transcript
@@ -330,6 +345,110 @@ describe("voice live arbiter", () => {
     state = { key: "wiki", text: state.text };
     await vi.advanceTimersByTimeAsync(1_400);
     expect(f.sent.filter((event) => event.type === "context")).toHaveLength(1);
+    f.arbiter.dispose();
+  });
+
+  it("sends interrupt to Voice Runtime, suppresses late deltas before reply_interrupted, and reconciles cleanly", async () => {
+    const f = fixture();
+    const save = f.arbiter.prepareTurn("lt_1", "Tell me a long story");
+    void save();
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "Once upon ",
+    });
+    expect(f.phases.at(-1)).toBe("speaking");
+    expect(f.replyStarts).toHaveLength(1);
+
+    // User clicks Interrupt: sends { type: "interrupt" } and silences locally immediately,
+    // without settling the turn ahead of the runtime's authoritative reply_interrupted.
+    f.arbiter.interruptReply();
+    expect(f.interrupts).toHaveLength(1);
+    expect(f.sent).toContainEqual({ type: "interrupt" });
+    expect(f.phases.at(-1)).toBe("listening");
+    await settle();
+    expect(f.posts).toEqual([]);
+
+    // Any in-flight delta arriving before reply_interrupted stays silent and keeps listening.
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "a time",
+    });
+    expect(f.replyStarts).toHaveLength(1);
+    expect(f.phases.at(-1)).toBe("listening");
+
+    // Authoritative reply_interrupted settles the turn with the exact text persisted by runtime.
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_1",
+    });
+    await vi.waitFor(() => expect(f.posts).toHaveLength(1));
+    expect(f.liveTexts()).toEqual(["Once upon a time"]);
+    f.arbiter.dispose();
+  });
+
+  it("suppresses an incoming reply_delta when interrupt fires after ActiveSpeakersChanged before first delta", () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_2", "Explain this");
+    // Remote speaker becomes audible before the first reply_delta arrives.
+    f.arbiter.setReplyAudible(true);
+    expect(f.phases.at(-1)).toBe("speaking");
+
+    f.arbiter.interruptReply();
+    expect(f.sent).toContainEqual({ type: "interrupt" });
+    expect(f.phases.at(-1)).toBe("listening");
+
+    // Late first reply_delta for the interrupted turn must NOT unmute or flip back to speaking.
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_2",
+      text: "Starting...",
+    });
+    expect(f.replyStarts).toHaveLength(0);
+    expect(f.phases.at(-1)).toBe("listening");
+
+    // Once runtime acknowledges reply_interrupted, a subsequent turn plays normally.
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_2",
+    });
+    void f.arbiter.prepareTurn("lt_3", "Next question");
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_3",
+      text: "Here is the answer.",
+    });
+    expect(f.replyStarts).toHaveLength(1);
+    expect(f.phases.at(-1)).toBe("speaking");
+    f.arbiter.dispose();
+  });
+
+  it("clears replyAudioActive on playout_done arriving after reply_done", () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_play", "Short check");
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_play",
+      text: "Done.",
+    });
+    f.arbiter.setReplyAudible(true);
+    expect(f.phases.at(-1)).toBe("speaking");
+
+    // reply_done arrives while audio is still draining.
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_play",
+      text: "Done.",
+    });
+    expect(f.phases.at(-1)).toBe("speaking");
+
+    // playout_done arrives later with the same turn_id and must return to listening immediately.
+    f.arbiter.receive({
+      type: "playout_done",
+      turn_id: "lt_play",
+    });
+    expect(f.phases.at(-1)).toBe("listening");
     f.arbiter.dispose();
   });
 });

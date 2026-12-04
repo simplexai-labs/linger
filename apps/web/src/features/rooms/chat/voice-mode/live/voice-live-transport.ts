@@ -8,6 +8,7 @@ import type {
 
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import type {
   TeamHubVoiceLiveClientEvent,
   TeamHubVoiceLiveRuntimeEvent,
@@ -31,7 +32,12 @@ import {
   sessionReadinessFailure,
   voiceMicrophoneOptions,
 } from "../voice-media-room";
-import { VoiceModeDisconnectedError } from "../voice-mode-errors";
+import { describeVoiceAsrFailure } from "@/features/rooms/voice-control/voice-asr-failure";
+import { isMicrophoneRefused } from "@/features/rooms/voice-control/microphone-devices";
+import {
+  VoiceModeDisconnectedError,
+  VoiceModeFailureError,
+} from "../voice-mode-errors";
 import {
   voiceLiveAudioBaseline,
   voiceLiveAudioStatsDelta,
@@ -48,6 +54,69 @@ const publisherPrefix = "publisher-";
 /** The runtime's "0" while its provider session opens or reconnects. */
 const providerReadyAttribute = "linger.voice_provider_ready";
 
+export type VoiceLiveFailureCode =
+  | "live_auth_failed"
+  | "live_quota_exceeded"
+  | "live_unavailable";
+
+/** Maps raw server/runtime Live Voice codes into structured recovery codes. */
+export function classifyLiveVoiceFailureCode(
+  rawCode: string | undefined,
+): VoiceLiveFailureCode {
+  const normalized = (rawCode ?? "").trim().toLowerCase();
+  if (
+    normalized.includes("auth") ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("forbidden") ||
+    normalized.includes("invalid_key") ||
+    normalized.includes("key_rejected") ||
+    normalized.includes("permission_denied") ||
+    normalized.includes("api_key") ||
+    /(?:^|\D)(401|403)(?:\D|$)/.test(normalized)
+  ) {
+    return "live_auth_failed";
+  }
+  if (
+    normalized.includes("quota") ||
+    normalized.includes("balance") ||
+    normalized.includes("rate_limit") ||
+    normalized.includes("limit_exceeded") ||
+    normalized.includes("insufficient") ||
+    normalized.includes("payment") ||
+    /(?:^|\D)(402|429)(?:\D|$)/.test(normalized)
+  ) {
+    return "live_quota_exceeded";
+  }
+  return "live_unavailable";
+}
+
+function normalizeLiveOpenError(error: unknown): unknown {
+  if (
+    error instanceof VoiceModeFailureError ||
+    error instanceof VoiceModeDisconnectedError ||
+    isMicrophoneRefused(error) ||
+    (error instanceof DOMException && error.name === "AbortError")
+  ) {
+    return error;
+  }
+  if (error instanceof TeamHubError) {
+    // Preserve TeamHub 4xx responses (400/401/403/404/409) and their own
+    // messages; only provider-unavailable / 5xx responses map to xAI recovery.
+    if (
+      error.status >= 500 ||
+      error.code === "VOICE_MEDIA_UNAVAILABLE" ||
+      error.code === "VOICE_PROVIDER_UNAVAILABLE"
+    ) {
+      return new VoiceModeFailureError(
+        describeVoiceAsrFailure("live_unavailable", translate),
+        "live_unavailable",
+      );
+    }
+    return error;
+  }
+  return error;
+}
+
 export type VoiceLiveConnection = VoiceModeConnection & {
   voiceSessionId: string;
   /** False once the session failed, is closing, or the Human left. */
@@ -55,6 +124,12 @@ export type VoiceLiveConnection = VoiceModeConnection & {
   send(event: TeamHubVoiceLiveClientEvent): void;
   /** Silences the reply speaker only; the microphone is unaffected. */
   setSoundOff(soundOff: boolean): void;
+  /** Unlocks browser-blocked remote audio playback inside a user gesture. */
+  unlockAudio(): Promise<void>;
+  /** Immediately silences the current live reply until the next reply begins. */
+  interruptReply(): void;
+  /** Restores reply speaker routing for subsequent replies after a local interrupt. */
+  resumeReplyPlayback(): void;
 };
 
 /**
@@ -74,7 +149,10 @@ export async function openVoiceLive(input: {
   runtime: (event: TeamHubVoiceLiveRuntimeEvent) => void;
   fail: (error: unknown) => void;
   level: (level: number) => void;
+  replyLevel?: (level: number) => void;
   onSilenceChange?: (silent: boolean) => void;
+  onAudioPlaybackChanged?: (blocked: boolean) => void;
+  onSpeakingChange?: (speaking: boolean) => void;
   microphone?: (microphone: VoiceModeMicrophone | undefined) => void;
   /** The data channel is usable, before runtime readiness completes. */
   channel?: (connection: VoiceLiveConnection) => void;
@@ -102,6 +180,9 @@ export async function openVoiceLive(input: {
   let meter: (() => void) | undefined;
   let replyTrack: RemoteTrack | undefined;
   let replyAudible = false;
+  let replySuppressed = false;
+  let audioPlaybackBlocked = false;
+  let replyLevelTimer: ReturnType<typeof setInterval> | undefined;
   let audioStats: ReturnType<typeof setInterval> | undefined;
   let audio: HTMLAudioElement | undefined;
   let soundOff = input.soundOff;
@@ -112,6 +193,67 @@ export async function openVoiceLive(input: {
   let turns = 0;
   let runtimeIdentity: string | undefined;
   const live = () => !closed && !stopping && !signal.aborted;
+  const setAudioPlaybackBlocked = (blocked: boolean) => {
+    if (blocked === audioPlaybackBlocked) return;
+    audioPlaybackBlocked = blocked;
+    input.onAudioPlaybackChanged?.(blocked);
+  };
+  const stopReplyLevelSampling = () => {
+    if (replyLevelTimer !== undefined) {
+      clearInterval(replyLevelTimer);
+      replyLevelTimer = undefined;
+    }
+  };
+  const startReplyLevelSampling = (fallbackLevel: number) => {
+    stopReplyLevelSampling();
+    if (!live() || replySuppressed || soundOff) {
+      input.replyLevel?.(0);
+      return;
+    }
+    let currentFallback = fallbackLevel > 0 ? fallbackLevel : 0.45;
+    input.replyLevel?.(currentFallback);
+    if (typeof replyTrack?.getRTCStatsReport !== "function") return;
+    let polling = false;
+    replyLevelTimer = setInterval(() => {
+      if (polling || !live() || !replyAudible || replySuppressed || soundOff) {
+        if (!replyAudible || replySuppressed || soundOff) {
+          stopReplyLevelSampling();
+          input.replyLevel?.(0);
+        }
+        return;
+      }
+      const activeReply = replyTrack;
+      if (!activeReply) return;
+      polling = true;
+      void activeReply
+        .getRTCStatsReport()
+        .then((report) => {
+          if (!live() || !replyAudible || replySuppressed || soundOff) return;
+          let sampled: number | undefined;
+          report?.forEach((stat: Record<string, unknown>) => {
+            if (
+              stat.type === "inbound-rtp" &&
+              stat.kind === "audio" &&
+              typeof stat.audioLevel === "number" &&
+              Number.isFinite(stat.audioLevel)
+            ) {
+              sampled = Math.min(1, Math.max(0, stat.audioLevel));
+            }
+          });
+          if (sampled !== undefined) {
+            currentFallback = sampled > 0.02 ? sampled : currentFallback * 0.6;
+            input.replyLevel?.(currentFallback);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          polling = false;
+        });
+    }, 100);
+  };
+  const applyAudioMute = () => {
+    if (audio) audio.muted = soundOff || replySuppressed;
+  };
   const failed = (error: unknown) => {
     if (live()) input.fail(error);
   };
@@ -121,9 +263,14 @@ export async function openVoiceLive(input: {
     meter = undefined;
     track?.stop();
     input.level(0);
+    input.replyLevel?.(0);
     input.onSilenceChange?.(false);
+    input.onSpeakingChange?.(false);
+    setAudioPlaybackBlocked(false);
     input.microphone?.(undefined);
     replyAudible = false;
+    replySuppressed = false;
+    stopReplyLevelSampling();
     clearInterval(audioStats);
     audioStats = undefined;
     replyTrack = undefined;
@@ -164,6 +311,10 @@ export async function openVoiceLive(input: {
       input.runtime(event);
     } else if (event.type === "user_turn") {
       if (!event.turn_id) return;
+      if (replySuppressed) {
+        replySuppressed = false;
+        applyAudioMute();
+      }
       turns += 1;
       input.receive({
         kind: "turn",
@@ -171,13 +322,30 @@ export async function openVoiceLive(input: {
         text: event.text ?? "",
         endOffsetMs: turns * 2,
       });
-    } else if (event.type === "session_failure")
+    } else if (event.type === "session_failure") {
+      if (event.code === "membership_revoked") {
+        failed(new Error(translate(m.accessLost)));
+        return;
+      }
+      const code = classifyLiveVoiceFailureCode(event.code);
       failed(
-        new Error(translate(m.liveStopped, { code: event.code ?? "unknown" })),
+        new VoiceModeFailureError(
+          describeVoiceAsrFailure(code, translate),
+          code,
+        ),
       );
-    else input.runtime(event);
+    } else {
+      if (
+        replySuppressed &&
+        (event.type === "playout_done" || event.type === "reply_interrupted")
+      ) {
+        replySuppressed = false;
+        applyAudioMute();
+      }
+      input.runtime(event);
+    }
   };
-  const play = (remote: RemoteTrack) => {
+  const play = (remote: RemoteTrack, mediaRoom?: Room) => {
     if (!live()) return;
     if (!audio) {
       audio = document.createElement("audio");
@@ -185,10 +353,23 @@ export async function openVoiceLive(input: {
       audio.hidden = true;
       document.body.append(audio);
     }
-    audio.muted = soundOff;
+    applyAudioMute();
     remote.attach(audio);
     replyTrack = remote;
     replyAudible = false;
+    if (mediaRoom?.canPlaybackAudio === false) {
+      setAudioPlaybackBlocked(true);
+    }
+    if (typeof audio.play === "function") {
+      void Promise.resolve(audio.play()).catch((err: unknown) => {
+        if (!live()) return;
+        const isNotAllowed =
+          err instanceof Error && err.name === "NotAllowedError";
+        if (isNotAllowed || mediaRoom?.canPlaybackAudio === false) {
+          setAudioPlaybackBlocked(true);
+        }
+      });
+    }
   };
   try {
     creating = teamHubData(
@@ -249,22 +430,41 @@ export async function openVoiceLive(input: {
         fromRuntime(participant)
       ) {
         runtimeIdentity = participant.identity;
-        play(remote);
+        play(remote, media);
       }
     });
-    // Detect audible reply transitions from LiveKit's server-computed RTP
-    // active-speaker updates instead of tapping the remote MediaStreamTrack
-    // with a second AudioContext, which can disturb Chromium/macOS WebRTC echo
-    // cancellation reference routing. Note: ActiveSpeakersChanged is smoothed
-    // and throttled server-side, so `first_audible_ms` reflects speaker-update
-    // arrival rather than local audio element playout onset.
+    if (RoomEvent.AudioPlaybackStatusChanged) {
+      media.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        if (!live()) return;
+        setAudioPlaybackBlocked(media.canPlaybackAudio === false);
+      });
+    }
+    // Detect audible reply transitions and remote audio levels from LiveKit's
+    // server-computed RTP active-speaker updates plus inbound-rtp stats instead
+    // of tapping the remote MediaStreamTrack with a second AudioContext, which
+    // can disturb Chromium/macOS WebRTC echo cancellation reference routing.
     media.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
       if (!live()) return;
-      const now = speakers.some((speaker) =>
+      const runtimeSpeaker = speakers.find((speaker) =>
         fromRuntime(speaker as RemoteParticipant),
-      );
+      ) as (RemoteParticipant & { audioLevel?: number }) | undefined;
+      const now = Boolean(runtimeSpeaker) && !replySuppressed;
       if (now && !replyAudible) input.audible?.();
-      replyAudible = now;
+      if (now !== replyAudible) {
+        replyAudible = now;
+        input.onSpeakingChange?.(now);
+      }
+      if (now) {
+        const speakerLevel =
+          typeof runtimeSpeaker?.audioLevel === "number" &&
+          Number.isFinite(runtimeSpeaker.audioLevel)
+            ? Math.min(1, Math.max(0, runtimeSpeaker.audioLevel))
+            : 0.45;
+        startReplyLevelSampling(speakerLevel);
+      } else {
+        stopReplyLevelSampling();
+        input.replyLevel?.(0);
+      }
     });
     media.on(RoomEvent.DataReceived, receiveData);
     media.on(RoomEvent.Disconnected, () =>
@@ -273,7 +473,12 @@ export async function openVoiceLive(input: {
     media.on(RoomEvent.MediaDevicesError, failed);
     media.on(RoomEvent.ParticipantDisconnected, (participant) => {
       if (participant.identity === runtimeIdentity)
-        failed(new Error(translate(m.liveRuntimeDisconnected)));
+        failed(
+          new VoiceModeFailureError(
+            translate(m.liveRuntimeDisconnected),
+            "live_unavailable",
+          ),
+        );
     });
     const [, createdTrack] = await Promise.all([
       bounded(
@@ -287,6 +492,9 @@ export async function openVoiceLive(input: {
     ]);
     track = createdTrack;
     signal.throwIfAborted();
+    if (media.canPlaybackAudio === false) {
+      setAudioPlaybackBlocked(true);
+    }
     for (const participant of media.remoteParticipants.values())
       for (const publication of participant.trackPublications.values())
         subscribe(publication, participant);
@@ -331,7 +539,59 @@ export async function openVoiceLive(input: {
       },
       setSoundOff(next) {
         soundOff = next;
-        if (audio) audio.muted = next;
+        if (!next) replySuppressed = false;
+        applyAudioMute();
+        if (next) {
+          stopReplyLevelSampling();
+          input.replyLevel?.(0);
+        }
+      },
+      async unlockAudio() {
+        if (!live()) return;
+        let startSucceeded = true;
+        if (typeof media.startAudio === "function") {
+          try {
+            await media.startAudio();
+          } catch {
+            startSucceeded = false;
+          }
+        }
+        let playSucceeded = true;
+        if (
+          audio &&
+          !soundOff &&
+          !replySuppressed &&
+          typeof audio.play === "function"
+        ) {
+          try {
+            await audio.play();
+          } catch {
+            playSucceeded = false;
+          }
+        }
+        setAudioPlaybackBlocked(
+          !(
+            startSucceeded &&
+            playSucceeded &&
+            media.canPlaybackAudio !== false
+          ),
+        );
+      },
+      interruptReply() {
+        if (!live()) return;
+        replySuppressed = true;
+        if (replyAudible) {
+          replyAudible = false;
+          input.onSpeakingChange?.(false);
+        }
+        applyAudioMute();
+        stopReplyLevelSampling();
+        input.replyLevel?.(0);
+      },
+      resumeReplyPlayback() {
+        if (!replySuppressed) return;
+        replySuppressed = false;
+        applyAudioMute();
       },
       // The live model ends turns itself; there is nothing to flush.
       async commit() {},
@@ -471,13 +731,24 @@ export async function openVoiceLive(input: {
       if (current.purpose !== "chat_live")
         throw new Error(translate(m.authorizationChanged));
       const failure = sessionReadinessFailure(current);
-      if (failure)
-        throw new Error(translate(m.liveUnavailable, { code: failure }));
+      if (failure) {
+        if (failure === "membership_revoked") {
+          throw new Error(translate(m.accessLost));
+        }
+        const code = classifyLiveVoiceFailureCode(failure);
+        throw new VoiceModeFailureError(
+          describeVoiceAsrFailure(code, translate),
+          code,
+        );
+      }
       // An event from the runtime proves it is listening, like readiness.
       if (current.input_ready_generation === credential.generation || activity)
         break;
       if (Date.now() >= readyDeadline)
-        throw new Error(translate(m.liveNotReady, { seconds: 15 }));
+        throw new VoiceModeFailureError(
+          translate(m.liveNotReady, { seconds: 15 }),
+          "live_unavailable",
+        );
       await waitForVoiceDelay(200, signal);
       signal.throwIfAborted();
     }
@@ -502,6 +773,6 @@ export async function openVoiceLive(input: {
     } finally {
       await release();
     }
-    throw error;
+    throw normalizeLiveOpenError(error);
   }
 }

@@ -1,6 +1,7 @@
 import {
   AlertCircleIcon,
   ArrowDown01Icon,
+  Cancel01Icon,
   Mic01Icon,
   MicOff01Icon,
   RotateLeft01Icon,
@@ -27,7 +28,7 @@ import {
 import { createPortal } from "react-dom";
 import { useMatch, useNavigate } from "react-router";
 
-import { desktopPlatform } from "@/app/desktop-shell";
+import { desktopPlatform, isDesktopShell } from "@/app/desktop-shell";
 import { cn } from "@/lib/cn";
 import { commonMessages } from "@/i18n/common.messages";
 import { translate } from "@/i18n/language";
@@ -43,9 +44,10 @@ import {
 import { roomMessagesInfiniteQueryOptions } from "../../room-queries";
 import { useRoomRunStatusCollection } from "../../runtime-status/use-room-run-statuses";
 import { ActorAvatar } from "../../members/actor-avatar";
+import { MacMicrophoneActions } from "./mac-microphone-actions";
 import {
+  formatVoiceWindowStatus,
   voiceModeStatusLabel,
-  voiceWindowStatus,
 } from "./voice-mode-presentation";
 import styles from "./voice-mode.module.css";
 import { registerVoiceWindow, type VoiceWindowAction } from "./voice-ui-bridge";
@@ -58,7 +60,8 @@ import {
   voicePipFramelessIslandInset,
 } from "./voice-pip";
 import { VoiceCapabilitiesContext } from "../../voice-control/voice-control-context";
-import { canOfferSwitchToLocalSpeech } from "../../voice-control/voice-speech-switch";
+import { canOfferLocalSpeechRecovery } from "../../voice-control/voice-asr-failure";
+import { MICROPHONE_DENIED_ERROR_CODE } from "../../voice-control/microphone-devices";
 import { VoiceLocalSpeechCtaButton } from "../../voice-control/voice-local-speech-cta";
 import {
   containedVoiceWindowPosition,
@@ -74,6 +77,9 @@ import {
   useVoiceModeLevel,
   type VoiceModeSession,
 } from "./voice-mode-session";
+import { useVoiceModeShortcuts } from "./voice-mode-shortcuts";
+import { useHasInlineVoiceControls } from "./voice-inline-controls";
+import type { VoiceLivePhase } from "./live/voice-live-arbiter";
 
 /** About the island's width with all its controls out. */
 const islandWidth = 360;
@@ -134,15 +140,24 @@ export default function VoiceModeMiniWindow({
 }) {
   const voice = useOptionalVoiceModeSession();
   const session = voice?.session;
+  const inlineControls = useHasInlineVoiceControls(session?.target.roomId);
   if (!voice || !session || session.closing) return null;
+  // In the browser, the target Room's composer toolbar carries the live
+  // controls while it is mounted; keep the floating capsule otherwise, in
+  // other Rooms, and in the desktop PiP window.
+  if (inlineControls && !isDesktopShell()) return null;
   return (
     <MiniWindow
       anotherMeActorId={anotherMeActorId}
       currentActorId={currentActorId}
+      onDismissFallbackNotice={voice.dismissFallbackNotice}
       onExit={voice.exit}
+      onInterruptReply={voice.interruptReply}
       onMute={voice.setMuted}
+      onReconnect={voice.reconnect}
       onRetry={voice.retry}
       onSoundOff={voice.setSoundOff}
+      onUnlockAudio={voice.unlockAudio}
       session={session}
     />
   );
@@ -151,18 +166,26 @@ export default function VoiceModeMiniWindow({
 function MiniWindow({
   anotherMeActorId,
   currentActorId,
+  onDismissFallbackNotice,
   onExit,
+  onInterruptReply,
   onMute,
+  onReconnect,
   onRetry,
   onSoundOff,
+  onUnlockAudio,
   session,
 }: {
   anotherMeActorId?: string;
   currentActorId?: string;
+  onDismissFallbackNotice?: () => void;
   onExit: () => void;
+  onInterruptReply?: () => void;
   onMute: (muted: boolean) => Promise<void>;
+  onReconnect?: () => Promise<void>;
   onRetry: () => void;
   onSoundOff: (soundOff: boolean) => void;
+  onUnlockAudio?: () => Promise<void>;
   session: VoiceModeSession;
 }) {
   const t = useT();
@@ -176,6 +199,8 @@ function MiniWindow({
     recipient?.kind === "agent" ? recipient.display_name : "Another Me";
   const routeRoom = useMatch("/t/:tenantId/rooms/:roomId/*");
   const inVoiceRoom = routeRoom?.params.roomId === roomId;
+  // The Room's composer shows the live controls, so this window steps aside.
+  const inlineControls = useHasInlineVoiceControls(roomId);
   // The Room's own Chat keeps its caches live; elsewhere this window does,
   // which also lets live Voice Mode hear the Agent's replies.
   const messages = useInfiniteQuery({
@@ -255,6 +280,21 @@ function MiniWindow({
   const state = session.state;
   const muted = session.muted;
   const policy = use(VoiceCapabilitiesContext)?.policy;
+  const livePhase = session.live?.phase;
+  const audioPlaybackBlocked = Boolean(session.live?.audioPlaybackBlocked);
+  const recoveryAttempt = state.recoveryAttempt;
+  const reconnecting =
+    state.status === "connecting" &&
+    Boolean(recoveryAttempt && recoveryAttempt > 0);
+  const fallbackNotice = session.fallbackNotice?.trim() || undefined;
+  const targetContextName = (
+    recipient?.display_name ||
+    session.target.roomName ||
+    ""
+  ).trim();
+  const showTargetContext =
+    Boolean(targetContextName) && (!inVoiceRoom || Boolean(pip));
+  const hideInTargetRoom = inlineControls && !pip;
   // A live call wakes up until the live model itself is connected, even once
   // the microphone is heard; dictation wakes up until it listens.
   const waking =
@@ -265,25 +305,48 @@ function MiniWindow({
   const listening = Boolean(state.microphoneActive) && !muted && !waking;
   const silentMicWarning = listening && Boolean(session.microphoneSilent);
   const errorBannerMessage = state.error?.trim() || undefined;
+  const showErrorBanner = Boolean(
+    errorBannerMessage || state.canRetry || state.canReconnect,
+  );
   const canSwitchToLocal = Boolean(
-    errorBannerMessage && canOfferSwitchToLocalSpeech(policy, state.errorCode),
+    errorBannerMessage && canOfferLocalSpeechRecovery(policy, state.errorCode),
   );
   const isMacDesktop = desktopPlatform() === "darwin";
   const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
+  const canShowErrorMicSettings = Boolean(
+    state.errorCode === MICROPHONE_DENIED_ERROR_CODE && desktopPerms,
+  );
+  const autoplayBannerHeight = audioPlaybackBlocked ? 48 : 0;
+  const fallbackBannerHeight = fallbackNotice ? 48 : 0;
   const silentBannerHeight = silentMicWarning ? (desktopPerms ? 76 : 52) : 0;
-  const errorBannerHeight = errorBannerMessage
-    ? canSwitchToLocal
+  const errorBannerHeight = showErrorBanner
+    ? canSwitchToLocal ||
+      canShowErrorMicSettings ||
+      state.canRetry ||
+      state.canReconnect
       ? 76
       : 52
     : 0;
-  const bannerEstimateHeight = silentBannerHeight + errorBannerHeight;
+  const bannerEstimateHeight =
+    autoplayBannerHeight +
+    fallbackBannerHeight +
+    silentBannerHeight +
+    errorBannerHeight;
   const statusFooterHeight =
     (notice ? statusRowHeight : 0) + (pendingMaterials ? statusRowHeight : 0);
   const footerHeight = bannerEstimateHeight + statusFooterHeight;
+  const autoplayBannerRef = useRef<HTMLDivElement>(null);
+  const fallbackBannerRef = useRef<HTMLDivElement>(null);
   const silentBannerRef = useRef<HTMLDivElement>(null);
   const errorBannerRef = useRef<HTMLDivElement>(null);
+  const measureCurrentBannerHeight = () =>
+    measureBannerHeight([
+      [autoplayBannerHeight, autoplayBannerRef.current],
+      [fallbackBannerHeight, fallbackBannerRef.current],
+      [silentBannerHeight, silentBannerRef.current],
+      [errorBannerHeight, errorBannerRef.current],
+    ]);
   const bannerExpandedPipRef = useRef<Window | undefined>(undefined);
-  const [restartingDesktop, setRestartingDesktop] = useState(false);
 
   // Every session opens as the island alone. Its arrow opens the
   // conversation below; dragging an edge or corner of the open window gives
@@ -322,12 +385,7 @@ function MiniWindow({
           setOpen(true);
         });
       } else {
-        const bannerHeight = measureBannerHeight(
-          silentBannerHeight,
-          silentBannerRef.current,
-          errorBannerHeight,
-          errorBannerRef.current,
-        );
+        const bannerHeight = measureCurrentBannerHeight();
         void setVoicePipBounds("voice-mode", {
           expanded: false,
           height: islandHeight + statusFooterHeight + bannerHeight + pad,
@@ -341,14 +399,7 @@ function MiniWindow({
       }
       return;
     }
-    const collapsedExtra = next
-      ? 0
-      : measureBannerHeight(
-          silentBannerHeight,
-          silentBannerRef.current,
-          errorBannerHeight,
-          errorBannerRef.current,
-        );
+    const collapsedExtra = next ? 0 : measureCurrentBannerHeight();
     const target = floatedTarget(
       pip,
       next,
@@ -388,12 +439,12 @@ function MiniWindow({
     if (!pip || open) return;
     if (framelessPip) {
       const pad = framelessInset * 2;
-      const bannerHeight = measureBannerHeight(
-        silentBannerHeight,
-        silentBannerRef.current,
-        errorBannerHeight,
-        errorBannerRef.current,
-      );
+      const bannerHeight = measureBannerHeight([
+        [autoplayBannerHeight, autoplayBannerRef.current],
+        [fallbackBannerHeight, fallbackBannerRef.current],
+        [silentBannerHeight, silentBannerRef.current],
+        [errorBannerHeight, errorBannerRef.current],
+      ]);
       const targetHeight =
         islandHeight + statusFooterHeight + bannerHeight + pad;
       const targetWidth = islandWidth + pad;
@@ -415,12 +466,12 @@ function MiniWindow({
       return;
     const chromeHeight = Math.max(0, pip.outerHeight - pip.innerHeight);
     if (bannerEstimateHeight > 0) {
-      const bannerHeight = measureBannerHeight(
-        silentBannerHeight,
-        silentBannerRef.current,
-        errorBannerHeight,
-        errorBannerRef.current,
-      );
+      const bannerHeight = measureBannerHeight([
+        [autoplayBannerHeight, autoplayBannerRef.current],
+        [fallbackBannerHeight, fallbackBannerRef.current],
+        [silentBannerHeight, silentBannerRef.current],
+        [errorBannerHeight, errorBannerRef.current],
+      ]);
       const targetHeight = islandHeight + bannerHeight + chromeHeight;
       bannerExpandedPipRef.current = pip;
       if (pip.outerHeight < targetHeight) animateFloated(pip, targetHeight);
@@ -431,8 +482,10 @@ function MiniWindow({
       animateFloated(pip, islandHeight + chromeHeight);
     }
   }, [
+    autoplayBannerHeight,
     bannerEstimateHeight,
     errorBannerHeight,
+    fallbackBannerHeight,
     framelessInset,
     framelessPip,
     open,
@@ -445,19 +498,39 @@ function MiniWindow({
     useDraggablePosition(
       resized?.width ?? islandWidth,
       frameRef,
-      !pip && !leavingPip,
+      !pip && !leavingPip && !hideInTargetRoom,
     );
-  const windowControl = useRef<(action: VoiceWindowAction) => void>(() => {});
+  useVoiceModeShortcuts({
+    enabled: !leavingPip && !hideInTargetRoom,
+    targetWindow: pip ?? (typeof window !== "undefined" ? window : null),
+    canMute: Boolean(state.microphoneActive) && state.status !== "closing",
+    canInterrupt: livePhase === "speaking" && Boolean(onInterruptReply),
+    canExit: state.status !== "closing",
+    expanded: open,
+    onToggleMute: () => void onMute(!muted),
+    onInterrupt: () => onInterruptReply?.(),
+    onCollapse: () => openConversation(false),
+    onExit,
+  });
+  const windowControl = useRef<(action: VoiceWindowAction) => boolean>(
+    () => false,
+  );
   useLayoutEffect(() => {
     windowControl.current = (action) => {
-      if (action === "mute" || action === "unmute")
+      if (action === "mute" || action === "unmute") {
         void onMute(action === "mute");
+        return true;
+      }
+      if (hideInTargetRoom) return false;
       // Spoken expand and shrink fold the conversation as the arrow does,
       // floated or not; the desktop places its window, so only a drag moves it.
-      else if (action === "expand" || action === "shrink")
+      if (action === "expand" || action === "shrink") {
         openConversation(action === "expand");
-      else if (pip) showVoiceNotice(translate(m.dragHint));
+        return true;
+      }
+      if (pip) showVoiceNotice(translate(m.dragHint));
       else place(action === "move_left" ? "left" : "right");
+      return true;
     };
   });
   useEffect(
@@ -504,11 +577,16 @@ function MiniWindow({
     setWasWaking(waking);
     if (!waking) setCheer(cheer + 1);
   }
-  const status = t(
-    voiceWindowStatus(
-      { ...state, entered: session.entered },
-      { muted, silent: silentMicWarning, waking: session.live?.waking },
-    ),
+  const status = formatVoiceWindowStatus(
+    { ...state, entered: session.entered },
+    {
+      livePhase,
+      muted,
+      recoveryAttempt,
+      silent: silentMicWarning,
+      waking: session.live?.waking,
+    },
+    t,
   );
   // The conversation is as tall as its words up to a preset; a dragged or
   // floated window gives it whatever its own height leaves below the island.
@@ -521,7 +599,7 @@ function MiniWindow({
     : resized
       ? { height: resized.height - islandHeight - footerHeight }
       : { maxHeight: `calc(${conversationHeight})` };
-  if (leavingPip) return null;
+  if (leavingPip || hideInTargetRoom) return null;
   const conversationLog = (
     <div
       aria-label={t(m.conversation)}
@@ -627,10 +705,13 @@ function MiniWindow({
       className={
         framelessPip
           ? framelessInset > 0
-            ? // Renders inside the transparent outer shadow buffer (macOS and
-              // Windows) so CSS draws the soft floating drop shadow and 1 px
-              // outline from --town-shadow-lg without native OS border lines.
-              "flex h-full w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island shadow-lg"
+            ? cn(
+                // Renders inside the transparent outer shadow buffer (macOS and
+                // Windows) so CSS draws the soft floating drop shadow and crisp
+                // border without native OS border lines.
+                "flex h-full w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island shadow-lg",
+                styles.islandSurface,
+              )
             : // Fallback for older desktop shells that open a tight 360x48
               // frameless window without an outer shadow buffer.
               "flex h-dvh w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island ring-1 ring-inset ring-app-border/60"
@@ -640,9 +721,12 @@ function MiniWindow({
                 // shrink under it without the island moving.
                 "flex h-dvh w-full flex-col bg-app-voice-island",
               )
-            : // One width open or not, so nothing on the island moves; the
-              // island alone is 48px tall, so 24px corners make it a pill.
-              "voice-mode-window app-floating-enter fixed z-[90] flex max-h-[calc(100dvh-32px)] max-w-[calc(100vw-32px)] flex-col rounded-3xl bg-app-voice-island shadow-xl"
+            : cn(
+                // One width open or not, so nothing on the island moves; the
+                // island alone is 48px tall, so 24px corners make it a pill.
+                "voice-mode-window app-floating-enter fixed z-[90] flex max-h-[calc(100dvh-32px)] max-w-[calc(100vw-32px)] flex-col rounded-3xl bg-app-voice-island shadow-xl",
+                styles.islandSurface,
+              )
       }
       data-pip={pip ? true : undefined}
       data-size={
@@ -668,7 +752,7 @@ function MiniWindow({
             call is doing, the voice, and the call's controls. */}
         <header
           className={cn(
-            "flex shrink-0 select-none items-center gap-2 bg-app-voice-island py-1.5 pl-2 pr-1.5 text-app-voice-island-ink",
+            "flex shrink-0 select-none items-center gap-1.5 bg-app-voice-island py-1.5 pl-2 pr-1.5 text-app-voice-island-ink",
             framelessPip
               ? cn(styles.pipDragRegion, "cursor-grab active:cursor-grabbing")
               : pip
@@ -689,66 +773,116 @@ function MiniWindow({
           </VoiceAvatarBeat>
           <button
             className={cn(
-              "min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+              "min-w-0 flex-1 overflow-hidden rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
               framelessPip && styles.pipNoDrag,
             )}
             onClick={() => {
-              if (!consumeDrag())
+              if (!consumeDrag()) {
                 void navigate(`/t/${tenantId}/rooms/${roomId}/chat`);
+                if (pip) focusMainWindowFromVoicePip();
+              }
             }}
             title={t(m.openConversation)}
             type="button"
           >
-            {status}
+            <span className="flex min-w-0 items-center gap-1.5">
+              {reconnecting ? (
+                <span aria-hidden="true" className={styles.reconnectingDot} />
+              ) : null}
+              <span
+                className={cn(
+                  "truncate font-semibold",
+                  showTargetContext
+                    ? "text-[13px] leading-4"
+                    : "text-[14px] leading-5",
+                )}
+              >
+                {status}
+              </span>
+            </span>
+            {showTargetContext ? (
+              <span
+                className="block truncate text-[11px] font-normal leading-3.5 opacity-75"
+                data-voice-target-room=""
+              >
+                {targetContextName}
+              </span>
+            ) : null}
           </button>
           <span className="sr-only" role="status">
             {voiceModeStatusLabel(
               {
                 ...state,
+                audioPlaybackBlocked,
                 entered: session.entered,
+                livePhase,
                 microphoneSilent: silentMicWarning,
+                mode: session.live ? "live" : "dictation",
+                muted,
+                recoveryAttempt,
               },
               t,
             )}
           </span>
-          <IslandWave active={listening} />
+          <IslandWave
+            active={
+              livePhase === "speaking" ||
+              (listening && livePhase !== "thinking")
+            }
+            framelessPip={framelessPip}
+            interruptLabel={t(m.interruptHint)}
+            onInterrupt={
+              livePhase === "speaking" ? onInterruptReply : undefined
+            }
+            phase={livePhase}
+          />
           <span
             className={cn(
-              "ml-auto flex shrink-0 items-center gap-1.5",
+              "ml-auto flex shrink-0 items-center gap-1",
               framelessPip && styles.pipNoDrag,
             )}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <span className="flex items-center gap-1.5">
-              {state.canRetry ? (
-                <IslandButton
-                  // Names differ from the Room composer's controls so both
-                  // can be on screen without two identically named buttons.
-                  aria-label={t(m.retry)}
-                  disabled={state.sending}
-                  onClick={onRetry}
-                >
-                  <Icon icon={RotateLeft01Icon} size={16} />
-                </IslandButton>
-              ) : null}
+            <span className="flex items-center gap-1">
               <IslandButton
                 aria-label={t(muted ? m.unmute : m.mute)}
                 aria-pressed={muted}
                 disabled={!state.microphoneActive}
                 onClick={() => void onMute(!muted)}
+                title={t(muted ? m.unmuteHint : m.muteHint)}
+                tone={muted ? "danger" : "default"}
               >
-                <Icon icon={muted ? MicOff01Icon : Mic01Icon} size={16} />
+                <Icon icon={muted ? MicOff01Icon : Mic01Icon} size={15} />
               </IslandButton>
               {soundOff === undefined ? null : (
                 <IslandButton
                   aria-label={t(soundOff ? m.replySoundOn : m.replySoundOff)}
                   aria-pressed={soundOff}
-                  onClick={() => onSoundOff(!soundOff)}
+                  onClick={() => {
+                    if (audioPlaybackBlocked && onUnlockAudio) {
+                      void onUnlockAudio();
+                    } else {
+                      onSoundOff(!soundOff);
+                    }
+                  }}
+                  title={t(
+                    audioPlaybackBlocked
+                      ? m.replySoundBlockedHint
+                      : soundOff
+                        ? m.replySoundOnHint
+                        : m.replySoundOffHint,
+                  )}
                 >
                   <Icon
                     icon={soundOff ? VolumeOffIcon : VolumeHighIcon}
-                    size={16}
+                    size={15}
                   />
+                  {audioPlaybackBlocked ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0.5 right-0.5 size-2 rounded-full bg-app-warning ring-2 ring-app-voice-island"
+                    />
+                  ) : null}
                 </IslandButton>
               )}
               <IslandButton
@@ -757,6 +891,9 @@ function MiniWindow({
                 data-voice-close={open ? "" : undefined}
                 aria-label={t(open ? m.hideConversation : m.showConversation)}
                 onClick={() => openConversation(!open)}
+                title={t(
+                  open ? m.hideConversationHint : m.showConversationHint,
+                )}
               >
                 <Icon
                   className={cn(
@@ -764,7 +901,7 @@ function MiniWindow({
                     open && "rotate-180",
                   )}
                   icon={ArrowDown01Icon}
-                  size={16}
+                  size={15}
                 />
               </IslandButton>
             </span>
@@ -772,14 +909,68 @@ function MiniWindow({
                 confirmed, as its English name never was. */}
             <button
               aria-label={t(m.end)}
-              className="grid size-9 place-items-center rounded-full bg-app-voice-end text-white transition-[background-color,transform] hover:bg-app-voice-end-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus active:scale-90"
+              className="grid size-9 shrink-0 place-items-center rounded-full bg-app-voice-end text-white transition-[background-color,transform] hover:bg-app-voice-end-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus active:scale-90"
               onClick={onExit}
+              title={t(m.endHint)}
               type="button"
             >
               <Icon icon={hangUpIcon} size={20} />
             </button>
           </span>
         </header>
+        {audioPlaybackBlocked ? (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-t border-app-border bg-app-warning/10 px-3 py-1.5 text-[12px] leading-4 text-app-ink"
+            data-voice-autoplay-blocked=""
+            ref={autoplayBannerRef}
+            role="alert"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Icon
+                className="shrink-0 text-app-warning"
+                icon={VolumeOffIcon}
+                size={13}
+              />
+              <span className="truncate">{t(m.autoplayBlocked)}</span>
+            </span>
+            <button
+              className="shrink-0 rounded-full bg-app-warning px-2.5 py-0.5 text-[11px] font-medium leading-4 text-white transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+              onClick={() => void onUnlockAudio?.()}
+              type="button"
+            >
+              {t(m.enableAudio)}
+            </button>
+          </div>
+        ) : null}
+        {fallbackNotice ? (
+          <div
+            aria-live="polite"
+            className="flex shrink-0 items-start justify-between gap-2 border-t border-app-border bg-app-warning/10 px-3 py-1.5 text-[12px] leading-4 text-app-ink"
+            data-voice-fallback-notice=""
+            ref={fallbackBannerRef}
+          >
+            <p className="flex min-w-0 items-start gap-1.5">
+              <Icon
+                className="mt-[2px] shrink-0 text-app-warning"
+                icon={AlertCircleIcon}
+                size={12}
+              />
+              <span>{fallbackNotice}</span>
+            </p>
+            {onDismissFallbackNotice ? (
+              <button
+                aria-label={t(m.dismissNotice)}
+                className="grid size-5 shrink-0 place-items-center rounded text-app-muted transition-colors hover:bg-app-surface-soft hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                data-voice-close=""
+                onClick={onDismissFallbackNotice}
+                title={t(m.dismissNotice)}
+                type="button"
+              >
+                <Icon icon={Cancel01Icon} size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {silentMicWarning ? (
           <div
             className="flex shrink-0 flex-col gap-1 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-muted"
@@ -799,64 +990,74 @@ function MiniWindow({
             </p>
             {desktopPerms ? (
               <div className="flex flex-wrap items-center gap-2 pl-[18px]">
-                <button
-                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
-                  onClick={() =>
-                    void desktopPerms
-                      .act({
-                        action: "open_settings",
-                        subject: "linger",
-                        permission: "microphone",
-                      })
-                      .catch(() => undefined)
-                  }
-                  type="button"
-                >
-                  {t(m.openMicrophoneSettings)}
-                </button>
-                <button
-                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-50"
-                  data-voice-risk="confirm"
-                  disabled={restartingDesktop}
-                  onClick={() => {
-                    setRestartingDesktop(true);
-                    void desktopPerms
-                      .act({ action: "relaunch", subject: "linger" })
-                      .catch(() => setRestartingDesktop(false));
-                  }}
-                  type="button"
-                >
-                  {t(m.restartLinger)}
-                </button>
+                <MacMicrophoneActions variant="link" />
               </div>
             ) : null}
           </div>
         ) : null}
-        {errorBannerMessage ? (
+        {showErrorBanner ? (
           <div
-            className="flex shrink-0 flex-col gap-1 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-danger"
+            className="flex shrink-0 flex-col gap-1.5 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-danger"
             data-voice-mode-error=""
             ref={errorBannerRef}
             role="alert"
           >
-            <p className="flex items-start gap-1.5">
-              <Icon
-                className="mt-[2px] shrink-0 text-app-danger"
-                icon={AlertCircleIcon}
-                size={12}
-              />
-              <span>{errorBannerMessage}</span>
-            </p>
-            {canSwitchToLocal ? (
-              <div className="flex flex-wrap items-center gap-2 pl-[18px]">
-                <VoiceLocalSpeechCtaButton
-                  onAfterNavigate={
-                    pip ? focusMainWindowFromVoicePip : undefined
-                  }
-                  policy={policy}
-                  tenantId={tenantId}
-                  variant="link"
+            {errorBannerMessage ? (
+              <p className="flex items-start gap-1.5">
+                <Icon
+                  className="mt-[2px] shrink-0 text-app-danger"
+                  icon={AlertCircleIcon}
+                  size={12}
                 />
+                <span>{errorBannerMessage}</span>
+              </p>
+            ) : null}
+            {state.canRetry ||
+            state.canReconnect ||
+            canShowErrorMicSettings ||
+            canSwitchToLocal ? (
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-2",
+                  errorBannerMessage && "pl-[18px]",
+                )}
+              >
+                {state.canRetry ? (
+                  <button
+                    aria-label={t(m.retry)}
+                    className="inline-flex items-center gap-1 rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-50"
+                    disabled={state.sending}
+                    onClick={onRetry}
+                    type="button"
+                  >
+                    <Icon icon={RotateLeft01Icon} size={12} />
+                    <span>{t(m.retryAction)}</span>
+                  </button>
+                ) : null}
+                {state.canReconnect && onReconnect ? (
+                  <button
+                    className="inline-flex items-center gap-1 rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                    onClick={() => void onReconnect()}
+                    type="button"
+                  >
+                    <Icon icon={RotateLeft01Icon} size={12} />
+                    <span>{t(m.reconnect)}</span>
+                  </button>
+                ) : null}
+                {canShowErrorMicSettings ? (
+                  <MacMicrophoneActions variant="link" />
+                ) : null}
+                {canSwitchToLocal ? (
+                  <VoiceLocalSpeechCtaButton
+                    onAfterNavigate={() => {
+                      if (state.status === "error") onExit();
+                      if (pip) focusMainWindowFromVoicePip();
+                    }}
+                    policy={policy}
+                    tenantId={tenantId}
+                    variant="link"
+                  />
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1123,19 +1324,15 @@ function writePosition(position: Position) {
 }
 
 function measureBannerHeight(
-  silentEstimate: number,
-  silentElement: HTMLElement | null,
-  errorEstimate: number,
-  errorElement: HTMLElement | null,
+  banners: readonly (readonly [number, HTMLElement | null])[],
 ) {
-  return (
-    (silentEstimate > 0
-      ? Math.max(silentEstimate, silentElement?.offsetHeight ?? 0)
-      : 0) +
-    (errorEstimate > 0
-      ? Math.max(errorEstimate, errorElement?.offsetHeight ?? 0)
-      : 0)
-  );
+  let total = 0;
+  for (const [estimate, element] of banners) {
+    if (estimate > 0) {
+      total += Math.max(estimate, element?.offsetHeight ?? 0);
+    }
+  }
+  return total;
 }
 
 /**
@@ -1245,11 +1442,18 @@ function VoiceAvatarBeat({
   );
 }
 
-function IslandButton({ className, ...props }: ComponentProps<"button">) {
+function IslandButton({
+  className,
+  tone = "default",
+  ...props
+}: ComponentProps<"button"> & { tone?: "default" | "danger" }) {
   return (
     <button
       className={cn(
-        "grid size-9 shrink-0 place-items-center rounded-full bg-app-voice-island-control text-app-voice-island-ink transition-colors hover:bg-app-voice-island-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-40 aria-pressed:bg-app-voice-island-ink aria-pressed:text-app-voice-island",
+        "relative grid size-8 shrink-0 place-items-center rounded-full transition-colors after:absolute after:-inset-1 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-40",
+        tone === "danger"
+          ? "bg-app-danger/15 text-app-danger hover:bg-app-danger/25 aria-pressed:bg-app-danger/20 aria-pressed:text-app-danger"
+          : "bg-app-voice-island-control text-app-voice-island-ink hover:bg-app-voice-island-control-hover aria-pressed:bg-app-voice-island-ink aria-pressed:text-app-voice-island",
         className,
       )}
       type="button"
@@ -1261,14 +1465,28 @@ function IslandButton({ className, ...props }: ComponentProps<"button">) {
 const islandBars = [0, 1, 2, 3];
 
 /**
- * Four pill bars that rise from their middle with the voice. The level is
- * eased (a fast rise, a slow fall) so the bars never jitter, each bar sways
- * a little out of step so they read as speech, and in silence they rest as
- * dots that bob gently. Frames come from the window the bars are drawn in,
- * so a floated call keeps moving while its tab is hidden.
+ * Four pill bars that rise from their middle with the voice. While listening
+ * the bars follow the microphone; while the live assistant speaks they follow
+ * the remote reply level and can be clicked to interrupt. When inactive or
+ * under `prefers-reduced-motion: reduce`, bars reset to a static baseline and
+ * no `requestAnimationFrame` loop is scheduled.
  */
-function IslandWave({ active }: { active: boolean }) {
-  const level = useVoiceModeLevel();
+function IslandWave({
+  active,
+  framelessPip = false,
+  interruptLabel,
+  onInterrupt,
+  phase,
+}: {
+  active: boolean;
+  framelessPip?: boolean;
+  interruptLabel?: string;
+  onInterrupt?: () => void;
+  phase?: VoiceLivePhase;
+}) {
+  const micLevel = useVoiceModeLevel();
+  const replyLevel = useVoiceModeLevel("replyLevel");
+  const level = phase === "speaking" ? replyLevel : micLevel;
   const target = useRef(0);
   useLayoutEffect(() => {
     target.current = active ? Math.sqrt(Math.min(1, Math.max(0, level))) : 0;
@@ -1277,29 +1495,41 @@ function IslandWave({ active }: { active: boolean }) {
   useEffect(() => {
     const wave = waveRef.current;
     const view = wave?.ownerDocument.defaultView;
-    if (!wave || !view?.requestAnimationFrame) return;
+    if (!wave) return;
     const bars = [...wave.children] as HTMLElement[];
-    const still = view.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const resetBars = () => {
+      bars.forEach((bar) => {
+        bar.style.height = "4px";
+      });
+    };
+    const still = Boolean(
+      view?.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    );
+    if (
+      !active ||
+      still ||
+      phase === "thinking" ||
+      !view?.requestAnimationFrame
+    ) {
+      resetBars();
+      return;
+    }
     let eased = 0;
     let frame = 0;
     const draw = (now: number) => {
       const goal = target.current;
-      eased = still
-        ? goal
-        : eased + (goal - eased) * (goal > eased ? 0.35 : 0.08);
+      eased = eased + (goal - eased) * (goal > eased ? 0.35 : 0.08);
       const time = now / 1000;
       bars.forEach((bar, index) => {
         const inner = index === 1 || index === 2 ? 1 : 0.7;
         const lift =
           eased < 0.04
-            ? still
-              ? 0
-              : 0.04 + 0.04 * Math.sin(time * 3 + index * 0.9)
+            ? 0.04 + 0.04 * Math.sin(time * 3 + index * 0.9)
             : Math.min(
                 1,
                 eased *
                   inner *
-                  (still ? 1 : 0.6 + 0.4 * Math.sin(time * 9 + index * 1.7)) *
+                  (0.6 + 0.4 * Math.sin(time * 9 + index * 1.7)) *
                   1.15,
               );
         bar.style.height = `${4 + lift * 20}px`;
@@ -1307,13 +1537,42 @@ function IslandWave({ active }: { active: boolean }) {
       frame = view.requestAnimationFrame(draw);
     };
     frame = view.requestAnimationFrame(draw);
-    return () => view.cancelAnimationFrame(frame);
-  }, []);
-  return (
-    <span aria-hidden="true" className={styles.islandWave} ref={waveRef}>
+    return () => {
+      view.cancelAnimationFrame(frame);
+      resetBars();
+    };
+  }, [active, phase]);
+
+  const bars = (
+    <span
+      aria-hidden="true"
+      className={styles.islandWave}
+      data-phase={phase}
+      ref={waveRef}
+    >
       {islandBars.map((bar) => (
         <i key={bar} />
       ))}
     </span>
   );
+
+  if (phase === "speaking" && onInterrupt) {
+    return (
+      <button
+        aria-label={interruptLabel}
+        className={cn(
+          "shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+          framelessPip && styles.pipNoDrag,
+        )}
+        data-voice-interrupt=""
+        onClick={onInterrupt}
+        onPointerDown={(event) => event.stopPropagation()}
+        title={interruptLabel}
+        type="button"
+      >
+        {bars}
+      </button>
+    );
+  }
+  return bars;
 }

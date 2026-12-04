@@ -560,6 +560,7 @@ export function parseLiveClientEvent(
     const audio = parseAudioStats((event as VoiceLiveClientEvent).audio);
     if (audio) return { type, audio };
   }
+  if (type === "interrupt") return { type };
 }
 
 /** Upper bounds of the audio_stats fields the contract declares. */
@@ -1877,7 +1878,7 @@ export class LiveVoiceWorker {
 
   // Stops local playback immediately; the provider is told to stop the reply
   // and the browser to freeze its subtitle. Old audio is never replayed.
-  private interrupt(force = false, source?: "provider" | "local") {
+  private interrupt(force = false, source?: "provider" | "local" | "client") {
     const playing = this.isPlaying();
     if (!force && !playing && !this.pendingSpeech && !this.reply) return;
     if (
@@ -1893,7 +1894,10 @@ export class LiveVoiceWorker {
     // Pool the clamped foreground levels from the barge-in onset into this
     // turn's samples so a dying post-interrupt tail cannot drop userLevelDb,
     // while a shouted interruption can never ratchet it upward.
-    if (source && playback?.bargeInLevels?.length) {
+    if (
+      (source === "provider" || source === "local") &&
+      playback?.bargeInLevels?.length
+    ) {
       for (const levelDb of playback.bargeInLevels)
         pushLevelSample(this.turnLevels, levelDb);
       playback.bargeInLevels = undefined;
@@ -2306,6 +2310,7 @@ export class LiveVoiceWorker {
     }
     if (event.type === "context") this.note(event.text!);
     if (event.type === "audio_stats") this.logAudioStats(event.audio!);
+    if (event.type === "interrupt") this.interrupt(false, "client");
   }
 
   /**

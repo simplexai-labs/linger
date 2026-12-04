@@ -486,6 +486,9 @@ describe("parseLiveClientEvent", () => {
         encode({ type: "context", text: "On the Pocket Note page" }),
       ),
     ).toEqual({ type: "context", text: "On the Pocket Note page" });
+    expect(
+      parseLiveClientEvent(encode({ type: "interrupt", extra: "ignored" })),
+    ).toEqual({ type: "interrupt" });
     for (const type of ["verdict", "speak", "result", "announce", "feedback"])
       expect(
         parseLiveClientEvent(encode({ type, turn_id: "t", text: "x" })),
@@ -1399,6 +1402,34 @@ describe("LiveVoiceWorker", () => {
     });
     // Neither the audio the pause held nor audio still in flight from the
     // cancelled response is played.
+    test.session().emit({ type: "audio_delta", pcm: pcm(480) });
+    await test.shutdown();
+    expect(test.source().frames).toHaveLength(2);
+  });
+
+  it("cancels playback and provider generation when the client sends an explicit interrupt event", async () => {
+    const test = await harness();
+    await answeredTurn(test, "partial reply ");
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 200;
+
+    test.send({ type: "interrupt" });
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.source().clears).toBeGreaterThanOrEqual(1);
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    expect(test.session().cancel).toHaveBeenCalledWith(
+      expect.objectContaining({ localSpeech: false }),
+    );
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
+    );
+    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
+      text: "partial reply",
+      interrupted: true,
+    });
+    // Subsequent audio from the cancelled response is dropped.
     test.session().emit({ type: "audio_delta", pcm: pcm(480) });
     await test.shutdown();
     expect(test.source().frames).toHaveLength(2);

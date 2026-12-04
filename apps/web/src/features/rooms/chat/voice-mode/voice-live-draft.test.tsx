@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-control-context";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -44,9 +44,7 @@ describe("VoiceLiveDraftRow", () => {
       screen.getByRole("img", { name: "Chen Xiaoming avatar" }),
     ).toBeVisible();
     expect(row).toHaveTextContent("Hello, can you hear me?");
-    expect(row).not.toHaveTextContent(
-      "Listening · Sends when you finish speaking",
-    );
+    expect(row).toHaveTextContent("Listening · Sends when you finish speaking");
     expect(row.hasAttribute("data-message-id")).toBe(false);
   });
 
@@ -292,6 +290,146 @@ describe("VoiceLiveDraftRow", () => {
     expect(
       screen.queryByRole("button", { name: /Switch to Local Speech/ }),
     ).toBeNull();
+  });
+
+  it("offers Local Speech recovery on structured Live Voice errors and reconnects directly to dictation", async () => {
+    const reconnect = vi.fn(async () => undefined);
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 248_512_512,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en", "ja", "ko", "yue"],
+              license: "MIT",
+              license_url: "https://example.test/license",
+              name: "SenseVoice Small (INT8)",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 629_145_600,
+              state: "idle" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+              model_id: (body as { model_id?: string }).model_id,
+            },
+            { status: 202 },
+          ),
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
+        active_speech_provider: "local",
+        live_enabled: true,
+        live_supported: true,
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: true,
+        soniox_key: { can_save: true, source: "none" },
+        voice_available: true,
+        voice_media_supported: true,
+        xai_key: { can_save: true, source: "stored" },
+      }))
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "cloud",
+        use_gpu: true,
+      }))
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local",
+        use_gpu: true,
+      }));
+    const basePolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      live_supported: true,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: true,
+      soniox_key: { can_save: true, source: "none" },
+      voice_available: true,
+      voice_media_supported: false,
+      xai_key: { can_save: true, source: "stored" },
+    };
+    const { VoiceModeSessionContext } = await import("./voice-mode-session");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <VoiceCapabilitiesContext
+              value={{
+                policy: basePolicy,
+                voiceAvailable: true,
+                voiceMedia: false,
+              }}
+            >
+              <VoiceModeSessionContext
+                value={
+                  {
+                    reconnect,
+                  } as never
+                }
+              >
+                <VoiceLiveDraftRow
+                  draft={{
+                    actor,
+                    error: "Live voice usage limit was reached.",
+                    errorCode: "live_quota_exceeded",
+                    statusLabel: "Voice input stopped",
+                    text: "",
+                  }}
+                  tenantId="tenant-northstar"
+                />
+              </VoiceModeSessionContext>
+            </VoiceCapabilitiesContext>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch to Local Speech" }),
+    );
+    const modelName = await screen.findByText("SenseVoice Small");
+    const row = modelName.closest("[data-quick-speech-model]") as HTMLElement;
+    fireEvent.click(row.querySelector("button")!);
+    await vi.waitFor(() =>
+      expect(reconnect).toHaveBeenCalledWith({
+        dictation: true,
+        live: false,
+      }),
+    );
   });
 });
 

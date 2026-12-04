@@ -2884,7 +2884,9 @@ describe("LiveKit voice input lifecycle", () => {
       await waitFor(() =>
         expect(screen.getByRole("status")).toHaveTextContent("error"),
       );
-      expect(screen.getByRole("alert")).toHaveTextContent(/membership_revoked/);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Live speech recognition failed/,
+      );
       expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
       expect(media.disconnect).toHaveBeenCalledTimes(1);
       expect(media.stop).toHaveBeenCalledTimes(1);

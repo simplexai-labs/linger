@@ -278,21 +278,42 @@ build:assets` to check the initial JS budget.
   on a different issue or after a confirmed healthy state. A Run with
   `cleanup_unconfirmed` asks the reader to check what it did and restart Linger
   on the Computer where it ran before retrying.
-- Switching between Meeting and Voice Mode ends the previous session and
-  releases its microphone before the new mode starts. Meeting saving can
-  continue in the background. The sidebar Meeting entry spins only while a
-  Stop or save is under way: a transcript recovery shows its attempt
+- Switching from Voice Mode to Meeting ends Voice Mode and releases its
+  microphone before the recording starts. Starting Voice Mode while a Meeting
+  Recording is actively `starting`, `recording`, or `finalizing` opens a
+  confirmation `alertdialog` (using `ModalDialog` with initial focus on Keep
+  recording) instead of silently ending the recording, and only stops the
+  recording after explicit confirmation (`stopActiveRecording: true`). Meeting
+  saving can continue in the background. The sidebar Meeting entry spins only
+  while a Stop or save is under way: a transcript recovery shows its attempt
   ("Recovering 2/8"), and a Stop that failed three times or a failed recovery
   shows a red dot and opens the window on its Retry without starting a new
-  recording. If browser activation expires during the switch in a browser,
-  the new mode opens in the page; the desktop app needs no activation.
-  During Live, the Meeting entry offers to start a new Meeting even while an
-  earlier one is saving. Both in-page voice windows retain a visible, draggable
-  bar. The recording window's title bar uses the window's surface colour
-  in browsers and the desktop app. Voice Mode's bar is its white
-  island: Another Me, a one-line state, four pill bars that follow the
-  microphone, and the controls (mute, reply sound, conversation, hang up). It
-  says Waking up until the call listens and, in Live, until the runtime's
+  recording; start failures surface in a positioned popover anchored to the
+  Meetings trigger so the sidebar toolbar stays single-row. If browser
+  activation expires during the switch in a browser, the new mode opens in the
+  page; the desktop app needs no activation. During Live, the Meeting entry
+  offers to start a new Meeting even while an earlier one is saving. The
+  recording window keeps a visible, draggable bar in the page and uses the
+  window's surface colour in browsers and the desktop app. Voice Mode's
+  floating white island stays visible in Desktop PiP and whenever the Human
+  navigates away from the session's target Room, while hiding its in-page
+  duplicate only while the target Room's composer toolbar is mounted and hosts
+  the live controls, elapsed timer, silent-microphone guidance,
+  fallback/autoplay banners, and spoken `voice_window` mute/unmute actions; if
+  that composer unmounts, the island returns. Voice Mode's island
+  shows Another Me, a one-line status (`Waking up`, `Listening`, `Thinking…`,
+  `Speaking`, or `Reconnecting (1/3)…`) with the target
+  Room subtitle when outside the Room or floated in PiP, four phase-reactive
+  pill bars (clickable to interrupt while Speaking), and the controls (mute,
+  reply sound with browser autoplay-block badge and 1-click unlock,
+  conversation drawer, hang up); active Voice Mode surfaces also bind scoped
+  shortcuts (`M` to mute, `Space` to interrupt a speaking reply, `Escape` to
+  collapse or exit) while ignoring editable fields, interactive controls, key
+  repeats, and open dialogs, and deferring `Escape` to open dismissible panels,
+  drawers, menus, and listboxes. Live interrupts silence local playback immediately
+  and send `{ type: "interrupt" }` on `linger.voice.live` so Voice Runtime
+  cancels generation and keeps subtitles synchronized with persisted replies.
+  It says Waking up until the call listens and, in Live, until the runtime's
   `linger.voice_provider_ready` attribute says the live model is connected
   (a runtime without it counts as connected), and in dictation while the
   runtime's `linger.voice_asr_loading` attribute says a local speech model is

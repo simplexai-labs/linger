@@ -76,4 +76,52 @@ describe("ModalDialog initial focus", () => {
 
     expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
   });
+
+  it("supports role=alertdialog and focuses data-autofocus once on open", () => {
+    const view = render(
+      <ModalDialog
+        footer={
+          <>
+            <button data-autofocus="" type="button">
+              Keep recording
+            </button>
+            <button type="button">End recording</button>
+          </>
+        }
+        onClose={vi.fn()}
+        role="alertdialog"
+        title="Recording (0:05)"
+      >
+        <p>Body</p>
+      </ModalDialog>,
+    );
+
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+    const keepButton = screen.getByRole("button", { name: "Keep recording" });
+    const endButton = screen.getByRole("button", { name: "End recording" });
+    expect(keepButton).toHaveFocus();
+
+    endButton.focus();
+    expect(endButton).toHaveFocus();
+
+    // Updating the title (e.g. elapsed clock tick) must not yank focus back.
+    view.rerender(
+      <ModalDialog
+        footer={
+          <>
+            <button data-autofocus="" type="button">
+              Keep recording
+            </button>
+            <button type="button">End recording</button>
+          </>
+        }
+        onClose={vi.fn()}
+        role="alertdialog"
+        title="Recording (0:06)"
+      >
+        <p>Body</p>
+      </ModalDialog>,
+    );
+    expect(endButton).toHaveFocus();
+  });
 });

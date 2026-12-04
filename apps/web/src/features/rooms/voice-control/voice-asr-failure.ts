@@ -1,6 +1,8 @@
+import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import { translate, type Translate } from "@/i18n/language";
 
 import { recordingMessages as m } from "./recording.messages";
+import { canOfferSwitchToLocalSpeech } from "./voice-speech-switch";
 
 export interface VoiceAsrFailure {
   readonly code: string;
@@ -12,6 +14,36 @@ const terminalAsrFailureCodes = new Set([
   "asr_balance_exhausted",
   "asr_permission_denied",
 ]);
+
+const liveSwitchableFailureCodes = new Set([
+  "live_auth_failed",
+  "live_quota_exceeded",
+  "live_unavailable",
+]);
+
+/** Whether a structured Live Voice failure can recover via Local Speech. */
+export function isSwitchableLiveVoiceFailure(
+  code: string | undefined,
+): boolean {
+  return Boolean(code && liveSwitchableFailureCodes.has(code));
+}
+
+/**
+ * Capability gate for offering local-speech recovery on either cloud ASR
+ * failures or structured Live Voice failures.
+ */
+export function canOfferLocalSpeechRecovery(
+  policy: TeamHubVoiceMediaPolicy | undefined,
+  errorCode: string | undefined,
+): boolean {
+  if (canOfferSwitchToLocalSpeech(policy, errorCode)) return true;
+  return Boolean(
+    policy?.local_speech_enabled &&
+    policy.local_speech_available &&
+    policy.active_speech_provider !== "local" &&
+    isSwitchableLiveVoiceFailure(errorCode),
+  );
+}
 
 /**
  * Whether an ASR failure code is inherently terminal even when reported by a
@@ -78,11 +110,14 @@ export function describeVoiceAsrFailure(
     return t(m.asrLocalSpeechUnavailable);
   if (normalized.startsWith("network_") || normalized === "asr_connect_timeout")
     return t(m.asrUnreachable);
+  if (normalized === "live_auth_failed") return t(m.liveAuthFailed);
+  if (normalized === "live_quota_exceeded") return t(m.liveQuotaExceeded);
+  if (normalized === "live_unavailable") return t(m.liveUnavailable);
   if (
     normalized === "runtime_dispatch_unavailable" ||
     normalized === "provider_unavailable"
   )
-    return t(m.runtimeUnavailable, { code: normalized });
+    return t(m.runtimeUnavailable);
   if (!normalized || normalized === "unknown") return t(m.asrStopped);
-  return t(m.asrFailedWithCode, { code: normalized });
+  return t(m.asrFailedWithCode);
 }

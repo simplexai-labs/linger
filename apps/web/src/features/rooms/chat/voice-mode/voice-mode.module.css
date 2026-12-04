@@ -8,22 +8,50 @@
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .lead {
   display: inline-flex;
+  min-width: 0;
   flex-shrink: 0;
   align-items: center;
-  gap: 8px;
-  margin-right: 12px;
+  gap: 6px;
+  margin-right: 4px;
   color: var(--app-ink);
   transition: opacity var(--app-floating-duration) ease;
 }
 
 .label {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   line-height: 16px;
+  white-space: nowrap;
+  color: var(--app-muted);
+}
+
+.label[data-tone="warning"] {
+  color: var(--app-status-warning-text);
+  font-weight: 500;
+}
+
+.label[data-tone="accent"] {
+  color: var(--app-accent);
+  font-weight: 500;
+}
+
+.label[data-tone="danger"] {
+  color: var(--app-danger);
+  font-weight: 500;
+}
+
+.timer {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--app-muted);
 }
@@ -33,11 +61,15 @@
   align-items: center;
   justify-content: space-between;
   flex: 1;
-  min-width: 0;
+  min-width: 28px;
   overflow: hidden;
   height: 24px;
   color: var(--app-ink);
   transition: opacity var(--app-floating-duration) ease;
+}
+
+.wave[data-phase="speaking"] {
+  color: var(--app-accent);
 }
 
 .wave i {
@@ -108,11 +140,35 @@
   }
 }
 
-.mute {
+.mute,
+.sound {
   width: 32px;
   height: 32px;
-  margin-left: 20px;
+  border-radius: 9999px;
   color: var(--app-ink);
+}
+
+.mute {
+  margin-left: 8px;
+}
+
+.mute[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--app-danger) 14%, transparent);
+  color: var(--app-danger);
+}
+
+.sound[aria-pressed="true"] {
+  background: var(--app-ink);
+  color: var(--app-surface);
+}
+
+.sound[data-blocked="true"] {
+  background: color-mix(
+    in srgb,
+    var(--app-status-warning-text) 18%,
+    transparent
+  );
+  color: var(--app-status-warning-text);
 }
 
 .exit {
@@ -126,6 +182,42 @@
 
 .exit:hover {
   background: var(--app-surface-soft);
+}
+
+/*
+ * Crisper edge separation and elevation so the frosted floating capsule stays
+ * legible over bright light-mode documents and white chat canvases.
+ */
+.islandSurface {
+  border: 1px solid
+    color-mix(in srgb, var(--app-border-strong) 76%, var(--app-ink) 18%);
+  box-shadow:
+    0 12px 30px -6px rgba(15, 23, 42, 0.22),
+    0 4px 12px -2px rgba(15, 23, 42, 0.12),
+    inset 0 0 0 1px
+      color-mix(in srgb, var(--app-voice-island-ink) 14%, transparent);
+}
+
+.reconnectingDot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--app-status-warning-text);
+  animation: voice-dot-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
 }
 
 /*
@@ -159,15 +251,15 @@
   }
 }
 
-/* Four pill bars; their heights are set per frame from the voice level. */
+/* Four pill bars; their heights are set per frame from the active voice level. */
 .islandWave {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  width: 34px;
-  height: 28px;
+  width: 28px;
+  height: 26px;
   overflow: hidden;
 }
 
@@ -179,6 +271,39 @@
   background: currentColor;
 }
 
+.islandWave[data-phase="speaking"] {
+  color: var(--app-accent);
+}
+
+.islandWave[data-phase="thinking"] i {
+  opacity: 0.55;
+  animation: voice-thinking-pulse 1.2s ease-in-out infinite;
+}
+
+.islandWave[data-phase="thinking"] i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.islandWave[data-phase="thinking"] i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.islandWave[data-phase="thinking"] i:nth-child(4) {
+  animation-delay: 0.45s;
+}
+
+@keyframes voice-thinking-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scaleY(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scaleY(1.8);
+  }
+}
+
 /* Native drag region for the frameless desktop Voice Mode capsule. */
 .pipDragRegion {
   -webkit-app-region: drag;
@@ -188,10 +313,24 @@
   -webkit-app-region: no-drag;
 }
 
+@media (max-width: 639px) {
+  .label[data-static="true"] {
+    display: none;
+  }
+  .label {
+    max-width: 112px;
+  }
+  .mute {
+    margin-left: 2px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .avatarBeat,
   .avatarBeat[data-waking],
-  .islandWave {
+  .islandWave,
+  .reconnectingDot,
+  .islandWave[data-phase="thinking"] i {
     animation: none;
     transition: none;
   }

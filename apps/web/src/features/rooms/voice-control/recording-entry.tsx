@@ -1,9 +1,11 @@
 import {
-  Loading03Icon,
   AiTranscribeAudioIcon,
+  Cancel01Icon,
+  Loading03Icon,
 } from "@hugeicons/core-free-icons";
 import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { roomListMessages } from "../room-list.messages";
@@ -27,9 +29,11 @@ import {
  */
 export function RecordingEntry({
   anotherMeRoomId,
+  className,
   tenantId,
 }: {
   anotherMeRoomId?: string;
+  className?: string;
   tenantId: string;
 }) {
   const t = useT();
@@ -192,50 +196,75 @@ export function RecordingEntry({
 
   return (
     <>
-      {/* eslint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a valid ARIA global attribute missing from the rule data. */}
-      <button
-        aria-description={hint === label ? undefined : hint}
-        aria-label={label}
-        className={`xs-nav-btn relative${orbiting ? " is-recording" : ""}`}
-        disabled={
-          !connectionFailed &&
-          !needsKey &&
-          (pending || !voice || !anotherMeRoomId || voiceInputBusy)
+      <span
+        className={
+          className
+            ? `relative inline-flex ${className}`
+            : "relative inline-flex shrink-0"
         }
-        onClick={start}
-        title={hint}
-        type="button"
       >
-        {(status === "finalizing" && !stopFailed && !switchFromLive) ||
-        connecting ? (
-          <Icon icon={Loading03Icon} className="animate-spin" size={16} />
-        ) : (
-          <Icon icon={AiTranscribeAudioIcon} size={16} />
-        )}
-        <span className="xs-nav-btn-label">
-          {saving && switchFromLive
-            ? t(roomListMessages.newMeeting)
-            : attempt
-              ? t(roomListMessages.recoveringLabel, attempt)
-              : t(roomListMessages.meetings)}
-        </span>
-        {!orbiting &&
-        (recording ||
-          connectionFailed ||
-          recovering ||
-          recoveryFailed ||
-          stopFailed) ? (
-          <span
-            aria-hidden="true"
-            className={`absolute top-1 right-1 size-2 rounded-full ring-2 ring-app-sidebar ${recording || recoveryFailed || stopFailed ? "bg-app-danger" : "bg-app-warning"}`}
-          />
-        ) : null}
-        {error ? (
-          <span className="sr-only" role="alert">
-            {error}
+        {/* eslint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a valid ARIA global attribute missing from the rule data. */}
+        <button
+          aria-description={hint === label ? undefined : hint}
+          aria-label={label}
+          className={`xs-nav-btn relative${orbiting ? " is-recording" : ""}`}
+          disabled={
+            !connectionFailed &&
+            !needsKey &&
+            (pending || !voice || !anotherMeRoomId || voiceInputBusy)
+          }
+          onClick={start}
+          title={hint}
+          type="button"
+        >
+          {(status === "finalizing" && !stopFailed && !switchFromLive) ||
+          connecting ? (
+            <Icon icon={Loading03Icon} className="animate-spin" size={16} />
+          ) : (
+            <Icon icon={AiTranscribeAudioIcon} size={16} />
+          )}
+          <span className="xs-nav-btn-label">
+            {saving && switchFromLive
+              ? t(roomListMessages.newMeeting)
+              : attempt
+                ? t(roomListMessages.recoveringLabel, attempt)
+                : t(roomListMessages.meetings)}
           </span>
+          {!orbiting &&
+          (recording ||
+            connectionFailed ||
+            recovering ||
+            recoveryFailed ||
+            stopFailed) ? (
+            <span
+              aria-hidden="true"
+              className={`absolute top-1 right-1 size-2 rounded-full ring-2 ring-app-sidebar ${recording || recoveryFailed || stopFailed ? "bg-app-danger" : "bg-app-warning"}`}
+            />
+          ) : null}
+        </button>
+        {error ? (
+          <div
+            className="absolute right-0 top-full z-50 mt-1.5 flex w-60 max-w-[calc(100vw-24px)] items-start gap-1.5 rounded-lg border border-app-border bg-app-surface px-2.5 py-2 text-xs leading-4 text-app-danger shadow-lg"
+            data-recording-entry-error=""
+            role="alert"
+          >
+            <span
+              aria-hidden="true"
+              className="mt-1.5 size-1.5 shrink-0 rounded-full bg-app-danger"
+            />
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <button
+              aria-label={t(commonMessages.close)}
+              className="grid size-4 shrink-0 place-items-center rounded hover:bg-app-danger/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+              data-voice-close=""
+              onClick={() => setError(undefined)}
+              type="button"
+            >
+              <Icon icon={Cancel01Icon} size={11} />
+            </button>
+          </div>
         ) : null}
-      </button>
+      </span>
       {keyDialogOpen ? (
         <LazyVoiceKeyDialog
           onClose={() => setKeyDialogOpen(false)}

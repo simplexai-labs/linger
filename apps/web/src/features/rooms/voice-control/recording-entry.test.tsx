@@ -208,4 +208,21 @@ describe("RecordingEntry saving and recovery", () => {
       expect(recordingWindow.open).toHaveBeenCalledWith({ autoStart: false }),
     );
   });
+
+  it("shows a visible dismissible alert when starting a recording fails", async () => {
+    renderWithVoice(
+      { status: "idle" },
+      {
+        selectTargetRoom: async () => {
+          throw new Error("Microphone busy");
+        },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).not.toHaveClass("sr-only");
+    expect(alert).toHaveTextContent("Microphone busy");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

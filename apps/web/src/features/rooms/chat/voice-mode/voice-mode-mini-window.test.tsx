@@ -14,6 +14,12 @@ import VoiceModeMiniWindow, {
 import type { VoiceModeSession } from "./voice-mode-session";
 import { openVoicePip, resetVoicePipForTest } from "./voice-pip";
 import { voiceWindowAction } from "./voice-ui-bridge";
+import { useInlineVoiceControls } from "./voice-inline-controls";
+
+function InlineControls({ roomId }: { roomId: string }) {
+  useInlineVoiceControls(roomId);
+  return null;
+}
 
 const startedAt = "2026-10-02T03:00:00.000Z";
 const roomItems = vi.hoisted(() => ({
@@ -57,16 +63,22 @@ vi.mock("../../runtime-status/use-room-run-statuses", () => ({
   }),
 }));
 const voice = vi.hoisted(() => ({
+  dismissFallbackNotice: vi.fn(),
   exit: vi.fn(),
+  interruptReply: vi.fn(),
   level: 0,
+  reconnect: vi.fn(async () => undefined),
+  replyLevel: 0,
   retry: vi.fn(),
   session: undefined as VoiceModeSession | undefined,
   setMuted: vi.fn(async () => undefined),
   setSoundOff: vi.fn(),
+  unlockAudio: vi.fn(async () => undefined),
 }));
 vi.mock("./voice-mode-session", () => ({
   useOptionalVoiceModeSession: () => voice,
-  useVoiceModeLevel: () => voice.level,
+  useVoiceModeLevel: (source?: "level" | "replyLevel") =>
+    source === "replyLevel" ? voice.replyLevel : voice.level,
 }));
 
 beforeEach(() => {
@@ -1478,5 +1490,278 @@ describe("Voice Mode mini window", () => {
     expect(
       screen.queryByRole("button", { name: /Switch to Local Speech/ }),
     ).toBeNull();
+  });
+
+  it("renders room context, fallback notice, autoplay unlock, 4-state phases, and scoped shortcuts", () => {
+    voice.session!.fallbackNotice =
+      "Live voice is unavailable right now — switched to voice dictation.";
+    voice.session!.live = {
+      audioPlaybackBlocked: true,
+      phase: "speaking",
+      soundOff: false,
+      transcript: [],
+      waking: false,
+    };
+    const view = renderWindow({ conversation: false });
+
+    // VO-10: target room context is visible in the 2-line header when outside target Room.
+    expect(
+      document.querySelector("[data-voice-target-room]"),
+    ).toHaveTextContent("Codex");
+    // VO-04: Speaking phase label & click-to-interrupt wave.
+    expect(screen.getByTitle("Open this conversation")).toHaveTextContent(
+      "Speaking",
+    );
+    fireEvent.click(document.querySelector("[data-voice-interrupt]")!);
+    expect(voice.interruptReply).toHaveBeenCalledOnce();
+
+    // VO-03: Autoplay blocked banner + 1-click unlock.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Click to enable audio" }),
+    );
+    expect(voice.unlockAudio).toHaveBeenCalledOnce();
+
+    // VO-02: Dismissible fallback notice.
+    expect(
+      document.querySelector("[data-voice-fallback-notice]"),
+    ).toHaveTextContent("switched to voice dictation");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    expect(voice.dismissFallbackNotice).toHaveBeenCalledOnce();
+
+    // VO-12: Scoped shortcuts (M mutes, Space interrupts, Escape collapses then exits; ignored inside input).
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    fireEvent.keyDown(input, { key: "m" });
+    expect(voice.setMuted).not.toHaveBeenCalled();
+    input.remove();
+
+    fireEvent.keyDown(window, { key: "m" });
+    expect(voice.setMuted).toHaveBeenCalledWith(true);
+
+    fireEvent.keyDown(window, { key: " " });
+    expect(voice.interruptReply).toHaveBeenCalledTimes(2);
+
+    // Open drawer, press Escape once -> collapses without exiting; second Escape -> exits.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show Voice Mode conversation" }),
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(voice.exit).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(voice.exit).toHaveBeenCalledOnce();
+
+    // VO-04: Reconnecting attempt status + VO-16 accurate SR label.
+    voice.session!.live = {
+      audioPlaybackBlocked: false,
+      phase: "thinking",
+      soundOff: false,
+      transcript: [],
+      waking: false,
+    };
+    voice.session!.state = {
+      ...voice.session!.state,
+      recoveryAttempt: 2,
+      status: "connecting",
+    };
+    view.refresh();
+    expect(screen.getByTitle("Open this conversation")).toHaveTextContent(
+      "Reconnecting (2/3)…",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Reconnecting Voice Mode (2/3)…",
+    );
+  });
+
+  it("hides the in-page floating capsule only while the target Room's composer shows the live controls, and focuses main window from desktop PiP", () => {
+    const client = new QueryClient();
+    const runtime = createTestTeamHubRuntime();
+    const tree = (inlineControls: boolean) => (
+      <QueryClientProvider client={client}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter
+            initialEntries={["/t/tenant-northstar/rooms/room-voice/chat"]}
+          >
+            {inlineControls ? <InlineControls roomId="room-voice" /> : null}
+            <VoiceModeMiniWindow currentActorId="actor-me" />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+    const inTarget = render(tree(true));
+    expect(document.querySelector("[data-voice-window]")).toBeNull();
+    // The composer unmounts (a route error, leaving the Room): the capsule
+    // returns so Mute and Hang up stay reachable.
+    inTarget.rerender(tree(false));
+    expect(document.querySelector("[data-voice-window]")).not.toBeNull();
+    inTarget.unmount();
+
+    // In Desktop PiP, clicking "Open this conversation" focuses the main window (VO-06).
+    const showMainWindow = vi.fn();
+    const fakePip = installFakeVoicePip();
+    (
+      window as unknown as {
+        lingerDesktop?: { voiceWindow?: { showMainWindow?: () => void } };
+      }
+    ).lingerDesktop!.voiceWindow!.showMainWindow = showMainWindow;
+    let pipView: ReturnType<typeof renderWindow> | undefined;
+    try {
+      void openVoicePip("voice-mode");
+      pipView = renderWindow({ conversation: false });
+      const titleButton = within(fakePip.document.body).getByTitle(
+        "Open this conversation",
+      );
+      fireEvent.click(titleButton);
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      expect(screen.getByTestId("location")).toHaveTextContent(
+        "/t/tenant-northstar/rooms/room-voice/chat",
+      );
+    } finally {
+      pipView?.unmount();
+      fakePip.remove();
+      resetVoicePipForTest();
+      Reflect.deleteProperty(window, "lingerDesktop");
+    }
+  });
+
+  it("stops IslandWave requestAnimationFrame completely when muted or under reduced motion", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame");
+    voice.session!.muted = true;
+    const mutedView = renderWindow({ conversation: false });
+    expect(raf).not.toHaveBeenCalled();
+    mutedView.unmount();
+
+    raf.mockClear();
+    voice.session!.muted = false;
+    const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    renderWindow({ conversation: false });
+    expect(raf).not.toHaveBeenCalled();
+    matchMedia.mockRestore();
+    raf.mockRestore();
+  });
+
+  it("renders 1-click Try again and macOS Microphone Settings on error, avoids conflicting mute classes, marks frameless PiP interrupt no-drag, and cleans up error PiP on local CTA", () => {
+    const actDesktop = vi.fn(async () => ({ ok: true }));
+    const showMainWindow = vi.fn();
+    const fakePip = installFakeVoicePip();
+    Object.defineProperty(window, "lingerDesktop", {
+      configurable: true,
+      writable: true,
+      value: {
+        platform: "darwin",
+        permissions: { act: actDesktop },
+        voiceWindow: {
+          ...(
+            window as unknown as {
+              lingerDesktop?: { voiceWindow?: Record<string, unknown> };
+            }
+          ).lingerDesktop?.voiceWindow,
+          framelessIsland: true,
+          showMainWindow,
+        },
+      },
+    });
+    let pipView: ReturnType<typeof renderWindow> | undefined;
+    try {
+      // Muted mic button uses danger tone without stacking conflicting island-ink aria-pressed class.
+      voice.session!.muted = true;
+      voice.session!.fallbackNotice =
+        "Live voice is unavailable right now — switched to voice dictation.";
+      voice.session!.live = {
+        audioPlaybackBlocked: false,
+        phase: "speaking",
+        soundOff: false,
+        transcript: [],
+        waking: false,
+      };
+      void openVoicePip("voice-mode");
+      pipView = renderWindow({ conversation: false });
+      const muteBtn = within(fakePip.document.body).getByRole("button", {
+        name: "Unmute Voice Mode",
+      });
+      expect(muteBtn.className).toContain("aria-pressed:bg-app-danger/20");
+      expect(muteBtn.className).not.toContain(
+        "aria-pressed:bg-app-voice-island-ink",
+      );
+      // Fallback notice appears exactly once (no duplicate bottom notice).
+      expect(
+        within(fakePip.document.body).getAllByText(
+          "Live voice is unavailable right now — switched to voice dictation.",
+        ),
+      ).toHaveLength(1);
+      // Frameless PiP speaking waveform interrupt button carries pipNoDrag so OS drag never eats clicks.
+      const interruptBtn = fakePip.document.body.querySelector(
+        "[data-voice-interrupt]",
+      );
+      expect(interruptBtn).not.toBeNull();
+      expect(interruptBtn!.className).toContain("pipNoDrag");
+
+      // Microphone denied error renders Try again + macOS Microphone Settings.
+      voice.session!.muted = false;
+      voice.session!.fallbackNotice = undefined;
+      voice.session!.state = {
+        ...voice.session!.state,
+        canReconnect: true,
+        error: "Linger can't use the microphone.",
+        errorCode: "microphone_denied",
+        microphoneActive: false,
+        status: "error",
+      };
+      pipView.refresh();
+      fireEvent.click(
+        within(fakePip.document.body).getByRole("button", {
+          name: "Try again",
+        }),
+      );
+      expect(voice.reconnect).toHaveBeenCalledOnce();
+      expect(
+        within(fakePip.document.body).getByRole("button", {
+          name: "Microphone Settings",
+        }),
+      ).toBeVisible();
+
+      // Cloud/Live error with local speech enabled renders Local Speech CTA, and clicking it cleans up the error PiP and focuses main window.
+      voice.session!.state = {
+        ...voice.session!.state,
+        canReconnect: true,
+        error:
+          "Live voice API key was rejected. Check your xAI key in Settings › Account, or switch to Local Speech.",
+        errorCode: "live_auth_failed",
+        microphoneActive: false,
+        status: "error",
+      };
+      pipView.unmount();
+      pipView = renderWindow({
+        conversation: false,
+        policy: {
+          active_speech_provider: "cloud",
+          local_speech_available: true,
+          local_speech_enabled: true,
+          local_speech_ready: true,
+          voice_available: true,
+          voice_media_supported: true,
+        },
+      });
+      fireEvent.click(
+        within(fakePip.document.body).getByRole("button", {
+          name: "Switch to Local Speech",
+        }),
+      );
+      expect(voice.exit).toHaveBeenCalledOnce();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+    } finally {
+      pipView?.unmount();
+      fakePip.remove();
+      resetVoicePipForTest();
+      Reflect.deleteProperty(window, "lingerDesktop");
+    }
   });
 });

@@ -37,6 +37,7 @@ const media = vi.hoisted(() => ({
 vi.mock("livekit-client", () => ({
   RoomEvent: {
     ActiveSpeakersChanged: "active-speakers",
+    AudioPlaybackStatusChanged: "audio-playback-status-changed",
     TrackPublished: "published",
     TrackSubscribed: "subscribed",
     DataReceived: "data",
@@ -54,6 +55,10 @@ vi.mock("livekit-client", () => ({
     getRTCStatsReport: media.micStats,
   }),
   Room: class {
+    canPlaybackAudio = true;
+    startAudio = vi.fn(async () => {
+      this.canPlaybackAudio = true;
+    });
     listeners = new Map<string, Listener>();
     remoteParticipants = new Map(
       media.present.map((participant) => [participant.identity, participant]),
@@ -521,5 +526,152 @@ describe("live Voice Mode transport", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(media.publishData).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
+  });
+
+  it("detects browser autoplay block, handles startAudio/play rejection, and only unlocks once playback succeeds", async () => {
+    const f = fixture();
+    const onAudioPlaybackChanged = vi.fn();
+    const connection = await openVoiceLive({
+      ...f.options,
+      onAudioPlaybackChanged,
+    });
+
+    const room = media.room as unknown as {
+      canPlaybackAudio: boolean;
+      startAudio: ReturnType<typeof vi.fn>;
+    };
+    room.canPlaybackAudio = false;
+    emit("audio-playback-status-changed");
+    expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(true);
+
+    // A failing startAudio() must not reject unhandled or clear blocked state.
+    room.startAudio.mockRejectedValueOnce(new Error("still blocked"));
+    await expect(connection.unlockAudio()).resolves.toBeUndefined();
+    expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(true);
+
+    // Succeeding startAudio() clears the blocked state when no audio element blocks play().
+    await connection.unlockAudio();
+    expect(room.startAudio).toHaveBeenCalledTimes(2);
+    expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(false);
+
+    const notAllowed = new Error("user gesture required");
+    notAllowed.name = "NotAllowedError";
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockRejectedValueOnce(notAllowed)
+      .mockRejectedValueOnce(notAllowed)
+      .mockResolvedValueOnce(undefined);
+    try {
+      emit(
+        "subscribed",
+        {
+          attach: vi.fn(),
+          mediaStreamTrack: new EventTarget(),
+        },
+        publication(voiceLiveReplyTrack),
+        participant("agent-runtime"),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(true);
+
+      // If audio.play() fails again during unlockAudio(), stay blocked.
+      await connection.unlockAudio();
+      expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(true);
+
+      // Once audio.play() succeeds, clear the blocked state.
+      await connection.unlockAudio();
+      expect(onAudioPlaybackChanged).toHaveBeenLastCalledWith(false);
+    } finally {
+      playSpy.mockRestore();
+    }
+    await connection.close();
+  });
+
+  it("classifies xAI runtime 401/403/429 and 503 provider failures without rewriting TeamHub 4xx or membership_revoked", async () => {
+    const { TeamHubError } = await import("@/features/teamhub/teamhub-error");
+    const { VoiceModeFailureError } = await import("../voice-mode-errors");
+    const { classifyLiveVoiceFailureCode } =
+      await import("./voice-live-transport");
+
+    expect(classifyLiveVoiceFailureCode("live_http_401")).toBe(
+      "live_auth_failed",
+    );
+    expect(classifyLiveVoiceFailureCode("live_http_403")).toBe(
+      "live_auth_failed",
+    );
+    expect(classifyLiveVoiceFailureCode("live_http_429")).toBe(
+      "live_quota_exceeded",
+    );
+
+    // TeamHub 503 VOICE_MEDIA_UNAVAILABLE normalizes to live_unavailable.
+    const f503 = fixture();
+    f503.routes.createVoiceSession.mockImplementationOnce(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "VOICE_MEDIA_UNAVAILABLE",
+              message: "Voice media provider is temporarily unavailable",
+            },
+          }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const err503 = await openVoiceLive(f503.options).catch((c: unknown) => c);
+    expect(err503).toBeInstanceOf(VoiceModeFailureError);
+    expect((err503 as InstanceType<typeof VoiceModeFailureError>).code).toBe(
+      "live_unavailable",
+    );
+
+    // TeamHub 401/403/404/409 responses stay TeamHubError with TeamHub's own wording.
+    for (const [status, code, message] of [
+      [401, "UNAUTHORIZED", "Session expired"],
+      [403, "FORBIDDEN", "Not a Room member"],
+      [404, "NOT_FOUND", "Voice media resource was not found"],
+      [409, "LIVE_SESSION_ACTIVE", "Live is already active in this Room"],
+      [409, "LIVE_UNAVAILABLE", "Live requires an active Room Agent"],
+    ] as const) {
+      const f = fixture();
+      f.routes.createVoiceSession.mockImplementationOnce(
+        () =>
+          new Response(JSON.stringify({ error: { code, message } }), {
+            status,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      const err = await openVoiceLive(f.options).catch((c: unknown) => c);
+      expect(err).toBeInstanceOf(TeamHubError);
+      expect(err).not.toBeInstanceOf(VoiceModeFailureError);
+      expect((err as InstanceType<typeof TeamHubError>).code).toBe(code);
+    }
+
+    // Runtime readiness failure live_http_401 maps to live_auth_failed.
+    const fAuth = fixture();
+    fAuth.routes.getVoiceSession.mockReturnValue({
+      id: "live-session",
+      purpose: "chat_live",
+      input_ready_generation: 0,
+      last_failure_code: "live_http_401",
+    });
+    const errAuth = await openVoiceLive(fAuth.options).catch((c: unknown) => c);
+    expect(errAuth).toBeInstanceOf(VoiceModeFailureError);
+    expect((errAuth as InstanceType<typeof VoiceModeFailureError>).code).toBe(
+      "live_auth_failed",
+    );
+
+    // TeamHub membership_revoked must not become an xAI recovery error.
+    const fRevoked = fixture();
+    fRevoked.routes.getVoiceSession.mockReturnValue({
+      id: "live-session",
+      purpose: "chat_live",
+      input_ready_generation: 0,
+      last_failure_code: "membership_revoked",
+    });
+    const errRevoked = await openVoiceLive(fRevoked.options).catch(
+      (c: unknown) => c,
+    );
+    expect(errRevoked).toBeInstanceOf(Error);
+    expect(errRevoked).not.toBeInstanceOf(VoiceModeFailureError);
   });
 });

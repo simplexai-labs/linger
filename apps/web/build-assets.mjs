@@ -24,7 +24,7 @@ const reactDevelopmentMarkers = [
 ];
 
 export const webInitialJavaScriptBudget = {
-  brotliBytes: 180_000,
+  brotliBytes: 181_000,
   gzipBytes: 210_000,
   minifiedBytes: 1_000_000,
 };

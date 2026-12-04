@@ -16,6 +16,9 @@ const voiceLivePageTools = { pageReady, readPageTargets, runPageAction };
 /** The voice window keeps this many exchanges of the call. */
 const transcriptLines = 200;
 
+/** What the live call is doing right now, surfaced on the floating capsule. */
+export type VoiceLivePhase = "listening" | "thinking" | "speaking";
+
 /** One thing said in the call, by the Human or by the assistant's voice. */
 export interface VoiceLiveLine {
   id: string;
@@ -102,6 +105,12 @@ export function createVoiceLiveArbiter(options: {
   prepare: (text: string, eventId: string) => VoiceModeTurnSend;
   /** This call's exchanges, in the order they were said. */
   onTranscript: (lines: readonly VoiceLiveLine[]) => void;
+  /** Called whenever the live call moves between listening, thinking, and speaking. */
+  onPhaseChange?: (phase: VoiceLivePhase) => void;
+  /** Called when the Human explicitly interrupts the current AI reply. */
+  onInterrupt?: () => void;
+  /** Called when a new reply begins so playback routing resumes after a local interrupt. */
+  onReplyStart?: () => void;
   /** The page the Human sees; when given, where they are is kept in sync. */
   page?: VoicePageSource;
   /** The page tools the live model calls; defaults to this page's. */
@@ -210,10 +219,52 @@ export function createVoiceLiveArbiter(options: {
     options.context.exitVoiceMode();
   };
   let latestTurnId: string | undefined;
+  let activeReplyTurnId: string | undefined;
+  let activePlayoutTurnId: string | undefined;
+  let awaitingInterruptAck = false;
+  let suppressedTurnId: string | undefined;
+  const suppressedSpeechIds = new Set<string>();
+  let thinkingTurnId: string | undefined;
+  let thinkingTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeToolCount = 0;
+  let replyTextActive = false;
+  let replyAudioActive = false;
+  let phase: VoiceLivePhase = "listening";
+  const syncPhase = () => {
+    const next: VoiceLivePhase = disposed
+      ? "listening"
+      : replyTextActive || replyAudioActive
+        ? "speaking"
+        : activeToolCount > 0 || thinkingTurnId !== undefined
+          ? "thinking"
+          : "listening";
+    if (next === phase) return;
+    phase = next;
+    options.onPhaseChange?.(next);
+  };
+  const clearThinking = (turnId?: string) => {
+    if (turnId !== undefined && thinkingTurnId !== turnId) return;
+    thinkingTurnId = undefined;
+    clearTimeout(thinkingTimer);
+    thinkingTimer = undefined;
+  };
+  const markThinking = (turnId: string) => {
+    thinkingTurnId = turnId;
+    clearTimeout(thinkingTimer);
+    thinkingTimer = setTimeout(() => {
+      if (thinkingTurnId === turnId) {
+        thinkingTurnId = undefined;
+        syncPhase();
+      }
+    }, voiceLiveTurnSettleMs);
+    syncPhase();
+  };
   const pageActions = new Set<string>();
   const toolRequest = async (event: TeamHubVoiceLiveRuntimeEvent) => {
     const callId = event.call_id;
     if (!callId) return;
+    activeToolCount += 1;
+    syncPhase();
     const text = event.text?.trim() ?? "";
     const reply = (result: Record<string, unknown>) =>
       send({
@@ -265,6 +316,9 @@ export function createVoiceLiveArbiter(options: {
         status: "outcome_unknown",
         detail: error instanceof Error ? error.message : "The action failed.",
       });
+    } finally {
+      activeToolCount = Math.max(0, activeToolCount - 1);
+      syncPhase();
     }
   };
 
@@ -284,8 +338,10 @@ export function createVoiceLiveArbiter(options: {
         previous.settle();
       } else if (previous && !previous.posted) previous.superseded = true;
       latestTurnId = turnId;
+      if (turnId !== suppressedTurnId) awaitingInterruptAck = false;
       const turn = ensureTurn(turnId);
       turn.text = text;
+      if (options.active() && !turn.answered) markThinking(turnId);
       const heardBy = options.active() ? options.voiceSessionId() : undefined;
       const sendHeardTurn = (onQueued?: () => void) =>
         track(
@@ -328,20 +384,71 @@ export function createVoiceLiveArbiter(options: {
       // the words actually spoken.
       if (event.speech_id) {
         const id = event.speech_id;
-        if (event.type === "speech_started") updates.set(id, event.text ?? "");
-        if (!updates.has(id)) return;
-        if (event.type === "reply_delta")
+        if (event.type === "speech_started") {
+          const suppressEarly =
+            awaitingInterruptAck &&
+            suppressedTurnId === undefined &&
+            suppressedSpeechIds.size === 0;
+          updates.set(id, event.text ?? "");
+          if (suppressEarly) {
+            suppressedSpeechIds.add(id);
+          } else {
+            awaitingInterruptAck = false;
+            options.onReplyStart?.();
+            clearThinking();
+            replyTextActive = true;
+            syncPhase();
+          }
+        }
+        if (!updates.has(id)) {
+          if (event.type === "reply_interrupted") {
+            suppressedSpeechIds.delete(id);
+            awaitingInterruptAck = false;
+            replyAudioActive = false;
+            syncPhase();
+          }
+          return;
+        }
+        const suppressed = suppressedSpeechIds.has(id);
+        if (event.type === "reply_delta") {
           updates.set(id, updates.get(id)! + (event.text ?? ""));
-        else if (event.type === "reply_done" && event.text)
+          if (!suppressed) {
+            clearThinking();
+            replyTextActive = true;
+            syncPhase();
+          }
+        } else if (event.type === "reply_done" && event.text)
           updates.set(id, event.text);
         const words = updates.get(id)!;
-        if (words) writeLine({ id, speaker: "live", text: words });
-        if (event.type === "reply_done" || event.type === "reply_interrupted")
+        if (
+          words &&
+          (!suppressed ||
+            event.type === "reply_done" ||
+            event.type === "reply_interrupted")
+        )
+          writeLine({ id, speaker: "live", text: words });
+        if (event.type === "reply_done" || event.type === "reply_interrupted") {
           updates.delete(id);
+          const wasSuppressed = suppressedSpeechIds.delete(id);
+          if (event.type === "reply_interrupted" || wasSuppressed) {
+            awaitingInterruptAck = false;
+          }
+          const hasActiveUpdate = [...updates.keys()].some(
+            (key) => !suppressedSpeechIds.has(key),
+          );
+          if (!hasActiveUpdate && activeReplyTurnId === undefined) {
+            replyTextActive = false;
+          }
+          if (event.type === "reply_interrupted") replyAudioActive = false;
+          syncPhase();
+        }
         return;
       }
       if (event.type === "user_partial") {
         if (event.turn_id) ensureTurn(event.turn_id);
+        if (!event.turn_id || event.turn_id !== suppressedTurnId) {
+          awaitingInterruptAck = false;
+        }
         return;
       }
       if (event.type === "tool_request") {
@@ -359,30 +466,115 @@ export function createVoiceLiveArbiter(options: {
         clearTimeout(endTimer);
         endTimer = setTimeout(endVoiceMode, endVoiceModeTailMs);
       }
-      if (event.type === "playout_done" || !event.turn_id) return;
+      if (event.type === "playout_done") {
+        if (
+          !event.turn_id ||
+          activePlayoutTurnId === event.turn_id ||
+          activeReplyTurnId === event.turn_id ||
+          suppressedTurnId === event.turn_id
+        ) {
+          if (!event.turn_id || activeReplyTurnId === event.turn_id)
+            activeReplyTurnId = undefined;
+          if (!event.turn_id || activePlayoutTurnId === event.turn_id)
+            activePlayoutTurnId = undefined;
+          if (!event.turn_id || suppressedTurnId === event.turn_id) {
+            suppressedTurnId = undefined;
+            awaitingInterruptAck = false;
+          }
+          replyTextActive = false;
+          replyAudioActive = false;
+          clearThinking(event.turn_id);
+          syncPhase();
+        }
+        return;
+      }
+      if (!event.turn_id) return;
+      if (event.type === "reply_interrupted") {
+        const turn = turns.get(event.turn_id);
+        if (turn) {
+          turn.answered = true;
+          turn.interrupted = true;
+          turn.settle();
+          showReply(event.turn_id, turn, false);
+        }
+        if (activeReplyTurnId === event.turn_id) activeReplyTurnId = undefined;
+        if (activePlayoutTurnId === event.turn_id)
+          activePlayoutTurnId = undefined;
+        if (suppressedTurnId === event.turn_id || awaitingInterruptAck) {
+          suppressedTurnId = undefined;
+          awaitingInterruptAck = false;
+        }
+        replyTextActive = false;
+        replyAudioActive = false;
+        clearThinking(event.turn_id);
+        syncPhase();
+        return;
+      }
       const turn =
         event.type === "reply_delta" || event.type === "reply_done"
           ? ensureTurn(event.turn_id)
           : turns.get(event.turn_id);
       if (!turn) return;
       turn.answered = true;
-      if (event.type === "reply_interrupted") {
-        turn.interrupted = true;
-        turn.settle();
-        showReply(event.turn_id, turn, false);
-        return;
-      }
       if (event.type === "reply_done") {
         turn.settle();
         if (!turn.interrupted && event.text) turn.reply = event.text;
         showReply(event.turn_id, turn, false);
+        if (activeReplyTurnId === event.turn_id) activeReplyTurnId = undefined;
+        if (suppressedTurnId === event.turn_id) awaitingInterruptAck = false;
+        replyTextActive = false;
+        clearThinking(event.turn_id);
+        syncPhase();
         return;
       }
       if (turn.interrupted) return;
       if (event.type === "reply_delta") {
+        if (awaitingInterruptAck && suppressedTurnId === undefined) {
+          suppressedTurnId = event.turn_id;
+        }
+        if (suppressedTurnId === event.turn_id) {
+          // Keep accumulating silently so reply_interrupted (or reply_done from
+          // an older runtime) reconciles with persisted text without unmuting.
+          turn.reply += event.text ?? "";
+          return;
+        }
+        suppressedTurnId = undefined;
+        awaitingInterruptAck = false;
+        if (activeReplyTurnId !== event.turn_id) {
+          activeReplyTurnId = event.turn_id;
+          activePlayoutTurnId = event.turn_id;
+          options.onReplyStart?.();
+        }
+        clearThinking(event.turn_id);
+        replyTextActive = true;
+        syncPhase();
         turn.reply += event.text ?? "";
         showReply(event.turn_id, turn, true);
       }
+    },
+    /** Updates remote audio speaking state from LiveKit ActiveSpeakersChanged. */
+    setReplyAudible(speaking: boolean) {
+      if (disposed || !options.active()) return;
+      if (speaking && (awaitingInterruptAck || suppressedTurnId !== undefined))
+        return;
+      replyAudioActive = speaking;
+      if (speaking) clearThinking();
+      syncPhase();
+    },
+    /** Immediately silences playback and asks Voice Runtime to cancel the active reply. */
+    interruptReply() {
+      if (disposed || !options.active()) return;
+      const targetId = activeReplyTurnId ?? activePlayoutTurnId;
+      if (targetId) suppressedTurnId = targetId;
+      for (const speechId of updates.keys()) suppressedSpeechIds.add(speechId);
+      awaitingInterruptAck = true;
+      activeReplyTurnId = undefined;
+      clearThinking();
+      replyTextActive = false;
+      replyAudioActive = false;
+      syncPhase();
+      options.onInterrupt?.();
+      send({ type: "interrupt" });
     },
     /** The reply playback just became audible. */
     audible() {
@@ -406,7 +598,18 @@ export function createVoiceLiveArbiter(options: {
       // Turns still waiting are saved now, as whatever they became.
       for (const turn of turns.values()) turn.settle();
       clearTimeout(endTimer);
+      clearTimeout(thinkingTimer);
       if (pageSync) clearInterval(pageSync);
+      replyTextActive = false;
+      replyAudioActive = false;
+      activeToolCount = 0;
+      activeReplyTurnId = undefined;
+      activePlayoutTurnId = undefined;
+      awaitingInterruptAck = false;
+      suppressedTurnId = undefined;
+      suppressedSpeechIds.clear();
+      thinkingTurnId = undefined;
+      phase = "listening";
     },
   };
 }

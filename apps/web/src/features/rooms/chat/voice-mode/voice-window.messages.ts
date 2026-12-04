@@ -8,25 +8,44 @@ export const voiceWindowMessages = defineMessages("voiceWindow", {
 
   // The window's controls; named apart from the composer's own.
   retry: "Retry voice message from the voice window",
+  retryAction: "Retry message",
+  reconnect: "Try again",
   mute: "Mute Voice Mode",
+  muteHint: "Mute microphone (M)",
   unmute: "Unmute Voice Mode",
+  unmuteHint: "Unmute microphone (M)",
   replySoundOn: "Turn reply sound on from the voice window",
   replySoundOff: "Turn reply sound off from the voice window",
+  replySoundOnHint: "Turn reply sound on",
+  replySoundOffHint: "Turn reply sound off",
+  replySoundBlockedHint: "Audio playback blocked — click to enable sound",
   showConversation: "Show Voice Mode conversation",
   hideConversation: "Hide Voice Mode conversation",
+  showConversationHint: "Show conversation",
+  hideConversationHint: "Hide conversation",
   end: "End Voice Mode",
+  endHint: "End Voice Mode (Esc)",
+  interruptHint: "Click or press Space to interrupt",
+  dismissNotice: "Dismiss notice",
   resize: "Resize Voice Mode window",
   dragHint: "Drag the floating window to move or resize it.",
 
   // The call's state, short enough for the window's one line.
   statusWakingUp: "Waking up",
+  statusReconnecting: "Reconnecting ({attempt}/{max})…",
   statusListening: "Listening",
+  statusThinking: "Thinking…",
+  statusSpeaking: "Speaking",
   statusNoMicAudio: "No mic audio",
   statusMicOff: "Mic off",
   statusSending: "Sending…",
   statusPaused: "Paused",
   statusFinishing: "Finishing…",
   statusStopped: "Stopped",
+
+  // Browser autoplay unlock guardrail in Live Voice.
+  autoplayBlocked: "Audio playback blocked",
+  enableAudio: "Click to enable audio",
 
   // Guardrail when active microphone capture stays strictly digital zero.
   silentMicMac:

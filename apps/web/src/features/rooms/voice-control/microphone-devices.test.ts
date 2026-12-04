@@ -350,10 +350,14 @@ describe("a refused microphone", () => {
     );
   });
 
-  it("keeps the browser wording in the desktop app off macOS", () => {
+  it("shows OS-accurate desktop settings wording on Windows and Linux", () => {
     vi.stubGlobal("window", { lingerDesktop: { platform: "win32" } });
     expect(describeVoiceMediaError(refused)).toBe(
-      "Microphone permission was denied",
+      "Linger can't use the microphone. Allow Linger in Windows Settings › Privacy & security › Microphone, then try again.",
+    );
+    vi.stubGlobal("window", { lingerDesktop: { platform: "linux" } });
+    expect(describeVoiceMediaError(refused)).toBe(
+      "Linger can't use the microphone. Allow Linger in your system microphone settings, then try again.",
     );
   });
 });

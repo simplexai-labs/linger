@@ -596,11 +596,11 @@ export type VoiceWindowAction =
   | "move_left"
   | "move_right";
 
-let voiceWindow: ((action: VoiceWindowAction) => void) | undefined;
+let voiceWindow: ((action: VoiceWindowAction) => boolean | void) | undefined;
 
 /** The Voice Mode window offers its own controls while it is open. */
 export function registerVoiceWindow(
-  control: (action: VoiceWindowAction) => void,
+  control: (action: VoiceWindowAction) => boolean | void,
 ) {
   voiceWindow = control;
   return () => {
@@ -610,8 +610,7 @@ export function registerVoiceWindow(
 
 export function voiceWindowAction(action: VoiceWindowAction) {
   if (!voiceWindow) return false;
-  voiceWindow(action);
-  return true;
+  return voiceWindow(action) !== false;
 }
 
 export type VoiceScrollDirection =

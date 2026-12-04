@@ -335,7 +335,9 @@ describe("voice input readiness", () => {
         ).catch((cause: unknown) => cause);
         expect(closedError).toBeInstanceOf(Error);
         expect(closedError).not.toBeInstanceOf(VoiceAsrFailureError);
-        expect((closedError as Error).message).toContain("membership_revoked");
+        expect((closedError as Error).message).toContain(
+          "Live speech recognition failed",
+        );
         expect(onAsrFailure).not.toHaveBeenCalled();
         expect(readClosed).toHaveBeenCalledTimes(1);
       }

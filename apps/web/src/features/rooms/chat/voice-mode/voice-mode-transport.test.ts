@@ -444,7 +444,7 @@ describe("Voice Mode transport boundaries", () => {
     ["network_refused", "Cannot reach the speech service"],
     ["network_tls", "Cannot reach the speech service"],
     ["asr_connect_timeout", "Cannot reach the speech service"],
-    ["asr_provider_503", "Live speech recognition failed (asr_provider_503)."],
+    ["asr_provider_503", "Live speech recognition failed."],
     [
       "local_asr_model_sidecar_http_500",
       "The speech model on this computer failed to load.",
