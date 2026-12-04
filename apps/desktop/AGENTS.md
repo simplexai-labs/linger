@@ -42,7 +42,13 @@ Gateway and runs Agents. The daemon exits with the app.
 - `python3 packaging/win/package.py`: build
   `out/Linger-<version>-x64-setup.exe` (per-user NSIS installer) and
   `out/Linger-<version>-x64.zip` on Linux after `node build.mjs` with the
-  `win32-x64` daemon target. Needs the
+  `win32-x64` daemon target. Interactive runs show a 1-step confirmation
+  `MUI_PAGE_WELCOME` page (auto-detecting fresh install, upgrade including
+  legacy `Simplex`, and same-version reinstall; showing read-only `$INSTDIR`,
+  Install/Update/Reinstall primary verbs, 24-bit Linger sidebar/header bitmaps
+  with `AspectFitHeight` scaling, and English / `src/i18n/locales/win-installer-zh-CN.nsh`
+  bilingual `LangString`s), which `SkipWhenUpdating` skips on `/update /relaunch`
+  and NSIS skips on `/S`. Needs the
   `wintool` image from `packaging/win/Dockerfile`. Neither is
   Authenticode-signed. Installed Windows builds prefer the signed
   `win32-x64-archive` portable zip for background pre-staged self-updates (via
@@ -1021,7 +1027,18 @@ Gateway and runs Agents. The daemon exits with the app.
   Windows, `markStartMenuShortcut` (`src/main/start-menu-shortcut.ts`) updates
   `Linger.lnk` only when `LINGER_DESKTOP_USER_DATA` is unset and the shortcut
   already targets the current executable (after canonicalizing both absolute
-  paths); write failures log a warning without aborting startup. The
+  paths); write failures log a warning without aborting startup. On Linux,
+  `app.setDesktopName("linger.desktop")` runs before `ready`, and packaged
+  builds call `ensureLinuxDesktopEntry` (`src/main/linux-desktop-entry.ts`) to
+  atomically write/refresh `$XDG_DATA_HOME/applications/linger.desktop`
+  (falling back to `~/.local/share/applications/linger.desktop` when unset or
+  relative) with freedesktop-escaped `TryExec`/`Exec`, `Icon` (when
+  `resources/icon.png` exists), and `StartupWMClass=linger` (matching
+  `setDesktopName`). It skips isolated
+  dev/test sessions (`LINGER_DESKTOP_USER_DATA`, `LINGER_HOME`,
+  `LINGER_BRIDGE_STATE_DIR`, `LINGER_CHECKOUT`, `LINGER_COMPUTER_DAEMON`, or
+  `LINGER_ALLOW_LOOPBACK_TEST_FEED=1`), leaves symlinks untouched, skips
+  rewrites when unchanged, and logs write errors without aborting startup. The
   Windows setup installs into `%LOCALAPPDATA%\Programs\Linger`; on upgrade it
   closes and removes `%LOCALAPPDATA%\Programs\Simplex` and moves the
   "Open at login" Run value from `ai.simplex.desktop.preview` to the new id.
