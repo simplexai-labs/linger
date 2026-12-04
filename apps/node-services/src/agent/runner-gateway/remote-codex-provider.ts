@@ -215,10 +215,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
       (runtimeType === "codex" ||
         runtimeType === "claude" ||
         runtimeType === "pi" ||
-        runtimeType === "antigravity" ||
-        runtimeType === "dsh" ||
-        runtimeType === "zcode" ||
-        runtimeType === "stepcode") &&
+        runtimeType === "antigravity") &&
       options.dispatcher.compactParkedSession
     ) {
       this.compactSession = (session, compactOptions) =>

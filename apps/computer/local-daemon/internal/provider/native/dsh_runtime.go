@@ -85,6 +85,7 @@ func (r *dshRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 	if err != nil {
 		return nil, err
 	}
+	env = invocationEnvironment(inv)
 	if spec.RuntimeHome != "" {
 		// Each Agent owns its session store. Project only the managed profile
 		// metadata; never copy another Agent's sessions, caches, or credentials.
@@ -92,7 +93,6 @@ func (r *dshRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 			releaseInvocation()
 			return nil, err
 		}
-		env = invocationEnvironment(inv)
 		env["DSH_HOME"] = spec.RuntimeHome
 	}
 	if err := dshManagedPermissionMode(env); err != nil {
@@ -252,7 +252,11 @@ func (t *dshTurn) configure(session struct {
 		}
 	}
 	if effort != "" {
-		supported, configured, err := dshProviderModelReasoningEfforts(model, t.env["DSH_PATCH_PATH"])
+		effectiveModel := model
+		if effectiveModel == "" || effectiveModel == dshDefaultModel {
+			effectiveModel = currentModel
+		}
+		supported, configured, err := dshProviderModelReasoningEfforts(effectiveModel, t.env["DSH_PATCH_PATH"])
 		if err != nil {
 			return fmt.Errorf("read DSH provider model metadata: %w", err)
 		}
@@ -307,7 +311,10 @@ func (t *dshTurn) started() {
 		return
 	}
 	reused := false
-	t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.turnID, SessionID: t.sessionID, ProcessReused: &reused, SentAt: time.Now()})
+	t.mu.Lock()
+	sessionID := t.sessionID
+	t.mu.Unlock()
+	t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.turnID, SessionID: sessionID, ProcessReused: &reused, SentAt: time.Now()})
 }
 
 func (t *dshTurn) drive(prompt string) {
@@ -454,10 +461,8 @@ func (t *dshTurn) launchPrompt(sessionID, prompt string) error {
 }
 
 func (t *dshTurn) steer(_ context.Context, request SteerRequest) (SteerAck, error) {
-	t.mu.Lock()
-	ended := t.eventsClosed
+	ended := t.isClosed()
 	actual := t.turnID
-	t.mu.Unlock()
 	if ended {
 		actual = ""
 	}
@@ -469,16 +474,14 @@ func (t *dshTurn) steer(_ context.Context, request SteerRequest) (SteerAck, erro
 }
 
 func (t *dshTurn) finish(outcome Outcome) {
-	t.mu.Lock()
+	t.cancel()
+	t.emitMu.Lock()
 	if t.eventsClosed {
-		t.mu.Unlock()
+		t.emitMu.Unlock()
 		return
 	}
 	t.eventsClosed = true
 	close(t.done)
-	t.cancel()
-	t.mu.Unlock()
-	t.emitMu.Lock()
 	close(t.events)
 	t.emitMu.Unlock()
 	t.outcome <- outcome
@@ -488,10 +491,19 @@ func (t *dshTurn) finish(outcome Outcome) {
 func (t *dshTurn) emit(event Event) {
 	t.emitMu.RLock()
 	defer t.emitMu.RUnlock()
+	if t.eventsClosed || t.runCtx.Err() != nil {
+		return
+	}
 	select {
 	case t.events <- event:
 	case <-t.runCtx.Done():
 	}
+}
+
+func (t *dshTurn) isClosed() bool {
+	t.emitMu.RLock()
+	defer t.emitMu.RUnlock()
+	return t.eventsClosed
 }
 
 func (t *dshTurn) handle(frame acpFrame) {
@@ -687,7 +699,10 @@ func (t *dshTurn) permission(frame acpFrame) {
 		_ = t.proc.conn.respondError(frame.ID, -32602, "invalid permission request")
 		return
 	}
-	if request.SessionID != "" && request.SessionID != t.sessionID {
+	t.mu.Lock()
+	sessionID := t.sessionID
+	t.mu.Unlock()
+	if request.SessionID != "" && request.SessionID != sessionID {
 		t.denyPermission()
 		_ = t.proc.conn.respondError(frame.ID, -32602, "permission session mismatch")
 		return
@@ -695,13 +710,10 @@ func (t *dshTurn) permission(frame acpFrame) {
 	allow := false
 	if reviewer := t.spec.PermissionReviewer; reviewer != nil {
 		input := redact.InputMap(antigravityInput(request.ToolCall.RawInput))
-		encoded, _ := json.Marshal(input)
 		name := dshToolName(request.ToolCall)
-		tool, command := dshPermissionTool(name, input)
-		verdict := reviewer.Review(t.runCtx, permission.Request{Action: permission.Action{
-			Runtime: "dsh", Surface: permission.Surface(tool, command), Tool: tool,
-			Command: command, Input: string(encoded),
-		}})
+		tool, _ := dshPermissionTool(name, input)
+		review := toolReview("dsh", name, tool == "Bash" || tool == "PowerShell", input, t.spec.Dir)
+		verdict := reviewer.Review(t.runCtx, review)
 		allow = verdict.Decision == permission.Allow
 	}
 	if !allow {

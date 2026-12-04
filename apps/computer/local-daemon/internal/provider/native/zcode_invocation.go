@@ -3,6 +3,7 @@ package native
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 // FirstZCodeComputerVersion is the first Linger Computer release with a native
 // ZCode Runtime adapter. It versions the adapter, not the ZCode CLI.
-const FirstZCodeComputerVersion = "0.73.0"
+const FirstZCodeComputerVersion = "0.75.0"
 
 const (
 	zcodeProtocol      = "zcode-v4-ndjson"
@@ -26,15 +27,10 @@ func ZCodeInvocation(program string, env map[string]string) Invocation {
 	if program == "" {
 		program = "ZCode.exe"
 	}
-	if absolute, err := filepath.Abs(program); err == nil {
-		program = absolute
-	}
+	program = zcodeProgramPath(program)
 	out := NewInvocation(program, nil)
 	if runtime.GOOS == "windows" {
 		entry := filepath.Join(filepath.Dir(program), "resources", "glm", "zcode.cjs")
-		if strings.HasSuffix(strings.ToLower(program), `.test.exe`) {
-			entry = filepath.Join(filepath.Dir(program), "zcode.cjs")
-		}
 		out.Leading = []string{entry, "app-server", "--stdio", "--surface", "terminal"}
 	} else {
 		out.Leading = []string{"app-server", "--stdio", "--surface", "terminal"}
@@ -42,16 +38,32 @@ func ZCodeInvocation(program string, env map[string]string) Invocation {
 	out = out.WithEnvironment(zcodeEnvironment(env, program))
 	// exec uses the last value on Unix, while Windows environment blocks are
 	// specified to be sorted and unique. Keep the injected Node mode singular.
-	out.Env = zcodeEnvEntries(out.Env, "ELECTRON_RUN_AS_NODE", "1")
+	out.Env = envEntries(out.Env, "ELECTRON_RUN_AS_NODE", "1")
 	return out
+}
+
+func zcodeProgramPath(program string) string {
+	if strings.ContainsAny(program, `/\`) {
+		if absolute, err := filepath.Abs(program); err == nil {
+			return absolute
+		}
+		return program
+	}
+	if resolved, err := exec.LookPath(program); err == nil {
+		if absolute, err := filepath.Abs(resolved); err == nil {
+			return absolute
+		}
+		return resolved
+	}
+	return program
 }
 
 // ZCodeVersionInvocation preserves the carrier and provider environment but
 // replaces app-server with the CLI's version flag.
 func ZCodeVersionInvocation(inv Invocation) Invocation {
 	out := inv
-	if runtime.GOOS == "windows" && len(inv.Leading) >= 3 {
-		out.Leading = append([]string(nil), inv.Leading[:2]...)
+	if runtime.GOOS == "windows" && len(inv.Leading) >= 1 {
+		out.Leading = append([]string(nil), inv.Leading[:1]...)
 		out.Leading = append(out.Leading, "--version")
 	} else {
 		out.Leading = []string{"--version"}
@@ -66,7 +78,10 @@ func zcodeEnvironment(env map[string]string, program string) map[string]string {
 	}
 	if strings.TrimSpace(out["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"]) == "" {
 		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-			out["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = filepath.Join(home, ".zcode", "v2", "provider_config.json")
+			candidate := filepath.Join(home, ".zcode", "v2", "provider_config.json")
+			if _, err := os.Stat(candidate); err == nil {
+				out["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = candidate
+			}
 		}
 	}
 	return out
@@ -81,26 +96,7 @@ func zcodeBuiltinProviderConfig(program string) string {
 }
 
 func zcodeInvocationEnvironment(inv Invocation) map[string]string {
-	out := make(map[string]string, len(inv.Env))
-	for _, entry := range inv.Env {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			out[key] = value
-		}
-	}
-	return out
-}
-
-func zcodeEnvEntries(entries []string, key, value string) []string {
-	out := make([]string, 0, len(entries)+1)
-	for _, entry := range entries {
-		name, _, ok := strings.Cut(entry, "=")
-		if ok && strings.EqualFold(name, key) {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return append(out, key+"="+value)
+	return InvocationEnvironment(inv)
 }
 
 func zcodeInstallationError(inv Invocation) error {
@@ -112,9 +108,6 @@ func zcodeInstallationError(inv Invocation) error {
 	}
 	if len(inv.Leading) < 3 {
 		return errors.New("ZCode app-server entry is missing")
-	}
-	if strings.HasSuffix(strings.ToLower(inv.Program), `.test.exe`) {
-		return nil
 	}
 	if info, err := os.Stat(inv.Leading[0]); err != nil || info.IsDir() {
 		return errors.New("ZCode CLI bundle was not found")

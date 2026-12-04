@@ -30,6 +30,14 @@ func stepcodeInheritAuthFiles(env map[string]string, agentDir string) error {
 	}
 	home := strings.TrimSpace(env["HOME"])
 	if home == "" {
+		for key, value := range env {
+			if strings.EqualFold(key, "USERPROFILE") {
+				home = strings.TrimSpace(value)
+				break
+			}
+		}
+	}
+	if home == "" {
 		return nil
 	}
 	if !filepath.IsAbs(home) {
@@ -52,7 +60,7 @@ func stepcodeInheritAuthFiles(env map[string]string, agentDir string) error {
 func stepcodeInheritAuthFile(sourceRoot, agentDir, name string) error {
 	source := filepath.Join(sourceRoot, name)
 	target := filepath.Join(agentDir, name)
-	if stepcodeSamePath(source, target) {
+	if samePath(source, target) {
 		return nil
 	}
 	data, err := stepcodeReadInheritedFile(source)
@@ -134,16 +142,4 @@ func stepcodeWriteSourceDigest(path, digest string) error {
 		return err
 	}
 	return privatefs.WriteFile(path, []byte(digest+"\n"), errors.Is(err, os.ErrNotExist))
-}
-
-func stepcodeSamePath(left, right string) bool {
-	left, leftErr := filepath.Abs(left)
-	right, rightErr := filepath.Abs(right)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	if os.PathSeparator == '\\' {
-		return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
-	}
-	return filepath.Clean(left) == filepath.Clean(right)
 }

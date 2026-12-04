@@ -1111,14 +1111,14 @@ func invokeDSHModelWithRunner(ctx context.Context, request ModelInvokeRequest, i
 	}
 	preparedEnv["DSH_HOME"] = home
 	prepared = native.DSHHeadlessInvocation(installed.ExecutablePath, preparedEnv)
-	prepared = native.PrependDSHPatch(prepared, patchPath)
+	prepared = native.AppendDSHPatch(prepared, patchPath)
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	args := append([]string(nil), prepared.Leading...)
 	args = append(args, native.DSHHeadlessArgs("-")...)
 	command := exec.CommandContext(invokeCtx, prepared.Program, args...)
 	command.Dir = work
-	command.Env = append(environmentList(preparedEnv), prepared.Env...)
+	command.Env = append([]string(nil), prepared.Env...)
 	command.Stdin = strings.NewReader(modelInvokePrompt(structuredModelInvokeInstructions(request), request.Input))
 	stdout := &boundedProbeBuffer{limit: modelInvokeMaxJSONOutputBytes}
 	events := &dshInvokeEvents{}

@@ -170,17 +170,17 @@ describe("computerReadiness", () => {
     expect(preferredComputerRuntime([])).toBeUndefined();
   });
 
-  it("offers DSH only on Computer 0.72.0 or a build that already reports it", () => {
+  it("offers DSH only on Computer 0.75.0 or a build that already reports it", () => {
     expect(
-      appSupported(computer([], { daemon_version: "0.71.0" }), "dsh"),
+      appSupported(computer([], { daemon_version: "0.74.0" }), "dsh"),
     ).toBe(false);
     expect(
-      appSupported(computer([], { daemon_version: "0.72.0" }), "dsh"),
+      appSupported(computer([], { daemon_version: "0.75.0" }), "dsh"),
     ).toBe(true);
     expect(
       appSupported(
         computer([{ models: [], status: "ready", type: "dsh" }], {
-          daemon_version: "0.71.0",
+          daemon_version: "0.74.0",
         }),
         "dsh",
       ),
@@ -188,17 +188,17 @@ describe("computerReadiness", () => {
     expect(appSupported(computer([]), "dsh")).toBe(true);
   });
 
-  it("offers ZCode only on Computer 0.73.0 or a build that already reports it", () => {
+  it("offers ZCode only on Computer 0.75.0 or a build that already reports it", () => {
     expect(
-      appSupported(computer([], { daemon_version: "0.72.0" }), "zcode"),
+      appSupported(computer([], { daemon_version: "0.74.0" }), "zcode"),
     ).toBe(false);
     expect(
-      appSupported(computer([], { daemon_version: "0.73.0" }), "zcode"),
+      appSupported(computer([], { daemon_version: "0.75.0" }), "zcode"),
     ).toBe(true);
     expect(
       appSupported(
         computer([{ models: [], status: "ready", type: "zcode" }], {
-          daemon_version: "0.72.0",
+          daemon_version: "0.74.0",
         }),
         "zcode",
       ),
@@ -206,17 +206,17 @@ describe("computerReadiness", () => {
     expect(appSupported(computer([]), "zcode")).toBe(true);
   });
 
-  it("offers Stepcode only on Computer 0.74.0 or a build that already reports it", () => {
-    expect(
-      appSupported(computer([], { daemon_version: "0.73.0" }), "stepcode"),
-    ).toBe(false);
+  it("offers Stepcode only on Computer 0.75.0 or a build that already reports it", () => {
     expect(
       appSupported(computer([], { daemon_version: "0.74.0" }), "stepcode"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.75.0" }), "stepcode"),
     ).toBe(true);
     expect(
       appSupported(
         computer([{ models: [], status: "ready", type: "stepcode" }], {
-          daemon_version: "0.73.0",
+          daemon_version: "0.74.0",
         }),
         "stepcode",
       ),

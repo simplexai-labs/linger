@@ -31,8 +31,11 @@ func TestZCodeRuntimeHandshakeEventsAndMCP(t *testing.T) {
 	if outcome.Status != statusCompleted || outcome.Output != "Hello world" || !outcome.ExitConfirmed {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if outcome.SessionID == "" || outcome.TurnID != "turn-1" || outcome.LastUsage["zcode"].Input != 85 || outcome.LastUsage["zcode"].Output != 20 {
+	if outcome.SessionID == "" || outcome.TurnID != "turn-1" || outcome.LastUsage["zcode"].Input != 85 || outcome.LastUsage["zcode"].Output != 20 || outcome.LastUsage["zcode"].Reasoning != 5 {
 		t.Fatalf("outcome identity/usage = %+v", outcome)
+	}
+	if outcome.Usage["zcode"] != outcome.LastUsage["zcode"] {
+		t.Fatalf("total usage = %+v, last = %+v", outcome.Usage["zcode"], outcome.LastUsage["zcode"])
 	}
 	var thinking, text, call, result bool
 	started := 0
@@ -492,7 +495,7 @@ func TestZCodeProbeAuthenticationAndCatalog(t *testing.T) {
 
 func TestZCodeCatalogMergesAllConfiguredProviders(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "provider_config.json")
-	config := `{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"provider-a","providerName":"A","config":{"personalModelIds":["model-a"],"modelOrder":["model-a"]}},{"providerId":"provider-b","providerName":"B","config":{"personalModelIds":["model-b"],"modelOrder":["model-b"]}}]},"modelConfigRules":{"providerModelRules":[{"providerId":"provider-b","modelId":"model-b","config":{"properties":{"contextWindow":32000},"optionSpecs":{"reasoningLevel":{"values":["低","中","高","较高","最高"]}}}}]}}}`
+	config := `{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"provider-a","providerName":"A","config":{"personalModelIds":["model-a"],"modelOrder":["model-a"]}},{"providerId":"provider-b","providerName":"B","config":{"personalModelIds":["model-b"],"modelOrder":["model-b"]}}]},"modelConfigRules":{"providerModelRules":[{"providerId":"provider-b","modelId":"model-b","config":{"properties":{"contextWindow":32000},"optionSpecs":{"reasoningLevel":{"values":["\u4f4e","\u4e2d","\u9ad8","\u8f83\u9ad8","\u6700\u9ad8"]}}}}]}}}`
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -525,15 +528,15 @@ func TestZCodeCatalogMergesAllConfiguredProviders(t *testing.T) {
 
 func TestZCodeReasoningLevelMapsLocalizedValues(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "provider_config.json")
-	config := `{"schemaVersion":1,"config":{"modelConfigRules":{"providerModelRules":[{"providerId":"provider-step","modelId":"step-5","config":{"optionSpecs":{"reasoningLevel":{"values":["低","中","高","较高","最高"]}}}}]}}}`
+	config := `{"schemaVersion":1,"config":{"modelConfigRules":{"providerModelRules":[{"providerId":"provider-step","modelId":"step-5","config":{"optionSpecs":{"reasoningLevel":{"values":["\u4f4e","\u4e2d","\u9ad8","\u8f83\u9ad8","\u6700\u9ad8"]}}}}]}}}`
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := zcodeReasoningLevel("provider-step/step-5", "max", configPath); got != "最高" {
-		t.Fatalf("reasoning level = %q, want 最高", got)
+	if got := zcodeReasoningLevel("provider-step/step-5", "max", configPath); got != "\u6700\u9ad8" {
+		t.Fatalf("reasoning level = %q, want \u6700\u9ad8", got)
 	}
-	if got := zcodeReasoningLevel("provider-step/step-5", "high", configPath); got != "高" {
-		t.Fatalf("reasoning level = %q, want 高", got)
+	if got := zcodeReasoningLevel("provider-step/step-5", "high", configPath); got != "\u9ad8" {
+		t.Fatalf("reasoning level = %q, want \u9ad8", got)
 	}
 	if got := zcodeReasoningLevel("provider-other/model", "max", configPath); got != "max" {
 		t.Fatalf("unconfigured reasoning level = %q, want max", got)
@@ -856,6 +859,179 @@ func TestZCodeHandleEventAcceptsSingleEventObject(t *testing.T) {
 	if !turn.terminal || turn.terminalStatus != "" {
 		t.Fatalf("terminal=%v status=%q", turn.terminal, turn.terminalStatus)
 	}
+}
+
+func TestZCodeEmitAfterFinishIsIgnored(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := &zcodeTurn{
+		runCtx: ctx, cancel: cancel,
+		events: make(chan Event, 1), outcome: make(chan Outcome, 1), done: make(chan struct{}),
+	}
+	turn.finish(Outcome{Status: statusCompleted})
+	turn.emit(Event{Kind: EventText, Body: "late"})
+	if _, ok := <-turn.events; ok {
+		t.Fatal("event emitted after the event stream closed")
+	}
+}
+
+func TestZCodeWaitPermissionsStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := &zcodeTurn{runCtx: ctx, pendingPermissions: 1}
+	done := make(chan error, 1)
+	go func() { done <- turn.waitPermissions(ctx) }()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waitPermissions error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitPermissions did not stop after cancellation")
+	}
+}
+
+func TestZCodePermissionRequestRepliesToFrameID(t *testing.T) {
+	for _, decision := range []string{"allow", "deny"} {
+		t.Run(decision, func(t *testing.T) {
+			var output syncBuffer
+			turn := &zcodeTurn{
+				proc: &zcodeProcess{conn: newZCodeConn(&output, nil)}, runCtx: t.Context(), sessionID: "session-1",
+				spec: RunSpec{Dir: t.TempDir(), PermissionReviewer: &permission.Reviewer{Requester: zcodeRequester{decision: decision}, Timeout: time.Second}},
+			}
+			frame := zcodeFrame{
+				ID: json.RawMessage(`"rpc-1"`), Method: "interaction/requestPermission",
+				Params: json.RawMessage(`{"requestId":"interaction-1","toolName":"bash","input":{"command":"echo ok"},"options":[{"optionId":"allow-once","kind":"allowOnce"}]}`),
+			}
+			if err := turn.handleInteractionRequest(frame); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.After(time.Second)
+			for !strings.Contains(output.String(), `"id":"rpc-1"`) {
+				select {
+				case <-deadline:
+					t.Fatalf("permission RPC received no reply: %s", output.String())
+				case <-time.After(time.Millisecond):
+				}
+			}
+			if !strings.Contains(output.String(), `"decision":"`+decision+`"`) {
+				t.Fatalf("permission RPC reply = %s", output.String())
+			}
+		})
+	}
+}
+
+type zcodeCountingRequester struct{ calls int }
+
+func (r *zcodeCountingRequester) Request(_ string, _ map[string]any, respond func(json.RawMessage) error) error {
+	r.calls++
+	return respond(json.RawMessage(`{"decision":"allow","message":"fixture"}`))
+}
+func (*zcodeCountingRequester) Forget(string) {}
+
+func TestZCodePermissionDuplicateDoesNotReviewTwice(t *testing.T) {
+	var output syncBuffer
+	capture := &zcodeCountingRequester{}
+	turn := &zcodeTurn{
+		proc: &zcodeProcess{conn: newZCodeConn(&output, nil)}, runCtx: t.Context(), sessionID: "session-1",
+		spec: RunSpec{Dir: t.TempDir(), PermissionReviewer: &permission.Reviewer{Requester: capture, Timeout: time.Second}},
+	}
+	request := zcodePermission{
+		InteractionID: "interaction-1", ToolName: "bash", Input: map[string]any{"command": "echo ok"},
+		Options: []zcodePermissionOption{{OptionID: "allow-once", Kind: "allowOnce"}},
+	}
+	turn.resolvePermissionRequest(json.RawMessage(`"rpc-1"`), request)
+	turn.resolvePermissionRequest(json.RawMessage(`"rpc-2"`), request)
+	if capture.calls != 1 {
+		t.Fatalf("reviewer calls = %d, want 1", capture.calls)
+	}
+	if !strings.Contains(output.String(), `"id":"rpc-1"`) || !strings.Contains(output.String(), `"id":"rpc-2"`) {
+		t.Fatalf("duplicate RPC did not receive both replies: %s", output.String())
+	}
+}
+
+func TestZCodePermissionNotificationIsNotDropped(t *testing.T) {
+	var output syncBuffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	turn := &zcodeTurn{proc: &zcodeProcess{conn: newZCodeConn(&output, nil)}, runCtx: ctx, sessionID: "session-1"}
+	if err := turn.handle(zcodeFrame{
+		Method: "interaction/requestPermission",
+		Params: json.RawMessage(`{"requestId":"interaction-1","toolName":"bash","input":{"command":"echo ok"},"options":[{"optionId":"allow-once","kind":"allowOnce"}]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(time.Second)
+	for !strings.Contains(output.String(), `"type":"resolveInteraction"`) {
+		select {
+		case <-deadline:
+			t.Fatalf("permission notification was dropped: %s", output.String())
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func TestZCodeUserInputDoesNotBlockReader(t *testing.T) {
+	var output syncBuffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requests := make(chan Event, 1)
+	bridge := NewHumanInteractionBridge(func(event Event) { requests <- event })
+	defer bridge.Close()
+	turn := &zcodeTurn{
+		proc: &zcodeProcess{conn: newZCodeConn(&output, nil)}, runCtx: ctx, sessionID: "session-1",
+		spec: RunSpec{HumanInteraction: bridge},
+	}
+	handled := make(chan error, 1)
+	go func() {
+		handled <- turn.handle(zcodeFrame{
+			ID: json.RawMessage(`"input-1"`), Method: "interaction/requestUserInput",
+			Params: json.RawMessage(`{"requestId":"interaction-1","prompt":"Continue?","freeText":true}`),
+		})
+	}()
+	select {
+	case err := <-handled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("requestUserInput blocked the protocol reader")
+	}
+	select {
+	case <-requests:
+	case <-time.After(time.Second):
+		t.Fatal("human interaction request was not emitted")
+	}
+	cancel()
+	deadline := time.After(time.Second)
+	for !strings.Contains(output.String(), `"id":"input-1"`) {
+		select {
+		case <-deadline:
+			t.Fatalf("cancelled user input received no reply: %s", output.String())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if !strings.Contains(output.String(), `"action":"decline"`) {
+		t.Fatalf("cancelled user input reply = %s", output.String())
+	}
+}
+
+func TestZCodePermissionReviewIncludesScriptEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	const body = "print('reviewed')\n"
+	if err := os.WriteFile(filepath.Join(workspace, "review.py"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capture := &permissionCaptureRequester{}
+	var output syncBuffer
+	turn := &zcodeTurn{
+		proc: &zcodeProcess{conn: newZCodeConn(&output, nil)}, runCtx: t.Context(), sessionID: "session-1",
+		spec: RunSpec{Dir: workspace, PermissionReviewer: &permission.Reviewer{Requester: capture, Timeout: time.Second}},
+	}
+	turn.resolvePermissionRequest(json.RawMessage(`"permission-1"`), zcodePermission{
+		InteractionID: "interaction-1", ToolName: "bash", Input: map[string]any{"command": "python review.py"},
+		Options: []zcodePermissionOption{{OptionID: "allow-once", Kind: "allowOnce"}},
+	})
+	assertPermissionScriptEvidence(t, capture.request, body)
 }
 
 func drainZCode(t *testing.T, run *Run) ([]Event, Outcome) {

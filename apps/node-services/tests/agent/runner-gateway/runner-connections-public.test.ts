@@ -248,7 +248,7 @@ describe("RunnerGateway", () => {
     },
   );
 
-  it("accepts DSH on Computer 0.75.0 with model invocation and compaction but denies its unsupported background and detached history capabilities", async () => {
+  it("accepts DSH on Computer 0.75.0 with model invocation but denies its unsupported background, compaction, and detached history capabilities", async () => {
     const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
     const connection = await gateway.acceptConnection(
       authenticatedPrincipal(),
@@ -281,7 +281,9 @@ describe("RunnerGateway", () => {
     );
     expect(gateway.supportsModelInvoke("runner-local", "dsh")).toBe(true);
     expect(gateway.canReadDetachedHistory("runner-local", "dsh")).toBe(false);
-    expect(gateway.supportsSessionCompaction("runner-local", "dsh")).toBe(true);
+    expect(gateway.supportsSessionCompaction("runner-local", "dsh")).toBe(
+      false,
+    );
     connection.disconnect();
   });
 

@@ -2172,38 +2172,13 @@ func (CapabilityLocalAsrTranscribeFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error_code"}
 }
 
-// LocalTtsVoiceDaemonIdentity mirrors the LocalTtsVoiceDaemonIdentity schema shape.
-type LocalTtsVoiceDaemonIdentity struct {
-	DaemonID        string `json:"daemon_id"`
-	PublicKey       string `json:"public_key"`
-	IdentityVersion uint64 `json:"identity_version"`
-	Proof           string `json:"proof"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a LocalTtsVoiceDaemonIdentity.
-func (LocalTtsVoiceDaemonIdentity) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a LocalTtsVoiceDaemonIdentity must carry.
-func (LocalTtsVoiceDaemonIdentity) RequiredFields() []string {
-	return []string{"daemon_id", "public_key", "identity_version", "proof"}
-}
-
 // LocalTtsVoice mirrors the LocalTtsVoice schema shape.
 type LocalTtsVoice struct {
-	ID                   string                           `json:"id"`
-	Name                 string                           `json:"name"`
-	Language             string                           `json:"language,omitempty"`
-	ConnectionNonce      string                           `json:"connection_nonce,omitempty"`
-	DaemonIdentity       *LocalTtsVoiceDaemonIdentity     `json:"daemon_identity,omitempty"`
-	RuntimeRegistrations []RuntimeRegistrationObservation `json:"runtime_registrations,omitempty"`
-	SentAt               string                           `json:"sent_at,omitempty"`
-	Capacity             *uint64                          `json:"capacity,omitempty"`
-	Runtimes             []string                         `json:"runtimes,omitzero"`
-	RuntimeDiagnostics   []RuntimeDiagnostic              `json:"runtime_diagnostics,omitempty"`
-	Capabilities         []string                         `json:"capabilities,omitempty"`
-	WorkspaceGrants      []WorkspaceGrant                 `json:"workspace_grants,omitempty"`
-	Gender               string                           `json:"gender,omitempty"`
-	IsClone              *bool                            `json:"is_clone,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Language string `json:"language,omitempty"`
+	Gender   string `json:"gender,omitempty"`
+	IsClone  *bool  `json:"is_clone,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalTtsVoice.

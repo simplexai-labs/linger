@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -173,6 +174,66 @@ func TestDSHModelPatchSelectsRequestedRoute(t *testing.T) {
 	inv := AppendDSHPatch(DSHInvocation("dsh", map[string]string{"DSH_PROFILE": "acp"}), patch)
 	if len(inv.Leading) < 4 || inv.Leading[len(inv.Leading)-4] != "--patch" || inv.Leading[len(inv.Leading)-3] != patch {
 		t.Fatalf("model patch was not appended before the profile: %v", inv.Leading)
+	}
+}
+
+func TestDSHRuntimeKeepsProviderOverlayWithoutRuntimeHome(t *testing.T) {
+	inv, record := dshFixtureInvocation(t, "normal")
+	patch := filepath.Join(t.TempDir(), "providers.yml")
+	writeDSHFixture(t, patch, `- id: llm-pi-ai
+  config:
+    providers:
+      qiniuyun:
+        models:
+          - id: qiniu-chat
+`)
+	run, err := newDSHRuntime(Profile{Program: inv.Program, TempBase: t.TempDir(), Env: map[string]string{
+		dshFakeEnv: "1", dshFakeModeEnv: "normal", dshFakeRecordEnv: record,
+		"DSH_PERMISSION_MODE": "read-only", DSHProviderPatchEnv: patch,
+	}}).Start(t.Context(), "hello", RunSpec{
+		Dir: t.TempDir(), Model: `["qiniuyun","qiniu-chat"]`, Effort: "low",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, outcome := drainDSH(t, run)
+	if outcome.Status != statusCompleted {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	for _, request := range dshMethodRequests(dshFixtureRequests(t, record), "session/set_config_option") {
+		params := request["params"].(map[string]any)
+		if params["configId"] == "reasoning_effort" {
+			t.Fatalf("provider overlay was lost without RuntimeHome: %v", request)
+		}
+	}
+}
+
+func TestDSHRuntimeDefaultModelUsesProviderReasoningFilter(t *testing.T) {
+	inv, record := dshFixtureInvocation(t, "normal")
+	patch := filepath.Join(t.TempDir(), "providers.yml")
+	writeDSHFixture(t, patch, `- id: llm-pi-ai
+  config:
+    providers:
+      deepseek-official:
+        models:
+          - id: deepseek-v4-flash
+`)
+	run, err := newDSHRuntime(Profile{Program: inv.Program, TempBase: t.TempDir(), Env: map[string]string{
+		dshFakeEnv: "1", dshFakeModeEnv: "normal", dshFakeRecordEnv: record,
+		"DSH_PERMISSION_MODE": "read-only", "DSH_PATCH_PATH": patch,
+	}}).Start(t.Context(), "hello", RunSpec{Dir: t.TempDir(), Effort: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, outcome := drainDSH(t, run)
+	if outcome.Status != statusCompleted {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	for _, request := range dshMethodRequests(dshFixtureRequests(t, record), "session/set_config_option") {
+		params := request["params"].(map[string]any)
+		if params["configId"] == "reasoning_effort" {
+			t.Fatalf("default model bypassed provider reasoning filter: %v", request)
+		}
 	}
 }
 
@@ -383,6 +444,79 @@ func TestDSHMalformedPermissionMarksDenied(t *testing.T) {
 	}
 	if !strings.Contains(responses.String(), "invalid permission request") {
 		t.Fatalf("response = %s", responses.String())
+	}
+}
+
+func TestDSHEmitAfterFinishIsIgnored(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := &dshTurn{
+		runCtx: ctx, cancel: cancel,
+		events: make(chan Event, 1), outcome: make(chan Outcome, 1), done: make(chan struct{}),
+	}
+	turn.finish(Outcome{Status: statusCompleted})
+	turn.emit(Event{Kind: EventText, Body: "late"})
+	if _, ok := <-turn.events; ok {
+		t.Fatal("event emitted after the event stream closed")
+	}
+}
+
+func TestDSHProcessHandlerCanBeSetWhileServing(t *testing.T) {
+	reader, writer := io.Pipe()
+	proc := &dshProcess{}
+	proc.conn = newACPConn(io.Discard, proc.handleFrame)
+	go proc.conn.serve(reader)
+	handled := make(chan struct{}, 1)
+	proc.setHandle(func(acpFrame) { handled <- struct{}{} })
+	if _, err := io.WriteString(writer, "{\"method\":\"session/update\",\"params\":{}}\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("frame handler was not called")
+	}
+	_ = writer.Close()
+}
+
+func TestDSHPermissionReviewIncludesScriptEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	const body = "print('reviewed')\n"
+	if err := os.WriteFile(filepath.Join(workspace, "review.py"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capture := &permissionCaptureRequester{}
+	turn := &dshTurn{
+		proc: &dshProcess{conn: newACPConn(io.Discard, nil)}, runCtx: t.Context(), sessionID: "session-1",
+		spec: RunSpec{Dir: workspace, PermissionReviewer: &permission.Reviewer{Requester: capture, Timeout: time.Second}},
+	}
+	turn.permission(acpFrame{
+		ID:     json.RawMessage(`"permission-1"`),
+		Params: json.RawMessage(`{"sessionId":"session-1","toolCall":{"toolCallId":"call-1","title":"bash","kind":"execute","rawInput":{"command":"python review.py"}},"options":[{"optionId":"allow-once","kind":"allow_once"}]}`),
+	})
+	assertPermissionScriptEvidence(t, capture.request, body)
+}
+
+type permissionCaptureRequester struct {
+	request map[string]any
+}
+
+func (r *permissionCaptureRequester) Request(_ string, request map[string]any, respond func(json.RawMessage) error) error {
+	r.request = request
+	return respond(json.RawMessage(`{"decision":"allow","message":"fixture"}`))
+}
+
+func (*permissionCaptureRequester) Forget(string) {}
+
+func assertPermissionScriptEvidence(t *testing.T, request map[string]any, body string) {
+	t.Helper()
+	action, _ := request["action"].(map[string]any)
+	if action["tool"] != "Bash" || action["command"] != "python review.py" {
+		t.Fatalf("permission action = %#v", action)
+	}
+	evidence, _ := request["evidence"].(map[string]any)
+	script, _ := evidence["script"].(map[string]any)
+	if script["body"] != body {
+		t.Fatalf("permission script evidence = %#v", evidence)
 	}
 }
 

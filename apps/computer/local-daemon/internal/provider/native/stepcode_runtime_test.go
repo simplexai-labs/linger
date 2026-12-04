@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,186 @@ func TestStepcodeTurnWaitsForQueryIdentityBeforeFirstEvent(t *testing.T) {
 		}
 	default:
 		t.Fatal("first event was dropped")
+	}
+}
+
+func TestStepcodeQueryStartDoesNotBlockReaderOnEarlyEvent(t *testing.T) {
+	clientReader, clientWriter := io.Pipe()
+	eventReader, eventWriter := io.Pipe()
+	defer clientReader.Close()
+	defer clientWriter.Close()
+	defer eventReader.Close()
+	defer eventWriter.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	conn := newStepcodeConn(clientWriter)
+	go conn.serve(eventReader)
+	turn := &stepcodeTurn{
+		proc: &stepcodeProcess{conn: conn}, runCtx: ctx, cancel: cancel,
+		events: make(chan Event, 8), tools: map[string]BackgroundTool{}, requests: newModelRequestClock(GranularityDelta),
+		seenMessage: map[string]bool{}, usage: map[string]TokenCount{}, lastUsage: map[string]TokenCount{},
+	}
+	started := make(chan error, 1)
+	go func() { started <- turn.startQuery("hello") }()
+	decoder := newStepcodeDecoder(clientReader)
+	request, err := decoder.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Method != "query.start" {
+		t.Fatalf("first request = %#v", request)
+	}
+	firstSequence, secondSequence := int64(1), int64(2)
+	firstEvent, err := encodeStepcodeFrame(stepcodeFrame{
+		Kind: "event", ID: "event-1", Method: "query.message", Sequence: &firstSequence, Session: "s_1",
+		Payload: json.RawMessage(`{"queryId":"q_1","message":{"type":"stream_event","session_id":"s_1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"early"}}}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEvent, err := encodeStepcodeFrame(stepcodeFrame{
+		Kind: "event", ID: "event-2", Method: "query.message", Sequence: &secondSequence, Session: "s_1",
+		Payload: json.RawMessage(`{"queryId":"q_1","message":{"type":"result","subtype":"success","session_id":"s_1","result":"ok"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eventWriter.Write(append(firstEvent, secondEvent...)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := encodeStepcodeFrame(stepcodeFrame{
+		Kind: "response", ID: "response-1", ReplyTo: request.ID,
+		Payload: json.RawMessage(`{"queryId":"q_1","sessionId":"s_1"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseWritten := make(chan error, 1)
+	go func() {
+		_, err := eventWriter.Write(response)
+		responseWritten <- err
+	}()
+	select {
+	case err := <-responseWritten:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("early event blocked the query.start response")
+	}
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("query.start did not finish")
+	}
+	outcome := turn.exchange(ctx)
+	if outcome.Status != statusCompleted || outcome.Output != "ok" {
+		t.Fatalf("early event outcome = %+v", outcome)
+	}
+	select {
+	case event := <-turn.events:
+		if event.Kind != EventText || event.Body != "early" {
+			t.Fatalf("first replayed event = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("early text event was dropped")
+	}
+}
+
+func TestStepcodeEmitAfterFinishIsIgnored(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := &stepcodeTurn{
+		runCtx: ctx, cancel: cancel,
+		events: make(chan Event, 1), outcome: make(chan Outcome, 1), done: make(chan struct{}),
+	}
+	turn.finish(Outcome{Status: statusCompleted})
+	turn.emit(Event{Kind: EventText, Body: "late"})
+	if _, ok := <-turn.events; ok {
+		t.Fatal("event emitted after the event stream closed")
+	}
+}
+
+func TestStepcodeFailedResultRemainsFailed(t *testing.T) {
+	turn := &stepcodeTurn{runCtx: t.Context(), queryDone: make(chan Outcome, 1)}
+	turn.streamText.WriteString("partial")
+	if _, err := turn.resultMessage(stepcodeMessage{
+		Type: "result", Subtype: "error_during_execution", IsError: true, Errors: []string{"provider failed"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outcome := <-turn.queryDone
+	if outcome.Status != statusFailed || outcome.Output != "partial" {
+		t.Fatalf("failed result outcome = %+v", outcome)
+	}
+}
+
+func TestStepcodeEarlyAuthenticationStatusDoesNotBlockResult(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	turn := &stepcodeTurn{
+		runCtx: ctx, started: true, sessionID: "s_1", queryDone: make(chan Outcome, 1),
+		events: make(chan Event, 8), seenMessage: map[string]bool{},
+	}
+	done := make(chan error, 1)
+	go func() {
+		if _, err := turn.handleFrame(stepcodeFrame{
+			Kind: "event", Method: "query.message", Session: "s_1",
+			Payload: json.RawMessage(`{"queryId":"q_1","message":{"type":"status","session_id":"s_1","status":"authentication_required"}}`),
+		}); err != nil {
+			done <- err
+			return
+		}
+		_, err := turn.handleFrame(stepcodeFrame{
+			Kind: "event", Method: "query.message", Session: "s_1",
+			Payload: json.RawMessage(`{"queryId":"q_1","message":{"type":"result","subtype":"success","session_id":"s_1","result":"ok"}}`),
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("early authentication status blocked the result event")
+	}
+	outcome := <-turn.queryDone
+	if outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+}
+
+func TestStepcodePermissionReviewIncludesScriptEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	const body = "print('reviewed')\n"
+	if err := os.WriteFile(filepath.Join(workspace, "review.py"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capture := &permissionCaptureRequester{}
+	turn := &stepcodeTurn{
+		runCtx: t.Context(),
+		spec:   RunSpec{Dir: workspace, PermissionReviewer: &permission.Reviewer{Requester: capture, Timeout: time.Second}},
+	}
+	raw, err := turn.reverseRequest(stepcodeFrame{
+		Method:  "permission.request",
+		Payload: json.RawMessage(`{"toolName":"user_bash","input":{"command":"python review.py"},"toolUseId":"call-1"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"behavior":"allow"`) {
+		t.Fatalf("permission reply = %s", raw)
+	}
+	assertPermissionScriptEvidence(t, capture.request, body)
+}
+
+func TestStepcodePermissionToolMapsUserBash(t *testing.T) {
+	tool, command := stepcodePermissionTool("user_bash", map[string]any{"command": "echo ok"})
+	if tool != "Bash" || command != "echo ok" {
+		t.Fatalf("permission tool = %q, command = %q", tool, command)
 	}
 }
 
@@ -246,6 +427,7 @@ func TestStepcodeAuthenticationRequiredUsesCatalogProvider(t *testing.T) {
 		want    bool
 	}{
 		{name: "step configured", account: `{"step":{"configured":true,"source":"stored"},"llama.cpp":{"configured":false}}`, models: ModelList{Models: []ModelOption{{ID: "step/step-5-preview", Provider: "step"}}}},
+		{name: "one catalog provider configured", account: `{"step":{"configured":true},"custom":{"configured":false}}`, models: ModelList{Models: []ModelOption{{ID: "step/step-5-preview", Provider: "step"}, {ID: "custom/model", Provider: "custom"}}}},
 		{name: "step missing", account: `{"step":{"configured":false},"llama.cpp":{"configured":false}}`, models: ModelList{Models: []ModelOption{{ID: "step/step-5-preview", Provider: "step"}}}, want: true},
 		{name: "catalog provider missing", account: `{"step":{"configured":true},"custom":{"configured":false}}`, models: ModelList{Models: []ModelOption{{ID: "custom/model", Provider: "custom"}}}, want: true},
 		{name: "catalog provider environment", account: `{"custom":{"configured":true,"source":"environment"}}`, models: ModelList{Models: []ModelOption{{ID: "custom/model", Provider: "custom"}}}},
@@ -260,22 +442,52 @@ func TestStepcodeAuthenticationRequiredUsesCatalogProvider(t *testing.T) {
 	}
 }
 
+func TestStepcodeAuthenticationErrorRequiresStructuredCode(t *testing.T) {
+	if stepcodeAuthenticationError(errors.New("authentication required")) {
+		t.Fatal("plain prose must not be classified as an authentication error")
+	}
+	if !stepcodeAuthenticationError(&stepcodeError{Code: "AUTHENTICATION_REQUIRED"}) {
+		t.Fatal("structured authentication code was not classified")
+	}
+}
+
 func TestStepcodeResultAuthenticationFailureClassification(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		message stepcodeMessage
 		want    bool
 	}{
-		{name: "missing key", message: stepcodeMessage{Errors: []string{"No API key found for the selected model."}}, want: true},
-		{name: "invalid key", message: stepcodeMessage{Errors: []string{"invalid_api_key"}}, want: true},
-		{name: "unauthorized", message: stepcodeMessage{Result: "401 unauthorized"}, want: true},
+		{name: "missing key prose", message: stepcodeMessage{Errors: []string{"No API key found for the selected model."}}},
+		{name: "invalid key prose", message: stepcodeMessage{Errors: []string{"invalid_api_key"}}},
+		{name: "unauthorized prose", message: stepcodeMessage{Result: "401 unauthorized"}},
+		{name: "forbidden prose", message: stepcodeMessage{Detail: "forbidden"}},
 		{name: "structured status", message: stepcodeMessage{Status: "authentication_required"}, want: true},
+		{name: "structured error code", message: stepcodeMessage{ErrorCode: "AUTHENTICATION_REQUIRED"}, want: true},
+		{name: "structured invalid key", message: stepcodeMessage{ErrorCode: "invalid_api_key"}, want: true},
 		{name: "permission", message: stepcodeMessage{Errors: []string{"permission denied"}}},
 		{name: "server", message: stepcodeMessage{Errors: []string{"internal server error"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := stepcodeResultAuthenticationFailure(test.message); got != test.want {
 				t.Fatalf("authentication failure = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestStepcodeStructuredAuthenticationErrorUsesCode(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "structured code", err: &stepcodeError{Code: "AUTHENTICATION_REQUIRED", Message: "sign in"}, want: true},
+		{name: "prose only", err: &stepcodeError{Code: "SERVER_ERROR", Message: "unauthorized"}},
+		{name: "unstructured", err: errors.New("unauthorized")},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := stepcodeStructuredAuthenticationError(testCase.err); got != testCase.want {
+				t.Fatalf("authentication error = %v, want %v", got, testCase.want)
 			}
 		})
 	}
@@ -460,6 +672,20 @@ func TestStepcodeRuntimePermissionReviewerDenies(t *testing.T) {
 		t.Fatalf("outcome = %+v", outcome)
 	}
 	_ = record
+}
+
+func TestStepcodeRuntimePermissionDeniedSuccessRemainsFailed(t *testing.T) {
+	cwd := t.TempDir()
+	inv, _ := stepcodeFixtureInvocation(t, "permission-denied-success", cwd)
+	runInv := stepcodeRunInvocation(inv)
+	run, err := StepcodeRuntime(Profile{Program: runInv.Program, Env: stepcodeEnvironmentMap(runInv)}).Start(t.Context(), "hello", RunSpec{Dir: cwd, RuntimeHome: stepcodeTestTempDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, outcome := stepcodeDrain(t, run)
+	if outcome.Status != statusFailed || !strings.Contains(outcome.Error, "permission") {
+		t.Fatalf("outcome = %+v", outcome)
+	}
 }
 
 func TestStepcodeRuntimePermissionAllowsOnlyReviewerAllow(t *testing.T) {

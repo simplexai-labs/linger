@@ -315,12 +315,18 @@ func newDSHInvokeFixture(t *testing.T, mode string, customize func(*ModelInvokeR
 			command.Path = os.Args[0]
 			command.Args = append([]string{os.Args[0]}, command.Args[1:]...)
 			command.Env = append(command.Env, "DSH_FAKE=1", "DSH_FAKE_MODE="+mode, "DSH_FAKE_RECORD="+record, "DSH_FAKE_SOURCE_HOME="+filepath.Join(dir, "source-home"), "DSH_FAKE_SOURCE_PROFILE=acp", "DSH_FAKE_DEBUG=1")
+			lastPatch := ""
+			for index, arg := range command.Args {
+				if arg == "--patch" && index+1 < len(command.Args) {
+					lastPatch = command.Args[index+1]
+				}
+			}
 			for index, arg := range command.Args {
 				if arg != "--patch" || index+1 >= len(command.Args) {
 					continue
 				}
 				name := "provider-patch.yml"
-				if index == 1 {
+				if command.Args[index+1] == lastPatch {
 					name = "model-patch.yml"
 				}
 				if data, readErr := os.ReadFile(command.Args[index+1]); readErr == nil {

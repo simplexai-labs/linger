@@ -31,6 +31,7 @@ type dshProcess struct {
 	waitErr  error
 	cancel   context.CancelFunc
 	stderr   *errorTail
+	handleMu sync.RWMutex
 	handle   func(acpFrame)
 	stopOnce sync.Once
 	stopDone chan struct{}
@@ -79,8 +80,11 @@ func startDSHProcess(inv Invocation, dir string) (*dshProcess, error) {
 }
 
 func (p *dshProcess) handleFrame(frame acpFrame) {
-	if p.handle != nil {
-		p.handle(frame)
+	p.handleMu.RLock()
+	handle := p.handle
+	p.handleMu.RUnlock()
+	if handle != nil {
+		handle(frame)
 		return
 	}
 	if len(frame.ID) > 0 {
@@ -89,7 +93,9 @@ func (p *dshProcess) handleFrame(frame acpFrame) {
 }
 
 func (p *dshProcess) setHandle(handle func(acpFrame)) {
+	p.handleMu.Lock()
 	p.handle = handle
+	p.handleMu.Unlock()
 }
 
 func (p *dshProcess) alive() bool {

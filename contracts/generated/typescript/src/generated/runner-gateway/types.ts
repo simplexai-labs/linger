@@ -2795,37 +2795,6 @@ export interface LocalTtsVoice {
   id: LocalTtsVoiceId;
   name: string;
   language?: string;
-  connection_nonce?: Id;
-  daemon_identity?: {
-    daemon_id: string;
-    public_key: string;
-    identity_version: number;
-    proof: string;
-  };
-  /**
-   * @maxItems 256
-   */
-  runtime_registrations?: RuntimeRegistrationObservation[];
-  sent_at?: Timestamp;
-  /**
-   * Deprecated. Older Computers can report a locally enforced Operation limit. The gateway schedules by model endpoint.
-   */
-  capacity?: number;
-  /**
-   * @minItems 0
-   */
-  runtimes?: (
-    | "codex"
-    | "claude"
-    | "pi"
-    | "antigravity"
-    | "dsh"
-    | "zcode"
-    | "stepcode"
-  )[];
-  runtime_diagnostics?: RuntimeDiagnostics;
-  capabilities?: RunnerCapability[];
-  workspace_grants?: WorkspaceGrant[];
   gender?: string;
   is_clone?: boolean;
 }

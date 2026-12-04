@@ -133,16 +133,15 @@ func stepcodeAuthenticationRequired(raw json.RawMessage, models ModelList) (bool
 		// are the installation's default authentication target.
 		providersInCatalog = []string{"step", "step-api"}
 	}
+	configured := false
 	for _, provider := range providersInCatalog {
 		status, ok := providers[provider]
-		if !ok {
-			return true, nil
-		}
-		if !status.Configured {
-			return true, nil
+		if ok && status.Configured {
+			configured = true
+			break
 		}
 	}
-	return false, nil
+	return !configured, nil
 }
 
 func containsStepcodeString(values []string, want string) bool {
@@ -258,7 +257,7 @@ func stepcodePrivateInvocation(inv Invocation, dir, sessionDir, agentDir, resume
 		return Invocation{}, err
 	}
 	out = out.WithEnvironment(env)
-	out.Env = stepcodeEnvironment(out.Env, "ELECTRON_RUN_AS_NODE", "1")
+	out.Env = envEntries(out.Env, "ELECTRON_RUN_AS_NODE", "1")
 	return out, nil
 }
 
@@ -275,7 +274,7 @@ func probeStepcodeFixtureVersion(ctx context.Context, inv Invocation) (string, e
 
 func stepcodeAuthenticationError(err error) bool {
 	var protocolErr *stepcodeError
-	return errors.As(err, &protocolErr) && (protocolErr.Code == "AUTHENTICATION_REQUIRED" || strings.EqualFold(protocolErr.Message, "authentication required"))
+	return errors.As(err, &protocolErr) && protocolErr.Code == "AUTHENTICATION_REQUIRED"
 }
 
 func withStepcodeStderr(err error, proc *stepcodeProcess) error {

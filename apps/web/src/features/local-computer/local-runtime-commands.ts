@@ -15,9 +15,22 @@ export const loginCommands = {
   pi: "pi",
   antigravity: "agy",
   dsh: "dsh --profile acp",
-  zcode: "ZCode.exe",
-  stepcode: "StepCode.exe",
+  zcode: "zcode",
+  stepcode: "stepcode",
 } satisfies Record<TeamHubLocalRuntimeType, string>;
+
+function nativeLoginCommand(
+  runtimeType: TeamHubLocalRuntimeType,
+  platform: string | undefined,
+): string {
+  if (runtimeType === "zcode") {
+    return platform === "win32" ? "ZCode.exe" : "zcode";
+  }
+  if (runtimeType === "stepcode") {
+    return platform === "win32" ? "StepCode.exe" : "stepcode";
+  }
+  return loginCommands[runtimeType];
+}
 
 // The first Computer CLI with `runtime login`, which opens a Runtime with the
 // bundled Node and launcher the Daemon uses instead of whatever is on PATH.
@@ -39,7 +52,8 @@ export function signInCommand(
   computer: SignInComputer | undefined,
   desktop?: Pick<DesktopComputer, "status">,
 ): string {
-  if (desktop && !desktop.status) return loginCommands[runtimeType];
+  if (desktop && !desktop.status)
+    return nativeLoginCommand(runtimeType, computer?.platform);
   const order = computer?.daemon_version
     ? compareComputerVersion(
         computer.daemon_version,
@@ -53,7 +67,7 @@ export function signInCommand(
     computer.computer_id !== desktop?.status?.computerId
   )
     return `${computerCommand()} runtime login ${runtimeType}`;
-  return loginCommands[runtimeType];
+  return nativeLoginCommand(runtimeType, computer?.platform);
 }
 
 // Local Computer finds these installs in its default search folders
@@ -73,8 +87,10 @@ export function installCommand(
   // DSH ships as a desktop application; its CLI accepts the ACP profile
   // without a package-manager-specific install command.
   if (runtimeType === "dsh") return "dsh --profile acp";
-  if (runtimeType === "zcode") return "ZCode.exe";
-  if (runtimeType === "stepcode") return "StepCode.exe";
+  if (runtimeType === "zcode")
+    return platform === "win32" ? "ZCode.exe" : "zcode";
+  if (runtimeType === "stepcode")
+    return platform === "win32" ? "StepCode.exe" : "stepcode";
   return runtimeType === "codex"
     ? "npm install -g @openai/codex"
     : "npm install -g @earendil-works/pi-coding-agent";

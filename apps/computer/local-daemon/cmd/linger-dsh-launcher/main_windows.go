@@ -22,8 +22,18 @@ import (
 
 const (
 	processImageLoadPolicy = 10
-	// PROCESS_MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32_IMAGES
-	preferSystem32Images = uint32(0x4)
+
+	noRemoteImages                 uint32 = 0x1
+	noLowMandatoryLabelImages      uint32 = 0x2
+	preferSystem32Images           uint32 = 0x4
+	auditNoRemoteImages            uint32 = 0x8
+	auditNoLowMandatoryLabelImages uint32 = 0x10
+
+	imageLoadNoRemoteAlwaysOn        uint64 = 1 << 52
+	imageLoadNoRemoteAlwaysOff       uint64 = 2 << 52
+	imageLoadNoLowLabelAlwaysOn      uint64 = 1 << 56
+	imageLoadNoLowLabelAlwaysOff     uint64 = 2 << 56
+	imageLoadPreferSystem32AlwaysOff uint64 = 2 << 60
 
 	createUnicodeEnvironment          = windows.CREATE_UNICODE_ENVIRONMENT
 	extendedStartupInfoPresent        = windows.EXTENDED_STARTUPINFO_PRESENT
@@ -78,8 +88,25 @@ func resolveLauncherArgs(args []string, systemRoot string) (string, []string, er
 	return defaultTarget, args, nil
 }
 
-func clearPreferSystem32Images(flags uint32) uint32 {
-	return flags &^ preferSystem32Images
+func imageLoadCreationPolicy(flags uint32) uint64 {
+	policy := uint64(0)
+	if flags&noRemoteImages != 0 {
+		policy |= imageLoadNoRemoteAlwaysOn
+	}
+	if flags&noLowMandatoryLabelImages != 0 {
+		policy |= imageLoadNoLowLabelAlwaysOn
+	}
+	if flags&auditNoRemoteImages != 0 {
+		policy |= imageLoadNoRemoteAlwaysOff
+	}
+	if flags&auditNoLowMandatoryLabelImages != 0 {
+		policy |= imageLoadNoLowLabelAlwaysOff
+	}
+	// DSH needs Node and native tools outside System32, so the child must
+	// explicitly disable System32 preference rather than merely clear a bit in
+	// the query-only PROCESS_MITIGATION_IMAGE_LOAD_POLICY representation.
+	policy |= imageLoadPreferSystem32AlwaysOff
+	return policy
 }
 
 func launcherCommandLine(target string, args []string) string {
@@ -99,11 +126,11 @@ func launch(target string, args []string) (int, error) {
 	if err != nil {
 		return fail(fmt.Errorf("encode executable command line: %w", err))
 	}
-	policy, err := currentImageLoadPolicy()
+	imageLoadPolicy, err := currentImageLoadPolicy()
 	if err != nil {
 		return fail(err)
 	}
-	policy = clearPreferSystem32Images(policy)
+	policy := imageLoadCreationPolicy(imageLoadPolicy)
 
 	attributeList, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {

@@ -104,12 +104,21 @@ func (f *zcodeFakeServer) emitNormal(sessionID string) {
 }
 
 func runZCodeFake(mode string) int {
-	for len(os.Args) > 1 && (os.Args[1] == "app-server" || os.Args[1] == "--stdio" || os.Args[1] == "--surface" || os.Args[1] == "terminal" || strings.HasSuffix(os.Args[1], "zcode.cjs")) {
+	for len(os.Args) > 1 && strings.HasSuffix(os.Args[1], "zcode.cjs") {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println("0.18.3")
 		return 0
+	}
+	for _, arg := range os.Args[1:] {
+		if (arg == "--version" || arg == "login") && strings.Contains(strings.Join(os.Args[1:], " "), "app-server") {
+			fmt.Fprintln(os.Stderr, "app-server must not be passed to version or login")
+			return 2
+		}
+	}
+	for len(os.Args) > 1 && (os.Args[1] == "app-server" || os.Args[1] == "--stdio" || os.Args[1] == "--surface" || os.Args[1] == "terminal") {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	record, err := os.OpenFile(os.Getenv(zcodeFakeRecordEnv), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -304,7 +313,10 @@ func zcodeFixtureInvocation(t *testing.T, mode string) (Invocation, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := filepath.Join(filepath.Dir(program), "zcode.cjs")
+	entry := filepath.Join(filepath.Dir(program), "resources", "glm", "zcode.cjs")
+	if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(entry, []byte("fixture\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +335,7 @@ func zcodeFixtureInvocation(t *testing.T, mode string) (Invocation, string) {
 	if err := privatefs.WriteFile(filepath.Join(dir, "fixture-home", "personal.json"), []byte(`{"fixture":true}`), false); err != nil {
 		t.Fatal(err)
 	}
-	inv := NewInvocation(program, []string{"app-server", "--stdio", "--surface", "terminal"}).WithEnvironment(childEnv)
+	inv := NewInvocation(program, []string{entry, "app-server", "--stdio", "--surface", "terminal"}).WithEnvironment(childEnv)
 	return inv, record
 }
 

@@ -164,7 +164,7 @@ Commands:
   daemon start|stop|restart    Manage the background daemon
   daemon status                Show the connection and runtime summary
   daemon logs [-f]             Show daemon logs
-  runtime check [name]         Check Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, and Stepcode
+  runtime check [name]         Check Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, ZCode, and Stepcode
   runtime login <name>         Open a runtime here to sign in to it
   doctor                       Check installation, connection, and runtimes
   version                      Show the CLI version

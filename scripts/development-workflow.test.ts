@@ -184,6 +184,43 @@ describe("active product development commands", () => {
     ).toHaveLength(2);
   });
 
+  it("keeps Windows-only Computer launcher tests on Windows", async () => {
+    const makefile = await readRepositoryFile("Makefile");
+    const workflow = parse(
+      await readRepositoryFile(".github/workflows/ci.yml"),
+    ) as {
+      jobs: {
+        computer_go_windows: { steps: Array<{ run?: string }> };
+      };
+    };
+    const windowsVerification = await readRepositoryFile(
+      "scripts/check-local-computer-windows.ps1",
+    );
+
+    expect(makefile).toContain(
+      "$(if $(filter Windows_NT,$(OS)),./cmd/linger-dsh-launcher,)",
+    );
+    expect(makefile).toMatch(/go test .*\$\(COMPUTER_WINDOWS_ONLY_PACKAGES\)/);
+    expect(
+      workflow.jobs.computer_go_windows.steps
+        .map((step) => step.run ?? "")
+        .join("\n"),
+    ).toMatch(/go test .*\.\/cmd\/linger-dsh-launcher/);
+    expect(windowsVerification).toMatch(
+      /Invoke-Verification 'native-launcher'.*\.\/cmd\/linger-dsh-launcher/s,
+    );
+  });
+
+  it("does not inject a machine-specific Go module proxy into images", async () => {
+    for (const file of [
+      "apps/node-services/Dockerfile",
+      "apps/teamhub/Dockerfile",
+    ]) {
+      const dockerfile = await readRepositoryFile(file);
+      expect(dockerfile, file).not.toMatch(/GOPROXY|goproxy\.cn/u);
+    }
+  });
+
   it("pins the Node runtime across local development and images", async () => {
     const version = (await readRepositoryFile(".node-version")).trim();
     const packageJson = JSON.parse(

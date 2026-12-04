@@ -14,8 +14,8 @@ func RuntimeLoginInvocation(kind, program string, env map[string]string) (Invoca
 		return DSHInvocation(program, env), nil
 	case "zcode":
 		inv := ZCodeInvocation(program, env)
-		if runtime.GOOS == "windows" && len(inv.Leading) >= 3 {
-			inv.Leading = append([]string(nil), inv.Leading[:2]...)
+		if runtime.GOOS == "windows" && len(inv.Leading) >= 1 {
+			inv.Leading = append([]string(nil), inv.Leading[:1]...)
 			inv.Leading = append(inv.Leading, "login")
 		} else {
 			inv.Leading = []string{"login"}

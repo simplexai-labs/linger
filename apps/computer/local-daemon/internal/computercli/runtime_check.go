@@ -43,7 +43,7 @@ func installStep(runtimeType, goos string) string {
 	case "zcode":
 		return "Install ZCode from the official Z.ai desktop installer, then retry"
 	case "stepcode":
-		return "Install Stepcode: https://github.com/stepfun-ai/StepCode"
+		return "Install Stepcode: https://github.com/stepfun-ai/Step-Code"
 	case "antigravity":
 		if goos == "windows" {
 			return "Install: irm https://antigravity.google/cli/install.ps1 | iex"
@@ -64,7 +64,7 @@ var signInSteps = map[string]string{
 	"antigravity": "Run agy and sign in with Google, or set GEMINI_API_KEY",
 	"dsh":         "Run dsh --profile acp",
 	"zcode":       "Run zcode login",
-	"stepcode":    "Run StepCode.exe and sign in",
+	"stepcode":    "Run stepcode and sign in",
 }
 
 // signInStep names the command a user follows to sign a Runtime in. On Windows

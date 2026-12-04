@@ -525,7 +525,7 @@ func TestRuntimeCheckWorksWithoutLoginOrDaemon(t *testing.T) {
 		"Antigravity   NOT_INSTALLED   Install: curl -fsSL https://antigravity.google/cli/install.sh | bash\n" +
 		"DeepSeek Harness NOT_INSTALLED   Install: https://github.com/deepseek-ai/deepseek-harness\n" +
 		"ZCode         NOT_INSTALLED   Install ZCode from the official Z.ai desktop installer, then retry\n" +
-		"Stepcode      NOT_INSTALLED   Install Stepcode: https://github.com/stepfun-ai/StepCode\n" +
+		"Stepcode      NOT_INSTALLED   Install Stepcode: https://github.com/stepfun-ai/Step-Code\n" +
 		"\n1/7 runtimes ready. This computer can run agents.\n" +
 		"Model reply not verified. Run linger-computer runtime check <name> --live to verify it.\n"
 	if !strings.HasSuffix(output, want) {

@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -32,12 +30,6 @@ func ProbeZCode(ctx context.Context, inv Invocation, tempBase string) (ZCodeProb
 	if err := zcodeInstallationError(inv); err != nil {
 		return ZCodeProbe{}, err
 	}
-	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(inv.Program), `.test.exe`) {
-		dir := filepath.Dir(inv.Program)
-		inv.Program = filepath.Base(inv.Program)
-		inv.Leading = []string{filepath.Join(dir, "zcode.cjs"), "app-server", "--stdio", "--surface", "terminal"}
-		inv.Env = zcodeEnvEntries(inv.Env, "PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
 	version, err := probeZCodeVersion(ctx, inv)
 	if err != nil {
 		return ZCodeProbe{}, err
@@ -57,7 +49,7 @@ func ProbeZCode(ctx context.Context, inv Invocation, tempBase string) (ZCodeProb
 		return ZCodeProbe{}, err
 	}
 	defer proc.stop()
-	proc.conn.handle = func(frame zcodeFrame) error {
+	proc.conn.setHandle(func(frame zcodeFrame) error {
 		if len(frame.ID) > 0 && frame.Method == "session/requestRuntimePreferences" {
 			return proc.conn.respond(frame.ID, zcodeRuntimePreferences())
 		}
@@ -65,7 +57,7 @@ func ProbeZCode(ctx context.Context, inv Invocation, tempBase string) (ZCodeProb
 			return proc.conn.respondError(frame.ID, -32601, "method not supported by Linger ZCode probe")
 		}
 		return nil
-	}
+	})
 	snapshot, err := zcodeOpenSession(ctx, proc, zcodeWorkspace{WorkspacePath: workDir, WorkspaceKey: "linger-probe"}, nil, nil, "", "")
 	if err != nil {
 		if zcodeAuthenticationError(err) {

@@ -32,7 +32,7 @@ func prepareDSHRuntimeHome(env map[string]string, runtimeHome string) error {
 	if !filepath.IsAbs(sourceHome) {
 		return errors.New("DSH_HOME must be absolute")
 	}
-	if dshSamePath(sourceHome, runtimeHome) {
+	if samePath(sourceHome, runtimeHome) {
 		return errors.New("DSH Runtime home must differ from the shared profile home")
 	}
 	profile := strings.TrimSpace(env["DSH_PROFILE"])
@@ -50,7 +50,7 @@ func prepareDSHRuntimeHome(env map[string]string, runtimeHome string) error {
 	for _, name := range dshProfileMetadataFiles {
 		source := filepath.Join(sourceDir, name)
 		target := filepath.Join(targetDir, name)
-		if dshSamePath(source, target) {
+		if samePath(source, target) {
 			continue
 		}
 		content, err := readDSHProfileMetadata(source)
@@ -85,7 +85,7 @@ func projectDSHAccountCredential(sourceHome, runtimeHome string) error {
 	}
 	content, err := readDSHProfileMetadata(filepath.Join(sourceHome, ".credentials.yaml"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return removeDSHProjectedCredential(runtimeHome)
 	}
 	if err != nil {
 		return fmt.Errorf("read DSH account credential: %w", err)
@@ -99,17 +99,17 @@ func projectDSHAccountCredential(sourceHome, runtimeHome string) error {
 	}
 	record, ok := source.Records[dshDeepSeekAccountCredentialKey]
 	if !ok {
-		return nil
+		return removeDSHProjectedCredential(runtimeHome)
 	}
 	var envelope struct {
 		Kind    string         `yaml:"kind"`
 		Payload map[string]any `yaml:"payload"`
 	}
 	if err := record.Decode(&envelope); err != nil || envelope.Kind != "grant" {
-		return nil
+		return removeDSHProjectedCredential(runtimeHome)
 	}
 	if token, _ := envelope.Payload["token"].(string); strings.TrimSpace(token) == "" {
-		return nil
+		return removeDSHProjectedCredential(runtimeHome)
 	}
 	projected := struct {
 		Version int                  `yaml:"version"`
@@ -121,6 +121,16 @@ func projectDSHAccountCredential(sourceHome, runtimeHome string) error {
 	}
 	if err := privatefs.WriteFile(filepath.Join(runtimeHome, ".credentials.yaml"), encoded, false); err != nil {
 		return fmt.Errorf("prepare isolated DSH account credential: %w", err)
+	}
+	return nil
+}
+
+func removeDSHProjectedCredential(runtimeHome string) error {
+	if strings.TrimSpace(runtimeHome) == "" {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(runtimeHome, ".credentials.yaml")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove revoked DSH account credential: %w", err)
 	}
 	return nil
 }
@@ -179,16 +189,4 @@ func readDSHProfileMetadata(path string) ([]byte, error) {
 		return nil, errors.New("DSH profile metadata exceeds size limit")
 	}
 	return content, nil
-}
-
-func dshSamePath(left, right string) bool {
-	left, leftErr := filepath.Abs(left)
-	right, rightErr := filepath.Abs(right)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	if os.PathSeparator == '\\' {
-		return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
-	}
-	return filepath.Clean(left) == filepath.Clean(right)
 }

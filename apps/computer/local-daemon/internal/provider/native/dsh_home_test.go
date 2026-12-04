@@ -61,6 +61,45 @@ func TestDSHRuntimeHomeProjectsProfileMetadataAndAccountGrant(t *testing.T) {
 	}
 }
 
+func TestDSHRuntimeHomeRemovesRevokedAccountGrant(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		content string
+		remove  bool
+	}{
+		{name: "source removed", remove: true},
+		{name: "grant removed", content: "version: 1\nrecords: {}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := t.TempDir()
+			target := t.TempDir()
+			credentials := filepath.Join(source, ".credentials.yaml")
+			if err := os.WriteFile(credentials, []byte("version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      token: fixture-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := projectDSHAccountCredential(source, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(target, ".credentials.yaml")); err != nil {
+				t.Fatalf("initial projection missing: %v", err)
+			}
+			if test.remove {
+				if err := os.Remove(credentials); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(credentials, []byte(test.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := projectDSHAccountCredential(source, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(target, ".credentials.yaml")); !os.IsNotExist(err) {
+				t.Fatalf("revoked credential remained: %v", err)
+			}
+		})
+	}
+}
+
 func TestDSHManagedPermissionModeFailsClosed(t *testing.T) {
 	for _, mode := range []string{"", "read-only", "workspace-write"} {
 		env := map[string]string{"DSH_PERMISSION_MODE": mode}

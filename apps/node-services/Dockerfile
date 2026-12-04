@@ -77,13 +77,6 @@ RUN pnpm --filter @linger/wire-contracts build \
 # stages, including the multi-target Go builds and Node runtime archives,
 # cached.
 FROM ${NODE_IMAGE} AS computer-dependencies
-#
-# Local run tweak (阿壮4060, 2026-11-28): allow GOPROXY override for the Go
-# stages below; default keeps upstream behavior.
-#
-ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
-ENV GOPROXY=${GOPROXY}
-
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"

@@ -319,8 +319,13 @@ const validatorSource = createValidatorSource({
 });
 
 await mkdir(outputDirectory, { recursive: true });
+const typesSchema = structuredClone(schema);
+// The validator enforces the diagnostic count. Keep the TypeScript surface an
+// array so callers can assemble diagnostics incrementally.
+delete typesSchema.$defs.RuntimeDiagnostics.minItems;
+delete typesSchema.$defs.RuntimeDiagnostics.maxItems;
 const types = (
-  await compile(schema, "RunnerGatewayEnvelope", {
+  await compile(typesSchema, "RunnerGatewayEnvelope", {
     bannerComment:
       "/** Generated from contracts/runner-gateway/envelope.schema.json. Do not edit. */",
     additionalProperties: false,

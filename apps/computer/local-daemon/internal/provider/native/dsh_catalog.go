@@ -30,7 +30,7 @@ func dshCatalog(options []dshConfigOption) ModelList {
 			continue
 		}
 		for _, choice := range option.Options {
-			catalog.addDSHChoice(choice, choice.Value == option.CurrentValue)
+			catalog.addDSHChoice(choice, option.CurrentValue)
 		}
 		if !catalog.hasModel(option.CurrentValue) {
 			catalog.addDSHModel(option.CurrentValue, "", true)
@@ -66,13 +66,13 @@ func (c *catalogModels) hasModel(value string) bool {
 	return c.seen[value]
 }
 
-func (c *catalogModels) addDSHChoice(choice dshConfigChoice, current bool) {
+func (c *catalogModels) addDSHChoice(choice dshConfigChoice, currentValue string) {
 	if len(choice.Options) == 0 {
-		c.addDSHModel(choice.Value, choice.Name, current)
+		c.addDSHModel(choice.Value, choice.Name, choice.Value == currentValue)
 		return
 	}
 	for _, nested := range choice.Options {
-		c.addDSHChoice(nested, current)
+		c.addDSHChoice(nested, currentValue)
 	}
 }
 

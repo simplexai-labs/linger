@@ -192,12 +192,12 @@ func runStepcodeFake(mode string, args []string) int {
 			}})
 			if f.mode == "query-auth-required" {
 				_ = f.event("query.message", map[string]any{"queryId": f.query, "message": map[string]any{
-					"type": "status", "session_id": "019a5f7e-7aa0-7a52-8f29-000000000001", "status": "error",
-					"detail": "No API key found for the selected model.",
+					"type": "status", "session_id": "019a5f7e-7aa0-7a52-8f29-000000000001", "status": "authentication_required",
+					"detail": "Sign-in is required.",
 				}})
 				_ = f.event("query.message", map[string]any{"queryId": f.query, "message": map[string]any{
 					"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "019a5f7e-7aa0-7a52-8f29-000000000001",
-					"errors": []string{"No API key found for the selected model."}, "duration_ms": 1,
+					"errorCode": "AUTHENTICATION_REQUIRED", "errors": []string{"Sign-in is required."}, "duration_ms": 1,
 				}})
 				continue
 			}
@@ -225,6 +225,14 @@ func (f *stepcodeFake) prompt(_ string, _ *stepcodeDecoder) {
 		time.Sleep(300 * time.Millisecond)
 		if f.mode == "permission-allow" {
 			f.emitPromptEvents(sessionID)
+		} else if f.mode == "permission-denied-success" {
+			_ = f.event("query.message", map[string]any{"queryId": f.query, "message": map[string]any{
+				"type": "permission_denied", "session_id": sessionID, "tool_name": "run_command", "message": "denied",
+			}})
+			_ = f.event("query.message", map[string]any{"queryId": f.query, "message": map[string]any{
+				"type": "result", "subtype": "success", "is_error": false, "session_id": sessionID,
+				"result": "Hello world", "duration_ms": 1,
+			}})
 		} else {
 			_ = f.event("query.message", map[string]any{"queryId": f.query, "message": map[string]any{
 				"type": "permission_denied", "session_id": sessionID, "tool_name": "run_command", "message": "denied",

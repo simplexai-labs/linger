@@ -70,6 +70,18 @@ func TestStepcodeStartArgsForceConfirmAndPrivateSession(t *testing.T) {
 	}
 }
 
+func TestStepcodeStartArgsOmitsCatalogDefaultModel(t *testing.T) {
+	args, err := StepcodeStartArgs(filepath.Join(t.TempDir(), "workspace"), filepath.Join(t.TempDir(), "private"), "", "stepcode-default", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range args {
+		if arg == "--model" || arg == "stepcode-default" {
+			t.Fatalf("catalog default leaked into Stepcode argv: %v", args)
+		}
+	}
+}
+
 func TestStepcodeStartArgsRejectUnsafeSelectors(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "workspace")
 	sessionDir := filepath.Join(t.TempDir(), "private")

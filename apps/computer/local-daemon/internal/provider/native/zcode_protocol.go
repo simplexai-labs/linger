@@ -65,8 +65,9 @@ type zcodePending struct {
 }
 
 type zcodeConn struct {
-	writer io.Writer
-	handle func(zcodeFrame) error
+	writer    io.Writer
+	handlerMu sync.RWMutex
+	handle    func(zcodeFrame) error
 
 	writeMu sync.Mutex
 	mu      sync.Mutex
@@ -79,6 +80,18 @@ type zcodeConn struct {
 
 func newZCodeConn(writer io.Writer, handle func(zcodeFrame) error) *zcodeConn {
 	return &zcodeConn{writer: writer, handle: handle, pending: map[string]zcodePending{}, closed: make(chan struct{})}
+}
+
+func (c *zcodeConn) setHandle(handle func(zcodeFrame) error) {
+	c.handlerMu.Lock()
+	c.handle = handle
+	c.handlerMu.Unlock()
+}
+
+func (c *zcodeConn) currentHandle() func(zcodeFrame) error {
+	c.handlerMu.RLock()
+	defer c.handlerMu.RUnlock()
+	return c.handle
 }
 
 func (c *zcodeConn) serve(reader io.Reader) {
@@ -107,13 +120,14 @@ func (c *zcodeConn) serve(reader io.Reader) {
 			continue
 		}
 		if frame.Method != "" {
-			if c.handle == nil {
+			handle := c.currentHandle()
+			if handle == nil {
 				if len(frame.ID) > 0 {
 					_ = c.respondError(frame.ID, -32601, "no active ZCode turn")
 				}
 				continue
 			}
-			if err := c.handle(frame); err != nil {
+			if err := handle(frame); err != nil {
 				c.closeWithError(err)
 				return
 			}

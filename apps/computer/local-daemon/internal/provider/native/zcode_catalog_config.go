@@ -131,17 +131,17 @@ func (d *zcodeProviderConfigDocument) reasoningValues(providerID, modelID string
 // provider model rules to Linger's stable ASCII effort tokens.
 func zcodeReasoningToken(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "低", "low":
+	case "\u4f4e", "low":
 		return "low"
-	case "中", "medium":
+	case "\u4e2d", "medium":
 		return "medium"
-	case "高", "high":
+	case "\u9ad8", "high":
 		return "high"
-	case "较高", "xhigh", "extra high":
+	case "\u8f83\u9ad8", "xhigh", "extra high":
 		return "xhigh"
-	case "最高", "max":
+	case "\u6700\u9ad8", "max":
 		return "max"
-	case "关闭", "禁用", "off", "disabled", "none":
+	case "\u5173\u95ed", "\u7981\u7528", "off", "disabled", "none":
 		return "off"
 	default:
 		return ""

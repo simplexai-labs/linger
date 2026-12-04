@@ -1,9 +1,5 @@
 FROM golang:1.26.5-alpine@sha256:0178a641fbb4858c5f1b48e34bdaabe0350a330a1b1149aabd498d0699ff5fb2 AS dependencies
 WORKDIR /src/apps/teamhub
-# Local run tweak (阿壮4060, 2026-11-28): allow GOPROXY override for restricted
-# networks; default keeps upstream behavior.
-ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
-ENV GOPROXY=${GOPROXY}
 COPY apps/teamhub/go.mod apps/teamhub/go.sum ./
 COPY contracts/generated/go/go.mod /src/contracts/generated/go/go.mod
 COPY skills/go.mod /src/skills/go.mod

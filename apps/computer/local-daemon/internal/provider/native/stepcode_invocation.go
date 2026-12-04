@@ -9,7 +9,7 @@ import (
 
 // FirstStepcodeComputerVersion is the first Linger Computer release with a
 // native Stepcode Runtime adapter. It versions the adapter, not Stepcode itself.
-const FirstStepcodeComputerVersion = "0.74.0"
+const FirstStepcodeComputerVersion = "0.75.0"
 
 const (
 	stepcodeProtocol = "step-agent-sdk"
@@ -37,7 +37,7 @@ func StepcodeInvocationWithBundle(program, bundlePath string, env map[string]str
 		out.Leading = []string{bundlePath}
 	}
 	out = out.WithEnvironment(env)
-	out.Env = stepcodeEnvironment(out.Env, "ELECTRON_RUN_AS_NODE", "1")
+	out.Env = envEntries(out.Env, "ELECTRON_RUN_AS_NODE", "1")
 	return out
 }
 
@@ -72,7 +72,7 @@ func StepcodeStartArgs(dir, sessionDir, resumeID, model, effort string) ([]strin
 	if resumeID != "" {
 		args = append(args, "--session", resumeID)
 	}
-	if model != "" {
+	if model != "" && model != "stepcode-default" {
 		args = append(args, "--model", model)
 	}
 	if effort != "" {
@@ -97,18 +97,6 @@ func StepcodeEnvironment(env map[string]string) map[string]string {
 	return out
 }
 
-func stepcodeEnvironment(entries []string, key, value string) []string {
-	out := make([]string, 0, len(entries)+1)
-	for _, entry := range entries {
-		name, _, ok := strings.Cut(entry, "=")
-		if ok && strings.EqualFold(name, key) {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return append(out, key+"="+value)
-}
-
 func validStepcodeSessionID(id string) bool {
 	// UUIDv7 emitted by Stepcode. IDs are opaque selectors, not Linger UUIDs.
 	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' || id[14] != '7' {
@@ -126,14 +114,7 @@ func validStepcodeSessionID(id string) bool {
 }
 
 func stepcodeEnvironmentMap(inv Invocation) map[string]string {
-	out := make(map[string]string, len(inv.Env))
-	for _, entry := range inv.Env {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok && key != "ELECTRON_RUN_AS_NODE" {
-			out[key] = value
-		}
-	}
-	return out
+	return InvocationEnvironment(inv)
 }
 
 func stepcodeInstallationError(executable, bundlePath string) error {

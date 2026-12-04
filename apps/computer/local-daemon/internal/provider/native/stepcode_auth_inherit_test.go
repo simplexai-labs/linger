@@ -45,6 +45,25 @@ func TestStepcodeInheritsOfficialAuthLoginAndConfig(t *testing.T) {
 	}
 }
 
+func TestStepcodeInheritanceUsesUserProfileWhenHomeMissing(t *testing.T) {
+	home := t.TempDir()
+	source := filepath.Join(home, ".stepcode")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "auth.json"), []byte(`{"token":"source"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	if err := stepcodeInheritAuthFiles(map[string]string{"UserProfile": home}, agentDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := privatefs.ReadFile(filepath.Join(agentDir, "auth.json"), 4096)
+	if err != nil || !bytes.Equal(got, []byte(`{"token":"source"}`)) {
+		t.Fatalf("auth = %q, error = %v", got, err)
+	}
+}
+
 func TestStepcodeInheritancePreservesExistingAndRefreshedTargets(t *testing.T) {
 	home := t.TempDir()
 	source := filepath.Join(home, ".stepcode")

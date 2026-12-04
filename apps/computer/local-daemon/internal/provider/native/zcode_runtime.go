@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -81,14 +80,6 @@ func (r *zcodeRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (
 	}
 	env := environmentMap(r.profile.Env)
 	inv := ZCodeInvocation(r.profile.Program, env)
-	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(inv.Program), `.test.exe`) {
-		// The package test binary doubles as the fake server. Production
-		// launchers never take this branch.
-		dir := filepath.Dir(inv.Program)
-		inv.Program = filepath.Base(inv.Program)
-		inv.Leading = []string{filepath.Join(dir, "zcode.cjs"), "app-server", "--stdio", "--surface", "terminal"}
-		inv.Env = zcodeEnvEntries(inv.Env, "PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
 	if spec.RuntimeHome == "" {
 		return nil, errors.New("ZCode requires an isolated Runtime home")
 	}
@@ -112,7 +103,7 @@ func (r *zcodeRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (
 		emittedTools: map[string]zcodeToolProjection{}, tools: map[string]BackgroundTool{},
 		usage: map[string]TokenCount{}, lastUsage: map[string]TokenCount{},
 	}
-	proc.conn.handle = turn.handle
+	proc.conn.setHandle(turn.handle)
 	if err := turn.open(prompt); err != nil {
 		confirmed := proc.stop()
 		cancel()
@@ -255,32 +246,34 @@ type zcodeTurn struct {
 	done    chan struct{}
 	wake    chan struct{}
 
-	mu                 sync.Mutex
-	emitMu             sync.RWMutex
-	eventsClosed       bool
-	sessionID          string
-	workspace          zcodeWorkspace
-	rows               map[int64]zcodeRow
-	emittedText        map[string]int64
-	emittedReasoning   map[string]int64
-	emittedTools       map[string]zcodeToolProjection
-	currentTurnID      string
-	revision           uint64
-	output             strings.Builder
-	textID             string
-	requests           *modelRequestClock
-	tools              map[string]BackgroundTool
-	usage              map[string]TokenCount
-	lastUsage          map[string]TokenCount
-	compactions        int64
-	startedEmitted     bool
-	terminal           bool
-	terminalStatus     string
-	terminalError      string
-	permissionDenied   bool
-	pendingPermissions int
-	sawActivity        bool
-	steerMu            sync.Mutex
+	mu                  sync.Mutex
+	emitMu              sync.RWMutex
+	eventsClosed        bool
+	sessionID           string
+	workspace           zcodeWorkspace
+	rows                map[int64]zcodeRow
+	emittedText         map[string]int64
+	emittedReasoning    map[string]int64
+	emittedTools        map[string]zcodeToolProjection
+	currentTurnID       string
+	revision            uint64
+	output              strings.Builder
+	textID              string
+	requests            *modelRequestClock
+	tools               map[string]BackgroundTool
+	usage               map[string]TokenCount
+	lastUsage           map[string]TokenCount
+	compactions         int64
+	startedEmitted      bool
+	terminal            bool
+	terminalStatus      string
+	terminalError       string
+	permissionDenied    bool
+	pendingPermissions  int
+	permissionResultsMu sync.Mutex
+	permissionResults   map[string]zcodePermissionResult
+	sawActivity         bool
+	steerMu             sync.Mutex
 }
 
 func (t *zcodeTurn) open(prompt string) error {
@@ -346,10 +339,11 @@ func (t *zcodeTurn) open(prompt string) error {
 		if snapshot.Session.SessionID != t.spec.ResumeID {
 			return &zcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed %q, requested %q", ErrSessionNotFound, snapshot.Session.SessionID, t.spec.ResumeID)}
 		}
+		sessionID := snapshot.Session.SessionID
 		t.mu.Lock()
-		t.sessionID = snapshot.Session.SessionID
+		t.sessionID = sessionID
 		t.mu.Unlock()
-		if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": t.sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
+		if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
 			return err
 		}
 		t.mu.Lock()
@@ -365,7 +359,7 @@ func (t *zcodeTurn) open(prompt string) error {
 		if model != nil {
 			resumeInput["modelSelection"] = model
 		}
-		resumed, err := t.command(t.runCtx, "zcode-resume-"+piRandomHex(12), "sendText", resumeInput, &t.sessionID)
+		resumed, err := t.command(t.runCtx, "zcode-resume-"+piRandomHex(12), "sendText", resumeInput, &sessionID)
 		if err != nil {
 			return err
 		}
@@ -392,13 +386,14 @@ func (t *zcodeTurn) open(prompt string) error {
 	if t.spec.ResumeID != "" && response.Result.SessionID != t.spec.ResumeID {
 		return &zcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed %q, requested %q", ErrSessionNotFound, response.Result.SessionID, t.spec.ResumeID)}
 	}
+	sessionID := response.Result.SessionID
 	t.mu.Lock()
-	t.sessionID = response.Result.SessionID
+	t.sessionID = sessionID
 	t.mu.Unlock()
-	if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": t.sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
+	if _, err := t.proc.conn.call(t.runCtx, "session/subscribe", map[string]any{"sessionId": sessionID, "deliveryKind": "desktop-continuous"}); err != nil {
 		return err
 	}
-	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": t.sessionID})
+	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": sessionID})
 	if err != nil {
 		return err
 	}
@@ -414,11 +409,11 @@ func (t *zcodeTurn) open(prompt string) error {
 	if model != nil {
 		input["modelSelection"] = model
 	}
-	started, err := t.command(t.runCtx, "zcode-create-"+piRandomHex(12), "sendText", input, &t.sessionID)
+	started, err := t.command(t.runCtx, "zcode-create-"+piRandomHex(12), "sendText", input, &sessionID)
 	if err != nil {
 		return err
 	}
-	if started.Status != "accepted" || started.Result == nil || started.Result.Type != "inputAccepted" || started.Result.Delivery != "startNow" || started.Result.SessionID != "" && started.Result.SessionID != t.sessionID {
+	if started.Status != "accepted" || started.Result == nil || started.Result.Type != "inputAccepted" || started.Result.Delivery != "startNow" || started.Result.SessionID != "" && started.Result.SessionID != sessionID {
 		return &zcodeCommandFailure{Result: started}
 	}
 	return nil
@@ -469,17 +464,9 @@ func (t *zcodeTurn) drive() {
 			}
 			break
 		}
-		for {
-			t.mu.Lock()
-			pending := t.pendingPermissions
-			t.mu.Unlock()
-			if pending == 0 {
-				break
-			}
-			select {
-			case <-t.runCtx.Done():
-			case <-time.After(time.Millisecond):
-			}
+		if err := t.waitPermissions(t.runCtx); err != nil && outcome.Status == "" {
+			outcome.Status = interruptedStatus(t.runCtx)
+			outcome.Error = "ZCode turn was " + outcome.Status
 		}
 		t.mu.Lock()
 		denied := t.permissionDenied
@@ -499,7 +486,7 @@ func (t *zcodeTurn) drive() {
 				}
 			default:
 				outcome.Status = statusCompleted
-				if strings.TrimSpace(t.output.String()) == "" && !t.sawAnyActivity() {
+				if strings.TrimSpace(t.outputText()) == "" && !t.sawAnyActivity() {
 					outcome.Status = statusFailed
 					outcome.Error = "ZCode ended the turn without a model response"
 				}
@@ -530,7 +517,7 @@ func (t *zcodeTurn) drive() {
 	t.mu.Lock()
 	outcome.SessionID, outcome.TurnID = t.sessionID, t.turnID
 	outcome.Output = t.output.String()
-	outcome.Usage, outcome.LastUsage = t.usage, t.lastUsage
+	outcome.Usage, outcome.LastUsage = cloneTokenCounts(t.usage), cloneTokenCounts(t.lastUsage)
 	if t.compactions > 0 {
 		compactions := t.compactions
 		outcome.CompactionCount = &compactions
@@ -560,9 +547,7 @@ func (t *zcodeTurn) drive() {
 }
 
 func (t *zcodeTurn) sendContinuation(text string) error {
-	t.mu.Lock()
-	sessionID := t.sessionID
-	t.mu.Unlock()
+	sessionID := t.currentSessionID()
 	started, err := t.command(t.runCtx, "zcode-stop-"+piRandomHex(12), "sendText", map[string]any{
 		"text": text, "requestedDelivery": "startNow",
 	}, &sessionID)
@@ -581,6 +566,29 @@ func (t *zcodeTurn) sawAnyActivity() bool {
 	return t.sawActivity
 }
 
+func (t *zcodeTurn) currentSessionID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sessionID
+}
+
+func (t *zcodeTurn) outputText() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.output.String()
+}
+
+func cloneTokenCounts(source map[string]TokenCount) map[string]TokenCount {
+	if source == nil {
+		return nil
+	}
+	cloned := make(map[string]TokenCount, len(source))
+	for model, count := range source {
+		cloned[model] = count
+	}
+	return cloned
+}
+
 func zcodeRuntimePreferences() map[string]any {
 	return map[string]any{
 		"nativeSearchEnhancementsEnabled": false, "toolSearchMode": "off",
@@ -591,6 +599,9 @@ func zcodeRuntimePreferences() map[string]any {
 }
 
 func (t *zcodeTurn) handle(frame zcodeFrame) error {
+	if frame.Method == "interaction/requestPermission" || frame.Method == "interaction/requestUserInput" {
+		return t.handleInteractionRequest(frame)
+	}
 	if len(frame.ID) > 0 {
 		switch frame.Method {
 		case "session/requestRuntimePreferences":
@@ -599,8 +610,6 @@ func (t *zcodeTurn) handle(frame zcodeFrame) error {
 			return t.proc.conn.respond(frame.ID, map[string]any{"language": nil})
 		case "interaction/requestOfficialMcpAuthHeaders", "interaction/requestProviderRuntimeHeaders":
 			return t.proc.conn.respond(frame.ID, map[string]any{"headers": map[string]string{}})
-		case "interaction/requestPermission", "interaction/requestUserInput":
-			return t.handleInteractionRequest(frame)
 		default:
 			return t.proc.conn.respondError(frame.ID, -32601, "method not supported by Linger ZCode adapter")
 		}
@@ -628,10 +637,10 @@ type zcodeEvent struct {
 }
 
 func (t *zcodeTurn) handleEvent(raw json.RawMessage) error {
-	t.profile.Logger.Info("zcode.session_event_debug", "raw", string(raw))
+	sessionID := t.currentSessionID()
 	var single zcodeEvent
 	if json.Unmarshal(raw, &single) == nil && single.Type != "" && single.EventID != "" {
-		if single.SessionID != "" && single.SessionID != t.sessionID {
+		if single.SessionID != "" && single.SessionID != sessionID {
 			return nil
 		}
 		t.applyEvent(single, zcodeObservedAt(single.Timestamp))
@@ -646,7 +655,7 @@ func (t *zcodeTurn) handleEvent(raw json.RawMessage) error {
 	if json.Unmarshal(raw, &envelope) != nil {
 		return errors.New("invalid ZCode session/event envelope")
 	}
-	if envelope.SessionID != "" && envelope.SessionID != t.sessionID {
+	if envelope.SessionID != "" && envelope.SessionID != sessionID {
 		return nil
 	}
 	if len(envelope.Events) == 0 && envelope.Snapshot == nil {
@@ -658,7 +667,7 @@ func (t *zcodeTurn) handleEvent(raw json.RawMessage) error {
 		t.mu.Unlock()
 	}
 	for _, event := range envelope.Events {
-		if event.SessionID != "" && event.SessionID != t.sessionID {
+		if event.SessionID != "" && event.SessionID != sessionID {
 			continue
 		}
 		t.applyEvent(event, zcodeObservedAt(event.Timestamp))
@@ -671,7 +680,7 @@ func (t *zcodeTurn) handleConversationFrame(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return errors.New("invalid ZCode conversation frame")
 	}
-	wantTopic := "conversation/" + t.sessionID
+	wantTopic := "conversation/" + t.currentSessionID()
 	if frame.Topic != wantTopic {
 		return nil
 	}
@@ -770,10 +779,11 @@ func (t *zcodeTurn) applyEvent(event zcodeEvent, observed time.Time) {
 		if emitStarted {
 			t.startedEmitted = true
 		}
+		sessionID := t.sessionID
 		t.mu.Unlock()
 		if emitStarted {
 			reused := false
-			t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: t.sessionID, ProcessReused: &reused, SentAt: observed})
+			t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: sessionID, ProcessReused: &reused, SentAt: observed})
 		}
 	case "message.upserted", "part.upserted", "part.started":
 		t.applyMessageEvent(event, observed)
@@ -867,9 +877,12 @@ func (t *zcodeTurn) applyEvent(event zcodeEvent, observed time.Time) {
 			usage := TokenCount{
 				Input:  max(metrics.InputTokens-metrics.CacheReadTokens-metrics.CacheWriteTokens, 0),
 				Output: metrics.OutputTokens, CacheRead: metrics.CacheReadTokens, CacheWrite: metrics.CacheWriteTokens,
+				Reasoning: metrics.ReasoningTokens,
 			}
 			t.mu.Lock()
-			t.usage["zcode"] = usage
+			total := t.usage["zcode"]
+			addTokenCount(&total, usage)
+			t.usage["zcode"] = total
 			t.lastUsage["zcode"] = usage
 			t.mu.Unlock()
 		}
@@ -977,16 +990,18 @@ func (t *zcodeTurn) appendText(text, messageID string, observed time.Time) {
 	if key == "" {
 		key = t.sessionID
 	}
+	id := t.textID
 	if len([]rune(text)) > 0 {
-		if t.textID == "" {
-			t.textID = "zcode-text-" + piRandomHex(12)
+		if id == "" {
+			id = "zcode-text-" + piRandomHex(12)
+			t.textID = id
 		}
 		t.output.WriteString(text)
 		t.sawActivity = true
 		t.emittedText[key] += int64(len(text))
 	}
 	t.mu.Unlock()
-	t.emit(Event{Kind: EventText, ObservedAt: observed, ID: t.textID, ModelMessageID: messageID, Body: text})
+	t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, ModelMessageID: messageID, Body: text})
 }
 
 func (t *zcodeTurn) appendReasoning(text, messageID string, observed time.Time) {
@@ -1121,14 +1136,18 @@ func (t *zcodeTurn) emitStarted() {
 		return
 	}
 	t.startedEmitted = true
+	sessionID := t.sessionID
 	t.mu.Unlock()
 	reused := false
-	t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: t.sessionID, ProcessReused: &reused, SentAt: time.Now()})
+	t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.nativeTurnID(), SessionID: sessionID, ProcessReused: &reused, SentAt: time.Now()})
 }
 
 func (t *zcodeTurn) emit(event Event) {
 	t.emitMu.RLock()
 	defer t.emitMu.RUnlock()
+	if t.eventsClosed || t.runCtx.Err() != nil {
+		return
+	}
 	select {
 	case t.events <- event:
 	case <-t.runCtx.Done():
@@ -1136,28 +1155,33 @@ func (t *zcodeTurn) emit(event Event) {
 }
 
 func (t *zcodeTurn) finish(outcome Outcome) {
-	t.mu.Lock()
+	t.cancel()
+	t.emitMu.Lock()
 	if t.eventsClosed {
-		t.mu.Unlock()
+		t.emitMu.Unlock()
 		return
 	}
 	t.eventsClosed = true
 	close(t.done)
-	t.cancel()
-	t.mu.Unlock()
-	t.emitMu.Lock()
 	close(t.events)
 	t.emitMu.Unlock()
 	t.outcome <- outcome
 	close(t.outcome)
 }
 
+func (t *zcodeTurn) isClosed() bool {
+	t.emitMu.RLock()
+	defer t.emitMu.RUnlock()
+	return t.eventsClosed
+}
+
 func (t *zcodeTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, error) {
 	t.steerMu.Lock()
 	defer t.steerMu.Unlock()
+	closed := t.isClosed()
 	t.mu.Lock()
 	actual := t.currentTurnID
-	ended := t.eventsClosed || t.terminal
+	ended := closed || t.terminal
 	revision := t.revision
 	sessionID := t.sessionID
 	t.mu.Unlock()
@@ -1184,7 +1208,8 @@ func (t *zcodeTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, 
 
 func (t *zcodeTurn) syncPermissions(observed time.Time) {
 	defer t.permissionMuUnlock()
-	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": t.sessionID})
+	sessionID := t.currentSessionID()
+	raw, err := t.proc.conn.call(t.runCtx, "session/read", map[string]any{"sessionId": sessionID})
 	if err != nil {
 		return
 	}
@@ -1205,10 +1230,21 @@ func (t *zcodeTurn) handleInteractionRequest(frame zcodeFrame) error {
 	if frame.Method == "interaction/requestPermission" {
 		var request zcodePermission
 		if err := json.Unmarshal(frame.Params, &request); err != nil {
-			return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode permission request")
+			if len(frame.ID) > 0 {
+				return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode permission request")
+			}
+			t.markPermissionFailure("invalid ZCode permission request")
+			return nil
 		}
 		if request.InteractionID == "" {
 			request.InteractionID = request.RequestID
+		}
+		if request.InteractionID == "" {
+			if len(frame.ID) > 0 {
+				return t.proc.conn.respondError(frame.ID, -32602, "ZCode permission request has no interaction id")
+			}
+			t.markPermissionFailure("ZCode permission request has no interaction id")
+			return nil
 		}
 		t.permissionMuLock()
 		go func() {
@@ -1219,31 +1255,70 @@ func (t *zcodeTurn) handleInteractionRequest(frame zcodeFrame) error {
 	}
 	var request struct {
 		InteractionID string `json:"interactionId"`
+		RequestID     string `json:"requestId"`
 		Prompt        string `json:"prompt"`
 		FreeText      bool   `json:"freeText"`
 	}
 	if err := json.Unmarshal(frame.Params, &request); err != nil {
-		return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode interaction request")
+		if len(frame.ID) > 0 {
+			return t.proc.conn.respondError(frame.ID, -32602, "invalid ZCode interaction request")
+		}
+		return nil
+	}
+	if request.InteractionID == "" {
+		request.InteractionID = request.RequestID
+	}
+	if request.InteractionID == "" {
+		if len(frame.ID) > 0 {
+			return t.proc.conn.respondError(frame.ID, -32602, "ZCode interaction request has no interaction id")
+		}
+		return nil
 	}
 	if t.spec.HumanInteraction == nil {
-		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+		t.permissionMuLock()
+		go func() {
+			defer t.permissionMuUnlock()
+			_ = t.declineUserInput(frame.ID, request.InteractionID)
+		}()
+		return nil
 	}
+	t.permissionMuLock()
+	go t.handleUserInput(frame.ID, request.InteractionID, request.Prompt, request.FreeText)
+	return nil
+}
+
+func (t *zcodeTurn) handleUserInput(frameID json.RawMessage, interactionID, prompt string, freeText bool) {
+	defer t.permissionMuUnlock()
 	responseCh := make(chan json.RawMessage, 1)
-	err := t.spec.HumanInteraction.Request(request.InteractionID, map[string]any{
-		"interaction_id": request.InteractionID, "prompt": request.Prompt, "free_text": request.FreeText,
+	err := t.spec.HumanInteraction.Request(interactionID, map[string]any{
+		"interaction_id": interactionID, "prompt": prompt, "free_text": freeText,
 	}, func(response json.RawMessage) error {
 		responseCh <- response
 		return nil
 	})
 	if err != nil {
-		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+		_ = t.declineUserInput(frameID, interactionID)
+		return
 	}
 	select {
 	case response := <-responseCh:
-		return t.proc.conn.respond(frame.ID, response)
+		if len(frameID) > 0 {
+			_ = t.proc.conn.respond(frameID, response)
+		} else {
+			_ = t.sendInteractionAnswer(interactionID, response)
+		}
 	case <-t.runCtx.Done():
-		return t.proc.conn.respond(frame.ID, map[string]any{"action": "decline"})
+		t.spec.HumanInteraction.Forget(interactionID)
+		_ = t.declineUserInput(frameID, interactionID)
 	}
+}
+
+func (t *zcodeTurn) declineUserInput(frameID json.RawMessage, interactionID string) error {
+	answer := map[string]any{"action": "decline"}
+	if len(frameID) > 0 {
+		return t.proc.conn.respond(frameID, answer)
+	}
+	return t.sendInteractionAnswer(interactionID, answer)
 }
 
 func (t *zcodeTurn) resolvePermission(request zcodePermission, observed time.Time) {
@@ -1253,54 +1328,135 @@ func (t *zcodeTurn) resolvePermission(request zcodePermission, observed time.Tim
 	if request.InteractionID == "" {
 		return
 	}
-	t.resolvePermissionRequest(json.RawMessage(request.InteractionID), request)
+	t.resolvePermissionRequest(nil, request)
 }
 
-func (t *zcodeTurn) resolvePermissionRequest(_ json.RawMessage, request zcodePermission) {
+type zcodePermissionResult struct {
+	Allow    bool
+	OptionID string
+}
+
+func (t *zcodeTurn) cachedPermissionResult(interactionID string) (zcodePermissionResult, bool) {
+	t.permissionResultsMu.Lock()
+	defer t.permissionResultsMu.Unlock()
+	result, ok := t.permissionResults[interactionID]
+	return result, ok
+}
+
+func (t *zcodeTurn) rememberPermissionResult(interactionID string, result zcodePermissionResult) {
+	t.permissionResultsMu.Lock()
+	defer t.permissionResultsMu.Unlock()
+	if t.permissionResults == nil {
+		t.permissionResults = make(map[string]zcodePermissionResult)
+	}
+	t.permissionResults[interactionID] = result
+}
+
+func (t *zcodeTurn) forgetPermissionResult(interactionID string) {
+	t.permissionResultsMu.Lock()
+	defer t.permissionResultsMu.Unlock()
+	delete(t.permissionResults, interactionID)
+}
+
+func (t *zcodeTurn) resolvePermissionRequest(frameID json.RawMessage, request zcodePermission) {
+	if request.InteractionID == "" {
+		request.InteractionID = request.RequestID
+	}
+	if request.InteractionID == "" {
+		return
+	}
+	if result, ok := t.cachedPermissionResult(request.InteractionID); ok {
+		if len(frameID) > 0 {
+			_ = t.respondPermissionFrame(frameID, result)
+		}
+		return
+	}
 	input := redact.InputMap(request.Input)
-	encoded, _ := json.Marshal(input)
 	allow := false
 	if reviewer := t.spec.PermissionReviewer; reviewer != nil {
-		tool, command := zcodePermissionTool(request.ToolName, input)
-		verdict := reviewer.Review(t.runCtx, permission.Request{Action: permission.Action{
-			Runtime: "zcode", Surface: permission.Surface(tool, command), Tool: tool,
-			Command: command, Input: string(encoded),
-		}})
+		tool, _ := zcodePermissionTool(request.ToolName, input)
+		review := toolReview("zcode", request.ToolName, tool == "Bash" || tool == "PowerShell", input, t.spec.Dir)
+		verdict := reviewer.Review(t.runCtx, review)
 		allow = verdict.Decision == permission.Allow
 	}
-	if !allow {
-		t.mu.Lock()
-		t.permissionDenied = true
-		t.mu.Unlock()
-	}
 	optionID := ""
-	for _, option := range request.Options {
-		kind := strings.ToLower(option.Kind)
-		if allow && (kind == "allowonce" || kind == "allow_once" || kind == "allow") {
-			optionID = option.OptionID
-			break
+	if allow {
+		for _, option := range request.Options {
+			kind := strings.ToLower(option.Kind)
+			if kind == "allowonce" || kind == "allow_once" || kind == "allow" {
+				optionID = option.OptionID
+				break
+			}
 		}
-		if !allow && (kind == "deny" || kind == "reject" || kind == "rejectonce" || kind == "reject_once") {
-			optionID = option.OptionID
-			break
+		if optionID == "" {
+			allow = false
 		}
 	}
-	commandID := "zcode-permission-" + piRandomHex(12)
-	payload := map[string]any{"interactionId": request.InteractionID, "answer": map[string]any{"optionId": optionID}}
 	if !allow {
-		payload["answer"] = map[string]any{"action": "decline"}
+		t.markPermissionFailure("ZCode tool permission was denied")
 	}
-	sessionID := t.sessionID
-	resolved, err := t.command(t.runCtx, commandID, "resolveInteraction", payload, &sessionID)
-	if err != nil || resolved.Status != "accepted" {
-		t.mu.Lock()
-		t.permissionDenied = true
-		if err != nil {
-			t.terminalError = "ZCode permission resolution failed: " + err.Error()
-		} else {
-			t.terminalError = "ZCode permission resolution was not accepted"
+	result := zcodePermissionResult{Allow: allow, OptionID: optionID}
+	t.rememberPermissionResult(request.InteractionID, result)
+	var err error
+	if len(frameID) > 0 {
+		err = t.respondPermissionFrame(frameID, result)
+	} else {
+		answer := map[string]any{"optionId": optionID}
+		if !allow {
+			answer = map[string]any{"action": "decline"}
 		}
+		err = t.sendInteractionAnswer(request.InteractionID, answer)
+	}
+	if err != nil {
+		t.forgetPermissionResult(request.InteractionID)
+		t.markPermissionFailure("ZCode permission resolution failed: " + sanitizeDiagnostic(err.Error()))
+	}
+}
+
+func (t *zcodeTurn) respondPermissionFrame(frameID json.RawMessage, result zcodePermissionResult) error {
+	answer := map[string]any{"decision": "deny", "reason": "Linger did not allow this tool call"}
+	if result.Allow {
+		answer = map[string]any{"decision": "allow"}
+	}
+	return t.proc.conn.respond(frameID, answer)
+}
+
+func (t *zcodeTurn) sendInteractionAnswer(interactionID string, answer any) error {
+	sessionID := t.currentSessionID()
+	resolved, err := t.command(t.runCtx, "zcode-permission-"+piRandomHex(12), "resolveInteraction", map[string]any{
+		"interactionId": interactionID, "answer": answer,
+	}, &sessionID)
+	if err != nil {
+		return err
+	}
+	if resolved.Status != "accepted" {
+		return errors.New("ZCode permission resolution was not accepted")
+	}
+	return nil
+}
+
+func (t *zcodeTurn) markPermissionFailure(message string) {
+	t.mu.Lock()
+	t.permissionDenied = true
+	t.terminalError = message
+	t.mu.Unlock()
+}
+
+func (t *zcodeTurn) waitPermissions(ctx context.Context) error {
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		t.mu.Lock()
+		pending := t.pendingPermissions
 		t.mu.Unlock()
+		if pending == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 

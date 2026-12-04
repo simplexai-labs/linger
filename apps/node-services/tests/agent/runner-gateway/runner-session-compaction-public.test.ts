@@ -359,11 +359,11 @@ describe("RunnerGateway session compaction", () => {
         ).toBe(true);
         expect(
           current.gateway.supportsSessionCompaction("runner-local", "dsh"),
-        ).toBe(true);
+        ).toBe(false);
         expect(
           current.gateway.supportsSessionCompaction("runner-local", "claude"),
         ).toBe(false);
-        for (const runtimeType of ["pi", "antigravity", "dsh"] as const) {
+        for (const runtimeType of ["pi", "antigravity"] as const) {
           const sentBefore = current.peer.sent.length;
           const pending = current.gateway.compactParkedSession(target, {
             runtimeType,

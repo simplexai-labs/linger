@@ -1889,12 +1889,7 @@ describe("RemoteCodexProvider session compaction", () => {
         { signal: signal() },
       ),
     ).resolves.toEqual({ status: "nothing_to_compact" });
-    await expect(
-      createProvider(dispatcher, "dsh").compactSession!(
-        { provider: "dsh", sessionId: "s-dsh", lingerMaterialized: false },
-        { signal: signal() },
-      ),
-    ).resolves.toEqual({ status: "nothing_to_compact" });
+    expect(createProvider(dispatcher, "dsh").compactSession).toBeUndefined();
     expect(dispatcher.compactions).toEqual([]);
   });
 
@@ -1915,7 +1910,7 @@ describe("RemoteCodexProvider session compaction", () => {
     expect(dispatcher.compactions).toHaveLength(1);
   });
 
-  it("offers compaction for Codex, Claude, Pi, Antigravity, and DSH on a Gateway that supports it", async () => {
+  it("offers compaction for Codex, Claude, Pi, and Antigravity on a Gateway that supports it", async () => {
     const dispatcher = new CompactingDispatcher();
     dispatcher.outcome = { outcome: "compacted", pre_tokens: 32_100 };
     const piProvider = createProvider(dispatcher, "pi");
@@ -1939,17 +1934,11 @@ describe("RemoteCodexProvider session compaction", () => {
       ),
     ).resolves.toEqual({ status: "compacted", preTokens: 12_345 });
     const dshProvider = createProvider(dispatcher, "dsh");
-    expect(dshProvider.compactSession).toBeTypeOf("function");
-    await expect(
-      dshProvider.compactSession!(
-        {
-          provider: "dsh",
-          sessionId: "dsh-session-1",
-          lingerMaterialized: true,
-        },
-        { instructions: "Keep task ids", signal: signal() },
-      ),
-    ).resolves.toEqual({ status: "compacted", preTokens: 12_345 });
+    expect(dshProvider.compactSession).toBeUndefined();
+    expect(createProvider(dispatcher, "zcode").compactSession).toBeUndefined();
+    expect(
+      createProvider(dispatcher, "stepcode").compactSession,
+    ).toBeUndefined();
 
     expect(dispatcher.compactions).toEqual([
       {
@@ -1973,19 +1962,6 @@ describe("RemoteCodexProvider session compaction", () => {
         },
         options: {
           runtimeType: "antigravity",
-          fallbackModel: "gpt-local",
-          instructions: "Keep task ids",
-          signal: expect.any(AbortSignal),
-        },
-      },
-      {
-        target: {
-          runnerId: "runner-local",
-          agentId: "agent-reviewer",
-          executionContextKey: contextScope.executionContextKey,
-        },
-        options: {
-          runtimeType: "dsh",
           fallbackModel: "gpt-local",
           instructions: "Keep task ids",
           signal: expect.any(AbortSignal),
@@ -2298,7 +2274,14 @@ describe("RemoteCodexProvider session compaction", () => {
 
 const createProvider = (
   dispatcher: RunnerOperationDispatcher,
-  runtimeType: "codex" | "claude" | "pi" | "antigravity" | "dsh" = "codex",
+  runtimeType:
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "dsh"
+    | "zcode"
+    | "stepcode" = "codex",
 ) =>
   new RemoteCodexProvider({
     dispatcher,

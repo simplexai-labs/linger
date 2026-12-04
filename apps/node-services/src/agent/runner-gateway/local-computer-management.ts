@@ -126,9 +126,6 @@ export const FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION = "0.65.0";
 // Computers on 0.65.0 and earlier reject `"antigravity"` and close the connection.
 export const FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION = "0.66.0";
 
-// The first release that decodes `"dsh"` in `SessionCompact.runtime_type`.
-export const FIRST_DSH_SESSION_COMPACTION_COMPUTER_VERSION = "0.75.0";
-
 // The first release that serves Antigravity native transcript history.
 export const FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION = "0.67.0";
 

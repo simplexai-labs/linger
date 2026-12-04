@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,22 +22,29 @@ func TestCurrentImageLoadPolicyQuery(t *testing.T) {
 	}
 }
 
-func TestClearPreferSystem32ImagesPreservesOtherBits(t *testing.T) {
-	const prefer = uint32(0x4)
+func TestImageLoadCreationPolicyMapsMitigations(t *testing.T) {
 	cases := []struct {
 		name  string
 		input uint32
-		want  uint32
+		want  uint64
 	}{
-		{name: "only prefer", input: prefer, want: 0},
-		{name: "prefer with other mitigations", input: prefer | 0x1 | 0x10 | 0x100, want: 0x1 | 0x10 | 0x100},
-		{name: "already clear", input: 0x1 | 0x10, want: 0x1 | 0x10},
-		{name: "all bits", input: ^uint32(0), want: ^uint32(prefer)},
+		{name: "empty", input: 0, want: imageLoadPreferSystem32AlwaysOff},
+		{name: "prefer system32 is disabled", input: preferSystem32Images, want: imageLoadPreferSystem32AlwaysOff},
+		{name: "no remote", input: noRemoteImages, want: imageLoadNoRemoteAlwaysOn | imageLoadPreferSystem32AlwaysOff},
+		{name: "no low label", input: noLowMandatoryLabelImages, want: imageLoadNoLowLabelAlwaysOn | imageLoadPreferSystem32AlwaysOff},
+		{name: "audit no remote", input: auditNoRemoteImages, want: imageLoadNoRemoteAlwaysOff | imageLoadPreferSystem32AlwaysOff},
+		{name: "audit no low label", input: auditNoLowMandatoryLabelImages, want: imageLoadNoLowLabelAlwaysOff | imageLoadPreferSystem32AlwaysOff},
+		{
+			name:  "all image load mitigations",
+			input: noRemoteImages | noLowMandatoryLabelImages | preferSystem32Images | auditNoRemoteImages | auditNoLowMandatoryLabelImages,
+			want: imageLoadNoRemoteAlwaysOn | imageLoadNoLowLabelAlwaysOn | imageLoadNoRemoteAlwaysOff |
+				imageLoadNoLowLabelAlwaysOff | imageLoadPreferSystem32AlwaysOff,
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := clearPreferSystem32Images(testCase.input); got != testCase.want {
-				t.Fatalf("clearPreferSystem32Images(%#x) = %#x, want %#x", testCase.input, got, testCase.want)
+			if got := imageLoadCreationPolicy(testCase.input); got != testCase.want {
+				t.Fatalf("imageLoadCreationPolicy(%#x) = %#x, want %#x", testCase.input, got, testCase.want)
 			}
 		})
 	}
@@ -130,9 +138,6 @@ func TestLauncherStartsExplicitExecutableAndPowerShell(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			args := append([]string{"-test.run=TestLauncherHelperProcess", "--"}, testCase.args...)
-			if testCase.name == "explicit DSH executable" {
-				args = append([]string{"-test.run=TestLauncherTargetHelperProcess"}, testCase.args...)
-			}
 			cmd := exec.Command(os.Args[0], args...)
 			cmd.Env = append(os.Environ(), launcherHelperEnv+"=1")
 			output, err := cmd.CombinedOutput()
@@ -146,9 +151,49 @@ func TestLauncherStartsExplicitExecutableAndPowerShell(t *testing.T) {
 	}
 }
 
+func TestLauncherAppliesImageLoadMitigationPolicy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Windows mitigation integration test in short mode")
+	}
+	parentPolicy, err := currentImageLoadPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := parentPolicy &^ preferSystem32Images
+	cmd := exec.Command(os.Args[0],
+		"-test.run=TestLauncherHelperProcess", "--",
+		os.Args[0], "-test.run=TestLauncherTargetHelperProcess", "--")
+	cmd.Env = append(os.Environ(),
+		launcherHelperEnv+"=1",
+		launcherExpectedPolicyEnv+"="+strconv.FormatUint(uint64(expected), 10))
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("launcher failed: %v\n%s", err, output)
+	}
+	if got := strings.TrimSpace(string(output)); got != "LINGER_DSH_LAUNCHER_OK" {
+		t.Fatalf("output = %q, want marker", got)
+	}
+}
+
 func TestLauncherTargetHelperProcess(t *testing.T) {
 	if os.Getenv(launcherHelperEnv) != "1" {
 		return
+	}
+	if raw := os.Getenv(launcherExpectedPolicyEnv); raw != "" {
+		expected, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "invalid expected mitigation policy")
+			os.Exit(4)
+		}
+		actual, err := currentImageLoadPolicy()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(4)
+		}
+		if uint64(actual) != expected {
+			fmt.Fprintf(os.Stderr, "image load policy = %#x, want %#x\n", actual, expected)
+			os.Exit(4)
+		}
 	}
 	for _, arg := range os.Args {
 		if arg == "--" {
@@ -210,7 +255,10 @@ func TestLauncherReportsMissingExecutable(t *testing.T) {
 	}
 }
 
-const launcherHelperEnv = "LINGER_DSH_LAUNCHER_TEST_HELPER"
+const (
+	launcherHelperEnv         = "LINGER_DSH_LAUNCHER_TEST_HELPER"
+	launcherExpectedPolicyEnv = "LINGER_DSH_LAUNCHER_EXPECTED_POLICY"
+)
 
 func TestLauncherHelperProcess(t *testing.T) {
 	if os.Getenv(launcherHelperEnv) != "1" {

@@ -95,6 +95,35 @@ func TestZCodeCommandResponseRejectsMismatchedDirectIdentity(t *testing.T) {
 	}
 }
 
+func TestZCodeConnHandlerCanBeSetWhileServing(t *testing.T) {
+	reader, writer := io.Pipe()
+	conn := newZCodeConn(io.Discard, nil)
+	served := make(chan struct{})
+	go func() {
+		conn.serve(reader)
+		close(served)
+	}()
+	handled := make(chan struct{}, 1)
+	conn.setHandle(func(zcodeFrame) error {
+		handled <- struct{}{}
+		return nil
+	})
+	if _, err := io.WriteString(writer, "{\"method\":\"session/event\",\"params\":{}}\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("frame handler was not called")
+	}
+	_ = writer.Close()
+	select {
+	case <-served:
+	case <-time.After(time.Second):
+		t.Fatal("protocol reader did not stop")
+	}
+}
+
 func TestZCodeConnRoutesStringIDResponse(t *testing.T) {
 	reader, writer := io.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

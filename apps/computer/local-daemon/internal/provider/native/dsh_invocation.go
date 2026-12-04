@@ -11,7 +11,7 @@ import (
 // FirstDSHComputerVersion is the first Linger Computer release with a native
 // DeepSeek Harness Runtime adapter. It versions the adapter, not the external
 // DSH CLI, whose compatibility is established by ACP capability probing.
-const FirstDSHComputerVersion = "0.72.0"
+const FirstDSHComputerVersion = "0.75.0"
 
 // DSHInvocation builds the command used by every DSH surface. The Desktop
 // carrier is an Electron executable, so Windows launches it in Node mode

@@ -1517,10 +1517,10 @@ async function runModelChain<T>(
     );
     const resolved = resolveTarget(state.options.gateway, placement);
     const { runtimeType } = resolved;
-    if (runtimeType === "stepcode") {
+    if (runtimeType === "stepcode" || runtimeType === "zcode") {
       throw new ModelCallError(
         "runtime_unavailable",
-        "Stepcode does not support background model calls. Use an interactive Agent Run instead.",
+        `${runtimeType} does not support background model calls. Use an interactive Agent Run instead.`,
         { runtimeOutcome: "unsupported" },
       );
     }

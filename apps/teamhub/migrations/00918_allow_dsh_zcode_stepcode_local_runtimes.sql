@@ -1,5 +1,5 @@
 -- +goose Up
--- An Agent may run on a Computer's ZCode V4 NDJSON Runtime.
+-- An Agent may run on a Computer's DSH, ZCode, or Stepcode Runtime.
 ALTER TABLE agent_registrations DROP CONSTRAINT agent_registrations_placement_check;
 ALTER TABLE agent_registrations ADD CONSTRAINT agent_registrations_placement_check CHECK (
     status = 'revoked'
@@ -18,14 +18,14 @@ ALTER TABLE agent_registrations ADD CONSTRAINT agent_registrations_placement_che
 -- +goose StatementBegin
 DO $$
 DECLARE
-    zcode_registrations bigint;
+    added_runtime_registrations bigint;
 BEGIN
-    SELECT count(*) INTO zcode_registrations
+    SELECT count(*) INTO added_runtime_registrations
     FROM agent_registrations
-    WHERE local_runtime_type = 'zcode';
+    WHERE local_runtime_type IN ('dsh', 'zcode', 'stepcode');
 
-    IF zcode_registrations > 0 THEN
-        RAISE EXCEPTION 'cannot remove the zcode local runtime while % Agent registration(s) still use it', zcode_registrations;
+    IF added_runtime_registrations > 0 THEN
+        RAISE EXCEPTION 'cannot remove the added local runtimes while % Agent registration(s) still use them', added_runtime_registrations;
     END IF;
 END;
 $$;
@@ -37,7 +37,7 @@ ALTER TABLE agent_registrations ADD CONSTRAINT agent_registrations_placement_che
         computer_id IS NOT NULL
         AND computer_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
         AND local_runtime_type IS NOT NULL
-        AND local_runtime_type = ANY (ARRAY['codex', 'claude', 'pi', 'antigravity', 'dsh', 'stepcode'])
+        AND local_runtime_type = ANY (ARRAY['codex', 'claude', 'pi', 'antigravity'])
         AND workspace_grant_id IS NOT NULL
         AND workspace_grant_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
     )

@@ -142,6 +142,7 @@ type stepcodeMessage struct {
 	Text            string          `json:"text"`
 	MessageText     string          `json:"messageText"`
 	Status          string          `json:"status"`
+	ErrorCode       string          `json:"errorCode"`
 	Detail          string          `json:"detail"`
 	IsError         bool            `json:"is_error"`
 	Result          string          `json:"result"`
@@ -217,6 +218,9 @@ type stepcodeTurn struct {
 	done             chan struct{}
 	queryDone        chan Outcome
 	queryReady       chan struct{}
+	queryStarting    bool
+	queryReplaying   bool
+	pendingEvents    []stepcodeFrame
 	queryID          string
 	sessionID        string
 	started          bool
@@ -237,6 +241,7 @@ type stepcodeTurn struct {
 	permissionDenied bool
 	mu               sync.Mutex
 	emitMu           sync.RWMutex
+	eventsClosed     bool
 	finishOnce       sync.Once
 }
 
@@ -246,6 +251,10 @@ func (t *stepcodeTurn) startQuery(prompt string) error {
 	t.queryReady = ready
 	t.queryDone = make(chan Outcome, 1)
 	t.queryID = ""
+	t.started = false
+	t.queryStarting = true
+	t.queryReplaying = false
+	t.pendingEvents = nil
 	t.seenResult = false
 	t.terminal = nil
 	t.streamText.Reset()
@@ -254,7 +263,15 @@ func (t *stepcodeTurn) startQuery(prompt string) error {
 	t.streamMessageID = ""
 	t.streamTextID = ""
 	t.mu.Unlock()
-	defer close(ready)
+	fail := func(err error) error {
+		t.mu.Lock()
+		t.queryStarting = false
+		t.queryReplaying = false
+		t.pendingEvents = nil
+		close(ready)
+		t.mu.Unlock()
+		return err
+	}
 	options := map[string]any{"includePartialMessages": true}
 	if t.spec.PermissionReviewer != nil {
 		options["permissionMode"] = "default"
@@ -271,22 +288,25 @@ func (t *stepcodeTurn) startQuery(prompt string) error {
 	})
 	if err != nil {
 		if t.spec.ResumeID != "" {
-			return &StepcodeStartError{Code: "session_not_found", Err: errors.Join(ErrSessionNotFound, err)}
+			return fail(&StepcodeStartError{Code: "session_not_found", Err: errors.Join(ErrSessionNotFound, err)})
 		}
-		if stepcodeAuthenticationError(err) {
-			return &StepcodeStartError{Code: "authentication_required", Err: err}
+		if stepcodeStructuredAuthenticationError(err) {
+			return fail(&StepcodeStartError{Code: "authentication_required", Err: err})
 		}
-		return fmt.Errorf("Stepcode query.start failed: %w", err)
+		return fail(fmt.Errorf("Stepcode query.start failed: %w", err))
 	}
 	var response stepcodeQueryResponse
 	if err := json.Unmarshal(raw, &response); err != nil || response.QueryID == "" || response.SessionID == "" {
-		return errors.New("Stepcode query.start returned no query/session id")
+		return fail(errors.New("Stepcode query.start returned no query/session id"))
 	}
 	if t.spec.ResumeRequired && response.SessionID != t.spec.ResumeID {
-		return &StepcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed session %q, requested %q", ErrSessionNotFound, response.SessionID, t.spec.ResumeID)}
+		return fail(&StepcodeStartError{Code: "session_not_found", Err: fmt.Errorf("%w: resumed session %q, requested %q", ErrSessionNotFound, response.SessionID, t.spec.ResumeID)})
 	}
 	t.mu.Lock()
 	t.queryID, t.sessionID, t.started = response.QueryID, response.SessionID, true
+	t.queryStarting = false
+	t.queryReplaying = true
+	close(ready)
 	t.mu.Unlock()
 	return nil
 }
@@ -321,7 +341,8 @@ func (t *stepcodeTurn) drive() {
 	}
 	outcome.TurnID = t.turnID
 	outcome.ElapsedMs = time.Since(t.startedAt).Milliseconds()
-	if status := interruptedStatus(t.runCtx); status != "" && outcome.Status != statusCompleted && !t.sawTerminalSuccess() {
+	terminalSuccess := t.sawTerminalSuccess()
+	if status := interruptedStatus(t.runCtx); status != "" && outcome.Status != statusCompleted && !terminalSuccess {
 		outcome.Status, outcome.FailureCode, outcome.Diagnostics = status, "", RuntimeFailureDiagnostics{}
 		if outcome.Error == "" {
 			outcome.Error = "Stepcode turn was " + status
@@ -332,12 +353,15 @@ func (t *stepcodeTurn) drive() {
 	if outcome.Output == "" {
 		outcome.Output = t.output.String()
 	}
-	usage, lastUsage := t.usage, t.lastUsage
+	outcome.Usage, outcome.LastUsage = cloneTokenCounts(t.usage), cloneTokenCounts(t.lastUsage)
 	denied := t.permissionDenied
 	t.mu.Unlock()
-	outcome.Usage, outcome.LastUsage = usage, lastUsage
 	if denied && outcome.Status == statusCompleted {
 		outcome.Status, outcome.Error = statusFailed, "Stepcode tool permission was denied"
+	}
+	if outcome.Status == statusFailed && outcome.Error == "Stepcode exited before the turn finished" && terminalSuccess && !denied {
+		outcome.Status = statusCompleted
+		outcome.Error = ""
 	}
 	confirmed := t.proc.stop()
 	outcome.ExitConfirmed = confirmed
@@ -351,15 +375,6 @@ func (t *stepcodeTurn) drive() {
 			outcome.PublicDetail = outcome.Error
 		}
 	}
-	if outcome.Status == statusFailed && outcome.Error == "Stepcode exited before the turn finished" {
-		t.mu.Lock()
-		sawResult := t.seenResult
-		t.mu.Unlock()
-		if sawResult {
-			outcome.Status = statusCompleted
-			outcome.Error = ""
-		}
-	}
 	t.finish(outcome)
 }
 
@@ -371,6 +386,12 @@ func (t *stepcodeTurn) sawTerminalSuccess() bool {
 
 func (t *stepcodeTurn) exchange(ctx context.Context) Outcome {
 	t.requests.begin("", t.startedAt)
+	if err := t.drainPendingEvents(); err != nil {
+		return Outcome{Status: statusFailed, Error: "Stepcode event replay failed: " + sanitizeDiagnostic(err.Error())}
+	}
+	t.mu.Lock()
+	queryDone := t.queryDone
+	t.mu.Unlock()
 	for {
 		select {
 		case <-ctx.Done():
@@ -382,7 +403,7 @@ func (t *stepcodeTurn) exchange(ctx context.Context) Outcome {
 				return Outcome{Status: interruptedStatus(ctx), Error: "Stepcode query interrupt could not be sent: " + sanitizeDiagnostic(interruptErr.Error())}
 			}
 			select {
-			case outcome := <-t.queryDone:
+			case outcome := <-queryDone:
 				outcome.Status = interruptedStatus(ctx)
 				if outcome.Error == "" || outcome.Status == statusCompleted {
 					outcome.Error = "Stepcode query was " + outcome.Status
@@ -391,11 +412,11 @@ func (t *stepcodeTurn) exchange(ctx context.Context) Outcome {
 			case <-time.After(5 * time.Second):
 				return Outcome{Status: interruptedStatus(ctx), Error: "Stepcode did not confirm query interruption"}
 			}
-		case outcome := <-t.queryDone:
+		case outcome := <-queryDone:
 			return outcome
 		case <-t.proc.conn.closed:
 			select {
-			case outcome := <-t.queryDone:
+			case outcome := <-queryDone:
 				return outcome
 			default:
 			}
@@ -404,23 +425,79 @@ func (t *stepcodeTurn) exchange(ctx context.Context) Outcome {
 	}
 }
 
-func (t *stepcodeTurn) handleFrame(frame stepcodeFrame) (json.RawMessage, error) {
-	// The SDK may emit query.message immediately after the query.start reply.
-	// Wait until the reply handler publishes query/session identity so the
-	// first event cannot be discarded as belonging to another query.
-	t.mu.Lock()
-	ready := t.queryReady
-	t.mu.Unlock()
-	select {
-	case <-ready:
-	case <-t.runCtx.Done():
-		return nil, t.runCtx.Err()
-	}
-	if frame.Session != "" {
+func (t *stepcodeTurn) rejectEarlyReverseRequest(frame stepcodeFrame) (json.RawMessage, error) {
+	switch frame.Method {
+	case "user_dialog.request":
+		return json.Marshal(map[string]any{"confirmed": false})
+	case "permission.request":
 		t.mu.Lock()
-		matches := frame.Session == t.sessionID
+		t.permissionDenied = true
 		t.mu.Unlock()
-		if !matches {
+		return json.Marshal(map[string]any{"behavior": "deny", "message": "Stepcode query is not ready"})
+	default:
+		return nil, errors.New("unsupported Stepcode reverse request")
+	}
+}
+
+func (t *stepcodeTurn) handleFrame(frame stepcodeFrame) (json.RawMessage, error) {
+	// Events may arrive before query.start replies. Keep the reader free while
+	// the query identity is unknown, then replay them once it is published.
+	t.mu.Lock()
+	starting := t.queryStarting
+	replaying := t.queryReplaying
+	started := t.started
+	ready := t.queryReady
+	if starting || replaying {
+		if frame.Kind == "request" {
+			t.mu.Unlock()
+			if starting {
+				return t.rejectEarlyReverseRequest(frame)
+			}
+			return t.reverseRequest(frame)
+		}
+		t.pendingEvents = append(t.pendingEvents, frame)
+		t.mu.Unlock()
+		return nil, nil
+	}
+	t.mu.Unlock()
+	if !started && ready != nil {
+		select {
+		case <-ready:
+		case <-t.runCtx.Done():
+			return nil, t.runCtx.Err()
+		}
+	}
+	return t.processFrame(frame)
+}
+
+func (t *stepcodeTurn) drainPendingEvents() error {
+	for {
+		t.mu.Lock()
+		if len(t.pendingEvents) == 0 {
+			t.queryReplaying = false
+			t.mu.Unlock()
+			return nil
+		}
+		frame := t.pendingEvents[0]
+		t.pendingEvents[0] = stepcodeFrame{}
+		t.pendingEvents = t.pendingEvents[1:]
+		t.mu.Unlock()
+		if _, err := t.processFrame(frame); err != nil {
+			t.mu.Lock()
+			t.queryReplaying = false
+			t.pendingEvents = nil
+			t.mu.Unlock()
+			return err
+		}
+	}
+}
+
+func (t *stepcodeTurn) processFrame(frame stepcodeFrame) (json.RawMessage, error) {
+	t.mu.Lock()
+	sessionID := t.sessionID
+	t.mu.Unlock()
+	if frame.Session != "" {
+		if frame.Session != sessionID {
 			return nil, nil
 		}
 	}
@@ -443,7 +520,7 @@ func (t *stepcodeTurn) handleFrame(frame stepcodeFrame) (json.RawMessage, error)
 		}
 	}
 	message := event.Message
-	if message.SessionID != "" && message.SessionID != t.sessionID {
+	if message.SessionID != "" && message.SessionID != sessionID {
 		return nil, nil
 	}
 	switch message.Type {
@@ -472,11 +549,13 @@ func (t *stepcodeTurn) handleFrame(frame stepcodeFrame) (json.RawMessage, error)
 		if stepcodeResultAuthenticationFailure(message) {
 			t.mu.Lock()
 			t.terminal = &message
+			queryDone := t.queryDone
 			t.mu.Unlock()
 			outcome := Outcome{Status: statusFailed, FailureCode: "authentication_required", PublicDetail: "Stepcode authentication is required", Error: "Stepcode authentication is required"}
 			select {
-			case t.queryDone <- outcome:
+			case queryDone <- outcome:
 			case <-t.runCtx.Done():
+			default:
 			}
 			return nil, nil
 		}
@@ -493,6 +572,7 @@ func (t *stepcodeTurn) resultMessage(message stepcodeMessage) (json.RawMessage, 
 	}
 	t.seenResult = true
 	t.terminal = &message
+	queryDone := t.queryDone
 	t.mu.Unlock()
 	outcome := Outcome{Status: statusCompleted, ElapsedMs: message.DurationMs}
 	if message.IsError || message.Subtype != "success" {
@@ -519,37 +599,38 @@ func (t *stepcodeTurn) resultMessage(message stepcodeMessage) (json.RawMessage, 
 		outcome.Output = streamed
 	}
 	select {
-	case t.queryDone <- outcome:
+	case queryDone <- outcome:
 	case <-t.runCtx.Done():
+	default:
 	}
 	return nil, nil
 }
 
-// Stepcode 1.0.1 reports missing provider credentials as a status event and a
-// result error string, not as a structured RPC error. The SDK's own status text
-// is the stable marker; account_info remains the preflight source of truth.
-func stepcodeResultAuthenticationFailure(message stepcodeMessage) bool {
-	if message.Status == "authentication_required" {
+func stepcodeStructuredAuthenticationError(err error) bool {
+	var protocolErr *stepcodeError
+	if !errors.As(err, &protocolErr) {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(protocolErr.Code)) {
+	case "AUTHENTICATION_REQUIRED", "INVALID_API_KEY", "UNAUTHENTICATED":
 		return true
+	default:
+		return false
 	}
-	for _, value := range []string{message.Result, message.Detail, message.Text} {
-		if stepcodeMissingCredentialText(value) {
-			return true
-		}
-	}
-	for _, value := range message.Errors {
-		if stepcodeMissingCredentialText(value) {
-			return true
-		}
-	}
-	return false
 }
 
-func stepcodeMissingCredentialText(value string) bool {
-	lower := strings.ToLower(strings.TrimSpace(value))
-	return strings.Contains(lower, "no api key found") || strings.Contains(lower, "authentication required") ||
-		strings.Contains(lower, "authentication_required") || strings.Contains(lower, "invalid_api_key") ||
-		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "forbidden")
+// stepcodeResultAuthenticationFailure classifies only structured status and
+// error-code fields. Human-readable provider prose is never an auth signal.
+func stepcodeResultAuthenticationFailure(message stepcodeMessage) bool {
+	if strings.EqualFold(strings.TrimSpace(message.Status), "authentication_required") {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(message.ErrorCode)) {
+	case "AUTHENTICATION_REQUIRED", "INVALID_API_KEY", "UNAUTHENTICATED":
+		return true
+	default:
+		return false
+	}
 }
 
 func (t *stepcodeTurn) assistantMessage(message stepcodeMessage) {
@@ -613,8 +694,8 @@ func (t *stepcodeTurn) assistantMessage(message stepcodeMessage) {
 			Input: assistant.Usage.InputTokens, Output: assistant.Usage.OutputTokens,
 			CacheRead: assistant.Usage.CacheReadInputTokens, CacheWrite: assistant.Usage.CacheCreationInputTokens,
 		}
-		model := firstNonempty(assistant.Model, t.spec.Model, "stepcode")
 		t.mu.Lock()
+		model := firstNonempty(assistant.Model, t.spec.Model, "stepcode")
 		total := t.usage[model]
 		total.Input += usage.Input
 		total.Output += usage.Output
@@ -798,12 +879,9 @@ func (t *stepcodeTurn) reverseRequest(frame stepcodeFrame) (json.RawMessage, err
 	allow := false
 	if reviewer := t.spec.PermissionReviewer; reviewer != nil {
 		input := redact.InputMap(request.Input)
-		encoded, _ := json.Marshal(input)
-		tool, command := stepcodePermissionTool(request.ToolName, input)
-		verdict := reviewer.Review(t.runCtx, permission.Request{Action: permission.Action{
-			Runtime: "stepcode", Surface: permission.Surface(tool, command), Tool: tool,
-			Command: command, Input: string(encoded),
-		}})
+		tool, _ := stepcodePermissionTool(request.ToolName, input)
+		review := toolReview("stepcode", request.ToolName, tool == "Bash" || tool == "PowerShell", input, t.spec.Dir)
+		verdict := reviewer.Review(t.runCtx, review)
 		allow = verdict.Decision == permission.Allow
 	}
 	if !allow {
@@ -832,7 +910,7 @@ func stepcodePermissionTool(name string, input map[string]any) (string, string) 
 	switch strings.ToLower(name) {
 	case "pwsh", "powershell":
 		return "PowerShell", command
-	case "bash", "shell", "run_command", "terminal":
+	case "bash", "shell", "run_command", "terminal", "user_bash":
 		return "Bash", command
 	default:
 		return name, command
@@ -841,7 +919,7 @@ func stepcodePermissionTool(name string, input map[string]any) (string, string) 
 
 func stepcodeActivity(name string) string {
 	switch strings.ToLower(name) {
-	case "pwsh", "powershell", "bash", "shell", "run_command", "terminal":
+	case "pwsh", "powershell", "bash", "shell", "run_command", "terminal", "user_bash":
 		return ActivityCommand
 	case "read", "read_file", "read_image":
 		return ActivityRead
@@ -873,6 +951,9 @@ func (t *stepcodeTurn) steer(_ context.Context, request SteerRequest) (SteerAck,
 func (t *stepcodeTurn) emit(event Event) {
 	t.emitMu.RLock()
 	defer t.emitMu.RUnlock()
+	if t.eventsClosed || t.runCtx.Err() != nil {
+		return
+	}
 	select {
 	case t.events <- event:
 	case <-t.runCtx.Done():
@@ -887,6 +968,7 @@ func (t *stepcodeTurn) finish(outcome Outcome) {
 		t.cancel()
 		t.mu.Unlock()
 		t.emitMu.Lock()
+		t.eventsClosed = true
 		close(t.events)
 		t.emitMu.Unlock()
 		t.outcome <- outcome

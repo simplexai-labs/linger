@@ -207,6 +207,30 @@ async function fixture() {
   return { root, workspace, anchorPath, targetPath, collection };
 }
 
+async function symlinkDirectory(
+  target: string,
+  link: string,
+  ctx: { skip: () => void },
+) {
+  try {
+    await fs.symlink(
+      target,
+      link,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      (error as NodeJS.ErrnoException).code === "EPERM"
+    ) {
+      ctx.skip();
+      return false;
+    }
+    throw error;
+  }
+  return true;
+}
+
 function rawDirectory(workspace: string, date = "2026-09-15", room = "room_1") {
   return path.join(workspace, "memory-state/raw", ...date.split("-"), room);
 }
@@ -1061,6 +1085,25 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     expect(await fs.readdir(path.join(outside, "09/15/room_1"))).toHaveLength(
       2,
     );
+  });
+
+  it("allows Raw source writes beneath a symlinked data-root ancestor", async (ctx) => {
+    const f = await fixture();
+    const realRoot = path.join(f.root, "real-data");
+    const aliasRoot = path.join(f.root, "alias-data");
+    await fs.mkdir(realRoot);
+    if (!(await symlinkDirectory(realRoot, aliasRoot, ctx))) return;
+    const aliasAnchor = path.join(aliasRoot, identity.agent_id, f.anchorPath);
+    await fs.mkdir(path.dirname(aliasAnchor), { recursive: true });
+    await fs.copyFile(path.join(f.workspace, f.anchorPath), aliasAnchor);
+
+    await stageSessionSource(aliasRoot, structuredClone(f.collection));
+
+    const sources = await listRawSourcesForAgent(
+      path.join(aliasRoot, identity.agent_id),
+      identity.agent_id,
+    );
+    expect(sources).toHaveLength(1);
   });
 
   it("finds raw-only facts with zero graph keyword hits and reads exact chunks", async () => {

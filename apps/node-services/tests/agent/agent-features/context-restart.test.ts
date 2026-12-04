@@ -164,42 +164,38 @@ describe("context-restart feature", () => {
     });
   });
 
-  it.each(["antigravity", "dsh"] as const)(
-    "compacts %s Contexts on idle timer and idle suspend",
-    (runtimeType) => {
-      const { composed, advance, succeed, timers, now } = setup({
-        runtimeType,
-      });
-      succeed();
-      expect(timers.set).toHaveBeenLastCalledWith(
-        expect.anything(),
-        IDLE_TIMER,
-        now() + PERIOD,
-        { surviveIdleRelease: true },
-      );
-      advance(PERIOD);
-      expect(
-        composed.decideMaintenance({ kind: "timer", name: IDLE_TIMER }),
-      ).toMatchObject({ kind: "compact", reason: "idle" });
-      expect(
-        composed.decideMaintenance({ kind: "idle_suspend" }),
-      ).toMatchObject({
-        kind: "compact",
-        reason: "since_last_compaction",
-        instructions: expect.stringContaining("Task ids"),
-      });
-    },
-  );
-
-  it("does not compact Runtimes without native compaction", () => {
-    const { composed, advance, succeed, timers } = setup({
-      runtimeType: "other",
+  it("compacts Antigravity Contexts on idle timer and idle suspend", () => {
+    const { composed, advance, succeed, timers, now } = setup({
+      runtimeType: "antigravity",
     });
     succeed();
+    expect(timers.set).toHaveBeenLastCalledWith(
+      expect.anything(),
+      IDLE_TIMER,
+      now() + PERIOD,
+      { surviveIdleRelease: true },
+    );
     advance(PERIOD);
-    expect(timers.set).not.toHaveBeenCalled();
-    expect(composed.decideMaintenance({ kind: "idle_suspend" })).toBeNull();
+    expect(
+      composed.decideMaintenance({ kind: "timer", name: IDLE_TIMER }),
+    ).toMatchObject({ kind: "compact", reason: "idle" });
+    expect(composed.decideMaintenance({ kind: "idle_suspend" })).toMatchObject({
+      kind: "compact",
+      reason: "since_last_compaction",
+      instructions: expect.stringContaining("Task ids"),
+    });
   });
+
+  it.each(["other", "dsh", "zcode", "stepcode"] as const)(
+    "does not compact %s Runtimes without native compaction",
+    (runtimeType) => {
+      const { composed, advance, succeed, timers } = setup({ runtimeType });
+      succeed();
+      advance(PERIOD);
+      expect(timers.set).not.toHaveBeenCalled();
+      expect(composed.decideMaintenance({ kind: "idle_suspend" })).toBeNull();
+    },
+  );
 
   it("adds the compacted notice to exactly the first new input after a compaction", () => {
     const { composed, advance, succeed, complete } = setup();
