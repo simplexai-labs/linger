@@ -125,7 +125,7 @@ export class RunnerModelInvocation {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "operations" | "queue"
+      "connections" | "operations" | "queue" | "telemetry"
     >,
   ) {}
 
@@ -403,6 +403,7 @@ export class RunnerModelInvocation {
             error: new RunnerGatewayError(
               "Local Computer did not answer the model invocation",
             ),
+            timedOut: true,
           }),
         command.timeout_ms + MODEL_INVOKE_REPLY_GRACE_MS + loadGraceMs,
       );
@@ -442,7 +443,7 @@ export class RunnerModelInvocation {
     invokeId: string,
     result:
       | { readonly outcome: RunnerModelInvokeOutcome }
-      | { readonly error: unknown },
+      | { readonly error: unknown; readonly timedOut?: boolean },
   ): void {
     const call = this.#inFlight.get(invokeId);
     if (!call) return;
@@ -461,6 +462,7 @@ export class RunnerModelInvocation {
           signal,
           { deferDrain: call.yieldable },
         );
+    this.#recordTelemetry(call, result);
     call.lease.release(
       "outcome" in result
         ? {
@@ -481,6 +483,59 @@ export class RunnerModelInvocation {
       waiter.reject(new RunnerModelInvokeYieldedError());
     else if ("outcome" in result) waiter.resolve(result.outcome);
     else waiter.reject(result.error);
+  }
+
+  #recordTelemetry(
+    call: InFlightCall,
+    result:
+      | { readonly outcome: RunnerModelInvokeOutcome }
+      | { readonly error: unknown; readonly timedOut?: boolean },
+  ): void {
+    if ("outcome" in result) {
+      const { outcome } = result;
+      if (outcome.outcome === "canceled" || outcome.outcome === "unavailable")
+        return;
+      const model = outcome.model?.trim() || call.requestedModel?.trim();
+      if (!model) return;
+      const mappedOutcome: "ok" | "error" | "timeout" =
+        outcome.outcome === "completed" || outcome.outcome === "output_limited"
+          ? "ok"
+          : outcome.outcome === "timed_out"
+            ? "timeout"
+            : "error";
+      let inputTokens: number | undefined;
+      let cacheReadTokens: number | undefined;
+      if (outcome.usage) {
+        const includesCached = modelInvokeInputIncludesCached(
+          call.runtimeType,
+          outcome.usage,
+        );
+        inputTokens = includesCached
+          ? Math.max(
+              outcome.usage.input_tokens - outcome.usage.cached_input_tokens,
+              0,
+            )
+          : Math.max(outcome.usage.input_tokens, 0);
+        cacheReadTokens = Math.max(outcome.usage.cached_input_tokens, 0);
+      }
+      this.owners.telemetry().recordModelInvoke({
+        computerId: call.runnerId,
+        runtimeType: call.runtimeType,
+        model,
+        outcome: mappedOutcome,
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+      });
+      return;
+    }
+    if (result.timedOut && call.requestedModel?.trim()) {
+      this.owners.telemetry().recordModelInvoke({
+        computerId: call.runnerId,
+        runtimeType: call.runtimeType,
+        model: call.requestedModel.trim(),
+        outcome: "timeout",
+      });
+    }
   }
 }
 

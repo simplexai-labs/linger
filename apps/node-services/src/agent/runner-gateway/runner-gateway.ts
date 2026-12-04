@@ -78,6 +78,12 @@ import {
   type LocalTtsSynthesizeCommand,
   type LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
+import {
+  RunnerSystemTelemetry,
+  type LocalSystemTelemetrySnapshotEnvelope,
+  type LocalSystemTelemetrySubscription,
+  type LocalSystemTelemetryTarget,
+} from "./runner-system-telemetry.js";
 import { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import type {
   RunnerCapacityPermit,
@@ -100,6 +106,11 @@ import {
   type ModelEndpoint,
   type ModelWork,
 } from "./model-queue.js";
+import {
+  MODEL_TELEMETRY_WINDOW_SECONDS,
+  ModelTelemetryAggregator,
+  type LocalComputerLiveModelTelemetry,
+} from "./model-telemetry-aggregator.js";
 import {
   RunnerModelInvocation,
   type RunnerModelInvokeOutcome,
@@ -169,10 +180,12 @@ export class RunnerGateway
   readonly #compaction: RunnerSessionCompaction;
   readonly #modelInvocation: RunnerModelInvocation;
   readonly #queue: ModelQueue;
+  readonly #telemetry: ModelTelemetryAggregator;
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
   readonly #localSpeech: RunnerLocalSpeech;
   readonly #localTts: RunnerLocalTts;
+  readonly #systemTelemetry: RunnerSystemTelemetry;
   constructor(options: RunnerGatewayOptions) {
     const context = createRunnerGatewayContext(options);
     const owners: RunnerGatewayControllers = {
@@ -186,10 +199,12 @@ export class RunnerGateway
       compaction: () => this.#compaction,
       modelInvocation: () => this.#modelInvocation,
       queue: () => this.#queue,
+      telemetry: () => this.#telemetry,
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
       localSpeech: () => this.#localSpeech,
       localTts: () => this.#localTts,
+      systemTelemetry: () => this.#systemTelemetry,
       contextViewContent: () => this.contextViewContent,
     };
     this.#connections = new RunnerConnections(context, owners);
@@ -240,10 +255,12 @@ export class RunnerGateway
         );
       },
     );
+    this.#telemetry = new ModelTelemetryAggregator();
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
     this.#localTts = new RunnerLocalTts(context, owners);
+    this.#systemTelemetry = new RunnerSystemTelemetry(context, owners);
     validateRunnerGatewayContext(context);
     if (options.contextContent) {
       this.contextViewContent = createContextViewContent({
@@ -441,6 +458,18 @@ export class RunnerGateway
     return this.#capabilities.modelSource(command);
   }
 
+  async getSystemTelemetrySnapshot(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySnapshotEnvelope> {
+    return this.#systemTelemetry.getSnapshot(target);
+  }
+
+  async subscribeSystemTelemetry(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySubscription> {
+    return this.#systemTelemetry.subscribe(target);
+  }
+
   async runLocalComputerMutation<T>(
     computerId: string,
     operation: () => Promise<T>,
@@ -564,5 +593,39 @@ export class RunnerGateway
     runtimeType: "codex" | "claude" | "pi" | "antigravity",
   ): boolean {
     return this.#connections.supportsModelInvoke(computerId, runtimeType);
+  }
+
+  readLocalComputerModelTelemetry(command: {
+    readonly tenantId: string;
+    readonly ownerActorId: string;
+    readonly computerId: string;
+  }): LocalComputerLiveModelTelemetry {
+    const connection = this.#connections.getConnection(command.computerId);
+    const observedAt = new Date().toISOString();
+    const online =
+      connection !== undefined &&
+      connection.connected &&
+      connection.tenantOwners.get(command.tenantId) === command.ownerActorId;
+    if (!online) {
+      return {
+        computer_id: command.computerId,
+        observed_at: observedAt,
+        online: false,
+        window_seconds: MODEL_TELEMETRY_WINDOW_SECONDS,
+        runtimes: [],
+        live_models: [],
+      };
+    }
+    return {
+      computer_id: command.computerId,
+      observed_at: observedAt,
+      online: true,
+      window_seconds: MODEL_TELEMETRY_WINDOW_SECONDS,
+      runtimes: this.#queue.snapshotComputer(
+        command.computerId,
+        connection.hello.runtimes,
+      ),
+      live_models: this.#telemetry.snapshotComputer(command.computerId),
+    };
   }
 }

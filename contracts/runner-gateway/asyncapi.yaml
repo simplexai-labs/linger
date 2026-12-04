@@ -134,6 +134,13 @@ info:
     advertised to Computer 0.73.0 and later; execute with kind
     local_tts_stream and cancel with target local_tts_stream travel only to
     Computer 0.74.0 and later.
+    capability.system_telemetry.subscribe and
+    capability.system_telemetry.unsubscribe manage an on-demand lease for live
+    system and inference telemetry on Computer 0.75.0 and later. The Computer
+    starts localmodels stack view --json --live-tick --stream only while an
+    active lease exists and emits monotonic runner.system_telemetry frames only
+    after a runner.welcome whose service_features names system_telemetry,
+    stopping collection immediately on unsubscribe, disconnect, or lease expiry.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

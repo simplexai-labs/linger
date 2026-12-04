@@ -18,6 +18,7 @@ import type {
   LocalComputerModel,
   LocalRuntimeType,
 } from "./local-computer-management.js";
+import type { ModelRuntimeQueueState } from "./model-telemetry-aggregator.js";
 
 /** One Runtime on one Computer, which model work queues for. */
 export interface ModelEndpoint {
@@ -506,6 +507,50 @@ export class ModelQueue {
     };
   }
 
+  /**
+   * Returns a read-only snapshot of live queue and adaptive-limit state per
+   * Runtime on computerId without mutating learned limits.
+   */
+  snapshotComputer(
+    computerId: string,
+    runtimes: readonly LocalRuntimeType[] = [],
+  ): ModelRuntimeQueueState[] {
+    const runtimeSet = new Set<LocalRuntimeType>(runtimes);
+    const prefix = `${computerId}\n`;
+    for (const key of this.#endpoints.keys()) {
+      if (key.startsWith(prefix)) {
+        runtimeSet.add(key.slice(prefix.length) as LocalRuntimeType);
+      }
+    }
+    for (const key of this.#limits.keys()) {
+      if (key.startsWith(prefix)) {
+        runtimeSet.add(key.slice(prefix.length) as LocalRuntimeType);
+      }
+    }
+    return [...runtimeSet]
+      .sort((left, right) => left.localeCompare(right))
+      .map((runtime) => {
+        const endpoint: ModelEndpoint = { computerId, runtimeType: runtime };
+        const key = endpointKey(endpoint);
+        const state = this.#endpoints.get(key);
+        const limit = this.#limits.get(key);
+        const limitValue = limit?.value ?? this.concurrency(endpoint).initial;
+        const baseline = limit?.baselineMsPerThousand;
+        return {
+          runtime,
+          active: state?.active ?? 0,
+          suspended: state?.suspended ?? 0,
+          waiting: state?.waiting.length ?? 0,
+          limit: limitValue,
+          ...(limit?.probing === undefined ? {} : { probing: limit.probing }),
+          ...(limit?.ceiling === undefined ? {} : { ceiling: limit.ceiling }),
+          ...(baseline === undefined
+            ? {}
+            : { baseline_ms_per_thousand: baseline }),
+        };
+      });
+  }
+
   #abortProbe(state: EndpointState, limit: AdaptiveLimit): void {
     state.probeWave = undefined;
     const aborted = limit.abortProbe();
@@ -528,7 +573,6 @@ export class ModelQueue {
       else state.probeWave = undefined;
     }
   }
-
   #drain(state: EndpointState): void {
     state.waiting.sort((a, b) => a.priority() - b.priority() || a.seq - b.seq);
     const limit = this.#limit(state.key, state.endpoint);

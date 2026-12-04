@@ -1,5 +1,6 @@
 import {
   Alert02Icon,
+  ArrowRight01Icon,
   InformationCircleIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
@@ -11,7 +12,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -44,6 +47,9 @@ import {
 } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
+import type { SystemTelemetrySnapshot } from "@/features/system-telemetry/telemetry-types";
+import { useSystemTelemetry } from "@/features/system-telemetry/use-system-telemetry";
+import type { EventSourceFactory } from "@/features/teamhub/event-stream";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -56,7 +62,7 @@ import type {
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
-import { translate } from "@/i18n/language";
+import { formatLocale, translate } from "@/i18n/language";
 import { RichMessage, useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
@@ -78,6 +84,11 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
+import {
+  MemorySummaryCard,
+  RuntimeModelsSection,
+  TechnicalDetailDisclosure,
+} from "./local-model-memory";
 import { ModelRow } from "./local-model-row";
 import { ModelStorageSummaryRow } from "./model-storage-location";
 import {
@@ -138,11 +149,28 @@ import {
 } from "./model-source-panel";
 import { normalizeLocalPiModel } from "@/features/rooms/members/use-agent-model-selection";
 import {
+  deriveModelLiveTelemetry,
+  matchByokLiveModelTelemetry,
+  matchLocalLiveModelTelemetry,
+} from "./local-model-telemetry";
+import {
+  computerModelTelemetryQueryKey,
+  DEFAULT_MODEL_TELEMETRY_WINDOW,
+  isModelTelemetryUnsupportedError,
+  modelTelemetryQueryOptions,
+  type LiveModelTelemetry,
+  type ModelTelemetryUsageWindow,
+} from "./model-telemetry-queries";
+import {
   modelSourceQueryKey,
   modelSourceQueryOptions,
   type ModelSourceStatus,
   type ModelSourceView,
 } from "./model-source-queries";
+
+const LazyModelTelemetrySection = lazy(
+  () => import("./model-telemetry-section"),
+);
 
 const offlinePollIntervalMs = 5_000;
 
@@ -179,12 +207,17 @@ function computersPath(tenantId: string) {
 
 type InventoryComputer = TeamHubLocalComputerPage["items"][number];
 
+export interface ModelsPageProps {
+  /** Optional EventSource factory override for deterministic SSE unit tests. */
+  readonly eventSourceFactory?: EventSourceFactory;
+}
+
 /**
  * Where one Computer's Agents get their model, chosen by `?computer=`, and
  * its local model library. Without it the desktop app opens its own Computer
  * and a browser the first one.
  */
-export function ModelsPage() {
+export function ModelsPage({ eventSourceFactory }: ModelsPageProps = {}) {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
@@ -242,6 +275,7 @@ export function ModelsPage() {
         <ComputerModels
           computerId={sharedId}
           defaultComputerName={defaultComputer?.display_name}
+          eventSourceFactory={eventSourceFactory}
           key={sharedId}
           onOpenDefaultComputer={
             defaultComputer
@@ -257,6 +291,7 @@ export function ModelsPage() {
           computer={computer}
           computerId={computer.computer_id}
           displayName={computer.display_name}
+          eventSourceFactory={eventSourceFactory}
           isLocalDesktop={Boolean(
             desktop?.status?.computerId &&
             desktop.status.computerId === computer.computer_id,
@@ -316,10 +351,12 @@ function EmptyModelMark() {
 function EmptyState({
   action,
   children,
+  detail,
   title,
 }: {
   action?: ReactNode;
   children: ReactNode;
+  detail?: ReactNode;
   title: string;
 }) {
   return (
@@ -334,6 +371,7 @@ function EmptyState({
       <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
         {children}
       </p>
+      {detail}
       {action}
     </section>
   );
@@ -398,6 +436,7 @@ function ComputerModels({
   computerId,
   defaultComputerName,
   displayName,
+  eventSourceFactory,
   isLocalDesktop = false,
   onOpenDefaultComputer,
   onSelectComputer,
@@ -409,13 +448,15 @@ function ComputerModels({
   defaultComputerName?: string;
   /** Absent for a Computer outside the viewer's own inventory. */
   displayName?: string;
+  eventSourceFactory?: EventSourceFactory;
   isLocalDesktop?: boolean;
   onOpenDefaultComputer?: () => void;
   onSelectComputer: (computerId: string) => void;
   ownedComputers: readonly InventoryComputer[];
   tenantId: string;
 }) {
-  const t = useT();
+  const translation = useTranslation();
+  const { t } = translation;
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -468,6 +509,9 @@ function ComputerModels({
           queryKey: modelSourceQueryKey(tenantId, computerId),
         });
       }
+      void queryClient.invalidateQueries({
+        queryKey: computerModelTelemetryQueryKey(tenantId, computerId),
+      });
     }
     previousInventoryStatusRef.current = nextStatus;
   }, [computer?.status, computerId, hasOwnedSource, queryClient, tenantId]);
@@ -516,10 +560,61 @@ function ComputerModels({
         ? "in-use"
         : undefined;
   const [tab, setTab] = useState<ModelsPageTab | null>(null);
+  const [telemetryWindow, setTelemetryWindow] =
+    useState<ModelTelemetryUsageWindow>(DEFAULT_MODEL_TELEMETRY_WINDOW);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
   const shownTab: ModelsPageTab =
     tab ?? (status?.mode === "byok" ? "byok" : "local");
+  const modelTelemetryQuery = useQuery({
+    ...modelTelemetryQueryOptions(
+      client,
+      tenantId,
+      computerId,
+      telemetryWindow,
+    ),
+    enabled: Boolean(computerId),
+  });
+  const modelTelemetryUnsupported = isModelTelemetryUnsupportedError(
+    modelTelemetryQuery.error,
+  );
+  const modelTelemetryData = modelTelemetryUnsupported
+    ? undefined
+    : modelTelemetryQuery.data;
+  const hasLoadedLocalModel = Boolean(
+    view?.available &&
+    view.models.some((item) => item.model.state === "loaded"),
+  );
+  const canUseEventSource = Boolean(
+    eventSourceFactory || typeof EventSource !== "undefined",
+  );
+  const shouldStreamLocalTelemetry = Boolean(
+    !offline &&
+    view?.available &&
+    view.computer.status === "online" &&
+    view.viewer_is_owner &&
+    shownTab === "local" &&
+    hasLoadedLocalModel &&
+    canUseEventSource,
+  );
+  const systemTelemetry = useSystemTelemetry({
+    client,
+    computerId,
+    computerOnline: !offline && view?.computer.status === "online",
+    eventSourceFactory,
+    paused: !shouldStreamLocalTelemetry,
+    tenantId,
+  });
+  const liveSystemSnapshot =
+    shouldStreamLocalTelemetry &&
+    (systemTelemetry.phase === "live" ||
+      (systemTelemetry.phase === "paused" && systemTelemetry.hiddenPaused))
+      ? systemTelemetry.view?.snapshot
+      : undefined;
+  const matchedByokTelemetry = useMemo(
+    () => matchByokLiveModelTelemetry(modelTelemetryData?.live_models, status),
+    [modelTelemetryData?.live_models, status],
+  );
   const piPrewarmedRef = useRef(false);
   const triggerPiPrewarm = useCallback(
     (reason: "byok" | "local") => {
@@ -614,6 +709,9 @@ function ComputerModels({
   function recheckMemory() {
     if (refresh.isPending) return;
     triggerRefresh(undefined);
+    void queryClient.invalidateQueries({
+      queryKey: computerModelTelemetryQueryKey(tenantId, computerId),
+    });
   }
   const canRecheck = Boolean(
     view?.available && view.viewer_is_owner && !offline,
@@ -732,6 +830,20 @@ function ComputerModels({
         {computerPicker || showHeaderUtilities ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {computerPicker}
+            {showHeaderUtilities && view?.observed_at ? (
+              <time
+                className="text-xs tabular-nums text-muted-foreground"
+                data-observed-at=""
+                dateTime={view.observed_at}
+                title={new Date(view.observed_at).toLocaleString(
+                  formatLocale(translation.language),
+                )}
+              >
+                {t(m.observedUpdated, {
+                  time: relativeTime(view.observed_at, translation),
+                })}
+              </time>
+            ) : null}
             {showHeaderUtilities && canRecheck ? (
               <Button
                 loading={refresh.isPending}
@@ -754,6 +866,15 @@ function ComputerModels({
                 {t(m.details)}
               </Button>
             ) : null}
+            {showHeaderUtilities && view?.viewer_is_owner ? (
+              <Link
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                to={`/t/${encodeURIComponent(tenantId)}/settings/system?computer=${encodeURIComponent(computerId)}`}
+              >
+                <span>{t(m.systemMonitor)}</span>
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </Link>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -763,6 +884,7 @@ function ComputerModels({
           active={status.mode}
           onChange={changeTab}
           showVoiceTab={localSpeechEnabled}
+          status={status}
           value={shownTab}
           voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
           voiceStatus={voiceStatus}
@@ -858,6 +980,7 @@ function ComputerModels({
             disabled={switching || offline}
             draft={activeByokDraft}
             key={byokDraftKey}
+            liveTelemetry={matchedByokTelemetry}
             onDraftChange={(next) =>
               setByokDraftState(
                 next ? { draft: next, key: byokDraftKey } : null,
@@ -867,15 +990,34 @@ function ComputerModels({
             switcher={switcher}
             tenantId={tenantId}
           />
+          {modelTelemetryData ? (
+            <Suspense fallback={null}>
+              <LazyModelTelemetrySection
+                data={modelTelemetryData}
+                isFetching={modelTelemetryQuery.isFetching}
+                offline={offline}
+                onWindowChange={setTelemetryWindow}
+                window={telemetryWindow}
+              />
+            </Suspense>
+          ) : null}
+          <RuntimeModelsSection
+            computer={computer}
+            defaultExpanded
+            status={status}
+          />
         </>
       ) : view ? (
         <>
           <ModelStorageSummaryRow isLocalDesktop={isLocalDesktop} view={view} />
+          {view.available ? <MemorySummaryCard view={view} /> : null}
           <Library
             blocker={blocker}
             computer={computer}
             dialog={dialog}
             isLocalDesktop={isLocalDesktop}
+            liveModels={modelTelemetryData?.live_models}
+            liveSystemSnapshot={liveSystemSnapshot}
             offline={offline}
             onLocalModelIntent={() => triggerPiPrewarm("local")}
             onRefresh={recheckMemory}
@@ -896,6 +1038,19 @@ function ComputerModels({
               switcher.pending?.mode === "local"
                 ? switcher.pending.local_model_id
                 : undefined
+            }
+            telemetrySection={
+              modelTelemetryData ? (
+                <Suspense fallback={null}>
+                  <LazyModelTelemetrySection
+                    data={modelTelemetryData}
+                    isFetching={modelTelemetryQuery.isFetching}
+                    offline={offline}
+                    onWindowChange={setTelemetryWindow}
+                    window={telemetryWindow}
+                  />
+                </Suspense>
+              ) : null
             }
             tenantId={tenantId}
             view={view}
@@ -979,6 +1134,8 @@ function Library({
   computer,
   dialog,
   isLocalDesktop = false,
+  liveModels,
+  liveSystemSnapshot,
   offline: computerOffline,
   onLocalModelIntent,
   onRefresh,
@@ -991,6 +1148,7 @@ function Library({
   status,
   switching,
   switchingModelId,
+  telemetrySection,
   tenantId,
   view,
 }: {
@@ -998,6 +1156,8 @@ function Library({
   computer?: InventoryComputer;
   dialog: Dialog | null;
   isLocalDesktop?: boolean;
+  liveModels?: readonly LiveModelTelemetry[];
+  liveSystemSnapshot?: SystemTelemetrySnapshot;
   offline: boolean;
   onLocalModelIntent?: () => void;
   onRefresh: () => void;
@@ -1010,6 +1170,7 @@ function Library({
   status: ModelSourceStatus | undefined;
   switching: boolean;
   switchingModelId: string | undefined;
+  telemetrySection?: ReactNode;
   tenantId: string;
   view: LocalModelsView;
 }) {
@@ -1558,18 +1719,29 @@ function Library({
       entry.model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED"
         ? entry.model.availability.reason
         : undefined;
+    const liveTelemetry =
+      entry.status === "loaded"
+        ? deriveModelLiveTelemetry(liveSystemSnapshot, entry.model)
+        : undefined;
+    const crossRuntimeTelemetry =
+      entry.status === "loaded"
+        ? matchLocalLiveModelTelemetry(liveModels, entry.model)
+        : undefined;
     return (
       <ModelRow
         anotherMeChatHref={anotherMeChatHref}
         assignableAgents={assignableAgents}
         assigningAgentId={assigningAgentId}
         computer={computer}
+        crossRuntimeTelemetry={crossRuntimeTelemetry}
         disabled={offline || readOnly || switching || busy(modelId)}
         entry={entry}
         expanded={expandedKey === group.key}
         inSpotlight={inSpotlight}
         isLocalDesktop={isLocalDesktop}
         key={group.key}
+        liveTelemetry={liveTelemetry}
+        offline={offline}
         onAssignAgent={
           entry.model.pi_model && canSwitchAgents
             ? (agent) =>
@@ -1618,6 +1790,7 @@ function Library({
         selectedForAgents={selectedForAgents}
         showEngineBadge={sections.showEngineBadge}
         switchingForAgents={switchingModelId === modelId}
+        tenantId={tenantId}
         variants={group.variants}
         view={view}
       />
@@ -1672,6 +1845,14 @@ function Library({
               >
                 {t(commonMessages.tryAgain)}
               </Button>
+            ) : undefined
+          }
+          detail={
+            view.reason?.detail?.trim() ? (
+              <TechnicalDetailDisclosure
+                className="mt-3 w-full max-w-md"
+                detail={view.reason.detail}
+              />
             ) : undefined
           }
           title={unavailable.title}
@@ -2029,11 +2210,18 @@ function Library({
           )}
         </>
       )}
+      {telemetrySection}
+      <RuntimeModelsSection
+        computer={computer}
+        defaultExpanded={status?.mode === "subscription"}
+        status={status}
+      />
 
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog
           isLocalDesktop={isLocalDesktop}
           onClose={() => setDialog(null)}
+          status={status}
           view={view}
         />
       ) : null}

@@ -769,53 +769,32 @@ function createSettingsRoute(): RouteObject {
     );
   }
 
+  function lazySettingsSection(
+    section:
+      | "account"
+      | "computers"
+      | "models"
+      | "phones"
+      | "voice"
+      | "system"
+      | "language",
+  ) {
+    return async () =>
+      (
+        await import("@/features/settings/settings-routes")
+      ).loadSettingsSectionRoute(section);
+  }
+
   return {
     children: [
       { index: true, loader: openProfile },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/settings/account-settings-page"))
-            .AccountSettingsPage,
-        }),
-        path: "account",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/local-computer/computers-page"))
-            .ComputersPage,
-        }),
-        path: "computers",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/local-models/local-models-page"))
-            .ModelsPage,
-        }),
-        path: "models",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/settings/phones-settings-page"))
-            .PhonesSettingsPage,
-        }),
-        path: "phones",
-      },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/voice-settings/voice-settings-page")
-          ).VoiceSettingsPage,
-        }),
-        path: "voice",
-      },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/settings/language-settings-page")
-          ).LanguageSettingsPage,
-        }),
-        path: "language",
-      },
+      { lazy: lazySettingsSection("account"), path: "account" },
+      { lazy: lazySettingsSection("computers"), path: "computers" },
+      { lazy: lazySettingsSection("models"), path: "models" },
+      { lazy: lazySettingsSection("phones"), path: "phones" },
+      { lazy: lazySettingsSection("voice"), path: "voice" },
+      { lazy: lazySettingsSection("system"), path: "system" },
+      { lazy: lazySettingsSection("language"), path: "language" },
       { loader: openModels, path: "local-models" },
       { loader: openProfile, path: "administration" },
       // Security merged into Account; old links land there.

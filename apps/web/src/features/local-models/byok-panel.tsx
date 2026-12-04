@@ -2,6 +2,7 @@ import {
   AlertCircleIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
+  InformationCircleIcon,
   RefreshIcon,
   ViewIcon,
   ViewOffIcon,
@@ -20,11 +21,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
+import { Hint } from "@/features/local-computer/computer-hint";
+import { reasoningEffortLabel } from "@/features/rooms/members/use-agent-model-selection";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
-import type { Translate } from "@/i18n/language";
-import { useT } from "@/i18n/use-translation";
+import { formatLocale, type Translate } from "@/i18n/language";
+import { useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { ByokCombobox } from "./byok-combobox";
@@ -37,7 +40,9 @@ import {
 import { byokFailureCopy, byokProtocolLabels } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import { invalidateOfflineComputer } from "./local-models-queries";
+import { formatLatencyMs, formatLiveTokS } from "./local-model-telemetry";
 import type { ModelSourceSwitcher } from "./model-source-panel";
+import type { LiveModelTelemetry } from "./model-telemetry-queries";
 import {
   type ByokEndpointInput,
   type ByokInput,
@@ -84,8 +89,29 @@ function abortController(ref: { current: AbortController | null }) {
   ref.current = null;
 }
 
+const MAX_BYOK_CONTEXT_WINDOW = 2_147_483_647;
+
+function parseContextWindowInput(raw: string): {
+  readonly invalid: boolean;
+  readonly value: number | undefined;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { invalid: false, value: undefined };
+  if (!/^\d+$/u.test(trimmed)) return { invalid: true, value: undefined };
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < 1 ||
+    parsed > MAX_BYOK_CONTEXT_WINDOW
+  ) {
+    return { invalid: true, value: undefined };
+  }
+  return { invalid: false, value: parsed };
+}
+
 export interface ByokDraftState {
   apiKey: string;
+  contextWindow?: string;
   editing: boolean;
   modelId: string;
   replacingKey: boolean;
@@ -101,6 +127,9 @@ export function initialByokDraft(status: ModelSourceStatus): ByokDraftState {
   );
   return {
     apiKey: "",
+    // Keep blank by default so omitting it lets the daemon auto-detect on
+    // model/URL changes and refresh on Test; only explicit user input pins it.
+    contextWindow: "",
     editing: !hasSavedConfig,
     modelId: initialModelId,
     replacingKey: !saved.key_saved,
@@ -117,7 +146,8 @@ export function isByokDraftDirty(
   return (
     draft.urlValue !== baseline.urlValue ||
     draft.modelId !== baseline.modelId ||
-    draft.apiKey !== baseline.apiKey
+    draft.apiKey !== baseline.apiKey ||
+    (draft.contextWindow ?? "") !== (baseline.contextWindow ?? "")
   );
 }
 
@@ -126,6 +156,7 @@ type ByokDraftAction =
   | { type: "normalizeUrl" }
   | { type: "replaceKey" }
   | { type: "setApiKey"; value: string }
+  | { type: "setContextWindow"; value: string }
   | { type: "setModelId"; value: string }
   | { type: "setUrl"; value: string }
   | { type: "startEditing" }
@@ -144,6 +175,8 @@ function byokDraftReducer(
       return { ...state, urlValue: normalizeByokFullUrl(state.urlValue) };
     case "setApiKey":
       return { ...state, apiKey: action.value };
+    case "setContextWindow":
+      return { ...state, contextWindow: action.value };
     case "replaceKey":
       return { ...state, replacingKey: true };
     case "keepSavedKey":
@@ -164,6 +197,7 @@ export function ByokPanel({
   computerId,
   disabled,
   draft,
+  liveTelemetry,
   onDraftChange,
   status,
   switcher,
@@ -173,12 +207,14 @@ export function ByokPanel({
   disabled: boolean;
   /** Preserved form state across Local model ↔ BYOK tab switches on one Computer. */
   draft?: ByokDraftState;
+  liveTelemetry?: LiveModelTelemetry;
   onDraftChange: (draft: ByokDraftState | null) => void;
   status: ModelSourceStatus;
   switcher: ModelSourceSwitcher;
   tenantId: string;
 }) {
-  const t = useT();
+  const translation = useTranslation();
+  const { t } = translation;
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const saved = status.byok;
@@ -188,6 +224,7 @@ export function ByokPanel({
   const hasSavedConfig = !initialDraft.editing;
   const currentDraft = draft ?? initialDraft;
   const { apiKey, editing, modelId, replacingKey, urlValue } = currentDraft;
+  const contextWindow = currentDraft.contextWindow ?? "";
 
   function dispatchDraft(action: ByokDraftAction) {
     onDraftChange(byokDraftReducer(currentDraft, action));
@@ -225,9 +262,17 @@ export function ByokPanel({
       }
     : null;
   const trimmedModelId = modelId.trim();
-  const input: ByokInput | null = address
-    ? { ...address, model_id: trimmedModelId }
-    : null;
+  const parsedContextWindow = parseContextWindowInput(contextWindow);
+  const input: ByokInput | null =
+    address && !parsedContextWindow.invalid
+      ? {
+          ...address,
+          ...(parsedContextWindow.value !== undefined
+            ? { context_window: parsedContextWindow.value }
+            : {}),
+          model_id: trimmedModelId,
+        }
+      : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
   const complete = Boolean(input && trimmedModelId !== "");
@@ -371,7 +416,13 @@ export function ByokPanel({
     toastShown && test.isSuccess ? (
       <TestToast
         onDismiss={() => setToastShown(false)}
-        title={t(m.byokConnected)}
+        title={
+          test.data.latency_ms !== undefined
+            ? t(m.byokConnectedWithLatency, {
+                latency: formatLatencyMs(test.data.latency_ms),
+              })
+            : t(m.byokConnected)
+        }
         tone="success"
       >
         {test.data.model_id} · {byokContextLabel(test.data.context_window, t)} ·{" "}
@@ -393,9 +444,32 @@ export function ByokPanel({
 
   if (hasSavedConfig && !editing) {
     const host = endpointHostLabel(initialUrl);
-    const protocolLabel = parsedUrl
-      ? byokProtocolLabels[parsedUrl.protocol]
+    const savedProtocol = saved.protocol ?? parsedUrl?.protocol;
+    const protocolLabel = savedProtocol
+      ? byokProtocolLabels[savedProtocol]
       : undefined;
+    const savedContextLabel = saved.context_window
+      ? byokContextLabel(saved.context_window, t)
+      : undefined;
+    const savedContextTitle = saved.context_window
+      ? t(m.byokContextWindowTokens, {
+          tokens: saved.context_window.toLocaleString(
+            formatLocale(translation.language),
+          ),
+        })
+      : undefined;
+    const activeReasoningEffort =
+      active && status.reasoning_effort
+        ? reasoningEffortLabel(status.reasoning_effort, t)
+        : undefined;
+    const showLiveTelemetry = Boolean(
+      liveTelemetry &&
+      (liveTelemetry.p50_ttft_ms !== undefined ||
+        liveTelemetry.p50_thinking_ttft_ms !== undefined ||
+        liveTelemetry.p50_visible_ttft_ms !== undefined ||
+        liveTelemetry.p50_decode_tok_s !== undefined ||
+        liveTelemetry.prefix_cache_hit_pct !== undefined),
+    );
 
     return (
       <section
@@ -403,12 +477,20 @@ export function ByokPanel({
         className="mt-5 rounded-2xl bg-card shadow-sm"
       >
         <div className="px-6 py-5">
-          <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <div className="relative flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-mono text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                <h2 className="max-w-full truncate font-mono text-[15px] font-semibold tracking-[-0.015em] text-foreground">
                   {initialModelId}
                 </h2>
+                {protocolLabel ? (
+                  <span
+                    className="inline-flex h-5 max-w-full items-center truncate rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground"
+                    data-byok-protocol-badge=""
+                  >
+                    {protocolLabel}
+                  </span>
+                ) : null}
                 {active ? (
                   <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success">
                     <span
@@ -420,7 +502,7 @@ export function ByokPanel({
                 ) : null}
               </div>
               <p className="mt-1 truncate text-xs text-muted-foreground">
-                {[host, protocolLabel].filter(Boolean).join(" · ")}
+                {host}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -459,8 +541,13 @@ export function ByokPanel({
             {testToastNode}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <div className="min-w-0">
+        <div
+          className={cn(
+            "flex flex-wrap items-start justify-between gap-x-8 gap-y-3 border-t border-border/40 bg-muted/20 px-6 py-3.5",
+            !showLiveTelemetry && "rounded-b-2xl",
+          )}
+        >
+          <div className="min-w-0 flex-1 basis-52">
             <span className="block text-[11px] font-medium text-muted-foreground">
               {t(m.byokUrl)}
             </span>
@@ -471,6 +558,29 @@ export function ByokPanel({
               {initialUrl}
             </span>
           </div>
+          {savedContextLabel ? (
+            <div className="shrink-0">
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                {t(m.byokContextWindowField)}
+              </span>
+              <span
+                className="mt-0.5 block text-xs font-medium tabular-nums text-foreground/85"
+                title={savedContextTitle}
+              >
+                {savedContextLabel}
+              </span>
+            </div>
+          ) : null}
+          {activeReasoningEffort ? (
+            <div className="shrink-0">
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                {t(m.factReasoningEffort)}
+              </span>
+              <span className="mt-0.5 block text-xs font-medium text-foreground/85">
+                {activeReasoningEffort}
+              </span>
+            </div>
+          ) : null}
           <div className="shrink-0">
             <span className="block text-[11px] font-medium text-muted-foreground">
               {t(m.apiKey)}
@@ -494,12 +604,88 @@ export function ByokPanel({
             )}
           </div>
         </div>
+        {showLiveTelemetry && liveTelemetry ? (
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-b-2xl border-t border-border/35 bg-muted/15 px-6 py-2.5 text-[11.5px] tabular-nums text-muted-foreground"
+            data-byok-live-telemetry=""
+          >
+            <span className="font-medium text-foreground/80">
+              {t(m.byokRecentTelemetryLabel)}
+            </span>
+            {liveTelemetry.p50_thinking_ttft_ms !== undefined ||
+            liveTelemetry.p50_visible_ttft_ms !== undefined ? (
+              <span className="inline-flex items-center gap-1 text-foreground/90">
+                <span>
+                  {t(m.telemetryThinkShort, {
+                    time: formatLatencyMs(liveTelemetry.p50_thinking_ttft_ms),
+                  })}
+                </span>
+                <span aria-hidden className="text-muted-foreground/45">
+                  ·
+                </span>
+                <span>
+                  {t(m.telemetryVisibleShort, {
+                    time: formatLatencyMs(liveTelemetry.p50_visible_ttft_ms),
+                  })}
+                </span>
+                <Hint
+                  align="start"
+                  floating
+                  placement="top"
+                  text={t(m.telemetryThinkingTooltip)}
+                >
+                  <span
+                    aria-hidden
+                    className="inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/60 hover:text-muted-foreground"
+                  >
+                    <Icon icon={InformationCircleIcon} size={11} />
+                  </span>
+                </Hint>
+              </span>
+            ) : liveTelemetry.p50_ttft_ms !== undefined ? (
+              <span>
+                {t(m.liveTtftLabel, {
+                  time: formatLatencyMs(liveTelemetry.p50_ttft_ms),
+                })}
+              </span>
+            ) : null}
+            {liveTelemetry.p50_decode_tok_s !== undefined ? (
+              <span className="font-medium text-foreground/90">
+                {formatLiveTokS(liveTelemetry.p50_decode_tok_s)}
+              </span>
+            ) : null}
+            {liveTelemetry.prefix_cache_hit_pct !== undefined ? (
+              <span>
+                {t(m.livePrefixHitLabel, {
+                  percent: Math.round(liveTelemetry.prefix_cache_hit_pct),
+                })}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     );
   }
 
   const urlHintId = `${ids}-url-hint`;
   const modelHintId = `${ids}-model-hint`;
+  const contextHintId = `${ids}-context-hint`;
+  const listedUrl = models.data?.url;
+  const matchesSavedContextTarget = Boolean(
+    saved.configured &&
+    saved.context_window &&
+    saved.context_window > 0 &&
+    sameEndpointOrigin(saved.base_url, parsedUrl?.origin) &&
+    trimmedModelId === (saved.model_id ?? ""),
+  );
+  const contextWindowPlaceholder =
+    matchesSavedContextTarget && saved.context_window
+      ? t(m.byokContextWindowAutoCurrent, {
+          tokens: saved.context_window.toLocaleString(
+            formatLocale(translation.language),
+          ),
+        })
+      : t(m.byokContextWindowPlaceholder);
 
   return (
     <form
@@ -645,6 +831,9 @@ export function ByokPanel({
               aria-describedby={models.isError ? modelHintId : undefined}
               className="min-w-0 flex-1"
               disabled={disabled}
+              heading={
+                listedUrl ? t(m.byokListedFrom, { url: listedUrl }) : undefined
+              }
               id={`${ids}-model`}
               label={t(m.model)}
               onCommit={() => dispatchDraft({ type: "trimModelId" })}
@@ -697,6 +886,53 @@ export function ByokPanel({
               id={modelHintId}
             >
               {failureCopy(models.error, t)}
+            </p>
+          ) : listedUrl ? (
+            <p
+              className="mt-1.5 truncate text-[11px] text-muted-foreground"
+              title={listedUrl}
+            >
+              {t(m.byokListedSummary, { count: listed.length, url: listedUrl })}
+            </p>
+          ) : null}
+        </div>
+
+        <div>
+          <label
+            className="mb-2 block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+            htmlFor={`${ids}-context`}
+          >
+            {t(m.byokContextWindowLabel)}
+          </label>
+          <input
+            aria-describedby={
+              parsedContextWindow.invalid ? contextHintId : undefined
+            }
+            aria-invalid={parsedContextWindow.invalid || undefined}
+            autoComplete="off"
+            className={cn(
+              byokInputClassName,
+              "font-mono text-[13px] tabular-nums",
+              parsedContextWindow.invalid &&
+                "border-destructive/40 focus:border-destructive/60",
+            )}
+            disabled={disabled}
+            id={`${ids}-context`}
+            inputMode="numeric"
+            onChange={(event) => {
+              dispatchDraft({
+                type: "setContextWindow",
+                value: event.target.value,
+              });
+              resetTest();
+            }}
+            placeholder={contextWindowPlaceholder}
+            spellCheck={false}
+            value={contextWindow}
+          />
+          {parsedContextWindow.invalid ? (
+            <p className="mt-1.5 text-xs text-destructive" id={contextHintId}>
+              {t(m.byokContextWindowInvalid)}
             </p>
           ) : null}
         </div>

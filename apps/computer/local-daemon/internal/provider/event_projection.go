@@ -341,6 +341,12 @@ func modelResponded(response native.ModelResponse, respondedAt time.Time) map[st
 	if !response.FirstItemAt.IsZero() {
 		event["first_item_at_unix_ms"] = response.FirstItemAt.UnixMilli()
 	}
+	if !response.FirstThinkingAt.IsZero() {
+		event["first_thinking_at_unix_ms"] = response.FirstThinkingAt.UnixMilli()
+	}
+	if !response.FirstTextAt.IsZero() {
+		event["first_text_at_unix_ms"] = response.FirstTextAt.UnixMilli()
+	}
 	if model := strings.TrimSpace(response.Model); model != "" && len(model) <= 200 {
 		event["model"] = model
 	}

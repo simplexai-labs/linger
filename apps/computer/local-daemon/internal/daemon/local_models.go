@@ -24,6 +24,11 @@ const serviceFeatureLocalModels = "local_models"
 // Agent Service accepts a BYOK summary's path and endpoint.
 const serviceFeatureByokEndpoint = "byok_endpoint"
 
+// serviceFeatureByokTestLatency in runner.welcome's service_features says the
+// Agent Service accepts latency_ms on ByokTestResult. Older services reject
+// unknown properties on ByokTestResult, so the Daemon omits it when absent.
+const serviceFeatureByokTestLatency = "byok_test_latency"
+
 // serviceFeatureDirectPiModelSource in runner.welcome's service_features says
 // the Agent Service accepts direct_pi on ModelSourceStatus. Older services
 // reject unknown properties on ModelSourceStatus, so the Daemon omits it when
@@ -96,6 +101,11 @@ const serviceFeatureLocalModelsAdmissionV2 = "local_models_admission_v2"
 // says the Agent Service accepts pre-run.started status.changed events carrying
 // stage loading_local_model while EnsureLoaded wakes a standby model.
 const serviceFeatureLocalModelLoadingStatus = "local_model_loading_status"
+
+// serviceFeatureLocalModelsLifecycle in runner.welcome's service_features says
+// the Agent Service accepts load timing, idle countdown, and concurrency probe
+// metadata fields on LocalModel rows. Older services reject unknown properties.
+const serviceFeatureLocalModelsLifecycle = "local_models_lifecycle"
 
 // LocalModelLibrary runs the actions a Computer owner chooses on this
 // Computer's localmodels library. The Daemon never picks a model: on its
@@ -330,6 +340,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	if !d.localModelsAdmissionV2.Load() {
 		snapshot = stripLocalModelsAdmissionV2(snapshot)
+	}
+	if !d.localModelsLifecycle.Load() {
+		snapshot = stripLocalModelsLifecycle(snapshot)
 	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
@@ -602,6 +615,32 @@ func stripLocalModelActionRefusalAdmissionV2(refusal wire.LocalModelActionRefusa
 	refusal.ShortfallBytes = nil
 	refusal.CanForce = nil
 	return refusal
+}
+
+// stripLocalModelsLifecycle omits load timing, idle countdown, and concurrency
+// probe metadata fields when talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsLifecycle.
+func stripLocalModelsLifecycle(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.LoadedAt = ""
+		model.UptimeS = nil
+		model.LoadDurationMs = nil
+		model.LoadBreakdownMs = nil
+		model.ColdLoad = nil
+		model.LastUsedAt = ""
+		model.IdleUnloadSeconds = nil
+		model.IdleRemainingSeconds = nil
+		model.ActiveLeases = nil
+		model.LastUnloadReason = ""
+		model.ConcurrencyProbe = nil
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
 }
 
 func downgradeLocalModelActionRefusal(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {

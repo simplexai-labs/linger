@@ -907,7 +907,7 @@ func (m *ModelSource) TestByok(ctx context.Context, input wire.ByokConfigInput) 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, m.testTimeout)
 	defer cancel()
-	creds, err := ProbeByokUpstream(runCtx, m.httpClient, endpoint)
+	creds, latencyMs, err := ProbeByokUpstreamWithLatency(runCtx, m.httpClient, endpoint)
 	if err != nil {
 		return wire.ByokTestResult{}, err
 	}
@@ -917,6 +917,7 @@ func (m *ModelSource) TestByok(ctx context.Context, input wire.ByokConfigInput) 
 		URL:           endpoint.RequestURL(),
 		ModelID:       creds.ModelID,
 		ContextWindow: creds.ContextWindow,
+		LatencyMs:     &latencyMs,
 	}, nil
 }
 

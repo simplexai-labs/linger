@@ -9,6 +9,7 @@ export const settingsMessages = defineMessages("settings", {
   models: "Models",
   phones: "Phones",
   voice: "Voice",
+  system: "System",
   language: "Language",
   loadingComputers: "Loading Computers",
   loadingContent: "Loading content",

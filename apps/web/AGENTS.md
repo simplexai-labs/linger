@@ -46,11 +46,28 @@ build:assets` to check the initial JS budget.
   after the owner confirms. The Local model
   tab is one Computer's model library as TeamHub last stored it. The Computer
   decides fit, availability, placement, the recommendation and memory; the page
-  only orders and labels them, picks the Make room default (including
-  external-app cleanup & `Recheck memory` prompts when other apps occupy pool
-  memory or unified memory is constrained), keeps memory in each model row and
-  `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), keeps the per-row `Switch` action to switch
+  only orders and labels them, picks the Make room default (naming concrete
+  `pools[].external_holders[]` apps sorted descending by bytes alongside
+  `System & engine` residual, with `Recheck memory` prompts when other apps
+  occupy pool memory or unified memory is constrained), renders a calm
+  `MemorySummaryCard` (`local-model-memory.tsx`) with an expandable per-app
+  `external_holders[]` breakdown (and hybrid System RAM visibility when
+  discrete-GPU hosts carry `host_ram_bytes > 0` or system-pool holders) plus a
+  per-pool `PoolBar` legend with explicit GB numbers, `tool_version`,
+  `computer_id`, `host.arch`, GPU `uuid`/`free_bytes`, and active
+  `ModelSourceStatus` metadata inside `Details`, surfaces explicit relative
+  `observed_at` freshness next to the header `Recheck memory` button
+  (`POST .../local-models`), surfaces compact decision specs (parameters/MoE
+  active, context window, warmup baseline speed labeled as estimated,
+  concurrency slots, capabilities, estimated memory on available/standby rows,
+  and explicit `done / total` download bytes) on collapsed rows and copyable
+  `model.id`/`model.pi_model` plus discreet read-only `Technical details`
+  disclosures (`reason.detail` / `model.error.detail`, never a "Save
+  diagnostics..." button) in expanded details, renders a calm read-only
+  `Available runtimes` (`LocalComputer.runtimes[].models[]`) overview on Local
+  and BYOK tabs, surfaces saved BYOK `protocol` badges, editable optional
+  `context_window`, and `ByokModelList.url` in `ByokPanel`, keeps the per-row
+  `Switch` action to switch
   the active local model (returning from BYOK on both direct-Pi and legacy
   Bifrost Daemons) alongside `Load` / `Unload`, enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
@@ -132,7 +149,26 @@ build:assets` to check the initial JS budget.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for the owner, while
-  `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
+  `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. On the Local model
+  tab, when the selected Computer is online, owned by the viewer, and has at
+  least one loaded local model, `ModelsPage` reuses `useSystemTelemetry`
+  (`src/features/system-telemetry/use-system-telemetry.ts`) to stream 1 Hz live
+  per-model decode TPS, TTFT, slot phase, KV cache occupancy, prefix hit %, and
+  real-anomaly pills (GPU thermal >= 85°C, `io_bound`, Windows WDDM shared
+  memory spill) matched via `component.library_id` (with `library:<id>` and
+  case-insensitive fallbacks), pausing to 0 Hz when hidden, switched away, or
+  unloaded, and surfaces MTP spec decode, PolyStrata expert cache/PCIe share,
+  load duration + 5-phase breakdown, client-ticking uptime & idle auto-standby
+  countdown (anchored to `observed_at` without extra polling), `idle_timeout`
+  standby hints, and concurrency probe metadata in `ModelRow` / `ModelFacts`
+  alongside an `Open System Monitor` link. `ByokPanel` shows `ByokTestResult`
+  `latency_ms` in connection feedback and matched recent 60m TTFT/decode metrics
+  on configured endpoints, and a lazy-loaded `ModelTelemetrySection`
+  (`model-telemetry-section.tsx`, backed by `model-telemetry-queries.ts`)
+  presents cross-runtime live queues, 60-minute Thinking vs Visible TTFT,
+  decode/prefix/error rates, and tenant-scoped `24h`/`7d`/`30d`/`all` token
+  usage across Local, BYOK, and Subscription with graceful offline and 404/501
+  degradation. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
   pill, and reads no local model library state itself.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
@@ -235,6 +271,22 @@ build:assets` to check the initial JS budget.
      `voice-dictation-reply-watcher.ts` and `linger.voice.dictation.tts`, and
      exposes the reply `soundOff` mute toggle in both `VoiceModeControls` and
      `VoiceModeMiniWindow`.
+- `src/features/system-telemetry`: Settings › System (`settings/system?computer=<id>`),
+  lazily loaded from `router.tsx`. Subscribes to TeamHub's on-demand 1 Hz SSE
+  stream (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/system-telemetry/stream`)
+  with a resource-identity-only effect (`tenantId`, `computerId`, `computerOnline`,
+  `paused`, retry nonce) backed by the shared `openEventStream` lifecycle, suspends
+  streaming when the tab is hidden, keeps a bounded 60-tick rolling history buffer,
+  classifies `LOCAL_COMPUTER_OFFLINE` (preserving the last snapshot dimmed with retry
+  recovery), `SYSTEM_TELEMETRY_UNSUPPORTED` (upgrade guidance), and
+  `SYSTEM_TELEMETRY_FORBIDDEN`, and renders the Magpie-inspired Pi Agent →
+  Pi Runtime · Direct (or legacy gateway) → Loaded Local Models optical routing
+  stage, 24-tick hardware & bandwidth precision dials (rendering `—` with
+  `basis: "none"` for unavailable sensors, plus optional v1.1 speculative
+  decoding / PolyStrata cache & PCIe share / Windows WDDM shared-memory spill
+  indicators when reported), and collapsed-by-default Request Waterfall,
+  Dual-Track Oscilloscope + `/slots` KV rack, and What-If capacity sandbox
+  computed locally from snapshot `what_if` coefficients.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

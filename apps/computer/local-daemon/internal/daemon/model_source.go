@@ -197,6 +197,9 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		return sendFailed(localmodels.CodeToolFailed, "Could not complete the model source action on this Computer.", true)
 	}
 
+	if testResult != nil && !d.byokTestLatency.Load() {
+		testResult.LatencyMs = nil
+	}
 	if status != nil {
 		if !d.byokEndpoint.Load() {
 			// An Agent Service that predates BYOK paths rejects the unknown keys.

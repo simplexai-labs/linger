@@ -1,0 +1,262 @@
+components:
+  schemas:
+    ModelTelemetryGranularity:
+      description: >-
+        Finest output observation granularity recorded for live inference
+        samples of a runtime and model pair.
+      type: string
+      enum: [delta, block, item]
+      x-enum-varnames:
+        [
+          ModelTelemetryGranularityDelta,
+          ModelTelemetryGranularityBlock,
+          ModelTelemetryGranularityItem,
+        ]
+    ModelTelemetryUsageWindow:
+      description: Lookback window applied to tenant-scoped historical token usage totals.
+      type: string
+      enum: [24h, 7d, 30d, all]
+      x-enum-varnames:
+        [
+          ModelTelemetryUsageWindow24h,
+          ModelTelemetryUsageWindow7d,
+          ModelTelemetryUsageWindow30d,
+          ModelTelemetryUsageWindowAll,
+        ]
+    ModelRuntimeQueueState:
+      description: Live adaptive admission queue state for one Runtime on a Local Computer.
+      type: object
+      additionalProperties: false
+      required: [runtime, active, suspended, waiting, limit]
+      properties:
+        runtime:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeType"
+        active:
+          description: Number of requests currently executing in this runtime queue.
+          type: integer
+          minimum: 0
+        suspended:
+          description: Number of active runs temporarily suspended while waiting on background tools.
+          type: integer
+          minimum: 0
+        waiting:
+          description: Number of queued requests waiting for an admission slot.
+          type: integer
+          minimum: 0
+        limit:
+          description: Confirmed adaptive concurrency limit for this runtime.
+          type: integer
+          minimum: 1
+        probing:
+          description: Next concurrency target currently being probed by background calls; omitted when idle.
+          type: integer
+          minimum: 1
+        ceiling:
+          description: Lowest concurrency limit previously observed to slow down or overload; omitted when unbounded.
+          type: integer
+          minimum: 1
+        baseline_ms_per_thousand:
+          description: Median lone-unit latency in milliseconds per 1,000 work tokens once baseline samples exist.
+          type: number
+          minimum: 0
+    LiveModelTelemetry:
+      description: Rolling 60-minute inference latency, throughput, cache, and reliability metrics for one runtime and model pair.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          runtime,
+          model,
+          granularity,
+          sample_count,
+          last_request_at,
+          error_rate_pct,
+          timeout_rate_pct,
+        ]
+      properties:
+        runtime:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeType"
+        model:
+          type: string
+          minLength: 1
+          maxLength: 200
+        granularity:
+          $ref: "#/components/schemas/ModelTelemetryGranularity"
+        sample_count:
+          description: Total completed, failed, and timed-out requests observed in the rolling window.
+          type: integer
+          minimum: 0
+        last_request_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        p50_ttft_ms:
+          description: Median time to first observable output in milliseconds.
+          type: number
+          minimum: 0
+        p95_ttft_ms:
+          description: 95th percentile time to first observable output in milliseconds.
+          type: number
+          minimum: 0
+        p50_thinking_ttft_ms:
+          description: Median time to first thinking or reasoning output in milliseconds.
+          type: number
+          minimum: 0
+        p50_visible_ttft_ms:
+          description: Median time to first visible assistant text output in milliseconds.
+          type: number
+          minimum: 0
+        p50_decode_tok_s:
+          description: >-
+            Median decode throughput in output tokens per second, computed only
+            from delta-granularity responses with at least 4 output tokens and
+            positive post-first-item decode duration.
+          type: number
+          minimum: 0
+        prefix_cache_hit_pct:
+          description: >-
+            Percentage of prompt tokens served from prefix cache across the
+            rolling window: cache_read / (input + cache_read) * 100.
+          type: number
+          minimum: 0
+          maximum: 100
+        error_rate_pct:
+          description: Percentage of observed requests in the rolling window that ended in error or timeout.
+          type: number
+          minimum: 0
+          maximum: 100
+        timeout_rate_pct:
+          description: Percentage of observed requests in the rolling window that ended in timeout.
+          type: number
+          minimum: 0
+          maximum: 100
+    ModelUsageTotal:
+      description: Tenant-scoped historical token usage aggregated per provider and model from agent_local_runs.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          provider,
+          model,
+          input_tokens,
+          cache_read_tokens,
+          cache_write_tokens,
+          output_tokens,
+          reasoning_tokens,
+          run_count,
+          last_used_at,
+        ]
+      properties:
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 120
+        model:
+          type: string
+          minLength: 1
+          maxLength: 200
+        input_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cache_read_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cache_write_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        reasoning_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        run_count:
+          type: integer
+          format: int64
+          minimum: 0
+        prefix_cache_hit_pct:
+          description: >-
+            Percentage of prompt tokens served from prefix cache across the
+            selected window: cache_read_tokens / (input_tokens + cache_read_tokens) * 100.
+          type: number
+          minimum: 0
+          maximum: 100
+        last_used_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    LocalComputerLiveModelTelemetry:
+      description: Live rolling inference telemetry and runtime queue state reported by Agent Service for one Local Computer.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          computer_id,
+          observed_at,
+          online,
+          window_seconds,
+          runtimes,
+          live_models,
+        ]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        online:
+          type: boolean
+        window_seconds:
+          description: Rolling aggregation window duration in seconds (3600 for 60 minutes).
+          type: integer
+          minimum: 1
+        runtimes:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/ModelRuntimeQueueState"
+        live_models:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/LiveModelTelemetry"
+    LocalComputerModelTelemetryView:
+      description: >-
+        Cross-runtime live inference telemetry combined with tenant-scoped
+        historical token usage for one Local Computer.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          computer_id,
+          observed_at,
+          online,
+          usage_window,
+          runtimes,
+          live_models,
+          usage_totals,
+        ]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        online:
+          type: boolean
+        usage_window:
+          $ref: "#/components/schemas/ModelTelemetryUsageWindow"
+        runtimes:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/ModelRuntimeQueueState"
+        live_models:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/LiveModelTelemetry"
+        usage_totals:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/ModelUsageTotal"

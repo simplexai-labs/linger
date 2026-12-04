@@ -697,6 +697,66 @@ components:
           type: integer
           format: int64
           minimum: 0
+    LocalModelLoadBreakdown:
+      description: Per-phase durations in milliseconds from the most recent load of a local model.
+      type: object
+      additionalProperties: false
+      properties:
+        prepare_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        engine_load_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        touch_verify_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        warm_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        register_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        concurrency_probe_ms:
+          type: integer
+          format: int64
+          minimum: 0
+    LocalModelUnloadReason:
+      description: Why a downloaded local model most recently left the loaded state.
+      type: string
+      enum: [idle_timeout, manual, make_room, shutdown, error]
+      x-enum-varnames:
+        [
+          LocalModelUnloadReasonIdleTimeout,
+          LocalModelUnloadReasonManual,
+          LocalModelUnloadReasonMakeRoom,
+          LocalModelUnloadReasonShutdown,
+          LocalModelUnloadReasonError,
+        ]
+    LocalModelConcurrencyProbe:
+      description: Metadata from the post-load max-concurrency probe for a loaded local model.
+      type: object
+      additionalProperties: false
+      properties:
+        configured_concurrency:
+          type: integer
+          minimum: 1
+          maximum: 64
+        detected_concurrency:
+          type: integer
+          minimum: 1
+          maximum: 64
+        probed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        baseline_ms:
+          type: integer
+          format: int64
+          minimum: 0
     LocalModel:
       description: >-
         One validated chat model of the catalog on this platform and its state
@@ -870,6 +930,48 @@ components:
         forced:
           description: True when loaded via --force overriding normal memory headroom checks; omitted when false.
           type: boolean
+        loaded_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: RFC3339 timestamp when the model finished loading.
+        uptime_s:
+          description: Seconds elapsed since loaded_at at snapshot observation time.
+          type: integer
+          format: int64
+          minimum: 0
+        load_duration_ms:
+          description: Total wall-clock milliseconds for the most recent load of this model.
+          type: integer
+          format: int64
+          minimum: 0
+        load_breakdown_ms:
+          $ref: "#/components/schemas/LocalModelLoadBreakdown"
+          description: Per-phase duration breakdown of the most recent load.
+        cold_load:
+          description: True when the most recent load was a cold load from disk.
+          type: boolean
+        last_used_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: RFC3339 timestamp when an active inference lease last used this model.
+        idle_unload_seconds:
+          description: Configured idle auto-unload TTL in seconds when enabled on this Computer.
+          type: integer
+          format: int64
+          minimum: 0
+        idle_remaining_seconds:
+          description: Seconds remaining until idle auto-unload while loaded and unleased.
+          type: integer
+          format: int64
+          minimum: 0
+        active_leases:
+          description: Number of live inference leases currently pinning this loaded model.
+          type: integer
+          minimum: 0
+        last_unload_reason:
+          $ref: "#/components/schemas/LocalModelUnloadReason"
+          description: Why this model most recently left the loaded state.
+        concurrency_probe:
+          $ref: "#/components/schemas/LocalModelConcurrencyProbe"
+          description: Post-load concurrency probe metadata for this model.
     LocalModelsUnavailableReason:
       type: object
       additionalProperties: false

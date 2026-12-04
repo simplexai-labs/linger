@@ -269,6 +269,7 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		visible, id := t.filter.push(update.Delta), t.textID
 		t.mu.Unlock()
 		if visible != "" {
+			t.requests.text("", observed)
 			t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: visible})
 		}
 	case "thinking_start":
@@ -278,6 +279,9 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		t.thinkingClosed = false
 		t.mu.Unlock()
 	case "thinking_delta":
+		if update.Delta != "" {
+			t.requests.thinking("", observed)
+		}
 		t.mu.Lock()
 		t.thinkingOpen = true
 		t.sawThinkingDelta = true
@@ -285,6 +289,9 @@ func (t *piTurn) applyDelta(event piEventFrame, observed time.Time) {
 		t.mu.Unlock()
 		t.emit(Event{Kind: EventReasoning, ObservedAt: observed, Body: update.Delta})
 	case "thinking_end":
+		if update.Content != "" {
+			t.requests.thinking("", observed)
+		}
 		t.finishThinking(update.Content, observed)
 	case "text_start":
 		t.finishThinking("", observed)
@@ -391,6 +398,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	t.mu.Unlock()
 	if rest != "" && !failed {
+		t.requests.text("", observed)
 		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: rest})
 	}
 	response = t.requests.respond(response, observed)

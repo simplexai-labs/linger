@@ -27,6 +27,10 @@ type ModelResponse struct {
 	StartedAt time.Time
 	// FirstItemAt is the first observable output; zero when none was seen.
 	FirstItemAt time.Time
+	// FirstThinkingAt is the first observable thinking/reasoning output; zero when none was seen.
+	FirstThinkingAt time.Time
+	// FirstTextAt is the first observable visible assistant text output; zero when none was seen.
+	FirstTextAt time.Time
 	Granularity string
 	// Agent is empty for the Run's own agent. A sub-agent names itself and
 	// the tool call of its parent that started it, so parallel sub-agent
@@ -45,7 +49,7 @@ type modelRequestClock struct {
 }
 
 type modelRequestState struct {
-	start, first time.Time
+	start, first, firstThinking, firstText time.Time
 	// called is set once the request issued a tool call: that call's result
 	// is an input of the next request, not of this one.
 	called bool
@@ -95,7 +99,34 @@ func (c *modelRequestClock) call(agent string) {
 func (c *modelRequestClock) item(agent string, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.recordFirstLocked(c.state(agent), at)
+}
+
+// thinking records the first observable thinking or reasoning output of the
+// current request, and also satisfies first observable output.
+func (c *modelRequestClock) thinking(agent string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	state := c.state(agent)
+	c.recordFirstLocked(state, at)
+	if state.firstThinking.IsZero() {
+		state.firstThinking = at
+	}
+}
+
+// text records the first observable visible assistant text output of the
+// current request, and also satisfies first observable output.
+func (c *modelRequestClock) text(agent string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.state(agent)
+	c.recordFirstLocked(state, at)
+	if state.firstText.IsZero() {
+		state.firstText = at
+	}
+}
+
+func (c *modelRequestClock) recordFirstLocked(state *modelRequestState, at time.Time) {
 	if state.first.IsZero() {
 		state.first = at
 		if state.start.IsZero() || state.start.After(at) {
@@ -109,7 +140,11 @@ func (c *modelRequestClock) respond(response ModelResponse, at time.Time) ModelR
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state := c.state(response.Agent)
-	response.StartedAt, response.FirstItemAt, response.Granularity = state.start, state.first, c.granularity
+	response.StartedAt = state.start
+	response.FirstItemAt = state.first
+	response.FirstThinkingAt = state.firstThinking
+	response.FirstTextAt = state.firstText
+	response.Granularity = c.granularity
 	if response.StartedAt.IsZero() || response.StartedAt.After(at) {
 		response.StartedAt = at
 	}

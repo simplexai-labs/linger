@@ -22,6 +22,19 @@
   the downloaded model a Run names, never downloads a model, and never
   unloads another one to make room. Fit, placement and recommendation come
   from `localmodels`.
+- `internal/localmodels/lifecycle.go` tracks per-model load phase timings
+  (`load_duration_ms`, 5-phase `load_breakdown_ms`, `loaded_at`, `uptime_s`,
+  `cold_load`), idle auto-unload countdown and last unload reason
+  (`last_used_at`, `idle_unload_seconds`, `idle_remaining_seconds`,
+  `active_leases`, `last_unload_reason`), and `concurrency_probe` metadata
+  (preserving upstream `localmodels` fields when present and falling back to
+  Daemon-side measurements on older kits). `internal/localmodels/byok_probe.go`
+  measures `TestByok` upstream POST latency (`latency_ms`), and
+  `internal/provider/native` timestamps thinking vs visible text deltas
+  (`first_thinking_at_unix_ms`, `first_text_at_unix_ms`) on `model.responded`.
+  Each wire addition is gated by `runner.welcome`'s `service_features`
+  (`local_models_lifecycle`, `byok_test_latency`, `model_responded_ttft_split`)
+  and stripped for older Agent Services.
 - When `runner.welcome`'s `service_features` includes `local_voice_asr` (the
   Agent Service names it only while `LINGER_LOCAL_SPEECH` is on), it
   runs the parallel `localmodels speech` catalog and sidecar bridge

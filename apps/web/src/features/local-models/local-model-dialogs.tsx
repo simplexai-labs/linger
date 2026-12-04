@@ -16,11 +16,13 @@ import {
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelsView } from "./local-models-queries";
 import {
+  formatExternalHoldersSentence,
   formatGigabytes,
   joinList,
   makeRoomSelection,
   makesRoom,
   placeName,
+  poolExternalHolders,
   poolLabel,
   poolOf,
   poolOtherBytes,
@@ -90,6 +92,7 @@ export function MakeRoomDialog({
   const pool = poolLabel(view, check.pool, t);
   const place = placeName(view, check.pool.id, t);
   const otherBytes = poolOtherBytes(check.pool);
+  const externalHolders = poolExternalHolders(check.pool);
   const unaccountedBytes = poolUnaccountedBytes(check.pool);
   const unifiedFitsHardware =
     check.pool.kind === "unified" &&
@@ -101,10 +104,23 @@ export function MakeRoomDialog({
     makesRoom(check, new Set(check.loaded.map((item) => item.model.id)));
   // Free memory never exceeds the pool's total, whatever else closes.
   const tooBig = check.needBytes > check.pool.total_bytes;
+  const listedExternalBytes = externalHolders.reduce(
+    (sum, holder) => sum + holder.bytes,
+    0,
+  );
+  const listedFitsOtherBytes = listedExternalBytes <= otherBytes;
+  const externalRows =
+    otherBytes <= 0
+      ? []
+      : externalHolders.length
+        ? externalHolders.map((holder) => ({
+            bytes: holder.bytes,
+            id: `external:${holder.name}`,
+            name: holder.name,
+          }))
+        : [{ bytes: otherBytes, id: "other-apps", name: t(m.otherApps) }];
   const inUse = [
-    ...(otherBytes
-      ? [{ bytes: otherBytes, id: "other-apps", name: t(m.otherApps) }]
-      : []),
+    ...externalRows,
     ...(unaccountedBytes
       ? [
           {
@@ -291,31 +307,69 @@ export function MakeRoomDialog({
               </ul>
             ) : null}
             <FormFeedback tone="danger">
-              {otherBytes > 0
-                ? t(
-                    onRecheck ? m.otherAppsCloseRecheck : m.otherAppsCloseRetry,
-                    {
-                      place: place ?? t(m.placeMemory),
-                      size: formatGigabytes(otherBytes, t),
-                    },
-                  )
-                : unifiedFitsHardware
+              {externalHolders.length > 0 && otherBytes > 0
+                ? listedFitsOtherBytes
                   ? t(
                       onRecheck
-                        ? m.closeOtherAppsRecheck
-                        : m.closeOtherAppsRetry,
-                      { place: place ?? t(m.placeMemory) },
+                        ? m.memoryNamedCloseRecheck
+                        : m.memoryNamedCloseRetry,
+                      {
+                        apps: formatExternalHoldersSentence(externalHolders, t),
+                        count: externalHolders.length,
+                        place: place ?? t(m.placeMemory),
+                        size: formatGigabytes(otherBytes, t),
+                      },
                     )
-                  : t(m.unloadNotEnough)}
+                  : t(
+                      onRecheck
+                        ? m.memoryNamedCloseRecheckUnsized
+                        : m.memoryNamedCloseRetryUnsized,
+                      {
+                        apps: formatExternalHoldersSentence(externalHolders, t),
+                        count: externalHolders.length,
+                        place: place ?? t(m.placeMemory),
+                      },
+                    )
+                : otherBytes > 0
+                  ? t(
+                      onRecheck
+                        ? m.otherAppsCloseRecheck
+                        : m.otherAppsCloseRetry,
+                      {
+                        place: place ?? t(m.placeMemory),
+                        size: formatGigabytes(otherBytes, t),
+                      },
+                    )
+                  : unifiedFitsHardware
+                    ? t(
+                        onRecheck
+                          ? m.closeOtherAppsRecheck
+                          : m.closeOtherAppsRetry,
+                        { place: place ?? t(m.placeMemory) },
+                      )
+                    : t(m.unloadNotEnough)}
             </FormFeedback>
           </>
         )}
         {reachable && !enough && otherBytes > 0 ? (
           <FormFeedback tone="warning">
-            {t(m.otherAppsOnPool, {
-              pool,
-              size: formatGigabytes(otherBytes, t),
-            })}
+            {externalHolders.length > 0
+              ? listedFitsOtherBytes
+                ? t(m.memoryNamedOnPool, {
+                    apps: formatExternalHoldersSentence(externalHolders, t),
+                    count: externalHolders.length,
+                    pool,
+                    size: formatGigabytes(otherBytes, t),
+                  })
+                : t(m.memoryNamedOnPoolUnsized, {
+                    apps: formatExternalHoldersSentence(externalHolders, t),
+                    count: externalHolders.length,
+                    pool,
+                  })
+              : t(m.otherAppsOnPool, {
+                  pool,
+                  size: formatGigabytes(otherBytes, t),
+                })}
           </FormFeedback>
         ) : reachable && !enough && remainingShortfallBytes > 0 ? (
           <FormFeedback tone="info">

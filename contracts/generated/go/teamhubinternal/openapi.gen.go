@@ -1301,6 +1301,33 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelUnloadReason.
+const (
+	LocalModelUnloadReasonError       LocalModelUnloadReason = "error"
+	LocalModelUnloadReasonIdleTimeout LocalModelUnloadReason = "idle_timeout"
+	LocalModelUnloadReasonMakeRoom    LocalModelUnloadReason = "make_room"
+	LocalModelUnloadReasonManual      LocalModelUnloadReason = "manual"
+	LocalModelUnloadReasonShutdown    LocalModelUnloadReason = "shutdown"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelUnloadReason enum.
+func (e LocalModelUnloadReason) Valid() bool {
+	switch e {
+	case LocalModelUnloadReasonError:
+		return true
+	case LocalModelUnloadReasonIdleTimeout:
+		return true
+	case LocalModelUnloadReasonMakeRoom:
+		return true
+	case LocalModelUnloadReasonManual:
+		return true
+	case LocalModelUnloadReasonShutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsDebugInfoMode.
 const (
 	LocalModelsDebugModeSimulate LocalModelsDebugInfoMode = "simulate"
@@ -3851,6 +3878,9 @@ type ListRecentlyUsedAgentRuntimeContextsResult struct {
 
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.
 type LocalModel struct {
+	// ActiveLeases Number of live inference leases currently pinning this loaded model.
+	ActiveLeases *int `json:"active_leases,omitempty"`
+
 	// ActiveParameters Parameters active per token on an moe model, such as 3B.
 	ActiveParameters *string `json:"active_parameters,omitempty"`
 
@@ -3861,8 +3891,14 @@ type LocalModel struct {
 	// Capabilities Capabilities verified by localmodels on this platform.
 	Capabilities *[]LocalModelCapability `json:"capabilities,omitempty"`
 
+	// ColdLoad True when the most recent load was a cold load from disk.
+	ColdLoad *bool `json:"cold_load,omitempty"`
+
 	// Concurrency Maximum concurrent request slots configured or probed for this model when loaded.
 	Concurrency *int `json:"concurrency,omitempty"`
+
+	// ConcurrencyProbe Metadata from the post-load max-concurrency probe for a loaded local model.
+	ConcurrencyProbe *LocalModelConcurrencyProbe `json:"concurrency_probe,omitempty"`
 
 	// ConcurrencyProbing True while a loaded or loading local model is running its post-load max-concurrency probe before reporting loaded.
 	ConcurrencyProbing *bool `json:"concurrency_probing,omitempty"`
@@ -3903,8 +3939,29 @@ type LocalModel struct {
 	// Id Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	Id LocalModelId `json:"id"`
 
+	// IdleRemainingSeconds Seconds remaining until idle auto-unload while loaded and unleased.
+	IdleRemainingSeconds *int64 `json:"idle_remaining_seconds,omitempty"`
+
+	// IdleUnloadSeconds Configured idle auto-unload TTL in seconds when enabled on this Computer.
+	IdleUnloadSeconds *int64 `json:"idle_unload_seconds,omitempty"`
+
+	// LastUnloadReason Why a downloaded local model most recently left the loaded state.
+	LastUnloadReason *LocalModelUnloadReason `json:"last_unload_reason,omitempty"`
+
+	// LastUsedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastUsedAt *Timestamp `json:"last_used_at,omitempty"`
+
 	// License SPDX identifier or license name, such as Apache-2.0 or Gemma Terms of Use.
 	License *string `json:"license,omitempty"`
+
+	// LoadBreakdownMs Per-phase durations in milliseconds from the most recent load of a local model.
+	LoadBreakdownMs *LocalModelLoadBreakdown `json:"load_breakdown_ms,omitempty"`
+
+	// LoadDurationMs Total wall-clock milliseconds for the most recent load of this model.
+	LoadDurationMs *int64 `json:"load_duration_ms,omitempty"`
+
+	// LoadedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LoadedAt *Timestamp `json:"loaded_at,omitempty"`
 
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
 	MemoryBytes int64 `json:"memory_bytes"`
@@ -3953,7 +4010,10 @@ type LocalModel struct {
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
-	Vision          bool     `json:"vision"`
+
+	// UptimeS Seconds elapsed since loaded_at at snapshot observation time.
+	UptimeS *int64 `json:"uptime_s,omitempty"`
+	Vision  bool   `json:"vision"`
 }
 
 // LocalModelArchitecture Weight activation topology: dense activates all parameters per token; moe activates a subset.
@@ -4007,6 +4067,16 @@ type LocalModelAvailabilityReasonMemoryKind string
 
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
+
+// LocalModelConcurrencyProbe Metadata from the post-load max-concurrency probe for a loaded local model.
+type LocalModelConcurrencyProbe struct {
+	BaselineMs            *int64 `json:"baseline_ms,omitempty"`
+	ConfiguredConcurrency *int   `json:"configured_concurrency,omitempty"`
+	DetectedConcurrency   *int   `json:"detected_concurrency,omitempty"`
+
+	// ProbedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ProbedAt *Timestamp `json:"probed_at,omitempty"`
+}
 
 // LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
 type LocalModelDegradationReason string
@@ -4109,6 +4179,16 @@ type LocalModelId = string
 
 // LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
 type LocalModelKvQuant string
+
+// LocalModelLoadBreakdown Per-phase durations in milliseconds from the most recent load of a local model.
+type LocalModelLoadBreakdown struct {
+	ConcurrencyProbeMs *int64 `json:"concurrency_probe_ms,omitempty"`
+	EngineLoadMs       *int64 `json:"engine_load_ms,omitempty"`
+	PrepareMs          *int64 `json:"prepare_ms,omitempty"`
+	RegisterMs         *int64 `json:"register_ms,omitempty"`
+	TouchVerifyMs      *int64 `json:"touch_verify_ms,omitempty"`
+	WarmMs             *int64 `json:"warm_ms,omitempty"`
+}
 
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
@@ -4219,6 +4299,9 @@ type LocalModelStorageFile struct {
 
 // LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
 type LocalModelStorageFileRole string
+
+// LocalModelUnloadReason Why a downloaded local model most recently left the loaded state.
+type LocalModelUnloadReason string
 
 // LocalModelsDebugInfo Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 type LocalModelsDebugInfo struct {

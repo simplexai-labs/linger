@@ -24,6 +24,12 @@ import type {
   LocalTtsSynthesizeCommand,
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
+import type { LocalComputerLiveModelTelemetry } from "./model-telemetry-aggregator.js";
+import type {
+  LocalSystemTelemetrySnapshotEnvelope,
+  LocalSystemTelemetrySubscription,
+  LocalSystemTelemetryTarget,
+} from "./runner-system-telemetry.js";
 import type {
   BrowserConnectionStatus,
   ByokConfigInput,
@@ -154,6 +160,11 @@ export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.73.0";
 // a command it cannot decode, so Agent Service refuses the stream before
 // sending it and Voice Runtime falls back to batch WAV synthesis.
 export const FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION = "0.74.0";
+
+// The first release that decodes `capability.system_telemetry.subscribe` and
+// `capability.system_telemetry.unsubscribe` and emits `runner.system_telemetry`
+// when `runner.welcome`'s `service_features` names `system_telemetry`.
+export const FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION = "0.75.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -289,6 +300,20 @@ export interface LocalComputerManagement {
     readonly testResult?: ByokTestResult;
     readonly modelList?: ByokModelList;
   }>;
+
+  getSystemTelemetrySnapshot?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySnapshotEnvelope>;
+
+  subscribeSystemTelemetry?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySubscription>;
+
+  readLocalComputerModelTelemetry?(command: {
+    readonly tenantId: string;
+    readonly ownerActorId: string;
+    readonly computerId: string;
+  }): LocalComputerLiveModelTelemetry;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(

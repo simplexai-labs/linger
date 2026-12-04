@@ -40,6 +40,7 @@ import {
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
+  FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
@@ -115,9 +116,11 @@ export class RunnerConnections {
       | "localModels"
       | "localSpeech"
       | "localTts"
+      | "systemTelemetry"
       | "operations"
       | "preparation"
       | "queue"
+      | "telemetry"
     >,
   ) {
     this.#open = context.options.openConnectionsLater !== true;
@@ -461,6 +464,7 @@ export class RunnerConnections {
       this.owners.localModels().disconnected(previous);
       this.owners.localSpeech().disconnected(previous);
       this.owners.localTts().disconnected(previous);
+      this.owners.systemTelemetry().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
       previous.peer.close(1012, "Runner connection replaced");
@@ -547,6 +551,12 @@ export class RunnerConnections {
               )
                 ? (["local_voice_tts"] as const)
                 : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
+              )
+                ? (["system_telemetry"] as const)
+                : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
@@ -565,6 +575,9 @@ export class RunnerConnections {
               "local_model_loading_status",
               "browser_pairing",
               "direct_pi_model_source",
+              "local_models_lifecycle",
+              "model_responded_ttft_split",
+              "byok_test_latency",
             ],
           }
         : {}),
@@ -876,6 +889,10 @@ export class RunnerConnections {
       this.owners.localTts().receiveStreamOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "runner.system_telemetry") {
+      this.owners.systemTelemetry().receiveFrame(connection, envelope);
+      return;
+    }
     if (envelope.type === "prepared" && envelope.target === "provider") {
       // Advisory: a prepare outcome carries no Operation identity or state.
       logAgentEvent("info", "runner.provider.prepared", {
@@ -1142,6 +1159,7 @@ export class RunnerConnections {
       this.disconnect(connection);
     }
     this.owners.lifecycle().forgetComputer(command.computerId);
+    this.owners.telemetry().evictComputer(command.computerId);
   }
 
   /** Checks a placement against the connected Computer before it runs work. */
@@ -1213,6 +1231,7 @@ export class RunnerConnections {
     this.owners.localModels().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
+    this.owners.systemTelemetry().disconnected(connection);
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();
@@ -1222,6 +1241,7 @@ export class RunnerConnections {
       this.owners.operations().expireInputReceipts(connection.runnerId);
       this.#connections.delete(connection.runnerId);
       this.#lastDisconnectedAtMs.set(connection.runnerId, Date.now());
+      this.owners.telemetry().evictComputer(connection.runnerId);
       this.owners
         .lifecycle()
         .rejectAgentRunnerStateWaitersForComputer(connection.runnerId);

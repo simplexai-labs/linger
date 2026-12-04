@@ -113,7 +113,10 @@ function ByokComboboxMenu({
       style={style}
     >
       {heading ? (
-        <p className="px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground">
+        <p
+          className="truncate px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground"
+          title={heading}
+        >
           {heading}
         </p>
       ) : null}

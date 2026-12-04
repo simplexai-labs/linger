@@ -249,6 +249,34 @@ take precedence.
   unknown feature); a Daemon talking to an older Agent Service strips
   `host.models_dir`, `host.models_dir_exists`, and per-model `storage` from
   `LocalModelsSnapshot` frames.
+- On-demand live system telemetry (`system_telemetry` in `runner.welcome`'s
+  `service_features`, `capability.system_telemetry.subscribe`,
+  `capability.system_telemetry.unsubscribe`, and `runner.system_telemetry`) is
+  negotiated only with Computer 0.75.0 or later
+  (`FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION`), because older Computers reject
+  unknown frames and close the connection. `RunnerSystemTelemetry` multiplexes
+  viewers per Computer onto one renewable Daemon lease, coalesces frames to
+  the latest snapshot per viewer, and unsubscribes immediately when the last
+  viewer disconnects.
+- `local_models_lifecycle`, `model_responded_ttft_split`, and
+  `byok_test_latency` are advertised to every Computer (a Daemon ignores an
+  unknown feature); a Daemon talking to an older Agent Service strips the
+  corresponding `LocalModel` lifecycle fields, `first_thinking_at_unix_ms` /
+  `first_text_at_unix_ms` on `model.responded` (including retained replay), and
+  `ByokTestResult.latency_ms`.
+- Cross-runtime inference telemetry lives in
+  `runner-gateway/model-telemetry-aggregator.ts` (`ModelTelemetryAggregator`,
+  strictly bounded in memory: max 200 samples per `(computerId, runtime, model)`,
+  max 100 keys per Computer, max 2000 Computers, 60-minute rolling window,
+  evicted on disconnect/removal/TTL). It records in-memory samples off the hot
+  path from `model.responded` (including thinking/visible TTFT split and
+  delta-only decode tok/s), failed Run completions, and `model_invoke`
+  completions, combines them with read-only `ModelQueue.snapshotComputer()`
+  state (`active`, `suspended`, `waiting`, `limit`, `probing`, `ceiling`,
+  `baseline_ms_per_thousand`), and serves TeamHub through
+  `GET /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-telemetry`
+  (`executor/http/local-computer-http.ts`) with no raw prompt or completion
+  text ever stored or returned.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

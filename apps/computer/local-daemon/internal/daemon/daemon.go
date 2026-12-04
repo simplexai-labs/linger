@@ -79,6 +79,8 @@ type Options struct {
 	LocalTts LocalTtsLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
+	// SystemTelemetry collects on-demand live hardware and inference telemetry.
+	SystemTelemetry SystemTelemetryProvider
 }
 
 type OperationResolver interface {
@@ -140,6 +142,9 @@ type Daemon struct {
 	// byokEndpoint holds whether the current Agent Service declared
 	// serviceFeatureByokEndpoint in its welcome.
 	byokEndpoint atomic.Bool
+	// byokTestLatency holds whether the current Agent Service declared
+	// serviceFeatureByokTestLatency in its welcome.
+	byokTestLatency atomic.Bool
 	// directPiModelSource holds whether the current Agent Service declared
 	// serviceFeatureDirectPiModelSource in its welcome.
 	directPiModelSource atomic.Bool
@@ -158,6 +163,12 @@ type Daemon struct {
 	// localModelsStorage holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsStorage in its welcome.
 	localModelsStorage atomic.Bool
+	// localModelsLifecycle holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsLifecycle in its welcome.
+	localModelsLifecycle atomic.Bool
+	// modelRespondedTTFTSplit holds whether the current Agent Service declared
+	// serviceFeatureModelRespondedTTFTSplit in its welcome.
+	modelRespondedTTFTSplit atomic.Bool
 	// localModelsAdmissionV2 holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsAdmissionV2 in its welcome.
 	localModelsAdmissionV2 atomic.Bool
@@ -229,6 +240,7 @@ type Daemon struct {
 	localSpeech        LocalSpeechLibrary
 	localTts           LocalTtsLibrary
 	modelSource        ModelSourceManager
+	systemTelemetry    SystemTelemetryProvider
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork func(ctx context.Context, network, address string) error
@@ -239,10 +251,13 @@ type Daemon struct {
 	localSpeechMu       sync.Mutex
 	localSpeechRevision uint64
 	// localTtsMu orders runner.local_tts sends with their revision.
-	localTtsMu              sync.Mutex
-	localTtsRevision        uint64
-	ttsStreamsMu            sync.Mutex
-	ttsStreams              map[string]context.CancelFunc
+	localTtsMu       sync.Mutex
+	localTtsRevision uint64
+	ttsStreamsMu     sync.Mutex
+	ttsStreams       map[string]context.CancelFunc
+	// systemTelemetryMu orders runner.system_telemetry sends with their revision.
+	systemTelemetryMu       sync.Mutex
+	systemTelemetryRevision uint64
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -274,8 +289,12 @@ type Daemon struct {
 	localSpeechStream transport.Stream
 	// localTtsStream is the live connection when its Agent Service
 	// accepts runner.local_tts; nil otherwise.
-	localTtsStream  transport.Stream
-	operationStream transport.Stream
+	localTtsStream transport.Stream
+	// systemTelemetryStream is the live connection when its Agent Service
+	// accepts runner.system_telemetry; nil otherwise.
+	systemTelemetryStream transport.Stream
+	systemTelemetryEpoch  uint64
+	operationStream       transport.Stream
 	// dispatcher is the live connection's command dispatcher. It is atomic so
 	// DrainIfIdle can read it under admissionMu without taking connectionMu.
 	dispatcher           atomic.Pointer[commandDispatcher]
@@ -348,6 +367,7 @@ func New(options Options) (*Daemon, error) {
 		localTts:             options.LocalTts,
 		ttsStreams:           make(map[string]context.CancelFunc),
 		modelSource:          options.ModelSource,
+		systemTelemetry:      options.SystemTelemetry,
 		contextDispatchLimit: defaultContextDispatchLimit,
 		retryDelay:           defaultRetryDelay(options.RetryDelay),
 		stableConnection:     stableGatewayConnection,

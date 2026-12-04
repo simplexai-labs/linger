@@ -56,6 +56,7 @@ var (
 	debugModes       = []string{"tiny", "simulate"}
 	debugSources     = []string{"env", "state_config", "user_config"}
 	storageFileRoles = []string{"weights", "mmproj", "other"}
+	unloadReasons    = []string{"idle_timeout", "manual", "make_room", "shutdown", "error"}
 )
 
 var (
@@ -433,6 +434,101 @@ func sanitizeModel(model *wire.LocalModel) {
 			model.Forced = nil
 		}
 	}
+	sanitizeLifecycle(model)
+}
+
+func sanitizeLifecycle(model *wire.LocalModel) {
+	model.LoadedAt = sanitizeTimestamp(model.LoadedAt)
+	model.UptimeS = clampCounter(model.UptimeS)
+	model.LoadDurationMs = clampCounter(model.LoadDurationMs)
+	model.LoadBreakdownMs = sanitizeLoadBreakdown(model.LoadBreakdownMs)
+	model.LastUsedAt = sanitizeTimestamp(model.LastUsedAt)
+	model.IdleUnloadSeconds = clampCounter(model.IdleUnloadSeconds)
+	model.IdleRemainingSeconds = clampCounter(model.IdleRemainingSeconds)
+	model.ActiveLeases = clampCounter(model.ActiveLeases)
+	model.LastUnloadReason = strings.TrimSpace(model.LastUnloadReason)
+	if model.LastUnloadReason != "" && !slices.Contains(unloadReasons, model.LastUnloadReason) {
+		model.LastUnloadReason = ""
+	}
+	model.ConcurrencyProbe = sanitizeConcurrencyProbe(model.ConcurrencyProbe)
+	if model.State != "loaded" {
+		model.LoadedAt = ""
+		model.UptimeS = nil
+		model.IdleUnloadSeconds = nil
+		model.IdleRemainingSeconds = nil
+		model.ActiveLeases = nil
+		model.ConcurrencyProbe = nil
+	}
+	if model.State == "loaded" || model.State == "loading" || model.State == "absent" {
+		model.LastUnloadReason = ""
+	}
+	if model.State == "absent" {
+		model.LoadDurationMs = nil
+		model.LoadBreakdownMs = nil
+		model.ColdLoad = nil
+		model.LastUsedAt = ""
+	}
+}
+
+func sanitizeTimestamp(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 64 {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return ""
+	}
+	return parsed.UTC().Format(time.RFC3339Nano)
+}
+
+func sanitizeLoadBreakdown(raw *wire.LocalModelLoadBreakdown) *wire.LocalModelLoadBreakdown {
+	if raw == nil {
+		return nil
+	}
+	cleaned := &wire.LocalModelLoadBreakdown{
+		PrepareMs:          clampCounter(raw.PrepareMs),
+		EngineLoadMs:       clampCounter(raw.EngineLoadMs),
+		TouchVerifyMs:      clampCounter(raw.TouchVerifyMs),
+		WarmMs:             clampCounter(raw.WarmMs),
+		RegisterMs:         clampCounter(raw.RegisterMs),
+		ConcurrencyProbeMs: clampCounter(raw.ConcurrencyProbeMs),
+	}
+	if cleaned.PrepareMs == nil && cleaned.EngineLoadMs == nil && cleaned.TouchVerifyMs == nil &&
+		cleaned.WarmMs == nil && cleaned.RegisterMs == nil && cleaned.ConcurrencyProbeMs == nil {
+		return nil
+	}
+	return cleaned
+}
+
+func cloneLoadBreakdown(src *wire.LocalModelLoadBreakdown) *wire.LocalModelLoadBreakdown {
+	if src == nil {
+		return nil
+	}
+	return sanitizeLoadBreakdown(src)
+}
+
+func sanitizeConcurrencyProbe(raw *wire.LocalModelConcurrencyProbe) *wire.LocalModelConcurrencyProbe {
+	if raw == nil {
+		return nil
+	}
+	cleaned := &wire.LocalModelConcurrencyProbe{
+		ProbedAt:   sanitizeTimestamp(raw.ProbedAt),
+		BaselineMs: clampCounter(raw.BaselineMs),
+	}
+	if raw.ConfiguredConcurrency != nil && *raw.ConfiguredConcurrency >= 1 && *raw.ConfiguredConcurrency <= 64 {
+		v := *raw.ConfiguredConcurrency
+		cleaned.ConfiguredConcurrency = &v
+	}
+	if raw.DetectedConcurrency != nil && *raw.DetectedConcurrency >= 1 && *raw.DetectedConcurrency <= 64 {
+		v := *raw.DetectedConcurrency
+		cleaned.DetectedConcurrency = &v
+	}
+	if cleaned.ConfiguredConcurrency == nil && cleaned.DetectedConcurrency == nil &&
+		cleaned.ProbedAt == "" && cleaned.BaselineMs == nil {
+		return nil
+	}
+	return cleaned
 }
 
 func sanitizePosture(raw *wire.LocalModelPosture) *wire.LocalModelPosture {
@@ -526,28 +622,55 @@ func checkModel(model wire.LocalModel) error {
 	return nil
 }
 
+type libraryLoadBreakdown struct {
+	PrepareMs          *float64 `json:"prepare_ms"`
+	EngineLoadMs       *float64 `json:"engine_load_ms"`
+	TouchVerifyMs      *float64 `json:"touch_verify_ms"`
+	WarmMs             *float64 `json:"warm_ms"`
+	RegisterMs         *float64 `json:"register_ms"`
+	ConcurrencyProbeMs *float64 `json:"concurrency_probe_ms"`
+}
+
+func (b *libraryLoadBreakdown) wire() *wire.LocalModelLoadBreakdown {
+	if b == nil {
+		return nil
+	}
+	return sanitizeLoadBreakdown(&wire.LocalModelLoadBreakdown{
+		PrepareMs:          counter(b.PrepareMs),
+		EngineLoadMs:       counter(b.EngineLoadMs),
+		TouchVerifyMs:      counter(b.TouchVerifyMs),
+		WarmMs:             counter(b.WarmMs),
+		RegisterMs:         counter(b.RegisterMs),
+		ConcurrencyProbeMs: counter(b.ConcurrencyProbeMs),
+	})
+}
+
 // libraryEvent is one localmodels.library-event/v1 line, or the one document
 // a JSON command prints. Counters are read as numbers and clamped, since the
 // reader only displays them.
 type libraryEvent struct {
-	Schema         string          `json:"schema"`
-	Event          string          `json:"event"`
-	Model          json.RawMessage `json:"model"`
-	Phase          string          `json:"phase"`
-	Done           float64         `json:"done"`
-	Total          float64         `json:"total"`
-	BytesPerSecond float64         `json:"bytes_per_second"`
-	OK             bool            `json:"ok"`
-	Code           string          `json:"code"`
-	Detail         string          `json:"detail"`
-	Pool           string          `json:"pool"`
-	NeedBytes      *float64        `json:"need_bytes"`
-	FreeBytes      *float64        `json:"free_bytes"`
-	HaveBytes      *float64        `json:"have_bytes"`
-	ShortfallBytes *float64        `json:"shortfall_bytes"`
-	CanForce       *bool           `json:"can_force"`
-	Cause          string          `json:"cause"`
-	Path           string          `json:"path"`
+	Schema          string                `json:"schema"`
+	Event           string                `json:"event"`
+	Model           json.RawMessage       `json:"model"`
+	Phase           string                `json:"phase"`
+	Done            float64               `json:"done"`
+	Total           float64               `json:"total"`
+	BytesPerSecond  float64               `json:"bytes_per_second"`
+	OK              bool                  `json:"ok"`
+	Code            string                `json:"code"`
+	Detail          string                `json:"detail"`
+	Pool            string                `json:"pool"`
+	NeedBytes       *float64              `json:"need_bytes"`
+	FreeBytes       *float64              `json:"free_bytes"`
+	HaveBytes       *float64              `json:"have_bytes"`
+	ShortfallBytes  *float64              `json:"shortfall_bytes"`
+	CanForce        *bool                 `json:"can_force"`
+	Cause           string                `json:"cause"`
+	Path            string                `json:"path"`
+	LoadedAt        string                `json:"loaded_at"`
+	LoadDurationMs  *float64              `json:"load_duration_ms"`
+	LoadBreakdownMs *libraryLoadBreakdown `json:"load_breakdown_ms"`
+	ColdLoad        *bool                 `json:"cold_load"`
 }
 
 func parseEvent(line []byte) (libraryEvent, bool) {

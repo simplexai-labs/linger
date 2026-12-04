@@ -61,6 +61,8 @@ const notActions: Record<string, string> = {
     "resets the image zoom in place; it decides nothing",
   "/src/features/rooms/documents/room-document-comment-thread.tsx: documentComments.deletedReference":
     "says the quoted text of a comment was deleted; the button only scrolls to the quote",
+  "/src/features/local-models/local-model-details.tsx: localModels.factSpecDecode":
+    "the speculative decoding acceptance rate label in model facts, which is not a control",
 };
 
 type Need = "confirm" | "never" | "close";

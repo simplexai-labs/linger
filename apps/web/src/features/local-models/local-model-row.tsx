@@ -26,7 +26,11 @@ import {
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ModelFacts } from "./local-model-details";
+import { LoadedModelTelemetryStrip } from "./local-model-live-strip";
+import type { ModelLiveTelemetry } from "./local-model-telemetry";
+import type { LiveModelTelemetry } from "./model-telemetry-queries";
 import {
+  capabilityCopy,
   degradedBadgeCopy,
   engineBadgeCopy,
   modelErrorShortCopy,
@@ -40,12 +44,18 @@ import type {
   LocalModelsView,
 } from "./local-models-queries";
 import {
+  baselineSpeedShortLabel,
+  compactConcurrencyLabel,
+  compactContextLabel,
+  compactParametersLabel,
+  contextLabel,
   downloadPercent,
   downloadStatusDetail,
   downloadStopped,
   formatGigabytes,
   joinList,
   modelBaseName,
+  modelCapabilities,
   placeName,
   placeTitle,
   poolFreeBytes,
@@ -210,8 +220,33 @@ function RowStatusLine({
   );
 }
 
+function estimatedMemoryCopy(
+  model: LocalModel,
+  t: Translate,
+): string | undefined {
+  if (model.memory_bytes <= 0) return undefined;
+  const memory = formatGigabytes(model.memory_bytes, t);
+  if (model.host_ram_bytes && model.host_ram_bytes > 0) {
+    return t(m.estimatedMemoryHybrid, {
+      ram: formatGigabytes(model.host_ram_bytes, t),
+      vram: memory,
+    });
+  }
+  return t(m.estimatedMemory, { memory });
+}
+
 function availableDetailCopy(model: LocalModel, t: Translate): string {
-  return formatGigabytes(model.download_bytes, t);
+  const download = formatGigabytes(model.download_bytes, t);
+  if (model.memory_bytes <= 0) return download;
+  const memory = formatGigabytes(model.memory_bytes, t);
+  if (model.host_ram_bytes && model.host_ram_bytes > 0) {
+    return t(m.availableDownloadAndMemoryHybrid, {
+      download,
+      ram: formatGigabytes(model.host_ram_bytes, t),
+      vram: memory,
+    });
+  }
+  return t(m.availableDownloadAndMemory, { download, memory });
 }
 
 function loadedMemoryCopy(model: LocalModel, t: Translate): string {
@@ -223,6 +258,77 @@ function loadedMemoryCopy(model: LocalModel, t: Translate): string {
     });
   }
   return memory;
+}
+
+function RowSpecLine({
+  hideBaselineSpeed = false,
+  model,
+}: {
+  readonly hideBaselineSpeed?: boolean;
+  readonly model: LocalModel;
+}) {
+  const t = useT();
+  const parameters = compactParametersLabel(model, t);
+  const context = compactContextLabel(model.context_tokens, t);
+  const baselineSpeed = hideBaselineSpeed
+    ? undefined
+    : baselineSpeedShortLabel(model, t);
+  const concurrency = compactConcurrencyLabel(model.concurrency, t);
+  const capabilities = modelCapabilities(model);
+  const specs: {
+    readonly key: string;
+    readonly label: string;
+    readonly title?: string;
+  }[] = [];
+
+  if (parameters) {
+    specs.push({ key: "params", label: parameters });
+  }
+  if (context) {
+    specs.push({
+      key: "context",
+      label: context,
+      title: contextLabel(model.context_tokens, t),
+    });
+  }
+  if (baselineSpeed) {
+    specs.push({
+      key: "speed",
+      label: baselineSpeed,
+      title: t(m.baselineSpeedTooltip),
+    });
+  }
+  if (concurrency) {
+    specs.push({ key: "slots", label: concurrency });
+  }
+
+  if (!specs.length && !capabilities.length) return null;
+
+  return (
+    <span
+      className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-snug tabular-nums text-muted-foreground/85"
+      data-spec-line=""
+    >
+      {specs.map((spec, index) => (
+        <span className="inline-flex items-center gap-1.5" key={spec.key}>
+          {index > 0 ? (
+            <span aria-hidden className="text-muted-foreground/45">
+              ·
+            </span>
+          ) : null}
+          <span title={spec.title}>{spec.label}</span>
+        </span>
+      ))}
+      {capabilities.map((capability) => (
+        <span
+          className="inline-flex items-center rounded bg-muted/65 px-1.5 py-px text-[10.5px] font-medium leading-tight text-muted-foreground"
+          key={capability}
+        >
+          {capabilityCopy(capability, t)}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function variantDetailCopy(entry: ModelEntry, t: Translate): string {
@@ -244,7 +350,7 @@ function variantDetailCopy(entry: ModelEntry, t: Translate): string {
       t(m.statusUnavailable)
     );
   }
-  const base = availableDetailCopy(model, t);
+  const base = formatGigabytes(model.download_bytes, t);
   return model.recommended ? `${base} · ${t(m.recommended)}` : base;
 }
 
@@ -372,11 +478,14 @@ export function ModelRow({
   assignableAgents = [],
   assigningAgentId,
   computer,
+  crossRuntimeTelemetry,
   disabled,
   entry,
   expanded,
   inSpotlight = false,
   isLocalDesktop = false,
+  liveTelemetry,
+  offline = false,
   onAssignAgent,
   onRecheck,
   onSelectVariant,
@@ -386,6 +495,7 @@ export function ModelRow({
   selectedForAgents = false,
   showEngineBadge = true,
   switchingForAgents = false,
+  tenantId,
   variants,
   view,
   ...handlers
@@ -394,6 +504,7 @@ export function ModelRow({
   assignableAgents?: readonly AssignableLocalModelAgent[];
   assigningAgentId?: string;
   computer?: TeamHubLocalComputerPage["items"][number];
+  crossRuntimeTelemetry?: LiveModelTelemetry;
   /** Actions are off: the Computer is offline, the viewer only reads, or one is pending. */
   disabled: boolean;
   entry: ModelEntry;
@@ -401,6 +512,8 @@ export function ModelRow({
   /** Rendered inside `FeaturedModelSpotlight`, which already carries the partner header. */
   inSpotlight?: boolean;
   isLocalDesktop?: boolean;
+  liveTelemetry?: ModelLiveTelemetry;
+  offline?: boolean;
   onAssignAgent?: (agent: AssignableLocalModelAgent) => void;
   onRecheck?: () => void;
   onSelectVariant?: (modelId: string) => void;
@@ -413,6 +526,7 @@ export function ModelRow({
   /** Show non-accelerated engine pills (e.g. `llama.cpp`); accelerated engines always show. */
   showEngineBadge?: boolean;
   switchingForAgents?: boolean;
+  tenantId?: string;
   /** Sibling versions of the same logical model when grouped into one card. */
   variants?: readonly ModelEntry[];
   view: LocalModelsView;
@@ -527,15 +641,23 @@ export function ModelRow({
     model.error?.code === "LOAD_NO_ROOM" &&
     model.error.can_force === true &&
     Boolean(handlers.onForceLoad);
+  const idleDetail = [
+    estimatedMemoryCopy(model, t),
+    model.note
+      ? t(m.noRoomYet)
+      : model.last_unload_reason === "idle_timeout"
+        ? t(m.autoStandbyFreedHint)
+        : usedNames.length
+          ? t(m.standbyAutoLoad)
+          : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const detail = {
     available: availableSummary,
     downloading: started ? null : downloadStatusDetail(model, t),
     failed: modelErrorShortCopy(model.error, t) ?? null,
-    idle: model.note
-      ? t(m.noRoomYet)
-      : usedNames.length
-        ? t(m.standbyAutoLoad)
-        : null,
+    idle: idleDetail || null,
     loaded: [placeTitle(view, model.pool, t), loadedMemoryCopy(model, t)]
       .filter(Boolean)
       .join(" · "),
@@ -674,6 +796,15 @@ export function ModelRow({
               slower={slower}
               status={status}
               tag={tag}
+            />
+            <RowSpecLine
+              hideBaselineSpeed={
+                status === "loaded" &&
+                !ending &&
+                liveTelemetry?.decodeTokS !== null &&
+                liveTelemetry?.decodeTokS !== undefined
+              }
+              model={model}
             />
           </span>
         </button>
@@ -867,6 +998,15 @@ export function ModelRow({
           </button>
         </div>
       </div>
+      {status === "loaded" && !ending ? (
+        <LoadedModelTelemetryStrip
+          crossRuntimeTelemetry={crossRuntimeTelemetry}
+          liveTelemetry={liveTelemetry}
+          model={model}
+          observedAt={view.observed_at}
+          offline={offline}
+        />
+      ) : null}
       {entry.status === "downloading" ? (
         <DownloadProgress model={model} progress={progress} />
       ) : null}
@@ -886,12 +1026,15 @@ export function ModelRow({
               entry={entry}
               hasPrimaryAssignAction={showsPrimaryAssignButton}
               isLocalDesktop={isLocalDesktop}
+              liveTelemetry={liveTelemetry}
+              offline={offline}
               onAssignAgent={onAssignAgent}
               onForceLoad={handlers.onForceLoad}
               onRecheck={onRecheck}
               onRetryLoad={handlers.onLoad}
               onUpdateDriver={onUpdateDriver}
               rechecking={rechecking}
+              tenantId={tenantId}
               view={view}
             />
             {removable || stopped ? (

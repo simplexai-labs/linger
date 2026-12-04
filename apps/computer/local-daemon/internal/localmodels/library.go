@@ -186,6 +186,11 @@ type Library struct {
 	// activity tracks active use leases and last-used timestamps by model ID
 	// for idle auto-unload.
 	activity map[string]*modelActivity
+	// loadTimings holds Daemon-observed load timings and concurrency probe
+	// durations by model ID.
+	loadTimings map[string]*modelLoadTiming
+	// lastUnloadReasons holds the most recent reason a model left loaded state.
+	lastUnloadReasons map[string]string
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -244,7 +249,8 @@ func New(options Options) *Library {
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
-		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
+		activity: make(map[string]*modelActivity), loadTimings: make(map[string]*modelLoadTiming),
+		lastUnloadReasons: make(map[string]string), unloading: make(map[string]struct{}),
 	}
 	probeCacheDir := options.ProbeCacheDirectory
 	if probeCacheDir == "" && options.JobDirectory != "" {
@@ -342,6 +348,8 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		return snapshot
 	}
 	var effectiveSpecs []DirectPiModelSpec
+	var piSyncMs uint64
+	hasPiSync := false
 	if snapshot.Available {
 		l.reconcileProbes(&snapshot)
 		toolStateDir := ""
@@ -353,6 +361,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		l.specs = effectiveSpecs
 		l.mu.Unlock()
 		if toolStateDir != "" {
+			syncStarted := l.now()
 			syncProfile := func() {
 				if _, _, err := SyncLocalPiProfile(toolStateDir, effectiveSpecs, ""); err != nil {
 					slog.Warn("local_models.pi_profile_sync_failed", "error", err)
@@ -363,6 +372,8 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 			} else {
 				syncProfile()
 			}
+			piSyncMs = durationMs(l.now().Sub(syncStarted))
+			hasPiSync = true
 		}
 		l.reconcilePrefixWarmups(&snapshot)
 	} else {
@@ -388,6 +399,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		catalogChanged = (l.catalog == nil && (catalog != "" || hasAnyPiModel(snapshot))) || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
 		l.catalog = &catalog
 		l.syncLoadedActivityLocked(snapshot)
+		l.syncLifecycleLocked(snapshot, piSyncMs, hasPiSync)
 	}
 	l.unreadable = !snapshot.Available
 	l.mu.Unlock()
@@ -547,6 +559,7 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		<-ensure.turn
 
 		if err == nil && exitCode == 0 {
+			l.setLastUnloadReason(row.ID, unloadReasonManual)
 			unloadedAny = true
 		} else {
 			slog.Warn("local_models.unload_failed", "model", row.ID, "exit_code", exitCode, "error", err)
@@ -682,8 +695,9 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	}
 	l.signalLocked()
 	// Progress lines edit current in place; receivers get their own copy
-	// cloned before mu is released.
+	// cloned and overlaid with ephemeral lifecycle state before mu is released.
 	published := cloneSnapshot(snapshot)
+	l.overlayLifecycleLocked(&published)
 	l.mu.Unlock()
 	l.publish(published)
 	return cloneSnapshot(published)
@@ -770,6 +784,12 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 			"exit_code", exitCode, "refused", refusal != nil)
 		switch {
 		case refusal == nil:
+			switch action.Name {
+			case ActionUnload:
+				l.setLastUnloadReason(action.Model, unloadReasonManual)
+			case ActionRemove:
+				l.clearModelLifecycle(action.Model)
+			}
 			l.Refresh(l.ctx)
 			if action.Name != ActionCancel {
 				l.runtimeChanged()
@@ -848,6 +868,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 	answer := newPendingAnswer()
 	go func() {
 		defer l.wg.Done()
+		tracker := newLoadTracker(l.now())
 		settledBefore := l.settled()
 		if !settledBefore {
 			if err := l.awaitSettled(l.ctx); err != nil {
@@ -915,9 +936,10 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 				answer.give(&refusal)
 				return
 			}
+			l.setLastUnloadReason(action.Model, unloadReasonError)
 			refreshOnRefusal = true
 		}
-		l.launchJob(action, answer, refreshOnRefusal)
+		l.launchJob(action, answer, refreshOnRefusal, tracker)
 	}()
 	return answer.await(ctx, deadline)
 }
@@ -931,7 +953,7 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 	answer := newPendingAnswer()
 	go func() {
 		defer l.wg.Done()
-		l.launchJob(action, answer, false)
+		l.launchJob(action, answer, false, nil)
 	}()
 	return answer.await(ctx, deadline)
 }
@@ -940,7 +962,10 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 // the first refusal or acceptance to answer. When refreshOnRefusal is true (a
 // reset-unload already changed state on disk), any refusal refreshes the
 // snapshot and signals runtimeChanged so the idle state is published.
-func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefusal bool) {
+func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefusal bool, tracker *loadTracker) {
+	if action.Name == ActionLoad && tracker == nil {
+		tracker = newLoadTracker(l.now())
+	}
 	// tail and superviseJob are reserved before the job starts, so no job
 	// starts unsupervised after Close.
 	if !l.track(2) {
@@ -981,6 +1006,7 @@ func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefus
 		return
 	}
 	_ = output.Close()
+	tracker.markLaunched(l.now())
 	slog.Info("local_models.job_started", "action", action.Name, "model", action.Model, "pid", cmd.Process.Pid)
 	exited := make(chan int, 1)
 	go func() {
@@ -995,7 +1021,7 @@ func (l *Library) launchJob(action Action, answer *pendingAnswer, refreshOnRefus
 	}()
 	go func() {
 		defer l.wg.Done()
-		l.superviseJob(action, events, ended, answer, refreshOnRefusal)
+		l.superviseJob(action, events, ended, answer, refreshOnRefusal, tracker)
 	}()
 }
 
@@ -1064,7 +1090,7 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
-func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan int, answer *pendingAnswer, refreshOnRefusal bool) {
+func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan int, answer *pendingAnswer, refreshOnRefusal bool, tracker *loadTracker) {
 	answered := false
 	accepted := false
 	reply := func(refusal *wire.LocalModelActionRefusal) {
@@ -1077,9 +1103,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				if action.Name == ActionLoad {
 					l.cancelProbeLocked(action.Model)
 					l.cancelPrefixWarmupLocked(action.Model)
+					delete(l.lastUnloadReasons, action.Model)
 					for _, unloadModel := range action.UnloadFirst {
 						l.cancelProbeLocked(unloadModel)
 						l.cancelPrefixWarmupLocked(unloadModel)
+						l.lastUnloadReasons[unloadModel] = unloadReasonMakeRoom
 					}
 				}
 				l.jobs[action.Model] = &job{action: action}
@@ -1090,6 +1118,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		}
 	}
 	var final *libraryEvent
+	var finishedAt time.Time
 	phase := ""
 	for event := range events {
 		switch event.Event {
@@ -1097,6 +1126,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			reply(nil)
 			if event.Phase != phase {
 				phase = event.Phase
+				tracker.enterPhase(event.Phase, l.now())
 				if event.Phase == "download" {
 					// Publish downloading right away so refreshes do not see the
 					// stale absent state while library status runs. Loads wait for
@@ -1109,10 +1139,13 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			}
 		case "result":
 			reply(nil)
-			final = &event
+			finishedAt = l.now()
+			copied := event
+			final = &copied
 		case "error":
 			reply(event.refusal())
-			final = &event
+			copied := event
+			final = &copied
 		}
 	}
 	exitCode := <-ended
@@ -1151,6 +1184,10 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	delete(l.jobs, action.Model)
 	l.jobEnded[action.Model] = l.commits
 	if action.Name == ActionLoad && final != nil && final.Event == "result" {
+		if finishedAt.IsZero() {
+			finishedAt = l.now()
+		}
+		l.loadTimings[action.Model] = tracker.finish(finishedAt, final)
 		l.touchActivityLocked(action.Model)
 	}
 	if final != nil && final.Event == "error" {
@@ -1194,6 +1231,8 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
+	l.syncLoadedActivityLocked(snapshot)
+	l.syncLifecycleLocked(snapshot, 0, false)
 	l.current = &snapshot
 	if readAfterSettle {
 		l.postSettleSnapshot = true
@@ -1270,6 +1309,7 @@ func (l *Library) publishProgressLocked() {
 	}
 	l.lastProgress = l.now()
 	snapshot := cloneSnapshot(*l.current)
+	l.overlayLifecycleLocked(&snapshot)
 	l.publish(snapshot)
 }
 
@@ -1292,8 +1332,9 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 				progress.BytesPerSecond = &rate
 			}
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", progress, nil, nil, nil, nil
-		case "load", "warm":
+		case "prepare", "load", "engine_load", "touch_verify", "verify_touch", "health_check", "warm", "register":
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
+			model.LastUnloadReason = ""
 		default:
 			return false
 		}
@@ -1584,8 +1625,10 @@ func (l *Library) load(ctx context.Context, id, state string) error {
 	// still observed, and jobs and jobEnded keep earlier changes out.
 	l.mu.Lock()
 	since := l.commits
+	_, supervised := l.jobs[id]
 	l.mu.Unlock()
 	startedJob := false
+	adoptedStartedAt := time.Time{}
 	switch state {
 	case "idle", "failed":
 		refusal, answered := l.Act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout))
@@ -1604,12 +1647,32 @@ func (l *Library) load(ctx context.Context, id, state string) error {
 		startedJob = true
 	case "loading":
 		// A load this or a previous Daemon started; the Library follows it.
+		if !supervised {
+			adoptedStartedAt = l.now()
+		}
 	case stateInvalidState:
 		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
 	default:
 		return &LocalModelLoadError{Code: CodeModelNotDownloaded, ModelID: id}
 	}
-	return l.waitLoaded(ctx, budget, id, since, startedJob)
+	err := l.waitLoaded(ctx, budget, id, since, startedJob)
+	if err == nil && !adoptedStartedAt.IsZero() {
+		now := l.now().UTC()
+		l.mu.Lock()
+		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
+		if l.loadTimings[id] == nil && (row == nil || (row.LoadedAt == "" && row.LoadDurationMs == nil)) {
+			dur := durationMs(now.Sub(adoptedStartedAt))
+			cold := true
+			l.loadTimings[id] = &modelLoadTiming{
+				loadedAt:       now,
+				loadDurationMs: &dur,
+				coldLoad:       &cold,
+				daemonMeasured: true,
+			}
+		}
+		l.mu.Unlock()
+	}
+	return err
 }
 
 // waitLoaded waits until id is loaded or its load has ended otherwise. A
@@ -1752,6 +1815,7 @@ func (l *Library) Snapshot() *wire.LocalModelsSnapshot {
 		return nil
 	}
 	snapshot := cloneSnapshot(*l.current)
+	l.overlayLifecycleLocked(&snapshot)
 	return &snapshot
 }
 
@@ -2103,6 +2167,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 		l.Refresh(l.ctx)
 		return
 	}
+	l.setLastUnloadReason(id, unloadReasonIdleTimeout)
 	l.Refresh(l.ctx)
 	l.runtimeChanged()
 	slog.Info("local_models.idle_unloaded", "model", id, "idle_seconds", int64(idleFor.Seconds()))

@@ -117,6 +117,7 @@ type probeCacheEntry struct {
 	Fingerprint probeFingerprint `json:"fingerprint"`
 	Detected    uint64           `json:"detected"`
 	ProbedAt    string           `json:"probed_at"`
+	BaselineMs  *uint64          `json:"baseline_ms,omitempty"`
 }
 
 type probeCacheFile struct {
@@ -150,28 +151,51 @@ func newProbeCache(directory string) *probeCache {
 }
 
 func (c *probeCache) get(fp probeFingerprint) (uint64, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.ensureLoadedLocked()
-	entry, ok := c.entries[fp.ModelID]
-	if !ok || entry.Fingerprint != fp {
-		return 0, false
-	}
-	limit := min(fp.ConfiguredConcurrency, maxProbedConcurrency)
-	if entry.Detected < 1 || entry.Detected > limit {
+	entry, ok := c.getEntry(fp)
+	if !ok {
 		return 0, false
 	}
 	return entry.Detected, true
 }
 
-func (c *probeCache) put(fp probeFingerprint, detected uint64, now time.Time) {
+func (c *probeCache) getEntry(fp probeFingerprint) (probeCacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ensureLoadedLocked()
+	entry, ok := c.entries[fp.ModelID]
+	if !ok || entry.Fingerprint != fp {
+		return probeCacheEntry{}, false
+	}
+	limit := min(fp.ConfiguredConcurrency, maxProbedConcurrency)
+	if entry.Detected < 1 || entry.Detected > limit {
+		return probeCacheEntry{}, false
+	}
+	copied := entry
+	if entry.BaselineMs != nil {
+		baseline := *entry.BaselineMs
+		copied.BaselineMs = &baseline
+	}
+	return copied, true
+}
+
+func (c *probeCache) put(fp probeFingerprint, detected uint64, now time.Time) {
+	c.putWithBaseline(fp, detected, nil, now)
+}
+
+func (c *probeCache) putWithBaseline(fp probeFingerprint, detected uint64, baselineMs *uint64, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ensureLoadedLocked()
+	var copiedBaseline *uint64
+	if baselineMs != nil {
+		b := min(*baselineMs, maxWireInteger)
+		copiedBaseline = &b
+	}
 	c.entries[fp.ModelID] = probeCacheEntry{
 		Fingerprint: fp,
 		Detected:    detected,
 		ProbedAt:    now.UTC().Format(time.RFC3339Nano),
+		BaselineMs:  copiedBaseline,
 	}
 	if c.path != "" {
 		c.writeLocked()
@@ -506,19 +530,24 @@ type probeCallResult struct {
 // server or transport errors return measured=false so transient failures are
 // never cached as 1.
 func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, bool) {
+	detected, _, measured := p.probeDetailed(ctx, modelID, rawBaseURL, configured)
+	return detected, measured
+}
+
+func (p *concurrencyProber) probeDetailed(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, *uint64, bool) {
 	if configured <= 1 {
-		return 1, false
+		return 1, nil, false
 	}
 	baseURL, ok := parseLoopbackBaseURL(rawBaseURL)
 	if !ok {
 		slog.Warn("local_models.concurrency_probe_rejected_url", "model", modelID)
-		return 0, false
+		return 0, nil, false
 	}
 	requestModel, apiKey := lookupDeployAuth(p.toolStateDir, modelID, baseURL)
 
 	ready, authFailed := p.waitReady(ctx, baseURL, apiKey)
 	if authFailed || !ready || ctx.Err() != nil {
-		return 0, false
+		return 0, nil, false
 	}
 
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
@@ -526,8 +555,10 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
 		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
-		return 0, false
+		return 0, nil, false
 	}
+	baselineVal := durationMs(t1)
+	baselineMs := &baselineVal
 
 	threshold := time.Duration(p.cfg.maxSlowdownRatio*float64(t1)) + p.cfg.noiseAllowance
 	attemptDeadline := max(time.Duration(p.cfg.deadlineRatio*float64(t1)), t1+p.cfg.minOverheadMargin)
@@ -561,7 +592,7 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 		second := <-results
 		if ctx.Err() == nil && firstTimedOut &&
 			(second.err == nil || errors.Is(second.err, context.DeadlineExceeded) || errors.Is(second.err, context.Canceled)) {
-			return 1, true
+			return 1, baselineMs, true
 		}
 		if ctx.Err() == nil {
 			logErr := first.err
@@ -576,17 +607,17 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 				"error", logErr,
 			)
 		}
-		return 0, false
+		return 0, nil, false
 	}
 	if first.duration > threshold {
 		cancelAttempt()
 		<-results
-		return 1, true
+		return 1, baselineMs, true
 	}
 	second := <-results
 	if second.err != nil {
 		if isAttemptTimeout(second.err) {
-			return 1, true
+			return 1, baselineMs, true
 		}
 		if ctx.Err() == nil {
 			slog.Warn("local_models.concurrency_probe_parallel_failed",
@@ -597,12 +628,12 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 				"error", second.err,
 			)
 		}
-		return 0, false
+		return 0, nil, false
 	}
 	if second.duration > threshold {
-		return 1, true
+		return 1, baselineMs, true
 	}
-	return min(configured, maxProbedConcurrency), true
+	return min(configured, maxProbedConcurrency), baselineMs, true
 }
 
 func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey string) (ready, authFailed bool) {
@@ -762,9 +793,20 @@ func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 			continue
 		}
 		fp := probeFingerprintFor(snapshot.ToolVersion, *model)
-		if detected, ok := l.prober.cache.get(fp); ok {
-			d := min(detected, *model.Concurrency)
+		if entry, ok := l.prober.cache.getEntry(fp); ok {
+			configured := *model.Concurrency
+			d := min(entry.Detected, configured)
 			model.Concurrency = &d
+			probeMeta := &wire.LocalModelConcurrencyProbe{
+				ConfiguredConcurrency: &configured,
+				DetectedConcurrency:   &d,
+				ProbedAt:              sanitizeTimestamp(entry.ProbedAt),
+			}
+			if entry.BaselineMs != nil {
+				b := *entry.BaselineMs
+				probeMeta.BaselineMs = &b
+			}
+			model.ConcurrencyProbe = probeMeta
 			continue
 		}
 		loadedFPs[model.ID] = fp
@@ -830,12 +872,14 @@ func (l *Library) runConcurrencyProbe(
 ) {
 	defer l.wg.Done()
 	defer probe.cancel()
-	detected, measured := l.prober.probe(ctx, modelID, baseURL, configured)
+	started := l.now()
+	detected, baselineMs, measured := l.prober.probeDetailed(ctx, modelID, baseURL, configured)
 	if ctx.Err() != nil {
 		return
 	}
+	probeDurationMs := durationMs(l.now().Sub(started))
 	if measured {
-		l.prober.cache.put(fp, detected, l.now())
+		l.prober.cache.putWithBaseline(fp, detected, baselineMs, l.now())
 	}
 
 	l.mu.Lock()
@@ -847,6 +891,7 @@ func (l *Library) runConcurrencyProbe(
 		} else {
 			l.probeUnknown[modelID] = fp
 		}
+		l.recordConcurrencyProbeDurationLocked(modelID, probeDurationMs)
 	}
 	closed := l.closed
 	l.mu.Unlock()

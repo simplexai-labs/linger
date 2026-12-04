@@ -171,17 +171,26 @@ func (op *codexOperation) admit(method, turnID, errorTurnID string) bool {
 	return turnID == "" || turnID == op.gateTurn
 }
 
-// codexModelOutput reports a notification that shows model output. A tool
-// item starts when its execution starts, which can follow the response (for
-// example after an approval), so only reasoning, messages and plans count.
-func codexModelOutput(method, itemType string) bool {
+// noteModelOutput records the first observable output (and thinking vs visible
+// text split) for Codex notifications that show model output. A tool item
+// starts when its execution starts, which can follow the response (for example
+// after an approval), so only reasoning, messages and plans count.
+func (op *codexOperation) noteModelOutput(method, itemType string, at time.Time) {
 	switch method {
-	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/agentMessage/delta":
-		return true
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		op.requests.thinking("", at)
+	case "item/agentMessage/delta":
+		op.requests.text("", at)
 	case "item/started", "item/completed":
-		return itemType == "agentMessage" || itemType == "reasoning" || itemType == "plan"
+		switch itemType {
+		case "reasoning":
+			op.requests.thinking("", at)
+		case "agentMessage":
+			op.requests.text("", at)
+		case "plan":
+			op.requests.item("", at)
+		}
 	}
-	return false
 }
 
 // codexToolItem reports an item whose completion is a tool result the next
@@ -195,9 +204,7 @@ func codexToolItem(itemType string) bool {
 }
 
 func (op *codexOperation) project(method string, n *codexNotification) {
-	if codexModelOutput(method, n.Item.Type) {
-		op.requests.item("", time.Now())
-	}
+	op.noteModelOutput(method, n.Item.Type, time.Now())
 	switch method {
 	case "turn/started":
 		op.turnStarted(n)

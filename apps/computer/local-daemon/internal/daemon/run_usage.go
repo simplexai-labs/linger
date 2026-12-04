@@ -26,6 +26,10 @@ const (
 	// serviceFeatureSessionCompactUsage says the Agent Service accepts optional
 	// model, usage, and usage_entries on SessionCompacted.
 	serviceFeatureSessionCompactUsage = "session_compact_usage"
+	// serviceFeatureModelRespondedTTFTSplit says the Agent Service accepts
+	// optional first_thinking_at_unix_ms and first_text_at_unix_ms on
+	// model.responded events. Older services reject unknown properties.
+	serviceFeatureModelRespondedTTFTSplit = "model_responded_ttft_split"
 )
 
 type usageProviderFeatures struct {
@@ -262,4 +266,34 @@ func downgradeUsageProviderArray(raw json.RawMessage, targetProvider string) (js
 		return nil, false
 	}
 	return encoded, true
+}
+
+// stripUnsupportedModelRespondedFields removes thinking/visible TTFT split
+// timestamps from model.responded events when talking to an Agent Service that
+// did not announce serviceFeatureModelRespondedTTFTSplit.
+func stripUnsupportedModelRespondedFields(event protocol.Event, ttftSplit bool) protocol.Event {
+	if ttftSplit || event.Type != protocol.EventOperationEvent || len(event.Payload) == 0 {
+		return event
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(event.Payload, &payload) != nil {
+		return event
+	}
+	var eventType string
+	if rawType, ok := payload["type"]; !ok || json.Unmarshal(rawType, &eventType) != nil || eventType != "model.responded" {
+		return event
+	}
+	_, hasThinking := payload["first_thinking_at_unix_ms"]
+	_, hasText := payload["first_text_at_unix_ms"]
+	if !hasThinking && !hasText {
+		return event
+	}
+	delete(payload, "first_thinking_at_unix_ms")
+	delete(payload, "first_text_at_unix_ms")
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return event
+	}
+	event.Payload = encoded
+	return event
 }

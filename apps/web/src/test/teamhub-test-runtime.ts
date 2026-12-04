@@ -799,6 +799,33 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
         };
       },
     )
+    .on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/model-telemetry",
+      ({ params, query }) => {
+        const computer = seed.localComputers.find(
+          (item) => item.computer_id === params.computerId,
+        );
+        if (!computer) return notFound("LOCAL_COMPUTER_NOT_FOUND");
+        const requestedWindow = query.get("window");
+        const usageWindow =
+          requestedWindow === "24h" ||
+          requestedWindow === "7d" ||
+          requestedWindow === "30d" ||
+          requestedWindow === "all"
+            ? requestedWindow
+            : "30d";
+        return {
+          computer_id: computer.computer_id,
+          live_models: [],
+          observed_at: "2026-11-13T10:00:00.000Z",
+          online: computer.status === "online",
+          runtimes: [],
+          usage_totals: [],
+          usage_window: usageWindow,
+        };
+      },
+    )
     .on("GET", "/v0/tenants/{tenantId}/another-me", () => {
       const agent = seed.tenantAgents.find(
         (candidate) => candidate.agent_type === "anotherme",

@@ -57,7 +57,9 @@ import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
+import type { RunnerSystemTelemetry } from "./runner-system-telemetry.js";
 import type { ModelQueue } from "./model-queue.js";
+import type { ModelTelemetryAggregator } from "./model-telemetry-aggregator.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
 
@@ -407,10 +409,12 @@ export interface RunnerGatewayControllers {
   readonly compaction: () => RunnerSessionCompaction;
   readonly modelInvocation: () => RunnerModelInvocation;
   readonly queue: () => ModelQueue;
+  readonly telemetry: () => ModelTelemetryAggregator;
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
   readonly localSpeech: () => RunnerLocalSpeech;
   readonly localTts: () => RunnerLocalTts;
+  readonly systemTelemetry: () => RunnerSystemTelemetry;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;

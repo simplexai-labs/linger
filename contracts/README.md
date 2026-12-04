@@ -148,6 +148,18 @@ Progress and outcomes travel back only as snapshots:
    `can_force` on `LocalModelError` and `LocalModelActionRefusal`) travels only
    when `service_features` declares `local_models_admission_v2`; otherwise the
    Daemon strips those fields for older Agent Services.
+   Local model lifecycle timings, idle countdown, and concurrency probe metadata
+   (`loaded_at`, `uptime_s`, `load_duration_ms`, `load_breakdown_ms`,
+   `cold_load`, `last_used_at`, `idle_unload_seconds`, `idle_remaining_seconds`,
+   `active_leases`, `last_unload_reason`, and `concurrency_probe`) travel only
+   when `service_features` declares `local_models_lifecycle`; otherwise the
+   Daemon strips them for older Agent Services.
+   Split thinking vs visible text timestamps on `model.responded`
+   (`first_thinking_at_unix_ms`, `first_text_at_unix_ms`) travel only when
+   `service_features` declares `model_responded_ttft_split`, and
+   `ByokTestResult.latency_ms` travels only when `service_features` declares
+   `byok_test_latency`; otherwise the Daemon strips them (including on retained
+   event replay) for older Agent Services.
    Pre-`run.started` `status.changed` events with `status: "queued"` and
    `stage: "loading_local_model"` are emitted before `ensureLocalModel` only
    when `service_features` declares `local_model_loading_status`.
@@ -273,3 +285,56 @@ or later (`FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`). `runner.welcome`'s
 `service_features` advertises `antigravity_history` so a `0.67.0`+ Daemon emits
 `antigravity_transcript` history results only to an Agent Service that accepts
 that source enum value.
+
+## System telemetry flow
+
+Live hardware and inference telemetry is strictly on-demand and lease-driven so
+an idle Computer incurs zero background polling overhead. Schemas live in
+`openapi/components/system-telemetry.yaml`,
+`openapi/paths/teamhub-public-system-telemetry.yaml`, and the
+`SystemTelemetry*` / `CapabilitySystemTelemetry*` / `RunnerSystemTelemetry`
+definitions of `runner-gateway/envelope.schema.json`.
+
+Web → TeamHub → Agent Service → Computer → `localmodels stack view`:
+
+1. The Computer owner reads a single snapshot via
+   `GET /v0/tenants/{tenantId}/local-computers/{computerId}/system-telemetry`
+   (`getLocalComputerSystemTelemetry`) or subscribes to a 1 Hz SSE stream via
+   `GET /v0/tenants/{tenantId}/local-computers/{computerId}/system-telemetry/stream`
+   (`streamLocalComputerSystemTelemetry`).
+2. TeamHub verifies session, tenant membership, and Computer ownership, then
+   proxies the snapshot or SSE stream to Agent Service's
+   `/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/system-telemetry[/stream]`.
+3. Agent Service sends `capability.system_telemetry.subscribe` (with renewable
+   lease TTL) only to Computer `0.75.0` or later
+   (`FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION`) and declares `system_telemetry`
+   in `runner.welcome`'s `service_features` to the same releases. Multiple
+   concurrent viewers multiplex onto one Daemon lease; when the last viewer
+   disconnects, Agent Service sends `capability.system_telemetry.unsubscribe`
+   immediately.
+4. The Daemon runs `localmodels stack view --json --live-tick --stream` only
+   while its lease is active, emits revision-stamped `runner.system_telemetry`
+   frames (or `status: "unsupported"` when `localmodels` is absent or predates
+   `--live-tick`), and stops the child process group immediately on unsubscribe,
+   disconnect, or lease expiry.
+
+## Model telemetry flow
+
+Cross-runtime inference telemetry and tenant-scoped token usage live in
+`openapi/components/model-telemetry.yaml`:
+
+1. Web reads `getLocalComputerModelTelemetry`
+   (`GET /v0/tenants/{tenantId}/local-computers/{computerId}/model-telemetry`,
+   optional `window`: `24h`, `7d`, `30d` default, or `all`). Any member of the
+   Computer's Tenant may read it.
+2. When the Computer is online, TeamHub calls Node Services
+   `getLocalComputerModelTelemetry`
+   (`GET /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-telemetry`)
+   for live `ModelQueue` state and bounded 60-minute rolling inference metrics
+   across all Runtimes (`pi`, `codex`, `claude`, `antigravity`). If the Computer
+   is offline or Agent Service is unreachable, TeamHub degrades gracefully to
+   HTTP 200 with `online: false`, empty `runtimes` / `live_models`, and full
+   historical `usage_totals`.
+3. TeamHub aggregates `usage_totals` strictly scoped to `tenant_id` and
+   `computer_id` from `agent_local_runs` (never from global
+   `agent_usage_totals`).

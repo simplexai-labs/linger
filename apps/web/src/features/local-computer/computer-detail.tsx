@@ -94,6 +94,7 @@ export function ComputerDetail({
   onConnect,
   onOpenAgent,
   onRemove,
+  systemTelemetryHref,
 }: {
   /** Active runtime from the Computer's current model source when known. */
   activeRuntime?: TeamHubLocalRuntimeType;
@@ -111,6 +112,8 @@ export function ComputerDetail({
   onConnect?: () => void;
   onOpenAgent: (actorId: string) => void;
   onRemove?: () => void;
+  /** Where this Computer's System telemetry page is; the page owns the route. */
+  systemTelemetryHref?: string;
 }) {
   const t = useT();
   const [reportedComputer, setReportedComputer] = useState(latestComputer);
@@ -229,27 +232,49 @@ export function ComputerDetail({
         />
       </HorizontalRailSection>
 
-      {localModelsHref ? (
+      {localModelsHref || systemTelemetryHref ? (
         <Section title={t(computersMessages.systemSection)}>
           <div className="overflow-hidden rounded-2xl bg-card shadow-outline">
-            <Link
-              className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
-              to={localModelsHref}
-            >
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {t(computersMessages.manageLocalModels)}
+            {localModelsHref ? (
+              <Link
+                className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+                to={localModelsHref}
+              >
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-sm font-medium text-foreground">
+                    {t(computersMessages.manageLocalModels)}
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {t(computersMessages.manageLocalModelsHint)}
+                  </span>
                 </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                  {t(computersMessages.manageLocalModelsHint)}
+                <Icon
+                  className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+                  icon={ArrowRight01Icon}
+                  size={15}
+                />
+              </Link>
+            ) : null}
+            {systemTelemetryHref ? (
+              <Link
+                className={cn(
+                  "group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none",
+                  localModelsHref && "border-t border-border/60",
+                )}
+                to={systemTelemetryHref}
+              >
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-sm font-medium text-foreground">
+                    {t(computersMessages.systemTelemetry)}
+                  </span>
                 </span>
-              </span>
-              <Icon
-                className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
-                icon={ArrowRight01Icon}
-                size={15}
-              />
-            </Link>
+                <Icon
+                  className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+                  icon={ArrowRight01Icon}
+                  size={15}
+                />
+              </Link>
+            ) : null}
             {isThisComputer ? (
               <DesktopPreventSleep
                 renderGroup={(content) => (

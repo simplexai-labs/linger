@@ -7,6 +7,8 @@ package store
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addAgentUsageTotals = `-- name: AddAgentUsageTotals :exec
@@ -44,6 +46,93 @@ func (q *Queries) AddAgentUsageTotals(ctx context.Context, arg AddAgentUsageTota
 		arg.CompactionCount,
 	)
 	return err
+}
+
+const aggregateTenantModelUsage = `-- name: AggregateTenantModelUsage :many
+SELECT
+    (entry->>'provider')::text AS provider,
+    (entry->>'model')::text AS model,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'input')::bigint, 0), 0)), 0)::bigint AS input_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'cache_read')::bigint, 0), 0)), 0)::bigint AS cache_read_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'cache_write')::bigint, 0), 0)), 0)::bigint AS cache_write_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'output')::bigint, 0), 0)), 0)::bigint AS output_tokens,
+    COALESCE(SUM(GREATEST(COALESCE((entry->>'reasoning')::bigint, 0), 0)), 0)::bigint AS reasoning_tokens,
+    COUNT(DISTINCT run.run_id)::bigint AS run_count,
+    MAX(COALESCE(run.finished_at, run.updated_at, run.created_at))::timestamptz AS last_used_at
+FROM agent_local_runs run
+JOIN agent_execution_contexts ctx
+  ON ctx.context_key = run.context_key
+LEFT JOIN agent_registrations reg
+  ON reg.tenant_id = ctx.tenant_id
+ AND reg.actor_id = ctx.agent_actor_id
+CROSS JOIN LATERAL jsonb_each(run.usage) AS op(op_id, entries)
+CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(op.entries) = 'array' THEN op.entries ELSE '[]'::jsonb END
+) AS item(entry)
+WHERE ctx.tenant_id = $1::text
+  AND run.usage IS NOT NULL
+  AND ($2::text IS NULL OR reg.computer_id = $2::text)
+  AND ($3::timestamptz IS NULL OR run.updated_at >= $3::timestamptz)
+  AND (
+      $3::timestamptz IS NULL
+      OR COALESCE(run.finished_at, run.updated_at, run.created_at) >= $3::timestamptz
+  )
+  AND COALESCE(entry->>'provider', '') <> ''
+  AND COALESCE(entry->>'model', '') <> ''
+GROUP BY (entry->>'provider')::text, (entry->>'model')::text
+ORDER BY last_used_at DESC, provider ASC, model ASC
+LIMIT 500
+`
+
+type AggregateTenantModelUsageParams struct {
+	TenantID   string             `json:"tenant_id"`
+	ComputerID pgtype.Text        `json:"computer_id"`
+	Since      pgtype.Timestamptz `json:"since"`
+}
+
+type AggregateTenantModelUsageRow struct {
+	Provider         string             `json:"provider"`
+	Model            string             `json:"model"`
+	InputTokens      int64              `json:"input_tokens"`
+	CacheReadTokens  int64              `json:"cache_read_tokens"`
+	CacheWriteTokens int64              `json:"cache_write_tokens"`
+	OutputTokens     int64              `json:"output_tokens"`
+	ReasoningTokens  int64              `json:"reasoning_tokens"`
+	RunCount         int64              `json:"run_count"`
+	LastUsedAt       pgtype.Timestamptz `json:"last_used_at"`
+}
+
+// Aggregates historical token usage strictly scoped to one tenant from
+// agent_local_runs (never from global agent_usage_totals), optionally filtered
+// by computer_id and a lower timestamp bound.
+func (q *Queries) AggregateTenantModelUsage(ctx context.Context, arg AggregateTenantModelUsageParams) ([]AggregateTenantModelUsageRow, error) {
+	rows, err := q.db.Query(ctx, aggregateTenantModelUsage, arg.TenantID, arg.ComputerID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AggregateTenantModelUsageRow{}
+	for rows.Next() {
+		var i AggregateTenantModelUsageRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Model,
+			&i.InputTokens,
+			&i.CacheReadTokens,
+			&i.CacheWriteTokens,
+			&i.OutputTokens,
+			&i.ReasoningTokens,
+			&i.RunCount,
+			&i.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recordAgentLocalRunOperation = `-- name: RecordAgentLocalRunOperation :exec

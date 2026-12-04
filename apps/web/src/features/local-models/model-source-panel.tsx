@@ -7,6 +7,7 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
+import { reasoningEffortLabel } from "@/features/rooms/members/use-agent-model-selection";
 import {
   tenantAgentAvailabilityQueryKey,
   tenantAgentsQueryKey,
@@ -256,6 +257,7 @@ export function ModelSourceTabs({
   active,
   onChange,
   showVoiceTab = false,
+  status,
   value,
   voiceLabel,
   voiceStatus,
@@ -263,6 +265,7 @@ export function ModelSourceTabs({
   active: ModelSourceMode;
   onChange: (mode: ModelsPageTab) => void;
   showVoiceTab?: boolean;
+  status?: ModelSourceStatus;
   value: ModelsPageTab;
   voiceLabel?: string;
   voiceStatus?: ModelsVoiceTabStatus;
@@ -271,9 +274,23 @@ export function ModelSourceTabs({
   const visibleTabs: readonly ModelsPageTab[] = showVoiceTab
     ? [...modes, "voice"]
     : modes;
+  const activeMetaParts = status
+    ? [
+        modelSourceRuntimeLabels[status.runtime],
+        status.runtime_model || undefined,
+        status.reasoning_effort
+          ? t(m.activeSourceReasoning, {
+              effort: reasoningEffortLabel(status.reasoning_effort, t),
+            })
+          : undefined,
+      ].filter(Boolean)
+    : [];
+  const activeMetaText = activeMetaParts.length
+    ? t(m.activeSourceSummary, { summary: activeMetaParts.join(" · ") })
+    : undefined;
 
   return (
-    <div className="mt-5 flex">
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <SegmentedTabs
         items={visibleTabs.map((mode) => {
           const voiceFailed = mode === "voice" && voiceStatus === "failed";
@@ -319,6 +336,15 @@ export function ModelSourceTabs({
         onChange={onChange}
         value={value}
       />
+      {activeMetaText ? (
+        <p
+          className="min-w-0 max-w-full break-words text-xs leading-snug text-muted-foreground sm:truncate"
+          data-active-source-meta=""
+          title={activeMetaText}
+        >
+          {activeMetaText}
+        </p>
+      ) : null}
     </div>
   );
 }
