@@ -12,15 +12,15 @@ import {
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
-import { LanguageSettingsPage } from "./language-settings-page";
+import { AccountSettingsPage } from "./account-settings-page";
 import { SettingsLayout } from "./settings-page";
 
 const chinese = zhCN.settings;
 const chineseName = LANGUAGES.find(({ tag }) => tag === "zh-CN")!.name;
 
-describe("Language settings", () => {
+describe("Language settings in General preferences", () => {
   it("offers each language under its own name, with English chosen", async () => {
-    renderLanguageSettings();
+    renderGeneralSettings();
     const select = await screen.findByRole("combobox", {
       name: "Interface language",
     });
@@ -39,15 +39,18 @@ describe("Language settings", () => {
   });
 
   it("switches the page and the Settings navigation without a reload", async () => {
-    renderLanguageSettings();
+    renderGeneralSettings();
     await chooseLanguage("Interface language", chineseName);
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: chinese.language }),
+      await screen.findByRole("heading", { level: 1, name: chinese.general }),
     ).toBeVisible();
     const sections = screen.getByRole("navigation", { name: chinese.sections });
     expect(
-      within(sections).getByRole("link", { name: chinese.account }),
+      within(sections).getByRole("link", { name: chinese.general }),
+    ).toBeVisible();
+    expect(
+      within(sections).getByRole("link", { name: chinese.models }),
     ).toBeVisible();
     expect(
       screen.getByRole("combobox", { name: chinese.interfaceLanguage }),
@@ -58,7 +61,7 @@ describe("Language settings", () => {
 
     await chooseLanguage(chinese.interfaceLanguage, "English");
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Language" }),
+      await screen.findByRole("heading", { level: 1, name: "General" }),
     ).toBeVisible();
     expect(document.documentElement).toHaveAttribute("lang", "en");
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en");
@@ -67,12 +70,12 @@ describe("Language settings", () => {
   it("opens in the language chosen on an earlier visit", async () => {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, "zh-CN");
     await restoreLanguage();
-    renderLanguageSettings();
+    renderGeneralSettings();
     expect(
       await screen.findByRole("combobox", { name: chinese.interfaceLanguage }),
     ).toHaveValue("zh-CN");
     expect(
-      screen.getByRole("heading", { level: 1, name: chinese.language }),
+      screen.getByRole("heading", { level: 1, name: chinese.general }),
     ).toBeVisible();
   });
 });
@@ -82,7 +85,7 @@ async function chooseLanguage(label: string, name: string) {
   fireEvent.click(await screen.findByRole("option", { name }));
 }
 
-function renderLanguageSettings() {
+function renderGeneralSettings() {
   render(
     <QueryClientProvider
       client={
@@ -95,13 +98,13 @@ function renderLanguageSettings() {
             [
               {
                 children: [
-                  { element: <LanguageSettingsPage />, path: "language" },
+                  { element: <AccountSettingsPage />, path: "general" },
                 ],
                 element: <SettingsLayout />,
                 path: "/t/:tenantId/settings",
               },
             ],
-            { initialEntries: ["/t/tenant-northstar/settings/language"] },
+            { initialEntries: ["/t/tenant-northstar/settings/general"] },
           )}
         />
       </TeamHubRuntimeProvider>

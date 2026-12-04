@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -25,11 +26,16 @@ export type MenuPlacement =
 export interface ActionMenuItem {
   children?: ActionMenuItem[];
   danger?: boolean;
+  description?: string;
+  descriptionTone?: "danger";
   disabled?: boolean;
   icon?: ReactNode;
+  keepOpen?: boolean;
   label: string;
-  onSelect?: () => void;
+  onSelect?: (close: () => void) => void;
   separatorBefore?: boolean;
+  title?: string;
+  trailing?: ReactNode;
   /**
    * What Voice Mode risks by clicking the item, as `data-voice-risk` (see
    * voice-ui-bridge): "confirm" asks the Human first, "never" also keeps it
@@ -41,7 +47,11 @@ export interface ActionMenuItem {
 export function ActionMenu({
   buttonClassName = "flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   header,
+  headerClassName = "-mx-1 mb-1 px-3 py-2",
+  renderHeader,
   followAnchor = false,
+  onOpenChange,
+  open: controlledOpen,
   openOnHover = false,
   onTriggerClick,
   initialFocusIndex = 0,
@@ -51,11 +61,16 @@ export function ActionMenu({
   items,
   label,
   menuClassName = "app-popover-card fixed z-[100] w-[232px] p-1",
+  separatorClassName = "-mx-1 my-1",
   trigger = <Icon icon={MoreHorizontalIcon} size={16} />,
 }: {
   buttonClassName?: string;
   header?: ReactNode;
+  headerClassName?: string;
+  renderHeader?: (close: () => void) => ReactNode;
   followAnchor?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  open?: boolean;
   openOnHover?: boolean;
   onTriggerClick?: () => void;
   initialFocusIndex?: number;
@@ -65,9 +80,18 @@ export function ActionMenu({
   items: ActionMenuItem[];
   label: string;
   menuClassName?: string;
+  separatorClassName?: string;
   trigger?: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (controlledOpen === undefined) setInternalOpen(next);
+      onOpenChange?.(next);
+    },
+    [controlledOpen, onOpenChange],
+  );
   // A hover-opened menu closes on its own delay, so its next click belongs to
   // whatever is under the pointer; a menu the person opened by tap or click
   // keeps swallowing the paired click, on touch too.
@@ -191,7 +215,7 @@ export function ActionMenu({
       window.removeEventListener("resize", closeOnViewportLayoutChange);
       window.removeEventListener("scroll", closeOnViewportLayoutChange, true);
     };
-  }, [open, followAnchor, openOnHover]);
+  }, [open, followAnchor, openOnHover, setOpen]);
 
   function closeMenu() {
     setActiveSubmenu(null);
@@ -219,15 +243,38 @@ export function ActionMenu({
     }
     const direction =
       event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (!direction) return;
+    const isHome = event.key === "Home";
+    const isEnd = event.key === "End";
+    if (!direction && !isHome && !isEnd) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const enabled = Array.from(
+      menu.querySelectorAll<HTMLElement>(
+        'button, input:not([type="hidden"]), [role="menuitem"], [role="switch"]',
+      ),
+    ).filter(
+      (node) =>
+        !submenuRef.current?.contains(node) &&
+        !(node as HTMLButtonElement | HTMLInputElement).disabled &&
+        node.getAttribute("aria-disabled") !== "true",
+    );
+    if (enabled.length === 0) return;
     event.preventDefault();
-    const enabled = itemRefs.current.filter((item): item is HTMLButtonElement =>
-      Boolean(item && !item.disabled),
-    );
-    const current = enabled.indexOf(
-      document.activeElement as HTMLButtonElement,
-    );
-    const next = (current + direction + enabled.length) % enabled.length;
+    if (isHome) {
+      enabled[0]?.focus();
+      return;
+    }
+    if (isEnd) {
+      enabled[enabled.length - 1]?.focus();
+      return;
+    }
+    const current = enabled.indexOf(document.activeElement as HTMLElement);
+    const next =
+      current === -1
+        ? direction > 0
+          ? 0
+          : enabled.length - 1
+        : (current + direction + enabled.length) % enabled.length;
     enabled[next]?.focus();
   }
 
@@ -262,7 +309,7 @@ export function ActionMenu({
           }
           setFocusOnOpen(true);
           openedByHover.current = false;
-          setOpen((current) => openOnHover || !current);
+          setOpen(openOnHover || !open);
           setActiveSubmenu(null);
         }}
         ref={triggerRef}
@@ -294,8 +341,10 @@ export function ActionMenu({
                 role="menu"
                 style={position}
               >
-                {header ? (
-                  <div className="-mx-1 mb-1 px-3 py-2">{header}</div>
+                {renderHeader || header ? (
+                  <div className={headerClassName}>
+                    {renderHeader ? renderHeader(closeMenu) : header}
+                  </div>
                 ) : null}
                 {items.map((item, index) => (
                   <ActionMenuItemButton
@@ -315,12 +364,13 @@ export function ActionMenu({
                       );
                     }}
                     onSelect={() => {
-                      closeMenu();
-                      item.onSelect?.();
+                      if (!item.keepOpen) closeMenu();
+                      item.onSelect?.(closeMenu);
                     }}
                     ref={(node) => {
                       itemRefs.current[index] = node;
                     }}
+                    separatorClassName={separatorClassName}
                     submenuOpen={activeSubmenu === index}
                   />
                 ))}
@@ -406,6 +456,7 @@ function ActionMenuItemButton({
   onOpenSubmenu,
   onSelect,
   ref,
+  separatorClassName = "-mx-1 my-1",
   submenuOpen,
 }: {
   className: string;
@@ -414,11 +465,12 @@ function ActionMenuItemButton({
   onOpenSubmenu: (focusFirstChild: boolean) => void;
   onSelect: () => void;
   ref: Ref<HTMLButtonElement>;
+  separatorClassName?: string;
   submenuOpen: boolean;
 }) {
   return (
     <div>
-      {item.separatorBefore ? <div className="-mx-1 my-1" /> : null}
+      {item.separatorBefore ? <div className={separatorClassName} /> : null}
       <button
         aria-expanded={item.children ? submenuOpen : undefined}
         aria-haspopup={item.children ? "menu" : undefined}
@@ -449,6 +501,7 @@ function ActionMenuItemButton({
         ref={ref}
         role="menuitem"
         tabIndex={-1}
+        title={item.title}
         type="button"
       >
         <span
@@ -456,7 +509,26 @@ function ActionMenuItemButton({
         >
           {item.icon}
         </span>
-        <span className="whitespace-nowrap">{item.label}</span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2">
+            <span className="whitespace-nowrap">{item.label}</span>
+            {!item.children && item.trailing ? (
+              <span className="ml-auto shrink-0">{item.trailing}</span>
+            ) : null}
+          </span>
+          {item.description ? (
+            <span
+              className={`block truncate text-[11px] leading-4 ${
+                item.descriptionTone === "danger"
+                  ? "text-app-danger"
+                  : "text-muted-foreground"
+              }`}
+              role={item.descriptionTone === "danger" ? "alert" : undefined}
+            >
+              {item.description}
+            </span>
+          ) : null}
+        </span>
         {item.children ? (
           <Icon
             className="ml-auto text-muted-foreground"
@@ -510,8 +582,8 @@ function ActionSubmenu({
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            onClose();
-            child.onSelect?.();
+            if (!child.keepOpen) onClose();
+            child.onSelect?.(onClose);
           }}
           role="menuitem"
           tabIndex={-1}

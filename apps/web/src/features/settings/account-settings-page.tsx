@@ -4,11 +4,13 @@ import { useState } from "react";
 import { useParams } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
+import { Select, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   syncDesktopLocalAccountEmail,
   syncDesktopLocalAccountPassword,
 } from "@/features/auth/desktop-local-account";
+import { DesktopPreventSleep } from "@/features/local-computer/desktop-prevent-sleep";
 import {
   teamHubIdentityQueryKey,
   teamHubSessionQueryKey,
@@ -18,7 +20,8 @@ import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubAccountProfile } from "@/features/teamhub/teamhub-types";
-import { useT } from "@/i18n/use-translation";
+import { isLanguage, LANGUAGES, setLanguage } from "@/i18n/language";
+import { useT, useTranslation } from "@/i18n/use-translation";
 
 import {
   AccountProfileHero,
@@ -29,14 +32,80 @@ import {
   accountProfileQueryOptions,
 } from "./account-profile-queries";
 import { accountSettingsMessages } from "./account-settings.messages";
-import { ApiKeysSettings } from "./api-keys-settings";
 import { ChangeAccountDialog } from "./change-account-dialog";
 import { ChangeDisplayNameDialog } from "./change-display-name-dialog";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
 
-/** Settings › Account: the unified user card (profile + credentials) and API keys. */
+function GeneralPreferencesSection() {
+  const { language, t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  const [switching, setSwitching] = useState(false);
+
+  function choose(value: string) {
+    if (!isLanguage(value) || value === language) return;
+    setFailed(false);
+    setSwitching(true);
+    setLanguage(value)
+      .catch(() => setFailed(true))
+      .finally(() => setSwitching(false));
+  }
+
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="text-base font-medium text-foreground">
+        {t(settingsMessages.preferences)}
+      </h2>
+      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+        <div className="px-5 py-4">
+          <div className="flex flex-col justify-center gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p
+                className="text-sm font-medium text-foreground"
+                id="interface-language"
+              >
+                {t(settingsMessages.interfaceLanguage)}
+              </p>
+              <p
+                className="mt-0.5 text-xs leading-relaxed text-muted-foreground"
+                id="interface-language-hint"
+              >
+                {t(settingsMessages.interfaceLanguageHint)}
+              </p>
+            </div>
+            {/* Each language is named in itself, so it can be found from any other. */}
+            <Select
+              aria-describedby="interface-language-hint"
+              aria-label={t(settingsMessages.interfaceLanguage)}
+              className="h-9 w-full shrink-0 rounded-lg border border-border bg-card shadow-2xs hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring aria-expanded:border-ring aria-expanded:ring-2 aria-expanded:ring-ring sm:w-44"
+              disabled={switching}
+              onValueChange={choose}
+              value={language}
+            >
+              {LANGUAGES.map(({ name, tag }) => (
+                <SelectItem key={tag} value={tag}>
+                  <span lang={tag}>{name}</span>
+                </SelectItem>
+              ))}
+            </Select>
+          </div>
+          {failed ? (
+            <p className="mt-3 text-xs text-app-danger" role="alert">
+              {t(settingsMessages.languageUnavailable)}
+            </p>
+          ) : null}
+        </div>
+        <DesktopPreventSleep
+          hint={t(settingsMessages.preventSleepSyncedHint)}
+          rowClassName="px-5 py-4"
+        />
+      </div>
+    </section>
+  );
+}
+
+/** Settings › General: the unified user card (profile + credentials) and local preferences. */
 export function AccountSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -50,7 +119,7 @@ export function AccountSettingsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-      <SettingsPageHeading title={t(settingsMessages.account)} />
+      <SettingsPageHeading title={t(settingsMessages.general)} />
 
       {accountQuery.isPending ? (
         <div
@@ -102,7 +171,7 @@ export function AccountSettingsPage() {
         </p>
       ) : null}
 
-      <ApiKeysSettings />
+      <GeneralPreferencesSection />
 
       {editNameOpen && accountQuery.data ? (
         <ChangeDisplayNameDialog
