@@ -1,4 +1,7 @@
-import { formatTeamHubMentionToken } from "@/features/teamhub/teamhub-message-content";
+import {
+  formatTeamHubMentionToken,
+  teamHubMentionTokenAliases,
+} from "@/features/teamhub/teamhub-message-content";
 import type {
   TeamHubActorRef,
   TeamHubMessage,
@@ -52,6 +55,34 @@ export function presentDirectRoomMessage(
     return message;
   }
   return { ...message, raw_message, segments };
+}
+
+/**
+ * Strips the leading auto-prepended `@Agent` mention from a 1:1 Agent DM
+ * sidebar preview while leaving standalone mentions or Agent replies intact.
+ */
+export function stripDirectRoomLeadingMention(
+  rawMessage: string,
+  peer?: TeamHubActorRef,
+  authorKind?: TeamHubActorRef["kind"],
+): string {
+  if (!peer || peer.kind !== "agent") {
+    return rawMessage;
+  }
+  if (authorKind && authorKind !== "human") {
+    return rawMessage;
+  }
+  const aliases = [...teamHubMentionTokenAliases(peer)].sort(
+    (left, right) => right.length - left.length,
+  );
+  for (const token of aliases) {
+    if (!rawMessage.startsWith(token)) continue;
+    const after = rawMessage.slice(token.length);
+    if (!/^\s+/u.test(after)) continue;
+    const stripped = after.replace(/^\s+/u, "");
+    if (stripped) return stripped;
+  }
+  return rawMessage;
 }
 
 /**

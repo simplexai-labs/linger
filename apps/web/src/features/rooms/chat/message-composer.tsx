@@ -1444,12 +1444,12 @@ function ComposerToolbar({
   return (
     <div className="message-composer-toolbar mt-1.5 flex min-h-7 items-center justify-between gap-3">
       {hasLeftTools ? (
-        <div className="message-composer-toolbar-left flex min-w-0 items-center gap-2">
+        <div className="message-composer-toolbar-left flex min-w-0 flex-1 items-center gap-2">
           {showAttach ? (
             <>
               <Button
                 aria-label={t(composerMessages.attachFile)}
-                className="composer-attach-button"
+                className="composer-attach-button shrink-0"
                 disabled={disabled}
                 onClick={() => fileInputRef.current?.click()}
                 size="compactIcon"
@@ -1459,12 +1459,14 @@ function ComposerToolbar({
                 <Icon icon={PlusSignIcon} size={16} />
               </Button>
               <input
+                aria-hidden="true"
                 aria-label={t(composerMessages.chooseAttachments)}
                 className="sr-only"
                 disabled={disabled}
                 multiple
                 onChange={onFilesChange}
                 ref={fileInputRef}
+                tabIndex={-1}
                 type="file"
               />
             </>

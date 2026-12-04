@@ -91,6 +91,7 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
       setOpen(false);
     },
   });
+  const effortText = effort ? reasoningEffortLabel(effort, t) : undefined;
   return (
     <div className="agent-model-switch">
       <button
@@ -98,6 +99,7 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
+        title={effortText ? `${label} · ${effortText}` : label}
         onClick={() => {
           update.reset();
           setOpen(true);
@@ -105,11 +107,14 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
       >
         <span className="agent-model-switch-trigger-label">{label}</span>
         {/* A long model label shortens with an ellipsis; the effort stays. */}
-        {effort ? (
+        {effortText ? (
           <>
             {" "}
+            <span aria-hidden="true" className="agent-model-switch-trigger-sep">
+              ·
+            </span>
             <span className="agent-model-switch-trigger-effort">
-              {reasoningEffortLabel(effort, t)}
+              {effortText}
             </span>
           </>
         ) : null}

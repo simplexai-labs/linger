@@ -90,13 +90,15 @@ export function shownWebSearchBackends(
 }
 
 /**
- * The backends Connected only keeps: a saved key, or a free tier that works
- * without one.
+ * The backends Connected only keeps: key-based providers with a saved key,
+ * or built-in keyless backends that work without connecting (DuckDuckGo).
  */
 export function connectedWebSearchBackends(
   backends: readonly TeamHubWebSearchBackend[],
 ) {
   return shownWebSearchBackends(backends).filter(
-    (backend) => backend.key_state !== "none" || backend.tier === "free",
+    (backend) =>
+      backend.key_state !== "none" ||
+      (!isWebSearchKeyBackend(backend) && backend.tier === "free"),
   );
 }

@@ -240,7 +240,7 @@ describe("Web search connectors", () => {
     ).toBeVisible();
   });
 
-  it("keeps backends with a saved key or a free tier under Connected only", async () => {
+  it("keeps backends with a saved key and keyless built-in search under Connected only", async () => {
     const runtime = createTestTeamHubRuntime();
     setBackends(runtime, {
       firecrawl: saved({ key_state: "rejected", status: "key_rejected" }),
@@ -255,9 +255,10 @@ describe("Web search connectors", () => {
         screen.getByRole("region", { name: "Application connections" }),
       ),
     ).toEqual(["Gmail"]);
+    // You.com still needs Connect until a key is saved, so Connected only hides it.
     expect(
       cardNames(screen.getByRole("region", { name: "Web search" })),
-    ).toEqual(["You.com", "Tavily", "Firecrawl", "DuckDuckGo"]);
+    ).toEqual(["Tavily", "Firecrawl", "DuckDuckGo"]);
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {

@@ -137,3 +137,51 @@ it("preserves the requested card on resize and observes each mounted track only 
   expect(observer.disconnect).toHaveBeenCalledTimes(1);
   expect(observers[1]!.disconnect).toHaveBeenCalledTimes(1);
 });
+
+it("defaults initial scroll to the latest card that has a report when newer days are empty", () => {
+  defineGlobalProperty(HTMLElement.prototype, "scrollTo", { value: vi.fn() });
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(
+    ["teamhub", "tenant-northstar", "personal-memory", "daily-entries"],
+    [
+      {
+        id: "daily-2026-12-01",
+        kind: "daily",
+        date: "2026-12-01",
+        path: "timeline/daily/2026-12-01.md",
+        title: "Daily 2026-12-01",
+        summary: "",
+        updated_at: "2026-12-01T22:00:00Z",
+        content: "# Daily\n\nSummary text",
+      },
+    ],
+  );
+  const runtime = createTestTeamHubRuntime();
+  const onInitialPeriod = vi.fn();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <WikiGraphReportCards
+          tenantId="tenant-northstar"
+          granularity="day"
+          pages={[]}
+          moments={
+            new Map<string, NodeMoment[]>([
+              [
+                "event:1",
+                [
+                  { day: "2026-12-01", strength: "event" },
+                  { day: "2026-12-02", strength: "event" },
+                  { day: "2026-12-03", strength: "event" },
+                ],
+              ],
+            ])
+          }
+          onInitialPeriod={onInitialPeriod}
+          onSelectReport={vi.fn()}
+        />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+  expect(onInitialPeriod).toHaveBeenCalledWith("2026-12-01");
+});

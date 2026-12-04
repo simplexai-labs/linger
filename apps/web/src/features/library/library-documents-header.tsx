@@ -39,6 +39,7 @@ export function LibraryDocumentsHeader({
       <h2>{t(m.title)}</h2>
       <div className="ml-auto flex items-center gap-1">
         <input
+          aria-hidden="true"
           hidden
           onChange={(event) => {
             const file = event.target.files?.[0];
@@ -46,9 +47,11 @@ export function LibraryDocumentsHeader({
             if (file) onImport(file);
           }}
           ref={importRef}
+          tabIndex={-1}
           type="file"
         />
         <input
+          aria-hidden="true"
           data-testid="library-folder-upload-input"
           hidden
           multiple
@@ -62,6 +65,7 @@ export function LibraryDocumentsHeader({
             // React does not type the non-standard directory picker attribute.
             input?.setAttribute("webkitdirectory", "");
           }}
+          tabIndex={-1}
           type="file"
         />
         <ActionMenu

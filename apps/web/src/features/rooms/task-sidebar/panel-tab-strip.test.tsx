@@ -56,9 +56,12 @@ describe("PanelTabStrip", () => {
     expect(selectedTab).toHaveAttribute("data-active", "true");
     expect(selectedTab.parentElement).toHaveClass(
       "h-7",
+      "min-w-[92px]",
+      "max-w-[200px]",
       "rounded-full",
       "bg-card",
     );
+    expect(selectedTab.parentElement).not.toHaveClass("w-[128px]");
     expect(selectedTab.parentElement).not.toHaveClass(
       "shadow-[var(--app-nav-selected-shadow)]",
     );
@@ -288,4 +291,96 @@ it("keeps the wheel listener stable across tab changes and removes it when hidde
   expect(remove).toHaveBeenCalledWith("wheel", expect.any(Function));
   unmount();
   expect(remove).toHaveBeenCalledTimes(1);
+});
+
+it("computes non-overlapping drag preview offsets for variable-width tabs", () => {
+  const onReorder = vi.fn();
+  const variableTabs: PanelTab[] = [
+    ...tabs,
+    {
+      id: "roomSettings",
+      kind: "roomSettings",
+      title: "Room settings",
+      lastActivatedAt: 3,
+    },
+  ];
+  render(
+    <PanelTabStrip
+      activeTabId={variableTabs[0]!.id}
+      launcherOpen={false}
+      onActivate={vi.fn()}
+      onClose={vi.fn()}
+      onCollapse={vi.fn()}
+      onCreate={vi.fn()}
+      onToggleMaximize={vi.fn()}
+      onReorder={onReorder}
+      tabs={variableTabs}
+    />,
+  );
+  const [narrow, wide, medium] = screen.getAllByRole("tab");
+  const rects = [
+    { left: 0, width: 92 },
+    { left: 96, width: 200 },
+    { left: 300, width: 140 },
+  ];
+  [narrow, wide, medium].forEach((tab, index) => {
+    const { left, width } = rects[index]!;
+    vi.spyOn(tab!.parentElement!, "getBoundingClientRect").mockReturnValue({
+      x: left,
+      y: 0,
+      left,
+      right: left + width,
+      top: 0,
+      bottom: 28,
+      width,
+      height: 28,
+      toJSON: () => ({}),
+    });
+  });
+
+  const strip = screen.getByRole("tablist");
+  vi.spyOn(strip, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    right: 440,
+    top: 0,
+    bottom: 28,
+    width: 440,
+    height: 28,
+    toJSON: () => ({}),
+  });
+  const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+  const dispatchDragOver = (target: HTMLElement, clientX: number) => {
+    const event = new MouseEvent("dragover", {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+    });
+    Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+    fireEvent(target, event);
+  };
+  // Drag narrow (92px) past wide (200px) with 4px gap:
+  // wide shifts left by 96px (0..200), narrow shifts right by 204px (204..296).
+  fireEvent.dragStart(narrow!, { dataTransfer });
+  dispatchDragOver(wide!, 200);
+  expect(narrow!.parentElement).toHaveStyle({ transform: "translateX(204px)" });
+  expect(wide!.parentElement).toHaveStyle({ transform: "translateX(-96px)" });
+  expect(medium!.parentElement).toHaveStyle({ transform: "translateX(0px)" });
+  fireEvent.dragEnd(narrow!);
+
+  // Drag medium (140px) back to index 0:
+  // medium shifts left by 300px (0..140), narrow & wide each shift right by 144px.
+  fireEvent.dragStart(medium!, { dataTransfer });
+  dispatchDragOver(narrow!, 40);
+  expect(medium!.parentElement).toHaveStyle({
+    transform: "translateX(-300px)",
+  });
+  expect(narrow!.parentElement).toHaveStyle({ transform: "translateX(144px)" });
+  expect(wide!.parentElement).toHaveStyle({ transform: "translateX(144px)" });
+  fireEvent.drop(narrow!, { dataTransfer });
+  expect(onReorder).toHaveBeenCalledWith(
+    variableTabs[2]!.id,
+    variableTabs[0]!.id,
+  );
 });

@@ -93,7 +93,10 @@ import {
   voiceSettingsQueryKey,
   voiceSettingsQueryOptions,
 } from "./voice-settings-queries";
-import { configureLocalComputerTts } from "./voice-tts-queries";
+import {
+  configureLocalComputerTts,
+  localTtsQueryOptions,
+} from "./voice-tts-queries";
 import {
   fallbackReasonCopy,
   speechActionErrorCopy,
@@ -219,6 +222,10 @@ export function VoiceSettingsPage() {
   const computerId = resolvedComputer?.computer_id;
   const speechQuery = useQuery({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
+    enabled: localSpeech && Boolean(computerId),
+  });
+  const ttsQuery = useQuery({
+    ...localTtsQueryOptions(client, tenantId, computerId ?? ""),
     enabled: localSpeech && Boolean(computerId),
   });
 
@@ -370,6 +377,17 @@ export function VoiceSettingsPage() {
     () => (speechQuery.data?.available ? speechQuery.data.models : []),
     [speechQuery.data],
   );
+  const ttsModels = useMemo(
+    () => (ttsQuery.data?.available ? ttsQuery.data.models : []),
+    [ttsQuery.data],
+  );
+  // Hide GPU controls when the available local STT/TTS catalog only offers
+  // CPU-only models so we never show an inert Use GPU switch.
+  const hasLoadedVoiceCatalog = speechModels.length > 0 || ttsModels.length > 0;
+  const showGpuControl =
+    !hasLoadedVoiceCatalog ||
+    speechModels.some((model) => model.gpu_supported) ||
+    ttsModels.some((model) => model.gpu_supported);
   const installedSpeechModels = useMemo(
     () =>
       speechModels.filter(
@@ -481,11 +499,18 @@ export function VoiceSettingsPage() {
 
   const hardwareSummaryParts = [
     resolvedComputer?.display_name,
-    settings.use_gpu && !noSupportedGpu ? t(m.badgeGpu) : t(m.badgeCpu),
+    showGpuControl
+      ? settings.use_gpu && !noSupportedGpu
+        ? t(m.badgeGpu)
+        : t(m.badgeCpu)
+      : undefined,
   ].filter(Boolean);
+  const hasComputerRow = computers.length > 0 && Boolean(resolvedComputer);
+  const showAdvancedHardware =
+    localSpeech && (hasComputerRow || showGpuControl);
 
   return (
-    <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
+    <main className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
       <SettingsPageHeading title={t(m.title)} />
 
       {saveError ? (
@@ -667,7 +692,7 @@ export function VoiceSettingsPage() {
       />
 
       {/* Section 4: Collapsible Advanced & hardware (local speech deployments only) */}
-      {localSpeech ? (
+      {showAdvancedHardware ? (
         <section
           aria-label={t(m.advancedHardwareHeading)}
           className="overflow-hidden rounded-2xl bg-card shadow-sm"
@@ -741,38 +766,40 @@ export function VoiceSettingsPage() {
                 </div>
               ) : null}
 
-              <div className="px-4 py-3.5">
-                <label className="flex cursor-pointer items-center justify-between gap-4">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium text-foreground">
-                      {t(m.useGpuLabel)}
+              {showGpuControl ? (
+                <div className="px-4 py-3.5">
+                  <label className="flex cursor-pointer items-center justify-between gap-4">
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-foreground">
+                        {t(m.useGpuLabel)}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {t(m.useGpuDescription)}
+                      </span>
                     </span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      {t(m.useGpuDescription)}
-                    </span>
-                  </span>
-                  <input
-                    aria-label={t(m.useGpuLabel)}
-                    checked={settings.use_gpu}
-                    className="agent-connector-switch shrink-0"
-                    disabled={settingsMutation.isPending}
-                    onChange={(event) =>
-                      settingsMutation.mutate({
-                        forwardConfigure: true,
-                        forwardTtsConfigure: true,
-                        patch: { use_gpu: event.target.checked },
-                      })
-                    }
-                    role="switch"
-                    type="checkbox"
-                  />
-                </label>
-                {noSupportedGpu ? (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {t(m.useGpuNoGpuCaption)}
-                  </p>
-                ) : null}
-              </div>
+                    <input
+                      aria-label={t(m.useGpuLabel)}
+                      checked={settings.use_gpu}
+                      className="agent-connector-switch shrink-0"
+                      disabled={settingsMutation.isPending}
+                      onChange={(event) =>
+                        settingsMutation.mutate({
+                          forwardConfigure: true,
+                          forwardTtsConfigure: true,
+                          patch: { use_gpu: event.target.checked },
+                        })
+                      }
+                      role="switch"
+                      type="checkbox"
+                    />
+                  </label>
+                  {noSupportedGpu ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {t(m.useGpuNoGpuCaption)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </AutoHeight>
         </section>

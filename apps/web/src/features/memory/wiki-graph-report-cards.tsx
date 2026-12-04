@@ -32,6 +32,7 @@ export function WikiGraphReportCards({
   granularity,
   onSelectReport,
   focus,
+  onInitialPeriod,
   onPeriodChange,
 }: {
   tenantId: string;
@@ -40,6 +41,7 @@ export function WikiGraphReportCards({
   granularity: TimeGranularity;
   onSelectReport: (kind: PeriodReportKind, day: string) => void;
   focus?: { day: string; request: number };
+  onInitialPeriod?: (day: string) => void;
   onPeriodChange?: (day: string) => void;
 }) {
   const kind = granularity === "day" ? "daily" : "weekly";
@@ -55,6 +57,7 @@ export function WikiGraphReportCards({
         onSelectReport,
         kind,
         focus,
+        onInitialPeriod,
         onPeriodChange,
       }}
     />
@@ -69,6 +72,7 @@ function PeriodCards({
   onSelectReport,
   kind,
   focus,
+  onInitialPeriod,
   onPeriodChange,
 }: Parameters<typeof WikiGraphReportCards>[0] & { kind: PeriodReportKind }) {
   const reports = usePeriodReports(tenantId, kind);
@@ -179,11 +183,29 @@ function PeriodCards({
   useEffect(() => {
     if (initialized.current || reports.isPending || !cards.length) return;
     initialized.current = true;
-    // Initial positioning follows Latest (or an explicitly selected date),
-    // without treating the programmatic scroll as a user's date selection.
+    // Initial positioning prefers an explicit date, then the latest card that
+    // actually has a report (avoiding landing on empty trailing days), and
+    // falls back to Latest when no report exists yet.
+    let latestReportIndex = -1;
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      if (cards[index]?.entry) {
+        latestReportIndex = index;
+        break;
+      }
+    }
+    const initialIndex =
+      focusIndex >= 0
+        ? focusIndex
+        : latestReportIndex >= 0
+          ? latestReportIndex
+          : cards.length - 1;
     followingRuler.current = true;
-    scrollToCard(focusIndex >= 0 ? focusIndex : cards.length - 1, false);
-  }, [cards, focusIndex, reports.isPending, scrollToCard]);
+    scrollToCard(initialIndex, false);
+    if (focusIndex < 0 && latestReportIndex >= 0) {
+      const initialDay = cards[latestReportIndex]?.day;
+      if (initialDay) onInitialPeriod?.(initialDay);
+    }
+  }, [cards, focusIndex, onInitialPeriod, reports.isPending, scrollToCard]);
 
   useEffect(() => {
     if (!focus || reports.isPending) return;

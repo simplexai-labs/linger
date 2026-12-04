@@ -1,7 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { expect, it, vi } from "vitest";
+import { personalProfileQueryKey } from "@/features/settings/personal-profile-queries";
+import { seedProfile, seedProfileMarkdown } from "@/test/teamhub-seed";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { WikiHomePage } from "./wiki-home-page";
@@ -195,4 +203,179 @@ it("does not request the personal wiki graph before a Wiki generation is publish
   );
   expect(await screen.findByText("No projects yet.")).toBeVisible();
   expect(getGraph).not.toHaveBeenCalled();
+});
+
+it("commits Wiki auto-landing once when Profile is unavailable and ignores later profile polls", async () => {
+  const runtime = createTestTeamHubRuntime();
+  runtime.server.on("GET", "/v0/tenants/{tenantId}/personal-profile", () => ({
+    current: null,
+    building_since: null,
+  }));
+  const page = wikiDocument("project-one", "Launch.md", "wiki_page");
+  page.from[0]!.page_key = "projects/launch.md";
+  serveWikiDocuments(runtime).mockResolvedValue({
+    items: [page],
+    page: { has_more: false },
+  });
+  serveWikiStatus(runtime).mockResolvedValue({
+    created_at: "2026-08-23T00:00:00.000Z",
+    id: "wiki-tenant-northstar",
+    owner_actor_id: "actor-human",
+    published_generation: 1,
+    state: "idle",
+    tenant_id: "tenant-northstar",
+    updated_at: "2026-08-23T00:00:00.000Z",
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const router = createMemoryRouter(
+    [{ path: "/t/:tenantId/library/wiki", element: <WikiHomePage /> }],
+    { initialEntries: ["/t/tenant-northstar/library/wiki"] },
+  );
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <RouterProvider router={router} />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("link", { name: /Launch/ })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Wiki" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await waitFor(() => expect(router.state.location.search).toBe("?tab=wiki"));
+
+  // Subsequent profile build or completion updates must not yank the reader off Wiki.
+  act(() => {
+    queryClient.setQueryData(personalProfileQueryKey("tenant-northstar"), {
+      building_since: "2026-08-23T00:05:00.000Z",
+      current: {
+        created_at: "2026-08-23T00:05:00.000Z",
+        id: "profile-rev-1",
+        markdown: seedProfileMarkdown,
+        profile: seedProfile,
+        prompt_version: "user-profile-v1",
+        tenant_id: "tenant-northstar",
+      },
+      has_more: false,
+      history: [],
+    });
+  });
+  expect(screen.getByRole("tab", { name: "Wiki" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("link", { name: /Launch/ })).toBeVisible();
+
+  // Clicking Profile still lets the user inspect the Profile tab explicitly.
+  fireEvent.click(screen.getByRole("tab", { name: "Profile" }));
+  expect(screen.getByRole("tab", { name: "Profile" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.queryByRole("link", { name: /Launch/ })).toBeNull();
+});
+
+it("skips fetching daily reports during auto-landing when Profile is already available", async () => {
+  const runtime = createTestTeamHubRuntime();
+  serveWikiStatus(runtime).mockResolvedValue({
+    created_at: "2026-08-23T00:00:00.000Z",
+    id: "wiki-tenant-northstar",
+    owner_actor_id: "actor-human",
+    published_generation: 0,
+    state: "idle",
+    tenant_id: "tenant-northstar",
+    updated_at: "2026-08-23T00:00:00.000Z",
+  });
+  const router = createMemoryRouter(
+    [{ path: "/t/:tenantId/library/wiki", element: <WikiHomePage /> }],
+    { initialEntries: ["/t/tenant-northstar/library/wiki"] },
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <RouterProvider router={router} />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() =>
+    expect(
+      runtime.server.requestsTo(
+        "GET",
+        "/v0/tenants/{tenantId}/personal-profile",
+      ),
+    ).toHaveLength(1),
+  );
+  expect(screen.getByRole("tab", { name: "Profile" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(
+    runtime.server.requestsTo("GET", "/v0/tenants/{tenantId}/memory"),
+  ).toHaveLength(0);
+});
+
+it("auto-lands on Wiki when Profile is unavailable and only Daily reports exist", async () => {
+  const runtime = createTestTeamHubRuntime();
+  runtime.server.on("GET", "/v0/tenants/{tenantId}/personal-profile", () => ({
+    current: null,
+    building_since: null,
+  }));
+  serveWikiDocuments(runtime).mockResolvedValue({
+    items: [],
+    page: { has_more: false },
+  });
+  serveWikiStatus(runtime).mockResolvedValue({
+    created_at: "2026-08-23T00:00:00.000Z",
+    id: "wiki-tenant-northstar",
+    owner_actor_id: "actor-human",
+    published_generation: 0,
+    state: "idle",
+    tenant_id: "tenant-northstar",
+    updated_at: "2026-08-23T00:00:00.000Z",
+  });
+  runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", () => ({
+    items: [
+      {
+        content: "# Daily summary\n\n- Shipped Wiki fixes",
+        created_at: "2026-12-01T10:00:00.000Z",
+        date: "2026-12-01",
+        id: "daily-1",
+        kind: "daily",
+        path: "daily/2026-12-01.md",
+        summary: "Shipped Wiki fixes",
+        title: "Daily summary",
+        updated_at: "2026-12-01T10:00:00.000Z",
+      },
+    ],
+  }));
+  const router = createMemoryRouter(
+    [{ path: "/t/:tenantId/library/wiki", element: <WikiHomePage /> }],
+    { initialEntries: ["/t/tenant-northstar/library/wiki"] },
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <RouterProvider router={router} />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(router.state.location.search).toBe("?tab=wiki"));
+  expect(screen.getByRole("tab", { name: "Wiki" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 });

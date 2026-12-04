@@ -618,6 +618,7 @@ function ProfileSetupSources(props: Props) {
                 {t(cardsMessages.uploadFiles)}
               </Button>
               <input
+                aria-hidden="true"
                 aria-label={t(cardsMessages.uploadFiles)}
                 className="hidden"
                 multiple
@@ -626,6 +627,7 @@ function ProfileSetupSources(props: Props) {
                   event.target.value = "";
                 }}
                 ref={fileInput}
+                tabIndex={-1}
                 type="file"
               />
             </div>

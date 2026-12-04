@@ -35,6 +35,7 @@ import type {
 
 import { ActorAvatar } from "./members/actor-avatar";
 import { useAgentAvatarRecord } from "./members/actor-avatar-image";
+import { stripDirectRoomLeadingMention } from "./chat/direct-room-message";
 import {
   agentAvatarAppearance,
   resolveAgentAvatarKey,
@@ -535,7 +536,13 @@ function DirectRoomLink({
           <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
             {inactive
               ? t(roomListMessages.deleted)
-              : markdownPlainText(room.latest_message!.raw_message)}
+              : markdownPlainText(
+                  stripDirectRoomLeadingMention(
+                    room.latest_message!.raw_message,
+                    peer,
+                    room.latest_message!.author?.kind,
+                  ),
+                )}
           </span>
         ) : null}
       </span>
@@ -696,7 +703,13 @@ function AnotherMeCard({
           </span>
           <span className="another-me-card-sub mt-0.5 block truncate text-xs leading-4 text-app-muted">
             {room.latest_message
-              ? markdownPlainText(room.latest_message.raw_message)
+              ? markdownPlainText(
+                  stripDirectRoomLeadingMention(
+                    room.latest_message.raw_message,
+                    room.direct_peer,
+                    room.latest_message.author?.kind,
+                  ),
+                )
               : t(roomListMessages.personalAgent)}
           </span>
         </span>

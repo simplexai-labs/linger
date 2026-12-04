@@ -188,8 +188,10 @@ export function CanvasMailAttachments({
           >
             <input
               ref={input}
+              aria-hidden="true"
               aria-label={t(canvasMessages.chooseAttachments)}
               className="hidden"
+              tabIndex={-1}
               type="file"
               multiple
               onChange={(event) => {

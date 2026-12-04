@@ -6,6 +6,7 @@ import {
   composeDirectRoomMessage,
   createDirectRoomMessagePresenter,
   presentDirectRoomMessage,
+  stripDirectRoomLeadingMention,
 } from "./direct-room-message";
 
 const peer = {
@@ -93,6 +94,40 @@ describe("Direct Room Message compatibility", () => {
         type: "text",
       },
     ]);
+  });
+
+  it("strips the leading peer Mention from 1:1 Agent DM sidebar previews", () => {
+    expect(
+      stripDirectRoomLeadingMention(
+        "@Research Agent Please summarize Q4 metrics",
+        peer,
+        "human",
+      ),
+    ).toBe("Please summarize Q4 metrics");
+    expect(
+      stripDirectRoomLeadingMention(
+        "@Research_Agent\nPlease summarize Q4 metrics",
+        peer,
+        "human",
+      ),
+    ).toBe("Please summarize Q4 metrics");
+    expect(
+      stripDirectRoomLeadingMention("@Research Agent", peer, "human"),
+    ).toBe("@Research Agent");
+    expect(
+      stripDirectRoomLeadingMention(
+        "@Research Agent Reply text",
+        peer,
+        "agent",
+      ),
+    ).toBe("@Research Agent Reply text");
+    expect(
+      stripDirectRoomLeadingMention(
+        "@Research Agent Hello",
+        { ...peer, kind: "human" },
+        "human",
+      ),
+    ).toBe("@Research Agent Hello");
   });
 });
 

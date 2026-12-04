@@ -90,9 +90,13 @@ describe("Direct Agent runtime settings", () => {
     const trigger = await screen.findByRole("button", {
       name: "5.4 Sol Medium",
     });
+    expect(trigger).toHaveAttribute("title", "5.4 Sol · Medium");
     const label = within(trigger).getByText("5.4 Sol");
     expect(label).toHaveClass("agent-model-switch-trigger-label");
     expect(label).not.toHaveTextContent("Medium");
+    const separator = trigger.querySelector(".agent-model-switch-trigger-sep");
+    expect(separator).toHaveAttribute("aria-hidden", "true");
+    expect(separator).toHaveTextContent("·");
     expect(within(trigger).getByText("Medium")).toHaveClass(
       "agent-model-switch-trigger-effort",
     );

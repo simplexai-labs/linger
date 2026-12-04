@@ -308,6 +308,7 @@ export function AccountProfileHero({
 
       <input
         accept="image/jpeg,image/png,image/webp"
+        aria-hidden="true"
         aria-label={t(accountSettingsMessages.profilePhotoFile)}
         className="sr-only"
         onChange={(event) => {
@@ -320,6 +321,7 @@ export function AccountProfileHero({
       />
       <input
         accept="image/jpeg,image/png,image/webp"
+        aria-hidden="true"
         aria-label={t(accountSettingsMessages.profileCoverFile)}
         className="sr-only"
         onChange={(event) => {

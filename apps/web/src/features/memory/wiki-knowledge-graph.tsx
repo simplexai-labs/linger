@@ -32,6 +32,7 @@ export function WikiKnowledgeGraph({
     granularity: TimeGranularity,
     navigation: {
       focus?: { day: string; request: number };
+      onInitialPeriod: (day: string) => void;
       onPeriodChange: (day: string) => void;
     },
   ) => ReactNode;
@@ -69,6 +70,16 @@ export function WikiKnowledgeGraph({
         request: (previous?.request ?? 0) + 1,
       }));
   };
+  const syncInitialPeriod = useCallback(
+    (day: string) => {
+      const index = timeline.buckets.findIndex(
+        (bucket) => bucket.start === day,
+      );
+      if (index < 0) return;
+      setCursor(index);
+    },
+    [timeline.buckets],
+  );
   const followCard = (day: string) => {
     const index = timeline.buckets.findIndex((bucket) => bucket.start === day);
     if (index < 0) return;
@@ -150,6 +161,7 @@ export function WikiKnowledgeGraph({
       <div className="wiki-graph-reading-row">
         {renderTimeline?.(matchingPages, granularity, {
           focus: cardFocus,
+          onInitialPeriod: syncInitialPeriod,
           onPeriodChange: followCard,
         }) ?? <p className="p-6 text-sm text-app-muted">{t(m.noReports)}</p>}
         {dailyPanel}

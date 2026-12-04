@@ -188,6 +188,7 @@ export function WikiGraphPage() {
                   moments={timelineMoments!}
                   granularity={granularity}
                   focus={navigation.focus}
+                  onInitialPeriod={navigation.onInitialPeriod}
                   onPeriodChange={navigation.onPeriodChange}
                   onSelectReport={(kind, day) =>
                     setSelectedReport({ kind, day })

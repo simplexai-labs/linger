@@ -2015,6 +2015,7 @@ a[href][aria-disabled="true"],
 }
 
 .room-chat-column .room-readable {
+  container: room-chat-lane / inline-size;
   max-width: min(100%, var(--room-readable-width));
 }
 
@@ -2029,28 +2030,6 @@ a[href][aria-disabled="true"],
   .message-row-body
   > :not(pre):not(table):not(figure):not(.agent-status-card) {
   max-width: calc(var(--chat-card-width) - 2 * var(--chat-bubble-padding-x));
-}
-
-/* On narrow screens a card takes the whole lane beside the avatar, and the
-   Message actions move up onto the author line instead of reserving room. */
-@media (max-width: 767px) {
-  .room-message-card.has-wide-card[data-current-actor] > .room-message-content {
-    width: calc(100% - 44px);
-    max-width: calc(100% - 44px);
-  }
-
-  .room-message-card.has-wide-card .room-message-body-main {
-    flex: 1 1 auto;
-  }
-
-  .room-message-card.has-wide-card
-    .room-message-body-line
-    > .message-row-actions {
-    top: -28px;
-    right: 0;
-    left: auto;
-    margin: 0;
-  }
 }
 
 /* Structured cards stay compact so their actions sit beside their content. */
@@ -2115,7 +2094,7 @@ a[href][aria-disabled="true"],
    resolve against the same containing block in both properties, so the parked
    offset always matches the width the panel actually renders at. */
 .panel-sidebar {
-  --panel-sidebar-clamp: min(100%, max(50vw, calc(100% - min(22.5rem, 45%))));
+  --panel-sidebar-clamp: min(100%, max(272px, calc(100% - min(26rem, 50%))));
   width: var(--panel-sidebar-width);
   max-width: var(--panel-sidebar-clamp);
   transition:
@@ -2630,6 +2609,61 @@ a[href][aria-disabled="true"],
   right: 100%;
   left: auto;
   margin: 0 4px 0 0;
+}
+
+/* On narrow screens or narrow 3-column chat lanes, wide/file cards take the
+   whole lane beside the avatar instead of reserving horizontal space beside
+   the card. On desktop fine-pointer narrow lanes, Message actions move onto
+   the author line; mobile and coarse-pointer screens keep the below-bubble
+   action layout defined later. */
+@media (max-width: 767px) {
+  .room-message-card.has-wide-card[data-current-actor] > .room-message-content,
+  .room-message-card[data-current-actor]:has([data-message-file-item])
+    > .room-message-content {
+    width: calc(100% - 44px);
+    max-width: calc(100% - 44px);
+  }
+
+  .room-message-card.has-wide-card .room-message-body-main,
+  .room-message-card:has([data-message-file-item]) .room-message-body-main {
+    flex: 1 1 auto;
+  }
+}
+
+@container room-chat-lane (max-width: 480px) {
+  .room-message-card.has-wide-card[data-current-actor] > .room-message-content,
+  .room-message-card[data-current-actor]:has([data-message-file-item])
+    > .room-message-content {
+    width: calc(100% - 44px);
+    max-width: calc(100% - 44px);
+  }
+
+  .room-message-card.has-wide-card .room-message-body-main,
+  .room-message-card:has([data-message-file-item]) .room-message-body-main {
+    flex: 1 1 auto;
+  }
+}
+
+@media (min-width: 48rem) and (pointer: fine) {
+  @container room-chat-lane (max-width: 480px) {
+    .room-message-card.has-wide-card .room-message-bubble,
+    .room-message-card:has([data-message-file-item]) .room-message-bubble {
+      position: static;
+    }
+
+    .room-message-card.has-wide-card
+      :is(.room-message-body-line, .room-message-bubble)
+      > .message-row-actions,
+    .room-message-card:has([data-message-file-item])
+      :is(.room-message-body-line, .room-message-bubble)
+      > .message-row-actions {
+      top: -28px;
+      right: 0;
+      left: auto;
+      margin: 0;
+      transform: none;
+    }
+  }
 }
 
 .room-conversation-time {
@@ -5403,32 +5437,6 @@ button.question-choice:focus-visible {
   font-size: 12px;
   font-weight: 470;
   line-height: 18px;
-}
-
-.panel-tab-item {
-  container: panel-tab / inline-size;
-}
-
-@container panel-tab (max-width: 80px) {
-  .panel-tab-title,
-  .panel-tab-status {
-    display: none;
-  }
-
-  .panel-tab-initial {
-    display: block;
-  }
-
-  .panel-tab-item > [role="tab"] {
-    gap: 3px;
-    padding-inline: 4px;
-  }
-
-  .panel-tab-close {
-    width: 20px;
-    margin-right: 2px;
-    opacity: 1;
-  }
 }
 
 .computer-settings-detail {

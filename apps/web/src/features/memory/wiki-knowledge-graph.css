@@ -663,6 +663,7 @@
 }
 .wiki-report-track[data-dragging] {
   cursor: grabbing;
+  scroll-snap-type: none;
   user-select: none;
 }
 .wiki-report-track[data-dragging] * {
@@ -729,6 +730,7 @@
   gap: 16px;
   padding: 16px;
   scroll-padding-inline: 16px;
+  scroll-snap-type: x proximity;
   scrollbar-width: none;
 }
 .wiki-report-track::-webkit-scrollbar {
@@ -737,6 +739,7 @@
 .wiki-report-card {
   display: flex;
   flex: 0 0 340px;
+  scroll-snap-align: start;
 }
 .wiki-report-card .daily-card {
   flex: 1;

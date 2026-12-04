@@ -127,16 +127,17 @@ describe("WikiGraphPage", () => {
     await screen.findByRole("region", { name: "Daily timeline" });
     // The timeline region exists while its paginated reports are still loading.
     await screen.findByRole("button", { name: "Open Daily for 2026-09-01" });
-    const latest = slider.getAttribute("aria-valuemax")!;
-    expect(slider).toHaveAttribute("aria-valuenow", latest);
+    // Initial positioning lands on the latest day that actually has a report
+    // (2026-09-02, bucket 1) instead of trailing empty days.
+    expect(slider).toHaveAttribute("aria-valuenow", "1");
     expect(
       screen.getByRole("button", { name: "Jump to latest" }),
-    ).toHaveAttribute("data-hidden", "true");
+    ).not.toHaveAttribute("data-hidden", "true");
     fireEvent(
       screen.getByLabelText("Daily cards", { exact: true }),
       new Event("scrollend", { bubbles: true }),
     );
-    expect(slider).toHaveAttribute("aria-valuenow", latest);
+    expect(slider).toHaveAttribute("aria-valuenow", "1");
     const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
     scrollTo.mockClear();
     fireEvent.keyDown(slider, { key: "Home" });

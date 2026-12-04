@@ -141,145 +141,127 @@ export function PanelTabStrip({
           onDragOver={onDragOver}
           onDrop={onDrop}
         >
-          {tabs.map((tab, index) => {
-            let position = index;
-            if (preview) {
-              if (index === preview.source) position = preview.target;
-              else if (
-                preview.source < preview.target &&
-                index > preview.source &&
-                index <= preview.target
-              )
-                position -= 1;
-              else if (
-                preview.source > preview.target &&
-                index >= preview.target &&
-                index < preview.source
-              )
-                position += 1;
-            }
-            const isGhost = preview?.source === index;
-            const selected = tab.id === activeTabId;
-            const tabIcon = kindIcons[tab.kind] ?? File01Icon;
-            const status = statusByTabId[tab.id];
-            // The icons identify Agent and Activity tabs; show just the name.
-            const { label, name: visibleLabel } = panelTabText(tab, t);
-            return (
-              <div
-                className={`panel-tab-item group relative flex h-7 w-[128px] flex-none items-stretch rounded-full motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out ${isGhost ? "outline outline-1 outline-dashed outline-app-focus bg-app-hover [&>button]:opacity-25" : ""} ${
-                  selected
-                    ? "bg-card text-foreground shadow-outline"
-                    : "bg-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                }`}
-                key={tab.id}
-                data-drag-placeholder={isGhost ? "true" : undefined}
-                style={
-                  preview
-                    ? {
-                        transform: `translateX(${preview.positions[position]! - preview.positions[index]!}px)`,
-                      }
-                    : undefined
-                }
-              >
-                <button
-                  aria-label={label}
-                  aria-controls={`panel-view-${tab.id}`}
-                  aria-selected={selected}
-                  draggable={Boolean(onReorder)}
-                  title={label}
-                  onDragStart={(event) => onDragStart(event, tab, index)}
-                  onDragEnd={clearDrag}
-                  className="flex min-w-0 flex-1 items-center gap-1 pl-1.5 pr-1 text-left text-xs leading-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-app-focus"
-                  data-active={selected ? "true" : undefined}
-                  id={`panel-tab-${tab.id}`}
-                  onClick={() => onActivate(tab.id)}
-                  onKeyDown={(event) => {
-                    const currentIndex = tabs.findIndex(
-                      (candidate) => candidate.id === tab.id,
-                    );
-                    if (
-                      event.altKey &&
-                      event.shiftKey &&
-                      (event.key === "ArrowLeft" || event.key === "ArrowRight")
-                    ) {
-                      const target =
-                        tabs[
-                          currentIndex + (event.key === "ArrowLeft" ? -1 : 1)
-                        ];
-                      event.preventDefault();
-                      if (target) onReorder?.(tab.id, target.id);
-                      return;
-                    }
-                    const nextIndex =
-                      event.key === "ArrowRight"
-                        ? (currentIndex + 1) % tabs.length
-                        : event.key === "ArrowLeft"
-                          ? (currentIndex - 1 + tabs.length) % tabs.length
-                          : event.key === "Home"
-                            ? 0
-                            : event.key === "End"
-                              ? tabs.length - 1
-                              : null;
-                    if (nextIndex == null || currentIndex < 0) return;
-                    const nextTab = tabs[nextIndex];
-                    if (!nextTab) return;
-                    event.preventDefault();
-                    document.getElementById(`panel-tab-${nextTab.id}`)?.focus();
-                    onActivate(nextTab.id);
-                  }}
-                  role="tab"
-                  tabIndex={selected ? 0 : -1}
-                  type="button"
-                >
-                  {tab.kind === "agentInfo" && tab.actorId ? (
-                    // An Agent tab shows that Agent's own avatar.
-                    <ActorAvatar
-                      actorId={tab.actorId}
-                      kind="agent"
-                      name={visibleLabel}
-                      size="micro"
-                    />
-                  ) : (
-                    <Icon className="shrink-0" icon={tabIcon} size={16} />
-                  )}
-                  {status ? (
-                    <span
-                      aria-hidden
-                      className={`panel-tab-status size-1.5 shrink-0 rounded-full ${
-                        status === "failed"
-                          ? "bg-app-danger"
-                          : status === "awaitingConfirm"
-                            ? "bg-app-warning"
-                            : "bg-app-success"
-                      }`}
-                    />
-                  ) : null}
-                  <span className="panel-tab-title min-w-0 flex-1 truncate font-medium">
-                    {visibleLabel}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className="panel-tab-initial hidden font-medium"
-                  >
-                    {Array.from(label)[0]}
-                  </span>
-                </button>
-                <button
-                  data-voice-close
-                  aria-label={t(m.closeTab, { title: label })}
-                  className={`panel-tab-close mr-1 flex size-5 shrink-0 self-center items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground ${
+          {(() => {
+            const offsets = preview ? previewOffsets(preview) : null;
+            return tabs.map((tab, index) => {
+              const isGhost = preview?.source === index;
+              const selected = tab.id === activeTabId;
+              const tabIcon = kindIcons[tab.kind] ?? File01Icon;
+              const status = statusByTabId[tab.id];
+              // The icons identify Agent and Activity tabs; show just the name.
+              const { label, name: visibleLabel } = panelTabText(tab, t);
+              return (
+                <div
+                  className={`panel-tab-item group relative flex h-7 min-w-[92px] max-w-[200px] shrink-0 items-stretch rounded-full motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out ${isGhost ? "outline outline-1 outline-dashed outline-app-focus bg-app-hover [&>button]:opacity-25" : ""} ${
                     selected
-                      ? "opacity-100"
-                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                      ? "bg-card text-foreground shadow-outline"
+                      : "bg-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground"
                   }`}
-                  onClick={() => onClose(tab.id)}
-                  type="button"
+                  key={tab.id}
+                  data-drag-placeholder={isGhost ? "true" : undefined}
+                  style={
+                    offsets
+                      ? { transform: `translateX(${offsets[index] ?? 0}px)` }
+                      : undefined
+                  }
                 >
-                  <Icon icon={Cancel01Icon} size={12} />
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    aria-label={label}
+                    aria-controls={`panel-view-${tab.id}`}
+                    aria-selected={selected}
+                    draggable={Boolean(onReorder)}
+                    title={label}
+                    onDragStart={(event) => onDragStart(event, tab, index)}
+                    onDragEnd={clearDrag}
+                    className="flex min-w-0 flex-1 items-center gap-1 pl-1.5 pr-1 text-left text-xs leading-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-app-focus"
+                    data-active={selected ? "true" : undefined}
+                    id={`panel-tab-${tab.id}`}
+                    onClick={() => onActivate(tab.id)}
+                    onKeyDown={(event) => {
+                      const currentIndex = tabs.findIndex(
+                        (candidate) => candidate.id === tab.id,
+                      );
+                      if (
+                        event.altKey &&
+                        event.shiftKey &&
+                        (event.key === "ArrowLeft" ||
+                          event.key === "ArrowRight")
+                      ) {
+                        const target =
+                          tabs[
+                            currentIndex + (event.key === "ArrowLeft" ? -1 : 1)
+                          ];
+                        event.preventDefault();
+                        if (target) onReorder?.(tab.id, target.id);
+                        return;
+                      }
+                      const nextIndex =
+                        event.key === "ArrowRight"
+                          ? (currentIndex + 1) % tabs.length
+                          : event.key === "ArrowLeft"
+                            ? (currentIndex - 1 + tabs.length) % tabs.length
+                            : event.key === "Home"
+                              ? 0
+                              : event.key === "End"
+                                ? tabs.length - 1
+                                : null;
+                      if (nextIndex == null || currentIndex < 0) return;
+                      const nextTab = tabs[nextIndex];
+                      if (!nextTab) return;
+                      event.preventDefault();
+                      document
+                        .getElementById(`panel-tab-${nextTab.id}`)
+                        ?.focus();
+                      onActivate(nextTab.id);
+                    }}
+                    role="tab"
+                    tabIndex={selected ? 0 : -1}
+                    type="button"
+                  >
+                    {tab.kind === "agentInfo" && tab.actorId ? (
+                      // An Agent tab shows that Agent's own avatar.
+                      <ActorAvatar
+                        actorId={tab.actorId}
+                        kind="agent"
+                        name={visibleLabel}
+                        size="micro"
+                      />
+                    ) : (
+                      <Icon className="shrink-0" icon={tabIcon} size={16} />
+                    )}
+                    {status ? (
+                      <span
+                        aria-hidden
+                        className={`panel-tab-status size-1.5 shrink-0 rounded-full ${
+                          status === "failed"
+                            ? "bg-app-danger"
+                            : status === "awaitingConfirm"
+                              ? "bg-app-warning"
+                              : "bg-app-success"
+                        }`}
+                      />
+                    ) : null}
+                    <span className="panel-tab-title min-w-0 flex-1 truncate font-medium">
+                      {visibleLabel}
+                    </span>
+                  </button>
+                  <button
+                    data-voice-close
+                    aria-label={t(m.closeTab, { title: label })}
+                    className={`panel-tab-close mr-1 flex size-5 shrink-0 self-center items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground ${
+                      selected
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    }`}
+                    onClick={() => onClose(tab.id)}
+                    type="button"
+                  >
+                    <Icon icon={Cancel01Icon} size={12} />
+                  </button>
+                </div>
+              );
+            });
+          })()}
         </div>
         <ActionMenu
           buttonClassName="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -327,6 +309,37 @@ function SidebarVisibilityIcon() {
   );
 }
 
+function previewOffsets({
+  gap,
+  source,
+  target,
+  widths,
+}: {
+  gap: number;
+  source: number;
+  target: number;
+  widths: number[];
+}): number[] {
+  const result = widths.map(() => 0);
+  if (source === target) return result;
+  const sourceStep = (widths[source] ?? 0) + gap;
+  let displaced = 0;
+  if (source < target) {
+    for (let i = source + 1; i <= target; i += 1) {
+      result[i] = -sourceStep;
+      displaced += (widths[i] ?? 0) + gap;
+    }
+    result[source] = displaced;
+  } else {
+    for (let i = target; i < source; i += 1) {
+      result[i] = sourceStep;
+      displaced += (widths[i] ?? 0) + gap;
+    }
+    result[source] = -displaced;
+  }
+  return result;
+}
+
 function usePanelTabDrag({
   activeTabId,
   launcherOpen,
@@ -341,18 +354,16 @@ function usePanelTabDrag({
   const scrollRef = useRef<HTMLDivElement>(null);
   const draggedTab = useRef<string | null>(null);
   const [preview, setPreview] = useState<{
+    gap: number;
     source: number;
     target: number;
-    positions: number[];
+    widths: number[];
   } | null>(null);
-  const dragGeometry = useRef<{
-    positions: number[];
-    centers: number[];
-  } | null>(null);
+  const dragCenters = useRef<number[] | null>(null);
   const dropIndex = useRef<number | null>(null);
   const clearDrag = () => {
     draggedTab.current = null;
-    dragGeometry.current = null;
+    dragCenters.current = null;
     dropIndex.current = null;
     setPreview(null);
   };
@@ -391,7 +402,7 @@ function usePanelTabDrag({
       strip.scrollLeft += tabBounds.right - bounds.right;
   }, [activeTabId, launcherOpen]);
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (!draggedTab.current || !dragGeometry.current) return;
+    if (!draggedTab.current || !dragCenters.current) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     const strip = event.currentTarget;
@@ -399,7 +410,7 @@ function usePanelTabDrag({
     if (event.clientX < bounds.left + 32) strip.scrollLeft -= 20;
     else if (event.clientX > bounds.right - 32) strip.scrollLeft += 20;
     const x = event.clientX + strip.scrollLeft;
-    const centers = dragGeometry.current.centers;
+    const centers = dragCenters.current;
     let target = centers.findIndex((center) => x < center);
     if (target < 0) target = tabs.length - 1;
     else if (target > 0 && x - centers[target - 1]! < centers[target]! - x)
@@ -427,15 +438,14 @@ function usePanelTabDrag({
     const bounds = Array.from(strip.children).map((child) =>
       child.getBoundingClientRect(),
     );
-    const positions = bounds.map((rect) => rect.left + strip.scrollLeft);
-    dragGeometry.current = {
-      positions,
-      centers: bounds.map(
-        (rect) => rect.left + rect.width / 2 + strip.scrollLeft,
-      ),
-    };
+    const widths = bounds.map((rect) => rect.width);
+    const gap =
+      bounds.length > 1 ? Math.max(0, bounds[1]!.left - bounds[0]!.right) : 0;
+    dragCenters.current = bounds.map(
+      (rect) => rect.left + rect.width / 2 + strip.scrollLeft,
+    );
     dropIndex.current = index;
-    setPreview({ source: index, target: index, positions });
+    setPreview({ gap, source: index, target: index, widths });
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", tab.id);
   };

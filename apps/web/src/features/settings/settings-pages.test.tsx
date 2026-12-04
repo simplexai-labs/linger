@@ -369,6 +369,17 @@ describe("Voice API keys", () => {
     expect(screen.queryByText("Soniox")).toBeNull();
     expect(screen.queryByText("xAI")).toBeNull();
   });
+
+  it("uses block scrolling in SettingsLayout viewport so child routes never flex-shrink", async () => {
+    const runtime = await testRuntime();
+    renderSettings(runtime);
+
+    expect(await screen.findByText("Composio")).toBeVisible();
+    const viewport = document.querySelector(".workspace-content-viewport");
+    expect(viewport).toHaveClass("flex-1", "overflow-y-auto");
+    expect(viewport).not.toHaveClass("flex");
+    expect(viewport).not.toHaveClass("flex-col");
+  });
 });
 
 async function testRuntime() {

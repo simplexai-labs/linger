@@ -333,6 +333,84 @@ describe("Room shell Account menu", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(logout).toHaveBeenCalledTimes(2);
   });
+
+  it("closes open overlays before navigating to Settings on Cmd+,", async () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(
+      navigator,
+      "platform",
+    );
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "MacIntel",
+    });
+    try {
+      const { router } = await renderAccountShell({
+        initialEntry: "/t/tenant-northstar/rooms/room-all/chat",
+      });
+      await act(async () => {
+        await import("@/features/search/global-search-dialog");
+      });
+      fireEvent.click(await shellControl("Open Room navigation"));
+      expect(
+        screen.getAllByRole("button", { name: "Close Room navigation" }),
+      ).not.toHaveLength(0);
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      expect(
+        await screen.findByRole("dialog", { name: "Search" }),
+      ).toBeVisible();
+
+      fireEvent.keyDown(window, { key: ",", metaKey: true });
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe(
+          "/t/tenant-northstar/settings/account",
+        ),
+      );
+      expect(
+        screen.queryByRole("dialog", { name: "Search" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryAllByRole("button", { name: "Close Room navigation" }),
+      ).toHaveLength(0);
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(navigator, "platform", originalPlatform);
+      }
+    }
+  });
+
+  it("ignores Cmd+, while LocalComputerGate holds the shell inert", async () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(
+      navigator,
+      "platform",
+    );
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      value: "MacIntel",
+    });
+    try {
+      const { router } = await renderAccountShell({
+        initialEntry: "/t/tenant-northstar/rooms/room-all/chat",
+        configureRuntime: (runtime) => {
+          runtime.server.on("GET", "/v0/tenants/{tenantId}/another-me", () => ({
+            agent_actor_id: "",
+            room_id: "",
+          }));
+        },
+      });
+      await waitFor(() =>
+        expect(document.querySelector(".app-shell[inert]")).not.toBeNull(),
+      );
+
+      fireEvent.keyDown(window, { key: ",", metaKey: true });
+      expect(router.state.location.pathname).toBe(
+        "/t/tenant-northstar/rooms/room-all/chat",
+      );
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(navigator, "platform", originalPlatform);
+      }
+    }
+  });
 });
 
 describe("Room shell document title", () => {

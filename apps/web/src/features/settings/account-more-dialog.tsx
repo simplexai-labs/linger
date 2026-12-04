@@ -629,6 +629,7 @@ function AccountMoreFilesPane({
     <section>
       <input
         accept={PROFILE_FILE_ACCEPT}
+        aria-hidden="true"
         aria-label={t(accountSettingsMessages.profileFiles)}
         className="hidden"
         multiple
@@ -641,6 +642,7 @@ function AccountMoreFilesPane({
           onSelect(selected);
         }}
         ref={fileInputRef}
+        tabIndex={-1}
         type="file"
       />
       <button

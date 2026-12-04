@@ -54,8 +54,8 @@ export function MessageFileItem({
   const download = onDownload && !disabled;
   const isFailed = downloadState.status === "error";
   const row = cn(
-    "flex w-full min-w-0 items-center gap-3 rounded-xl p-4 text-left",
-    download && "pr-14",
+    "flex w-full min-w-0 items-center gap-2.5 rounded-xl p-3 text-left @[260px]:gap-3 @[260px]:p-4",
+    download && "pr-12 @[260px]:pr-14",
   );
 
   const detailLine = renderDetailLine({
@@ -66,7 +66,7 @@ export function MessageFileItem({
 
   const content = (
     <>
-      <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden">
+      <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden @[260px]:size-10">
         {visual}
       </span>
       <span className="min-w-0 flex-1">
@@ -81,7 +81,7 @@ export function MessageFileItem({
   return (
     <div
       className={cn(
-        "relative w-[var(--chat-file-width)] max-w-full rounded-xl border bg-card shadow-[var(--chat-card-shadow)] transition-colors duration-150 motion-reduce:transition-none",
+        "@container relative w-[var(--chat-file-width)] max-w-full rounded-xl border bg-card shadow-[var(--chat-card-shadow)] transition-colors duration-150 motion-reduce:transition-none",
         isFailed ? "border-[var(--app-danger-border)]" : "border-app-border",
         disabled && "opacity-55",
       )}

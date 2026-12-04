@@ -25,6 +25,7 @@ import { useLogout } from "@/features/auth/use-logout";
 
 import { Button } from "@/components/ui/button";
 import { useGlobalSearchShortcut } from "@/features/search/search-shortcut";
+import { useSettingsShortcut } from "@/features/settings/settings-shortcut";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 import type {
@@ -315,6 +316,16 @@ function RoomShellContent({
   // What a spoken search asked for; the shortcut opens an empty search.
   const [searchQuery, setSearchQuery] = useState("");
   useGlobalSearchShortcut(() => setSearchOpen(true));
+  const settingsOpen = location.pathname.startsWith(`/t/${tenantId}/settings/`);
+  useSettingsShortcut(() => {
+    if (inert) return;
+    setSearchOpen(false);
+    setCreateRoomOpen(false);
+    setMobileNavigationOpen(false);
+    if (!settingsOpen) {
+      void navigate(`/t/${tenantId}/settings/account`);
+    }
+  }, !inert);
   // Voice page actions wait while a route is loading: lazy routes commit
   // their URL only once their code has arrived.
   const navigating = useRef(false);
@@ -335,7 +346,6 @@ function RoomShellContent({
       }),
     [navigate],
   );
-  const settingsOpen = location.pathname.startsWith(`/t/${tenantId}/settings/`);
   const pendingPathname = navigation.location?.pathname;
   const changingPage =
     navigation.state !== "idle" &&

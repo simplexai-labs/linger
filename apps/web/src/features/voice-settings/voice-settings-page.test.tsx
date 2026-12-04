@@ -1182,4 +1182,25 @@ describe("VoiceSettingsPage", () => {
     window.localStorage.removeItem(asrEnabledStorageKey(tenantId));
     window.localStorage.removeItem(ttsEnabledStorageKey(tenantId));
   });
+
+  it("hides the Use GPU toggle and GPU summary badge when all local voice models are CPU-only", async () => {
+    const fixture = setupFixture({
+      view: {
+        models: [senseVoiceModel({ active: true, state: "loaded" })],
+      },
+    });
+    renderVoicePage(fixture);
+
+    const advancedTrigger = await screen.findByRole("button", {
+      name: /Advanced & hardware/u,
+    });
+    await waitFor(() =>
+      expect(advancedTrigger).not.toHaveTextContent(/\bGPU\b|\bCPU\b/u),
+    );
+    expect(advancedTrigger).toHaveTextContent("Studio Mac");
+
+    fireEvent.click(advancedTrigger);
+    expect(screen.queryByRole("switch", { name: "Use GPU" })).toBeNull();
+    expect(screen.getByText("Computer")).toBeInTheDocument();
+  });
 });

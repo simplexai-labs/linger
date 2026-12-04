@@ -92,6 +92,7 @@ export function MyDocumentsTreeView({
         onToggleCollection={toggleCollection}
       />
       <input
+        aria-hidden="true"
         hidden
         onChange={(event) => {
           const file = event.target.files?.[0];
@@ -101,6 +102,7 @@ export function MyDocumentsTreeView({
           if (file) model.onImport(file, parentId);
         }}
         ref={model.importRef}
+        tabIndex={-1}
         type="file"
       />
       {!collectionCollapsed ? (

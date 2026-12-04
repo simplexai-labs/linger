@@ -50,11 +50,16 @@ async function listReports(
   }
 }
 
-export function usePeriodReports(tenantId: string, kind: PeriodReportKind) {
+export function usePeriodReports(
+  tenantId: string,
+  kind: PeriodReportKind,
+  enabled = true,
+) {
   const { client } = useTeamHubRuntime();
   return useQuery({
     queryKey: ["teamhub", tenantId, "personal-memory", `${kind}-entries`],
     queryFn: () => listReports(client, tenantId, kind),
+    enabled,
     staleTime: 60_000,
   });
 }

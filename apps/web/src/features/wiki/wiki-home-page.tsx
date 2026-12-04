@@ -4,12 +4,13 @@ import {
   ArrowRight02Icon,
   Building03Icon,
 } from "@hugeicons/core-free-icons";
-import { lazy, type ReactNode, Suspense, useMemo } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { Icon } from "@/components/ui/icon";
 import { useTabIndicator } from "@/components/ui/tab-indicator";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
+import { personalProfileQueryOptions } from "@/features/settings/personal-profile-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 import { documentFileName } from "@/features/library/document-display-name";
@@ -149,14 +150,51 @@ const ProfilePage = lazy(async () => {
 });
 
 /**
- * Wiki opens on the reader's Profile; the Wiki tab holds the generated pages.
+ * Wiki opens on the reader's Profile by default, unless Profile is not yet
+ * available while Wiki already has content (when `?tab=` is omitted).
  */
 export function WikiHomePage() {
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
+  const { client } = useTeamHubRuntime();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab: WikiHomeTab =
-    searchParams.get("tab") === "wiki" ? "wiki" : "profile";
+  const requestedTab = searchParams.get("tab");
   const refresh = usePersonalWikiRefresh(tenantId);
+  const autoLanding = requestedTab === null;
+  const profile = useQuery({
+    ...personalProfileQueryOptions(client, tenantId),
+    enabled: autoLanding,
+    refetchInterval: false,
+  });
+  const profileUnavailable =
+    profile.isSuccess && !profile.data.current && !profile.data.building_since;
+  const dailyReports = usePeriodReports(
+    tenantId,
+    "daily",
+    autoLanding &&
+      profileUnavailable &&
+      !refresh.statusPending &&
+      !refresh.hasPublishedWiki,
+  );
+  const hasWikiContent =
+    refresh.hasPublishedWiki || (dailyReports.data?.length ?? 0) > 0;
+  const shouldAutoLandWiki =
+    autoLanding && profileUnavailable && hasWikiContent;
+
+  useEffect(() => {
+    if (!shouldAutoLandWiki) return;
+    setSearchParams(
+      (current) => {
+        if (current.get("tab") !== null) return current;
+        const next = new URLSearchParams(current);
+        next.set("tab", "wiki");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams, shouldAutoLandWiki]);
+
+  const tab: WikiHomeTab =
+    requestedTab === "wiki" || shouldAutoLandWiki ? "wiki" : "profile";
   const { tabRef, indicator } = useTabIndicator(tab);
   const t = useT();
   return (
@@ -177,11 +215,7 @@ export function WikiHomePage() {
                 aria-selected={candidate.id === tab}
                 className="workspace-view-tab inline-flex h-8 shrink-0 items-center rounded-md px-3 text-lg font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 key={candidate.id}
-                onClick={() =>
-                  setSearchParams(
-                    candidate.id === "wiki" ? { tab: "wiki" } : {},
-                  )
-                }
+                onClick={() => setSearchParams({ tab: candidate.id })}
                 ref={tabRef(candidate.id)}
                 role="tab"
                 type="button"
