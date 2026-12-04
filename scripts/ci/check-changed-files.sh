@@ -85,7 +85,7 @@ fi
 # it. --untracked lets the local run see files not yet added.
 if ((${#english_only_files[@]} > 0)); then
   cjk_status=0
-  LC_ALL=C git grep --untracked -nIP '(*UTF)[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}]' -- "${english_only_files[@]}" || cjk_status=$?
+  LC_ALL=C git --no-pager grep --untracked -nIP '(*UTF)[\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}]' -- "${english_only_files[@]}" || cjk_status=$?
   if ((cjk_status == 0)); then
     echo "Changed files contain Chinese characters; the repository is English-only (see AGENTS.md)." >&2
     exit 1
