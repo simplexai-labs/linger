@@ -998,6 +998,15 @@ async function ensureSafeDirectory(
     const stat = await fs.lstat(current);
     if (!stat.isDirectory() || stat.isSymbolicLink())
       throw new Error("Unsafe source directory");
+    const canonical = await fs.realpath(current);
+    // Windows junctions can report isSymbolicLink=false; reject any component
+    // whose canonical path leaves the expected source tree.
+    const comparableCurrent =
+      process.platform === "win32" ? current.toLowerCase() : current;
+    const comparableCanonical =
+      process.platform === "win32" ? canonical.toLowerCase() : canonical;
+    if (comparableCanonical !== comparableCurrent)
+      throw new Error("Unsafe source directory");
   }
 }
 

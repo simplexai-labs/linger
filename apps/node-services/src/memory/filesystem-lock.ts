@@ -28,6 +28,15 @@ export async function withDirectoryLock<T>(
         throw new Error("A Wiki write directory cannot be a symbolic link");
       }
       const canonical = await fs.realpath(key);
+      // Windows junctions can report isSymbolicLink=false; the canonical path
+      // still reveals that the write root resolves somewhere else.
+      const comparableKey =
+        process.platform === "win32" ? key.toLowerCase() : key;
+      const comparableCanonical =
+        process.platform === "win32" ? canonical.toLowerCase() : canonical;
+      if (comparableCanonical !== comparableKey) {
+        throw new Error("A Wiki write directory cannot be a symbolic link");
+      }
       const state: { error?: Error } = {};
       const release = await lockfile.lock(canonical, {
         stale: 120_000,

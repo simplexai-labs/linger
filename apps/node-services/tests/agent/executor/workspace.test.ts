@@ -28,11 +28,9 @@ import type {
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(
-    temporaryDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { recursive: true, force: true })),
-  );
+  for (const directory of temporaryDirectories.splice(0)) {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 describe("AgentContextHost", () => {
@@ -40,9 +38,13 @@ describe("AgentContextHost", () => {
     const { host, rootPath } = await createHost();
     const outside = await mkdtemp(path.join(os.tmpdir(), "agent-outside-"));
     temporaryDirectories.push(outside);
-    await symlink(outside, path.join(rootPath, "agent-1"));
+    await symlink(
+      outside,
+      path.join(rootPath, "agent-1"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
     await expect(host.ensureAgentRoots("agent-1")).rejects.toThrow(
-      "real directory",
+      /real directory|resolved outside its root/,
     );
     await expect(readdir(outside)).resolves.toEqual([]);
   });

@@ -67,7 +67,7 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
       JSON.stringify({ type: "daemon.hello", token: "private-proxy-token" }),
     );
     expect((await received)[0].toString()).toContain("private-proxy-token");
-    proxy.kill("SIGUSR2");
+    proxy.stdin?.write("block-acks\n");
     await vi.waitFor(async () =>
       expect(await records()).toContainEqual(
         expect.objectContaining({ mode: "operation_ack_only" }),
@@ -100,7 +100,7 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
       }),
     );
     const closed = once(client, "close");
-    proxy.kill("SIGUSR1");
+    proxy.stdin?.write("drop\n");
     await closed;
     await connect();
     upstreams[1]!.send(JSON.stringify(ack));

@@ -144,8 +144,10 @@ describe("Document Runtime permanent durable save failure", () => {
         .toBe(1);
       const [filename] = await readdir(harness.directory);
       const path = join(harness.directory, filename!);
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
-      expect((await stat(harness.directory)).mode & 0o777).toBe(0o700);
+      if (process.platform !== "win32") {
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+        expect((await stat(harness.directory)).mode & 0o777).toBe(0o700);
+      }
       const evidence = JSON.parse(await readFile(path, "utf8"));
       expect(evidence).toMatchObject({
         document_id: documentId,
@@ -165,7 +167,9 @@ describe("Document Runtime permanent durable save failure", () => {
       expect(Date.parse(evidence.released_at)).toBeGreaterThanOrEqual(
         Date.parse(evidence.failure_at),
       );
-      expect(filename).toBe(`${documentId}-${evidence.failure_at}.json`);
+      expect(filename).toBe(
+        `${documentId}-${evidence.failure_at.replaceAll(":", "-")}.json`,
+      );
       const recovered = new Y.Doc();
       Y.applyUpdate(recovered, harness.initial.stateBytes);
       Y.applyUpdate(

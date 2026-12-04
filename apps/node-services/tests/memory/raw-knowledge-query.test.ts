@@ -1049,7 +1049,11 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     const year = path.join(f.workspace, "memory-state/raw/2026");
     const outside = path.join(f.root, "outside-year");
     await fs.rename(year, outside);
-    await fs.symlink(outside, year);
+    await fs.symlink(
+      outside,
+      year,
+      process.platform === "win32" ? "junction" : "dir",
+    );
     expect(await listRawSources(f.workspace, identity)).toEqual([]);
     await expect(storeSessionSource(f.root, f.collection)).rejects.toThrow(
       "Unsafe source directory",
@@ -1152,13 +1156,15 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
 
   it("rejects path traversal and symlinks instead of following them", async () => {
     const f = await fixture();
-    await fs.symlink(
-      f.targetPath,
-      path.join(f.workspace, "memory-state/linked.md"),
-    );
-    expect(
-      await readWorkspaceText(f.workspace, "memory-state/linked.md"),
-    ).toBeUndefined();
+    if (process.platform !== "win32") {
+      await fs.symlink(
+        f.targetPath,
+        path.join(f.workspace, "memory-state/linked.md"),
+      );
+      expect(
+        await readWorkspaceText(f.workspace, "memory-state/linked.md"),
+      ).toBeUndefined();
+    }
     expect(
       await readWorkspaceText(
         f.workspace,
@@ -1172,7 +1178,9 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
       `${source.contentHash}.md`,
     );
     await fs.unlink(rawPath);
-    await fs.symlink(f.targetPath, rawPath);
+    if (process.platform !== "win32") {
+      await fs.symlink(f.targetPath, rawPath);
+    }
     expect(
       (await queryPersonalKnowledge(f.root, request("Cobalt"))).items.some(
         (item) => shown(item).includes("37.5"),
