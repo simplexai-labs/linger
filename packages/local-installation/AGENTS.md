@@ -258,12 +258,13 @@ stays alive so slow disks and Windows antivirus scanning do not time out during
 initial data-directory fsync, while still failing immediately if `postgres`
 exits.
 
-On Windows `postgres.exe` refuses a token with Administrators enabled. When
-the installer runs elevated (Run as administrator, the built-in
-Administrator), its supervisor starts `postgres` through a fixed PowerShell
-program (`windows-restricted-token.ts`) from a copy of its own token with
-Administrators and Power Users disabled, as `pg_ctl` does; `initdb` already
-does this itself. `postgres` stays the supervisor's descendant, so its lease
+On Windows `postgres.exe` and `pg_ctl.exe` refuse a token with Administrators
+enabled. When the installer runs elevated (Run as administrator, the built-in
+Administrator), its supervisor starts `postgres`—and Windows shutdown runs
+`pg_ctl.exe -m fast stop`—through a fixed PowerShell program
+(`windows-restricted-token.ts`) from a copy of its own token with
+Administrators and Power Users disabled; `initdb` already drops those groups
+itself. `postgres` stays the supervisor's descendant, so its lease
 tree, log and stop work as before. What an elevated process creates is owned
 by Administrators; `windowsPrivatePath` accepts that owner as well as the
 user when the user is an administrator (Administrators enabled in the token
@@ -495,11 +496,19 @@ explicitly across services on Windows: inspection skips PowerShell when no
 records exist and otherwise reuses one snapshot; batch shutdown validates
 identity in dependency order (giving each service its own retry on transient
 empty-command-line CIM rows), writes `.stop` request files sequentially before
-signalling, terminates children leaves-first in dependency order, never
-terminates a supervisor-only tree until a post-`.stop` snapshot confirms no
-child was spawned before `.stop` landed, uses bounded `process.kill(pid, 0)`
-liveness waits for terminated children and fast-exiting supervisors, and at the
-12-second deadline checks cancellation and refreshes each subsequent service's
+signalling, attempts a one-shot `pg_ctl.exe -D <dataDir> -m fast -t 10 stop`
+for `postgres` (via `windows-restricted-token.ts` when elevated) whenever
+`postmaster.pid` names a PID inside its lease-verified tree and a sibling
+`pg_ctl.exe` resolves from `postgres.json`'s persisted `executable`, the
+verified tree's command line, or `postmaster.opts`—extending the batch deadline
+to at least 5 seconds after `pg_ctl` returns, awaiting child and supervisor
+exit on success, and breaking to refresh the process snapshot before
+terminating `postgres` on fallback or any subsequent service—terminates
+children leaves-first in dependency order, never terminates a supervisor-only
+tree until a post-`.stop` snapshot confirms no child was spawned before `.stop`
+landed, uses bounded `process.kill(pid, 0)` liveness waits for terminated
+children and fast-exiting supervisors, and at the 12-second deadline (extended
+past `pg_ctl`) checks cancellation and refreshes each subsequent service's
 snapshot immediately before invoking `taskkill /T /F`. Record-load failures,
 Pass 1 identity-verification failures, and `.stop` write failures truncate
 before signalling so downstream services stay untouched; once Pass 1 enters

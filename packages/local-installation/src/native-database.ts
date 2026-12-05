@@ -13,7 +13,9 @@ import {
   SERVICE_RESTART_POLICY,
   startNativeProcess,
   stopNativeProcess,
+  windowsElevated,
 } from "./native-process.js";
+export { windowsElevated };
 import {
   parseWarmDatabaseProbe,
   preLingerSchema,
@@ -32,27 +34,6 @@ export function postgresProgram(
   platform: NodeJS.Platform = process.platform,
 ) {
   return path.join(bin, platform === "win32" ? `${name}.exe` : name);
-}
-
-// postgres.exe refuses to run with an elevated token ("Run as administrator",
-// the built-in Administrator, or an administrator account with UAC off), so
-// such a token starts it with Administrators disabled, as pg_ctl does.
-// Elevated tokens carry the High (or System) mandatory label, which `whoami`
-// names by SID in every language.
-export async function windowsElevated(
-  run: typeof runProcess = runProcess,
-): Promise<boolean> {
-  const whoami = path.win32.join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "whoami.exe",
-  );
-  const result = await run(whoami, ["/groups", "/fo", "csv", "/nh"], {
-    timeoutMs: 10_000,
-  }).catch(() => undefined);
-  return (
-    result?.code === 0 && /S-1-16-(12288|16384)\b/.test(result.stdout ?? "")
-  );
 }
 
 // Slow HDDs and Windows antivirus scanning can hold PostgreSQL in initial
@@ -217,8 +198,8 @@ export async function prepareNativeDatabase(options: {
       // component folder, so the server an earlier release left running
       // differs only in its executable path. The new server opens the same
       // data directory: on macOS and Linux the stop is a fast shutdown; on
-      // Windows it terminates the server, which recovers from its WAL on
-      // start, as after any Windows stop.
+      // Windows the stop first attempts a fast shutdown via bundled pg_ctl.exe
+      // before falling back to terminating the server.
       restartOnConfigurationChange: true,
     });
     if (!initialized) {

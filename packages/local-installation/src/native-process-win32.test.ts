@@ -68,10 +68,25 @@ const taskkill = vi.hoisted(() => ({
   calls: [] as string[][],
   ends: true,
   onRun: null as ((args: string[]) => void) | null,
+  runOverride: null as
+    | ((
+        command: string,
+        args: string[],
+        options?: { timeoutMs?: number; input?: string; signal?: AbortSignal },
+      ) => Promise<{ stdout: string; stderr: string; code: number } | null>)
+    | null,
 }));
 vi.mock("./process.js", async (original) => ({
   ...(await original<typeof import("./process.js")>()),
-  runProcess: async (_command: string, args: string[]) => {
+  runProcess: async (
+    command: string,
+    args: string[],
+    options?: { timeoutMs?: number; input?: string; signal?: AbortSignal },
+  ) => {
+    if (taskkill.runOverride) {
+      const handled = await taskkill.runOverride(command, args, options);
+      if (handled !== null) return handled;
+    }
     taskkill.calls.push(args);
     if (taskkill.ends) {
       const pid = Number(args[1]);
@@ -100,6 +115,8 @@ import {
   reclaimNativeOrphans,
   stopNativeProcess,
   stopNativeProcesses,
+  windowsElevated,
+  windowsExecutableFromCommand,
   type NativeService,
 } from "./native-process.js";
 
@@ -121,6 +138,7 @@ beforeEach(async () => {
   taskkill.calls = [];
   taskkill.ends = true;
   taskkill.onRun = null;
+  taskkill.runOverride = null;
   vi.spyOn(process, "kill").mockImplementation(
     (pid: number, signal?: string | number) => {
       if (signal === 0) {
@@ -140,6 +158,7 @@ afterEach(async () => {
   fsHooks.onWriteFile = null;
   fsHooks.onRm = null;
   taskkill.onRun = null;
+  taskkill.runOverride = null;
   host.snapshots = [];
   Object.defineProperty(process, "platform", platform);
   vi.restoreAllMocks();
@@ -159,7 +178,12 @@ const worker = (pid: number, name: string, key = lease) =>
     100,
     `node.exe native-process-worker.mjs ${path.join(root, "native", "processes", `${name}.${key}.job`)}`,
   );
-async function record(name: string, pid: number, key = lease) {
+async function record(
+  name: string,
+  pid: number,
+  key = lease,
+  executable?: string,
+) {
   await mkdir(path.join(root, "native", "processes"), { recursive: true });
   await writeFile(
     path.join(root, "native", "processes", `${name}.json`),
@@ -170,6 +194,7 @@ async function record(name: string, pid: number, key = lease) {
       birth: `win32:${pid}:100`,
       lease: key,
       configuration: "b".repeat(64),
+      ...(executable !== undefined ? { executable } : {}),
     }),
   );
 }
@@ -909,4 +934,424 @@ test("stopNativeProcesses refreshes each subsequent service snapshot at deadline
     row(1, 0, 1, "wininit.exe"),
     row(20, 1, 999, "notepad.exe"),
   ]);
+});
+
+test("windowsExecutableFromCommand parses quoted, spaced, and forward-slash Windows executables", () => {
+  expect(
+    windowsExecutableFromCommand(
+      '"C:\\Program Files\\Linger\\pg\\bin\\postgres.exe" -D "C:\\data"',
+    ),
+  ).toBe("C:\\Program Files\\Linger\\pg\\bin\\postgres.exe");
+  expect(
+    windowsExecutableFromCommand(
+      "C:\\Users\\Ada Name\\pg\\bin\\postgres.exe -D C:\\data",
+    ),
+  ).toBe("C:\\Users\\Ada Name\\pg\\bin\\postgres.exe");
+  expect(
+    windowsExecutableFromCommand(
+      '"C:/Users/Ada/pg/bin/postgres.exe" --forkchild="backend" 5604',
+    ),
+  ).toBe("C:/Users/Ada/pg/bin/postgres.exe");
+});
+
+async function seedWindowsPostgresFixture(options: {
+  pid?: number;
+  withPgCtl?: boolean;
+  pidFilePid?: number;
+  elevatedWrapper?: boolean;
+  recordExecutable?: boolean;
+  bareTreeCommand?: boolean;
+  withPostmasterOpts?: boolean;
+}) {
+  const pgPid = options.pid ?? 21;
+  const pgBin = path.join(root, "pg", "bin");
+  const pgExe = path.join(pgBin, "postgres.exe");
+  const pgCtl = path.join(pgBin, "pg_ctl.exe");
+  const dataDir = path.join(root, "native", "postgres-data");
+  await mkdir(pgBin, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  if (options.withPgCtl !== false) {
+    await writeFile(pgCtl, "");
+  }
+  await writeFile(
+    path.join(dataDir, "postmaster.pid"),
+    `${options.pidFilePid ?? pgPid}\n${dataDir}\n`,
+  );
+  if (options.withPostmasterOpts) {
+    await writeFile(
+      path.join(dataDir, "postmaster.opts"),
+      `${pgExe} "-D" "${dataDir}"\n`,
+    );
+  }
+  const pgLease = "9".repeat(64);
+  await record(
+    "postgres",
+    20,
+    pgLease,
+    options.recordExecutable ? pgExe : undefined,
+  );
+  const pgCommand = options.bareTreeCommand
+    ? `postgres.exe -D "${dataDir}"`
+    : `"${pgExe}" -D "${dataDir}"`;
+  const workerCommand = options.bareTreeCommand
+    ? 'postgres.exe --forkchild="bgwriter"'
+    : `"${pgExe}" --forkchild="bgwriter"`;
+  if (options.elevatedWrapper) {
+    host.processes.push(
+      worker(20, "postgres", pgLease),
+      row(201, 20, 101, "powershell.exe -NoLogo -EncodedCommand AAA"),
+      row(pgPid, 201, 102, pgCommand),
+      row(22, pgPid, 103, workerCommand),
+    );
+  } else {
+    host.processes.push(
+      worker(20, "postgres", pgLease),
+      row(pgPid, 20, 101, pgCommand),
+      row(22, pgPid, 102, workerCommand),
+    );
+  }
+  return { pgBin, pgExe, pgCtl, dataDir };
+}
+
+test("stopNativeProcess uses bundled pg_ctl fast shutdown on win32 before TerminateProcess", async () => {
+  const { pgCtl, dataDir } = await seedWindowsPostgresFixture({});
+  const invoked: Array<{
+    command: string;
+    args: string[];
+    input?: string;
+  }> = [];
+  taskkill.runOverride = async (command, args, options) => {
+    invoked.push({ command, args, input: options?.input });
+    if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+      return {
+        code: 0,
+        stdout:
+          '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+        stderr: "",
+      };
+    }
+    if (command === pgCtl) {
+      // Simulate clean pg_ctl fast shutdown exiting postgres, its worker, and supervisor.
+      host.processes = host.processes.filter(
+        (entry) => ![20, 21, 22].includes(entry.pid),
+      );
+      return { code: 0, stdout: "server stopped\n", stderr: "" };
+    }
+    return null;
+  };
+
+  await stopNativeProcess(root, "postgres");
+
+  expect(invoked).toHaveLength(2);
+  expect(path.win32.basename(invoked[0]!.command).toLowerCase()).toBe(
+    "whoami.exe",
+  );
+  expect(invoked[1]).toEqual({
+    command: pgCtl,
+    args: ["-D", dataDir, "-m", "fast", "-t", "10", "stop"],
+    input: undefined,
+  });
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(host.processes.map((entry) => entry.pid)).toEqual([1]);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
+});
+
+test("stopNativeProcess runs pg_ctl via restricted token when elevated on win32", async () => {
+  const { pgCtl, dataDir } = await seedWindowsPostgresFixture({
+    elevatedWrapper: true,
+  });
+  const invoked: Array<{
+    command: string;
+    args: string[];
+    input?: string;
+  }> = [];
+  taskkill.runOverride = async (command, args, options) => {
+    invoked.push({ command, args, input: options?.input });
+    if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+      return {
+        code: 0,
+        stdout:
+          '"Mandatory Label\\High Mandatory Level","Label","S-1-16-12288",""\r\n',
+        stderr: "",
+      };
+    }
+    if (path.win32.basename(command).toLowerCase() === "powershell.exe") {
+      host.processes = host.processes.filter(
+        (entry) => ![20, 201, 21, 22].includes(entry.pid),
+      );
+      return { code: 0, stdout: "server stopped\n", stderr: "" };
+    }
+    return null;
+  };
+
+  await stopNativeProcess(root, "postgres");
+
+  expect(invoked).toHaveLength(2);
+  expect(path.win32.basename(invoked[1]!.command).toLowerCase()).toBe(
+    "powershell.exe",
+  );
+  expect(invoked[1]!.args).toContain("-EncodedCommand");
+  const commandLine = JSON.parse(invoked[1]!.input ?? '""') as string;
+  expect(commandLine).toContain(pgCtl);
+  expect(commandLine).toContain(dataDir);
+  expect(commandLine).toContain("-m fast -t 10 stop");
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+});
+
+test("stopNativeProcess falls back to TerminateProcess when pg_ctl fails or times out", async () => {
+  for (const mode of ["failure", "timeout"] as const) {
+    host.processes = [row(1, 0, 1, "wininit.exe")];
+    host.ended = [];
+    taskkill.calls = [];
+    const { pgCtl } = await seedWindowsPostgresFixture({});
+    let pgCtlCalled = 0;
+    taskkill.runOverride = async (command) => {
+      if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+        return {
+          code: 0,
+          stdout:
+            '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+          stderr: "",
+        };
+      }
+      if (command === pgCtl) {
+        pgCtlCalled += 1;
+        if (mode === "timeout") {
+          throw Object.assign(new Error("Command timed out"), {
+            code: "COMMAND_TIMEOUT",
+          });
+        }
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "pg_ctl: server does not shut down",
+        };
+      }
+      return null;
+    };
+
+    await stopNativeProcess(root, "postgres");
+
+    expect(pgCtlCalled).toBe(1);
+    expect(host.ended).toEqual([22, 21, 20]);
+    expect(host.processes.map((entry) => entry.pid)).toEqual([1]);
+    expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
+  }
+});
+
+test("stopNativeProcess skips pg_ctl when pg_ctl.exe is missing or postmaster.pid does not match verified tree", async () => {
+  // Case 1: pg_ctl.exe absent on disk.
+  await seedWindowsPostgresFixture({ withPgCtl: false });
+  const invoked: string[] = [];
+  taskkill.runOverride = async (command) => {
+    invoked.push(command);
+    return null;
+  };
+  await stopNativeProcess(root, "postgres");
+  expect(invoked).toEqual([]);
+  expect(host.ended).toEqual([22, 21, 20]);
+
+  // Case 2: stale postmaster.pid pointing to an unrelated PID outside the verified tree.
+  host.processes = [row(1, 0, 1, "wininit.exe")];
+  host.ended = [];
+  await seedWindowsPostgresFixture({ pid: 21, pidFilePid: 99999 });
+  await stopNativeProcess(root, "postgres");
+  expect(invoked).toEqual([]);
+  expect(host.ended).toEqual([22, 21, 20]);
+});
+
+test("stopNativeProcess re-verifies snapshot after pg_ctl fallback so reused PIDs are never terminated", async () => {
+  const { pgCtl } = await seedWindowsPostgresFixture({});
+  taskkill.runOverride = async (command) => {
+    if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+      return {
+        code: 0,
+        stdout:
+          '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+        stderr: "",
+      };
+    }
+    if (command === pgCtl) {
+      // Simulate postgres exiting right as pg_ctl times out and Windows reusing PID 21 for notepad.exe.
+      host.processes = [
+        row(1, 0, 1, "wininit.exe"),
+        row(21, 1, 999, "notepad.exe"),
+      ];
+      throw Object.assign(new Error("Command timed out"), {
+        code: "COMMAND_TIMEOUT",
+      });
+    }
+    return null;
+  };
+
+  await stopNativeProcess(root, "postgres");
+
+  expect(host.ended).toEqual([]);
+  expect(host.processes).toEqual([
+    row(1, 0, 1, "wininit.exe"),
+    row(21, 1, 999, "notepad.exe"),
+  ]);
+});
+
+test("stopNativeProcesses breaks to refresh snapshot before terminating any service ordered after postgres", async () => {
+  const { pgCtl } = await seedWindowsPostgresFixture({});
+  const webLease = "8".repeat(64);
+  await record("web", 30, webLease);
+  host.processes.push(worker(30, "web", webLease), row(31, 30, 101, "web.exe"));
+
+  taskkill.runOverride = async (command) => {
+    if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+      return {
+        code: 0,
+        stdout:
+          '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+        stderr: "",
+      };
+    }
+    if (command === pgCtl) {
+      // While pg_ctl runs, postgres exits and web also exits with PID 31 reused by notepad.exe.
+      host.processes = [
+        row(1, 0, 1, "wininit.exe"),
+        row(31, 1, 999, "notepad.exe"),
+      ];
+      return { code: 0, stdout: "server stopped\n", stderr: "" };
+    }
+    return null;
+  };
+
+  await stopNativeProcesses(root, ["postgres", "web"]);
+
+  expect(host.ended).toEqual([]);
+  expect(host.processes).toEqual([
+    row(1, 0, 1, "wininit.exe"),
+    row(31, 1, 999, "notepad.exe"),
+  ]);
+});
+
+test("stopNativeProcess resolves pg_ctl from record.executable and falls back to postmaster.opts", async () => {
+  for (const source of ["record", "opts"] as const) {
+    host.processes = [row(1, 0, 1, "wininit.exe")];
+    host.ended = [];
+    taskkill.calls = [];
+    await rm(path.join(root, "native", "postgres-data"), {
+      recursive: true,
+      force: true,
+    });
+    const { pgCtl, dataDir } = await seedWindowsPostgresFixture({
+      bareTreeCommand: true,
+      recordExecutable: source === "record",
+      withPostmasterOpts: source === "opts",
+    });
+    const invoked: Array<{ command: string; args: string[] }> = [];
+    taskkill.runOverride = async (command, args) => {
+      invoked.push({ command, args });
+      if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+        return {
+          code: 0,
+          stdout:
+            '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+          stderr: "",
+        };
+      }
+      if (command === pgCtl) {
+        host.processes = host.processes.filter(
+          (entry) => ![20, 21, 22].includes(entry.pid),
+        );
+        return { code: 0, stdout: "server stopped\n", stderr: "" };
+      }
+      return null;
+    };
+
+    await stopNativeProcess(root, "postgres");
+
+    expect(invoked).toHaveLength(2);
+    expect(invoked[1]).toEqual({
+      command: pgCtl,
+      args: ["-D", dataDir, "-m", "fast", "-t", "10", "stop"],
+    });
+    expect(host.ended).toEqual([]);
+    expect(taskkill.calls).toEqual([]);
+    expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
+  }
+
+  // Invalid non-string `executable` in postgres.json fails identity record validation.
+  await mkdir(path.join(root, "native", "processes"), { recursive: true });
+  await writeFile(
+    path.join(root, "native", "processes", "postgres.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      name: "postgres",
+      pid: 20,
+      birth: "win32:20:100",
+      lease: "9".repeat(64),
+      configuration: "b".repeat(64),
+      executable: 123,
+    }),
+  );
+  await expect(stopNativeProcess(root, "postgres")).rejects.toThrow(
+    /Invalid native process identity record/i,
+  );
+});
+
+test("windowsElevated rethrows when its AbortSignal is aborted", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("aborted check", "AbortError");
+  await expect(
+    windowsElevated(async () => {
+      controller.abort(reason);
+      throw reason;
+    }, controller.signal),
+  ).rejects.toThrow("aborted check");
+});
+
+test("stopNativeProcesses propagates AbortSignal during whoami and pg_ctl without falling back to TerminateProcess", async () => {
+  for (const stage of ["whoami", "pg_ctl"] as const) {
+    host.processes = [row(1, 0, 1, "wininit.exe")];
+    host.ended = [];
+    taskkill.calls = [];
+    const { pgCtl } = await seedWindowsPostgresFixture({});
+    const controller = new AbortController();
+    const invoked: string[] = [];
+    taskkill.runOverride = async (command, _args, options) => {
+      invoked.push(command);
+      if (path.win32.basename(command).toLowerCase() === "whoami.exe") {
+        if (stage === "whoami") {
+          const reason = new DOMException(
+            "aborted during whoami",
+            "AbortError",
+          );
+          controller.abort(reason);
+          expect(options?.signal).toBe(controller.signal);
+          throw reason;
+        }
+        return {
+          code: 0,
+          stdout:
+            '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\r\n',
+          stderr: "",
+        };
+      }
+      if (command === pgCtl && stage === "pg_ctl") {
+        const reason = new DOMException("aborted during pg_ctl", "AbortError");
+        controller.abort(reason);
+        expect(options?.signal).toBe(controller.signal);
+        throw reason;
+      }
+      return null;
+    };
+
+    await expect(
+      stopNativeProcesses(root, ["postgres"], { signal: controller.signal }),
+    ).rejects.toThrow(`aborted during ${stage}`);
+
+    expect(invoked).toHaveLength(stage === "whoami" ? 1 : 2);
+    expect(host.ended).toEqual([]);
+    expect(taskkill.calls).toEqual([]);
+    expect(host.processes.map((entry) => entry.pid)).toEqual([1, 20, 21, 22]);
+    await expect(
+      readFile(path.join(root, "native", "processes", "postgres.json"), "utf8"),
+    ).resolves.toBeTruthy();
+  }
 });

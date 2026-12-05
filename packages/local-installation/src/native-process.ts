@@ -16,11 +16,16 @@ import {
   nativeLeaseProcesses,
   posixLivePids,
   windowsLeaseTree,
+  windowsPowerShellExecutable,
   windowsProcesses,
   windowsSnapshot,
   type WindowsProcess,
   type WindowsSnapshot,
 } from "./native-process-identity.js";
+import {
+  WITHOUT_ADMINISTRATORS_SCRIPT,
+  windowsCommandLine,
+} from "./windows-restricted-token.js";
 
 export type NativeService =
   | "postgres"
@@ -43,6 +48,7 @@ interface Lease {
   lease: string;
   configuration: string;
   releaseVersion?: string;
+  executable?: string;
 }
 export interface NativeProcessState {
   running: boolean;
@@ -107,7 +113,8 @@ async function stored(
     !/^[a-f0-9]{64}$/.test(record.lease) ||
     !/^[a-f0-9]{64}$/.test(record.configuration) ||
     (record.releaseVersion !== undefined &&
-      typeof record.releaseVersion !== "string")
+      typeof record.releaseVersion !== "string") ||
+    (record.executable !== undefined && typeof record.executable !== "string")
   )
     throw new Error("Invalid native process identity record");
   if (process.platform === "darwin" && !darwinBirthInCLocale(record.birth))
@@ -505,6 +512,9 @@ export async function startNativeProcess(
       configuration,
       ...(options.releaseVersion
         ? { releaseVersion: options.releaseVersion }
+        : {}),
+      ...(options.name === "postgres"
+        ? { executable: options.executable }
         : {}),
     };
     await atomicPrivate(location.record, JSON.stringify(record) + "\n");
@@ -1015,11 +1025,182 @@ async function stopWindowsTree(name: NativeService, lease: string) {
   }
 }
 
+// postgres.exe and pg_ctl.exe refuse a token with Administrators enabled ("Run
+// as administrator", the built-in Administrator, or an administrator account
+// with UAC off). Elevated tokens carry the High (or System) mandatory label,
+// which `whoami` names by SID in every language.
+export async function windowsElevated(
+  run: typeof runProcess = runProcess,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const whoami = path.win32.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "whoami.exe",
+  );
+  const result = await run(whoami, ["/groups", "/fo", "csv", "/nh"], {
+    timeoutMs: 10_000,
+    ...(signal ? { signal } : {}),
+  }).catch((error: unknown) => {
+    if (signal?.aborted) throw error;
+    return undefined;
+  });
+  signal?.throwIfAborted();
+  return (
+    result?.code === 0 && /S-1-16-(12288|16384)\b/.test(result.stdout ?? "")
+  );
+}
+
+const WINDOWS_PG_CTL_STOP_SECONDS = 10;
+const WINDOWS_PG_CTL_TIMEOUT_MS = 12_000;
+const WINDOWS_PG_CTL_RESTRICTED_TIMEOUT_MS = 15_000;
+
+/** Extracts argv[0] from a Windows command line (quoted or unquoted `.exe`). */
+export function windowsExecutableFromCommand(
+  command: string,
+): string | undefined {
+  const trimmed = command.trimStart();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    return end > 1 ? trimmed.slice(1, end) : undefined;
+  }
+  const exeMatch = /^([^"\r\n]+?\.exe)(?=\s|$)/i.exec(trimmed);
+  if (exeMatch) return exeMatch[1];
+  return trimmed.split(/\s+/, 1)[0] || undefined;
+}
+
+function siblingPgCtlPath(postgresExecutable: string): string | undefined {
+  const trimmed = postgresExecutable.trim();
+  if (!trimmed || !path.win32.isAbsolute(trimmed)) return undefined;
+  if (path.win32.basename(trimmed).toLowerCase() !== "postgres.exe") {
+    return undefined;
+  }
+  const pathApi =
+    trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) ? path.win32 : path;
+  return pathApi.join(pathApi.dirname(trimmed), "pg_ctl.exe");
+}
+
+async function readVerifiedPostgresPid(
+  dataDir: string,
+  tree: readonly WindowsProcess[],
+): Promise<number | undefined> {
+  const pidText = await readFile(
+    path.join(dataDir, "postmaster.pid"),
+    "utf8",
+  ).catch(() => "");
+  const firstLine = pidText.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (!/^\d+$/.test(firstLine)) return undefined;
+  const pid = Number(firstLine);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  return tree.slice(1).some((entry) => entry.pid === pid) ? pid : undefined;
+}
+
+async function resolveWindowsPgCtl(
+  dataDir: string,
+  tree: readonly WindowsProcess[],
+  record: Pick<Lease, "executable">,
+): Promise<string | undefined> {
+  const candidates: string[] = [];
+  if (record.executable) candidates.push(record.executable);
+  for (const entry of tree.slice(1)) {
+    const exe = windowsExecutableFromCommand(entry.command);
+    if (exe) candidates.push(exe);
+  }
+  const optsLine = (
+    await readFile(path.join(dataDir, "postmaster.opts"), "utf8").catch(
+      () => "",
+    )
+  ).split(/\r?\n/, 1)[0];
+  if (optsLine) {
+    const exe = windowsExecutableFromCommand(optsLine);
+    if (exe) candidates.push(exe);
+  }
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const pgCtl = siblingPgCtlPath(candidate);
+    if (!pgCtl) continue;
+    const normalized = pgCtl.toLowerCase();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const isFile = await stat(pgCtl).then(
+      (info) => info.isFile(),
+      () => false,
+    );
+    if (isFile) return pgCtl;
+  }
+  return undefined;
+}
+
+// Attempts a clean fast shutdown of Windows PostgreSQL via its bundled
+// `pg_ctl.exe` (honoring `withoutAdministrators` when running elevated) before
+// falling back to TerminateProcess, avoiding WAL crash recovery on every stop.
+async function attemptWindowsPostgresFastShutdown(
+  root: string,
+  tree: readonly WindowsProcess[],
+  record: Pick<Lease, "executable">,
+  signal?: AbortSignal,
+): Promise<"stopped" | "fallback" | "skipped"> {
+  const dataDir = path.join(root, "native", "postgres-data");
+  const verifiedPid = await readVerifiedPostgresPid(dataDir, tree);
+  if (verifiedPid === undefined) return "skipped";
+  const pgCtl = await resolveWindowsPgCtl(dataDir, tree, record);
+  if (!pgCtl) return "skipped";
+
+  const pgCtlArgs = [
+    "-D",
+    dataDir,
+    "-m",
+    "fast",
+    "-t",
+    String(WINDOWS_PG_CTL_STOP_SECONDS),
+    "stop",
+  ];
+  const env = { ...process.env };
+  delete env[leaseKey];
+
+  const elevated = await windowsElevated(runProcess, signal);
+  signal?.throwIfAborted();
+
+  try {
+    const result = elevated
+      ? await runProcess(
+          windowsPowerShellExecutable(),
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            Buffer.from(WITHOUT_ADMINISTRATORS_SCRIPT, "utf16le").toString(
+              "base64",
+            ),
+          ],
+          {
+            env,
+            signal,
+            timeoutMs: WINDOWS_PG_CTL_RESTRICTED_TIMEOUT_MS,
+            input: JSON.stringify(windowsCommandLine(pgCtl, pgCtlArgs)),
+          },
+        )
+      : await runProcess(pgCtl, pgCtlArgs, {
+          env,
+          signal,
+          timeoutMs: WINDOWS_PG_CTL_TIMEOUT_MS,
+        });
+    return result.code === 0 ? "stopped" : "fallback";
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return "fallback";
+  }
+}
+
 interface WindowsBatchEntry {
   name: NativeService;
   record?: Lease;
   request?: string;
   stopWritten: boolean;
+  gracefulAttempted: boolean;
   done: boolean;
   error?: Error;
   finishedAt?: number;
@@ -1070,6 +1251,7 @@ async function stopWindowsBatch(
           record,
           request: record ? stopRequest(root, name, record.lease) : undefined,
           stopWritten: false,
+          gracefulAttempted: false,
           done: !record,
           ...(record ? {} : { finishedAt: Date.now() }),
         };
@@ -1077,6 +1259,7 @@ async function stopWindowsBatch(
         return {
           name,
           stopWritten: false,
+          gracefulAttempted: false,
           done: false,
           error: toError(error),
           finishedAt: Date.now(),
@@ -1144,7 +1327,7 @@ async function stopWindowsBatch(
     return;
   }
 
-  const deadline = batchStartedAt + 12_000;
+  let deadline = batchStartedAt + 12_000;
   try {
     for (;;) {
       options.signal?.throwIfAborted();
@@ -1333,6 +1516,7 @@ async function stopWindowsBatch(
       }
 
       const terminatedChildren: number[] = [];
+      const awaitedChildren: number[] = [];
       const supervisorsToWait: number[] = [];
       const terminatedSupervisors: number[] = [];
       for (const entry of remaining) {
@@ -1341,6 +1525,26 @@ async function stopWindowsBatch(
         try {
           if (tree.length > 1) {
             const children = order.slice(0, -1);
+            if (entry.name === "postgres" && !entry.gracefulAttempted) {
+              entry.gracefulAttempted = true;
+              const graceful = await attemptWindowsPostgresFastShutdown(
+                root,
+                tree,
+                entry.record,
+                options.signal,
+              );
+              if (graceful !== "skipped") {
+                deadline = Math.max(deadline, Date.now() + 5_000);
+                if (graceful === "stopped") {
+                  awaitedChildren.push(...children);
+                  supervisorsToWait.push(tree[0]!.pid);
+                }
+                // Re-verify live PIDs on the next snapshot before terminating
+                // postgres or any subsequent service, since pg_ctl may have
+                // taken seconds during which PIDs exited and could be reused.
+                break;
+              }
+            }
             terminateBestEffort(children);
             terminatedChildren.push(...children);
             supervisorsToWait.push(tree[0]!.pid);
@@ -1351,6 +1555,7 @@ async function stopWindowsBatch(
             terminatedSupervisors.push(...order);
           }
         } catch (error) {
+          if (options.signal?.aborted) throw error;
           entry.error = toError(error);
           entry.finishedAt = Date.now();
           limit = Math.min(limit, entries.indexOf(entry));
@@ -1358,14 +1563,18 @@ async function stopWindowsBatch(
         }
       }
 
-      const terminatedAll = [...terminatedChildren, ...terminatedSupervisors];
-      if (terminatedAll.length) {
-        const allTerminatedExited = await waitWindowsPidsExited(
-          terminatedAll,
+      const waitedAll = [
+        ...terminatedChildren,
+        ...awaitedChildren,
+        ...terminatedSupervisors,
+      ];
+      if (waitedAll.length) {
+        const allExited = await waitWindowsPidsExited(
+          waitedAll,
           WINDOWS_EXIT_WAIT_MS,
           deadline,
         );
-        if (supervisorsToWait.length > 0 && allTerminatedExited) {
+        if (supervisorsToWait.length > 0 && allExited) {
           await waitWindowsPidsExited(
             supervisorsToWait,
             WINDOWS_SUPERVISOR_SELF_EXIT_WAIT_MS,
