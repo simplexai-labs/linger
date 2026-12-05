@@ -34,7 +34,7 @@ jobs:
       # Uploads the signed archives to the native-deps prerelease.
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install rcodesign
         run: |
           set -euo pipefail
@@ -90,7 +90,7 @@ jobs:
           while read -r name; do
             gh release upload native-deps "$LINGER_NATIVE_POSTGRES_DIR/$name" --repo "$GITHUB_REPOSITORY"
           done <"$RUNNER_TEMP/new-archives"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.upload.outputs.changed == 'true'
         with:
           name: distribution

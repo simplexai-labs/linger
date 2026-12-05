@@ -81,7 +81,7 @@ jobs:
       has_windows_signing: ${{ steps.check.outputs.has_windows_signing }}
       has_update_key: ${{ steps.check.outputs.has_update_key }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: check
         shell: bash
         env:
@@ -135,7 +135,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Compile macOS ScreenCaptureKit window-share helper
         run: |
           set -euo pipefail
@@ -145,7 +145,7 @@ jobs:
             -o "$RUNNER_TEMP/window-share/linger-window-share"
           chmod 0755 "$RUNNER_TEMP/window-share/linger-window-share"
           file "$RUNNER_TEMP/window-share/linger-window-share"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: ${{ runner.temp }}/window-share/linger-window-share
           archive: false
@@ -178,8 +178,8 @@ jobs:
       LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: matrix.target == 'darwin-arm64'
         with:
           name: linger-window-share
@@ -209,7 +209,7 @@ jobs:
           cat SHA256SUMS.txt
       - name: Upload macOS arm64 DMG artifact
         if: matrix.target == 'darwin-arm64'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: v2-test-installer-macos-arm64-dmg
           path: |
@@ -220,7 +220,7 @@ jobs:
           retention-days: 14
       - name: Upload macOS arm64 tarball artifact
         if: matrix.target == 'darwin-arm64'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: v2-test-installer-macos-arm64-tarball
           path: |
@@ -231,7 +231,7 @@ jobs:
           retention-days: 14
       - name: Upload Linux x64 installer artifact
         if: matrix.target != 'darwin-arm64'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ env.RELEASE_OUT }}/assets
@@ -257,7 +257,7 @@ jobs:
       LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/desktop-build
         with:
           target: win32-x64
@@ -274,7 +274,7 @@ jobs:
           cd "$RELEASE_OUT/assets"
           sha256sum Linger-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: v2-test-installer-windows-x64
           path: ${{ env.RELEASE_OUT }}/assets
@@ -287,10 +287,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: v2-test-installer-windows-x64
           path: candidate
@@ -317,9 +317,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/go/pkg/mod
           key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
@@ -622,7 +622,7 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: v2-test-service-upgrade-packs
           path: .linger-runtime/v2-test-service-upgrade-packs
