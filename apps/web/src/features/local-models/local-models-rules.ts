@@ -938,13 +938,22 @@ export function formatRemainingTime(seconds: number, t: Translate) {
     : t(m.hoursLeft, { hours });
 }
 
-/** Live download progress summary: "checking file", or "25% · 50 MB/s · 5m left". */
-export function downloadStatusDetail(model: LocalModel, t: Translate) {
+export interface DownloadStatusParts {
+  readonly primary: string;
+  readonly source?: string;
+}
+
+/** Live download progress separated into core metrics and optional source label. */
+export function downloadStatusParts(
+  model: LocalModel,
+  t: Translate,
+): DownloadStatusParts {
   const download = model.download;
-  const source = downloadSourceMessage(download?.source);
-  const withSource = (text: string) =>
-    source ? `${text} · ${t(source)}` : text;
-  if (download?.step === "verify") return withSource(t(m.checkingFile));
+  const sourceMessage = downloadSourceMessage(download?.source);
+  const source = sourceMessage ? t(sourceMessage) : undefined;
+  if (download?.step === "verify") {
+    return { primary: t(m.checkingFile), ...(source ? { source } : {}) };
+  }
   const parts = [t(m.percent, { percent: downloadPercent(model) })];
   if (download?.bytes_per_second && download.bytes_per_second > 0) {
     parts.push(
@@ -960,7 +969,16 @@ export function downloadStatusDetail(model: LocalModel, t: Translate) {
       );
     }
   }
-  return withSource(parts.join(" · "));
+  return {
+    primary: parts.join(" · "),
+    ...(source ? { source } : {}),
+  };
+}
+
+/** Live download progress summary: "checking file", or "25% · 50 MB/s · 5m left". */
+export function downloadStatusDetail(model: LocalModel, t: Translate) {
+  const parts = downloadStatusParts(model, t);
+  return parts.source ? `${parts.primary} · ${parts.source}` : parts.primary;
 }
 
 /** Measured generation and prompt-processing throughput for model details. */

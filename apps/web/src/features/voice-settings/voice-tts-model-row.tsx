@@ -13,6 +13,7 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Hint } from "@/features/local-computer/computer-hint";
+import { DownloadStatusText } from "@/features/local-models/download-status-line";
 import { SpeechModelBrandIcon } from "@/features/local-models/local-model-brand-icon";
 import {
   MetaItem,
@@ -31,9 +32,9 @@ import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
-  formatSpeechDownloadStats,
   formatSpeechSize,
   isGpuDevice,
+  speechDownloadStatsParts,
   speechModelDisplayName,
 } from "./voice-speech-copy";
 import {
@@ -366,15 +367,21 @@ function TtsModelListItem({
         ? "bg-app-danger"
         : undefined;
 
+  const downloadParts =
+    isDownloading &&
+    pendingAction !== "cancel" &&
+    pendingAction !== "remove" &&
+    model.download
+      ? speechDownloadStatsParts(model.download, t)
+      : undefined;
+
   const statusLabel =
     pendingAction === "cancel"
       ? t(m.endingCancel)
       : pendingAction === "remove"
         ? t(m.endingRemove)
         : isDownloading
-          ? model.download
-            ? formatSpeechDownloadStats(model.download, t)
-            : t(m.statusDownloading)
+          ? t(m.statusDownloading)
           : isLoading
             ? t(m.statusLoading)
             : isLoadFailed
@@ -430,30 +437,59 @@ function TtsModelListItem({
               </span>
               <VoiceModelFeatureBadge modelId={model.id} />
             </span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
-              {!isDownloading ? <span>{sizeLabel}</span> : null}
-              {!isDownloading && statusLabel ? <span>{"·"}</span> : null}
-              {statusLabel && statusDotClass ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    statusDotClass,
-                  )}
-                />
-              ) : null}
-              {statusLabel ? (
-                <span
-                  className={cn(
-                    isInUse && "font-medium text-app-success",
-                    hasError && "text-app-danger",
-                    (isDownloading || isLoading) && "town-shimmer-text",
-                  )}
-                >
-                  {statusLabel}
-                </span>
-              ) : null}
-            </span>
+            {isDownloading ? (
+              <span
+                className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                data-status-line=""
+              >
+                {statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {downloadParts ? (
+                  <DownloadStatusText
+                    primary={downloadParts.primary}
+                    shimmer
+                    source={downloadParts.source}
+                  />
+                ) : statusLabel ? (
+                  <DownloadStatusText primary={statusLabel} shimmer />
+                ) : null}
+              </span>
+            ) : (
+              <span
+                className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-normal tabular-nums text-muted-foreground"
+                data-status-line=""
+              >
+                <span>{sizeLabel}</span>
+                {statusLabel ? <span>{"·"}</span> : null}
+                {statusLabel && statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {statusLabel ? (
+                  <span
+                    className={cn(
+                      isInUse && "font-medium text-app-success",
+                      hasError && "text-app-danger",
+                      isLoading && "town-shimmer-text",
+                    )}
+                  >
+                    {statusLabel}
+                  </span>
+                ) : null}
+              </span>
+            )}
           </span>
         </button>
 

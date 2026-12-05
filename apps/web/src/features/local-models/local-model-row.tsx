@@ -18,6 +18,7 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { DownloadStatusText } from "./download-status-line";
 import {
   type AssignableLocalModelAgent,
   isAgentUsingModel,
@@ -47,7 +48,7 @@ import type {
 } from "./local-models-queries";
 import {
   downloadPercent,
-  downloadStatusDetail,
+  downloadStatusParts,
   downloadStopped,
   formatGigabytes,
   joinList,
@@ -58,6 +59,7 @@ import {
   poolOf,
   poolOtherBytes,
   usedByBadge,
+  type DownloadStatusParts,
   type ModelEntry,
   type ModelStatus,
 } from "./local-models-rules";
@@ -148,6 +150,7 @@ function OpenChatLink({
 function RowStatusLine({
   availableSummary,
   detail,
+  downloadParts,
   pressureWarning,
   slower,
   status,
@@ -155,12 +158,43 @@ function RowStatusLine({
 }: {
   availableSummary: string;
   detail: string | null;
+  downloadParts?: DownloadStatusParts;
   pressureWarning?: { detail: string; label: string };
   slower: boolean;
   status: ModelStatus;
   tag: { dot?: string; label: Message<string>; working?: boolean };
 }) {
   const t = useT();
+  if (status === "downloading") {
+    const labelText = t(tag.label);
+    const primary = downloadParts
+      ? `${labelText} · ${downloadParts.primary}`
+      : labelText;
+    return (
+      <span
+        className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        data-status-line=""
+      >
+        {tag.dot ? (
+          <span
+            aria-hidden
+            className={cn("size-1.5 shrink-0 rounded-full", tag.dot)}
+          />
+        ) : null}
+        <DownloadStatusText
+          primary={primary}
+          primaryNode={
+            <>
+              <span className="text-foreground">{labelText}</span>
+              {downloadParts ? ` · ${downloadParts.primary}` : null}
+            </>
+          }
+          shimmer={Boolean(tag.working)}
+          source={downloadParts?.source}
+        />
+      </span>
+    );
+  }
   return (
     <span
       className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -685,9 +719,13 @@ export function ModelRow({
     model.error?.code === "LOAD_NO_ROOM" &&
     model.error.can_force === true &&
     Boolean(handlers.onForceLoad);
+  const downloadParts =
+    status === "downloading" && !started && !ending
+      ? downloadStatusParts(model, t)
+      : undefined;
   const detail = {
     available: availableSummary,
-    downloading: started ? null : downloadStatusDetail(model, t),
+    downloading: null,
     failed: modelErrorShortCopy(model.error, t) ?? null,
     idle: model.note
       ? t(m.noRoomYet)
@@ -765,9 +803,10 @@ export function ModelRow({
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
   // Keep metadata pills on the second header row when a secondary CTA shares
-  // the action bar, so the model title keeps room on dual-engine hosts.
+  // the action bar or live download telemetry needs horizontal room.
   const inlineMeta =
     hasMeta &&
+    status !== "downloading" &&
     !(showsPrimaryAssignButton || showsOpenChatLink || showsSwitchButton);
   // A stopped download has no record to remove; discarding it deletes the
   // kept partial instead.
@@ -862,6 +901,7 @@ export function ModelRow({
             <RowStatusLine
               availableSummary={availableSummary}
               detail={ending ? null : detail}
+              downloadParts={downloadParts}
               pressureWarning={pressureWarning}
               slower={slower}
               status={status}

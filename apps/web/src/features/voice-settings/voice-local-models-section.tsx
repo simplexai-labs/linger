@@ -18,6 +18,7 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Hint } from "@/features/local-computer/computer-hint";
+import { DownloadStatusText } from "@/features/local-models/download-status-line";
 import { SpeechModelBrandIcon } from "@/features/local-models/local-model-brand-icon";
 import {
   MetaItem,
@@ -65,12 +66,12 @@ import {
   formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
-  formatSpeechDownloadStats,
   formatSpeechSize,
   isGpuDevice,
   requiresLicenseDisclosure,
   resolveSelectedSpeechModel,
   speechActionErrorCopy,
+  speechDownloadStatsParts,
   speechModelDescription,
   speechModelDetailsMeta,
   speechModelDisplayName,
@@ -1012,15 +1013,21 @@ function SpeechModelRow({
         ? "bg-app-danger"
         : undefined;
 
+  const downloadParts =
+    isDownloading &&
+    pendingAction !== "cancel" &&
+    pendingAction !== "remove" &&
+    download
+      ? speechDownloadStatsParts(download, t)
+      : undefined;
+
   const statusLabel =
     pendingAction === "cancel"
       ? t(m.endingCancel)
       : pendingAction === "remove"
         ? t(m.endingRemove)
         : isDownloading
-          ? download
-            ? formatSpeechDownloadStats(download, t)
-            : t(m.statusDownloading)
+          ? t(m.statusDownloading)
           : isLoading
             ? t(m.statusLoading)
             : isLoadFailed
@@ -1092,24 +1099,34 @@ function SpeechModelRow({
               <VoiceModelFeatureBadge modelId={model.id} />
             </span>
             {isDownloading ? (
-              <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
+              <span
+                className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                data-status-line=""
+              >
                 {statusDotClass ? (
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "mt-1.5 size-1.5 shrink-0 rounded-full",
+                      "size-1.5 shrink-0 rounded-full",
                       statusDotClass,
                     )}
                   />
                 ) : null}
-                {statusLabel ? (
-                  <span className="min-w-0 town-shimmer-text">
-                    {statusLabel}
-                  </span>
+                {downloadParts ? (
+                  <DownloadStatusText
+                    primary={downloadParts.primary}
+                    shimmer
+                    source={downloadParts.source}
+                  />
+                ) : statusLabel ? (
+                  <DownloadStatusText primary={statusLabel} shimmer />
                 ) : null}
               </span>
             ) : (
-              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
+              <span
+                className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-normal tabular-nums text-muted-foreground"
+                data-status-line=""
+              >
                 <span>{sizeLabel}</span>
                 {statusLabel ? <span>{"·"}</span> : null}
                 {statusLabel && statusDotClass ? (

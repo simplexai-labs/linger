@@ -14,6 +14,7 @@ import {
 } from "@/features/apps/provider-key-form";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { DownloadStatusText } from "@/features/local-models/download-status-line";
 import { SpeechModelBrandIcon } from "@/features/local-models/local-model-brand-icon";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -45,10 +46,10 @@ import {
   formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
-  formatSpeechDownloadStats,
   formatSpeechSize,
   requiresLicenseDisclosure,
   speechActionErrorCopy,
+  speechDownloadStatsParts,
   speechModelDescription,
   speechModelDisplayName,
 } from "@/features/voice-settings/voice-speech-copy";
@@ -550,6 +551,10 @@ function LocalQuickSetupPanel({
               statusDownloadingText: t(vs.statusDownloading),
               t,
             });
+            const downloadParts =
+              isDownloading && model.download
+                ? speechDownloadStatsParts(model.download, t)
+                : undefined;
 
             return (
               <div
@@ -574,11 +579,21 @@ function LocalQuickSetupPanel({
                         {speechModelDescription(model, t)}
                       </p>
                       {isDownloading ? (
-                        <p className="mt-1 text-xs tabular-nums text-app-info">
-                          {model.download
-                            ? formatSpeechDownloadStats(model.download, t)
-                            : t(vs.statusDownloading)}
-                        </p>
+                        <div
+                          className="mt-1 flex min-w-0 items-center text-xs text-app-info"
+                          data-status-line=""
+                        >
+                          {downloadParts ? (
+                            <DownloadStatusText
+                              primary={downloadParts.primary}
+                              source={downloadParts.source}
+                            />
+                          ) : (
+                            <DownloadStatusText
+                              primary={t(vs.statusDownloading)}
+                            />
+                          )}
+                        </div>
                       ) : null}
                     </div>
                   </div>

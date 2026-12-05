@@ -885,6 +885,69 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
   });
 
+  it("keeps downloading TTS rows single-line without wrapping text under the dot and exposes full tooltip", async () => {
+    const mb = 1024 * 1024;
+    const fixture = setupTtsFixture({
+      view: {
+        models: [
+          kokoroModel({
+            download: {
+              bytes_per_second: 28 * 1024,
+              done_bytes: 14 * mb,
+              source: "huggingface",
+              step: "download",
+              total_bytes: 135 * mb,
+            },
+            state: "downloading",
+          }),
+          mossTtsModel(),
+        ],
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
+    const modal = await screen.findByRole("dialog", {
+      name: "Manage Text-to-speech models",
+    });
+    const kokoroRow = (await within(modal).findByText("Kokoro")).closest(
+      "[data-tts-model]",
+    ) as HTMLElement;
+    const statusLine = kokoroRow.querySelector(
+      "[data-status-line]",
+    ) as HTMLElement;
+    const statusText = kokoroRow.querySelector(
+      "[data-download-status-text]",
+    ) as HTMLElement;
+    const primary = kokoroRow.querySelector(
+      "[data-download-primary]",
+    ) as HTMLElement;
+    const source = kokoroRow.querySelector(
+      "[data-download-source]",
+    ) as HTMLElement;
+
+    expect(statusLine).toHaveClass("items-center");
+    expect(statusLine).not.toHaveClass("flex-wrap");
+    expect(statusText).toHaveClass(
+      "h-[1.5em]",
+      "overflow-hidden",
+      "tabular-nums",
+    );
+    expect(statusText).toHaveAttribute(
+      "title",
+      "10% · 14 MB / 135 MB · 28 KB/s · 1h 14m left · Hugging Face",
+    );
+    expect(primary).toHaveClass("truncate");
+    expect(primary).toHaveTextContent(
+      "10% · 14 MB / 135 MB · 28 KB/s · 1h 14m left",
+    );
+    expect(source).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(source).toHaveTextContent("· Hugging Face");
+  });
+
   it("ranks curated macOS voices by the Human's languages and strips Chrome/Safari Eloquence, novelty, and duplicate clutter", () => {
     const macVoices = [
       {

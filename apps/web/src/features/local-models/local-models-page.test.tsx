@@ -7303,6 +7303,71 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toHaveClass("@2xl:row-start-1");
   });
 
+  it("keeps downloading rows single-line with tabular numbers, indivisible source label, tooltip, and stacked metadata pills", async () => {
+    const view = labView({
+      models: [
+        modelView(
+          localModel({
+            display_name: "Qwen4 35B A3B",
+            download: {
+              bytes_per_second: 6_396_313,
+              done_bytes: Math.round(3.0 * 1024 ** 3),
+              source: "huggingface",
+              step: "download",
+              total_bytes: Math.round(29.4 * 1024 ** 3),
+            },
+            download_bytes: Math.round(29.4 * 1024 ** 3),
+            engine: "polystrata",
+            engine_display_name: "PolyStrata",
+            fit: "gpu",
+            group_id: "qwen4-35b-a3b",
+            id: "qwen4-35b-a3b-q3-poly:UD-Q3_K_XL",
+            memory_bytes: gb(10.5),
+            name: "Qwen4 35B A3B (UD-Q3_K_XL)",
+            pool: "gpu:0",
+            quant: "UD-Q3_K_XL",
+            quant_fidelity: "high_fidelity_compact",
+            state: "downloading",
+          }),
+        ),
+      ],
+    });
+    await renderPage(setup([view]));
+    await findModels();
+
+    const downloadingCard = cards().find(
+      (card) => card.getAttribute("data-status") === "downloading",
+    )!;
+    const statusText = downloadingCard.querySelector(
+      "[data-download-status-text]",
+    ) as HTMLElement;
+    const primary = downloadingCard.querySelector(
+      "[data-download-primary]",
+    ) as HTMLElement;
+    const source = downloadingCard.querySelector(
+      "[data-download-source]",
+    ) as HTMLElement;
+
+    expect(statusText).toHaveClass(
+      "h-[1.5em]",
+      "overflow-hidden",
+      "tabular-nums",
+    );
+    expect(statusText).toHaveAttribute(
+      "title",
+      "Downloading · 10% · 6.1 MB/s · 1h 14m left · Hugging Face",
+    );
+    expect(primary).toHaveClass("truncate");
+    expect(primary).toHaveTextContent(
+      "Downloading · 10% · 6.1 MB/s · 1h 14m left",
+    );
+    expect(source).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(source).toHaveTextContent("· Hugging Face");
+    expect(
+      within(downloadingCard).getByText("PolyStrata").parentElement,
+    ).not.toHaveClass("@2xl:row-start-1");
+  });
+
   it("surfaces catalog v2 quant fidelity, baseline savings, grouped PolyStrata variant picker, spotlight recommendation strip, description, and post-load best_for_host badge", async () => {
     const view = labView({
       models: [

@@ -8,7 +8,10 @@ import type {
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { downloadSourceMessage } from "@/features/local-models/download-source-label";
-import { formatRemainingTime } from "@/features/local-models/local-models-rules";
+import {
+  formatRemainingTime,
+  type DownloadStatusParts,
+} from "@/features/local-models/local-models-rules";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 
@@ -136,25 +139,20 @@ export function formatSpeechDownloadPercent(
   );
 }
 
-function withDownloadSource(
-  text: string,
-  source: string | undefined,
-  t: Translate,
-) {
-  const label = downloadSourceMessage(source);
-  return label ? `${text} · ${t(label)}` : text;
-}
-
-export function formatSpeechDownloadStats(
+export function speechDownloadStatsParts(
   download: NonNullable<TeamHubLocalSpeechModel["download"]>,
   t: Translate,
-): string {
+): DownloadStatusParts {
+  const sourceMessage = downloadSourceMessage(download.source);
+  const source = sourceMessage ? t(sourceMessage) : undefined;
+  const withSource = (primary: string): DownloadStatusParts =>
+    source ? { primary, source } : { primary };
   if (download.step === "verify") {
-    return withDownloadSource(t(m.downloadStepVerify), download.source, t);
+    return withSource(t(m.downloadStepVerify));
   }
   // Until the first bytes arrive the kit is still resolving the source.
   if (download.done_bytes === 0) {
-    return withDownloadSource(t(m.downloadStarting), download.source, t);
+    return withSource(t(m.downloadStarting));
   }
   const percent = formatSpeechDownloadPercent(download);
   const done = formatSpeechSize(download.done_bytes, t);
@@ -167,7 +165,7 @@ export function formatSpeechDownloadStats(
         Math.ceil(remaining / download.bytes_per_second),
         t,
       );
-      return withDownloadSource(
+      return withSource(
         t(m.downloadProgressStatsWithTimeLeft, {
           done,
           left,
@@ -175,21 +173,21 @@ export function formatSpeechDownloadStats(
           speed,
           total,
         }),
-        download.source,
-        t,
       );
     }
-    return withDownloadSource(
+    return withSource(
       t(m.downloadProgressStatsWithSpeed, { done, percent, speed, total }),
-      download.source,
-      t,
     );
   }
-  return withDownloadSource(
-    t(m.downloadProgressStats, { done, percent, total }),
-    download.source,
-    t,
-  );
+  return withSource(t(m.downloadProgressStats, { done, percent, total }));
+}
+
+export function formatSpeechDownloadStats(
+  download: NonNullable<TeamHubLocalSpeechModel["download"]>,
+  t: Translate,
+): string {
+  const parts = speechDownloadStatsParts(download, t);
+  return parts.source ? `${parts.primary} · ${parts.source}` : parts.primary;
 }
 
 /**

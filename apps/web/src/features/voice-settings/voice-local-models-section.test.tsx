@@ -1468,4 +1468,47 @@ describe("VoiceLocalModelsSection", () => {
     );
     expect(settingsUpdates).toEqual([]);
   });
+
+  it("keeps downloading speech status single-line with indivisible source label and full tooltip", async () => {
+    const mb = 1024 * 1024;
+    setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 6 * mb,
+          done_bytes: 120 * mb,
+          source: "huggingface",
+          step: "download",
+          total_bytes: 1_200 * mb,
+        },
+        state: "downloading",
+      }),
+    );
+
+    const row = (await screen.findByText("SenseVoice")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    const statusLine = row.querySelector("[data-status-line]") as HTMLElement;
+    const statusText = row.querySelector(
+      "[data-download-status-text]",
+    ) as HTMLElement;
+    const primary = row.querySelector("[data-download-primary]") as HTMLElement;
+    const source = row.querySelector("[data-download-source]") as HTMLElement;
+
+    expect(statusLine).toHaveClass("items-center");
+    expect(statusText).toHaveClass(
+      "h-[1.5em]",
+      "overflow-hidden",
+      "tabular-nums",
+    );
+    expect(statusText).toHaveAttribute(
+      "title",
+      "10% · 120 MB / 1.2 GB · 6 MB/s · 3m left · Hugging Face",
+    );
+    expect(primary).toHaveClass("truncate");
+    expect(primary).toHaveTextContent(
+      "10% · 120 MB / 1.2 GB · 6 MB/s · 3m left",
+    );
+    expect(source).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(source).toHaveTextContent("· Hugging Face");
+  });
 });

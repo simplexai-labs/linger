@@ -23,6 +23,7 @@ import {
   contextLabel,
   downloadPercent,
   downloadStatusDetail,
+  downloadStatusParts,
   downloadStopped,
   featuredInklingEntry,
   formatGigabytes,
@@ -458,6 +459,60 @@ describe("local models rules", () => {
     ).toBe("0% · 1 MB/s · 1h left");
     expect(contextLabel(512, translate)).toBe("512 tokens");
     expect(contextLabel(131_072, translate)).toBe("128K tokens");
+  });
+
+  it("separates core download progress metrics from the source label", () => {
+    const mb = 1024 * 1024;
+    const active = localModel({
+      download: {
+        bytes_per_second: 50 * mb,
+        done_bytes: 5_000 * mb,
+        source: "huggingface",
+        step: "download",
+        total_bytes: 20_000 * mb,
+      },
+      id: "m",
+      name: "m",
+      state: "downloading",
+    });
+    expect(downloadStatusParts(active, translate)).toEqual({
+      primary: "25% · 50 MB/s · 5m left",
+      source: "Hugging Face",
+    });
+    expect(downloadStatusDetail(active, translate)).toBe(
+      "25% · 50 MB/s · 5m left · Hugging Face",
+    );
+
+    const verifying = localModel({
+      download: {
+        done_bytes: 100,
+        source: "modelscope",
+        step: "verify",
+        total_bytes: 100,
+      },
+      id: "m",
+      name: "m",
+      state: "downloading",
+    });
+    expect(downloadStatusParts(verifying, translate)).toEqual({
+      primary: "checking file",
+      source: "ModelScope",
+    });
+
+    const withoutSource = localModel({
+      download: {
+        done_bytes: 100,
+        source: "cache",
+        step: "verify",
+        total_bytes: 100,
+      },
+      id: "m",
+      name: "m",
+      state: "downloading",
+    });
+    expect(downloadStatusParts(withoutSource, translate)).toEqual({
+      primary: "checking file",
+    });
   });
 });
 
