@@ -2202,9 +2202,7 @@ describe("Model source", () => {
     fireEvent.click(within(byokRegion).getByRole("button", { name: "Edit" }));
     expect(screen.queryByText(/Stored privately/u)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("API format")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("group", { name: "Provider" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Provider" })).toBeInTheDocument();
     expect(
       screen.queryByRole("combobox", { name: "Path" }),
     ).not.toBeInTheDocument();
@@ -2480,7 +2478,7 @@ describe("Model source", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     fireEvent.click(
       await screen.findByRole("option", { name: "vendor/other" }),
     );
@@ -2565,7 +2563,7 @@ describe("Model source", () => {
       "https://open.bigmodel.cn/api/paas/v4/chat/completions",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     await waitFor(() => expect(listings).toHaveLength(1));
     expect(listings[0]).toEqual({
       base_url: "https://open.bigmodel.cn",
@@ -2631,7 +2629,7 @@ describe("Model source", () => {
       screen.getByText(/Enter a full http\(s\) URL without query parameters/u),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "List models" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Fetch" })).toBeDisabled();
   });
 
   it("lists the models only on request, with the key as typed", async () => {
@@ -2641,7 +2639,7 @@ describe("Model source", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     const listButton = screen.getByRole("button", {
-      name: "List models",
+      name: "Fetch",
     });
     expect(listings).toEqual([]);
     fireEvent.click(listButton);
@@ -2683,7 +2681,7 @@ describe("Model source", () => {
     expect(
       screen.queryByRole("option", { name: /^vendor\/model/u }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     await waitFor(() => expect(listings).toHaveLength(2));
     expect(listings[1]).toMatchObject({ api_key: "sk-typed" });
     expect(listings[1]).not.toHaveProperty("reuse_saved_key");
@@ -2702,7 +2700,7 @@ describe("Model source", () => {
     await renderPage(fixture);
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     expect(
       await screen.findByText(
         "https://api.example.com/v1/models returned HTTP 404: the address or the model was not found.",
@@ -2711,7 +2709,7 @@ describe("Model source", () => {
     expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
   });
 
-  it("keeps a failed test in view until dismissed and lets a success fade", async () => {
+  it("renders test results inline until dismissed or edited", async () => {
     const fixture = setup([labView()]);
     const { tests } = withSource(fixture, byokStatus);
     fixture.runtime.server.on("POST", testPath, ({ body }) => {
@@ -2729,19 +2727,6 @@ describe("Model source", () => {
           );
     });
     await renderPage(fixture);
-    // Only the toast's own timers run fake, between requests to the server.
-    function afterFakeTime(act: () => void, ...steps: number[]) {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        act();
-        for (const step of steps)
-          reactAct(() => {
-            vi.advanceTimersByTime(step);
-          });
-      } finally {
-        vi.useRealTimers();
-      }
-    }
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
@@ -2750,26 +2735,14 @@ describe("Model source", () => {
     expect(failed).toHaveTextContent(
       "https://api.example.com/v1/chat/completions returned HTTP 404: the address or the model was not found.",
     );
-    afterFakeTime(() => undefined, 10_000);
-    expect(failed).toBeInTheDocument();
-    afterFakeTime(
-      () =>
-        fireEvent.click(
-          within(failed).getByRole("button", { name: "Dismiss" }),
-        ),
-      200,
-    );
+    expect(failed).not.toHaveClass("absolute", "bottom-full");
+    fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("Couldn't connect")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "https://api.example.com/v1/chat/completions rejected the API key (HTTP 401).",
     );
-    afterFakeTime(() => fireEvent.pointerDown(document.body), 200);
-    expect(screen.queryByText("Couldn't connect")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
     // Editing the address withdraws the result it no longer describes.
     fireEvent.change(screen.getByLabelText("API URL"), {
       target: { value: "https://api.example.com/v2/chat/completions" },
@@ -2786,15 +2759,12 @@ describe("Model source", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    const connected = (await screen.findByText("Connected")).closest(
-      '[role="status"]',
-    )!;
+    const connected = (
+      await screen.findByText("Connected")
+    ).closest<HTMLElement>('[role="status"]')!;
     expect(connected).toHaveTextContent("vendor/model · 2K context");
-    // Resting the pointer on a success keeps it; leaving lets it fade.
-    fireEvent.mouseEnter(connected);
-    afterFakeTime(() => undefined, 10_000);
-    expect(connected).toBeInTheDocument();
-    afterFakeTime(() => fireEvent.mouseLeave(connected), 1_500, 200);
+    expect(connected).not.toHaveClass("absolute", "bottom-full");
+    fireEvent.click(within(connected).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("Connected")).not.toBeInTheDocument();
   });
 
@@ -3277,7 +3247,7 @@ describe("Model source", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getByText("Saved")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Change" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     expect(
       await screen.findByRole("option", { name: /^vendor\/model/u }),
     ).toBeInTheDocument();
@@ -4260,7 +4230,7 @@ describe("Model source", () => {
     await renderPage(fixture);
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
     expect(
       await screen.findByText(
         "The computer didn't answer in time while checking the endpoint. Try again.",
@@ -4310,7 +4280,7 @@ describe("Model source", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     const listButton = screen.getByRole("button", {
-      name: "List models",
+      name: "Fetch",
     });
     const urlInput = screen.getByLabelText("API URL");
     const modelInput = screen.getByLabelText("Model");

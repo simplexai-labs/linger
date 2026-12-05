@@ -11,7 +11,6 @@ import {
   type FormEvent,
   type ReactNode,
   useEffect,
-  useEffectEvent,
   useId,
   useRef,
   useState,
@@ -34,6 +33,13 @@ import {
   normalizeByokFullUrl,
   parseByokFullUrl,
 } from "./byok-endpoint";
+import { byokMessages } from "./byok.messages";
+import {
+  BYOK_PROVIDER_PRESETS,
+  byokProviderLabel,
+  matchByokProviderPreset,
+  type ByokProviderPreset,
+} from "./byok-providers";
 import { byokFailureCopy, byokProtocolLabels } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import { invalidateOfflineComputer } from "./local-models-queries";
@@ -194,9 +200,11 @@ export function ByokPanel({
   }
 
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [customSelected, setCustomSelected] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [toastShown, setToastShown] = useState(false);
+  const [statusShown, setStatusShown] = useState(false);
   const ids = useId();
+  const urlInputRef = useRef<HTMLInputElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
 
   const parsedUrl = parseByokFullUrl(urlValue, {
@@ -204,6 +212,9 @@ export function ByokPanel({
       saved.configured && !saved.endpoint ? initialUrl : undefined,
     preserveProtocol: saved.configured ? saved.protocol : undefined,
   });
+  const matchedPreset = matchByokProviderPreset(urlValue);
+  const activePresetId =
+    matchedPreset?.id ?? (customSelected ? "custom" : undefined);
   const urlInvalid = urlValue.trim() !== "" && !parsedUrl;
   // Never reuse a saved key when the owner points BYOK at a different host.
   const canReuseSavedKey =
@@ -316,13 +327,28 @@ export function ByokPanel({
   function resetTest() {
     abortController(testAbortRef);
     test.reset();
-    setToastShown(false);
+    setStatusShown(false);
   }
   function resetAll() {
     abortController(modelsAbortRef);
     models.reset();
     setMenuOpen(false);
     resetTest();
+  }
+
+  function selectPreset(preset: ByokProviderPreset) {
+    if (preset.id === "custom") {
+      setCustomSelected(true);
+      if (matchedPreset && matchedPreset.id !== "custom") {
+        dispatchDraft({ type: "setUrl", value: "" });
+        resetAll();
+      }
+      requestAnimationFrame(() => urlInputRef.current?.focus());
+      return;
+    }
+    setCustomSelected(false);
+    dispatchDraft({ type: "setUrl", value: preset.url });
+    resetAll();
   }
 
   function submitByok() {
@@ -357,20 +383,21 @@ export function ByokPanel({
 
   function runTest() {
     if (!input) return;
-    setToastShown(false);
-    test.mutate({ byok: input }, { onSettled: () => setToastShown(true) });
+    setStatusShown(false);
+    test.mutate({ byok: input }, { onSettled: () => setStatusShown(true) });
   }
 
   function cancelEditing() {
     setApiKeyVisible(false);
+    setCustomSelected(false);
     onDraftChange(null);
     resetAll();
   }
 
-  const testToastNode =
-    toastShown && test.isSuccess ? (
-      <TestToast
-        onDismiss={() => setToastShown(false)}
+  const testStatusNode =
+    statusShown && test.isSuccess ? (
+      <TestStatusBanner
+        onDismiss={() => setStatusShown(false)}
         title={t(m.byokConnected)}
         tone="success"
       >
@@ -380,15 +407,15 @@ export function ByokPanel({
         <span className="font-mono text-xs [overflow-wrap:anywhere]">
           {test.data.url}
         </span>
-      </TestToast>
-    ) : toastShown && test.isError ? (
-      <TestToast
-        onDismiss={() => setToastShown(false)}
+      </TestStatusBanner>
+    ) : statusShown && test.isError ? (
+      <TestStatusBanner
+        onDismiss={() => setStatusShown(false)}
         title={t(m.byokCouldNotConnect)}
         tone="danger"
       >
         {failureCopy(test.error, t)}
-      </TestToast>
+      </TestStatusBanner>
     ) : null;
 
   if (hasSavedConfig && !editing) {
@@ -402,8 +429,8 @@ export function ByokPanel({
         aria-label={t(m.modeByok)}
         className="mt-5 rounded-2xl bg-card shadow-sm"
       >
-        <div className="px-6 py-5">
-          <div className="relative flex flex-wrap items-center justify-between gap-4">
+        <div className="px-4 py-4 sm:px-6 sm:py-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="truncate font-mono text-[15px] font-semibold tracking-[-0.015em] text-foreground">
@@ -456,10 +483,10 @@ export function ByokPanel({
                 </Button>
               ) : null}
             </div>
-            {testToastNode}
           </div>
+          {testStatusNode ? <div className="mt-3">{testStatusNode}</div> : null}
         </div>
-        <div className="grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-4 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-6">
           <div className="min-w-0">
             <span className="block text-[11px] font-medium text-muted-foreground">
               {t(m.byokUrl)}
@@ -507,14 +534,59 @@ export function ByokPanel({
       className="mt-5 rounded-2xl bg-card shadow-sm"
       onSubmit={save}
     >
-      <div className="space-y-5 p-6">
+      <div className="space-y-5 p-4 sm:p-6">
         <div>
-          <label
+          <span
             className="mb-2 block text-[13px] font-medium tracking-[-0.01em] text-foreground"
-            htmlFor={`${ids}-url`}
+            id={`${ids}-provider-label`}
           >
-            {t(m.byokUrl)}
-          </label>
+            {t(byokMessages.provider)}
+          </span>
+          <div
+            aria-labelledby={`${ids}-provider-label`}
+            className="flex flex-wrap gap-1.5"
+            role="group"
+          >
+            {BYOK_PROVIDER_PRESETS.map((preset) => {
+              const selected = activePresetId === preset.id;
+              return (
+                <button
+                  aria-pressed={selected}
+                  className={cn(
+                    "inline-flex h-7 items-center rounded-full border px-2.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+                    selected
+                      ? "border-foreground/20 bg-foreground text-background"
+                      : "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted/80 hover:text-foreground",
+                  )}
+                  disabled={disabled}
+                  key={preset.id}
+                  onClick={() => selectPreset(preset)}
+                  type="button"
+                >
+                  {byokProviderLabel(preset, t)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <label
+              className="block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+              htmlFor={`${ids}-url`}
+            >
+              {t(m.byokUrl)}
+            </label>
+            {parsedUrl ? (
+              <span
+                className="inline-flex h-5 items-center rounded-full bg-muted px-2 text-[11px] font-medium text-muted-foreground"
+                data-byok-protocol={parsedUrl.protocol}
+              >
+                {byokProtocolLabels[parsedUrl.protocol]}
+              </span>
+            ) : null}
+          </div>
           <input
             aria-describedby={urlInvalid ? urlHintId : undefined}
             aria-invalid={urlInvalid || undefined}
@@ -529,10 +601,12 @@ export function ByokPanel({
             inputMode="url"
             onBlur={() => dispatchDraft({ type: "normalizeUrl" })}
             onChange={(event) => {
+              setCustomSelected(false);
               dispatchDraft({ type: "setUrl", value: event.target.value });
               resetAll();
             }}
             placeholder="https://api.openai.com/v1/chat/completions"
+            ref={urlInputRef}
             spellCheck={false}
             value={urlValue}
           />
@@ -611,7 +685,13 @@ export function ByokPanel({
                   });
                   resetAll();
                 }}
-                placeholder={canReuseSavedKey ? t(m.keySavedHint) : undefined}
+                placeholder={
+                  canReuseSavedKey
+                    ? t(m.keySavedHint)
+                    : matchedPreset?.optionalKey
+                      ? t(byokMessages.localKeyOptionalHint)
+                      : undefined
+                }
                 ref={keyInputRef}
                 type={apiKeyVisible ? "text" : "password"}
                 value={apiKey}
@@ -640,11 +720,12 @@ export function ByokPanel({
           >
             {t(m.model)}
           </label>
-          <div className="relative flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
             <ByokCombobox
               aria-describedby={models.isError ? modelHintId : undefined}
-              className="min-w-0 flex-1"
+              className="w-full sm:w-auto sm:min-w-[180px] sm:flex-1"
               disabled={disabled}
+              emptyHint={t(byokMessages.emptyModelsHint)}
               id={`${ids}-model`}
               label={t(m.model)}
               onCommit={() => dispatchDraft({ type: "trimModelId" })}
@@ -655,15 +736,16 @@ export function ByokPanel({
               }}
               open={menuOpen}
               options={modelOptions}
-              placeholder="provider/model-name"
+              placeholder={
+                matchedPreset?.modelPlaceholder ?? "provider/model-name"
+              }
               value={modelId}
             />
             <button
               aria-busy={models.isPending || undefined}
-              aria-label={t(m.listModels)}
               className={cn(
                 byokFieldButtonClassName,
-                "w-10 text-muted-foreground hover:text-foreground",
+                "flex-1 gap-1.5 px-3 text-muted-foreground hover:text-foreground sm:flex-none",
               )}
               disabled={disabled || !address || models.isPending}
               onClick={() => {
@@ -674,14 +756,18 @@ export function ByokPanel({
               type="button"
             >
               {models.isPending ? (
-                <Spinner size={16} />
+                <Spinner size={15} />
               ) : (
-                <Icon icon={RefreshIcon} size={16} />
+                <Icon icon={RefreshIcon} size={15} />
               )}
+              <span>{t(byokMessages.fetchModels)}</span>
             </button>
             <button
               aria-busy={test.isPending || undefined}
-              className={cn(byokFieldButtonClassName, "gap-2 px-4")}
+              className={cn(
+                byokFieldButtonClassName,
+                "flex-1 gap-2 px-4 sm:flex-none",
+              )}
               disabled={disabled || !complete || test.isPending}
               onClick={runTest}
               type="button"
@@ -689,7 +775,6 @@ export function ByokPanel({
               {test.isPending ? <Spinner size={16} /> : null}
               {t(m.byokTest)}
             </button>
-            {testToastNode}
           </div>
           {models.isError ? (
             <p
@@ -699,10 +784,11 @@ export function ByokPanel({
               {failureCopy(models.error, t)}
             </p>
           ) : null}
+          {testStatusNode ? <div className="mt-3">{testStatusNode}</div> : null}
         </div>
       </div>
 
-      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5">
+      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-4 py-3.5 sm:px-6">
         <span className="min-w-0 truncate text-xs text-muted-foreground">
           {parsedUrl ? (
             <>
@@ -743,11 +829,11 @@ export function ByokPanel({
 }
 
 /**
- * A test result floating above the Test button so it never obscures the form
- * footer action below. A success fades on its own unless the pointer rests on
- * it; a failure stays until dismissed, a click elsewhere, or a changed input.
+ * Inline status banner rendered directly below the BYOK Test button so test
+ * feedback never overlaps top SegmentedTabs or form fields. Stays visible
+ * until dismissed or until an input changes.
  */
-function TestToast({
+function TestStatusBanner({
   children,
   onDismiss,
   title,
@@ -759,64 +845,37 @@ function TestToast({
   tone: "danger" | "success";
 }) {
   const t = useT();
-  const toastRef = useRef<HTMLDivElement>(null);
-  const [leaving, setLeaving] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const [fadeAfter, setFadeAfter] = useState(3500);
-  const dismiss = useEffectEvent(onDismiss);
-
-  useEffect(() => {
-    if (leaving) {
-      const timer = setTimeout(dismiss, 200);
-      return () => clearTimeout(timer);
-    }
-    if (tone !== "success" || hovered) return undefined;
-    const timer = setTimeout(() => setLeaving(true), fadeAfter);
-    return () => clearTimeout(timer);
-  }, [fadeAfter, hovered, leaving, tone]);
-
-  useEffect(() => {
-    const leaveOnOutsideClick = (event: PointerEvent) => {
-      if (!toastRef.current?.contains(event.target as Node)) setLeaving(true);
-    };
-    document.addEventListener("pointerdown", leaveOnOutsideClick);
-    return () =>
-      document.removeEventListener("pointerdown", leaveOnOutsideClick);
-  }, []);
 
   return (
     <div
       className={cn(
-        "absolute right-0 bottom-full z-40 mb-2 grid w-[min(22rem,100%)] grid-cols-[16px_minmax(0,1fr)_20px] items-start gap-2 rounded-xl bg-primary py-2.5 pr-2 pl-3 text-left text-xs text-primary-foreground/80 shadow-lg before:absolute before:right-6 before:-bottom-1 before:size-2.5 before:rotate-45 before:bg-primary before:content-[''] motion-reduce:animate-none",
-        leaving
-          ? "animate-[town-dropdown-out_200ms_ease_both]"
-          : "animate-[town-dropdown-in_var(--app-floating-duration)_ease_both]",
+        "grid grid-cols-[16px_minmax(0,1fr)_24px] items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs",
+        tone === "success"
+          ? "border-[var(--app-status-success-border)] bg-[var(--app-status-success-surface)] text-foreground"
+          : "border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] text-foreground",
       )}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => {
-        setHovered(false);
-        setFadeAfter(1500);
-      }}
-      ref={toastRef}
+      data-byok-test-status={tone}
       role={tone === "success" ? "status" : "alert"}
     >
       <Icon
         className={cn(
-          "mt-px",
+          "mt-0.5 shrink-0",
           tone === "success" ? "text-app-success" : "text-destructive",
         )}
         icon={tone === "success" ? CheckmarkCircle02Icon : AlertCircleIcon}
         size={16}
       />
       <div className="min-w-0">
-        <p className="text-sm font-medium text-primary-foreground">{title}</p>
-        <p className="mt-0.5 [overflow-wrap:anywhere]">{children}</p>
+        <p className="text-[13px] font-medium text-foreground">{title}</p>
+        <p className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">
+          {children}
+        </p>
       </div>
       <button
         aria-label={t(m.byokDismiss)}
-        className="grid size-5 place-items-center rounded-sm text-primary-foreground/60 transition-colors hover:bg-primary-foreground/10 hover:text-primary-foreground"
+        className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-voice-close
-        onClick={() => setLeaving(true)}
+        onClick={onDismiss}
         type="button"
       >
         <Icon icon={Cancel01Icon} size={14} />

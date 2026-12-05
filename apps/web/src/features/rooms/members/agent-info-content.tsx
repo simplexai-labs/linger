@@ -141,6 +141,7 @@ export function AgentInfoContent({
         id={`${tabId}-basic`}
         aria-labelledby={`${tabId}-tab-basic`}
       >
+        {runtimeDetails}
         {details}
         {detailsActions}
       </div>
@@ -161,7 +162,6 @@ export function AgentInfoContent({
           id={`${tabId}-connectors`}
           aria-labelledby={`${tabId}-tab-connectors`}
         >
-          {runtimeDetails ? <div hidden>{runtimeDetails}</div> : null}
           <AgentConnectors agentActorId={actor.id} tenantId={tenantId} />
         </div>
       ) : null}

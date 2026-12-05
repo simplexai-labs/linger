@@ -1,7 +1,7 @@
 import { Add01Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { chooseLocalAgentPlacement } from "@linger/service-kit/agent-defaults";
 
 import { Button } from "@/components/ui/button";
@@ -33,11 +33,14 @@ import {
 import { RuntimeLogo } from "@/features/local-computer/runtime-logo";
 import { ServerConnection } from "@/features/local-computer/server-connection";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import { buildSettingsReturnState } from "@/features/settings/settings-return-to";
+import { settingsMessages } from "@/features/settings/settings.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
+  TeamHubRoomListItem,
 } from "@/features/teamhub/teamhub-types";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
@@ -47,6 +50,7 @@ import {
 } from "./quick-create-general-agent-page";
 import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
+import { roomQueryKey } from "./room-queries";
 import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
@@ -77,6 +81,9 @@ export function QuickCreateLocalAgentDialog({
   onClose: () => void;
 }) {
   const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const location = useLocation();
+  const { roomId } = useParams();
   const t = useT();
   const [computerId, setComputerId] = useState("");
   const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType>();
@@ -206,10 +213,20 @@ export function QuickCreateLocalAgentDialog({
   }
 
   // Where the downloaded models of the selected Computer are managed.
+  const cachedRoom = roomId
+    ? queryClient.getQueryData<TeamHubRoomListItem>(
+        roomQueryKey(tenantId, roomId),
+      )
+    : undefined;
+  const modelsReturnState = buildSettingsReturnState(
+    location,
+    cachedRoom?.name || t(settingsMessages.returnLabelChat),
+  );
   const modelsLink = (text: string) => (
     <Link
       className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
       onClick={onClose}
+      state={modelsReturnState}
       to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(selectedComputerId)}`}
     >
       {text}

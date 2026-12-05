@@ -1,13 +1,16 @@
 import {
+  ArrowRight01Icon,
   InformationCircleIcon,
   Loading03Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { settingsMessages } from "@/features/settings/settings.messages";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
@@ -46,12 +49,18 @@ export function AppSetupDialog({
   app: initialApp,
   choosable = false,
   computer,
+  localModelsHref,
+  modelsLinkState,
   onClose,
 }: {
   app: TeamHubLocalRuntimeType;
   /** Lets the user pick which app to set up when none is installed yet. */
   choosable?: boolean;
   computer: LocalComputer;
+  /** Settings › Models route for this Computer so Pi setup links there first. */
+  localModelsHref?: string;
+  /** Optional contextual returnTo state attached to the Settings › Models link. */
+  modelsLinkState?: unknown;
   onClose: () => void;
 }) {
   const t = useT();
@@ -85,6 +94,67 @@ export function AppSetupDialog({
     ? updateCommand(app, computer.platform)
     : installCommand(app, computer.platform);
   const current = ready ? null : installed ? "signIn" : "install";
+  const terminalSteps = (
+    <>
+      <ol className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <VisualStep
+          label={t(
+            outdated ? computersMessages.update : computersMessages.stepInstall,
+          )}
+          number={1}
+          state={installed ? "done" : "current"}
+        >
+          <MiniTerminal command={setup} />
+        </VisualStep>
+        <VisualStep
+          hint={
+            app === "pi"
+              ? t(computersMessages.piLoginHint)
+              : t(computersMessages.signInPageHint)
+          }
+          label={t(computersMessages.signIn)}
+          number={2}
+          state={ready ? "done" : installed ? "current" : "todo"}
+        >
+          <div className="grid w-full justify-items-center gap-2">
+            <MiniTerminal command={login} />
+            <MiniWindow>
+              <AppBrandIcon active app={app} size={14} />
+              <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+                {t(computersMessages.signIn)}
+              </span>
+            </MiniWindow>
+          </div>
+        </VisualStep>
+        <VisualStep
+          label={t(computersMessages.ready)}
+          number={3}
+          state={ready ? "done" : "todo"}
+        >
+          <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
+            <AppBrandIcon active app={app} size={14} />
+            {name}
+            {ready ? <StepTick /> : null}
+          </span>
+        </VisualStep>
+      </ol>
+      {current ? (
+        <div className="mt-4">
+          <p className="text-xs text-muted-foreground">
+            {current === "install"
+              ? t(computersMessages.pasteIntoTerminal, {
+                  computer: computer.display_name,
+                })
+              : t(computersMessages.runThenSignIn)}
+          </p>
+          <CommandLine
+            command={current === "install" ? setup : login}
+            onCopy={() => setWaiting(true)}
+          />
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <ModalDialog
@@ -132,9 +202,11 @@ export function AppSetupDialog({
           {t(
             outdated
               ? computersMessages.updateApp
-              : installed
-                ? computersMessages.signInToApp
-                : computersMessages.setUpApp,
+              : app === "pi"
+                ? computersMessages.setUpApp
+                : installed
+                  ? computersMessages.signInToApp
+                  : computersMessages.setUpApp,
             { app: name },
           )}
           <Hint
@@ -183,65 +255,60 @@ export function AppSetupDialog({
               ))}
           </div>
         ) : null}
-        <ol className="grid grid-cols-3 gap-3">
-          <VisualStep
-            label={t(
-              outdated
-                ? computersMessages.update
-                : computersMessages.stepInstall,
-            )}
-            number={1}
-            state={installed ? "done" : "current"}
-          >
-            <MiniTerminal command={setup} />
-          </VisualStep>
-          <VisualStep
-            hint={
-              app === "pi"
-                ? t(computersMessages.piLoginHint)
-                : t(computersMessages.signInPageHint)
-            }
-            label={t(computersMessages.signIn)}
-            number={2}
-            state={ready ? "done" : installed ? "current" : "todo"}
-          >
-            <div className="grid w-full justify-items-center gap-2">
-              <MiniTerminal command={login} />
-              <MiniWindow>
-                <AppBrandIcon active app={app} size={14} />
-                <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
-                  {t(computersMessages.signIn)}
-                </span>
-              </MiniWindow>
+        {app === "pi" && !outdated ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-border/70 bg-muted/35 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-sm font-medium text-foreground">
+                    {t(computersMessages.piSetupTitle)}
+                  </p>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t(computersMessages.piSetupBody, {
+                      computer: computer.display_name,
+                    })}
+                  </p>
+                </div>
+                {ready ? (
+                  <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
+                    <AppBrandIcon active app="pi" size={14} />
+                    {name}
+                    <StepTick />
+                  </span>
+                ) : null}
+              </div>
+              {!ready ? (
+                localModelsHref ? (
+                  <div className="mt-3.5">
+                    <Link
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors duration-150 hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                      onClick={onClose}
+                      state={modelsLinkState}
+                      to={localModelsHref}
+                    >
+                      {t(settingsMessages.openModelSettings)}
+                      <Icon icon={ArrowRight01Icon} size={14} />
+                    </Link>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-xs font-medium text-foreground">
+                    {t(computersMessages.piSetupFallbackHint, {
+                      computer: computer.display_name,
+                    })}
+                  </p>
+                )
+              ) : null}
             </div>
-          </VisualStep>
-          <VisualStep
-            label={t(computersMessages.ready)}
-            number={3}
-            state={ready ? "done" : "todo"}
-          >
-            <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
-              <AppBrandIcon active app={app} size={14} />
-              {name}
-              {ready ? <StepTick /> : null}
-            </span>
-          </VisualStep>
-        </ol>
-        {current ? (
-          <div className="mt-4">
-            <p className="text-xs text-muted-foreground">
-              {current === "install"
-                ? t(computersMessages.pasteIntoTerminal, {
-                    computer: computer.display_name,
-                  })
-                : t(computersMessages.runThenSignIn)}
-            </p>
-            <CommandLine
-              command={current === "install" ? setup : login}
-              onCopy={() => setWaiting(true)}
-            />
+            <details className="rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5">
+              <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+                {t(computersMessages.piStandaloneAdvanced)}
+              </summary>
+              <div className="mt-3">{terminalSteps}</div>
+            </details>
           </div>
-        ) : null}
+        ) : (
+          terminalSteps
+        )}
       </div>
     </ModalDialog>
   );

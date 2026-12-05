@@ -102,6 +102,13 @@ describe("Local Computer gate", () => {
     const gate = await screen.findByRole("dialog", {
       name: "Connect your computer",
     });
+    expect(await within(gate).findByText("Pi needs a model")).toBeVisible();
+    // Standalone CLI /login instructions stay tucked inside the collapsed disclosure.
+    const standaloneDetails = within(gate)
+      .getByText("Using the standalone Pi CLI instead?")
+      .closest("details");
+    expect(standaloneDetails).not.toBeNull();
+    expect(standaloneDetails).not.toHaveAttribute("open");
     fireEvent.click(
       await within(gate).findByRole("link", { name: "Settings › Models" }),
     );
@@ -114,6 +121,10 @@ describe("Local Computer gate", () => {
     expect(fixture.router.state.location.search).toBe(
       "?computer=computer-new-mac",
     );
+    expect(fixture.router.state.location.state).toEqual({
+      returnLabel: "setup",
+      returnTo: "/t/tenant-northstar/rooms",
+    });
     expect(
       screen.queryByRole("dialog", { name: "Connect your computer" }),
     ).toBeNull();
@@ -229,7 +240,9 @@ describe("Local Computer gate", () => {
         name: "Connect your computer",
       });
       expect(
-        await within(gate).findByText(/Looking for Codex and Claude Code/),
+        await within(gate).findByText(
+          /Looking for local models, Pi, Codex, and Claude Code/,
+        ),
       ).toBeVisible();
       expect(
         within(gate).queryByText(/install\/linger-computer\.sh/),

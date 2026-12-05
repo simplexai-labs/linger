@@ -37,8 +37,8 @@ export const computersMessages = defineMessages("computers", {
   // One Computer's detail.
   detailsLabel: "{computer} details",
   agents: "Agents",
-  aiApps: "Harness",
-  aiAppsHint: "One ready harness is enough.",
+  aiApps: "AI tools",
+  aiAppsHint: "One ready AI tool is enough.",
   inUse: "In use",
   scrollLeft: "Scroll left",
   scrollRight: "Scroll right",
@@ -152,6 +152,12 @@ export const computersMessages = defineMessages("computers", {
   signInPageHint: "A sign-in page opens in your browser",
   pasteIntoTerminal: "Paste into Terminal on {computer}",
   runThenSignIn: "Run this, then sign in on the page that opens",
+  piSetupTitle: "Use Pi with a local model or BYOK",
+  piSetupBody:
+    "Linger includes Pi out of the box. Download a local model or connect your own API key in Settings › Models to start using Pi on {computer}.",
+  piSetupFallbackHint:
+    "Open Settings › Models to download a local model or configure BYOK for Pi on {computer}.",
+  piStandaloneAdvanced: "Advanced: use standalone Pi CLI",
 
   // The page the CLI opens to connect a Computer.
   connectName: "Connect {computer}",

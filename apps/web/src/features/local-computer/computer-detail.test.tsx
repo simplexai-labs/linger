@@ -5,6 +5,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { ComputerDetail } from "./computer-detail";
@@ -228,7 +229,7 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
       onRemove={vi.fn()}
     />,
   );
-  const apps = screen.getByRole("region", { name: "Harness" });
+  const apps = screen.getByRole("region", { name: "AI tools" });
   expect(apps).toHaveTextContent("Needs a newer Linger");
   // Pi can still be added; Antigravity cannot until Linger is updated.
   expect(screen.getAllByRole("button", { name: "Add" })).toHaveLength(1);
@@ -318,16 +319,16 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   // OS and app version sit directly on the hero card without requiring hover.
   expect(screen.getByText("macOS · App 0.65.0")).toBeVisible();
 
-  // Active and installed harnesses precede available ones on the horizontal rail.
-  const harnessRegion = screen.getByRole("region", { name: "Harness" });
-  const harnessText = harnessRegion.textContent ?? "";
-  expect(harnessText.indexOf("Pi")).toBeLessThan(
-    harnessText.indexOf("Antigravity"),
+  // Active and installed tools precede available ones on the horizontal rail.
+  const toolsRegion = screen.getByRole("region", { name: "AI tools" });
+  const toolsText = toolsRegion.textContent ?? "";
+  expect(toolsText.indexOf("Pi")).toBeLessThan(
+    toolsText.indexOf("Antigravity"),
   );
-  expect(harnessText.indexOf("Antigravity")).toBeLessThan(
-    harnessText.indexOf("Claude Code"),
+  expect(toolsText.indexOf("Antigravity")).toBeLessThan(
+    toolsText.indexOf("Claude Code"),
   );
-  expect(harnessRegion).toHaveTextContent("In use");
+  expect(toolsRegion).toHaveTextContent("In use");
 
   // Agent attention reason renders inline on the card without hovering.
   const agentButton = screen.getByRole("button", { name: /Code Reviewer/ });
@@ -337,10 +338,110 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   expect(agentButton.parentElement).not.toHaveClass("flex");
 
   // Left-edge section hints anchor to the start so tooltips never clip against the sidebar.
-  const harnessHint = screen.getByRole("tooltip", {
+  const toolsHint = screen.getByRole("tooltip", {
     hidden: true,
-    name: /One ready harness is enough/,
+    name: /One ready AI tool is enough/,
   });
-  expect(harnessHint).toHaveClass("left-0");
-  expect(harnessHint).not.toHaveClass("-translate-x-1/2");
+  expect(toolsHint).toHaveClass("left-0");
+  expect(toolsHint).not.toHaveClass("-translate-x-1/2");
+});
+
+it("guides Pi setup to Settings › Models first and folds standalone CLI commands inside an advanced disclosure", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-1",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "pi",
+        status: "authentication_required",
+        version: "1.6.0",
+        models: [],
+      },
+    ],
+  };
+
+  render(
+    <MemoryRouter
+      initialEntries={["/t/tenant-1/settings/computers?computer=mac-1"]}
+    >
+      <ComputerDetail
+        agents={[]}
+        agentAvailabilities={new Map()}
+        computer={computer}
+        localModelsHref="/t/tenant-1/settings/models?computer=mac-1"
+        onOpenAgent={vi.fn()}
+        onRemove={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Pi" }));
+  const dialog = screen.getByRole("dialog", { name: /Set up Pi/ });
+  expect(dialog).toHaveTextContent("Use Pi with a local model or BYOK");
+  const modelsLink = screen.getByRole("link", { name: "Open model settings" });
+  expect(modelsLink).toHaveAttribute(
+    "href",
+    "/t/tenant-1/settings/models?computer=mac-1",
+  );
+  const advancedDetails = screen
+    .getByText("Advanced: use standalone Pi CLI")
+    .closest("details");
+  expect(advancedDetails).not.toBeNull();
+  expect(advancedDetails).not.toHaveAttribute("open");
+});
+
+it("shows terminal update commands directly when updating an outdated Pi CLI", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-1",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "pi",
+        status: "incompatible",
+        version: "0.9.0",
+        error_code: "RUNTIME_INCOMPATIBLE",
+        message: "pi version 0.9.0 is below minimum",
+        models: [],
+      },
+    ],
+  };
+
+  render(
+    <MemoryRouter
+      initialEntries={["/t/tenant-1/settings/computers?computer=mac-1"]}
+    >
+      <ComputerDetail
+        agents={[]}
+        agentAvailabilities={new Map()}
+        computer={computer}
+        localModelsHref="/t/tenant-1/settings/models?computer=mac-1"
+        onOpenAgent={vi.fn()}
+        onRemove={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Update Pi" }));
+  const dialog = screen.getByRole("dialog", { name: /Update Pi/ });
+  expect(dialog).toBeVisible();
+  expect(
+    screen.getAllByText("npm install -g @earendil-works/pi-coding-agent")
+      .length,
+  ).toBeGreaterThan(0);
+  expect(
+    screen.queryByText("Use Pi with a local model or BYOK"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("Advanced: use standalone Pi CLI"),
+  ).not.toBeInTheDocument();
 });

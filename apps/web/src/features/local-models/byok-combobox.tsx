@@ -35,6 +35,7 @@ function matchesOption(option: ByokComboboxOption, query: string): boolean {
 }
 
 function ByokComboboxMenu({
+  emptyHint,
   focusOptionOnOpen,
   heading,
   id,
@@ -45,6 +46,7 @@ function ByokComboboxMenu({
   triggerRef,
   value,
 }: {
+  emptyHint?: string;
   focusOptionOnOpen: RefObject<boolean>;
   heading?: string;
   id: string;
@@ -109,7 +111,7 @@ function ByokComboboxMenu({
       onMouseDown={(event) => event.preventDefault()}
       popover={supportsPopover ? "manual" : undefined}
       ref={popupRef}
-      role="listbox"
+      role={options.length > 0 ? "listbox" : undefined}
       style={style}
     >
       {heading ? (
@@ -117,31 +119,37 @@ function ByokComboboxMenu({
           {heading}
         </p>
       ) : null}
-      {options.map((option) => (
-        <DropdownOption
-          aria-label={
-            option.detail
-              ? `${option.value || "-"} ${option.detail}`
-              : option.value || "-"
-          }
-          aria-selected={option.value === value}
-          className="rounded-lg px-2.5 py-2"
-          key={option.value}
-          labelClassName="w-full max-w-none!"
-          onClick={() => onChoose(option.value)}
-          role="option"
-          tabIndex={-1}
-        >
-          <span className="block truncate font-mono text-[13px] leading-snug">
-            {option.value || "-"}
-          </span>
-          {option.detail ? (
-            <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
-              {option.detail}
+      {options.length === 0 && emptyHint ? (
+        <p className="px-2.5 py-2 text-xs text-muted-foreground" role="status">
+          {emptyHint}
+        </p>
+      ) : (
+        options.map((option) => (
+          <DropdownOption
+            aria-label={
+              option.detail
+                ? `${option.value || "-"} ${option.detail}`
+                : option.value || "-"
+            }
+            aria-selected={option.value === value}
+            className="rounded-lg px-2.5 py-2"
+            key={option.value}
+            labelClassName="w-full max-w-none!"
+            onClick={() => onChoose(option.value)}
+            role="option"
+            tabIndex={-1}
+          >
+            <span className="block truncate font-mono text-[13px] leading-snug">
+              {option.value || "-"}
             </span>
-          ) : null}
-        </DropdownOption>
-      ))}
+            {option.detail ? (
+              <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
+                {option.detail}
+              </span>
+            ) : null}
+          </DropdownOption>
+        ))
+      )}
     </DropdownOptions>,
     portalRoot,
   );
@@ -156,6 +164,7 @@ export function ByokCombobox({
   "aria-invalid": ariaInvalid,
   className,
   disabled,
+  emptyHint,
   filled = false,
   heading,
   id,
@@ -174,6 +183,8 @@ export function ByokCombobox({
   "aria-invalid"?: boolean;
   className?: string;
   disabled: boolean;
+  /** Shown inside the dropdown when opened before any models are fetched. */
+  emptyHint?: string;
   /** The value is a default Linger filled in, shown in grey. */
   filled?: boolean;
   heading?: string;
@@ -203,7 +214,9 @@ export function ByokCombobox({
     return options.filter((option) => matchesOption(option, query));
   }, [filtering, options, value]);
 
-  const showMenu = open && visibleOptions.length > 0;
+  const hasDropdown = options.length > 0 || Boolean(emptyHint);
+  const showEmptyHint = open && options.length === 0 && Boolean(emptyHint);
+  const showMenu = open && (visibleOptions.length > 0 || showEmptyHint);
 
   function closeMenu(focusInput = false) {
     setFiltering(false);
@@ -225,7 +238,7 @@ export function ByokCombobox({
         const portal = document.getElementById(menuId);
         portal?.querySelector<HTMLElement>('[role="option"]')?.focus();
         focusOptionOnOpen.current = false;
-      } else if (options.length > 0) {
+      } else if (hasDropdown) {
         setFiltering(false);
         onOpenChange(true);
       }
@@ -287,27 +300,30 @@ export function ByokCombobox({
         style={inputStyle}
         value={value}
       />
-      <button
-        aria-label={t(m.byokShowSuggestions, { label })}
-        className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-        disabled={disabled}
-        onClick={() => {
-          setFiltering(false);
-          onOpenChange(!open);
-          inputRef.current?.focus();
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        tabIndex={-1}
-        type="button"
-      >
-        <Icon
-          className={cn("transition-transform", showMenu && "rotate-180")}
-          icon={ArrowDown01Icon}
-          size={15}
-        />
-      </button>
+      {hasDropdown ? (
+        <button
+          aria-label={t(m.byokShowSuggestions, { label })}
+          className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+          disabled={disabled}
+          onClick={() => {
+            setFiltering(false);
+            onOpenChange(!open);
+            inputRef.current?.focus();
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
+        >
+          <Icon
+            className={cn("transition-transform", showMenu && "rotate-180")}
+            icon={ArrowDown01Icon}
+            size={15}
+          />
+        </button>
+      ) : null}
       {showMenu ? (
         <ByokComboboxMenu
+          emptyHint={showEmptyHint ? emptyHint : undefined}
           focusOptionOnOpen={focusOptionOnOpen}
           heading={heading}
           id={menuId}

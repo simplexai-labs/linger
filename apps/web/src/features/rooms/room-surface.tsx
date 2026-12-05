@@ -879,6 +879,7 @@ function RoomHeader({
           <Suspense fallback={null}>
             <LazyAnotherMeBackgroundFailureBanner
               client={client}
+              computerId={directAgent?.runtime.placement?.computer_id}
               roomId={roomId}
               runtimeType={directAgent?.runtime.placement?.runtime_type}
               tenantId={tenantId}

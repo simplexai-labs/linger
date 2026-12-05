@@ -40,7 +40,6 @@ export const agentInfoMessages = defineMessages("agentInfo", {
   runsOnLocalOnline: "Local · {computer} · Online",
   runsOnLocalOffline: "Local · {computer} · Offline",
   localComputer: "Local Computer",
-  modelWithEffort: "{model} · {effort}",
   runtimeDetails: "Runtime details",
   runtimeStatus: "<term>Status:</term> <value>{status}</value>",
   runtimeVersion: "<term>Version:</term> <value>{version}</value>",

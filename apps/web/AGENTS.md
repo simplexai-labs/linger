@@ -37,8 +37,9 @@ build:assets` to check the initial JS budget.
   manual model ID entry even when endpoints list models, and disabling BYOK
   edits while offline). BYOK addresses requests as base URL + path + endpoint
   and sends the format the address's ending names (else the Runtime's own);
-  it lists models only on request and shows a Test result as a floating
-  message, with the Computer's own message for endpoint refusals; switch
+  it lists models only on request (with quick-fill provider presets and a
+  detected protocol badge) and shows a Test result inline below the form, with
+  the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint
   refusals. A switch
@@ -314,7 +315,8 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
 - The Another Me Chat shows a collapsed header alert icon while TeamHub's
   Another Me carries `background_failure` (three or more failed background
   model calls in a row), revealing the explanation (naming the configured
-  runtime when known), a link to Settings › Computers, and a dismiss action on
+  runtime when known), a link to Settings › Models (for Pi runtime failures
+  while the Computer is online) or Settings › Computers, and a dismiss action on
   hover, focus, or click. Its dismissal persists in `sessionStorage` per Room for
   the active reason code (cleared on sign-out or when a new session starts) and
   reappears if the reason changes or if TeamHub clears the streak (observed by

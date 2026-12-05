@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 
 export interface HeaderAlertNoticeAction {
   readonly label: string;
+  readonly state?: unknown;
   readonly to: string;
 }
 
@@ -151,6 +152,7 @@ export function HeaderAlertNotice({
                 <Link
                   className="mt-1 inline-block font-medium text-app-link underline-offset-2 hover:underline"
                   onClick={close}
+                  state={action.state}
                   to={action.to}
                 >
                   {action.label}

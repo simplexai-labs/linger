@@ -1,3 +1,4 @@
+import { Suspense, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -15,6 +16,7 @@ import {
 } from "@/test/teamhub-test-runtime";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { AgentProfileContent } from "./actor-profile";
 import { AgentInfoContent } from "./agent-info-content";
 
 async function setup(
@@ -22,6 +24,7 @@ async function setup(
     runtime?: ReturnType<typeof createTestTeamHubRuntime>;
     agentName?: string;
     roomId?: string;
+    runtimeDetails?: ReactNode;
     onSaveName?: (name: string) => Promise<unknown>;
     onEditIdentity?: () => void;
   } = {},
@@ -30,6 +33,7 @@ async function setup(
     runtime = createTestTeamHubRuntime(),
     agentName = "Codex",
     roomId,
+    runtimeDetails,
     onSaveName,
     onEditIdentity,
   } = options;
@@ -58,6 +62,7 @@ async function setup(
             }}
             details={<p>Read-only Agent details</p>}
             roomId={roomId}
+            runtimeDetails={runtimeDetails}
           />
         </MemoryRouter>
       </TeamHubRuntimeProvider>
@@ -89,6 +94,135 @@ describe("Agent Info", () => {
     expect(tabs.getAllByRole("tab")[0]).not.toHaveClass("flex-1");
   });
 
+  it("renders runtime details visibly at the top of the Details tab above instructions", async () => {
+    await setup({
+      runtimeDetails: (
+        <section aria-label="Runtime configuration">
+          <button type="button">Runtime</button>
+        </section>
+      ),
+    });
+    const runtimeSection = await screen.findByRole("region", {
+      name: "Runtime configuration",
+    });
+    const detailsText = screen.getByText("Read-only Agent details");
+    expect(runtimeSection).toBeVisible();
+    expect(
+      runtimeSection.compareDocumentPosition(detailsText) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Connectors" }));
+    expect(await screen.findByRole("region", { name: "Gmail" })).toBeVisible();
+    expect(runtimeSection).not.toBeVisible();
+  });
+
+  it("shows visible interactive runtime details for owners and read-only details for non-owners", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const codexAgent = runtime.seed.tenantAgents.find(
+      (item) => item.actor.display_name === "Codex",
+    )!;
+    codexAgent.runtime = {
+      model: "openai/gpt-5.4",
+      reasoning_effort: "high",
+      placement: {
+        computer_id: runtime.seed.localComputers[0]!.computer_id,
+        runtime_type: "pi",
+        type: "local",
+      },
+    };
+    codexAgent.local_runtime_status = {
+      computer_id: runtime.seed.localComputers[0]!.computer_id,
+      computer_status: "online",
+      display_name: "Studio Mac",
+      runtime_type: "pi",
+      status: "ready",
+      version: "1.6.0",
+    };
+    const otherAgent = runtime.seed.tenantAgents.find(
+      (item) => item.actor.display_name === "Lev8 GTM",
+    )!;
+    otherAgent.runtime = {
+      model: "claude-sonnet-4-6",
+      reasoning_effort: "medium",
+      placement: {
+        computer_id: "computer-maya",
+        runtime_type: "claude",
+        type: "local",
+      },
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <Suspense fallback={<p>Loading</p>}>
+              <AgentProfileContent
+                actor={codexAgent.actor}
+                tenantId="tenant-northstar"
+              />
+            </Suspense>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const runtimeRegion = await screen.findByRole("region", {
+      name: "Runtime configuration",
+    });
+    expect(runtimeRegion).toBeVisible();
+    expect(within(runtimeRegion).getByText("Runs on")).toBeVisible();
+    expect(
+      within(runtimeRegion).getByText("Local · Studio Mac · Online"),
+    ).toBeVisible();
+    expect(within(runtimeRegion).getByText("Pi")).toBeVisible();
+    expect(within(runtimeRegion).getByText("Reasoning")).toBeVisible();
+    expect(within(runtimeRegion).getByText("High")).toBeVisible();
+
+    fireEvent.click(
+      within(runtimeRegion).getByRole("button", { name: "Edit" }),
+    );
+    const runtimeDialog = await screen.findByRole("dialog", {
+      name: "Runtime settings",
+    });
+    expect(runtimeDialog).toBeVisible();
+    await waitFor(() => {
+      expect(
+        within(runtimeDialog).getByRole("combobox", { name: "Agent computer" }),
+      ).toBeEnabled();
+      expect(
+        within(runtimeDialog).getByRole("combobox", { name: "Agent runtime" }),
+      ).toBeEnabled();
+    });
+
+    // Non-owner views another member's Agent read-only with no edit triggers.
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <Suspense fallback={<p>Loading</p>}>
+              <AgentProfileContent
+                actor={otherAgent.actor}
+                tenantId="tenant-northstar"
+              />
+            </Suspense>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const readonlyRegion = await screen.findByRole("region", {
+      name: "Runtime configuration",
+    });
+    expect(readonlyRegion).toBeVisible();
+    expect(within(readonlyRegion).getByText("Claude Code")).toBeVisible();
+    expect(within(readonlyRegion).getByText("Medium")).toBeVisible();
+    expect(within(readonlyRegion).queryByRole("button")).toBeNull();
+  });
+
   it("shows Connectors directly without a collapsible section", async () => {
     await setup();
     expect(await screen.findByText("Online")).toBeVisible();
@@ -96,7 +230,6 @@ describe("Agent Info", () => {
     expect(await screen.findByRole("region", { name: "Gmail" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Runtime" })).toBeNull();
   });
 
   it("explains routines are per Room when opened outside a Room", async () => {

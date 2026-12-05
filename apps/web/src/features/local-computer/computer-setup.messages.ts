@@ -85,17 +85,18 @@ export const computerSetupMessages = defineMessages("computerSetup", {
     "Pi on {computer} couldn't authenticate with its configured model source. Check your BYOK API key or switch to a local model in <link>Settings › Models</link>.",
   piStandaloneCliToggle: "Using the standalone Pi CLI instead?",
   desktopConnectIntro:
-    "Connect this computer to run Agents with the Codex or Claude Code installed on it.",
+    "Connect this computer to run Agents with Local Models, Pi, Codex, or Claude Code.",
   connecting: "Connecting…",
   connectThisComputer: "Connect this computer",
-  lookingForApps: "Looking for Codex and Claude Code on this computer…",
+  lookingForApps:
+    "Looking for local models, Pi, Codex, and Claude Code on this computer…",
   desktopAuthFailed:
-    "This computer's sign-in expired. Choose Reconnect This Computer in the Linger menu bar menu.",
+    "This computer's sign-in expired. Choose Reconnect This Computer in the Linger menu.",
   desktopIdentityConflict:
-    "This computer is already registered under another Computer entry. Choose Reconnect This Computer in the Linger menu bar menu.",
+    "This computer is already registered under another Computer entry. Choose Reconnect This Computer in the Linger menu.",
   desktopUpgradeRequired: "Update the Linger app to connect this computer.",
   desktopDisconnected:
     "The Linger background service is not running. Quit and reopen the app.",
   desktopRuntimeCrashed:
-    "Codex and Claude Code could not be checked because the local runtime stopped. Linger is restarting it.",
+    "Local models, Pi, Codex, and Claude Code could not be checked because the local runtime stopped. Linger is restarting it.",
 });

@@ -1296,7 +1296,9 @@ describe("quick Local Agent creation", () => {
       );
       expect(enroll).toHaveBeenCalledOnce();
       expect(
-        await screen.findByText(/Looking for Codex and Claude Code/),
+        await screen.findByText(
+          /Looking for local models, Pi, Codex, and Claude Code/,
+        ),
       ).toBeVisible();
       expect(
         screen.queryByRole("region", { name: "Connect a Local Computer" }),
@@ -1322,7 +1324,9 @@ describe("quick Local Agent creation", () => {
 
         expect(await screen.findByRole("alert")).toHaveTextContent(message);
         expect(
-          screen.queryByText(/Looking for Codex and Claude Code/),
+          screen.queryByText(
+            /Looking for local models, Pi, Codex, and Claude Code/,
+          ),
         ).not.toBeInTheDocument();
       },
     );

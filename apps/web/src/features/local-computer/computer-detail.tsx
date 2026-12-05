@@ -22,11 +22,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router";
+import { Link, useInRouterContext, useLocation } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { buildSettingsReturnState } from "@/features/settings/settings-return-to";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
@@ -232,24 +233,10 @@ export function ComputerDetail({
       {localModelsHref ? (
         <Section title={t(computersMessages.systemSection)}>
           <div className="overflow-hidden rounded-2xl bg-card shadow-outline">
-            <Link
-              className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
-              to={localModelsHref}
-            >
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {t(computersMessages.manageLocalModels)}
-                </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                  {t(computersMessages.manageLocalModelsHint)}
-                </span>
-              </span>
-              <Icon
-                className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
-                icon={ArrowRight01Icon}
-                size={15}
-              />
-            </Link>
+            <LocalModelsReturnLink
+              computerName={computer.display_name}
+              href={localModelsHref}
+            />
             {isThisComputer ? (
               <DesktopPreventSleep
                 renderGroup={(content) => (
@@ -315,11 +302,12 @@ export function ComputerDetail({
       </div>
 
       {setup ? (
-        <AppSetupDialog
+        <ComputerAppSetupModal
           app={setup.app}
           choosable={setup.choosable}
           computer={computer}
           key={`${setup.app}-${setup.choosable}`}
+          localModelsHref={localModelsHref}
           onClose={() => setSetup(null)}
         />
       ) : null}
@@ -356,6 +344,101 @@ export function ComputerDetail({
         </ModalDialog>
       ) : null}
     </div>
+  );
+}
+
+function LocalModelsReturnLink({
+  computerName,
+  href,
+}: {
+  computerName: string;
+  href: string;
+}) {
+  const t = useT();
+  const location = useLocation();
+  const returnState = buildSettingsReturnState(location, computerName);
+  return (
+    <Link
+      className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+      state={returnState}
+      to={href}
+    >
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate text-sm font-medium text-foreground">
+          {t(computersMessages.manageLocalModels)}
+        </span>
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+          {t(computersMessages.manageLocalModelsHint)}
+        </span>
+      </span>
+      <Icon
+        className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+        icon={ArrowRight01Icon}
+        size={15}
+      />
+    </Link>
+  );
+}
+
+function ComputerAppSetupModal({
+  app,
+  choosable,
+  computer,
+  localModelsHref,
+  onClose,
+}: {
+  app: TeamHubLocalRuntimeType;
+  choosable: boolean;
+  computer: LocalComputer;
+  localModelsHref?: string;
+  onClose: () => void;
+}) {
+  const inRouter = useInRouterContext();
+  if (inRouter && localModelsHref) {
+    return (
+      <RouterAwareAppSetupDialog
+        app={app}
+        choosable={choosable}
+        computer={computer}
+        localModelsHref={localModelsHref}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <AppSetupDialog
+      app={app}
+      choosable={choosable}
+      computer={computer}
+      onClose={onClose}
+    />
+  );
+}
+
+function RouterAwareAppSetupDialog({
+  app,
+  choosable,
+  computer,
+  localModelsHref,
+  onClose,
+}: {
+  app: TeamHubLocalRuntimeType;
+  choosable: boolean;
+  computer: LocalComputer;
+  localModelsHref: string;
+  onClose: () => void;
+}) {
+  const location = useLocation();
+  const returnState = buildSettingsReturnState(location, computer.display_name);
+  return (
+    <AppSetupDialog
+      app={app}
+      choosable={choosable}
+      computer={computer}
+      localModelsHref={localModelsHref}
+      modelsLinkState={returnState}
+      onClose={onClose}
+    />
   );
 }
 

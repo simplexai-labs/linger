@@ -12,6 +12,7 @@ import {
   CpuIcon,
   Delete02Icon,
   ServerStack01Icon,
+  SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import {
   lazy,
@@ -24,6 +25,10 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import {
+  SettingsGroup,
+  SettingsGroupAction,
+} from "@/components/ui/settings-group";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -34,6 +39,7 @@ import type {
   TeamHubTenantAgentAvailabilitySnapshot,
   TeamHubTenantAgentUpdateInput,
 } from "@/features/teamhub/teamhub-types";
+import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale, translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
@@ -709,15 +715,70 @@ function PanelAgentRuntimeDetails({
     t(agentInfoMessages.localComputer);
   const status = localRuntime?.computer_status ?? "unknown";
   const effort = reasoning ? reasoningEffortLabel(reasoning, t) : undefined;
+  const statusDotTone =
+    status === "online"
+      ? "online"
+      : status === "offline"
+        ? "offline"
+        : undefined;
+
+  const footer =
+    localRuntime || busy ? (
+      <div className="space-y-1.5">
+        {localRuntime ? (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none transition-colors hover:text-foreground">
+              {t(agentInfoMessages.runtimeDetails)}
+            </summary>
+            <dl className="mt-1.5 space-y-1">
+              <div>
+                <RichMessage
+                  message={agentInfoMessages.runtimeStatus}
+                  tags={runtimeDetailTags}
+                  values={{ status: localRuntime.status }}
+                />
+              </div>
+              {localRuntime.version ? (
+                <div>
+                  <RichMessage
+                    message={agentInfoMessages.runtimeVersion}
+                    tags={runtimeDetailTags}
+                    values={{ version: localRuntime.version }}
+                  />
+                </div>
+              ) : null}
+            </dl>
+          </details>
+        ) : null}
+        {busy ? (
+          <p className="text-xs text-muted-foreground">
+            {t(agentInfoMessages.runtimeBusy)}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
+
   return (
-    <section
-      className="mx-4 mt-4 space-y-3"
-      aria-label={t(agentInfoMessages.runtimeConfiguration)}
+    <SettingsGroup
+      action={
+        canEdit ? (
+          <SettingsGroupAction
+            onClick={() => onEdit("runtime")}
+            title={t(agentRuntimeMessages.title)}
+          >
+            {t(commonMessages.edit)}
+          </SettingsGroupAction>
+        ) : null
+      }
+      ariaLabel={t(agentInfoMessages.runtimeConfiguration)}
+      footer={footer}
+      label={t(agentInfoMessages.runtimeConfiguration)}
     >
-      <div className="overflow-hidden rounded-xl border border-app-border">
+      <div className="divide-y divide-border/60">
         <InfoRow
-          icon={<Icon icon={ServerStack01Icon} size={16} />}
+          icon={<Icon icon={ServerStack01Icon} size={15} />}
           label={t(agentInfoMessages.runsOn)}
+          statusDot={statusDotTone}
           value={t(
             status === "online"
               ? agentInfoMessages.runsOnLocalOnline
@@ -730,60 +791,30 @@ function PanelAgentRuntimeDetails({
           onClick={canEdit ? () => onEdit("computer") : undefined}
         />
         <InfoRow
-          icon={<Icon icon={CpuIcon} size={16} />}
+          icon={<Icon icon={CpuIcon} size={15} />}
           label={t(agentRuntimeMessages.runtime)}
           value={name}
           chevron={canEdit}
           onClick={canEdit ? () => onEdit("runtime") : undefined}
         />
-        {/* The model dialog also sets its reasoning effort, so one row
-            names both. */}
         <InfoRow
-          icon={<Icon icon={AiBrain01Icon} size={16} />}
+          icon={<Icon icon={AiBrain01Icon} size={15} />}
           label={t(agentRuntimeMessages.model)}
-          value={
-            modelLabel && effort
-              ? t(agentInfoMessages.modelWithEffort, {
-                  model: modelLabel,
-                  effort,
-                })
-              : modelLabel || effort
-          }
+          value={modelLabel}
           chevron={canEdit}
           onClick={canEdit ? () => onEdit("model") : undefined}
         />
+        {effort ? (
+          <InfoRow
+            icon={<Icon icon={SlidersHorizontalIcon} size={15} />}
+            label={t(agentRuntimeMessages.reasoning)}
+            value={effort}
+            chevron={canEdit}
+            onClick={canEdit ? () => onEdit("model") : undefined}
+          />
+        ) : null}
       </div>
-      {localRuntime ? (
-        <details className="px-1 text-xs text-app-muted">
-          <summary className="cursor-pointer">
-            {t(agentInfoMessages.runtimeDetails)}
-          </summary>
-          <dl className="mt-2 space-y-1">
-            <div>
-              <RichMessage
-                message={agentInfoMessages.runtimeStatus}
-                tags={runtimeDetailTags}
-                values={{ status: localRuntime.status }}
-              />
-            </div>
-            {localRuntime.version ? (
-              <div>
-                <RichMessage
-                  message={agentInfoMessages.runtimeVersion}
-                  tags={runtimeDetailTags}
-                  values={{ version: localRuntime.version }}
-                />
-              </div>
-            ) : null}
-          </dl>
-        </details>
-      ) : null}
-      {busy ? (
-        <p className="px-1 text-xs text-app-muted">
-          {t(agentInfoMessages.runtimeBusy)}
-        </p>
-      ) : null}
-    </section>
+    </SettingsGroup>
   );
 }
 
@@ -833,45 +864,61 @@ function InfoRow({
   icon,
   label,
   onClick,
+  statusDot,
   value,
 }: {
   chevron?: boolean;
   icon: ReactNode;
   label: string;
   onClick?: () => void;
+  statusDot?: "online" | "offline";
   value?: string;
 }) {
   const body = (
     <>
-      <span className="flex min-w-0 flex-1 items-start gap-3">
-        <span className="mt-0.5 shrink-0 text-app-muted">{icon}</span>
-        <span className="min-w-0">
-          <span className="block text-xs font-medium text-app-ink">
-            {label}
-          </span>
+      <span className="flex min-w-0 flex-1 items-start gap-2.5">
+        <span
+          aria-hidden="true"
+          className="mt-0.5 flex w-5 shrink-0 items-center justify-center text-muted-foreground"
+        >
+          {icon}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-xs text-muted-foreground">{label}</span>
           {value ? (
-            <span className="mt-0.5 line-clamp-2 break-words text-xs text-app-muted">
-              {value}
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+              {statusDot ? (
+                <span
+                  aria-hidden="true"
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    statusDot === "online"
+                      ? "bg-app-success"
+                      : "bg-muted-foreground/45"
+                  }`}
+                />
+              ) : null}
+              <span className="min-w-0 line-clamp-2 break-words text-[13px] font-medium leading-[18px] text-foreground">
+                {value}
+              </span>
             </span>
           ) : null}
         </span>
       </span>
       {chevron ? (
         <Icon
-          className="shrink-0 text-app-muted"
+          className="shrink-0 text-muted-foreground/70"
           icon={ArrowRight01Icon}
-          size={16}
+          size={14}
         />
       ) : null}
     </>
   );
   const className =
-    "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left";
+    "flex min-h-11 w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left";
   if (onClick) {
     return (
       <button
-        aria-label={label}
-        className={`${className} transition-colors duration-150 hover:bg-accent/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus`}
+        className={`${className} transition-colors duration-150 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none`}
         onClick={onClick}
         type="button"
       >

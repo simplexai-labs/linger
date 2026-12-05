@@ -1,17 +1,21 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
+import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { anotherMeQueryOptions } from "@/features/rooms/room-queries";
+import { buildSettingsReturnState } from "@/features/settings/settings-return-to";
+import { settingsMessages } from "@/features/settings/settings.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
 } from "@/features/teamhub/teamhub-types";
+import type { Message } from "@/i18n/messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
@@ -36,6 +40,11 @@ import { DesktopComputerSetup } from "./desktop-computer-setup";
 import { localComputersQueryOptions } from "./local-computer-queries";
 import { LocalRuntimeAuthenticationGuidance } from "./local-runtime-authentication-guidance";
 import { LocalRuntimeInstallGuidance } from "./local-runtime-install-guidance";
+import {
+  classifyPiLocalModelsState,
+  piAuthRequiredStatusMessage,
+  PiRuntimeSetupGuidance,
+} from "./pi-runtime-setup-guidance";
 import { ServerConnection } from "./server-connection";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
@@ -249,6 +258,8 @@ function AppSetup({
   tenantId: string;
 }) {
   const t = useT();
+  const location = useLocation();
+  const { client } = useTeamHubRuntime();
   const apps = appOrder.filter((app) => appSupported(computer, app));
   const missing = apps.filter(
     (app) => appStatus(computer, app) === "not_installed",
@@ -259,25 +270,74 @@ function AppSetup({
   const signIn = apps.filter(
     (app) => appStatus(computer, app) === "authentication_required",
   );
+  const piNeedsAuth = signIn.includes("pi");
+  const localModels = useQuery({
+    ...localModelsQueryOptions(client, tenantId, computer.computer_id),
+    enabled: piNeedsAuth,
+  });
+  const rawPiState = classifyPiLocalModelsState(localModels.data);
+  const piModelsState =
+    !localModels.isLoading &&
+    (rawPiState.kind === "unknown" || rawPiState.kind === "unavailable")
+      ? ({ kind: "no_local_model" } as const)
+      : rawPiState;
+  const modelsHref = `/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(computer.computer_id)}`;
+  const returnState = buildSettingsReturnState(
+    location,
+    t(settingsMessages.returnLabelSetup),
+  );
+  const modelsLink = (text: string) => (
+    <Link
+      className="font-medium text-foreground underline underline-offset-2"
+      state={returnState}
+      to={modelsHref}
+    >
+      {text}
+    </Link>
+  );
+
   return (
     <div className="mt-2 space-y-3">
       <p className="text-xs text-muted-foreground">
         {t(computersMessages.aiAppsHint)}
       </p>
       <ul className="rounded-lg border border-border">
-        {apps.map((app) => (
-          <AppRow app={app} key={app} status={appStatus(computer, app)} />
-        ))}
+        {apps.map((app) => {
+          const status = appStatus(computer, app);
+          return (
+            <AppRow
+              app={app}
+              key={app}
+              status={status}
+              statusMessage={
+                app === "pi" && status === "authentication_required"
+                  ? piAuthRequiredStatusMessage(piModelsState)
+                  : undefined
+              }
+            />
+          );
+        })}
       </ul>
-      {signIn.map((app) => (
-        <div className="text-xs" key={app} role="status">
-          <LocalRuntimeAuthenticationGuidance
+      {signIn.map((app) =>
+        app === "pi" ? (
+          <PiRuntimeSetupGuidance
             computer={computer}
             computerName={computer.display_name}
-            runtimeType={app}
+            isLoadingModels={localModels.isLoading}
+            key={app}
+            modelsLink={modelsLink}
+            state={piModelsState}
           />
-        </div>
-      ))}
+        ) : (
+          <div className="text-xs" key={app} role="status">
+            <LocalRuntimeAuthenticationGuidance
+              computer={computer}
+              computerName={computer.display_name}
+              runtimeType={app}
+            />
+          </div>
+        ),
+      )}
       {signIn.length === 0 ? (
         <>
           <LocalRuntimeInstallGuidance
@@ -293,22 +353,15 @@ function AppSetup({
           />
         </>
       ) : null}
-      <p className="text-xs text-muted-foreground">
-        <RichMessage
-          message={computersMessages.orRunLocalModel}
-          tags={{
-            link: (text) => (
-              <Link
-                className="text-foreground underline underline-offset-2"
-                to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(computer.computer_id)}`}
-              >
-                {text}
-              </Link>
-            ),
-          }}
-          values={{ computer: computer.display_name }}
-        />
-      </p>
+      {piNeedsAuth ? null : (
+        <p className="text-xs text-muted-foreground">
+          <RichMessage
+            message={computersMessages.orRunLocalModel}
+            tags={{ link: modelsLink }}
+            values={{ computer: computer.display_name }}
+          />
+        </p>
+      )}
       <p
         className="flex items-center gap-1.5 text-xs text-muted-foreground"
         role="status"
@@ -325,9 +378,11 @@ function AppSetup({
 function AppRow({
   app,
   status,
+  statusMessage,
 }: {
   app: TeamHubLocalRuntimeType;
   status: RuntimeStatus;
+  statusMessage?: Message<string>;
 }) {
   const t = useT();
   return (
@@ -343,7 +398,7 @@ function AppRow({
               : "text-muted-foreground",
         )}
       >
-        {t(runtimeStatusLabels[status])}
+        {t(statusMessage ?? runtimeStatusLabels[status])}
       </span>
     </li>
   );

@@ -18,4 +18,8 @@ export const settingsMessages = defineMessages("settings", {
     "That language could not be loaded. Check your connection and try again.",
   saveDiagnostics: "Save diagnostics…",
   saveDiagnosticsFailed: "Diagnostics could not be saved. Try again.",
+  backToContext: "Back to {context}",
+  openModelSettings: "Open model settings",
+  returnLabelChat: "chat",
+  returnLabelSetup: "setup",
 });
