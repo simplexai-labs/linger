@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -55,10 +60,17 @@ import {
   foldersInUse,
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
-import { isValidSemver } from "@linger/local-installation/localmodels-active";
+import {
+  effectiveLingerAppVersion,
+  isValidSemver,
+  localmodelsToolsRoot,
+  resolveEffectiveToolSource,
+} from "@linger/local-installation/localmodels-active";
 import {
   bundledToolArchivePath,
+  configuredDevTool,
   ensureLocalmodelsTool,
+  pinnedToolSource,
   readPublishedTool,
 } from "@linger/local-installation/localmodels-tool";
 import {
@@ -110,7 +122,7 @@ import {
   TEAMHUB_BINARY_DIRECTORY,
   teamhubBinaryStampsFile,
 } from "@linger/local-installation/teamhub-binaries";
-import { redact } from "@linger/local-installation/redaction";
+import { redactWithUrlStrip } from "@linger/local-installation/redaction";
 import {
   windowsPrivateLocation,
   windowsPrivateRefusal,
@@ -587,6 +599,13 @@ export interface LocalServerOptions {
   // services resume (used by V2 ReleaseOrchestrator to complete interrupted
   // pre-commit upgrade rollback before LocalServer boots services).
   readonly beforeResume?: () => Promise<void>;
+  // Backoff delays (ms) for bounded background retries when `--resume`
+  // starts services cleanly but fails to refresh runtime or localmodels kit
+  // paths; RUNTIME_REFRESH_RETRY_DELAYS_MS by default.
+  readonly runtimeRefreshRetryDelaysMs?: readonly number[];
+  // Optional Ed25519 public keys for verifying signed active.json kit records;
+  // production pinned keys by default.
+  readonly kitPublicKeys?: Readonly<Record<string, KeyObject | string>>;
 }
 
 // The starter Room the server makes for a new owner, with their Agents.
@@ -627,6 +646,11 @@ const UNREACHABLE_PROBE_TIMEOUT_MS = 5_000;
 // A server that keeps going away is resumed at most this often on its own;
 // Retry is never held back.
 const RECOVERY_INTERVAL_MS = 60_000;
+// Bounded backoff delays for retrying a failed runtime or localmodels kit
+// refresh after `--resume` succeeded in starting services.
+const RUNTIME_REFRESH_RETRY_DELAYS_MS: readonly number[] = [
+  30_000, 120_000, 300_000,
+];
 
 // Short initial polling interval while fast setup steps settle, before
 // relaxing back to the caller's steady-state interval.
@@ -757,6 +781,9 @@ export class LocalServerModule implements Module {
   #node: Promise<string> | undefined;
   #abort = new AbortController();
   #reconcileAbort: AbortController | undefined;
+  #reconcileHasPendingRuntimeRefresh = false;
+  #runtimeRefreshRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  #runtimeRefreshNeededAfterSuspend = false;
   #inspectAbort: AbortController | undefined;
   #pruning: Promise<void> = Promise.resolve();
   #preStagedSources = new Map<string, PreStagedSourceState>();
@@ -940,6 +967,7 @@ export class LocalServerModule implements Module {
     });
     this.#offServerChanged = ctx.bus.on("server.changed", (serverUrl) => {
       if (this.#origin && sameOrigin(this.#origin, serverUrl)) return;
+      this.#runtimeRefreshNeededAfterSuspend = false;
       this.#cancelBackgroundReconcile();
       this.#origin = undefined;
       if (ctx.config.get().localServer !== false)
@@ -973,6 +1001,7 @@ export class LocalServerModule implements Module {
     // ModuleHost's 5 s module timeout.
     this.#hadRunningInstallAtStop =
       this.#hadRunningInstallAtStop || this.#running !== undefined;
+    this.#runtimeRefreshNeededAfterSuspend = false;
     this.#cancelPrestage("stopped");
     this.#cancelBackgroundReconcile();
     this.#recoveryGraceAbort?.abort();
@@ -2723,6 +2752,7 @@ export class LocalServerModule implements Module {
     const status = this.status();
     if (!status.available)
       throw new Error("Running Linger on this computer is not supported here");
+    this.#runtimeRefreshNeededAfterSuspend = false;
     this.#cancelBackgroundReconcile();
     const installAbort = new AbortController();
     this.#installAbort = installAbort;
@@ -3303,6 +3333,12 @@ export class LocalServerModule implements Module {
   async suspendRecovery(reason = "release_transition"): Promise<() => void> {
     this.#recoverySuspendCount += 1;
     if (this.#recoverySuspendCount === 1) {
+      if (
+        this.#runtimeRefreshRetryTimer ||
+        this.#reconcileHasPendingRuntimeRefresh
+      ) {
+        this.#runtimeRefreshNeededAfterSuspend = true;
+      }
       this.#recoveryGraceAbort?.abort();
       this.#cancelBackgroundReconcile();
       this.#ctx?.log.info("local_server.recovery_suspended", { reason });
@@ -3311,6 +3347,12 @@ export class LocalServerModule implements Module {
       await this.#recoveryPromise.catch(() => undefined);
       // An already-in-flight resume could finish via fast-ready and spawn a
       // background reconcile right before settling; cancel it before yielding.
+      if (
+        this.#runtimeRefreshRetryTimer ||
+        this.#reconcileHasPendingRuntimeRefresh
+      ) {
+        this.#runtimeRefreshNeededAfterSuspend = true;
+      }
       this.#cancelBackgroundReconcile();
     }
     // Also wait boundedly for any in-flight startup/retry resume or aborted
@@ -3318,6 +3360,12 @@ export class LocalServerModule implements Module {
     // before the V2 transition invokes installer commands.
     await this.#waitForInFlightResume(SUSPEND_RESUME_WAIT_MS);
     if (this.#activeReconcile) {
+      if (
+        this.#runtimeRefreshRetryTimer ||
+        this.#reconcileHasPendingRuntimeRefresh
+      ) {
+        this.#runtimeRefreshNeededAfterSuspend = true;
+      }
       this.#cancelBackgroundReconcile();
       await this.#waitForInFlightResume(RESUME_ABORT_WAIT_MS);
     }
@@ -3329,6 +3377,15 @@ export class LocalServerModule implements Module {
       this.#recoverySuspendCount -= 1;
       if (this.#recoverySuspendCount === 0) {
         this.#ctx?.log.info("local_server.recovery_resumed", { reason });
+        if (
+          this.#runtimeRefreshNeededAfterSuspend &&
+          this.#phase === "ready" &&
+          !this.#abort.signal.aborted &&
+          !this.#beforeResumeBlocked
+        ) {
+          this.#runtimeRefreshNeededAfterSuspend = false;
+          this.#scheduleRuntimeRefreshRetry(1);
+        }
       }
     };
   }
@@ -3342,6 +3399,7 @@ export class LocalServerModule implements Module {
    */
   blockForManualRecovery(reason: string): void {
     this.#beforeResumeBlocked = true;
+    this.#runtimeRefreshNeededAfterSuspend = false;
     this.#recoveryGraceAbort?.abort();
     this.#cancelBackgroundReconcile();
     this.#set("failed", reason);
@@ -5387,8 +5445,111 @@ export class LocalServerModule implements Module {
   }
 
   #cancelBackgroundReconcile(): void {
+    if (this.#runtimeRefreshRetryTimer) {
+      clearTimeout(this.#runtimeRefreshRetryTimer);
+      this.#runtimeRefreshRetryTimer = undefined;
+    }
+    this.#reconcileHasPendingRuntimeRefresh = false;
     this.#reconcileAbort?.abort();
     this.#reconcileAbort = undefined;
+  }
+
+  #scheduleRuntimeRefreshRetry(attempt: number): void {
+    if (
+      this.#abort.signal.aborted ||
+      this.#phase !== "ready" ||
+      this.#beforeResumeBlocked
+    )
+      return;
+    const delays =
+      this.#options.runtimeRefreshRetryDelaysMs ??
+      RUNTIME_REFRESH_RETRY_DELAYS_MS;
+    if (attempt > delays.length) {
+      this.#ctx?.log.warn("local_server.runtime_refresh_retry_exhausted", {
+        attempts: delays.length,
+      });
+      return;
+    }
+    if (this.#recoverySuspendCount > 0) {
+      this.#runtimeRefreshNeededAfterSuspend = true;
+      return;
+    }
+    if (this.#runtimeRefreshRetryTimer) {
+      clearTimeout(this.#runtimeRefreshRetryTimer);
+      this.#runtimeRefreshRetryTimer = undefined;
+    }
+    const delayMs = Math.max(0, delays[attempt - 1]!);
+    this.#ctx?.log.info("local_server.runtime_refresh_retry_scheduled", {
+      attempt,
+      max_attempts: delays.length,
+      delay_ms: delayMs,
+    });
+    const timer = setTimeout(() => {
+      if (this.#runtimeRefreshRetryTimer === timer) {
+        this.#runtimeRefreshRetryTimer = undefined;
+      }
+      void this.#runRuntimeRefreshRetry(attempt);
+    }, delayMs);
+    timer.unref?.();
+    this.#runtimeRefreshRetryTimer = timer;
+  }
+
+  async #runRuntimeRefreshRetry(attempt: number): Promise<void> {
+    if (
+      this.#abort.signal.aborted ||
+      this.#phase !== "ready" ||
+      this.#resuming ||
+      this.#reconcileAbort ||
+      this.#beforeResumeBlocked
+    )
+      return;
+    if (this.#recoverySuspendCount > 0) {
+      this.#runtimeRefreshNeededAfterSuspend = true;
+      return;
+    }
+    const record = await this.#readRecord();
+    if (
+      !record ||
+      this.#abort.signal.aborted ||
+      this.#phase !== "ready" ||
+      this.#resuming ||
+      this.#reconcileAbort ||
+      this.#beforeResumeBlocked
+    )
+      return;
+    if (this.#recoverySuspendCount > 0) {
+      this.#runtimeRefreshNeededAfterSuspend = true;
+      return;
+    }
+    const config = this.#ctx?.config.get();
+    if (
+      !this.#origin ||
+      !sameOrigin(this.#origin, record.origin) ||
+      !config?.serverUrl ||
+      !sameOrigin(config.serverUrl, record.origin) ||
+      !config.computerId
+    )
+      return;
+    const reconcileAbort = new AbortController();
+    this.#reconcileAbort = reconcileAbort;
+    const reconcileSignal = AbortSignal.any([
+      this.#abort.signal,
+      reconcileAbort.signal,
+    ]);
+    const startedAt = Date.now();
+    const reconcileTask = this.#reconcileAfterFastReady(
+      record,
+      reconcileAbort,
+      reconcileSignal,
+      startedAt,
+      { retryAttempt: attempt },
+    ).finally(() => {
+      if (this.#activeReconcile === reconcileTask) {
+        this.#activeReconcile = undefined;
+      }
+    });
+    this.#activeReconcile = reconcileTask;
+    await reconcileTask;
   }
 
   async #reconcileAfterFastReady(
@@ -5396,8 +5557,13 @@ export class LocalServerModule implements Module {
     controller: AbortController,
     signal: AbortSignal,
     startedAt: number,
+    options?: { readonly retryAttempt?: number },
   ): Promise<void> {
     let stage = "ensure_node";
+    let nextRetryAttempt: number | undefined;
+    this.#reconcileHasPendingRuntimeRefresh = Boolean(
+      record.runtimeRefreshPending || options?.retryAttempt !== undefined,
+    );
     try {
       const serving = await this.#runResume(
         record,
@@ -5415,10 +5581,20 @@ export class LocalServerModule implements Module {
         record.origin;
       if (signal.aborted) return;
       if (!this.#origin || !sameOrigin(this.#origin, record.origin)) return;
-      if (origin !== record.origin) {
-        await this.#writeRecord({ ...record, origin });
+      const nextRecord = this.#withRuntimeRefreshPending(
+        { ...record, origin },
+        serving.runtimeRefreshPending,
+      );
+      if (
+        origin !== record.origin ||
+        Boolean(nextRecord.runtimeRefreshPending) !==
+          Boolean(record.runtimeRefreshPending)
+      ) {
+        await this.#writeRecord(nextRecord);
         if (signal.aborted) return;
         if (!this.#origin || !sameOrigin(this.#origin, record.origin)) return;
+      }
+      if (origin !== record.origin) {
         this.#ctx?.log.info("local_server.origin_moved", {
           from: record.origin,
           to: origin,
@@ -5431,7 +5607,13 @@ export class LocalServerModule implements Module {
       this.#ctx?.log.info("local_server.resume_succeeded", {
         total_ms: Date.now() - startedAt,
         background: true,
+        ...(options?.retryAttempt !== undefined
+          ? { runtime_refresh_attempt: options.retryAttempt }
+          : {}),
       });
+      if (serving.runtimeRefreshPending) {
+        nextRetryAttempt = (options?.retryAttempt ?? 0) + 1;
+      }
     } catch (error) {
       if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -5439,9 +5621,21 @@ export class LocalServerModule implements Module {
         stage,
         total_ms: Date.now() - startedAt,
         error: this.#formatResumeError(message),
+        ...(options?.retryAttempt !== undefined
+          ? { runtime_refresh_attempt: options.retryAttempt }
+          : {}),
       });
+      if (record.runtimeRefreshPending) {
+        nextRetryAttempt = (options?.retryAttempt ?? 0) + 1;
+      }
     } finally {
-      if (this.#reconcileAbort === controller) this.#reconcileAbort = undefined;
+      if (this.#reconcileAbort === controller) {
+        this.#reconcileAbort = undefined;
+        this.#reconcileHasPendingRuntimeRefresh = false;
+      }
+      if (nextRetryAttempt !== undefined) {
+        this.#scheduleRuntimeRefreshRetry(nextRetryAttempt);
+      }
     }
   }
 
@@ -5460,13 +5654,20 @@ export class LocalServerModule implements Module {
 
   async #resumeInner(record: LocalRecord, signal: AbortSignal): Promise<void> {
     const retryingFromFailed = this.#phase === "failed";
+    this.#runtimeRefreshNeededAfterSuspend = false;
     this.#cancelBackgroundReconcile();
     let currentRecord = record;
     this.#origin = record.origin;
     this.#resuming = true;
+    let scheduleRuntimeRefreshRetry = false;
     const startedAt = Date.now();
     let stage = "fast_ready_check";
-    this.#ctx?.log.info("local_server.resume_started");
+    this.#ctx?.log.info(
+      "local_server.resume_started",
+      currentRecord.runtimeRefreshPending
+        ? { runtime_refresh_pending: true }
+        : undefined,
+    );
     const windows = this.#ctx?.get<WindowManagerModule>("WindowManager");
     this.#acquireBusy();
     try {
@@ -5563,8 +5764,14 @@ export class LocalServerModule implements Module {
                 this.#set("ready", "Linger is running on this computer.");
                 this.#ctx?.log.info("local_server.resume_fast_ready", {
                   ms: Date.now() - startedAt,
+                  ...(currentRecord.runtimeRefreshPending
+                    ? { runtime_refresh_pending: true }
+                    : {}),
                 });
                 if (this.#recoverySuspendCount > 0) {
+                  if (currentRecord.runtimeRefreshPending) {
+                    this.#runtimeRefreshNeededAfterSuspend = true;
+                  }
                   return;
                 }
                 const reconcileAbort = new AbortController();
@@ -5644,9 +5851,23 @@ export class LocalServerModule implements Module {
           throw new Error(
             "Linger could not restart on this version. The earlier version is still installed; try again.",
           );
-        await this.#moved({ ...currentRecord, origin }, repo);
-      } else if (origin !== currentRecord.origin)
-        await this.#writeRecord({ ...currentRecord, origin });
+        await this.#moved(
+          { ...currentRecord, origin },
+          repo,
+          serving.runtimeRefreshPending,
+        );
+      } else if (
+        origin !== currentRecord.origin ||
+        Boolean(serving.runtimeRefreshPending) !==
+          Boolean(currentRecord.runtimeRefreshPending)
+      ) {
+        await this.#writeRecord(
+          this.#withRuntimeRefreshPending(
+            { ...currentRecord, origin },
+            serving.runtimeRefreshPending,
+          ),
+        );
+      }
       if (origin !== currentRecord.origin)
         this.#ctx?.log.info("local_server.origin_moved", {
           from: currentRecord.origin,
@@ -5671,6 +5892,7 @@ export class LocalServerModule implements Module {
       this.#ctx?.log.info("local_server.resume_succeeded", {
         total_ms: Date.now() - startedAt,
       });
+      scheduleRuntimeRefreshRetry = serving.runtimeRefreshPending;
       if (repo !== currentRecord.repo)
         void this.#schedulePruneSources(currentRecord.home, [repo]);
     } catch (error) {
@@ -5686,6 +5908,9 @@ export class LocalServerModule implements Module {
     } finally {
       this.#releaseBusy();
       this.#resuming = false;
+      if (scheduleRuntimeRefreshRetry) {
+        this.#scheduleRuntimeRefreshRetry(1);
+      }
     }
   }
 
@@ -5731,6 +5956,7 @@ export class LocalServerModule implements Module {
   // Install sets this computer up again in the same location, keeping what
   // is left of that instance.
   async #reset(): Promise<void> {
+    this.#runtimeRefreshNeededAfterSuspend = false;
     this.#cancelBackgroundReconcile();
     const ctx = this.#ctx!;
     try {
@@ -5896,12 +6122,132 @@ export class LocalServerModule implements Module {
     return true;
   }
 
-  async #moved(record: LocalRecord, repo: string): Promise<void> {
-    await this.#writeRecord({
-      ...record,
-      repo,
-      version: this.#options.version,
+  #withRuntimeRefreshPending(
+    record: LocalRecord,
+    pending: boolean,
+  ): LocalRecord {
+    const base: LocalRecord = {
+      home: record.home,
+      repo: record.repo,
+      origin: record.origin,
+      ...(record.version !== undefined ? { version: record.version } : {}),
+    };
+    return pending ? { ...base, runtimeRefreshPending: true } : base;
+  }
+
+  async #moved(
+    record: LocalRecord,
+    repo: string,
+    runtimeRefreshPending = false,
+  ): Promise<void> {
+    await this.#writeRecord(
+      this.#withRuntimeRefreshPending(
+        {
+          ...record,
+          repo,
+          version: this.#options.version,
+        },
+        runtimeRefreshPending,
+      ),
+    );
+  }
+
+  // Resolves the localmodels kit this installation expects (a verified newer
+  // active.json kit ahead of the bundle's distribution.json baseline), read-only
+  // so Desktop never mutates active.json or downgrades an independently upgraded
+  // kit. Returns undefined when a developer localmodels checkout overrides it or
+  // no distribution kit is configured.
+  async #expectedLocalmodelsKit(
+    home: string,
+    lingerVersionOverride?: string,
+  ): Promise<
+    | {
+        readonly sha256: string;
+        readonly version?: string;
+        readonly origin: "active" | "bundled";
+      }
+    | undefined
+  > {
+    try {
+      if (configuredDevTool()) return undefined;
+    } catch {
+      return undefined;
+    }
+    let bundled: Awaited<ReturnType<typeof readPublishedTool>>;
+    try {
+      bundled = pinnedToolSource();
+    } catch {
+      bundled = undefined;
+    }
+    if (!bundled) {
+      bundled = await readPublishedTool(
+        path.join(this.#options.installerDirectory, "distribution.json"),
+      ).catch(() => undefined);
+    }
+    if (!bundled) return undefined;
+    const lingerVersion =
+      lingerVersionOverride ?? (await this.#resolveAppVersion());
+    const effective = await resolveEffectiveToolSource(home, bundled, {
+      retireStale: false,
+      ...(lingerVersion ? { lingerVersion } : {}),
+      ...(this.#options.platform ? { platform: this.#options.platform } : {}),
+      ...(this.#options.arch ? { arch: this.#options.arch } : {}),
+      ...(this.#options.kitPublicKeys
+        ? { publicKeys: this.#options.kitPublicKeys }
+        : {}),
     });
+    if (!effective.source) return undefined;
+    return {
+      sha256: effective.source.sha256,
+      ...(effective.source.version
+        ? { version: effective.source.version }
+        : {}),
+      origin: effective.origin,
+    };
+  }
+
+  async #activeLocalmodelsKitSha256(home: string): Promise<{
+    readonly adoptedSha256?: string;
+    readonly reportedSha256?: string;
+  }> {
+    const env = this.#ctx?.config.get().runtimeEnvironment;
+    const python = env?.LINGER_LOCALMODELS_PYTHON;
+    const moduleDir = env?.LINGER_LOCALMODELS_MODULE_DIR;
+    if (!python && !moduleDir) return {};
+    const toolsRoot = localmodelsToolsRoot(home);
+    const roots = new Set<string>([toolsRoot]);
+    const realHome = await canonicalPath(home);
+    roots.add(localmodelsToolsRoot(realHome));
+    roots.add(await canonicalPath(toolsRoot));
+    const rootList = [...roots];
+    const resolveSha = async (
+      candidate: string | undefined,
+    ): Promise<string | undefined> => {
+      if (!candidate) return undefined;
+      for (const root of rootList) {
+        const direct = kitSha256UnderToolsRoot(root, candidate);
+        if (direct) return direct;
+      }
+      const realCandidate = await canonicalPath(candidate);
+      if (realCandidate !== candidate) {
+        for (const root of rootList) {
+          const resolved = kitSha256UnderToolsRoot(root, realCandidate);
+          if (resolved) return resolved;
+        }
+      }
+      return undefined;
+    };
+    const [pythonSha, moduleSha] = await Promise.all([
+      resolveSha(python),
+      resolveSha(moduleDir),
+    ]);
+    const adoptedSha256 =
+      pythonSha && moduleSha && pythonSha === moduleSha ? pythonSha : undefined;
+    const reportedSha256 = adoptedSha256 ?? pythonSha ?? moduleSha;
+    return {
+      ...(adoptedSha256 ? { adoptedSha256 } : {}),
+      ...(reportedSha256 ? { reportedSha256 } : {}),
+    };
   }
 
   // Resolves with the source folder the installer reports the services
@@ -5913,7 +6259,12 @@ export class LocalServerModule implements Module {
     signal: AbortSignal,
     onStage?: (stage: string) => void,
     options?: { readonly skipAdoptKeys?: boolean },
-  ): Promise<{ source?: string; origin?: string; revived: boolean }> {
+  ): Promise<{
+    source?: string;
+    origin?: string;
+    revived: boolean;
+    runtimeRefreshPending: boolean;
+  }> {
     if (!options?.skipAdoptKeys) await this.#adoptSourceKeys(record.home);
     // Resolved while the Node runtime is checked, so a slow PAC script does
     // not add to the start.
@@ -6152,6 +6503,54 @@ export class LocalServerModule implements Module {
       this.#localModelsDegraded = undefined;
     }
     this.#adoptRuntime(outcome.runtime);
+    const runtimeError =
+      typeof outcome.runtimeError === "string" && outcome.runtimeError.trim()
+        ? outcome.runtimeError.trim()
+        : undefined;
+    const [expectedKit, activeKit] = await Promise.all([
+      this.#expectedLocalmodelsKit(record.home, effectiveLingerAppVersion(env)),
+      this.#activeLocalmodelsKitSha256(record.home),
+    ]);
+    signal.throwIfAborted();
+    const kitMismatch = Boolean(
+      expectedKit && activeKit.adoptedSha256 !== expectedKit.sha256,
+    );
+    const runtimeRefreshPending = Boolean(runtimeError || kitMismatch);
+    if (runtimeRefreshPending) {
+      const errorDetail =
+        runtimeError ??
+        (outcome.runtime
+          ? "Resume returned a different localmodels kit than expected."
+          : "Resume omitted runtime environment before adopting the expected localmodels kit.");
+      this.#ctx?.log.warn("local_server.resume_runtime_failed", {
+        error: this.#formatResumeError(errorDetail),
+        ...(expectedKit
+          ? {
+              expected_kit_sha256: expectedKit.sha256.slice(0, 12),
+              ...(expectedKit.version
+                ? { expected_kit_version: expectedKit.version }
+                : {}),
+              expected_kit_origin: expectedKit.origin,
+            }
+          : {}),
+        ...(activeKit.reportedSha256
+          ? { active_kit_sha256: activeKit.reportedSha256.slice(0, 12) }
+          : {}),
+        ...(kitMismatch ? { kit_mismatch: true } : {}),
+      });
+    } else if (record.runtimeRefreshPending) {
+      this.#ctx?.log.info("local_server.runtime_refresh_recovered", {
+        ...(expectedKit
+          ? {
+              kit_sha256: expectedKit.sha256.slice(0, 12),
+              ...(expectedKit.version
+                ? { kit_version: expectedKit.version }
+                : {}),
+              kit_origin: expectedKit.origin,
+            }
+          : {}),
+      });
+    }
     const { source, origin } = outcome.details ?? {};
     return {
       ...(typeof source === "string" ? { source } : {}),
@@ -6159,14 +6558,12 @@ export class LocalServerModule implements Module {
         ? { origin }
         : {}),
       revived: resumeTimings?.path === "cold",
+      runtimeRefreshPending,
     };
   }
 
   #formatResumeError(message: string): string {
-    const stripped = message
-      .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/g, "$1")
-      .replace(/(https?:\/\/[^\s#]+)#[^\s#]*/g, "$1");
-    const redacted = redact(stripped);
+    const redacted = redactWithUrlStrip(message);
     return redacted.length > 500 ? `${redacted.slice(0, 497)}...` : redacted;
   }
 
@@ -6267,6 +6664,9 @@ export class LocalServerModule implements Module {
             ...(typeof value.version === "string"
               ? { version: value.version }
               : {}),
+            ...(value.runtimeRefreshPending === true
+              ? { runtimeRefreshPending: true }
+              : {}),
           }
         : undefined;
     } catch {
@@ -6356,6 +6756,9 @@ interface ResumeOutcome {
     localModelsDegraded?: unknown;
   };
   runtime?: InstanceRuntime;
+  // Why the post-resume runtime lookup failed (for example, downloading the
+  // pinned localmodels kit failed) while the services themselves resumed.
+  runtimeError?: unknown;
   // Resume stderr is not piped (detached services could hold it open), so
   // the runtime lookup's stage timings ride in the outcome instead.
   runtimeLookupTimings?: unknown;
@@ -6503,6 +6906,29 @@ interface LocalRecord {
   // The version of the app that unpacked `repo`; a record without one was
   // written by an app older than any that reads it.
   readonly version?: string;
+  // Set when `--resume` started services cleanly but failed to refresh the
+  // runtime or expected localmodels kit, so later launches keep retrying until
+  // adoption succeeds.
+  readonly runtimeRefreshPending?: true;
+}
+
+function kitSha256UnderToolsRoot(
+  toolsRoot: string,
+  candidatePath: string,
+): string | undefined {
+  const cleanRoot = path.resolve(toolsRoot);
+  const cleanCandidate = path.resolve(candidatePath);
+  const isWin = process.platform === "win32";
+  const normalizedRoot = isWin ? cleanRoot.toLowerCase() : cleanRoot;
+  const normalizedCandidate = isWin
+    ? cleanCandidate.toLowerCase()
+    : cleanCandidate;
+  const rel = path.relative(normalizedRoot, normalizedCandidate);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  const segments = rel.split(/[\\/]/).filter(Boolean);
+  if (segments.length < 2) return undefined;
+  const sha = segments[0]!;
+  return /^[a-f0-9]{64}$/.test(sha) ? sha : undefined;
 }
 
 // This computer as the server's Local Computers list reports it.

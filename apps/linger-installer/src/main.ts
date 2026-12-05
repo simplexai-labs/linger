@@ -296,10 +296,12 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
     { resumeSourceInstance },
     { withLocalmodelsToolCache },
     { openResumeLog },
+    { redactWithUrlStrip },
   ] = await Promise.all([
     import("./server/resume.js"),
     import("@linger/local-installation/localmodels-tool"),
     import("./server/resume-log.js"),
+    import("@linger/local-installation/redaction"),
   ]);
   const resumeLog = await openResumeLog(options.home);
   const controller = new AbortController();
@@ -307,7 +309,7 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
   let runtimeDescriptors: RuntimeDescriptor[] | undefined;
   let resumeTimings: ResumeTimings | undefined;
   let runtimeLookupTimings: RuntimeLookupTimings | undefined;
-  const { outcome, runtime } = await (async () => {
+  const { outcome, runtime, runtimeError } = await (async () => {
     try {
       return await withLocalmodelsToolCache(async () => {
         const resumeOutcome = await resumeSourceInstance({
@@ -337,7 +339,9 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
         );
         // The desktop's own Computer takes the runtime and localmodels tool paths
         // from every resume, so an install from before it knew one gains it.
-        // The desktop does not read resume stderr, so timings ride in the outcome.
+        // The desktop does not read resume stderr, so timings and any runtime
+        // lookup error ride in the outcome.
+        let runtimeLookupError: string | undefined;
         const instanceRuntimeResult =
           resumeOutcome.code === 0 && options.externalComputer
             ? await import("./server/instance-runtime.js")
@@ -349,9 +353,25 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
                     },
                   }),
                 )
-                .catch(() => undefined)
+                .catch((error: unknown) => {
+                  const rawMessage =
+                    error instanceof Error ? error.message : String(error);
+                  const sanitized = redactWithUrlStrip(rawMessage)
+                    .trim()
+                    .slice(0, 1500);
+                  runtimeLookupError =
+                    sanitized || "Failed to resolve instance runtime.";
+                  const line = `Runtime lookup failed: ${runtimeLookupError}`;
+                  process.stderr.write(`${line}\n`);
+                  resumeLog.write(line);
+                  return undefined;
+                })
             : undefined;
-        return { outcome: resumeOutcome, runtime: instanceRuntimeResult };
+        return {
+          outcome: resumeOutcome,
+          runtime: instanceRuntimeResult,
+          runtimeError: runtimeLookupError,
+        };
       });
     } finally {
       resumeLog.close();
@@ -362,6 +382,7 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
     `${JSON.stringify({
       ...outcome,
       ...(runtime ? { runtime } : {}),
+      ...(runtimeError ? { runtimeError } : {}),
       ...(runtimeLookupTimings ? { runtimeLookupTimings } : {}),
       ...(resumeTimings ? { resumeTimings } : {}),
     })}\n`,

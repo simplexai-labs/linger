@@ -16,6 +16,13 @@ export function redact(text: string): string {
       )
   );
 }
+/** Strips URL query strings and fragments before redacting credentials and tokens. */
+export function redactWithUrlStrip(text: string): string {
+  const stripped = text
+    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/g, "$1")
+    .replace(/(https?:\/\/[^\s#]+)#[^\s#]*/g, "$1");
+  return redact(stripped);
+}
 /** Caps one line of program output so it cannot fill a status message. */
 export function excerptLine(line: string, limit = 240): string {
   return line.length > limit ? `${line.slice(0, limit - 1)}\u2026` : line;
