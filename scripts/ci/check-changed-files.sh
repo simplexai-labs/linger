@@ -65,9 +65,10 @@ while IFS= read -r -d '' file; do
       if [[ "$app_lints" == false ]]; then eslint_files+=("$file"); fi
       ;;
   esac
-  # Translation catalogs and the bilingual release changelog catalog.
+  # Translation catalogs, the bilingual release changelog catalog, and the
+  # root Chinese README.
   case "$file" in
-    apps/web/src/i18n/locales/* | apps/desktop/src/i18n/locales/* | docs/changelog/releases.json) ;;
+    apps/web/src/i18n/locales/* | apps/desktop/src/i18n/locales/* | docs/changelog/releases.json | README.zh-CN.md) ;;
     *) english_only_files+=("$file") ;;
   esac
 done < <(list_changed)

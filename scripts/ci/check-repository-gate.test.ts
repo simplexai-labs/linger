@@ -212,12 +212,13 @@ describe("local repository gate", { timeout: 60_000 }, () => {
     expect(kana.status).toBe(0);
   });
 
-  it("allows CJK ideographs only in the translation catalogs and release changelog", () => {
+  it("allows CJK ideographs only in the translation catalogs and README.zh-CN.md", () => {
     const changedContent = '{ "greeting": "\u4f60\u597d" }\n';
     for (const changedPath of [
       "apps/web/src/i18n/locales/zh-CN.json",
       "apps/desktop/src/i18n/locales/zh-CN.json",
-      "docs/changelog/releases.json",
+      // The root Chinese README is the other exemption.
+      "README.zh-CN.md",
     ]) {
       const catalog = runGate({ changedPath, changedContent });
       expect(catalog.status).toBe(0);
@@ -233,8 +234,8 @@ describe("local repository gate", { timeout: 60_000 }, () => {
       "apps/desktop/src/i18n/locales.json",
       "apps/desktop/src/shell/setup.html",
       "apps/desktop/locales/zh-CN.json",
-      "docs/changelog/notes.json",
-      "docs/desktop-release.md",
+      // A copy outside the root is still rejected.
+      "docs/README.zh-CN.md",
     ]) {
       const elsewhere = runGate({ changedPath, changedContent });
       expect(elsewhere.status).not.toBe(0);
