@@ -31,10 +31,12 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +54,106 @@ PWSH_ARCHIVE = f"PowerShell-{PWSH_VERSION}-win-x64.zip"
 PWSH_SHA256 = "7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166"
 PWSH_ARCHIVE_ENTRY = "Linger/resources/runtime/pwsh/pwsh.exe"
 PWSH_DEFAULT_MIRROR = "https://github.com/PowerShell/PowerShell/releases/download/"
+CREATEPROCESS_MANIFEST_RESOURCE_ID = 1
+LONG_PATH_AWARE_TAG = "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}longPathAware"
+
+
+def extract_pe_manifests(data):
+    """Returns embedded RT_MANIFEST XML strings from a PE executable byte buffer."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError("not a PE executable (missing MZ header)")
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_offset + 24 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        raise ValueError("not a PE executable (missing PE signature)")
+    num_sections = struct.unpack_from("<H", data, pe_offset + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_offset + 20)[0]
+    opt_offset = pe_offset + 24
+    if opt_offset + opt_size > len(data) or opt_size < 2:
+        raise ValueError("truncated PE optional header")
+    magic = struct.unpack_from("<H", data, opt_offset)[0]
+    if magic == 0x20B:
+        dd_offset = opt_offset + 112
+    elif magic == 0x10B:
+        dd_offset = opt_offset + 96
+    else:
+        raise ValueError(f"unsupported PE optional header magic: {magic:#x}")
+    if dd_offset + 24 > opt_offset + opt_size:
+        return []
+    rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_offset + 16)
+    if rsrc_rva == 0 or rsrc_size == 0:
+        return []
+
+    sec_offset = opt_offset + opt_size
+    sections = []
+    for index in range(num_sections):
+        entry = sec_offset + index * 40
+        if entry + 40 > len(data):
+            raise ValueError("truncated PE section table")
+        vsize, va, rsize, rptr = struct.unpack_from("<IIII", data, entry + 8)
+        sections.append((va, max(vsize, rsize), rptr))
+
+    def rva_to_offset(rva):
+        for va, span, rptr in sections:
+            if va <= rva < va + span:
+                return rptr + (rva - va)
+        raise ValueError(f"PE RVA {rva:#x} does not map to any section")
+
+    rsrc_base = rva_to_offset(rsrc_rva)
+
+    def iter_directory(offset):
+        if offset + 16 > len(data):
+            raise ValueError("truncated PE resource directory")
+        n_named, n_id = struct.unpack_from("<HH", data, offset + 12)
+        for idx in range(n_named + n_id):
+            pos = offset + 16 + idx * 8
+            if pos + 8 > len(data):
+                raise ValueError("truncated PE resource directory entry")
+            yield struct.unpack_from("<II", data, pos)
+
+    manifests = []
+    for type_id, sub1 in iter_directory(rsrc_base):
+        if type_id != 24 or not (sub1 & 0x80000000):
+            continue
+        for res_id, sub2 in iter_directory(rsrc_base + (sub1 & 0x7FFFFFFF)):
+            if res_id != CREATEPROCESS_MANIFEST_RESOURCE_ID or not (sub2 & 0x80000000):
+                continue
+            for _, leaf in iter_directory(rsrc_base + (sub2 & 0x7FFFFFFF)):
+                if leaf & 0x80000000:
+                    continue
+                leaf_off = rsrc_base + leaf
+                if leaf_off + 16 > len(data):
+                    raise ValueError("truncated PE resource data entry")
+                data_rva, size, _, _ = struct.unpack_from("<IIII", data, leaf_off)
+                raw_off = rva_to_offset(data_rva)
+                if raw_off + size > len(data):
+                    raise ValueError("truncated PE manifest resource payload")
+                manifests.append(data[raw_off : raw_off + size].decode("utf-8-sig"))
+    return manifests
+
+
+def verify_long_path_manifest(exe_path):
+    """Exits unless exe_path embeds an RT_MANIFEST enabling longPathAware."""
+    with open(exe_path, "rb") as source:
+        data = source.read()
+    try:
+        manifests = extract_pe_manifests(data)
+    except (ValueError, UnicodeDecodeError) as error:
+        sys.exit(f"{os.path.basename(exe_path)}: invalid PE manifest ({error})")
+    if not manifests:
+        sys.exit(
+            f"{os.path.basename(exe_path)} has no embedded RT_MANIFEST resource (ID {CREATEPROCESS_MANIFEST_RESOURCE_ID})"
+        )
+    for xml_text in manifests:
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError as error:
+            sys.exit(f"{os.path.basename(exe_path)}: malformed RT_MANIFEST XML ({error})")
+        for elem in root.iter(LONG_PATH_AWARE_TAG):
+            if (elem.text or "").strip() == "true":
+                return
+    sys.exit(
+        f"{os.path.basename(exe_path)} RT_MANIFEST does not enable <longPathAware>true</longPathAware>"
+    )
 
 
 def verify_teamhub_cli_archive(archive):
@@ -183,6 +285,19 @@ def stage_app(version, electron_version, workdir, cache):
     os.rename(os.path.join(stage, "electron.exe"), os.path.join(stage, "Linger.exe"))
     shutil.copy(os.path.join(HERE, "resources.mjs"), workdir)
     wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version)
+    for binary in (
+        os.path.join(stage, "Linger.exe"),
+        os.path.join(computer, "linger-computer-daemon.exe"),
+        os.path.join(app_dir, "dist", "teamhub-cli", "teamhub.exe"),
+        os.path.join(resources, "cli", "computer-tools", "bin", "pi.exe"),
+    ):
+        verify_long_path_manifest(binary)
+    bundled_teamhub = os.path.join(app_dir, "dist", "installer", "native", "teamhub-win32-x64")
+    if os.path.isdir(bundled_teamhub):
+        for name in ("teamhub.exe", "migrate.exe", "account.exe"):
+            candidate = os.path.join(bundled_teamhub, name)
+            if os.path.isfile(candidate):
+                verify_long_path_manifest(candidate)
     return stage
 
 
