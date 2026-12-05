@@ -526,7 +526,8 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
         new Map(
           batch.map(({ window }) => [
             window.sha256,
-            refuse && window.text.includes("Third") ? [refused] : [dog],
+            // The first window fails after one of its facts was written.
+            refuse && window.text.includes("First") ? [dog, refused] : [dog],
           ]),
         ),
     });
@@ -539,6 +540,11 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     expect(partial.failures().items).toMatchObject([
       { failed_windows: 1, last_error_kind: "unknown" },
     ]);
+    // Nothing of the refused window stayed; the later window was stored.
+    const stored = await sql<{ windows: number }[]>`
+      SELECT count(DISTINCT window_sha256)::int AS windows
+      FROM memory_index.session_facts`;
+    expect(stored[0]!.windows).toBe(1);
     // Only the refused window is asked again.
     refuse = false;
     expect(await partial.syncAgent(identity.agent_id)).toMatchObject({

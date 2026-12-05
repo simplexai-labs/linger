@@ -109,14 +109,12 @@ const windowErrorCode = (error: unknown): string => {
 
 /**
  * Whether storing one window failed on that window's own values: a value
- * PostgreSQL refuses (SQLSTATE class 22), a constraint (class 23), or a value
- * the client cannot send. Any other error, such as a lost connection, would
+ * PostgreSQL refuses (SQLSTATE class 22), a constraint (class 23), or a date
+ * the client cannot send (a RangeError). Any other error, such as a lost connection, would
  * fail every window alike and still ends the sync.
  */
 const isWindowDataError = (error: unknown): boolean =>
-  /^2[23]/u.test(windowErrorCode(error)) ||
-  error instanceof RangeError ||
-  error instanceof TypeError;
+  /^2[23]/u.test(windowErrorCode(error)) || error instanceof RangeError;
 
 const present = (value: string | undefined) =>
   value && !/^n\/?a$/iu.test(value.trim()) ? value.trim() : undefined;
