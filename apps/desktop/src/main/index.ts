@@ -942,16 +942,16 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         });
       })
       .then(async () => {
-        // Stop local models through the live Go Computer Daemon before
-        // ModuleHost.stop("quit") terminates the Daemon, falling back to
-        // stateless `linger-computer-daemon localmodels stop` when unreachable.
-        if (stopReason === "quit") {
-          const requestedAt = lifecycle.quitStartedAt();
-          await localServer.stopLocalModelsOnQuit(
-            computerDaemon.stateDirectory(),
-            requestedAt !== undefined ? { requestedAt } : undefined,
-          );
-        }
+        // Stop local models on explicit quit (or only lightweight voice
+        // sidecars on auto-update) through the live Go Computer Daemon before
+        // ModuleHost.stop() terminates the Daemon.
+        const requestedAt =
+          stopReason === "quit" ? lifecycle.quitStartedAt() : undefined;
+        await localServer.stopBeforeHostStop(
+          stopReason,
+          computerDaemon.stateDirectory(),
+          requestedAt !== undefined ? { requestedAt } : undefined,
+        );
       })
       .then(() => host.stop(stopReason))
       .then(async () => {

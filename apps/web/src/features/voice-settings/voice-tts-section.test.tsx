@@ -1115,4 +1115,98 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "Microsoft David - English (United States)",
     ]);
   });
+
+  it("shows the Kokoro v1.0 INT8 upgrade notice only when Kokoro is selected and absent", async () => {
+    const upgradeNotice =
+      "Kokoro was upgraded to the lighter v1.0 INT8 model (~129 MB). Download it to continue using Kokoro; any retired v1.1 files are cleaned up automatically.";
+
+    // 1. Upgraded user: settings.tts_model_id migrated to kokoro-v1.0-int8 while model is still absent.
+    const absentFixture = setupTtsFixture({
+      settings: {
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: null,
+      },
+      view: {
+        models: [
+          kokoroModel({ active: false, state: "absent" }),
+          mossTtsModel({ state: "absent" }),
+        ],
+        runtime: {
+          active_sessions: 0,
+          keep_loaded_seconds: 600,
+          ram_used_bytes: 0,
+          requested_device: "cpu",
+          running: false,
+          state: "stopped",
+          vram_used_bytes: 0,
+        },
+      },
+    });
+    renderPage(absentFixture);
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    expect(await within(section).findByText(upgradeNotice)).toBeInTheDocument();
+
+    // Opening Manage models moves the single notice inside the modal near Kokoro Download.
+    fireEvent.click(within(section).getByRole("button", { name: /Manage/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(upgradeNotice)).toBeInTheDocument();
+    expect(screen.getAllByText(upgradeNotice)).toHaveLength(1);
+    cleanup();
+
+    // 2. Once Kokoro is downloading, the notice disappears.
+    const downloadingFixture = setupTtsFixture({
+      settings: {
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.0-int8",
+      },
+      view: {
+        models: [kokoroModel({ active: false, state: "downloading" })],
+      },
+    });
+    renderPage(downloadingFixture);
+    await screen.findByRole("region", { name: "Text-to-speech" });
+    await waitFor(() =>
+      expect(screen.queryByText(upgradeNotice)).not.toBeInTheDocument(),
+    );
+    cleanup();
+
+    // 3. Once Kokoro is downloaded (idle), the notice disappears.
+    const idleFixture = setupTtsFixture({
+      settings: {
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.0-int8",
+      },
+      view: {
+        models: [kokoroModel({ state: "idle" })],
+      },
+    });
+    renderPage(idleFixture);
+    await screen.findByRole("region", { name: "Text-to-speech" });
+    await waitFor(() =>
+      expect(screen.queryByText(upgradeNotice)).not.toBeInTheDocument(),
+    );
+    cleanup();
+
+    // 4. When Kokoro is not the configured model, the notice does not appear even if absent.
+    const unselectedFixture = setupTtsFixture({
+      settings: {
+        tts_engine: "local",
+        tts_model_id: "moss-tts-nano-100m",
+      },
+      view: {
+        models: [
+          kokoroModel({ active: false, state: "absent" }),
+          mossTtsModel({ state: "idle" }),
+        ],
+      },
+    });
+    renderPage(unselectedFixture);
+    await screen.findByRole("region", { name: "Text-to-speech" });
+    await waitFor(() =>
+      expect(screen.queryByText(upgradeNotice)).not.toBeInTheDocument(),
+    );
+  });
 });

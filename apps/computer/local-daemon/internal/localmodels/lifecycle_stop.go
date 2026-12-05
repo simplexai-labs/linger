@@ -59,6 +59,9 @@ type StopOptions struct {
 	Timeout time.Duration
 	// KeepController skips legacy foundations controller retirement when true.
 	KeepController bool
+	// SidecarsOnly stops only lightweight Speech and TTS voice sidecars without
+	// unloading LLM models, writing resume-models.json, or retiring foundations.
+	SidecarsOnly bool
 	// FoundationsRoot overrides <home>/runtime/model-services when non-empty.
 	FoundationsRoot string
 	// StateDirectory provides the localmodels state directory when no verified
@@ -270,10 +273,22 @@ func (l *Library) HasInstalledTool() bool {
 
 // StopAll records active LLM models into resume-models.json, cancels active
 // LLM/Speech/TTS jobs, unloads loaded LLMs, stops Speech and TTS sidecars, and
-// clears Daemon in-memory state within a bounded budget.
+// clears Daemon in-memory state within a bounded budget. When opts.SidecarsOnly
+// is true, only lightweight Speech and TTS sidecars are stopped without
+// touching LLM models or blocking on the LLM lifecycle lock.
 func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, error) {
 	if l == nil {
+		if opts.SidecarsOnly {
+			return stopVoiceSidecarsOnly(ctx, nil, nil, opts.TempDir, opts), nil
+		}
 		return StopResult{OK: true}, nil
+	}
+	if opts.SidecarsOnly {
+		tempDir := opts.TempDir
+		if tempDir == "" {
+			tempDir = l.jobDirectory
+		}
+		return stopVoiceSidecarsOnly(ctx, l.tool, l.environment, tempDir, opts), nil
 	}
 	endStop := l.beginStopAll()
 	defer endStop()
@@ -317,7 +332,102 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 // StopAllOffline runs the unified localmodels stop sequence outside a resident
 // Daemon (for pre-enrollment Desktop quit or standalone CLI teardown).
 func StopAllOffline(ctx context.Context, tool *Tool, environment map[string]string, opts StopOptions) (StopResult, error) {
+	if opts.SidecarsOnly {
+		return stopVoiceSidecarsOnly(ctx, tool, environment, opts.TempDir, opts), nil
+	}
 	return stopAll(ctx, tool, environment, opts.TempDir, nil, opts)
+}
+
+func hasSidecarRuntimeOrPID(stateDir, kind string) bool {
+	if strings.TrimSpace(stateDir) == "" || kind == "" {
+		return false
+	}
+	dir := filepath.Join(filepath.Clean(stateDir), kind)
+	if _, err := os.Stat(filepath.Join(dir, "server.pid")); err == nil {
+		return true
+	}
+	runtimePath := filepath.Join(dir, "runtime.json")
+	info, err := os.Lstat(runtimePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	raw, err := readBounded(runtimePath, maxSidecarRuntimeBytes)
+	if err != nil {
+		return true
+	}
+	var doc struct {
+		Running *bool  `json:"running"`
+		State   string `json:"state"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return true
+	}
+	if (doc.Running != nil && !*doc.Running) || strings.TrimSpace(doc.State) == "stopped" {
+		return false
+	}
+	return true
+}
+
+func stopVoiceSidecarsOnly(
+	ctx context.Context,
+	tool *Tool,
+	environment map[string]string,
+	tempDir string,
+	opts StopOptions,
+) StopResult {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = newDirectLoopbackStopClient(min(sidecarHTTPStopTimeout, timeout))
+	}
+
+	var stateDir string
+	if tool != nil {
+		stateDir = strings.TrimSpace(tool.StateDirectory)
+	}
+	if stateDir == "" {
+		stateDir = strings.TrimSpace(opts.StateDirectory)
+	}
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+
+	stopSidecarInFlightLoads(stopCtx, opts.Speech, opts.Tts)
+
+	result := StopResult{OK: true}
+	if stateDir != "" && dirExists(filepath.Dir(filepath.Clean(stateDir))) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for _, kind := range []string{sidecarKindSpeech, sidecarKindTts} {
+			wg.Add(1)
+			go func(k string) {
+				defer wg.Done()
+				stopped, _ := tryDirectSidecarShutdown(stopCtx, stateDir, k, httpClient)
+				if !stopped && tool != nil && tool.installed() && stopCtx.Err() == nil && hasSidecarRuntimeOrPID(stateDir, k) {
+					args := []string{"-P", "-s", "-m", "localmodels", k, "stop", "--base-dir", tool.BaseDirectory, "--json"}
+					_, _, exitCode, err := tool.runBuffered(stopCtx, environment, tempDir, "stop-"+k, maxEventLine, args, nil)
+					if err == nil && exitCode == 0 {
+						stopped = true
+					}
+				}
+				if stopped {
+					mu.Lock()
+					result.StoppedSidecars = appendUnique(result.StoppedSidecars, k)
+					mu.Unlock()
+				}
+			}(kind)
+		}
+		wg.Wait()
+	}
+	resetSpeechStateAfterStop(opts.Speech)
+	resetTtsStateAfterStop(opts.Tts)
+	return result
 }
 
 func stopAll(
@@ -618,29 +728,7 @@ func tryDirectSidecarShutdown(
 	if outcome != sidecarHTTPOK || shutdownErr != nil {
 		return false, hasActiveJobs
 	}
-	waitDeadline := time.Now().Add(sidecarExitPollWait)
-	for time.Now().Before(waitDeadline) {
-		if ctx.Err() != nil {
-			return false, hasActiveJobs
-		}
-		probeCtx, probeCancel := context.WithTimeout(ctx, fastPathHealthTimeout)
-		_, healthOutcome, _ := httpClient.Health(probeCtx, ep)
-		probeCancel()
-		if healthOutcome != sidecarHTTPOK {
-			if healthOutcome == sidecarHTTPContextDone && ctx.Err() != nil {
-				return false, hasActiveJobs
-			}
-			return true, hasActiveJobs
-		}
-		timer := time.NewTimer(sidecarExitPollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false, hasActiveJobs
-		case <-timer.C:
-		}
-	}
-	return false, hasActiveJobs
+	return waitForSidecarExit(ctx, httpClient, ep, sidecarExitPollWait), hasActiveJobs
 }
 
 func stopSidecarInFlightLoads(ctx context.Context, speech *SpeechLibrary, tts *TtsLibrary) {

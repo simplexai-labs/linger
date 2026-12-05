@@ -27,6 +27,7 @@ type LocalModelsStopOptions struct {
 	StateDir        string `json:"state_dir,omitempty"`
 	FoundationsRoot string `json:"foundations_root,omitempty"`
 	KeepController  bool   `json:"keep_controller,omitempty"`
+	SidecarsOnly    bool   `json:"sidecars_only,omitempty"`
 }
 
 // LocalModelsStopController is optionally implemented by a Controller that

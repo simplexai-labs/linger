@@ -31,8 +31,12 @@
     clears in-memory snapshots.
   - Headless `linger-computer daemon stop` and self-updates default to
     `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
-    to unload them. Desktop `before-quit` explicitly stops local models before
-    terminating the Daemon.
+    to unload them. Desktop `before-quit` explicitly stops local models on
+    `"quit"`, and on `"update"` invokes `POST /localmodels/stop` /
+    `linger-computer-daemon localmodels stop` with `sidecars_only: true`
+    (`--sidecars-only`) under a 2 s best-effort budget to recycle only
+    lightweight Speech/TTS voice sidecars without touching LLMs or
+    `resume-models.json`.
   - On startup (`Library.StartStartupRestore`), the Daemon waits read-only for
     any existing legacy `operation.sqlite` (`installer_lock.go`, never creating
     it), reuses already-healthy engines without reloading, restores models from
@@ -115,6 +119,13 @@
   `cancel:local_tts_stream` to the loopback `/v1/audio/speech` sidecar
   without logging synthesis input text or instructions. Older `localmodels`
   kits lacking the `tts` subcommand degrade gracefully to `TTS_UNSUPPORTED`.
+  Both `SpeechLibrary` and `TtsLibrary` check optional `tool_version` on sidecar
+  `GET /health` responses (recycling only explicit non-empty mismatches so
+  unversioned kits never loop), self-heal once on catalog-known `MODEL_UNKNOWN`
+  during `configure`, `transcribe`, `synthesize`, and pre-chunk
+  `SynthesizeStream` by shutting down and respawning the sidecar from the active
+  kit, and `TtsLibrary` best-effort prunes orphaned retired `kokoro-v1.1-zh`
+  weights/metadata while preserving the shared `frontends/speech-sv/` venv.
 
 ## Structure
 

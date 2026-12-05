@@ -5559,6 +5559,79 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
+  it("stops only lightweight voice sidecars on update without stopping full local models or services", async () => {
+    const calls: Array<{ home: string; options: Record<string, unknown> }> = [];
+    const stopLocalModels = vi.fn(
+      async (home: string, opts: Record<string, unknown>) => {
+        calls.push({ home, options: opts });
+        return undefined;
+      },
+    );
+    const f = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        quitLocalModelsTimeoutMs: 12_000,
+        stopLocalModels: stopLocalModels as never,
+      },
+      enrolled,
+      record,
+    );
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+
+    await f.module.stopBeforeHostStop("update", "/tmp/linger-daemon/state");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      home: path.resolve(f.home),
+      options: {
+        daemonExecutable: "/bin/linger-computer-daemon",
+        daemonStateDirectory: "/tmp/linger-daemon/state",
+        sidecarsOnly: true,
+      },
+    });
+    expect(Number(calls[0]?.options.timeoutMs)).toBeLessThanOrEqual(2_000);
+    // Update errors are swallowed so auto-update never hangs or aborts.
+    stopLocalModels.mockRejectedValueOnce(new Error("sidecar stop timed out"));
+    await expect(
+      f.module.stopBeforeHostStop("update", "/tmp/linger-daemon/state"),
+    ).resolves.toBeUndefined();
+    // Explicit quit still uses full local-model stop (without sidecarsOnly).
+    await f.module.stopBeforeHostStop("quit", "/tmp/linger-daemon/state");
+    expect(calls[calls.length - 1]?.options.sidecarsOnly).toBeUndefined();
+    expect(calls[calls.length - 1]?.options.timeoutMs).toBe(12_000);
+    await f.host.stop("update");
+  });
+
+  it("stops voice sidecars on update for remote-server installs when tts runtime metadata exists", async () => {
+    const stopLocalModels = vi.fn(async () => undefined);
+    const f = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: stopLocalModels as never,
+      },
+      { serverUrl: "https://remote.example.com", computerId: "cmp_remote" },
+    );
+    await f.host.start();
+    // Without local state or voice sidecar metadata, update stop is a no-op.
+    await f.module.stopBeforeHostStop("update", "/tmp/linger-daemon/state");
+    expect(stopLocalModels).not.toHaveBeenCalled();
+    // Once a local TTS sidecar runtime file exists, update stop recycles it.
+    const ttsDir = path.join(f.home, "runtime", "localmodels", "state", "tts");
+    mkdirSync(ttsDir, { recursive: true });
+    writeFileSync(
+      path.join(ttsDir, "runtime.json"),
+      JSON.stringify({ running: true, state: "standby" }),
+    );
+    await f.module.stopBeforeHostStop("update", "/tmp/linger-daemon/state");
+    expect(stopLocalModels).toHaveBeenCalledWith(
+      path.resolve(f.home),
+      expect.objectContaining({ sidecarsOnly: true }),
+    );
+    await f.host.stop("update");
+  });
+
   it("omits --skip-localmodels in stopLocalServicesOnQuit when stopLocalModelsOnQuit fails for any home", async () => {
     const stopped = (home: string) => path.join(home, "stop-services.json");
 

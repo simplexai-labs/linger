@@ -1122,7 +1122,12 @@ Gateway and runs Agents. The daemon exits with the app.
   installation manager and native services (`teamhub`, `livekit`,
   `node-services`, `web`, `postgres`), omitting `--skip-localmodels` when
   `stopLocalModelsOnQuit()` failed for any home so local models still stop
-  after the installer manager exits. Desktop waits up to `QUIT_STOP_WAIT_MS`
+  after the installer manager exits. On auto-update (`stopReason === "update"`),
+  `before-quit` skips full local-model and service teardown (keeping LLMs and
+  PostgreSQL warm) and instead runs `LocalServer.stopVoiceSidecarsOnUpdate()`
+  (`sidecarsOnly: true`, bounded to `<= 2 s`) before `ModuleHost.stop("update")`
+  so lightweight Speech/TTS sidecars recycle cleanly across `localmodels` kit
+  upgrades. Desktop waits up to `QUIT_STOP_WAIT_MS`
   (20 s) so processes and ports release cleanly before `app.exit(0)`, detaching
   only if teardown exceeds that budget. It runs only when
   `desktop/local-server.json` names an installation or an install is active. On

@@ -86,6 +86,23 @@ const MODEL_DEFAULT_VOICE = "__model_default__";
 const SYSTEM_TTS_ENGINE_VALUE = "__system__";
 const SYSTEM_DEFAULT_VOICE = "__system_default__";
 const SYSTEM_OTHER_DIVIDER = "__system_other_divider__";
+const KOKORO_INT8_MODEL_ID = "kokoro-v1.0-int8";
+
+function shouldShowKokoroUpgradeNotice(
+  localSpeech: boolean,
+  engine: "local" | "system",
+  configuredModelId: string | null | undefined,
+  models: readonly TeamHubLocalTtsModel[],
+): boolean {
+  return (
+    localSpeech &&
+    engine === "local" &&
+    configuredModelId === KOKORO_INT8_MODEL_ID &&
+    models.some(
+      (model) => model.id === KOKORO_INT8_MODEL_ID && model.state === "absent",
+    )
+  );
+}
 
 interface RequestedTtsSnapshot {
   modelError: string | undefined;
@@ -493,6 +510,12 @@ export function VoiceLocalTtsModelsSection({
 
   const headingText = heading ?? t(m.ttsSectionHeading);
   const combinedError = library.actionError ?? saveError;
+  const showKokoroUpgradeNotice = shouldShowKokoroUpgradeNotice(
+    true,
+    engine,
+    settings.tts_model_id,
+    library.models,
+  );
 
   return (
     <div className="space-y-3" data-voice-local-tts-section>
@@ -522,6 +545,9 @@ export function VoiceLocalTtsModelsSection({
 
       {combinedError ? (
         <FormFeedback tone="danger">{combinedError}</FormFeedback>
+      ) : null}
+      {showKokoroUpgradeNotice ? (
+        <FormFeedback tone="info">{t(m.ttsKokoroUpgradeNotice)}</FormFeedback>
       ) : null}
 
       <VoiceTtsModelRow
@@ -859,6 +885,12 @@ export function VoiceTtsSection({
     library.selectedModel.id === ttsRuntime.active_model
       ? ttsFallbackReasonCopy(ttsRuntime.fallback_reason, t)
       : undefined;
+  const showKokoroUpgradeNotice = shouldShowKokoroUpgradeNotice(
+    localSpeech,
+    engine,
+    settings.tts_model_id,
+    library.models,
+  );
 
   function handleSelectTtsOption(nextValue: string) {
     if (nextValue === SYSTEM_TTS_ENGINE_VALUE) {
@@ -1000,6 +1032,12 @@ export function VoiceTtsSection({
               ) : null}
             </div>
           </div>
+
+          {showKokoroUpgradeNotice && !manageOpen ? (
+            <FormFeedback tone="info">
+              {t(m.ttsKokoroUpgradeNotice)}
+            </FormFeedback>
+          ) : null}
 
           {ttsRuntimeFailed ? (
             <FormFeedback tone="danger">
@@ -1225,6 +1263,11 @@ export function VoiceTtsSection({
           <div className="space-y-3 px-5 py-4">
             {library.actionError ? (
               <FormFeedback tone="danger">{library.actionError}</FormFeedback>
+            ) : null}
+            {showKokoroUpgradeNotice ? (
+              <FormFeedback tone="info">
+                {t(m.ttsKokoroUpgradeNotice)}
+              </FormFeedback>
             ) : null}
             <VoiceTtsModelRow
               canAct={library.canAct}

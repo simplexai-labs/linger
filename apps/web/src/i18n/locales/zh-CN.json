@@ -4200,6 +4200,7 @@
     "ttsUnavailableNotReported": "正在等待这台电脑上报本地 TTS 模型列表。请尝试刷新或切换为系统自带语音。",
     "ttsUnavailableReadOnly": "仅这台电脑的所有者可下载或移除本地 TTS 模型。",
     "ttsFallbackYieldedToStt": "朗读已将显存让渡给语音识别，当前在 CPU 上运行。",
+    "ttsKokoroUpgradeNotice": "Kokoro 已升级为更轻量的 v1.0 INT8（约 129 MB），下载后即可继续使用；旧版 v1.1 文件会自动清理。",
     "ttsVoiceLabel": "音色",
     "ttsVoiceSystemDefault": "系统默认音色",
     "ttsVoiceOtherLanguages": "其他语言",

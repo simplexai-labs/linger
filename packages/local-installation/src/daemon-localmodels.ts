@@ -32,6 +32,7 @@ export interface DaemonLocalModelsStopOptions {
   readonly daemonExecutable?: string;
   readonly toolSource?: LocalmodelsToolSource;
   readonly keepController?: boolean;
+  readonly sidecarsOnly?: boolean;
   readonly deadlineAt?: number;
   readonly timeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
@@ -59,24 +60,34 @@ export interface DaemonLocalModelsStopSummary {
 }
 
 function hasOfflineStopState(home: string): boolean {
-  const stateDir = localmodelsStateDirectory(home);
   return (
-    existsSync(path.join(stateDir, "speech", "runtime.json")) ||
-    existsSync(path.join(stateDir, "tts", "runtime.json")) ||
+    hasVoiceSidecarStopState(home) ||
     existsSync(path.join(modelServicesRoot(home), "control.json"))
   );
 }
 
+export function hasVoiceSidecarStopState(home: string): boolean {
+  const stateDir = localmodelsStateDirectory(home);
+  return (
+    existsSync(path.join(stateDir, "speech", "runtime.json")) ||
+    existsSync(path.join(stateDir, "tts", "runtime.json")) ||
+    existsSync(path.join(stateDir, "speech", "server.pid")) ||
+    existsSync(path.join(stateDir, "tts", "server.pid")) ||
+    existsSync(path.join(stateDir, "runtime-index.json"))
+  );
+}
+
 function resolveStopTimeoutMs(options: DaemonLocalModelsStopOptions): number {
+  const minMs = options.sidecarsOnly ? 100 : 1_000;
   if (options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)) {
     return Math.max(
-      1_000,
+      minMs,
       Math.min(MAX_DAEMON_STOP_TIMEOUT_MS, Math.round(options.timeoutMs)),
     );
   }
   if (options.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)) {
     return Math.max(
-      1_000,
+      minMs,
       Math.min(
         MAX_DAEMON_STOP_TIMEOUT_MS,
         Math.round(options.deadlineAt - Date.now()),
@@ -139,19 +150,27 @@ export async function stopLocalmodelsWithDaemon(
     ? (options.daemonExecutable ?? env.LINGER_COMPUTER_DAEMON ?? null)
     : resolveDaemonExecutable(env, options.daemonExecutable, platform);
 
+  const sidecarsOnly = options.sidecarsOnly === true;
   const retireBifrost = () =>
-    (dependencies.retireBifrost ?? retireLegacyBifrost)(home, {
-      signal: options.signal,
-      log: options.log,
-    });
+    sidecarsOnly
+      ? Promise.resolve()
+      : (dependencies.retireBifrost ?? retireLegacyBifrost)(home, {
+          signal: options.signal,
+          log: options.log,
+        });
 
-  if (!tool && !options.daemonStateDirectory && !hasOfflineStopState(home)) {
+  if (
+    !tool &&
+    !options.daemonStateDirectory &&
+    !(sidecarsOnly ? hasVoiceSidecarStopState(home) : hasOfflineStopState(home))
+  ) {
     await retireBifrost();
     return undefined;
   }
   options.signal.throwIfAborted();
 
   if (!daemon) {
+    if (sidecarsOnly) return undefined;
     if (!tool) {
       if (!options.keepController) {
         await (
@@ -196,20 +215,53 @@ export async function stopLocalmodelsWithDaemon(
   if (options.keepController) {
     args.push("--keep-controller");
   }
+  if (sidecarsOnly) {
+    args.push("--sidecars-only");
+  }
 
   const run = dependencies.run ?? runProcess;
   const startedAt = Date.now();
   const result = await run(daemon, args, {
     env,
     signal: options.signal,
-    timeoutMs: timeoutMs + PROCESS_EXIT_GRACE_MS,
+    timeoutMs: sidecarsOnly ? timeoutMs : timeoutMs + PROCESS_EXIT_GRACE_MS,
   });
+
+  const parsed = parseStopJson(result.stdout);
+  const errors = stringList(parsed?.errors);
+  const singleError =
+    typeof parsed?.error === "string" && parsed.error
+      ? parsed.error
+      : undefined;
+  if (singleError && !errors.includes(singleError)) {
+    errors.push(singleError);
+  }
+
+  const unsupportedSidecarsFlag =
+    sidecarsOnly &&
+    result.code === 2 &&
+    (UNSUPPORTED_LOCALMODELS_SUBCOMMAND.test(result.stderr) ||
+      UNSUPPORTED_LOCALMODELS_SUBCOMMAND.test(result.stdout) ||
+      errors.some((entry) => UNSUPPORTED_LOCALMODELS_SUBCOMMAND.test(entry)));
+
+  if (unsupportedSidecarsFlag) {
+    options.log?.(
+      "Computer daemon does not support localmodels stop --sidecars-only; skipping voice sidecar stop.",
+    );
+    return undefined;
+  }
 
   if (
     result.code !== 0 &&
     !result.stdout.trim() &&
     UNSUPPORTED_LOCALMODELS_SUBCOMMAND.test(result.stderr)
   ) {
+    if (sidecarsOnly) {
+      options.log?.(
+        "Computer daemon does not support localmodels stop --sidecars-only; skipping voice sidecar stop.",
+      );
+      return undefined;
+    }
     if (!tool) {
       if (!options.keepController) {
         await (
@@ -231,16 +283,7 @@ export async function stopLocalmodelsWithDaemon(
     return undefined;
   }
 
-  const parsed = parseStopJson(result.stdout);
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-  const errors = stringList(parsed?.errors);
-  const singleError =
-    typeof parsed?.error === "string" && parsed.error
-      ? parsed.error
-      : undefined;
-  if (singleError && !errors.includes(singleError)) {
-    errors.push(singleError);
-  }
   const summary: DaemonLocalModelsStopSummary = {
     ok: result.code === 0 && parsed?.ok === true,
     delegated: parsed?.delegated === true,

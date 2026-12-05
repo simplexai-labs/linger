@@ -854,19 +854,26 @@ func (c *controlController) LocalModelsStateDirectory() string {
 
 func (c *controlController) StopLocalModels(ctx context.Context, opts lingercontrol.LocalModelsStopOptions) (any, error) {
 	if target := strings.TrimSpace(opts.StateDir); target != "" {
-		if c.localModelsStateDir == "" || !sameCleanPath(target, c.localModelsStateDir) || !c.localModels.HasInstalledTool() {
+		if c.localModelsStateDir == "" || !sameCleanPath(target, c.localModelsStateDir) {
 			return nil, lingercontrol.ErrLocalModelsStateMismatch
 		}
-	} else if !c.localModels.HasInstalledTool() {
+		if !opts.SidecarsOnly && !c.localModels.HasInstalledTool() {
+			return nil, lingercontrol.ErrLocalModelsStateMismatch
+		}
+	} else if !opts.SidecarsOnly && !c.localModels.HasInstalledTool() {
 		return nil, lingercontrol.ErrLocalModelsStateMismatch
 	}
 	timeout := localmodels.DefaultStopAllTimeout
+	if opts.SidecarsOnly {
+		timeout = 2 * time.Second
+	}
 	if opts.TimeoutMs > 0 {
 		timeout = time.Duration(opts.TimeoutMs) * time.Millisecond
 	}
 	return c.localModels.StopAll(ctx, localmodels.StopOptions{
 		Timeout:         timeout,
 		KeepController:  opts.KeepController,
+		SidecarsOnly:    opts.SidecarsOnly,
 		FoundationsRoot: strings.TrimSpace(opts.FoundationsRoot),
 		StateDirectory:  c.localModelsStateDir,
 		Speech:          c.localSpeech,

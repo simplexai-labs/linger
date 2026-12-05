@@ -69,6 +69,7 @@ type sidecarHealthPayload struct {
 	State           string  `json:"state"`
 	ActiveModel     *string `json:"active_model"`
 	EffectiveDevice *string `json:"effective_device"`
+	ToolVersion     string  `json:"tool_version"`
 }
 
 type sidecarErrorPayload struct {
@@ -95,6 +96,49 @@ type sidecarRuntimePayload struct {
 	IdleRemainingSeconds *int64               `json:"idle_remaining_seconds"`
 	ActiveSessions       uint64               `json:"active_sessions"`
 	Error                *sidecarErrorPayload `json:"error"`
+}
+
+// sidecarHealthVersionMismatched reports whether a live sidecar advertised a
+// tool_version that disagrees with expectedVersion. An empty health.ToolVersion
+// is never treated as a mismatch so unversioned kits do not recycle on every call.
+func sidecarHealthVersionMismatched(health sidecarHealthPayload, expectedVersion string) bool {
+	reported := normalizeToolVersion(health.ToolVersion)
+	expected := normalizeToolVersion(expectedVersion)
+	return reported != "" && expected != "" && reported != expected
+}
+
+// waitForSidecarExit polls GET /health until the sidecar stops accepting
+// requests or wait elapses. It returns true once the endpoint is unreachable.
+func waitForSidecarExit(ctx context.Context, client *sidecarHTTPClient, ep sidecarEndpoint, wait time.Duration) bool {
+	if client == nil {
+		return false
+	}
+	if wait <= 0 {
+		wait = sidecarExitPollWait
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		probeCtx, probeCancel := context.WithTimeout(ctx, fastPathHealthTimeout)
+		_, healthOutcome, _ := client.Health(probeCtx, ep)
+		probeCancel()
+		if healthOutcome != sidecarHTTPOK {
+			if healthOutcome == sidecarHTTPContextDone && ctx.Err() != nil {
+				return false
+			}
+			return true
+		}
+		timer := time.NewTimer(sidecarExitPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return false
 }
 
 func sidecarControlPaths(kind string) (statusPath, configPath, unloadPath, shutdownPath string, ok bool) {

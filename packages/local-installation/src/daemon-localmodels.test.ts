@@ -242,4 +242,88 @@ describe("stopLocalmodelsWithDaemon", () => {
       ),
     ).rejects.toThrow("library unload qwen3-4b: timeout");
   });
+
+  it("passes --sidecars-only with bounded timeout and skips LLM fallback or bifrost retirement", async () => {
+    const home = await makeHome();
+    const run = vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "localmodels.daemon-stop/v1",
+        ok: true,
+        delegated: true,
+        stopped_sidecars: ["tts"],
+      }),
+      stderr: "",
+    }));
+    const retireBifrost = vi.fn(async () => undefined);
+    const fallbackStop = vi.fn(async () => undefined);
+
+    const summary = await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        daemonStateDirectory: "/tmp/daemon/state",
+        timeoutMs: 2_000,
+        sidecarsOnly: true,
+      },
+      {
+        run,
+        resolveTool: async () => undefined,
+        retireBifrost,
+        fallbackStop,
+      },
+    );
+
+    expect(summary).toMatchObject({
+      ok: true,
+      delegated: true,
+      stoppedSidecars: ["tts"],
+    });
+    expect(retireBifrost).not.toHaveBeenCalled();
+    expect(fallbackStop).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith(
+      "/bin/linger-computer-daemon",
+      expect.arrayContaining(["--sidecars-only", "--timeout", "2000ms"]),
+      expect.objectContaining({ timeoutMs: 2_000 }),
+    );
+
+    // Unsupported older daemon binary emits JSON flag error on stdout with empty stderr
+    // (because `--json` is parsed before `--sidecars-only` and FlagSet discards stderr);
+    // must return undefined without throwing or falling back to full stopLocalmodels.
+    run.mockResolvedValueOnce({
+      code: 2,
+      stdout: JSON.stringify({
+        schema: "localmodels.daemon-stop/v1",
+        ok: false,
+        errors: [
+          "Invalid localmodels stop arguments: flag provided but not defined: -sidecars-only",
+        ],
+      }),
+      stderr: "",
+    });
+    const unsupported = await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        daemonStateDirectory: "/tmp/daemon/state",
+        timeoutMs: 2_000,
+        sidecarsOnly: true,
+      },
+      {
+        run,
+        resolveTool: async () => ({
+          python: "/kit/python",
+          moduleDir: "/kit/mod",
+          sourceCommit: "a".repeat(40),
+        }),
+        retireBifrost,
+        fallbackStop,
+      },
+    );
+    expect(unsupported).toBeUndefined();
+    expect(fallbackStop).not.toHaveBeenCalled();
+    expect(retireBifrost).not.toHaveBeenCalled();
+  });
 });

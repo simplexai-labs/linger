@@ -188,6 +188,7 @@ type SpeechLibrary struct {
 	probedToolVersion string
 	sidecarBaseURL    string
 	sidecarKeyFile    string
+	sidecarEpoch      uint64
 	lastLoadedModel   string
 	activeLoad        *runningSpeechLoad
 	lastEffectiveDev  string
@@ -1397,18 +1398,27 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 }
 
 func (s *SpeechLibrary) transcribeOnSidecar(ctx context.Context, audioBytes []byte, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
-	baseURL, keyFile, err := s.ensureSidecar(ctx, false)
+	baseURL, keyFile, epoch, err := s.ensureSidecarWithEpoch(ctx, false)
 	if err != nil {
 		return SpeechTranscribeResult{}, err
 	}
 	result, err := s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
 	if err != nil && isRetryableSidecarDialError(err) {
 		// Sidecar may have exited after idle stop; restart once and retry.
-		baseURL, keyFile, startErr := s.ensureSidecar(ctx, true)
+		baseURL, keyFile, _, startErr := s.ensureSidecarWithEpoch(ctx, true)
 		if startErr != nil {
 			return SpeechTranscribeResult{}, startErr
 		}
 		result, err = s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
+	} else if err != nil && isSpeechModelUnknownError(err) {
+		if targetModel := s.resolveKnownCatalogModel(req.ModelID); targetModel != "" {
+			slog.Warn("local_speech.stale_sidecar_recycled", "trigger", "transcribe", "model", targetModel)
+			baseURL, keyFile, recycleErr := s.recycleSidecar(ctx, epoch)
+			if recycleErr != nil {
+				return SpeechTranscribeResult{}, recycleErr
+			}
+			result, err = s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
+		}
 	}
 	return result, err
 }
@@ -1461,15 +1471,15 @@ func speechFailureChangesRuntime(err error) bool {
 	return strings.HasPrefix(speechErr.Code, "SIDECAR_HTTP_5")
 }
 
-func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
+func (s *SpeechLibrary) acquireStartLock(ctx context.Context) error {
 	// Wait for any in-flight model load outside startMu so a newer model switch
 	// can still supersede that load promptly without queuing behind transcription.
 	for {
 		if ctx.Err() != nil {
-			return "", "", ctx.Err()
+			return ctx.Err()
 		}
 		if err := s.waitForActiveLoad(ctx); err != nil {
-			return "", "", err
+			return err
 		}
 		s.startMu.Lock()
 		s.mu.Lock()
@@ -1485,9 +1495,20 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 		}
 		if ctx.Err() != nil {
 			s.startMu.Unlock()
-			return "", "", ctx.Err()
+			return ctx.Err()
 		}
-		break
+		return nil
+	}
+}
+
+func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
+	baseURL, keyFile, _, err = s.ensureSidecarWithEpoch(ctx, forceRestart)
+	return baseURL, keyFile, err
+}
+
+func (s *SpeechLibrary) ensureSidecarWithEpoch(ctx context.Context, forceRestart bool) (baseURL, keyFile string, epoch uint64, err error) {
+	if err := s.acquireStartLock(ctx); err != nil {
+		return "", "", 0, err
 	}
 	defer s.startMu.Unlock()
 
@@ -1495,33 +1516,51 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 
 	if !forceRestart {
 		s.mu.Lock()
-		cachedURL, cachedKey := s.sidecarBaseURL, s.sidecarKeyFile
+		cachedURL, cachedKey, cachedEpoch := s.sidecarBaseURL, s.sidecarKeyFile, s.sidecarEpoch
 		s.mu.Unlock()
+		recycledStale := false
 		if cachedURL != "" && cachedKey != "" {
 			cachedEP := sidecarEndpoint{BaseURL: cachedURL, APIKeyFile: cachedKey}
 			if s.tool != nil {
 				cachedEP.HealthURL = resolveSidecarHealthURL(s.tool.StateDirectory, sidecarKindSpeech, cachedURL)
 			}
-			if s.sidecarEndpointHealthy(ctx, cachedEP) {
-				return cachedURL, cachedKey, nil
+			healthy, staleVersion := s.probeSidecarEndpoint(ctx, cachedEP)
+			if healthy {
+				return cachedURL, cachedKey, cachedEpoch, nil
+			}
+			if staleVersion {
+				slog.Warn("local_speech.stale_sidecar_recycled", "trigger", "health_version_mismatch", "expected_version", s.expectedToolVersion())
+				_ = s.shutdownSidecarLocked(ctx, []sidecarEndpoint{cachedEP}, true)
+				recycledStale = true
 			}
 		}
-		if s.tool != nil {
+		if !recycledStale && s.tool != nil {
 			if ep, discErr := discoverSidecarEndpoint(s.tool.StateDirectory, sidecarKindSpeech); discErr == nil &&
-				ep.BaseURL != "" && ep.APIKeyFile != "" && s.sidecarEndpointHealthy(ctx, ep) {
-				if _, keyErr := readSidecarAPIKey(ep.APIKeyFile); keyErr == nil {
-					s.mu.Lock()
-					s.sidecarBaseURL = ep.BaseURL
-					s.sidecarKeyFile = ep.APIKeyFile
-					s.mu.Unlock()
-					return ep.BaseURL, ep.APIKeyFile, nil
+				ep.BaseURL != "" && ep.APIKeyFile != "" {
+				healthy, staleVersion := s.probeSidecarEndpoint(ctx, ep)
+				if healthy {
+					if _, keyErr := readSidecarAPIKey(ep.APIKeyFile); keyErr == nil {
+						s.mu.Lock()
+						s.sidecarBaseURL = ep.BaseURL
+						s.sidecarKeyFile = ep.APIKeyFile
+						epoch = s.sidecarEpoch
+						s.mu.Unlock()
+						return ep.BaseURL, ep.APIKeyFile, epoch, nil
+					}
+				} else if staleVersion {
+					slog.Warn("local_speech.stale_sidecar_recycled", "trigger", "health_version_mismatch", "expected_version", s.expectedToolVersion())
+					_ = s.shutdownSidecarLocked(ctx, []sidecarEndpoint{ep}, true)
 				}
 			}
 		}
 	}
 
+	return s.startSidecarLocked(ctx)
+}
+
+func (s *SpeechLibrary) startSidecarLocked(ctx context.Context) (baseURL, keyFile string, epoch uint64, err error) {
 	if detail, unsupported := s.cachedSpeechUnsupported(); unsupported {
-		return "", "", &SpeechTranscribeError{
+		return "", "", 0, &SpeechTranscribeError{
 			Code:    CodeSpeechUnsupported,
 			Message: clip(detail, 1000),
 		}
@@ -1533,7 +1572,7 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 	stdout, stderr, runErr := s.runTool(startCtx, args)
 	if runErr != nil {
 		if detail, unsupported := s.checkSpeechUnsupported(startCtx); unsupported {
-			return "", "", &SpeechTranscribeError{
+			return "", "", 0, &SpeechTranscribeError{
 				Code:    CodeSpeechUnsupported,
 				Message: clip(detail, 1000),
 			}
@@ -1542,7 +1581,7 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 		if detail == "" {
 			detail = runErr.Error()
 		}
-		return "", "", &SpeechTranscribeError{
+		return "", "", 0, &SpeechTranscribeError{
 			Code:      "SIDECAR_START_FAILED",
 			Message:   clip(detail, 1000),
 			Retryable: true,
@@ -1550,7 +1589,7 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 	}
 	parsedURL, parsedKey, parseErr := parseSpeechRuntimeStart(stdout)
 	if parseErr != nil {
-		return "", "", &SpeechTranscribeError{
+		return "", "", 0, &SpeechTranscribeError{
 			Code:      "SIDECAR_START_FAILED",
 			Message:   clip(parseErr.Error(), 1000),
 			Retryable: true,
@@ -1558,10 +1597,44 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 	}
 	s.setSpeechSupport(speechSupportYes, "")
 	s.mu.Lock()
+	s.sidecarEpoch++
+	epoch = s.sidecarEpoch
 	s.sidecarBaseURL = parsedURL
 	s.sidecarKeyFile = parsedKey
 	s.mu.Unlock()
-	return parsedURL, parsedKey, nil
+	return parsedURL, parsedKey, epoch, nil
+}
+
+func (s *SpeechLibrary) recycleSidecar(ctx context.Context, staleEpoch uint64) (baseURL, keyFile string, err error) {
+	if err := s.acquireStartLock(ctx); err != nil {
+		return "", "", err
+	}
+	defer s.startMu.Unlock()
+
+	s.ensureSpeechPlatformPreload()
+
+	s.mu.Lock()
+	currentEpoch, currentURL, currentKey := s.sidecarEpoch, s.sidecarBaseURL, s.sidecarKeyFile
+	s.mu.Unlock()
+	if currentEpoch != staleEpoch && currentURL != "" && currentKey != "" {
+		ep := sidecarEndpoint{BaseURL: currentURL, APIKeyFile: currentKey}
+		if s.tool != nil {
+			ep.HealthURL = resolveSidecarHealthURL(s.tool.StateDirectory, sidecarKindSpeech, currentURL)
+		}
+		if healthy, _ := s.probeSidecarEndpoint(ctx, ep); healthy {
+			return currentURL, currentKey, nil
+		}
+	}
+
+	candidates, discErr := s.sidecarEndpoints()
+	if errors.Is(discErr, errSidecarNonLoopback) {
+		return "", "", discErr
+	}
+	if shutErr := s.shutdownSidecarLocked(ctx, candidates, true); shutErr != nil && ctx.Err() != nil {
+		return "", "", shutErr
+	}
+	baseURL, keyFile, _, err = s.startSidecarLocked(ctx)
+	return baseURL, keyFile, err
 }
 
 func (s *SpeechLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
@@ -1651,8 +1724,35 @@ func (s *SpeechLibrary) tryDirectConfigure(
 		case sidecarHTTPOK, sidecarHTTPContextDone:
 			return ep, rt, outcome, nil
 		case sidecarHTTPRefused:
+			code := sanitizeSpeechRefusalCode(ref.Code)
+			if code == "MODEL_UNKNOWN" && s.catalogHasModel(action.Model) {
+				slog.Warn("local_speech.stale_sidecar_recycled", "trigger", "configure", "model", action.Model)
+				if shutErr := s.shutdownSidecarLocked(ctx, []sidecarEndpoint{ep}, true); shutErr != nil && ctx.Err() != nil {
+					return ep, sidecarRuntimePayload{}, sidecarHTTPContextDone, nil
+				}
+				baseURL, keyFile, _, startErr := s.startSidecarLocked(ctx)
+				if startErr != nil {
+					if ctx.Err() != nil {
+						return ep, sidecarRuntimePayload{}, sidecarHTTPContextDone, nil
+					}
+					return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
+				}
+				newEP := sidecarEndpoint{BaseURL: baseURL, APIKeyFile: keyFile}
+				retryRT, retryOutcome, retryRef, _ := s.controlClient.Configure(ctx, sidecarKindSpeech, newEP, updates)
+				switch retryOutcome {
+				case sidecarHTTPOK, sidecarHTTPContextDone:
+					return newEP, retryRT, retryOutcome, nil
+				case sidecarHTTPRefused:
+					return newEP, sidecarRuntimePayload{}, sidecarHTTPRefused, &wire.LocalSpeechActionRefusal{
+						Code:   sanitizeSpeechRefusalCode(retryRef.Code),
+						Detail: clip(retryRef.Message, 4000),
+					}
+				default:
+					return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
+				}
+			}
 			return ep, sidecarRuntimePayload{}, sidecarHTTPRefused, &wire.LocalSpeechActionRefusal{
-				Code:   sanitizeSpeechRefusalCode(ref.Code),
+				Code:   code,
 				Detail: clip(ref.Message, 4000),
 			}
 		}
@@ -1698,14 +1798,23 @@ func (s *SpeechLibrary) ShutdownSidecar(ctx context.Context) error {
 	if errors.Is(discErr, errSidecarNonLoopback) {
 		return discErr
 	}
+	return s.shutdownSidecarLocked(ctx, candidates, false)
+}
+
+func (s *SpeechLibrary) shutdownSidecarLocked(ctx context.Context, candidates []sidecarEndpoint, waitForExit bool) error {
 	for _, ep := range candidates {
 		outcome, _, err := s.controlClient.Shutdown(ctx, sidecarKindSpeech, ep)
 		switch outcome {
 		case sidecarHTTPContextDone:
 			return err
 		case sidecarHTTPOK:
-			s.clearSidecarCacheAndMarkStopped()
-			return nil
+			if !waitForExit || waitForSidecarExit(ctx, s.controlClient, ep, sidecarExitPollWait) {
+				s.clearSidecarCacheAndMarkStopped()
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.actionTimeout)
@@ -1877,9 +1986,72 @@ func (s *SpeechLibrary) tryRefreshRuntimeFromSidecarInternal(ctx context.Context
 	return snap, st == sidecarUpdateCommitted || st == sidecarUpdateStale
 }
 
+func (s *SpeechLibrary) expectedToolVersion() string {
+	if s.tool != nil {
+		if v := s.tool.CachedOrDiskVersion(); v != "" {
+			return v
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current != nil && s.current.ToolVersion != "" {
+		return normalizeToolVersion(s.current.ToolVersion)
+	}
+	return normalizeToolVersion(s.probedToolVersion)
+}
+
+func (s *SpeechLibrary) probeSidecarEndpoint(ctx context.Context, ep sidecarEndpoint) (healthy bool, staleVersion bool) {
+	health, outcome, _ := s.controlClient.Health(ctx, ep)
+	if outcome != sidecarHTTPOK {
+		return false, false
+	}
+	if sidecarHealthVersionMismatched(health, s.expectedToolVersion()) {
+		return false, true
+	}
+	return true, false
+}
+
 func (s *SpeechLibrary) sidecarEndpointHealthy(ctx context.Context, ep sidecarEndpoint) bool {
-	_, outcome, _ := s.controlClient.Health(ctx, ep)
-	return outcome == sidecarHTTPOK
+	healthy, _ := s.probeSidecarEndpoint(ctx, ep)
+	return healthy
+}
+
+func isSpeechModelUnknownError(err error) bool {
+	var speechErr *SpeechTranscribeError
+	return errors.As(err, &speechErr) && speechErr.Code == "MODEL_UNKNOWN"
+}
+
+func (s *SpeechLibrary) catalogHasModel(modelID string) bool {
+	target := strings.TrimSpace(modelID)
+	if target == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil || !s.current.Available {
+		return false
+	}
+	for i := range s.current.Models {
+		if s.current.Models[i].ID == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SpeechLibrary) resolveKnownCatalogModel(requestedModel string) string {
+	target := strings.TrimSpace(requestedModel)
+	if target == "" || target == "default" {
+		s.mu.Lock()
+		if s.current != nil && s.current.Config != nil {
+			target = strings.TrimSpace(s.current.Config.ModelID)
+		}
+		s.mu.Unlock()
+	}
+	if s.catalogHasModel(target) {
+		return target
+	}
+	return ""
 }
 
 func (s *SpeechLibrary) postTranscription(
@@ -1955,9 +2127,27 @@ func (s *SpeechLibrary) postTranscription(
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		code := fmt.Sprintf("SIDECAR_HTTP_%d", resp.StatusCode)
+		message := clip(strings.TrimSpace(string(respBytes)), 1000)
+		if resp.StatusCode < 500 {
+			var errDoc struct {
+				Error *struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(respBytes, &errDoc) == nil && errDoc.Error != nil {
+				if c := strings.TrimSpace(errDoc.Error.Code); c != "" {
+					code = clip(c, 128)
+				}
+				if m := strings.TrimSpace(errDoc.Error.Message); m != "" {
+					message = clip(m, 1000)
+				}
+			}
+		}
 		return SpeechTranscribeResult{}, &SpeechTranscribeError{
-			Code:      fmt.Sprintf("SIDECAR_HTTP_%d", resp.StatusCode),
-			Message:   clip(strings.TrimSpace(string(respBytes)), 1000),
+			Code:      code,
+			Message:   message,
 			Retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
 		}
 	}

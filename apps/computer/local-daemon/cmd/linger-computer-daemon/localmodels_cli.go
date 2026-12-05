@@ -59,13 +59,14 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 	flags := flag.NewFlagSet("localmodels stop", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var timeout time.Duration
-	var asJSON, keepController bool
+	var asJSON, keepController, sidecarsOnly bool
 	var daemonStateDir, configPath string
 	var stateDir, baseDir, pythonPath, moduleDir, foundationsRoot string
 
 	flags.DurationVar(&timeout, "timeout", localmodels.DefaultStopAllTimeout, "stop timeout budget")
 	flags.BoolVar(&asJSON, "json", false, "emit JSON output")
 	flags.BoolVar(&keepController, "keep-controller", false, "skip legacy foundations controller retirement")
+	flags.BoolVar(&sidecarsOnly, "sidecars-only", false, "stop only local speech and TTS voice sidecars")
 	flags.StringVar(&daemonStateDir, "daemon-state-dir", "", "optional resident Daemon state directory for control delegation")
 	flags.StringVar(&configPath, "config", "", "optional Computer config.json path")
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
@@ -155,6 +156,7 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 			StateDir:        stateDir,
 			FoundationsRoot: foundationsRoot,
 			KeepController:  keepController,
+			SidecarsOnly:    sidecarsOnly,
 		}, timeout); delegated {
 			return emitLocalModelsStopResult(stdout, asJSON, true, res)
 		}
@@ -165,12 +167,14 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	unlock, lockErr := localmodels.AcquireOfflineLifecycleLock(runCtx, stateDir)
-	if lockErr != nil {
-		writeLocalModelsCLIError(stdout, asJSON, fmt.Sprintf("Could not acquire localmodels lifecycle lock: %v", lockErr))
-		return 1
+	if !sidecarsOnly {
+		unlock, lockErr := localmodels.AcquireOfflineLifecycleLock(runCtx, stateDir)
+		if lockErr != nil {
+			writeLocalModelsCLIError(stdout, asJSON, fmt.Sprintf("Could not acquire localmodels lifecycle lock: %v", lockErr))
+			return 1
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	var tool *localmodels.Tool
 	if pythonPath != "" && moduleDir != "" && stateDir != "" && baseDir != "" {
@@ -184,6 +188,7 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 	res, err := localmodels.StopAllOffline(runCtx, tool, environment, localmodels.StopOptions{
 		Timeout:         timeout,
 		KeepController:  keepController,
+		SidecarsOnly:    sidecarsOnly,
 		FoundationsRoot: foundationsRoot,
 		StateDirectory:  stateDir,
 	})
@@ -204,13 +209,18 @@ func tryDelegateLocalModelsStop(
 	if err != nil {
 		return false, localmodels.StopResult{}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+	callTimeout := timeout + 5*time.Second
+	if opts.SidecarsOnly {
+		callTimeout = timeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	resp, err := lingercontrol.Call(callCtx, daemonStateDir, http.MethodPost, "/localmodels/stop", body)
 	if err != nil {
 		return false, localmodels.StopResult{}
 	}
-	if resp.Status == http.StatusConflict || resp.Status == http.StatusNotImplemented || resp.Status == http.StatusNotFound {
+	if resp.Status == http.StatusConflict || resp.Status == http.StatusNotImplemented || resp.Status == http.StatusNotFound ||
+		(opts.SidecarsOnly && resp.Status == http.StatusBadRequest) {
 		return false, localmodels.StopResult{}
 	}
 	var envelope struct {
@@ -225,7 +235,8 @@ func tryDelegateLocalModelsStop(
 		return false, localmodels.StopResult{}
 	}
 	if !envelope.OK {
-		if envelope.Error != nil && (envelope.Error.Code == "state_dir_mismatch" || envelope.Error.Code == "not_implemented" || envelope.Error.Code == "not_found") {
+		if envelope.Error != nil && (envelope.Error.Code == "state_dir_mismatch" || envelope.Error.Code == "not_implemented" || envelope.Error.Code == "not_found" ||
+			(opts.SidecarsOnly && envelope.Error.Code == "bad_request")) {
 			return false, localmodels.StopResult{}
 		}
 		msg := "daemon localmodels stop failed"

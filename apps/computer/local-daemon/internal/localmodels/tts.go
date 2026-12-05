@@ -37,6 +37,9 @@ const (
 	// ships the `localmodels tts` subcommand.
 	firstLocalmodelsTtsVersion = "0.1.0.dev102"
 
+	retiredKokoroV11ModelID = "kokoro-v1.1-zh"
+	kokoroInt8ModelID       = "kokoro-v1.0-int8"
+
 	// CodeTtsUnsupported reports that the installed localmodels kit does
 	// not yet implement the `localmodels tts` subcommand.
 	CodeTtsUnsupported = "TTS_UNSUPPORTED"
@@ -200,24 +203,26 @@ type TtsLibrary struct {
 	wg        sync.WaitGroup
 	publisher sidecarProgressPublisher[wire.LocalTtsSnapshot]
 
-	mu                 sync.Mutex
-	closed             bool
-	polling            bool
-	mutationSeq        uint64
-	jobs               map[string]int
-	current            *wire.LocalTtsSnapshot
-	lastRefreshAt      time.Time
-	ttsSupport         speechSupportState
-	probedToolVersion  string
-	sidecarBaseURL     string
-	sidecarKeyFile     string
-	lastLoadedModel    string
-	activeLoad         *runningTtsLoad
-	lastEffectiveDev   string
-	lastFallbackRsn    string
-	synthesizeFailing  bool
-	voicesCacheVersion string
-	voicesCache        map[string][]wire.LocalTtsVoice
+	mu                   sync.Mutex
+	closed               bool
+	polling              bool
+	mutationSeq          uint64
+	jobs                 map[string]int
+	current              *wire.LocalTtsSnapshot
+	lastRefreshAt        time.Time
+	ttsSupport           speechSupportState
+	probedToolVersion    string
+	sidecarBaseURL       string
+	sidecarKeyFile       string
+	sidecarEpoch         uint64
+	retiredKokoroCleaned bool
+	lastLoadedModel      string
+	activeLoad           *runningTtsLoad
+	lastEffectiveDev     string
+	lastFallbackRsn      string
+	synthesizeFailing    bool
+	voicesCacheVersion   string
+	voicesCache          map[string][]wire.LocalTtsVoice
 }
 
 type runningTtsLoad struct {
@@ -503,6 +508,7 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		t.setTtsSupport(speechSupportYes, snap.ToolVersion)
 		t.populateCatalogVoices(ctx, &snap)
 		t.ensureTtsPlatformPreload()
+		t.maybeCleanupRetiredKokoro(&snap)
 		committedSnap, committed := t.publisher.commitAndPublishIf(
 			&t.mu,
 			&t.closed,
@@ -1225,6 +1231,9 @@ waitFirst:
 	}
 
 	if exited {
+		if action.Name == TtsActionDownload && action.Model == kokoroInt8ModelID {
+			t.resetRetiredKokoroCleanup()
+		}
 		if t.track(1) {
 			go func() {
 				defer t.wg.Done()
@@ -1251,6 +1260,12 @@ func (t *TtsLibrary) superviseStreamingAction(actionName, modelID string, doneCh
 	if actionName == TtsActionLoad {
 		refreshOnSuccess = func(ctx context.Context) { t.RefreshRuntime(ctx) }
 	}
+	refresh := func(ctx context.Context) {
+		if actionName == TtsActionDownload && modelID == kokoroInt8ModelID {
+			t.resetRetiredKokoroCleanup()
+		}
+		t.Refresh(ctx)
+	}
 	superviseSidecarStream(sidecarStreamConfig{
 		ctx:              t.ctx,
 		track:            t.track,
@@ -1264,7 +1279,7 @@ func (t *TtsLibrary) superviseStreamingAction(actionName, modelID string, doneCh
 		doneCh:           doneCh,
 		cleanupAsync:     cleanupAsync,
 		hasCached:        t.hasCachedSnapshot,
-		refresh:          func(ctx context.Context) { t.Refresh(ctx) },
+		refresh:          refresh,
 		refreshOnSuccess: refreshOnSuccess,
 		onProgress:       func(ev speechEventLine) { t.applyProgressEvent(actionName, modelID, ev) },
 	})
@@ -1392,17 +1407,27 @@ func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (
 }
 
 func (t *TtsLibrary) synthesizeOnSidecar(ctx context.Context, req TtsSynthesizeRequest) (TtsSynthesizeResult, error) {
-	baseURL, keyFile, err := t.ensureSidecar(ctx, false)
+	baseURL, keyFile, epoch, err := t.ensureSidecarWithEpoch(ctx, false)
 	if err != nil {
 		return TtsSynthesizeResult{}, err
 	}
 	result, err := t.postSynthesis(ctx, baseURL, keyFile, req)
 	if err != nil && isRetryableSidecarDialError(err) {
-		baseURL, keyFile, startErr := t.ensureSidecar(ctx, true)
+		baseURL, keyFile, _, startErr := t.ensureSidecarWithEpoch(ctx, true)
 		if startErr != nil {
 			return TtsSynthesizeResult{}, startErr
 		}
 		result, err = t.postSynthesis(ctx, baseURL, keyFile, req)
+	} else if err != nil && isTtsModelUnknownError(err) {
+		if targetModel := t.resolveKnownCatalogModel(req.ModelID); targetModel != "" {
+			slog.Warn("local_tts.stale_sidecar_recycled", "trigger", "synthesize", "model", targetModel)
+			baseURL, keyFile, recycleErr := t.recycleSidecar(ctx, epoch)
+			if recycleErr != nil {
+				return TtsSynthesizeResult{}, recycleErr
+			}
+			t.maybeCleanupRetiredKokoro(nil)
+			result, err = t.postSynthesis(ctx, baseURL, keyFile, req)
+		}
 	}
 	return result, err
 }
@@ -1460,7 +1485,7 @@ func (t *TtsLibrary) synthesizeStreamOnSidecar(
 	req TtsSynthesizeRequest,
 	onChunk func(meta TtsStreamMeta, pcm []byte) error,
 ) (TtsStreamResult, error) {
-	baseURL, keyFile, err := t.ensureSidecar(ctx, false)
+	baseURL, keyFile, epoch, err := t.ensureSidecarWithEpoch(ctx, false)
 	if err != nil {
 		return TtsStreamResult{}, err
 	}
@@ -1471,11 +1496,21 @@ func (t *TtsLibrary) synthesizeStreamOnSidecar(
 	}
 	result, err := t.postSynthesisStream(ctx, baseURL, keyFile, req, wrapped)
 	if err != nil && !emitted && isRetryableSidecarDialError(err) {
-		baseURL, keyFile, startErr := t.ensureSidecar(ctx, true)
+		baseURL, keyFile, _, startErr := t.ensureSidecarWithEpoch(ctx, true)
 		if startErr != nil {
 			return TtsStreamResult{}, startErr
 		}
 		result, err = t.postSynthesisStream(ctx, baseURL, keyFile, req, onChunk)
+	} else if err != nil && !emitted && isTtsModelUnknownError(err) {
+		if targetModel := t.resolveKnownCatalogModel(req.ModelID); targetModel != "" {
+			slog.Warn("local_tts.stale_sidecar_recycled", "trigger", "synthesize_stream", "model", targetModel)
+			baseURL, keyFile, recycleErr := t.recycleSidecar(ctx, epoch)
+			if recycleErr != nil {
+				return TtsStreamResult{}, recycleErr
+			}
+			t.maybeCleanupRetiredKokoro(nil)
+			result, err = t.postSynthesisStream(ctx, baseURL, keyFile, req, onChunk)
+		}
 	}
 	return result, err
 }
@@ -1519,15 +1554,15 @@ func ttsFailureChangesRuntime(err error) bool {
 	return strings.HasPrefix(ttsErr.Code, "SIDECAR_HTTP_5")
 }
 
-func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
+func (t *TtsLibrary) acquireStartLock(ctx context.Context) error {
 	// Wait for any in-flight model load outside startMu so a newer model switch
 	// can supersede that load promptly without queuing behind synthesis.
 	for {
 		if ctx.Err() != nil {
-			return "", "", ctx.Err()
+			return ctx.Err()
 		}
 		if err := t.waitForActiveLoad(ctx); err != nil {
-			return "", "", err
+			return err
 		}
 		t.startMu.Lock()
 		t.mu.Lock()
@@ -1543,9 +1578,20 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 		}
 		if ctx.Err() != nil {
 			t.startMu.Unlock()
-			return "", "", ctx.Err()
+			return ctx.Err()
 		}
-		break
+		return nil
+	}
+}
+
+func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
+	baseURL, keyFile, _, err = t.ensureSidecarWithEpoch(ctx, forceRestart)
+	return baseURL, keyFile, err
+}
+
+func (t *TtsLibrary) ensureSidecarWithEpoch(ctx context.Context, forceRestart bool) (baseURL, keyFile string, epoch uint64, err error) {
+	if err := t.acquireStartLock(ctx); err != nil {
+		return "", "", 0, err
 	}
 	defer t.startMu.Unlock()
 
@@ -1553,33 +1599,51 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 
 	if !forceRestart {
 		t.mu.Lock()
-		cachedURL, cachedKey := t.sidecarBaseURL, t.sidecarKeyFile
+		cachedURL, cachedKey, cachedEpoch := t.sidecarBaseURL, t.sidecarKeyFile, t.sidecarEpoch
 		t.mu.Unlock()
+		recycledStale := false
 		if cachedURL != "" && cachedKey != "" {
 			cachedEP := sidecarEndpoint{BaseURL: cachedURL, APIKeyFile: cachedKey}
 			if t.tool != nil {
 				cachedEP.HealthURL = resolveSidecarHealthURL(t.tool.StateDirectory, sidecarKindTts, cachedURL)
 			}
-			if t.sidecarEndpointHealthy(ctx, cachedEP) {
-				return cachedURL, cachedKey, nil
+			healthy, staleVersion := t.probeSidecarEndpoint(ctx, cachedEP)
+			if healthy {
+				return cachedURL, cachedKey, cachedEpoch, nil
+			}
+			if staleVersion {
+				slog.Warn("local_tts.stale_sidecar_recycled", "trigger", "health_version_mismatch", "expected_version", t.expectedToolVersion())
+				_ = t.shutdownSidecarLocked(ctx, []sidecarEndpoint{cachedEP}, true)
+				recycledStale = true
 			}
 		}
-		if t.tool != nil {
+		if !recycledStale && t.tool != nil {
 			if ep, discErr := discoverSidecarEndpoint(t.tool.StateDirectory, sidecarKindTts); discErr == nil &&
-				ep.BaseURL != "" && ep.APIKeyFile != "" && t.sidecarEndpointHealthy(ctx, ep) {
-				if _, keyErr := readSidecarAPIKey(ep.APIKeyFile); keyErr == nil {
-					t.mu.Lock()
-					t.sidecarBaseURL = ep.BaseURL
-					t.sidecarKeyFile = ep.APIKeyFile
-					t.mu.Unlock()
-					return ep.BaseURL, ep.APIKeyFile, nil
+				ep.BaseURL != "" && ep.APIKeyFile != "" {
+				healthy, staleVersion := t.probeSidecarEndpoint(ctx, ep)
+				if healthy {
+					if _, keyErr := readSidecarAPIKey(ep.APIKeyFile); keyErr == nil {
+						t.mu.Lock()
+						t.sidecarBaseURL = ep.BaseURL
+						t.sidecarKeyFile = ep.APIKeyFile
+						epoch = t.sidecarEpoch
+						t.mu.Unlock()
+						return ep.BaseURL, ep.APIKeyFile, epoch, nil
+					}
+				} else if staleVersion {
+					slog.Warn("local_tts.stale_sidecar_recycled", "trigger", "health_version_mismatch", "expected_version", t.expectedToolVersion())
+					_ = t.shutdownSidecarLocked(ctx, []sidecarEndpoint{ep}, true)
 				}
 			}
 		}
 	}
 
+	return t.startSidecarLocked(ctx)
+}
+
+func (t *TtsLibrary) startSidecarLocked(ctx context.Context) (baseURL, keyFile string, epoch uint64, err error) {
 	if detail, unsupported := t.cachedTtsUnsupported(); unsupported {
-		return "", "", &TtsSynthesizeError{
+		return "", "", 0, &TtsSynthesizeError{
 			Code:    CodeTtsUnsupported,
 			Message: clip(detail, 1000),
 		}
@@ -1591,7 +1655,7 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 	stdout, stderr, runErr := t.runTool(startCtx, args)
 	if runErr != nil {
 		if detail, unsupported := t.checkTtsUnsupported(startCtx); unsupported {
-			return "", "", &TtsSynthesizeError{
+			return "", "", 0, &TtsSynthesizeError{
 				Code:    CodeTtsUnsupported,
 				Message: clip(detail, 1000),
 			}
@@ -1600,7 +1664,7 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 		if detail == "" {
 			detail = runErr.Error()
 		}
-		return "", "", &TtsSynthesizeError{
+		return "", "", 0, &TtsSynthesizeError{
 			Code:      "SIDECAR_START_FAILED",
 			Message:   clip(detail, 1000),
 			Retryable: true,
@@ -1608,7 +1672,7 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 	}
 	parsedURL, parsedKey, parseErr := parseTtsRuntimeStart(stdout)
 	if parseErr != nil {
-		return "", "", &TtsSynthesizeError{
+		return "", "", 0, &TtsSynthesizeError{
 			Code:      "SIDECAR_START_FAILED",
 			Message:   clip(parseErr.Error(), 1000),
 			Retryable: true,
@@ -1616,10 +1680,44 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 	}
 	t.setTtsSupport(speechSupportYes, "")
 	t.mu.Lock()
+	t.sidecarEpoch++
+	epoch = t.sidecarEpoch
 	t.sidecarBaseURL = parsedURL
 	t.sidecarKeyFile = parsedKey
 	t.mu.Unlock()
-	return parsedURL, parsedKey, nil
+	return parsedURL, parsedKey, epoch, nil
+}
+
+func (t *TtsLibrary) recycleSidecar(ctx context.Context, staleEpoch uint64) (baseURL, keyFile string, err error) {
+	if err := t.acquireStartLock(ctx); err != nil {
+		return "", "", err
+	}
+	defer t.startMu.Unlock()
+
+	t.ensureTtsPlatformPreload()
+
+	t.mu.Lock()
+	currentEpoch, currentURL, currentKey := t.sidecarEpoch, t.sidecarBaseURL, t.sidecarKeyFile
+	t.mu.Unlock()
+	if currentEpoch != staleEpoch && currentURL != "" && currentKey != "" {
+		ep := sidecarEndpoint{BaseURL: currentURL, APIKeyFile: currentKey}
+		if t.tool != nil {
+			ep.HealthURL = resolveSidecarHealthURL(t.tool.StateDirectory, sidecarKindTts, currentURL)
+		}
+		if healthy, _ := t.probeSidecarEndpoint(ctx, ep); healthy {
+			return currentURL, currentKey, nil
+		}
+	}
+
+	candidates, discErr := t.sidecarEndpoints()
+	if errors.Is(discErr, errSidecarNonLoopback) {
+		return "", "", discErr
+	}
+	if shutErr := t.shutdownSidecarLocked(ctx, candidates, true); shutErr != nil && ctx.Err() != nil {
+		return "", "", shutErr
+	}
+	baseURL, keyFile, _, err = t.startSidecarLocked(ctx)
+	return baseURL, keyFile, err
 }
 
 func (t *TtsLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
@@ -1718,8 +1816,35 @@ func (t *TtsLibrary) tryDirectConfigure(
 		case sidecarHTTPOK, sidecarHTTPContextDone:
 			return ep, rt, outcome, nil
 		case sidecarHTTPRefused:
+			code := sanitizeTtsRefusalCode(ref.Code)
+			if code == "MODEL_UNKNOWN" && t.catalogHasModel(action.Model) {
+				slog.Warn("local_tts.stale_sidecar_recycled", "trigger", "configure", "model", action.Model)
+				if shutErr := t.shutdownSidecarLocked(ctx, []sidecarEndpoint{ep}, true); shutErr != nil && ctx.Err() != nil {
+					return ep, sidecarRuntimePayload{}, sidecarHTTPContextDone, nil
+				}
+				baseURL, keyFile, _, startErr := t.startSidecarLocked(ctx)
+				if startErr != nil {
+					if ctx.Err() != nil {
+						return ep, sidecarRuntimePayload{}, sidecarHTTPContextDone, nil
+					}
+					return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
+				}
+				newEP := sidecarEndpoint{BaseURL: baseURL, APIKeyFile: keyFile}
+				retryRT, retryOutcome, retryRef, _ := t.controlClient.Configure(ctx, sidecarKindTts, newEP, updates)
+				switch retryOutcome {
+				case sidecarHTTPOK, sidecarHTTPContextDone:
+					return newEP, retryRT, retryOutcome, nil
+				case sidecarHTTPRefused:
+					return newEP, sidecarRuntimePayload{}, sidecarHTTPRefused, &wire.LocalTtsActionRefusal{
+						Code:   sanitizeTtsRefusalCode(retryRef.Code),
+						Detail: clip(retryRef.Message, 4000),
+					}
+				default:
+					return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
+				}
+			}
 			return ep, sidecarRuntimePayload{}, sidecarHTTPRefused, &wire.LocalTtsActionRefusal{
-				Code:   sanitizeTtsRefusalCode(ref.Code),
+				Code:   code,
 				Detail: clip(ref.Message, 4000),
 			}
 		}
@@ -1765,14 +1890,23 @@ func (t *TtsLibrary) ShutdownSidecar(ctx context.Context) error {
 	if errors.Is(discErr, errSidecarNonLoopback) {
 		return discErr
 	}
+	return t.shutdownSidecarLocked(ctx, candidates, false)
+}
+
+func (t *TtsLibrary) shutdownSidecarLocked(ctx context.Context, candidates []sidecarEndpoint, waitForExit bool) error {
 	for _, ep := range candidates {
 		outcome, _, err := t.controlClient.Shutdown(ctx, sidecarKindTts, ep)
 		switch outcome {
 		case sidecarHTTPContextDone:
 			return err
 		case sidecarHTTPOK:
-			t.clearSidecarCacheAndMarkStopped()
-			return nil
+			if !waitForExit || waitForSidecarExit(ctx, t.controlClient, ep, sidecarExitPollWait) {
+				t.clearSidecarCacheAndMarkStopped()
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, t.actionTimeout)
@@ -1954,9 +2088,228 @@ func (t *TtsLibrary) tryRefreshRuntimeFromSidecarInternal(ctx context.Context, a
 	return snap, st == sidecarUpdateCommitted || st == sidecarUpdateStale
 }
 
-func (t *TtsLibrary) sidecarEndpointHealthy(ctx context.Context, ep sidecarEndpoint) bool {
-	_, outcome, _ := t.controlClient.Health(ctx, ep)
-	return outcome == sidecarHTTPOK
+func (t *TtsLibrary) expectedToolVersion() string {
+	if t.tool != nil {
+		if v := t.tool.CachedOrDiskVersion(); v != "" {
+			return v
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil && t.current.ToolVersion != "" {
+		return normalizeToolVersion(t.current.ToolVersion)
+	}
+	return normalizeToolVersion(t.probedToolVersion)
+}
+
+func (t *TtsLibrary) probeSidecarEndpoint(ctx context.Context, ep sidecarEndpoint) (healthy bool, staleVersion bool) {
+	health, outcome, _ := t.controlClient.Health(ctx, ep)
+	if outcome != sidecarHTTPOK {
+		return false, false
+	}
+	if sidecarHealthVersionMismatched(health, t.expectedToolVersion()) {
+		return false, true
+	}
+	return true, false
+}
+
+func isTtsModelUnknownError(err error) bool {
+	var ttsErr *TtsSynthesizeError
+	return errors.As(err, &ttsErr) && ttsErr.Code == "MODEL_UNKNOWN"
+}
+
+func (t *TtsLibrary) catalogHasModel(modelID string) bool {
+	target := strings.TrimSpace(modelID)
+	if target == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil || !t.current.Available {
+		return false
+	}
+	for i := range t.current.Models {
+		if t.current.Models[i].ID == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TtsLibrary) resolveKnownCatalogModel(requestedModel string) string {
+	target := strings.TrimSpace(requestedModel)
+	if target == "" || target == "default" {
+		t.mu.Lock()
+		if t.current != nil && t.current.Config != nil {
+			target = strings.TrimSpace(t.current.Config.ModelID)
+		}
+		t.mu.Unlock()
+	}
+	if t.catalogHasModel(target) {
+		return target
+	}
+	return ""
+}
+
+func (t *TtsLibrary) resetRetiredKokoroCleanup() {
+	t.mu.Lock()
+	t.retiredKokoroCleaned = false
+	t.mu.Unlock()
+}
+
+func snapshotHasTtsModel(snap *wire.LocalTtsSnapshot, modelID string) bool {
+	if snap == nil || !snap.Available {
+		return false
+	}
+	for i := range snap.Models {
+		if snap.Models[i].ID == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TtsLibrary) maybeCleanupRetiredKokoro(snap *wire.LocalTtsSnapshot) {
+	t.mu.Lock()
+	already := t.retiredKokoroCleaned
+	catalog := snap
+	if catalog == nil {
+		catalog = t.current
+	}
+	t.mu.Unlock()
+	if already {
+		return
+	}
+	// Only prune kokoro-v1.1-zh once an available non-empty catalog from the
+	// active localmodels kit confirms kokoro-v1.1-zh has been retired.
+	if catalog == nil || !catalog.Available || len(catalog.Models) == 0 || snapshotHasTtsModel(catalog, retiredKokoroV11ModelID) {
+		return
+	}
+	var rt *wire.LocalTtsRuntime
+	if snap != nil && snap.Available {
+		rt = snap.Runtime
+	}
+	if t.cleanupRetiredKokoroV11(rt) {
+		t.mu.Lock()
+		t.retiredKokoroCleaned = true
+		t.mu.Unlock()
+	}
+}
+
+// cleanupRetiredKokoroV11 removes orphaned kokoro-v1.1-zh weights, model
+// metadata, and stale job files while leaving the shared frontends/speech-sv
+// environment untouched. It returns true only when cleanup was safe to run and
+// encountered no removal errors.
+func (t *TtsLibrary) cleanupRetiredKokoroV11(rt *wire.LocalTtsRuntime) bool {
+	if t.tool == nil {
+		return false
+	}
+	baseDir := strings.TrimSpace(t.tool.BaseDirectory)
+	stateDir := strings.TrimSpace(t.tool.StateDirectory)
+	if baseDir == "" && stateDir == "" {
+		return false
+	}
+	if rt != nil && rt.Running && strings.TrimSpace(rt.ActiveModel) == retiredKokoroV11ModelID {
+		return false
+	}
+	if rt == nil && stateDir != "" && diskSidecarActiveModel(stateDir, sidecarKindTts) == retiredKokoroV11ModelID {
+		return false
+	}
+	if stateDir != "" {
+		if _, st := readDiskSidecarJob(stateDir, sidecarKindTts, retiredKokoroV11ModelID); st == diskJobActive {
+			return false
+		}
+		jobsDir := filepath.Join(filepath.Clean(stateDir), sidecarKindTts, "jobs")
+		pidPath := filepath.Join(jobsDir, retiredKokoroV11ModelID+".pid")
+		if _, pidStatErr := os.Lstat(pidPath); pidStatErr == nil {
+			if verifyDiskJobProcessAlive(jobsDir, retiredKokoroV11ModelID, 0) != diskJobInactive {
+				return false
+			}
+		}
+	}
+
+	removedAny := false
+	hadError := false
+	if baseDir != "" {
+		cleanBase := filepath.Clean(baseDir)
+		ttsRoot := filepath.Join(cleanBase, sidecarKindTts)
+		if realBase, baseErr := filepath.EvalSymlinks(cleanBase); baseErr == nil {
+			if rootInfo, rootStatErr := os.Lstat(ttsRoot); rootStatErr == nil && rootInfo.IsDir() && rootInfo.Mode()&os.ModeSymlink == 0 {
+				if realRoot, err := filepath.EvalSymlinks(ttsRoot); err == nil {
+					if relRoot, relRootErr := filepath.Rel(realBase, realRoot); relRootErr == nil && relRoot == sidecarKindTts {
+						candidate := filepath.Join(realRoot, retiredKokoroV11ModelID)
+						if info, statErr := os.Lstat(candidate); statErr == nil {
+							if info.Mode()&os.ModeSymlink != 0 {
+								slog.Warn("local_tts.retired_model_cleanup_skipped_symlink", "path", candidate)
+							} else if realTarget, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
+								if rel, relErr := filepath.Rel(realRoot, realTarget); relErr == nil && rel == retiredKokoroV11ModelID {
+									if rmErr := os.RemoveAll(realTarget); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+										hadError = true
+										slog.Warn("local_tts.retired_model_cleanup_failed", "path", realTarget, "error", rmErr)
+									} else {
+										removedAny = true
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if stateDir != "" {
+		cleanState := filepath.Clean(stateDir)
+		files := []string{
+			filepath.Join(cleanState, sidecarKindTts, "models", retiredKokoroV11ModelID+".json"),
+			filepath.Join(cleanState, sidecarKindTts, "jobs", retiredKokoroV11ModelID+".json"),
+			filepath.Join(cleanState, sidecarKindTts, "jobs", retiredKokoroV11ModelID+".pid"),
+			filepath.Join(cleanState, sidecarKindTts, "jobs", retiredKokoroV11ModelID+".pid.identity.json"),
+			filepath.Join(cleanState, sidecarKindTts, "jobs", retiredKokoroV11ModelID+".cancel"),
+		}
+		for _, path := range files {
+			info, statErr := os.Lstat(path)
+			if statErr != nil {
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				hadError = true
+				slog.Warn("local_tts.retired_model_cleanup_failed", "path", path, "error", rmErr)
+			} else {
+				removedAny = true
+			}
+		}
+	}
+	if removedAny {
+		slog.Info("local_tts.retired_model_cleaned", "model", retiredKokoroV11ModelID)
+	}
+	return !hadError
+}
+
+func diskSidecarActiveModel(stateDir, kind string) string {
+	runtimePath := filepath.Join(filepath.Clean(stateDir), kind, "runtime.json")
+	info, err := os.Lstat(runtimePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	raw, err := readBounded(runtimePath, maxSidecarRuntimeBytes)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Running     *bool  `json:"running"`
+		State       string `json:"state"`
+		ActiveModel string `json:"active_model"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	if (doc.Running != nil && !*doc.Running) || strings.TrimSpace(doc.State) == "stopped" {
+		return ""
+	}
+	return strings.TrimSpace(doc.ActiveModel)
 }
 
 func (t *TtsLibrary) postSynthesis(

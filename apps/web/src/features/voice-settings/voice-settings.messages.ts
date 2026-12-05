@@ -299,6 +299,8 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "Only this Computer's owner can download or remove local TTS models.",
   ttsFallbackYieldedToStt:
     "Read aloud yielded GPU memory to active speech recognition and is running on CPU.",
+  ttsKokoroUpgradeNotice:
+    "Kokoro was upgraded to the lighter v1.0 INT8 model (~129 MB). Download it to continue using Kokoro; any retired v1.1 files are cleaned up automatically.",
   ttsVoiceLabel: "Voice",
   ttsVoiceSystemDefault: "System default voice",
   ttsVoiceOtherLanguages: "Other languages",

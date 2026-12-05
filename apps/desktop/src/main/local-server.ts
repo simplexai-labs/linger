@@ -42,7 +42,10 @@ import {
   extractArchiveFallback,
   tarCommand,
 } from "@linger/local-installation/archive";
-import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-localmodels";
+import {
+  hasVoiceSidecarStopState,
+  stopLocalmodelsWithDaemon,
+} from "@linger/local-installation/daemon-localmodels";
 import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
@@ -571,6 +574,10 @@ export interface LocalServerOptions {
   // models and Speech/TTS sidecars before terminating the Daemon;
   // QUIT_LOCAL_MODELS_TIMEOUT_MS (15 s) by default.
   readonly quitLocalModelsTimeoutMs?: number;
+  // How long an auto-update waits (best-effort) to stop lightweight Speech/TTS
+  // voice sidecars before relaunching; UPDATE_VOICE_SIDECARS_TIMEOUT_MS (2 s)
+  // by default.
+  readonly updateVoiceSidecarsTimeoutMs?: number;
   // Stops local models during explicit quit; `stopLocalmodelsWithDaemon` by
   // default.
   readonly stopLocalModels?: typeof stopLocalmodelsWithDaemon;
@@ -601,6 +608,10 @@ const QUIT_STOP_WAIT_MS = 20_000;
 // Bounded timeout budget for stopping local models via Go Computer Daemon
 // before terminating the Daemon on Desktop quit.
 const QUIT_LOCAL_MODELS_TIMEOUT_MS = 15_000;
+// Tight best-effort timeout for stopping lightweight Speech/TTS sidecars on
+// Desktop auto-update so stale voice sidecars do not survive kit upgrades
+// without delaying restarts or unloading warm LLMs.
+const UPDATE_VOICE_SIDECARS_TIMEOUT_MS = 2_000;
 // Bounded waits while Desktop quit cancels in-flight setup/background
 // `localmodels prepare` processes before invoking `localmodels stop`.
 const QUIT_BACKGROUND_STOP_WAIT_MS = 3_000;
@@ -977,6 +988,104 @@ export class LocalServerModule implements Module {
       this.#busyCount = 0;
       this.#ctx?.bus.emit("local-server.busy", false);
     }
+  }
+
+  // Runs BEFORE `ModuleHost.stop(reason)` terminates `ComputerDaemon`:
+  // - "quit": stops all local LLM models and Speech/TTS sidecars.
+  // - "update": stops only lightweight Speech/TTS voice sidecars within a
+  //   tight 2 s best-effort budget so warm LLMs and local services survive
+  //   auto-updates while upgraded localmodels kits start fresh voice sidecars.
+  async stopBeforeHostStop(
+    reason: StopReason,
+    daemonStateDirectory?: string,
+    options?: { requestedAt?: number },
+  ): Promise<void> {
+    if (reason === "quit") {
+      await this.stopLocalModelsOnQuit(daemonStateDirectory, options);
+      return;
+    }
+    if (reason === "update") {
+      await this.stopVoiceSidecarsOnUpdate(daemonStateDirectory);
+    }
+  }
+
+  // Runs BEFORE `ModuleHost.stop("update")` terminates `ComputerDaemon` so
+  // lightweight Speech/TTS sidecars do not survive Desktop auto-updates across
+  // localmodels kit upgrades. Best-effort and bounded to <= 2 s; leaves LLMs,
+  // Postgres, and background services warm.
+  async stopVoiceSidecarsOnUpdate(
+    daemonStateDirectory?: string,
+  ): Promise<void> {
+    const effectiveDaemonStateDir =
+      daemonStateDirectory ??
+      (this.#options.daemonDirectory
+        ? path.join(this.#options.daemonDirectory, "state")
+        : undefined);
+    const { hasLocalState, allHomes } = await this.#collectQuitHomes();
+    const homes =
+      allHomes.length > 0 ? allHomes : [path.resolve(this.#options.home)];
+    if (
+      !hasLocalState &&
+      !homes.some((home) => hasVoiceSidecarStopState(home))
+    ) {
+      return;
+    }
+    const timeoutMs = Math.min(
+      UPDATE_VOICE_SIDECARS_TIMEOUT_MS,
+      Math.max(
+        100,
+        this.#options.updateVoiceSidecarsTimeoutMs ??
+          UPDATE_VOICE_SIDECARS_TIMEOUT_MS,
+      ),
+    );
+    const deadlineAt = Date.now() + timeoutMs;
+    const [daemonExecutable, daemonEnv, toolSource] = await Promise.all([
+      this.#resolveDaemonExecutable().catch(() => undefined),
+      this.#daemonEnv().catch(() => ({ ...process.env })),
+      readPublishedTool(
+        path.join(this.#options.installerDirectory, "distribution.json"),
+      ).catch(() => undefined),
+    ]);
+    const stopModels =
+      this.#options.stopLocalModels ?? stopLocalmodelsWithDaemon;
+    const startedAt = Date.now();
+    this.#ctx?.log.info("local_server.update_voice_sidecars_stopping", {
+      homes,
+      has_daemon_state: Boolean(effectiveDaemonStateDir),
+    });
+    for (const targetHome of homes) {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) break;
+      try {
+        await stopModels(targetHome, {
+          signal: AbortSignal.timeout(remainingMs),
+          daemonExecutable,
+          ...(effectiveDaemonStateDir
+            ? { daemonStateDirectory: effectiveDaemonStateDir }
+            : {}),
+          ...(toolSource ? { toolSource } : {}),
+          timeoutMs: remainingMs,
+          sidecarsOnly: true,
+          env: daemonEnv,
+          platform: this.#options.platform,
+          log: (message) => {
+            this.#ctx?.log.info("local_server.update_voice_sidecars_log", {
+              home: targetHome,
+              message,
+            });
+          },
+        });
+      } catch (error) {
+        this.#ctx?.log.warn("local_server.update_voice_sidecars_stop_failed", {
+          home: targetHome,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    this.#ctx?.log.info("local_server.update_voice_sidecars_stopped", {
+      homes,
+      duration_ms: Date.now() - startedAt,
+    });
   }
 
   // Runs BEFORE `ModuleHost.stop("quit")` terminates `ComputerDaemon` so local

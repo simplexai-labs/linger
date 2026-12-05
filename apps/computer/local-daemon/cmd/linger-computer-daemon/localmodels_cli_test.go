@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 type stubLocalModelsStopController struct {
 	stateDir string
 	calls    atomic.Int32
+	lastOpts lingercontrol.LocalModelsStopOptions
 	result   localmodels.StopResult
 }
 
@@ -46,6 +48,7 @@ func (c *stubLocalModelsStopController) Shutdown()           {}
 func (c *stubLocalModelsStopController) ShutdownIfIdle() int { return 0 }
 func (c *stubLocalModelsStopController) StopLocalModels(_ context.Context, opts lingercontrol.LocalModelsStopOptions) (any, error) {
 	c.calls.Add(1)
+	c.lastOpts = opts
 	if opts.StateDir != "" && c.stateDir != "" && !sameCleanPath(opts.StateDir, c.stateDir) {
 		return nil, lingercontrol.ErrLocalModelsStateMismatch
 	}
@@ -231,6 +234,118 @@ func TestControlControllerStopLocalModelsRequiresInstalledTool(t *testing.T) {
 		StateDir: stateDir,
 	}); !errors.Is(err, lingercontrol.ErrLocalModelsStateMismatch) {
 		t.Fatalf("StopLocalModels(nil library) err = %v, want ErrLocalModelsStateMismatch", err)
+	}
+}
+
+func TestRunLocalModelsStopCLISidecarsOnlyDelegatesFlag(t *testing.T) {
+	daemonState := t.TempDir()
+	if runtime.GOOS == "windows" {
+		lease, err := lingercontrol.AcquireLease(context.Background(), daemonState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lease.Release(context.Background()) })
+	}
+	lmState := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
+	if err := os.MkdirAll(lmState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &stubLocalModelsStopController{
+		stateDir: lmState,
+		result: localmodels.StopResult{
+			OK:              true,
+			StoppedSidecars: []string{"speech", "tts"},
+		},
+	}
+	srv, err := lingercontrol.New(daemonState, ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+
+	var out bytes.Buffer
+	code := runLocalModelsCLI(
+		context.Background(),
+		[]string{
+			"stop",
+			"--daemon-state-dir", daemonState,
+			"--state-dir", lmState,
+			"--timeout", "2s",
+			"--sidecars-only",
+			"--json",
+		},
+		map[string]string{},
+		&out,
+	)
+	if code != 0 {
+		t.Fatalf("runLocalModelsCLI(--sidecars-only) exit=%d stdout=%s", code, out.String())
+	}
+	if !ctrl.lastOpts.SidecarsOnly {
+		t.Fatalf("expected delegated SidecarsOnly=true, got %+v", ctrl.lastOpts)
+	}
+	if ctrl.lastOpts.TimeoutMs != 2000 {
+		t.Fatalf("expected delegated TimeoutMs=2000, got %+v", ctrl.lastOpts)
+	}
+}
+
+func TestRunLocalModelsStopCLISidecarsOnlyFallsBackOnOlderDaemonBadRequest(t *testing.T) {
+	daemonState := t.TempDir()
+	lmState := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
+	if err := os.MkdirAll(lmState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an older Daemon control server that rejects unknown JSON field
+	// `sidecars_only` with HTTP 400 `bad_request` due to DisallowUnknownFields.
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket fake control server test runs on Unix")
+	}
+	socketPath, err := lingercontrol.SocketPath(daemonState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error":{"code":"bad_request","message":"json: unknown field \"sidecars_only\""}}`))
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	var out bytes.Buffer
+	code := runLocalModelsCLI(
+		context.Background(),
+		[]string{
+			"stop",
+			"--daemon-state-dir", daemonState,
+			"--state-dir", lmState,
+			"--timeout", "2s",
+			"--sidecars-only",
+			"--json",
+		},
+		map[string]string{},
+		&out,
+	)
+	if code != 0 {
+		t.Fatalf("expected offline fallback on HTTP 400 bad_request, exit=%d stdout=%s", code, out.String())
+	}
+	var resp localModelsStopCLIResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal stdout %q: %v", out.String(), err)
+	}
+	if !resp.OK || resp.Delegated {
+		t.Fatalf("expected OK=true Delegated=false offline fallback, got %+v", resp)
 	}
 }
 
