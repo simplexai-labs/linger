@@ -422,6 +422,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.runtimeFailureDetail.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeFailureDetail))
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
+	d.windowsGitBashFeature.Store(slices.Contains(command.ServiceFeatures, serviceFeatureWindowsGitBash))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
 	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
@@ -505,7 +506,8 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
-		Payload: payload,
+		WindowsGitBash: d.WindowsGitBashActive(),
+		Payload:        payload,
 	}); err != nil {
 		return err
 	}
@@ -609,6 +611,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.runtimeFailureDetail.Store(false)
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
+		d.windowsGitBashFeature.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
 		d.piUsageProvider.Store(false)
@@ -792,6 +795,7 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		return err
 	}
 	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
+	reportWindowsGitBash := d.WindowsGitBashActive()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
@@ -799,7 +803,8 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	_, filtered := filterLegacyReasoningEffortsJSON(d.runtimeDiagnostics)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
-			(allowDynamicEfforts && filtered))
+			(allowDynamicEfforts && filtered) ||
+			reportWindowsGitBash)
 	if needPublish && latestRev <= d.sentDiagnosticsRevision {
 		d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
 		latestRev = d.diagnosticsRevision
@@ -812,7 +817,8 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 			RunnerID: d.computerID, Revision: latestRev, SentAt: time.Now().UTC(),
-			Payload: latestDiag,
+			WindowsGitBash: reportWindowsGitBash,
+			Payload:        latestDiag,
 		}); err != nil {
 			return err
 		}

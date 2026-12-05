@@ -397,6 +397,21 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	if _, leaked := envelope["payload"]; leaked {
 		t.Fatal("Runtime diagnostics envelope leaked local payload wrapper")
 	}
+	if _, leaked := envelope["windows_git_bash"]; leaked {
+		t.Fatalf("Runtime diagnostics envelope unexpectedly included windows_git_bash when false: %+v", envelope)
+	}
+
+	if err := stream.Send(context.Background(), protocol.Event{
+		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: "2", RunnerID: "computer-local",
+		Revision: 3, SentAt: time.Date(2026, 9, 1, 0, 0, 16, 0, time.UTC), Payload: diagnostics,
+		WindowsGitBash: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withBash := <-received
+	if withBash["windows_git_bash"] != true {
+		t.Fatalf("Runtime diagnostics envelope missing windows_git_bash=true: %+v", withBash)
+	}
 }
 
 func TestHelloCarriesDeviceIdentityWithoutCredential(t *testing.T) {

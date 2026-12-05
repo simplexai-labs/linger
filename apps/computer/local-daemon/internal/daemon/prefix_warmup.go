@@ -50,18 +50,20 @@ type staticPrefixBundle struct {
 // PrefixWarmupRunner fetches deployment-level static system-prompt prefixes
 // from Agent Service and pre-fills them into loaded PolyStrata models via Pi.
 type PrefixWarmupRunner struct {
-	ContentURL           func() string
-	PiInstallation       func() (lingercontext.ProviderInstallation, bool)
-	ManagedMCPExtension  string
-	ServiceCommand       []string
-	ToolGuide            string
-	HostEnvironmentGuide string
-	TeamHubCLI           bool
-	TempBase             string
-	HTTPClient           *http.Client
-	Timeout              time.Duration
-	WarmupMCPServers     func(ctx context.Context) (json.RawMessage, func(), error)
-	RunWarmup            func(ctx context.Context, profile native.Profile, dir, instructionsFile, model string, pin native.StrataPinSpec, mcpConfig json.RawMessage) error
+	ContentURL            func() string
+	PiInstallation        func() (lingercontext.ProviderInstallation, bool)
+	ManagedMCPExtension   string
+	ServiceCommand        []string
+	ToolGuide             string
+	HostEnvironmentGuide  string
+	TeamHubCLI            bool
+	WindowsGitBashPath    string
+	WindowsGitBashEnabled func() bool
+	TempBase              string
+	HTTPClient            *http.Client
+	Timeout               time.Duration
+	WarmupMCPServers      func(ctx context.Context) (json.RawMessage, func(), error)
+	RunWarmup             func(ctx context.Context, profile native.Profile, dir, instructionsFile, model string, pin native.StrataPinSpec, mcpConfig json.RawMessage) error
 }
 
 // Warmup fetches the deployment's static prefix bundle and runs one-shot
@@ -106,7 +108,11 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		alterEgoPrefix = bundle.Prefixes.AlterEgo.Compact
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(r.ServiceCommand, r.ToolGuide, r.HostEnvironmentGuide, true, true, r.TeamHubCLI)
+	activeGitBashPath := strings.TrimSpace(r.WindowsGitBashPath)
+	if r.WindowsGitBashEnabled != nil && !r.WindowsGitBashEnabled() {
+		activeGitBashPath = ""
+	}
+	guides := lingercontext.PiDaemonStaticGuides(r.ServiceCommand, r.ToolGuide, r.HostEnvironmentGuide, true, true, r.TeamHubCLI, activeGitBashPath != "")
 	if r.TempBase != "" {
 		if err := os.MkdirAll(r.TempBase, 0o700); err != nil {
 			return false, fmt.Errorf("create prefix warm-up temp root: %w", err)
@@ -142,6 +148,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		Env:                 install.Environment,
 		Logger:              slog.Default(),
 		ManagedMCPExtension: r.ManagedMCPExtension,
+		WindowsGitBashPath:  activeGitBashPath,
 	}
 	run := r.RunWarmup
 	if run == nil {

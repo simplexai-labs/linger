@@ -1258,22 +1258,54 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       ...hello(),
       platform: "win32",
     });
-    const windows = await fetchPrefixes(3);
-    expect(windows.prefixes).toEqual(
+    const windowsFallback = await fetchPrefixes(3);
+    expect(windowsFallback.prefixes).toEqual(
       renderStaticPrefixBundle({
         connectedApps: true,
         permissionReview: false,
         shellDialect: "windows-pi",
       }).prefixes,
     );
-    expect(windows.prefixes.meta.full).toContain("$env:NODE_PATH");
-    expect(windows.prefixes.meta.full).toContain("'Doing well, you?'");
-    expect(windows.prefixes.meta.compact).toContain("'ARR is $6.4M'");
-    expect(windows.prefixes.meta.minimal).toContain("'ARR is $6.4M'");
-    expect(windows.prefixes.meta.full).not.toContain("<<'EOF'");
-    expect(windows.prefixes.meta.compact).not.toContain("<<'EOF'");
-    expect(windows.prefixes.meta.minimal).not.toContain("<<'EOF'");
-    expect(windows.prefixes.alter_ego.minimal).not.toContain("find -L");
+    expect(windowsFallback.prefixes.meta.full).toContain("powershell");
+    expect(windowsFallback.prefixes.meta.full).not.toContain("<<'EOF'");
     winConn.disconnect();
+
+    const winBashPeer = new RecordingPeer();
+    const winBashConn = await acceptReadyConnection(gateway, winBashPeer, {
+      ...hello(),
+      platform: "win32",
+    });
+    const welcome = winBashPeer.sent.find(
+      (frame) => frame.type === "runner.welcome",
+    );
+    expect(welcome?.service_features).toContain("windows_git_bash");
+    const beforeBashReport = await fetchPrefixes(4);
+    expect(beforeBashReport.prefixes).toEqual(
+      renderStaticPrefixBundle({
+        connectedApps: true,
+        permissionReview: false,
+        shellDialect: "windows-pi",
+      }).prefixes,
+    );
+    await winBashConn.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: "runner-local",
+      sent_at: "2026-07-29T00:00:15.000Z",
+      revision: 1,
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }),
+      windows_git_bash: true,
+    });
+    const windowsDualShell = await fetchPrefixes(4);
+    expect(windowsDualShell.prefixes).toEqual(
+      renderStaticPrefixBundle({
+        connectedApps: true,
+        permissionReview: false,
+        shellDialect: "posix",
+      }).prefixes,
+    );
+    expect(windowsDualShell.prefixes.meta.full).toContain("<<'EOF'");
+    expect(windowsDualShell.prefixes.alter_ego.minimal).toContain("find -L");
+    winBashConn.disconnect();
   });
 });
