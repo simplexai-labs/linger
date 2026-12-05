@@ -116,6 +116,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/RunnerRuntimeDiagnostics",
         },
         {
+          $ref: "#/$defs/RunnerExtendedRuntimeSnapshot",
+        },
+        {
           $ref: "#/$defs/RunnerLocalModels",
         },
         {
@@ -284,6 +287,7 @@ export const runnerGatewayEnvelopeSchema = {
         "runtime_failure_detail",
         "operation_background_wait",
         "dynamic_reasoning_efforts",
+        "extended_local_runtimes",
         "antigravity_history",
         "antigravity_usage_provider",
         "pi_usage_provider",
@@ -331,7 +335,15 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["type", "status", "protocol", "checked_at", "models"],
       properties: {
         type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         status: {
           enum: [
@@ -343,7 +355,14 @@ export const runnerGatewayEnvelopeSchema = {
           ],
         },
         protocol: {
-          enum: ["app-server", "stream-json", "rpc", "acp"],
+          enum: [
+            "app-server",
+            "stream-json",
+            "rpc",
+            "acp",
+            "zcode-v4-ndjson",
+            "step-agent-sdk",
+          ],
         },
         checked_at: {
           $ref: "#/$defs/Timestamp",
@@ -443,7 +462,7 @@ export const runnerGatewayEnvelopeSchema = {
     RuntimeDiagnostics: {
       type: "array",
       minItems: 1,
-      maxItems: 4,
+      maxItems: 7,
       items: {
         $ref: "#/$defs/RuntimeDiagnostic",
       },
@@ -553,7 +572,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         provider_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         status: {
           enum: ["online", "offline", "unavailable"],
@@ -936,7 +963,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         kind: {
           const: "run.start",
@@ -5485,7 +5520,15 @@ export const runnerGatewayEnvelopeSchema = {
           minItems: 0,
           uniqueItems: true,
           items: {
-            enum: ["codex", "claude", "pi", "antigravity"],
+            enum: [
+              "codex",
+              "claude",
+              "pi",
+              "antigravity",
+              "dsh",
+              "zcode",
+              "stepcode",
+            ],
           },
         },
         runtime_diagnostics: {
@@ -5655,6 +5698,60 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    RunnerExtendedRuntimeSnapshot: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "sent_at",
+        "revision",
+        "runtime_diagnostics",
+        "agent_runners",
+        "active_operations",
+      ],
+      properties: {
+        type: {
+          const: "runner.extended_runtime_snapshot",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        sent_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        revision: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        runtime_diagnostics: {
+          type: "array",
+          maxItems: 7,
+          items: {
+            $ref: "#/$defs/RuntimeDiagnostic",
+          },
+        },
+        agent_runners: {
+          type: "array",
+          items: {
+            $ref: "#/$defs/AgentRunnerSnapshot",
+          },
+        },
+        active_operations: {
+          type: "array",
+          items: {
+            $ref: "#/$defs/ActiveOperation",
+          },
+        },
+      },
+    },
     RunnerReconciled: {
       type: "object",
       additionalProperties: false,
@@ -5791,7 +5888,15 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["type"],
       properties: {
         type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         model: {
           type: "string",
@@ -6403,7 +6508,15 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["provider_type", "session_id"],
       properties: {
         provider_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         session_id: {
           type: "string",
@@ -6540,7 +6653,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         host_access: {
           const: "trusted",
@@ -6676,7 +6797,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
       },
     },
@@ -7004,7 +7133,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         execution_context_key: {
           $ref: "#/$defs/ExecutionContextKey",
@@ -7087,7 +7224,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         execution_context_key: {
           $ref: "#/$defs/ExecutionContextKey",
@@ -7153,7 +7298,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         model: {
           description:
@@ -8260,7 +8413,15 @@ export const runnerGatewayEnvelopeSchema = {
           ],
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode",
+          ],
         },
         runtime_version: {
           type: "string",

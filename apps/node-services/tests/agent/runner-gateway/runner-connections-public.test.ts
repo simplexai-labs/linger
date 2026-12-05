@@ -2,10 +2,13 @@ import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { computerTargetRelease } from "../../../src/agent/runner-gateway/computer-release.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  AgentRunnerSnapshot,
   OperationStart,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
+  FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+  isComputerVersionAtLeast,
   LocalComputerOfflineError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
@@ -31,9 +34,12 @@ import {
   authenticatedPrincipal,
   RecordingPeer,
   defaultAgentPlacement,
+  orphanActiveOperation,
   localContextViewIdentity,
   acknowledgeEnsuredAgent,
+  acknowledgeRemovedAgent,
   acceptReadyConnection,
+  sendExtendedRuntimeSnapshot,
   BlockingWelcomePeer,
   sessionTarget,
   runTarget,
@@ -96,6 +102,608 @@ describe("RunnerGateway", () => {
     ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
   });
 
+  it("refuses a pre-0.76 Computer that claims the unknown DSH Runtime", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    await expect(
+      gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          daemon_version: "0.75.0",
+          runtimes: ["dsh"],
+          runtime_registrations: [
+            {
+              tenant_id: "tenant-acme",
+              owner_actor_id: "actor-alice",
+              provider_type: "dsh",
+              status: "online",
+              revision: 1,
+              capabilities: ["turn"],
+              runtime_diagnostics: { status: "ready" },
+            },
+          ],
+          runtime_diagnostics: [
+            {
+              type: "dsh",
+              status: "ready",
+              protocol: "acp",
+              checked_at: hello().sent_at,
+              models: [],
+            },
+          ],
+        },
+        new RecordingPeer(),
+      ),
+    ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
+  });
+
+  it("refuses a pre-0.76 Computer that claims the unknown ZCode Runtime", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    await expect(
+      gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          daemon_version: "0.75.0",
+          runtimes: ["zcode"],
+          runtime_registrations: [
+            {
+              tenant_id: "tenant-acme",
+              owner_actor_id: "actor-alice",
+              provider_type: "zcode",
+              status: "online",
+              revision: 1,
+              capabilities: ["turn"],
+              runtime_diagnostics: { status: "ready" },
+            },
+          ],
+          runtime_diagnostics: [
+            {
+              type: "zcode",
+              status: "ready",
+              protocol: "zcode-v4-ndjson",
+              checked_at: hello().sent_at,
+              models: [],
+            },
+          ],
+        },
+        new RecordingPeer(),
+      ),
+    ).rejects.toBeInstanceOf(RunnerUpgradeRequiredError);
+  });
+
+  it("accepts ZCode on Computer 0.76.0 but denies its unsupported background and detached history capabilities", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      {
+        ...hello(),
+        daemon_version: "0.76.0",
+        runtimes: ["zcode"],
+        runtime_registrations: [
+          {
+            tenant_id: "tenant-acme",
+            owner_actor_id: "actor-alice",
+            provider_type: "zcode",
+            status: "online",
+            revision: 1,
+            capabilities: ["turn"],
+            runtime_diagnostics: { status: "ready" },
+          },
+        ],
+        runtime_diagnostics: [
+          {
+            type: "zcode",
+            status: "ready",
+            protocol: "zcode-v4-ndjson",
+            checked_at: hello().sent_at,
+            models: [],
+          },
+        ],
+      },
+      new RecordingPeer(),
+    );
+    expect(gateway.supportsModelInvoke("runner-local", "zcode")).toBe(false);
+    expect(gateway.canReadDetachedHistory("runner-local", "zcode")).toBe(false);
+    expect(gateway.supportsSessionCompaction("runner-local", "zcode")).toBe(
+      false,
+    );
+    connection.disconnect();
+  });
+
+  it.each([
+    ["0.76.0", true],
+    ["dev", true],
+  ])(
+    "gates DSH model invocation on Computer %s",
+    async (version, supported) => {
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+      const value: RunnerHello = {
+        ...hello(),
+        daemon_version: version,
+        runtimes: ["dsh"],
+        runtime_registrations: [
+          {
+            tenant_id: "tenant-acme",
+            owner_actor_id: "actor-alice",
+            provider_type: "dsh",
+            status: "online",
+            revision: 1,
+            capabilities: ["turn"],
+            runtime_diagnostics: { status: "ready" },
+          },
+        ],
+        runtime_diagnostics: [
+          {
+            type: "dsh",
+            status: "ready",
+            protocol: "acp",
+            checked_at: hello().sent_at,
+            models: [],
+          },
+        ],
+      };
+      const peer = new RecordingPeer();
+      const connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        value,
+        peer,
+      );
+      await sendExtendedRuntimeSnapshot(connection, peer, value);
+      expect(gateway.supportsModelInvoke("runner-local", "dsh")).toBe(
+        supported,
+      );
+      connection.disconnect();
+    },
+  );
+
+  it("accepts DSH on Computer 0.76.0 with model invocation but denies its unsupported background, compaction, and detached history capabilities", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const value: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+      runtimes: ["dsh"],
+      runtime_registrations: [
+        {
+          tenant_id: "tenant-acme",
+          owner_actor_id: "actor-alice",
+          provider_type: "dsh",
+          status: "online",
+          revision: 1,
+          capabilities: ["turn"],
+          runtime_diagnostics: { status: "ready" },
+        },
+      ],
+      runtime_diagnostics: [
+        {
+          type: "dsh",
+          status: "ready",
+          protocol: "acp",
+          checked_at: hello().sent_at,
+          models: [],
+        },
+      ],
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    await sendExtendedRuntimeSnapshot(connection, peer, value);
+    expect(gateway.supportsModelInvoke("runner-local", "dsh")).toBe(true);
+    expect(gateway.canReadDetachedHistory("runner-local", "dsh")).toBe(false);
+    expect(gateway.supportsSessionCompaction("runner-local", "dsh")).toBe(
+      false,
+    );
+    connection.disconnect();
+  });
+
+  it("waits for the extended snapshot before reconciling a retained DSH Runner", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const placement = defaultAgentPlacement({
+      runtime: { type: "dsh" },
+      registrationId: testRegistrationId("dsh"),
+    });
+    placeAgent(gateway, placement);
+    const legacyHello: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+      runtimes: ["codex"],
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex"] }),
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      legacyHello,
+      peer,
+    );
+    expect(
+      peer.sent.filter(
+        (command) =>
+          command.type === "agent_runner.ensure" &&
+          command.runtime.type === "dsh",
+      ),
+    ).toHaveLength(0);
+    const retained: AgentRunnerSnapshot = {
+      runner_id: "runner-local",
+      tenant_id: "tenant-acme",
+      agent_id: placement.agentId,
+      runner_revision: 2,
+      state: "ready",
+      runtime: { type: "dsh" },
+      workspace_grant_id: placement.workspaceGrantId,
+      runner_pid: 303,
+      registration_id: placement.registrationId,
+      assignment_revision: placement.assignmentRevision,
+    };
+    await sendExtendedRuntimeSnapshot(connection, peer, {
+      ...legacyHello,
+      runtimes: ["codex", "dsh"],
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "dsh"] }),
+      agent_runners: [retained],
+    });
+    await vi.waitFor(() => {
+      expect(
+        peer.sent.filter(
+          (command) =>
+            command.type === "agent_runner.ensure" &&
+            command.runtime.type === "dsh",
+        ),
+      ).toHaveLength(0);
+    });
+    connection.disconnect();
+  });
+
+  it("defers every current Computer until the extended snapshot arrives", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    placeAgent(gateway, defaultAgentPlacement());
+    const value: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+    expect(
+      peer.sent.filter((command) => command.type === "agent_runner.ensure"),
+    ).toHaveLength(0);
+
+    await sendExtendedRuntimeSnapshot(connection, peer, value);
+    expect(
+      peer.sent.filter((command) => command.type === "agent_runner.ensure"),
+    ).toHaveLength(1);
+    await acknowledgeEnsuredAgent(connection, peer);
+    expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+    connection.disconnect();
+  });
+
+  it("waits for the initial snapshot before ensuring a live Agent Runner", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const placement = defaultAgentPlacement({
+      workspaceGrantId: "grant-owner",
+    });
+    placeAgent(gateway, placement);
+    const value: RunnerHello = {
+      ...contextHello(),
+      daemon_version: "0.76.0",
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    const readiness = gateway.ensureReadyLocalAgentRunner({
+      placement: {
+        type: "local",
+        tenantId: placement.tenantId,
+        ownerActorId: "actor-alice",
+        computerId: placement.computerId,
+        runtimeType: "codex",
+        workspaceGrantId: placement.workspaceGrantId,
+        assignmentRevision: placement.assignmentRevision,
+      },
+      modelId: "codex-default",
+      agentId: placement.agentId,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      peer.sent.filter((command) => command.type === "agent_runner.ensure"),
+    ).toHaveLength(0);
+
+    await sendExtendedRuntimeSnapshot(connection, peer, value);
+    await vi.waitFor(() => {
+      expect(
+        peer.sent.filter((command) => command.type === "agent_runner.ensure"),
+      ).toHaveLength(1);
+    });
+    const command = peer.sent.find(
+      (candidate) => candidate.type === "agent_runner.ensure",
+    );
+    if (command?.type !== "agent_runner.ensure")
+      throw new Error("Expected ensure");
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(readiness).resolves.toBe(command.runner_revision);
+    connection.disconnect();
+  });
+
+  it("rejects a pre-snapshot Agent Runner wait when the connection disconnects", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const placement = defaultAgentPlacement();
+    placeAgent(gateway, placement);
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      { ...hello(), daemon_version: "0.76.0" },
+      new RecordingPeer(),
+    );
+    const readiness = gateway.ensureReadyLocalAgentRunner({
+      placement: {
+        type: "local",
+        tenantId: placement.tenantId,
+        ownerActorId: "actor-alice",
+        computerId: placement.computerId,
+        runtimeType: "codex",
+        workspaceGrantId: placement.workspaceGrantId,
+        assignmentRevision: placement.assignmentRevision,
+      },
+      modelId: "codex-default",
+      agentId: placement.agentId,
+    });
+    connection.disconnect();
+    await expect(readiness).rejects.toBeInstanceOf(LocalComputerOfflineError);
+  });
+
+  it("times out a pre-snapshot Agent Runner wait when no snapshot arrives", async () => {
+    const gateway = createTestRunnerGateway({
+      heartbeatIntervalMs: 1_000,
+      localComputerReconnectWaitMs: 50,
+    });
+    const placement = defaultAgentPlacement({
+      workspaceGrantId: "grant-owner",
+    });
+    placeAgent(gateway, placement);
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      { ...contextHello(), daemon_version: "0.76.0" },
+      new RecordingPeer(),
+    );
+    const readiness = gateway.ensureReadyLocalAgentRunner({
+      placement: {
+        type: "local",
+        tenantId: placement.tenantId,
+        ownerActorId: "actor-alice",
+        computerId: placement.computerId,
+        runtimeType: "codex",
+        workspaceGrantId: placement.workspaceGrantId,
+        assignmentRevision: placement.assignmentRevision,
+      },
+      modelId: "codex-default",
+      agentId: placement.agentId,
+    });
+    await expect(readiness).rejects.toThrow(
+      "did not start before the deadline",
+    );
+    connection.disconnect();
+  });
+
+  it("uses live placements when a pre-snapshot deletion removes a retained Runner", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const placement = defaultAgentPlacement();
+    placeAgent(gateway, placement);
+    const value: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    await gateway.finalizeDeletedLocalAgentRunner(placement.agentId);
+    const retained: AgentRunnerSnapshot = {
+      runner_id: "runner-local",
+      tenant_id: "tenant-acme",
+      agent_id: placement.agentId,
+      runner_revision: 2,
+      state: "ready",
+      runtime: { type: "codex" },
+      workspace_grant_id: placement.workspaceGrantId,
+      runner_pid: 303,
+      registration_id: placement.registrationId,
+      assignment_revision: placement.assignmentRevision,
+    };
+    await sendExtendedRuntimeSnapshot(connection, peer, {
+      ...value,
+      agent_runners: [retained],
+    });
+    expect(
+      peer.sent.filter(
+        (command) =>
+          command.type === "agent_runner.ensure" &&
+          command.agent_id === placement.agentId,
+      ),
+    ).toHaveLength(0);
+    expect(
+      peer.sent.filter(
+        (command) =>
+          command.type === "agent_runner.remove" &&
+          command.agent_id === placement.agentId,
+      ),
+    ).toHaveLength(1);
+    await acknowledgeRemovedAgent(connection, peer);
+    connection.disconnect();
+  });
+
+  it("rejects an extended Runtime snapshot from a pre-0.76 Computer", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      hello(),
+      peer,
+    );
+    await expect(
+      sendExtendedRuntimeSnapshot(connection, peer, hello()),
+    ).rejects.toThrow("not valid for this connection");
+    connection.disconnect();
+  });
+
+  it("rejects a second extended Runtime snapshot on the same connection", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const value: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    await sendExtendedRuntimeSnapshot(connection, peer, value);
+    await expect(
+      sendExtendedRuntimeSnapshot(connection, peer, value),
+    ).rejects.toThrow("not valid for this connection");
+    connection.disconnect();
+  });
+
+  it.each(["agent_runners", "active_operations"] as const)(
+    "rejects a snapshot whose %s exceed authenticated Tenant scope",
+    async (field) => {
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+      const value: RunnerHello = {
+        ...hello(),
+        daemon_version: "0.76.0",
+      };
+      const peer = new RecordingPeer();
+      const connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        value,
+        peer,
+      );
+      const foreignRunner: AgentRunnerSnapshot = {
+        runner_id: "runner-local",
+        tenant_id: "tenant-other",
+        agent_id: "agent-foreign",
+        runner_revision: 1,
+        state: "ready",
+        runtime: { type: "dsh" },
+        workspace_grant_id: "grant-repo",
+        runner_pid: 303,
+        registration_id: testRegistrationId("dsh"),
+        assignment_revision: 1,
+      };
+      const snapshot =
+        field === "agent_runners"
+          ? { ...value, agent_runners: [foreignRunner] }
+          : {
+              ...value,
+              active_operations: [
+                { ...orphanActiveOperation(), tenant_id: "tenant-other" },
+              ],
+            };
+      await expect(
+        sendExtendedRuntimeSnapshot(connection, peer, snapshot),
+      ).rejects.toThrow("Tenant scope");
+      connection.disconnect();
+    },
+  );
+
+  it("rejects a snapshot Agent Runner retained for another Computer", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const value: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      value,
+      peer,
+    );
+    const foreignRunner: AgentRunnerSnapshot = {
+      runner_id: "runner-other",
+      tenant_id: "tenant-acme",
+      agent_id: "agent-foreign",
+      runner_revision: 1,
+      state: "ready",
+      runtime: { type: "dsh" },
+      workspace_grant_id: "grant-repo",
+      runner_pid: 303,
+      registration_id: testRegistrationId("dsh"),
+      assignment_revision: 1,
+    };
+    await expect(
+      sendExtendedRuntimeSnapshot(connection, peer, {
+        ...value,
+        agent_runners: [foreignRunner],
+      }),
+    ).rejects.toThrow("Agent Runner identity mismatch");
+    connection.disconnect();
+  });
+
+  it("removes an extended Runner that disappeared while the Daemon was offline", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const legacyHello: RunnerHello = {
+      ...hello(),
+      daemon_version: "0.76.0",
+      runtimes: ["codex"],
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex"] }),
+    };
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      legacyHello,
+      peer,
+    );
+    const retained: AgentRunnerSnapshot = {
+      runner_id: "runner-local",
+      tenant_id: "tenant-acme",
+      agent_id: "agent-deleted",
+      runner_revision: 2,
+      state: "ready",
+      runtime: { type: "zcode" },
+      workspace_grant_id: "grant-repo",
+      runner_pid: 303,
+      registration_id: testRegistrationId("zcode"),
+      assignment_revision: 1,
+    };
+    await sendExtendedRuntimeSnapshot(connection, peer, {
+      ...legacyHello,
+      runtimes: ["codex", "zcode"],
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "zcode"] }),
+      agent_runners: [retained],
+      active_operations: [orphanActiveOperation()],
+    });
+    await vi.waitFor(() => {
+      expect(
+        peer.sent.filter(
+          (command) =>
+            command.type === "agent_runner.remove" &&
+            command.agent_id === "agent-deleted",
+        ),
+      ).toHaveLength(1);
+    });
+    await acknowledgeRemovedAgent(connection, peer);
+    await vi.waitFor(() => {
+      expect(
+        peer.sent.filter(
+          (command) =>
+            command.type === "cancel" &&
+            command.target === "operation" &&
+            command.operation_id === "operation-orphan",
+        ),
+      ).toHaveLength(1);
+    });
+    connection.disconnect();
+  });
+
   it.each([
     [MINIMUM_CURRENT_COMPUTER_VERSION, true],
     ["dev", true],
@@ -107,15 +715,24 @@ describe("RunnerGateway", () => {
       let connection: RunnerGatewayConnection | undefined;
       try {
         expect(gateway.supportsDurableCodexSession("runner-local")).toBe(false);
+        const value: RunnerHello = {
+          ...hello(),
+          daemon_version: daemonVersion,
+          capabilities: [...hello().capabilities],
+        };
         connection = await gateway.acceptConnection(
           authenticatedPrincipal(),
-          {
-            ...hello(),
-            daemon_version: daemonVersion,
-            capabilities: [...hello().capabilities],
-          },
+          value,
           peer,
         );
+        if (
+          isComputerVersionAtLeast(
+            daemonVersion,
+            FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+          )
+        ) {
+          await sendExtendedRuntimeSnapshot(connection, peer, value);
+        }
         expect(gateway.supportsDurableCodexSession("runner-local")).toBe(
           supported,
         );
@@ -774,6 +1391,66 @@ describe("RunnerGateway", () => {
       ),
     ).rejects.toThrow("identity mismatch");
     // The failed connection leaves the existing handle available for retry.
+    void operation.result.catch(() => undefined);
+  });
+
+  it("rejects an extended snapshot that changes a retained Operation identity", async () => {
+    const gateway = createTestRunnerGateway({
+      heartbeatIntervalMs: 1_000,
+      createId: sequenceIds(),
+    });
+    const capableHello = contextHello();
+    const peer = new RecordingPeer();
+    const first = await acceptReadyConnection(
+      gateway,
+      peer,
+      capableHello,
+      defaultAgentPlacement({ workspaceGrantId: "grant-owner" }),
+    );
+    const context = localContextViewIdentity();
+    const operation = await gateway.startOperation(
+      contextRunTarget(context, []),
+    );
+    const start = peer.sent.at(-1);
+    if (start?.type !== "operation.start") throw new Error("Expected start");
+    await first.receive(
+      event(start, 1, {
+        type: "operation.accepted",
+        command_id: start.command_id,
+        runner_pid: 100,
+      }),
+    );
+    first.disconnect();
+    const {
+      request: _request,
+      type: _type,
+      command_id: _command,
+      ...identity
+    } = start;
+    const wrongActive = {
+      ...identity,
+      execution_lease_id: "wrong-lease",
+      kind: "run.start" as const,
+      last_emitted_seq: 3,
+      last_acked_seq: 1,
+    };
+    const extendedHello: RunnerHello = {
+      ...contextHello(),
+      daemon_version: "0.76.0",
+    };
+    const snapshotPeer = new RecordingPeer();
+    const second = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      extendedHello,
+      snapshotPeer,
+    );
+    await expect(
+      sendExtendedRuntimeSnapshot(second, snapshotPeer, {
+        ...extendedHello,
+        active_operations: [wrongActive],
+      }),
+    ).rejects.toThrow("identity mismatch");
+    second.disconnect();
     void operation.result.catch(() => undefined);
   });
 

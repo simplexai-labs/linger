@@ -514,8 +514,8 @@ func TestRuntimeCheckWorksWithoutLoginOrDaemon(t *testing.T) {
 		t.Fatalf("exit=%d", code)
 	}
 	output := f.stdout.String()
-	contains(t, output, "Checking Codex, Claude Code, Pi, Antigravity...\n")
-	for _, progress := range []string{"  Codex         READY (1.2.3)\n", "  Claude Code   NOT_INSTALLED\n", "  Pi            NOT_INSTALLED\n", "  Antigravity   NOT_INSTALLED\n"} {
+	contains(t, output, "Checking Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, ZCode, Stepcode...\n")
+	for _, progress := range []string{"  Codex         READY (1.2.3)\n", "  Claude Code   NOT_INSTALLED\n", "  Pi            NOT_INSTALLED\n", "  Antigravity   NOT_INSTALLED\n", "  DeepSeek Harness NOT_INSTALLED\n", "  ZCode         NOT_INSTALLED\n", "  Stepcode      NOT_INSTALLED\n"} {
 		contains(t, output, progress)
 	}
 	want := "\nRuntime       Status          Next step\n" +
@@ -523,7 +523,10 @@ func TestRuntimeCheckWorksWithoutLoginOrDaemon(t *testing.T) {
 		"Claude Code   NOT_INSTALLED   Install: curl -fsSL https://claude.ai/install.sh | bash\n" +
 		"Pi            NOT_INSTALLED   Install: npm install -g @earendil-works/pi-coding-agent\n" +
 		"Antigravity   NOT_INSTALLED   Install: curl -fsSL https://antigravity.google/cli/install.sh | bash\n" +
-		"\n1/4 runtimes ready. This computer can run agents.\n" +
+		"DeepSeek Harness NOT_INSTALLED   Install: https://github.com/deepseek-ai/deepseek-harness\n" +
+		"ZCode         NOT_INSTALLED   Install ZCode from the official Z.ai desktop installer, then retry\n" +
+		"Stepcode      NOT_INSTALLED   Install Stepcode: https://github.com/stepfun-ai/Step-Code\n" +
+		"\n1/7 runtimes ready. This computer can run agents.\n" +
 		"Model reply not verified. Run linger-computer runtime check <name> --live to verify it.\n"
 	if !strings.HasSuffix(output, want) {
 		t.Fatalf("runtime check=%q", output)
@@ -557,7 +560,7 @@ func TestSingleRuntimeCheckExitCodeAndJSON(t *testing.T) {
 	if code := f.run("runtime", "check", "gemini"); code != 2 {
 		t.Fatalf("unknown runtime exit=%d", code)
 	}
-	contains(t, f.stderr.String(), "Unknown runtime: gemini. Use codex, claude, or pi.")
+	contains(t, f.stderr.String(), "Unknown runtime: gemini. Use codex, claude, pi, antigravity, dsh, zcode, or stepcode.")
 	f.deps.checkRuntime = func(context.Context, string, runtimeRequest) (runtimeCheck, error) {
 		return runtimeCheck{}, errors.New("discovery crashed")
 	}
@@ -580,6 +583,9 @@ func TestRuntimeCheckUsesConfiguredPathsAndCodexHome(t *testing.T) {
 		return runtimeCheck{diagnostic: onlyRuntime(runtimeType)[0]}, nil
 	}
 	f.run("runtime", "check", "codex", "--config", f.configPath)
+	if seen.configuredPaths == nil {
+		t.Fatalf("runtime check did not forward configured paths: %+v", seen)
+	}
 	if seen.configuredPaths["codex"] != codexPath || seen.environment["CODEX_HOME"] != authHome {
 		t.Fatalf("request=%+v", seen)
 	}
@@ -741,12 +747,12 @@ func TestDoctorReportsEveryCheck(t *testing.T) {
 	for _, check := range report.Checks {
 		names = append(names, check.Name+"="+check.Status)
 	}
-	want := []string{"product-runtime=pass", "config=pass", "credential=pass", "state-directory=pass", "gateway-network=pass", "daemon=pass", "runtime:codex=pass", "runtime:claude=warn", "runtime:pi=warn", "runtime:antigravity=warn", "enrollment=pass"}
+	want := []string{"product-runtime=pass", "config=pass", "credential=pass", "state-directory=pass", "gateway-network=pass", "daemon=pass", "runtime:codex=pass", "runtime:claude=warn", "runtime:pi=warn", "runtime:antigravity=warn", "runtime:dsh=warn", "runtime:zcode=warn", "runtime:stepcode=warn", "enrollment=pass"}
 	if !report.OK || !reflect.DeepEqual(names[:len(want)], want) || report.Checks[len(want)].Name != "browser" {
 		t.Fatalf("checks=%v", names)
 	}
 	if report.Checks[0].Detail != "Bundled Node 26.5.0" || report.Checks[6].Detail != "/usr/local/bin/codex (1.2.3); Runtime preflight passed; remote model access not verified" ||
-		report.Checks[7].Detail != "Runtime executable not found" || !strings.Contains(report.Checks[10].Detail, "computer_id=computer-local tenant_id=tenant-acme gateway=wss://gateway.example.test/v1/runner-gateway") {
+		report.Checks[7].Detail != "Runtime executable not found" || !strings.Contains(report.Checks[len(want)-1].Detail, "computer_id=computer-local tenant_id=tenant-acme gateway=wss://gateway.example.test/v1/runner-gateway") {
 		t.Fatalf("details=%+v", report.Checks)
 	}
 	f.clear()

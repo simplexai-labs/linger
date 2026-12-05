@@ -4,14 +4,20 @@ import { cn } from "@/lib/cn";
 import antigravityLogo from "./runtime-logos/antigravity.svg";
 import claudeLogo from "./runtime-logos/claude.svg";
 import codexLogo from "./runtime-logos/codex.svg";
+import dshLogo from "./runtime-logos/dsh.svg";
 import piLogo from "./runtime-logos/pi.svg";
+import stepcodeLogo from "./runtime-logos/stepcode.svg";
+import zcodeLogo from "./runtime-logos/zcode.svg";
 
-const logos: Record<TeamHubLocalRuntimeType, string> = {
+const logos = {
   antigravity: antigravityLogo,
   claude: claudeLogo,
   codex: codexLogo,
+  dsh: dshLogo,
   pi: piLogo,
-};
+  stepcode: stepcodeLogo,
+  zcode: zcodeLogo,
+} satisfies Record<TeamHubLocalRuntimeType, string>;
 
 /** The Runtime's own mark. Its name always sits beside it, so the mark is
  * decorative. */

@@ -69,6 +69,19 @@ func TestReportedRunUsageSkipsUnusableEntries(t *testing.T) {
 	}
 }
 
+func TestZCodeRunUsageIncludesReasoning(t *testing.T) {
+	spec := provider.OperationSpec{Provider: "zcode", OperationKind: "run.start"}
+	result := provider.Result{Status: "completed", Usage: map[string]native.TokenCount{
+		"glm-5.4": {Input: 10, Output: 20, Reasoning: 6},
+	}, LastUsage: map[string]native.TokenCount{
+		"glm-5.4": {Input: 4, Output: 8, Reasoning: 3},
+	}}
+	usage := reportedRunUsage(spec, result, usageProviderFeatures{})
+	if len(usage) != 1 || usage[0]["reasoning"] != int64(6) || usage[0]["last"].(map[string]any)["reasoning"] != int64(3) {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
 func TestNativeResumeMeasurementOnTerminalOutcomes(t *testing.T) {
 	{
 		for _, outcome := range []string{"completed", "failed", "aborted"} {

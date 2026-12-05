@@ -236,6 +236,30 @@ func TestEventProjectionOnlyUpdatesActiveToolActivity(t *testing.T) {
 	}
 }
 
+func TestEventProjectionMapsOpaqueToolCallIdentityEverywhere(t *testing.T) {
+	const nativeID = "call_0123456789abcdef|fedcba9876543210"
+	projection := eventProjection{operationID: "operation", provider: "dsh"}
+	started := projection.project(native.Event{Kind: native.EventToolCall, InvocationID: nativeID, ToolName: "pwsh", ActivityKind: native.ActivityCommand, Input: map[string]any{"command": "Get-Date"}})
+	if len(started) != 2 {
+		t.Fatalf("started events = %v", started)
+	}
+	callID := started[0].(map[string]any)["call_id"].(string)
+	if !validRunnerID(callID) {
+		t.Fatalf("call_id is not a Gateway id: %q", callID)
+	}
+	updated := projection.project(native.Event{Kind: native.EventToolProgress, InvocationID: nativeID, Body: "Still running"})
+	if len(updated) != 1 || updated[0].(map[string]any)["activity_id"] != started[1].(map[string]any)["activity_id"] {
+		t.Fatalf("progress lost normalized activity identity: %v", updated)
+	}
+	finished := projection.project(native.Event{Kind: native.EventToolOutput, InvocationID: nativeID, Status: "completed", Output: "done"})
+	if len(finished) != 2 || finished[0].(map[string]any)["call_id"] != callID || finished[1].(map[string]any)["activity_id"] != started[1].(map[string]any)["activity_id"] {
+		t.Fatalf("result lost normalized call/activity identity: %v", finished)
+	}
+	if events := projection.project(native.Event{Kind: native.EventToolProgress, InvocationID: nativeID, Body: "late"}); len(events) != 0 {
+		t.Fatalf("late progress revived finished activity: %v", events)
+	}
+}
+
 func TestEventProjectionPublishesThinkingTitlesLikeCloud(t *testing.T) {
 	projection := eventProjection{operationID: "operation"}
 	// Codex titles its summaries itself; its raw reasoning carries no text.

@@ -27,6 +27,9 @@ var MinimumVersions = map[string]string{
 	// The first release whose ACP server was verified to offer model and
 	// thinking-level options and the system prompt append.
 	"antigravity": "1.5.12",
+	// DSH uses its own release line; ACP capability probing is the compatibility
+	// gate, so no Linger Computer version is imposed on the external CLI.
+	// Stepcode likewise uses SDK v1 capability probing, not an external version.
 }
 
 var (

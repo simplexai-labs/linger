@@ -11,6 +11,11 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
 import {
+  FIRST_DSH_RUNTIME_COMPUTER_VERSION,
+  FIRST_ZCODE_RUNTIME_COMPUTER_VERSION,
+  FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION,
+} from "./local-computer-management.js";
+import {
   type LocalAgentRunnerManagement,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
@@ -22,6 +27,7 @@ import {
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
   type LocalRuntimeType,
+  isComputerVersionAtLeast,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
   normalizeLocalPiModel,
@@ -382,7 +388,14 @@ export class RunnerGateway
 
   canReadDetachedHistory(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     return this.#debug.canReadDetachedHistory(computerId, runtimeType);
   }
@@ -494,6 +507,26 @@ export class RunnerGateway
   ): readonly LocalRuntimeModelDefinition[] | undefined {
     const connection = this.#connections.getConnection(computerId);
     if (!connection?.connected) return undefined;
+    let firstRuntimeVersion: string | undefined;
+    switch (runtimeType) {
+      case "dsh":
+        firstRuntimeVersion = FIRST_DSH_RUNTIME_COMPUTER_VERSION;
+        break;
+      case "zcode":
+        firstRuntimeVersion = FIRST_ZCODE_RUNTIME_COMPUTER_VERSION;
+        break;
+      case "stepcode":
+        firstRuntimeVersion = FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION;
+        break;
+    }
+    if (
+      firstRuntimeVersion &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        firstRuntimeVersion,
+      )
+    )
+      return undefined;
     const models =
       this.#preparation.runtimeModelsForComputer(computerId)[runtimeType];
     if (runtimeType !== "pi") return models;
@@ -546,7 +579,14 @@ export class RunnerGateway
 
   supportsSessionCompaction(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     return this.#connections.supportsSessionCompaction(computerId, runtimeType);
   }
@@ -579,7 +619,14 @@ export class RunnerGateway
 
   supportsModelInvoke(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     return this.#connections.supportsModelInvoke(computerId, runtimeType);
   }

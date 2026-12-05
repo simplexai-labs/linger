@@ -4,7 +4,23 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 import type { ComputerPlatform } from "./computer-platform";
 import { appNames } from "./computer-readiness";
 import { computerSetupMessages } from "./computer-setup.messages";
-import { installCommand, updateCommand } from "./local-runtime-commands";
+import {
+  installCommand,
+  updateCommand,
+  usesDesktopInstaller,
+} from "./local-runtime-commands";
+
+const desktopInstallMessages = {
+  dsh: computerSetupMessages.dshInstall,
+  zcode: computerSetupMessages.zcodeInstall,
+  stepcode: computerSetupMessages.stepcodeInstall,
+};
+
+const desktopInstallLinks = {
+  dsh: "https://github.com/deepseek-ai/deepseek-harness",
+  zcode: "https://zcode.z.ai",
+  stepcode: "https://github.com/stepfun-ai/Step-Code",
+};
 
 export function LocalRuntimeInstallGuidance({
   action = "install",
@@ -34,20 +50,52 @@ export function LocalRuntimeInstallGuidance({
       <ul className="mt-2 flex flex-col gap-1">
         {runtimeTypes.map((runtimeType) => (
           <li key={runtimeType}>
-            <RichMessage
-              message={computerSetupMessages.runtimeCommand}
-              tags={{
-                code: (text) => (
-                  <code className="select-all font-mono text-foreground">
-                    {text}
-                  </code>
-                ),
-              }}
-              values={{
-                app: appNames[runtimeType],
-                command: command(runtimeType, platform),
-              }}
-            />
+            {usesDesktopInstaller(runtimeType) ? (
+              <RichMessage
+                message={
+                  desktopInstallMessages[
+                    runtimeType as keyof typeof desktopInstallMessages
+                  ]
+                }
+                tags={{
+                  code: (text) => (
+                    <code className="select-all font-mono text-foreground">
+                      {text}
+                    </code>
+                  ),
+                  link: (text) => (
+                    <a
+                      className="underline"
+                      href={
+                        desktopInstallLinks[
+                          runtimeType as keyof typeof desktopInstallLinks
+                        ]
+                      }
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      {text}
+                    </a>
+                  ),
+                }}
+                values={{ computer: computerName }}
+              />
+            ) : (
+              <RichMessage
+                message={computerSetupMessages.runtimeCommand}
+                tags={{
+                  code: (text) => (
+                    <code className="select-all font-mono text-foreground">
+                      {text}
+                    </code>
+                  ),
+                }}
+                values={{
+                  app: appNames[runtimeType],
+                  command: command(runtimeType, platform),
+                }}
+              />
+            )}
           </li>
         ))}
       </ul>

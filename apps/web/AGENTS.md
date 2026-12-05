@@ -21,6 +21,10 @@ build:assets` to check the initial JS budget.
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
+  `theme.ts` owns the persisted `linger.theme` light/dark choice and applies it
+  to the root before first paint. The account menu switches themes; the auth
+  shell pins itself to light and the Voice Mode island tokens stay white in
+  dark mode. Hosted HTML fragments inherit the active `color-scheme`.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI.
 - `src/features/web-search`: web search backend queries, bundled provider
@@ -28,6 +32,10 @@ build:assets` to check the initial JS budget.
   with `include_quota=false`, so it never makes TeamHub call a provider; the
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
+- `src/features/local-computer`: Settings › Computers. The Harness rail keeps
+  the active ready Runtime first, then every other ready Runtime, then
+  installed Runtimes that need action, then Runtimes that are not installed;
+  `appOrder` breaks ties.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
   Its tabs read and switch the Computer's model source (Local model, BYOK)
   through TeamHub's `model-source` API, which asks the Computer live; the page

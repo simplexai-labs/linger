@@ -9,6 +9,9 @@ const hostDefaults: Readonly<Record<string, string>> = {
   "codex-default": "Codex",
   "pi-default": "Pi",
   "antigravity-default": "Antigravity",
+  "dsh-default": "DeepSeek Harness",
+  "zcode-default": "ZCode",
+  "stepcode-default": "Stepcode",
 };
 
 /**

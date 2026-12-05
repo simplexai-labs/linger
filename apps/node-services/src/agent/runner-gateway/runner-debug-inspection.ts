@@ -134,10 +134,23 @@ export class RunnerDebugInspection {
   /** Whether detached native history can be read from this Computer now. */
   canReadDetachedHistory(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
   ): boolean {
     const connection = this.owners.connections().getConnection(computerId);
     if (!isServingConnection(connection)) return false;
+    if (
+      runtimeType === "dsh" ||
+      runtimeType === "zcode" ||
+      runtimeType === "stepcode"
+    )
+      return false;
     if (
       runtimeType === "antigravity" &&
       !isComputerVersionAtLeast(

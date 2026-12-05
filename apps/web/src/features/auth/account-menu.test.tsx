@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetThemeForTest } from "@/app/theme";
 import { AccountMenu } from "@/features/auth/account-menu";
 import type { DesktopUpdateState } from "@/features/auth/desktop-update";
 import type { TeamHubCurrentIdentity } from "@/features/teamhub/teamhub-types";
@@ -54,16 +55,33 @@ async function openMenu() {
 
 afterEach(() => {
   delete desktop.lingerDesktop;
+  localStorage.clear();
+  resetThemeForTest();
 });
 
 describe("AccountMenu desktop update", () => {
+  it("switches between light and dark mode", async () => {
+    renderMenu();
+    await openMenu();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Switch to dark mode" }),
+    );
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    const darkMenu = await openMenu();
+    expect(darkMenu).toHaveTextContent("Switch to light mode");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Switch to light mode" }),
+    );
+    expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
   it("shows no version or update in a browser", async () => {
     renderMenu();
     const menu = await openMenu();
     expect(menu).not.toHaveTextContent("Version");
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Settings", "Log out"]);
+    ).toEqual(["Switch to dark mode", "Settings", "Log out"]);
   });
 
   it("shows only the version while there is no update", async () => {
@@ -75,7 +93,7 @@ describe("AccountMenu desktop update", () => {
     expect(screen.queryByTestId("account-update-dot")).toBeNull();
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Settings", "Log out"]);
+    ).toEqual(["Switch to dark mode", "Settings", "Log out"]);
   });
 
   it("follows the download to Restart to Update and marks the avatar", async () => {

@@ -4,7 +4,12 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 import { appNames } from "./computer-readiness";
 import { computerSetupMessages } from "./computer-setup.messages";
 import { useDesktopComputer } from "./desktop-computer";
-import { type SignInComputer, signInCommand } from "./local-runtime-commands";
+import { LocalRuntimeInstallGuidance } from "./local-runtime-install-guidance";
+import {
+  type SignInComputer,
+  signInCommand,
+  usesDesktopInstaller,
+} from "./local-runtime-commands";
 
 export function LocalRuntimeAuthenticationGuidance({
   runtimeType,
@@ -42,6 +47,14 @@ export function LocalRuntimeAuthenticationGuidance({
         <p className="mt-1 text-muted-foreground">
           {t(computerSetupMessages.antigravitySignIn)}
         </p>
+      )}
+      {usesDesktopInstaller(runtimeType) && (
+        <div className="mt-1">
+          <LocalRuntimeInstallGuidance
+            computerName={computerName}
+            runtimeTypes={[runtimeType]}
+          />
+        </div>
       )}
     </>
   );

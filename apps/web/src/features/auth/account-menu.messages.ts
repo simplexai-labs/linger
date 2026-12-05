@@ -2,6 +2,8 @@ import { defineMessages } from "@/i18n/messages";
 
 export const accountMenuMessages = defineMessages("accountMenu", {
   label: "Account menu",
+  switchToDark: "Switch to dark mode",
+  switchToLight: "Switch to light mode",
   settings: "Settings",
   logOut: "Log out",
   loggingOut: "Logging out...",

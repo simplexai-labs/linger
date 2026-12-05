@@ -19,6 +19,7 @@ export interface AgentRunnerReconciliationOptions {
   readonly createId: () => string;
   readonly send: (command: AgentRunnerCommand) => Promise<void>;
   readonly onReady: () => Promise<void>;
+  readonly startTimeoutMs: number;
 }
 
 /**
@@ -34,6 +35,13 @@ export class AgentRunnerConnectionReconciliation {
   readonly #send: AgentRunnerReconciliationOptions["send"];
   readonly #onReady: AgentRunnerReconciliationOptions["onReady"];
   readonly #pending = new Map<string, AgentRunnerCommand>();
+  readonly #startTimeoutMs: number;
+  readonly #startPromise: Promise<void>;
+  readonly #resolveStart: () => void;
+  readonly #rejectStart: (error: Error) => void;
+  #started = false;
+  #startSettled = false;
+  #startError?: Error;
   #reconcileAgain = false;
 
   constructor(options: AgentRunnerReconciliationOptions) {
@@ -43,9 +51,84 @@ export class AgentRunnerConnectionReconciliation {
     this.#createId = options.createId;
     this.#send = options.send;
     this.#onReady = options.onReady;
+    this.#startTimeoutMs = options.startTimeoutMs;
+    let resolveStart!: () => void;
+    let rejectStart!: (error: Error) => void;
+    this.#startPromise = new Promise<void>((resolve, reject) => {
+      resolveStart = resolve;
+      rejectStart = reject;
+    });
+    this.#resolveStart = resolveStart;
+    this.#rejectStart = rejectStart;
+    // A connection can fail before any caller starts waiting.
+    void this.#startPromise.catch(() => undefined);
   }
 
   async start(
+    placements: readonly AgentRunnerPlacement[],
+    reported: readonly AgentRunnerSnapshot[],
+  ): Promise<void> {
+    this.#started = true;
+    try {
+      await this.#reconnectAndDispatch(placements, reported);
+      this.#startSettled = true;
+      this.#resolveStart();
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.#startSettled = true;
+      this.#startError = failure;
+      this.#rejectStart(failure);
+      throw error;
+    }
+  }
+
+  /** Waits until the initial snapshot has been reconciled and dispatched. */
+  async awaitStarted(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.#startError) throw this.#startError;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const waits: Promise<void>[] = [this.#startPromise];
+    if (signal) {
+      waits.push(
+        new Promise<void>((_resolve, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      );
+    }
+    if (this.#startTimeoutMs > 0) {
+      waits.push(
+        new Promise<void>((_resolve, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "Local Agent Runner reconciliation did not start before the deadline",
+                ),
+              ),
+            this.#startTimeoutMs,
+          );
+          timer.unref();
+        }),
+      );
+    }
+    try {
+      await Promise.race(waits);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /** Rejects callers waiting for the initial snapshot when the connection ends. */
+  fail(error: Error): void {
+    if (this.#startSettled) return;
+    this.#startError = error;
+    this.#rejectStart(error);
+  }
+
+  async #reconnectAndDispatch(
     placements: readonly AgentRunnerPlacement[],
     reported: readonly AgentRunnerSnapshot[],
   ): Promise<void> {
@@ -55,6 +138,10 @@ export class AgentRunnerConnectionReconciliation {
   }
 
   async apply(record: AgentRunnerDesiredRecord): Promise<void> {
+    // Placement mutations made while the post-welcome snapshot is pending are
+    // already present in desired state and raw placements. start() reconciles
+    // that live state once, so no command may be sent before it.
+    if (!this.#started) return;
     if (this.#pending.size > 0) {
       this.#reconcileAgain = true;
       return;

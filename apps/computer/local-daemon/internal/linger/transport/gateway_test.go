@@ -67,6 +67,46 @@ func TestGatewayControlPlaneUsesBearerAndRoundTripsJSON(t *testing.T) {
 	}
 }
 
+func TestGatewayStreamNormalizesEmptyExtendedSnapshotDiagnostics(t *testing.T) {
+	received := make(chan map[string]any, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		socket, err := upgrader.Upgrade(writer, request, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer socket.Close()
+		var frame map[string]any
+		if err := socket.ReadJSON(&frame); err != nil {
+			t.Error(err)
+			return
+		}
+		received <- frame
+	}))
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http")
+	stream, err := (GatewayControlPlane{URL: url, BearerToken: "test-token"}).Connect(context.Background(), Hello{RunnerID: "computer-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := stream.Send(context.Background(), protocol.Event{
+		Type: protocol.EventExtendedRuntimeSnapshot, ProtocolVersion: "2", RunnerID: "computer-1",
+		ConnectionEpoch: 1, Revision: 1, SentAt: time.Now().UTC(),
+		Payload: json.RawMessage(`{"agent_runners":[],"active_operations":[]}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame := <-received
+	for _, field := range []string{"runtime_diagnostics", "agent_runners", "active_operations"} {
+		value, ok := frame[field].([]any)
+		if !ok || len(value) != 0 {
+			t.Fatalf("%s = %#v, want empty array", field, frame[field])
+		}
+	}
+}
+
 func TestGatewayOperationPrepareUsesAdditiveExactWireShape(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	received := make(chan map[string]any, 1)

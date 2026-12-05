@@ -108,6 +108,9 @@ var runtimeDefinitions = []runtimeDefinition{
 	{"claude", "claude", "stream-json"},
 	{"pi", "pi", "rpc"},
 	{"antigravity", "agy", "acp"},
+	{"dsh", "dsh", "acp"},
+	{"zcode", "ZCode", "zcode-v4-ndjson"},
+	{"stepcode", "StepCode", "step-agent-sdk"},
 }
 
 // AllRuntimeTypes returns every supported Runtime type in canonical discovery order.
@@ -177,6 +180,9 @@ func ValidateRuntimeSelection(types []string) error {
 // discoveryStageBudget is each discovery stage's default budget; tests lower it
 // while no discovery runs.
 var discoveryStageBudget = defaultDiscoveryStageBudget(runtime.GOOS)
+
+// probeDSHDiscovery is a test seam for the cold-start retry policy.
+var probeDSHDiscovery = native.ProbeDSH
 
 func defaultDiscoveryStageBudget(goos string) time.Duration {
 	if goos == "windows" || goos == "linux" {
@@ -312,6 +318,90 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	if kind == "claude" {
 		versionEnv = native.ClaudeEnvironment(options.Environment)
 	}
+	if kind == "zcode" {
+		probeCtx, cancelProbe := context.WithTimeout(ctx, budget)
+		probe, probeErr := native.ProbeZCode(probeCtx, native.ZCodeInvocation(candidate.canonical, versionEnv), options.TempBase)
+		cancelProbe()
+		if probeErr != nil {
+			interrupted := ctx.Err() != nil || errors.Is(probeErr, context.DeadlineExceeded) || errors.Is(probeErr, context.Canceled)
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "ZCode Runtime probe failed"), !interrupted
+		}
+		observation.Version = strings.TrimSpace(probe.Version)
+		if observation.Version == "" {
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "ZCode Runtime version could not be verified"), true
+		}
+		outcome := zcodeProbeOutcome(probe, options.SkipModelCatalog)
+		observation.Status = outcome.Status
+		observation.authProbeFailed = outcome.protocolVerified && outcome.Status == "error" && outcome.Code == "RUNTIME_DIAGNOSTIC_FAILED"
+		if outcome.Status != "ready" {
+			observation.Error = &DiagnosticError{Code: outcome.Code, Message: outcome.Message}
+		}
+		if outcome.catalog != nil && !options.SkipModelCatalog && outcome.Status == "ready" {
+			observation.Models, observation.ModelCatalogError = probedRuntimeModels(ctx, kind, candidate.canonical, versionEnv, outcome, options.TempBase)
+			if observation.ModelCatalogError != "" {
+				return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", observation.ModelCatalogError), false
+			}
+		}
+		return observation, false
+	}
+	if kind == "stepcode" {
+		bundlePath := native.StepcodeBundlePath(candidate.canonical)
+		if info, err := os.Stat(bundlePath); err != nil || !info.Mode().IsRegular() {
+			return reject("incompatible", "RUNTIME_INCOMPATIBLE", "Stepcode SDK bundle was not found"), true
+		}
+		probeCtx, cancelProbe := context.WithTimeout(ctx, budget)
+		probe, probeErr := native.ProbeStepcode(probeCtx, native.StepcodeInvocationWithBundle(candidate.canonical, bundlePath, versionEnv), options.TempBase)
+		cancelProbe()
+		if probeErr != nil {
+			interrupted := ctx.Err() != nil || errors.Is(probeErr, context.DeadlineExceeded) || errors.Is(probeErr, context.Canceled)
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Stepcode Runtime probe failed"), !interrupted
+		}
+		observation.Version = strings.TrimSpace(probe.Version)
+		if observation.Version == "" {
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Stepcode Runtime version could not be verified"), true
+		}
+		outcome := stepcodeProbeOutcome(probe, options.SkipModelCatalog)
+		observation.Status = outcome.Status
+		observation.authProbeFailed = outcome.protocolVerified && outcome.Status == "error" && outcome.Code == "RUNTIME_DIAGNOSTIC_FAILED"
+		if outcome.Status != "ready" {
+			observation.Error = &DiagnosticError{Code: outcome.Code, Message: outcome.Message}
+		}
+		if outcome.catalog != nil && !options.SkipModelCatalog && outcome.Status == "ready" {
+			observation.Models, observation.ModelCatalogError = probedRuntimeModels(ctx, kind, candidate.canonical, versionEnv, outcome, options.TempBase)
+			if observation.ModelCatalogError != "" {
+				return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", observation.ModelCatalogError), false
+			}
+		}
+		return observation, false
+	}
+	if kind == "dsh" {
+		probe, probeErr := discoverDSHProbe(ctx, native.DSHInvocation(candidate.canonical, versionEnv), options.TempBase, budget)
+		if probeErr != nil {
+			interrupted := ctx.Err() != nil || errors.Is(probeErr, context.DeadlineExceeded) || errors.Is(probeErr, context.Canceled)
+			detail := truncateRunes(redact.Text(probeErr.Error()), 500)
+			if detail == "" {
+				detail = "unknown probe error"
+			}
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "DSH Runtime probe failed: "+detail), !interrupted
+		}
+		observation.Version = strings.TrimSpace(probe.Version)
+		if observation.Version == "" {
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "DSH Runtime version could not be verified"), true
+		}
+		outcome := dshProbeOutcome(probe, options.SkipModelCatalog)
+		observation.Status = outcome.Status
+		observation.authProbeFailed = outcome.protocolVerified && outcome.Status == "error" && outcome.Code == "RUNTIME_DIAGNOSTIC_FAILED"
+		if outcome.Status != "ready" {
+			observation.Error = &DiagnosticError{Code: outcome.Code, Message: outcome.Message}
+		}
+		if outcome.catalog != nil && !options.SkipModelCatalog && outcome.Status == "ready" {
+			observation.Models, observation.ModelCatalogError = probedRuntimeModels(ctx, kind, candidate.canonical, versionEnv, outcome, options.TempBase)
+			if observation.ModelCatalogError != "" {
+				return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", observation.ModelCatalogError), false
+			}
+		}
+		return observation, false
+	}
 	command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
 	version, err := discoverRuntimeVersion(ctx, command, budget)
 	if err != nil {
@@ -355,7 +445,7 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	// Catalogs use live protocol exchanges. Preserve a failed protocol/auth
 	// probe instead of replacing it with a second failure from model discovery.
 	// Logged-out Claude must not receive an initialize request.
-	catalogAllowed := !options.SkipModelCatalog && (outcome.Status == "ready" || ((kind == "codex" || kind == "pi") && outcome.Status == "authentication_required"))
+	catalogAllowed := !options.SkipModelCatalog && (outcome.Status == "ready" || ((kind == "codex" || kind == "pi" || kind == "dsh") && outcome.Status == "authentication_required"))
 	if catalogAllowed {
 		catalogCtx, stop := context.WithTimeout(ctx, budget)
 		observation.Models, observation.ModelCatalogError = probedRuntimeModels(catalogCtx, kind, candidate.canonical, environment, outcome, options.TempBase)
@@ -405,6 +495,20 @@ func redactCandidatePath(path string, environment map[string]string) string {
 	return cleaned
 }
 
+// discoverDSHProbe retries one timed-out cold start after ProbeDSH has reaped
+// its owned process tree. Each attempt has a fresh budget; the caller context
+// bounds the whole discovery. Configuration and process errors are final.
+func discoverDSHProbe(ctx context.Context, invocation native.Invocation, tempBase string, budget time.Duration) (native.DSHProbe, error) {
+	for attempt := 0; ; attempt++ {
+		probeCtx, cancel := context.WithTimeout(ctx, budget)
+		probe, err := probeDSHDiscovery(probeCtx, invocation, tempBase)
+		cancel()
+		if err == nil || attempt == 1 || ctx.Err() != nil || !versionProbeTimedOut(err) {
+			return probe, err
+		}
+	}
+}
+
 // discoverRuntimeVersion retries a timed-out cold start once, after ProbeVersion
 // has reaped its owned process tree. Each attempt has a fresh budget; the caller
 // context bounds the entire discovery. Execution and cleanup errors are final.
@@ -438,12 +542,33 @@ func probedRuntimeModels(ctx context.Context, kind, executable string, environme
 		if kind == "antigravity" && len(outcome.catalog.Models) == 0 {
 			return []RuntimeModel{}, "Antigravity returned no selectable models"
 		}
+		if kind == "dsh" && len(outcome.catalog.Models) == 0 {
+			return []RuntimeModel{}, "DSH returned no selectable models"
+		}
+		if kind == "zcode" && len(outcome.catalog.Models) == 0 {
+			return []RuntimeModel{}, "ZCode returned no selectable models"
+		}
+		if kind == "stepcode" && len(outcome.catalog.Models) == 0 {
+			return []RuntimeModel{}, "Stepcode returned no selectable models"
+		}
 		return catalogModels(*outcome.catalog, nil)
 	}
 	return discoverRuntimeModels(ctx, kind, executable, environment, tempBase)
 }
 
 func discoverRuntimeModels(ctx context.Context, kind, executable string, environment map[string]string, tempBase string) ([]RuntimeModel, string) {
+	if kind == "zcode" {
+		catalog, err := native.DiscoverZCodeModels(ctx, native.ZCodeInvocation(executable, environment), tempBase)
+		return catalogModels(catalog, err)
+	}
+	if kind == "stepcode" {
+		catalog, err := native.DiscoverStepcodeModels(ctx, native.StepcodeInvocation(executable, environment), tempBase)
+		return catalogModels(catalog, err)
+	}
+	if kind == "dsh" {
+		catalog, err := native.DiscoverDSHModels(ctx, native.DSHInvocation(executable, environment), tempBase)
+		return catalogModels(catalog, err)
+	}
 	inv := native.NewInvocation(executable, nil).WithEnvironment(environment)
 	if kind == "antigravity" {
 		catalog, err := native.DiscoverAntigravityModels(ctx, inv, tempBase)
@@ -678,7 +803,8 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 			add(candidate, "app_bundle")
 		}
 	case "windows":
-		for _, candidate := range resolveWindowsDesktopCLICandidates(kind, env["APPDATA"]) {
+		programFiles, programW6432 := windowsInstallRoots(env)
+		for _, candidate := range resolveWindowsDesktopCLICandidates(kind, env["APPDATA"], env["LOCALAPPDATA"], programFiles, programW6432) {
 			add(candidate, "app_bundle")
 		}
 	}
@@ -687,13 +813,37 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 	return candidates
 }
 
+func windowsInstallRoots(env map[string]string) (programFiles, programW6432 string) {
+	return env["PROGRAMFILES"], env["PROGRAMW6432"]
+}
+
 // Windows Claude Desktop stores versioned Claude Code binaries under
 // %APPDATA%\Claude\claude-code\<version>\claude.exe (or nested under a hash dir).
-func resolveWindowsDesktopCLICandidates(kind, appData string) []string {
-	if kind != "claude" || strings.TrimSpace(appData) == "" {
-		return nil
+func resolveWindowsDesktopCLICandidates(kind, appData, localAppData string, installRoots ...string) []string {
+	var candidates []string
+	if kind == "claude" && strings.TrimSpace(appData) != "" {
+		candidates = append(candidates, resolveClaudeDesktopManagedCLICandidatesAt(filepath.Join(appData, "Claude", "claude-code"), "claude.exe")...)
 	}
-	return resolveClaudeDesktopManagedCLICandidatesAt(filepath.Join(appData, "Claude", "claude-code"), "claude.exe")
+	desktopExecutables := map[string]string{
+		"dsh":      "DeepSeek Harness",
+		"zcode":    "ZCode",
+		"stepcode": "StepCode",
+	}
+	directory := desktopExecutables[kind]
+	if directory == "" {
+		return candidates
+	}
+	executable := directory + ".exe"
+	for _, root := range installRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		candidates = append(candidates, filepath.Join(root, directory, executable))
+	}
+	if strings.TrimSpace(localAppData) != "" {
+		candidates = append(candidates, filepath.Join(localAppData, "Programs", directory, executable))
+	}
+	return candidates
 }
 
 // macOS desktop apps ship their CLI inside the app bundle or Application Support,

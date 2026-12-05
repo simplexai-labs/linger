@@ -1,6 +1,7 @@
 import type {
   AgentToDaemonEnvelope,
   ComputerToolCall,
+  RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +19,7 @@ import {
   testRunnerPlacement,
 } from "../test-support/local-computer-registry.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
+import { completeExtendedRuntimeSnapshot } from "./runner-gateway-fixtures.js";
 import {
   CURRENT_RUNNER_CAPABILITIES,
   currentRunnerIdentity,
@@ -41,45 +43,46 @@ const connect = async () => {
     }),
   );
   const sent: AgentToDaemonEnvelope[] = [];
+  const value: RunnerHello = {
+    type: "runner.hello",
+    platform: "darwin",
+    protocol_version: "2",
+    daemon_version: "dev",
+    ...currentRunnerIdentity(),
+    capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+    runner_id: "computer-local",
+    display_name: "Alice's Mac",
+    connection_nonce: "nonce-1",
+    sent_at: new Date().toISOString(),
+    runtimes: ["codex"],
+    runtime_diagnostics: runtimeDiagnostics(),
+    workspace_grants: [],
+    agent_runners: [
+      {
+        runner_id: "computer-local",
+        tenant_id: "tenant-1",
+        agent_id: "agent-1",
+        runner_revision: 1,
+        state: "ready",
+        runtime: { type: "codex" },
+        registration_id: testRegistrationId("codex", {
+          tenantId: "tenant-1",
+          ownerActorId: "actor-1",
+        }),
+        assignment_revision: 1,
+        workspace_grant_id: "workspace-1",
+        runner_pid: 4242,
+      },
+    ],
+    active_operations: [],
+  };
   const connection = await gateway.acceptConnection(
     {
       runnerId: "computer-local",
       credentialGeneration: 0,
       tenantOwners: [{ tenantId: "tenant-1", ownerActorId: "actor-1" }],
     },
-    {
-      type: "runner.hello",
-      platform: "darwin",
-      protocol_version: "2",
-      daemon_version: "dev",
-      ...currentRunnerIdentity(),
-      capabilities: [...CURRENT_RUNNER_CAPABILITIES],
-      runner_id: "computer-local",
-      display_name: "Alice's Mac",
-      connection_nonce: "nonce-1",
-      sent_at: new Date().toISOString(),
-      runtimes: ["codex"],
-      runtime_diagnostics: runtimeDiagnostics(),
-      workspace_grants: [],
-      agent_runners: [
-        {
-          runner_id: "computer-local",
-          tenant_id: "tenant-1",
-          agent_id: "agent-1",
-          runner_revision: 1,
-          state: "ready",
-          runtime: { type: "codex" },
-          registration_id: testRegistrationId("codex", {
-            tenantId: "tenant-1",
-            ownerActorId: "actor-1",
-          }),
-          assignment_revision: 1,
-          workspace_grant_id: "workspace-1",
-          runner_pid: 4242,
-        },
-      ],
-      active_operations: [],
-    },
+    value,
     {
       send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
         sent.push(envelope);
@@ -87,6 +90,7 @@ const connect = async () => {
       close: vi.fn(),
     },
   );
+  await completeExtendedRuntimeSnapshot(connection, sent, value);
   connections.push(connection);
   const command = async (): Promise<ComputerToolCall> => {
     await vi.waitFor(() =>

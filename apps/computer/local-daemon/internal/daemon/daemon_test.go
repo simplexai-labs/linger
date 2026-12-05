@@ -1063,10 +1063,10 @@ func TestTerminalPayloadUsesProviderCompatibleSessionShapes(t *testing.T) {
 		}
 		return value["session"].(map[string]any)
 	}
-	for _, runtimeType := range []string{"claude", "pi"} {
+	for _, runtimeType := range []string{"claude", "pi", "dsh", "zcode", "stepcode"} {
 		claudeReady := decode(provider.OperationSpec{OperationKind: "run.start", Provider: runtimeType, CreateProviderSessionID: "claude-session"}, provider.Result{Status: "completed", SessionID: "claude-session"})
 		if claudeReady["provider"] != runtimeType || claudeReady["sessionId"] != "claude-session" || claudeReady["lingerMaterialized"] != true {
-			t.Fatalf("Claude materialized session=%+v", claudeReady)
+			t.Fatalf("%s materialized session=%+v", runtimeType, claudeReady)
 		}
 	}
 	codex := decode(provider.OperationSpec{OperationKind: "run.start", Provider: "codex"}, provider.Result{Status: "completed", SessionID: "thread", TurnID: "turn"})

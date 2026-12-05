@@ -2,6 +2,7 @@ import type {
   AgentToDaemonEnvelope,
   CapabilityBrowserConnect,
   BrowserConnectionStatus,
+  RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +15,7 @@ import {
 import { type RunnerGatewayConnection } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
+import { completeExtendedRuntimeSnapshot } from "./runner-gateway-fixtures.js";
 import {
   CURRENT_RUNNER_CAPABILITIES,
   currentRunnerIdentity,
@@ -40,32 +42,33 @@ const connect = async (
 ) => {
   const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
   const sent: AgentToDaemonEnvelope[] = [];
+  const value: RunnerHello = {
+    type: "runner.hello",
+    platform: "darwin",
+    protocol_version: "2",
+    daemon_version: daemonVersion,
+    ...currentRunnerIdentity(),
+    capabilities: [
+      ...CURRENT_RUNNER_CAPABILITIES,
+      ...(capabilities as "browser_connection"[]),
+    ],
+    runner_id: "computer-local",
+    display_name: "Alice's Mac",
+    connection_nonce: "nonce-1",
+    sent_at: new Date().toISOString(),
+    runtimes: ["codex"],
+    runtime_diagnostics: runtimeDiagnostics(),
+    workspace_grants: [],
+    agent_runners: [],
+    active_operations: [],
+  };
   const connection = await gateway.acceptConnection(
     {
       runnerId: "computer-local",
       credentialGeneration: 0,
       tenantOwners: [{ tenantId: "tenant-1", ownerActorId: "actor-1" }],
     },
-    {
-      type: "runner.hello",
-      platform: "darwin",
-      protocol_version: "2",
-      daemon_version: daemonVersion,
-      ...currentRunnerIdentity(),
-      capabilities: [
-        ...CURRENT_RUNNER_CAPABILITIES,
-        ...(capabilities as "browser_connection"[]),
-      ],
-      runner_id: "computer-local",
-      display_name: "Alice's Mac",
-      connection_nonce: "nonce-1",
-      sent_at: new Date().toISOString(),
-      runtimes: ["codex"],
-      runtime_diagnostics: runtimeDiagnostics(),
-      workspace_grants: [],
-      agent_runners: [],
-      active_operations: [],
-    },
+    value,
     {
       send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
         sent.push(envelope);
@@ -73,6 +76,7 @@ const connect = async (
       close: vi.fn(),
     },
   );
+  await completeExtendedRuntimeSnapshot(connection, sent, value);
   connections.push(connection);
   const command = async (): Promise<CapabilityBrowserConnect> => {
     await vi.waitFor(() =>

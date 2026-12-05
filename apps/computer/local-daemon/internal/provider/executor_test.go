@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -316,7 +317,7 @@ func finishedRun(outcome native.Outcome, events ...native.Event) *native.Run {
 }
 
 func TestExecutorReturnsSessionNotFoundWithoutSilentFallback(t *testing.T) {
-	for _, provider := range []string{"codex", "claude", "pi", "antigravity"} {
+	for _, provider := range []string{"codex", "claude", "pi", "antigravity", "dsh", "zcode", "stepcode"} {
 		t.Run(provider, func(t *testing.T) {
 			var specs []native.RunSpec
 			executor := Executor{
@@ -344,6 +345,110 @@ func TestExecutorReturnsSessionNotFoundWithoutSilentFallback(t *testing.T) {
 				t.Fatalf("native starts=%+v, want single strict resume", specs)
 			}
 		})
+	}
+}
+
+func TestExecutorReusesPersistentRuntimeHomeAcrossRuns(t *testing.T) {
+	for _, provider := range []string{"dsh", "zcode", "stepcode"} {
+		t.Run(provider, func(t *testing.T) {
+			var specs []native.RunSpec
+			root := t.TempDir()
+			executor := Executor{
+				RuntimeHomeRoot: root,
+				NewBackend: func(string, native.Profile) (native.Runtime, error) {
+					return sequenceBackend{specs: &specs, runs: []*native.Run{
+						finishedRun(native.Outcome{Status: "completed", SessionID: "native-session"}),
+						finishedRun(native.Outcome{Status: "completed", SessionID: "native-session"}),
+					}}, nil
+				},
+			}
+			operation := OperationSpec{
+				OperationKind: "run.start", Provider: provider, ExecutablePath: filepath.Join(root, provider),
+				WorkingDirectory: t.TempDir(), TaskID: "persistent-" + provider,
+				Environment: map[string]string{"HOME": t.TempDir()},
+				TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
+			}
+			for range 2 {
+				execution, err := executor.Start(t.Context(), operation, func(context.Context, protocol.Event) error { return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result := <-execution.Result; result.Status != "completed" {
+					t.Fatalf("result = %+v", result)
+				}
+			}
+			if len(specs) != 2 || specs[0].RuntimeHome == "" || specs[1].RuntimeHome != specs[0].RuntimeHome {
+				t.Fatalf("Runtime homes = %+v, want one stable persistent home", specs)
+			}
+			if info, err := os.Stat(specs[0].RuntimeHome); err != nil || !info.IsDir() {
+				t.Fatalf("Runtime home was removed after Run cleanup: %v", err)
+			}
+		})
+	}
+}
+
+func TestExecutorDSHDoesNotEmitSyntheticRunStarted(t *testing.T) {
+	var specs []native.RunSpec
+	executor := Executor{
+		RuntimeHomeRoot: t.TempDir(),
+		NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return sequenceBackend{specs: &specs, runs: []*native.Run{
+				finishedRun(native.Outcome{Status: "completed", SessionID: "dsh-session", TurnID: "dsh-turn"}),
+			}}, nil
+		},
+	}
+	var events []protocol.Event
+	execution, err := executor.Start(t.Context(), OperationSpec{
+		OperationKind: "run.start", Provider: "dsh", ExecutablePath: "/bin/dsh",
+		WorkingDirectory: t.TempDir(), TaskID: "dsh-task",
+		Environment: map[string]string{"HOME": t.TempDir()},
+		TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
+	}, func(_ context.Context, event protocol.Event) error {
+		events = append(events, event)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-execution.Result
+	if result.Status != "completed" || result.SessionID != "dsh-session" {
+		t.Fatalf("result=%+v", result)
+	}
+	for _, event := range events {
+		if event.Type != protocol.EventOperationEvent {
+			continue
+		}
+		var payload struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Type == "run.started" {
+			t.Fatal("DSH adapter must emit its own run.started event")
+		}
+	}
+	if len(specs) != 1 || specs[0].RuntimeHome == "" {
+		t.Fatalf("DSH native start did not receive an isolated Runtime home: %+v", specs)
+	}
+}
+
+func TestRunStartedUsesProviderCompatibleSessionShape(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     map[string]any
+	}{
+		{"codex", map[string]any{"threadId": "native-session", "canYield": true}},
+		{"dsh", map[string]any{"provider": "dsh", "sessionId": "native-session", "lingerMaterialized": true, "canYield": true}},
+		{"zcode", map[string]any{"provider": "zcode", "sessionId": "native-session", "lingerMaterialized": true, "canYield": true}},
+		{"stepcode", map[string]any{"provider": "stepcode", "sessionId": "native-session", "lingerMaterialized": true, "canYield": true}},
+	} {
+		projection := eventProjection{canYield: true, provider: tc.provider}
+		events := projection.project(native.Event{Kind: native.EventStatus, TurnID: "turn", SessionID: "native-session"})
+		start := events[0].(map[string]any)
+		if !reflect.DeepEqual(start["session"], tc.want) {
+			t.Fatalf("provider=%s session=%+v, want %+v", tc.provider, start["session"], tc.want)
+		}
 	}
 }
 
@@ -520,6 +625,32 @@ func TestExecutorFlushesStalledSingleLineReasoning(t *testing.T) {
 	}
 }
 
+func TestNormalizeMessageForProviderMapsOpaqueToolCallIDs(t *testing.T) {
+	for _, nativeID := range []string{"01JXYZ@foo", "tool/call", "call_9307780c378a637f|85eb342cecfce14a", strings.Repeat("x", 129), "call with spaces"} {
+		t.Run(fmt.Sprintf("length-%d", len(nativeID)), func(t *testing.T) {
+			called := normalizeMessageForProvider(native.Event{
+				Kind: native.EventToolCall, InvocationID: nativeID, ToolName: "pwsh", Input: map[string]any{"command": "Get-Date"},
+			}, "operation-1", "dsh")
+			returned := normalizeMessageForProvider(native.Event{
+				Kind: native.EventToolOutput, InvocationID: nativeID, ToolName: "pwsh", Output: "done", Status: "completed",
+			}, "operation-1", "dsh")
+			callID, ok := called.(map[string]any)["call_id"].(string)
+			if !ok || !validRunnerID(callID) {
+				t.Fatalf("call_id %q is not a valid Runner id", callID)
+			}
+			if returned.(map[string]any)["call_id"] != callID {
+				t.Fatalf("call and return ids differ: %v / %v", callID, returned)
+			}
+			if strings.Contains(callID, nativeID) && !validRunnerID(nativeID) {
+				t.Fatalf("opaque native id leaked into call_id: %q", callID)
+			}
+		})
+	}
+	if got := runnerCallID("operation-1", native.Event{InvocationID: "call-1"}); got != "call-1" {
+		t.Fatalf("valid native id changed: %q", got)
+	}
+}
+
 func TestExecutorDebouncesReasoningFlushWhileStreaming(t *testing.T) {
 	origDelay := reasoningFlushDelay
 	reasoningFlushDelay = 60 * time.Millisecond
@@ -583,6 +714,105 @@ func TestExecutorDebouncesReasoningFlushWhileStreaming(t *testing.T) {
 	}
 	if len(published) != 0 {
 		t.Fatalf("unexpected trailing events: %d", len(published))
+	}
+}
+
+func TestExecutorDSHWindowsSetsBundledLauncherPathOnlyWhenPresent(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("DSH PowerShell launcher wiring is Windows-only")
+	}
+	desktopRoot := t.TempDir()
+	standaloneRoot := t.TempDir()
+	standaloneLauncher := filepath.Join(standaloneRoot, "computer-tools", "bin", "linger-dsh-launcher.exe")
+	desktopLauncher := filepath.Join(desktopRoot, "cli", "computer-tools", "bin", "linger-dsh-launcher.exe")
+	for _, path := range []string{filepath.Join(standaloneRoot, "teamhub.exe"), filepath.Join(desktopRoot, "app", "dist", "teamhub-cli", "teamhub.exe")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, launcher := range []string{standaloneLauncher, desktopLauncher} {
+		if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(launcher, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	electronRoot := t.TempDir()
+	electronProgram := filepath.Join(electronRoot, "DeepSeek Harness.exe")
+	if err := os.MkdirAll(filepath.Join(electronRoot, "resources"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(electronProgram, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(electronRoot, "resources", "app.asar"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		provider   string
+		cliRoot    string
+		executable string
+		wantSet    bool
+		wantPath   string
+		wantErr    bool
+	}{
+		{name: "standalone launcher", provider: "dsh", cliRoot: standaloneRoot, executable: electronProgram, wantSet: true, wantPath: standaloneLauncher},
+		{name: "desktop layout", provider: "dsh", cliRoot: filepath.Join(desktopRoot, "app", "dist", "teamhub-cli"), executable: electronProgram, wantSet: true, wantPath: desktopLauncher},
+		{name: "dsh without launcher", provider: "dsh", cliRoot: t.TempDir(), executable: electronProgram, wantErr: true},
+		{name: "dsh without cli root", provider: "dsh", executable: electronProgram, wantErr: true},
+		{name: "non-electron dsh", provider: "dsh", executable: `C:\fixture\dsh.exe`},
+		{name: "other provider ignores launcher", provider: "codex", cliRoot: standaloneRoot, executable: electronProgram},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured native.Profile
+			executor := Executor{
+				NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+					captured = profile
+					messages := make(chan native.Event)
+					results := make(chan native.Outcome, 1)
+					close(messages)
+					results <- native.Outcome{Status: "completed"}
+					close(results)
+					return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+				},
+			}
+			execution, err := executor.Start(t.Context(), OperationSpec{
+				OperationKind: "run.start", Provider: tc.provider, ExecutablePath: tc.executable,
+				WorkingDirectory: t.TempDir(), TaskID: "dsh-launcher-" + tc.name,
+				TeamHubCLIBin: tc.cliRoot, Environment: map[string]string{"PATH": `C:\fixture\bin`},
+			}, func(context.Context, protocol.Event) error { return nil })
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "launcher_missing") {
+					t.Fatalf("error = %v, want launcher_missing", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := <-execution.Result; result.Status != "completed" {
+				t.Fatalf("result = %+v", result)
+			}
+			got, exists := captured.Env["DSH_LAUNCHER_PATH"]
+			if tc.wantSet {
+				if !exists || got != tc.wantPath {
+					t.Fatalf("DSH_LAUNCHER_PATH = %q (exists=%v), want %q", got, exists, tc.wantPath)
+				}
+			} else if exists {
+				t.Fatalf("DSH_LAUNCHER_PATH unexpectedly set to %q", got)
+			}
+			if tc.wantSet {
+				path := captured.Env["PATH"]
+				if !strings.Contains(path, tc.cliRoot) || !strings.HasPrefix(path, tc.cliRoot+";") {
+					t.Fatalf("DSH PATH does not expose bundled TeamHub CLI %q: %q", tc.cliRoot, path)
+				}
+			}
+		})
 	}
 }
 

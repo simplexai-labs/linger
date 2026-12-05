@@ -115,6 +115,9 @@
           "$ref": "#/$defs/RunnerRuntimeDiagnostics"
         },
         {
+          "$ref": "#/$defs/RunnerExtendedRuntimeSnapshot"
+        },
+        {
           "$ref": "#/$defs/RunnerLocalModels"
         },
         {
@@ -281,6 +284,7 @@
         "runtime_failure_detail",
         "operation_background_wait",
         "dynamic_reasoning_efforts",
+        "extended_local_runtimes",
         "antigravity_history",
         "antigravity_usage_provider",
         "pi_usage_provider",
@@ -328,7 +332,15 @@
       "required": ["type", "status", "protocol", "checked_at", "models"],
       "properties": {
         "type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "status": {
           "enum": [
@@ -340,7 +352,14 @@
           ]
         },
         "protocol": {
-          "enum": ["app-server", "stream-json", "rpc", "acp"]
+          "enum": [
+            "app-server",
+            "stream-json",
+            "rpc",
+            "acp",
+            "zcode-v4-ndjson",
+            "step-agent-sdk"
+          ]
         },
         "checked_at": {
           "$ref": "#/$defs/Timestamp"
@@ -436,7 +455,7 @@
     "RuntimeDiagnostics": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 4,
+      "maxItems": 7,
       "items": {
         "$ref": "#/$defs/RuntimeDiagnostic"
       }
@@ -546,7 +565,15 @@
           "$ref": "#/$defs/Id"
         },
         "provider_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "status": {
           "enum": ["online", "offline", "unavailable"]
@@ -926,7 +953,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "kind": {
           "const": "run.start"
@@ -5358,7 +5393,15 @@
           "minItems": 0,
           "uniqueItems": true,
           "items": {
-            "enum": ["codex", "claude", "pi", "antigravity"]
+            "enum": [
+              "codex",
+              "claude",
+              "pi",
+              "antigravity",
+              "dsh",
+              "zcode",
+              "stepcode"
+            ]
           }
         },
         "runtime_diagnostics": {
@@ -5528,6 +5571,60 @@
         }
       }
     },
+    "RunnerExtendedRuntimeSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "sent_at",
+        "revision",
+        "runtime_diagnostics",
+        "agent_runners",
+        "active_operations"
+      ],
+      "properties": {
+        "type": {
+          "const": "runner.extended_runtime_snapshot"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "runner_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "connection_epoch": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "revision": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "runtime_diagnostics": {
+          "type": "array",
+          "maxItems": 7,
+          "items": {
+            "$ref": "#/$defs/RuntimeDiagnostic"
+          }
+        },
+        "agent_runners": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentRunnerSnapshot"
+          }
+        },
+        "active_operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActiveOperation"
+          }
+        }
+      }
+    },
     "RunnerReconciled": {
       "type": "object",
       "additionalProperties": false,
@@ -5662,7 +5759,15 @@
       "required": ["type"],
       "properties": {
         "type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "model": {
           "type": "string",
@@ -6268,7 +6373,15 @@
       "required": ["provider_type", "session_id"],
       "properties": {
         "provider_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "session_id": {
           "type": "string",
@@ -6405,7 +6518,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "host_access": {
           "const": "trusted"
@@ -6541,7 +6662,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         }
       }
     },
@@ -6867,7 +6996,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "execution_context_key": {
           "$ref": "#/$defs/ExecutionContextKey"
@@ -6949,7 +7086,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "execution_context_key": {
           "$ref": "#/$defs/ExecutionContextKey"
@@ -7014,7 +7159,15 @@
           "$ref": "#/$defs/Id"
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "model": {
           "description": "Explicit provider model to run on this Runtime. Omitted leaves selection to the Runtime's own default; sent only to a Computer release that decodes it.",
@@ -8107,7 +8260,15 @@
           ]
         },
         "runtime_type": {
-          "enum": ["codex", "claude", "pi", "antigravity"]
+          "enum": [
+            "codex",
+            "claude",
+            "pi",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "stepcode"
+          ]
         },
         "runtime_version": {
           "type": "string",

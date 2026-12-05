@@ -41,7 +41,14 @@ export const modelCallEfforts: readonly ModelCallEffort[] = [
   "high",
 ];
 
-export type LocalRuntimeType = "codex" | "claude" | "pi" | "antigravity";
+export type LocalRuntimeType =
+  | "codex"
+  | "claude"
+  | "pi"
+  | "antigravity"
+  | "dsh"
+  | "zcode"
+  | "stepcode";
 
 export interface ModelOwner {
   readonly tenantId: string;
@@ -558,7 +565,7 @@ interface Call extends CallRequest {
 /** A chain starts its body after admission. Its first attempt takes that
  * place and each later attempt queues for its own. */
 interface ChainAdmission {
-  readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly runtimeType: LocalRuntimeType;
   acquire(key: string, signal: AbortSignal): Promise<ModelLease>;
   releaseUnused(outcome: string): void;
 }
@@ -848,23 +855,30 @@ async function resolvePlacement(
   return { placement, key };
 }
 
-/** Pi stays on Pi, even when it is unavailable. Codex and Claude retain
- * their same-Computer fallback. Antigravity prefers Antigravity when the
- * Computer supports it, falling back to Claude and then Codex when ready (for
- * example on older Computers). Invocations follow the placed Agent's
- * configured model on its own Runtime, falling back to the target Runtime's
- * catalog default on cross-Runtime fallback or when unconfigured. */
+/** Pi, DSH, ZCode, and Stepcode stay on their placed Runtime, even when unavailable.
+ * ZCode and Stepcode do not expose the Daemon's one-shot background model invocation.
+ * Codex and Claude retain their same-Computer fallback. Antigravity prefers
+ * Antigravity when the Computer supports it, falling back to Claude and then
+ * Codex when ready (for example on older Computers). Invocations follow the
+ * placed Agent's configured model on its own Runtime, falling back to the
+ * target Runtime's catalog default on cross-Runtime fallback or when unconfigured. */
 function resolveTarget(
   gateway: RuntimeModelGateway,
   placement: ModelPlacement,
 ): {
-  readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly runtimeType: LocalRuntimeType;
   readonly offline: boolean;
   readonly model?: RuntimeModelInfo;
   readonly wireModel?: string;
 } {
-  let runtimeType: ModelInvoke["runtime_type"];
-  if (placement.runtimeType === "antigravity") {
+  let runtimeType: LocalRuntimeType;
+  if (
+    placement.runtimeType === "dsh" ||
+    placement.runtimeType === "zcode" ||
+    placement.runtimeType === "stepcode"
+  ) {
+    runtimeType = placement.runtimeType;
+  } else if (placement.runtimeType === "antigravity") {
     if (gateway.supportsModelInvoke(placement.computerId, "antigravity")) {
       runtimeType = "antigravity";
     } else if (gateway.supportsModelInvoke(placement.computerId, "claude")) {
@@ -987,8 +1001,29 @@ async function invokeAttempt(
   const signal = entry.controller.signal;
   entry.placement = undefined;
   const { placement, key } = await resolvePlacement(state, call.target, signal);
+  if (
+    placement.runtimeType === "zcode" ||
+    placement.runtimeType === "stepcode"
+  ) {
+    throw new ModelCallError(
+      "runtime_unavailable",
+      placement.runtimeType === "zcode"
+        ? "ZCode does not support background model calls. Use an interactive Agent Run instead."
+        : "Stepcode does not support background model calls. Use an interactive Agent Run instead.",
+      { runtimeOutcome: "unsupported" },
+    );
+  }
   const resolved = resolveTarget(state.options.gateway, placement);
   const runtimeType = entry.chain?.runtimeType ?? resolved.runtimeType;
+  if (runtimeType === "zcode" || runtimeType === "stepcode") {
+    throw new ModelCallError(
+      "runtime_unavailable",
+      runtimeType === "zcode"
+        ? "ZCode does not support background model calls. Use an interactive Agent Run instead."
+        : "Stepcode does not support background model calls. Use an interactive Agent Run instead.",
+      { runtimeOutcome: "unsupported" },
+    );
+  }
   const runtimeModels = state.options.gateway.runtimeModels(
     placement.computerId,
     runtimeType,
@@ -1482,6 +1517,13 @@ async function runModelChain<T>(
     );
     const resolved = resolveTarget(state.options.gateway, placement);
     const { runtimeType } = resolved;
+    if (runtimeType === "stepcode" || runtimeType === "zcode") {
+      throw new ModelCallError(
+        "runtime_unavailable",
+        `${runtimeType} does not support background model calls. Use an interactive Agent Run instead.`,
+        { runtimeOutcome: "unsupported" },
+      );
+    }
     const policy = modelCallPolicies[spec.kind];
     const acquire = (key: string, signal: AbortSignal) =>
       state.options.gateway.acquireModelCall(
@@ -1765,6 +1807,9 @@ function isPlacementItem(item: unknown): item is AnotherMePlacement {
     (item.local_runtime_type === "codex" ||
       item.local_runtime_type === "claude" ||
       item.local_runtime_type === "pi" ||
-      item.local_runtime_type === "antigravity")
+      item.local_runtime_type === "antigravity" ||
+      item.local_runtime_type === "dsh" ||
+      item.local_runtime_type === "zcode" ||
+      item.local_runtime_type === "stepcode")
   );
 }

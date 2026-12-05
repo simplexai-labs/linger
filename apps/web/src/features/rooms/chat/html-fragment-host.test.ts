@@ -133,6 +133,17 @@ describe("fragment theme", () => {
     root.remove();
   });
 
+  it("follows the app color scheme for native fragment controls", () => {
+    const root = document.createElement("div");
+    root.style.setProperty("color-scheme", "dark");
+    document.body.append(root);
+    const theme = currentFragmentTheme(root);
+    expect(theme["--color-scheme"]).toBe("dark");
+    const html = wrapHtmlFragment("<p>chart</p>", "", theme);
+    expect(html).toContain("color-scheme: dark;");
+    root.remove();
+  });
+
   it("writes the theme into the hosted document and styles the body with it", () => {
     const html = hostedFragmentDocument("<p>chart</p>", {
       ...defaultFragmentTheme,

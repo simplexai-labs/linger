@@ -5,7 +5,8 @@ import { CommandLine } from "./computer-app-setup-dialog";
 import type { ComputerPlatform } from "./computer-platform";
 import { appNames } from "./computer-readiness";
 import { computerSetupMessages as m } from "./computer-setup.messages";
-import { updateCommand } from "./local-runtime-commands";
+import { LocalRuntimeInstallGuidance } from "./local-runtime-install-guidance";
+import { updateCommand, usesDesktopInstaller } from "./local-runtime-commands";
 
 export interface LocalRuntimeUpdateGuidanceProps {
   readonly computerName: string;
@@ -33,6 +34,7 @@ export function LocalRuntimeUpdateGuidance({
     platform === "darwin" &&
     (runtimeType === "codex" || runtimeType === "claude");
   const usesNpm = runtimeType === "codex" || runtimeType === "pi";
+  const desktopInstaller = usesDesktopInstaller(runtimeType);
 
   return (
     <div
@@ -47,15 +49,27 @@ export function LocalRuntimeUpdateGuidance({
           {diagnosticMessage}
         </p>
       ) : null}
-      <p className="mt-2.5 text-xs text-muted-foreground">
-        {t(
-          platform === "win32"
-            ? m.updateRunInPowerShell
-            : m.updateRunInTerminal,
-          { computer: computerName },
-        )}
-      </p>
-      <CommandLine command={command} />
+      {desktopInstaller ? (
+        <div className="mt-2.5">
+          <LocalRuntimeInstallGuidance
+            action="update"
+            computerName={computerName}
+            runtimeTypes={[runtimeType]}
+          />
+        </div>
+      ) : (
+        <>
+          <p className="mt-2.5 text-xs text-muted-foreground">
+            {t(
+              platform === "win32"
+                ? m.updateRunInPowerShell
+                : m.updateRunInTerminal,
+              { computer: computerName },
+            )}
+          </p>
+          <CommandLine command={command} />
+        </>
+      )}
       {showMacAlternative ? (
         <p className="mt-2 text-xs text-muted-foreground">
           {t(m.updateAlternativeMac, { app })}

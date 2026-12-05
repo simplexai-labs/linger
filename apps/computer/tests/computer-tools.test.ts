@@ -525,12 +525,14 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
       new URL("../scripts/bundle-computer-tools.mjs", import.meta.url).href
     )) as {
       COMPUTER_TOOL_VERSIONS: { pi: string };
+      dshRuntimeEntry: (target: string) => string;
       stageComputerTools: (
         bundle: string,
         options: { target: string },
       ) => Promise<{
         assets: Array<{ path: string; size_bytes: number }>;
         packages: Array<{ name: string; version: string; path: string }>;
+        dsh_entry: string;
       }>;
       validatedComputerToolAssets: (
         bundle: string,
@@ -547,6 +549,25 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
       stageTarget,
     );
     expect(validated).toContain("cli/computer-tools/manifest.json");
+    if (stageTarget.startsWith("win32-")) {
+      expect(manifest.dsh_entry).toBe("bin/linger-dsh-launcher.exe");
+      expect(validated).toContain(
+        "cli/computer-tools/bin/linger-dsh-launcher.exe",
+      );
+      expect(
+        manifest.assets.some(
+          ({ path: assetPath }) => assetPath === "bin/linger-dsh-launcher.exe",
+        ),
+      ).toBe(true);
+    } else {
+      expect(manifest.dsh_entry).toBe("");
+      expect(bundler.dshRuntimeEntry(stageTarget)).toBe("");
+      expect(
+        manifest.assets.some(({ path: assetPath }) =>
+          assetPath.includes("linger-dsh-launcher"),
+        ),
+      ).toBe(false);
+    }
     expect(manifest.assets.length).toBeLessThan(400);
     expect(manifest.packages).toEqual(
       expect.arrayContaining([

@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   COMPUTER_TOOL_VERSIONS,
   QUICKJS_TOOL_ASSETS,
+  dshRuntimeEntry,
   nodeRuntimeEntry,
   piRuntimeEntry,
   recordSignedComputerTools,
@@ -45,6 +46,7 @@ async function stagedBundle(target: string) {
   temporaryRoots.push(bundle);
   const tools = path.join(bundle, "cli/computer-tools");
   const piEntry = piRuntimeEntry(target);
+  const dshEntry = dshRuntimeEntry(target);
   const files: Record<string, Buffer> = {
     "extensions/pi-mcp.mjs": Buffer.from("export default {}\n"),
     "node_modules/@playwright/mcp/cli.js": Buffer.from("console.log(1)\n"),
@@ -53,6 +55,7 @@ async function stagedBundle(target: string) {
       target.startsWith("win32-") ? "MZ" : "#!/bin/sh\nexit 0\n",
     ),
   };
+  if (dshEntry) files[dshEntry] = Buffer.from("MZ");
   for (const name of QUICKJS_TOOL_ASSETS) files[name] = Buffer.from("engine");
   if (target.startsWith("darwin-")) {
     files["cua/CuaDriver.app/Contents/MacOS/cua-driver"] = macho("app");
@@ -82,6 +85,7 @@ async function stagedBundle(target: string) {
       playwright_entry: "node_modules/@playwright/mcp/cli.js",
       pi_extension: "extensions/pi-mcp.mjs",
       pi_entry: piEntry,
+      dsh_entry: dshEntry,
       cua_entry: target.startsWith("darwin-") ? "cua/cua-driver" : "",
       packages: [],
       assets,

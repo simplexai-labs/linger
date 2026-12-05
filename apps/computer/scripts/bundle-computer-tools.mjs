@@ -33,6 +33,8 @@ export const COMPUTER_TOOL_VERSIONS = Object.freeze({
 });
 export const piRuntimeEntry = (target) =>
   target.startsWith("win32-") ? "bin/pi.exe" : "bin/pi";
+export const dshRuntimeEntry = (target) =>
+  target.startsWith("win32-") ? "bin/linger-dsh-launcher.exe" : "";
 // The entry imports the three sibling modules. Plain scripts need no
 // optional QuickJS extensions; the bundled Pi also loads the base VM.
 const quickjsFiles = [
@@ -522,37 +524,57 @@ const posixPiLauncherScript = [
   "",
 ].join("\n");
 
-async function stagePiLauncher(root, target) {
+async function buildWindowsLauncher(root, target, entry, command) {
   await mkdir(path.join(root, "bin"), { recursive: true });
-  const output = path.join(root, piRuntimeEntry(target));
-  if (target.startsWith("win32-")) {
-    const goarch = target === "win32-arm64" ? "arm64" : "amd64";
-    await execFileAsync(
-      "go",
-      [
-        "build",
-        "-trimpath",
-        "-buildvcs=false",
-        "-ldflags",
-        "-s -w",
-        "-o",
-        output,
-        "./cmd/linger-pi-launcher",
-      ],
-      {
-        cwd: path.join(computerRoot, "local-daemon"),
-        env: {
-          ...process.env,
-          CGO_ENABLED: "0",
-          GOOS: "windows",
-          GOARCH: goarch,
-        },
+  const goarch = target === "win32-arm64" ? "arm64" : "amd64";
+  await execFileAsync(
+    "go",
+    [
+      "build",
+      "-trimpath",
+      "-buildvcs=false",
+      "-ldflags",
+      "-s -w",
+      "-o",
+      path.join(root, entry),
+      command,
+    ],
+    {
+      cwd: path.join(computerRoot, "local-daemon"),
+      env: {
+        ...process.env,
+        CGO_ENABLED: "0",
+        GOOS: "windows",
+        GOARCH: goarch,
       },
+    },
+  );
+}
+
+async function stagePiLauncher(root, target) {
+  if (target.startsWith("win32-")) {
+    await buildWindowsLauncher(
+      root,
+      target,
+      piRuntimeEntry(target),
+      "./cmd/linger-pi-launcher",
     );
     return;
   }
+  await mkdir(path.join(root, "bin"), { recursive: true });
+  const output = path.join(root, piRuntimeEntry(target));
   await writeFile(output, posixPiLauncherScript, { mode: 0o755 });
   await chmod(output, 0o755);
+}
+
+async function stageDSHLauncher(root, target) {
+  if (!target.startsWith("win32-")) return;
+  await buildWindowsLauncher(
+    root,
+    target,
+    dshRuntimeEntry(target),
+    "./cmd/linger-dsh-launcher",
+  );
 }
 
 const cuaCursorThemeFilename = "com.heylinger.cursor.purple.cua-theme";
@@ -587,6 +609,7 @@ export async function stageComputerTools(
     path.join(root, "extensions/pi-mcp.mjs"),
   );
   await stagePiLauncher(root, target);
+  await stageDSHLauncher(root, target);
   const cua = CUA_ARCHIVES[target];
   if (cua) {
     const cuaRoot = path.join(root, "cua");
@@ -601,6 +624,7 @@ export async function stageComputerTools(
     playwright_entry: "node_modules/@playwright/mcp/cli.js",
     pi_extension: "extensions/pi-mcp.mjs",
     pi_entry: piRuntimeEntry(target),
+    dsh_entry: dshRuntimeEntry(target),
     cua_entry: cua?.entry ?? "",
     packages,
     assets,
@@ -631,6 +655,7 @@ export async function validatedComputerToolAssets(bundle, target) {
     manifest.playwright_entry !== "node_modules/@playwright/mcp/cli.js" ||
     manifest.pi_extension !== "extensions/pi-mcp.mjs" ||
     manifest.pi_entry !== piRuntimeEntry(target) ||
+    manifest.dsh_entry !== dshRuntimeEntry(target) ||
     manifest.cua_entry !== (CUA_ARCHIVES[target]?.entry ?? "")
   )
     throw new Error("Invalid Computer tool entrypoints");
@@ -645,6 +670,7 @@ export async function validatedComputerToolAssets(bundle, target) {
     manifest.playwright_entry,
     manifest.pi_extension,
     manifest.pi_entry,
+    ...(manifest.dsh_entry ? [manifest.dsh_entry] : []),
     ...QUICKJS_TOOL_ASSETS,
     ...(CUA_ARCHIVES[target]?.required ?? []),
   ]) {

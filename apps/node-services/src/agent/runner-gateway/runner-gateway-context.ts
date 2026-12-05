@@ -165,7 +165,14 @@ export interface RunnerRunOperationRecord {
   readonly epoch: string;
   readonly runId: string;
   readonly operationId: string;
-  readonly runtimeType: "codex" | "claude" | "pi" | "antigravity";
+  readonly runtimeType:
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "dsh"
+    | "zcode"
+    | "stepcode";
   /** The Runtime turn the Operation started, once the Daemon reported it. */
   readonly turnId?: string;
   readonly usage?: readonly Record<string, unknown>[];
@@ -264,12 +271,14 @@ export interface ConnectedRunner {
   readonly capabilities: ReadonlySet<RunnerCapability>;
   readonly connectionEpoch: number;
   readonly pendingOperations: readonly RunnerOperationState[];
-  readonly reportedActiveOperations: RunnerHello["active_operations"];
+  reportedActiveOperations: RunnerHello["active_operations"];
   readonly retiredOperationPreparations: Map<
     string,
     RetiredOperationPreparation
   >;
   readonly agentRunnerReconciliation: AgentRunnerConnectionReconciliation;
+  /** The single post-welcome extended Runtime snapshot has been accepted. */
+  extendedRuntimeSnapshotReceived: boolean;
   heartbeatTimer?: ReturnType<typeof setTimeout>;
   lastActivityAtMs?: number;
   lastSeenWrittenAtMs?: number;

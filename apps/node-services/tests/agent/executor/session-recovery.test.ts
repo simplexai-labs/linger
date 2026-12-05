@@ -443,6 +443,48 @@ describe("RunLoop session recovery and previous context forwarding", () => {
       expected: { providerType: "pi", sessionId: "pi-old-1" },
     },
     {
+      name: "recovers a materialized DSH ACP session from its native provider and sessionId",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        session: {
+          nativeSession: {
+            provider: "dsh",
+            sessionId: "dsh-acp-1",
+            lingerMaterialized: true,
+          },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "dsh",
+      expected: { providerType: "dsh", sessionId: "dsh-acp-1" },
+    },
+    {
+      name: "recovers a materialized ZCode V4 session from its native provider and sessionId",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        session: {
+          nativeSession: {
+            provider: "zcode",
+            sessionId: "zcode-v4-1",
+            lingerMaterialized: true,
+          },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "zcode",
+      expected: { providerType: "zcode", sessionId: "zcode-v4-1" },
+    },
+    {
       name: "falls back to nativeProviderType for Codex v2 checkpoints under provider_kind local",
       session: {
         expected_revision: "0",

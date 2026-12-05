@@ -12,7 +12,7 @@ import (
 )
 
 func TestLocalRuntimeAuthenticationProjectsOfflineAgentWithoutChangingComputer(t *testing.T) {
-	for _, runtimeType := range []string{"codex", "claude", "pi"} {
+	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity", "dsh"} {
 		t.Run(runtimeType, func(t *testing.T) {
 			status := roomagent.LocalAgentRuntimeStatus{
 				RuntimeType: runtimeType, ComputerStatus: "online", Status: "authentication_required",
@@ -117,6 +117,45 @@ func TestPersistedLocalRuntimeObservationSeparatesConnectionFromDiagnostics(t *t
 			t.Fatalf("observation=%+v", result)
 		}
 	})
+}
+
+func TestDshComputerRuntimeUsesDefaultModelWithoutDiagnosticCatalog(t *testing.T) {
+	runtimes, err := projectStoredRuntimes([]byte(`[{"type":"dsh","status":"ready"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runtimes) != 1 || runtimes[0].Type != httpapi.LocalRuntimeTypeDsh || len(runtimes[0].Models) != 1 || runtimes[0].Models[0].Id != "dsh-default" {
+		t.Fatalf("dsh Computer runtime = %+v", runtimes)
+	}
+}
+
+func TestDshRuntimeProjectsPersistedDiagnosticsAndAvailability(t *testing.T) {
+	now := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+	agent := store.ListTenantAgentsForAccountRow{
+		AgentManagementID: pgtype.Text{String: "agent-dsh", Valid: true},
+		ComputerID:        pgtype.Text{String: "computer-dsh", Valid: true},
+		LocalRuntimeType:  pgtype.Text{String: "dsh", Valid: true},
+	}
+	observation := store.ListLocalAgentComputerObservationsRow{
+		DisplayName: "DSH Computer", Status: "online",
+		LastSeenAt:         pgtype.Timestamptz{Time: now.Add(-5 * time.Second), Valid: true},
+		RuntimeDiagnostics: []byte(`[{"type":"dsh","status":"ready","version":"1.0.0"}]`),
+	}
+	result := projectLocalRuntimeObservation(agent, observation, now)
+	if result.RuntimeType != "dsh" || result.Status != "ready" || result.Version != "1.0.0" ||
+		result.ConnectionStatus != "connected" || result.ComputerStatus != "online" {
+		t.Fatalf("dsh observation = %+v", result)
+	}
+	model := localAgentRuntimeStatusModel(result)
+	if model.RuntimeType != httpapi.LocalRuntimeTypeDsh || !model.RuntimeType.Valid() {
+		t.Fatalf("dsh runtime status = %+v", model)
+	}
+	available := availabilityWithLocalRuntimeStatus(httpapi.TenantAgentAvailability{
+		Status: httpapi.TenantAgentAvailabilityStatusOnline, Label: "Online", ActiveTaskCount: 2,
+	}, result)
+	if available.Status != httpapi.TenantAgentAvailabilityStatusOnline || available.ActiveTaskCount != 2 {
+		t.Fatalf("dsh availability = %+v", available)
+	}
 }
 
 func TestAvailabilityCarriesReasonBesideEnglishLabel(t *testing.T) {

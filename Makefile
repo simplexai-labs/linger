@@ -16,6 +16,7 @@ SCRIPT_PROCESS_TEST_FILTER ?= $(SCRIPT_TEST_FILTER)
 SCRIPT_INSTALLER_TEST := scripts/local-computer-installer.test.ts
 SCRIPT_COMPUTER_RELEASE_TEST := scripts/prepare-local-computer-release.test.ts
 COMPUTER_TEST_RUNNER := bash "$(CURDIR)/apps/computer/run-test.sh"
+COMPUTER_WINDOWS_ONLY_PACKAGES := $(if $(filter Windows_NT,$(OS)),./cmd/linger-dsh-launcher,)
 # Reviewed readers/private mkdtemp fixtures, no shared ports or process state.
 SCRIPT_ISOLATED_PROCESS_TESTS := scripts/local-runner-smoke-entrypoints.test.ts
 # New scripts/ci tests join the process group and must use private temp dirs
@@ -148,7 +149,7 @@ check-desktop:
 check-computer-go:
 	cd apps/computer/local-daemon && go test ./... -run '^$$'
 	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./internal/platform/...
-	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/permission ./internal/localmodels
+	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher $(COMPUTER_WINDOWS_ONLY_PACKAGES) ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/permission ./internal/localmodels
 	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test ./internal/provider/native ./internal/uiruntime
 	python3 -m unittest discover -s apps/computer/local-daemon/internal/linger/localtools -p '*_test.py'
 

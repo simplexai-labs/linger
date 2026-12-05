@@ -243,6 +243,8 @@ type ModelInvoker struct {
 	// RuntimeHomeRoot holds the Context homes whose models cache a call's
 	// Codex home reuses; empty reuses only the source and session homes.
 	RuntimeHomeRoot string
+	// TeamHubCLIBin locates the bundled Computer tools used by Windows DSH.
+	TeamHubCLIBin string
 }
 
 // CodexSessions is the resident Codex process of session calls, with its own
@@ -309,6 +311,12 @@ type modelInvocation struct {
 // Invoke runs one model call and always returns a result; failures are
 // classified into outcomes instead of returned as errors.
 func (m ModelInvoker) Invoke(ctx context.Context, request ModelInvokeRequest) ModelInvokeResult {
+	if request.RuntimeType == "zcode" {
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "ZCode does not support model invocation"}
+	}
+	if request.RuntimeType == "stepcode" {
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "Stepcode does not support model invocation"}
+	}
 	if !native.Supports(request.RuntimeType) {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Runtime does not support model invocation"}
 	}
@@ -325,6 +333,12 @@ func (m ModelInvoker) Invoke(ctx context.Context, request ModelInvokeRequest) Mo
 }
 
 func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime) ModelInvokeResult {
+	if request.RuntimeType == "zcode" {
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "ZCode does not support model invocation"}
+	}
+	if request.RuntimeType == "stepcode" {
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "Stepcode does not support model invocation"}
+	}
 	if result, ok := m.sessionInvoke(ctx, request, installed); ok {
 		return result
 	}
@@ -346,6 +360,9 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	}
 	if request.RuntimeType == "antigravity" {
 		return invokeAntigravityModel(ctx, request, installed, work, scratch, retainTemp)
+	}
+	if request.RuntimeType == "dsh" {
+		return invokeDSHModelWithRunner(ctx, request, installed, root, work, scratch, m.TeamHubCLIBin, m.Run)
 	}
 	if request.Mode == ModelInvokeWorkspace {
 		if err := writeModelInvokeFiles(work, request.WorkspaceFiles); err != nil {
@@ -1044,6 +1061,249 @@ func (o claudeInvokeOutput) model() string {
 	return models[0]
 }
 
+// DSH 0.2.2's headless command has no --model or --effort option. Its runner
+// reads agentDefaultModel.currentSelection(), so a per-call patch is the real
+// configuration surface for the request's explicit provider/model and effort.
+// The private DSH home keeps that patch out of the operator's profile.
+func invokeDSHModelWithRunner(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime, root, work, scratch, teamHubCLIBin string, run func(context.Context, *exec.Cmd) error) ModelInvokeResult {
+	if request.Mode == ModelInvokeWorkspace {
+		return ModelInvokeResult{Outcome: ModelInvokeUnsupported, Reason: "DSH does not support workspace model invocation"}
+	}
+	model := strings.TrimSpace(request.Model)
+	if model == "" {
+		model = strings.TrimSpace(installed.DefaultModel)
+	}
+	if model == "" {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "DSH model invocation requires an explicit model"}
+	}
+	provider, modelID, ok := dshInvokeModel(model)
+	if !ok {
+		return ModelInvokeResult{Outcome: ModelInvokeRuntimeIncompatible, Reason: "DSH model must be a provider/model selector"}
+	}
+	environment := modelInvokeEnvironment(installed.Environment, scratch)
+	environment["DSH_PERMISSION_MODE"] = "read-only"
+	environment, err := prepareDSHLauncherEnvironment(environment, installed.ExecutablePath, teamHubCLIBin)
+	if err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare DSH model invocation launcher: " + err.Error()}
+	}
+	prepared, release, err := native.PrepareDSHInvocation(installed.ExecutablePath, environment, scratch)
+	if err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare DSH model invocation configuration: " + err.Error()}
+	}
+	defer release()
+	preparedEnv := native.InvocationEnvironment(prepared)
+	home := filepath.Join(root, "dsh-home")
+	patchPath := filepath.Join(home, "model-invoke.patch.yml")
+	patch := fmt.Sprintf("- id: agent-default-model\n  config:\n    provider: %s\n    model: %s\n", dshYAMLString(provider), dshYAMLString(modelID))
+	if effort := strings.TrimSpace(request.ReasoningEffort); effort != "" {
+		supported, configured, err := native.DSHModelReasoningEfforts(model, preparedEnv["DSH_PATCH_PATH"])
+		if err != nil {
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Read DSH provider model metadata: " + err.Error()}
+		}
+		if !configured {
+			patch += "    reasoningEffort: " + dshYAMLString(effort) + "\n"
+		} else if len(supported) > 0 {
+			for _, candidate := range supported {
+				if candidate == effort {
+					patch += "    reasoningEffort: " + dshYAMLString(effort) + "\n"
+					break
+				}
+			}
+		}
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare DSH model invocation home: " + err.Error()}
+	}
+	profileEnv := make(map[string]string, len(environment)+1)
+	for key, value := range environment {
+		profileEnv[key] = value
+	}
+	profileEnv["DSH_PROFILE"] = "headless"
+	if err := native.PrepareDSHRuntimeHome(profileEnv, home); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare DSH model invocation profile: " + err.Error()}
+	}
+	if err := os.WriteFile(patchPath, []byte(patch), 0o600); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare DSH model invocation configuration: " + err.Error()}
+	}
+	preparedEnv["DSH_HOME"] = home
+	prepared = native.DSHHeadlessInvocation(installed.ExecutablePath, preparedEnv)
+	prepared = native.AppendDSHPatch(prepared, patchPath)
+	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
+	defer cancel()
+	args := append([]string(nil), prepared.Leading...)
+	args = append(args, native.DSHHeadlessArgs("-")...)
+	command := exec.CommandContext(invokeCtx, prepared.Program, args...)
+	command.Dir = work
+	command.Env = append([]string(nil), prepared.Env...)
+	prompt := request.Input
+	if request.Mode == ModelInvokeStructured {
+		prompt = structuredModelInvokeInput(request)
+	}
+	command.Stdin = strings.NewReader(modelInvokePrompt(request.Instructions, prompt))
+	stdout := &boundedProbeBuffer{limit: modelInvokeMaxJSONOutputBytes}
+	events := &dshInvokeEvents{}
+	command.Stdout = io.MultiWriter(stdout, events)
+	stderr := &boundedProbeBuffer{limit: modelInvokeMaxDiagnosticBytes}
+	command.Stderr = stderr
+	if run == nil {
+		run = func(ctx context.Context, command *exec.Cmd) error { return process.Run(ctx, command, time.Second) }
+	}
+	runErr := run(invokeCtx, command)
+	if stdout.overflow {
+		events.outputLimited = true
+	}
+	events.flush()
+	if runErr != nil || invokeCtx.Err() != nil {
+		failureCode, diagnostics := events.diagnostics()
+		return classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, runErr, stderr.String(), events.failure(), failureCode, diagnostics)
+	}
+	result, err := events.reply()
+	if err != nil {
+		failureCode, diagnostics := events.diagnostics()
+		return classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, err, stderr.String(), events.failure(), failureCode, diagnostics)
+	}
+	if result.Outcome == ModelInvokeOutputLimited {
+		return result
+	}
+	result.Outcome = ModelInvokeCompleted
+	result.Model = model
+	return result
+}
+
+// dshInvokeModel accepts DSH's opaque ACP JSON pair and the equivalent
+// provider/model spelling. The headless profile accepts only the split route
+// in agent-default-model, never a serialized pair as a provider or model id.
+func dshInvokeModel(selector string) (provider, model string, ok bool) {
+	var pair []string
+	if json.Unmarshal([]byte(selector), &pair) == nil && len(pair) == 2 {
+		provider, model = strings.TrimSpace(pair[0]), strings.TrimSpace(pair[1])
+	} else {
+		provider, model, _ = strings.Cut(selector, "/")
+		provider, model = strings.TrimSpace(provider), strings.TrimSpace(model)
+	}
+	return provider, model, provider != "" && model != "" && !strings.ContainsAny(provider+model, "\x00\r\n")
+}
+
+// dshYAMLString quotes one configuration value without exposing an upstream
+// YAML parser error that could echo a credential from the request selector.
+func dshYAMLString(value string) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
+}
+
+type dshInvokeEvents struct {
+	line            []byte
+	skipping        bool
+	text            []byte
+	message         string
+	final           bool
+	failureCode     string
+	lastDiagnostics native.RuntimeFailureDiagnostics
+	outputLimited   bool
+}
+
+func (e *dshInvokeEvents) Write(value []byte) (int, error) {
+	for remaining := value; len(remaining) > 0; {
+		end := bytes.IndexByte(remaining, '\n')
+		chunk := remaining
+		if end >= 0 {
+			chunk = remaining[:end]
+		}
+		if !e.skipping {
+			if len(e.line)+len(chunk) > modelInvokeMaxJSONOutputBytes {
+				e.line, e.skipping = e.line[:0], true
+				e.outputLimited = true
+			} else {
+				e.line = append(e.line, chunk...)
+			}
+		}
+		if end < 0 {
+			break
+		}
+		if !e.skipping {
+			e.observe(e.line)
+		}
+		e.line, e.skipping = e.line[:0], false
+		remaining = remaining[end+1:]
+	}
+	return len(value), nil
+}
+
+func (e *dshInvokeEvents) flush() {
+	if e.skipping || len(e.line) == 0 {
+		e.line, e.skipping = e.line[:0], false
+		return
+	}
+	e.observe(e.line)
+	e.line, e.skipping = e.line[:0], false
+}
+
+func (e *dshInvokeEvents) observe(line []byte) {
+	var event struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Message string `json:"message"`
+		Reason  *struct {
+			Kind  string `json:"kind"`
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"reason"`
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	switch event.Type {
+	case "text":
+		e.text = append(e.text, event.Text...)
+	case "error":
+		e.message = event.Message
+	case "final":
+		e.final = true
+		if len(event.Text) > ModelInvokeMaxTextBytes {
+			e.outputLimited = true
+			e.text = append(e.text[:0], event.Text[:ModelInvokeMaxTextBytes]...)
+		} else {
+			e.text = append(e.text[:0], event.Text...)
+		}
+		if event.Reason == nil || event.Reason.Kind != "completed" {
+			if event.Reason != nil && event.Reason.Error != nil {
+				e.message = event.Reason.Error.Message
+				e.failureCode = event.Reason.Error.Code
+			} else {
+				e.message = "DSH run did not complete"
+			}
+		}
+	}
+}
+
+func (e *dshInvokeEvents) reply() (ModelInvokeResult, error) {
+	text := string(e.text)
+	if e.outputLimited || len(e.text) > ModelInvokeMaxTextBytes {
+		if len(text) > ModelInvokeMaxTextBytes {
+			text = text[:ModelInvokeMaxTextBytes]
+		}
+		return ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Text: text, Reason: "DSH reply exceeds 1 MiB"}, nil
+	}
+	if e.final && e.message == "" {
+		if strings.TrimSpace(text) == "" {
+			return ModelInvokeResult{}, errors.New("DSH exited without a reply")
+		}
+		return ModelInvokeResult{Text: text}, nil
+	}
+	if e.message == "" {
+		e.message = "DSH returned no final event"
+	}
+	return ModelInvokeResult{}, errors.New(e.message)
+}
+
+func (e *dshInvokeEvents) failure() string { return e.message }
+
+func (e *dshInvokeEvents) diagnostics() (string, native.RuntimeFailureDiagnostics) {
+	return e.failureCode, e.lastDiagnostics
+}
+
 func readModelInvokeReply(path string) (string, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1193,6 +1453,26 @@ func classifyModelInvokeFailureWithDiagnostics(
 		reason = liveFailureMessage(stderr, err)
 	}
 	reason = truncateRunes(redact.Text(strings.TrimSpace(reason)), 300)
+
+	if runtimeType == "dsh" && failureCode == "" {
+		// DSH headless type:error has no structured code. Do not let the
+		// shared natural-language fallback turn that prose into an auth
+		// result; only explicit provider codes select authentication.
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: reason}
+	}
+
+	if runtimeType == "dsh" && failureCode != "" {
+		switch failureCode {
+		case "authentication_required", "unauthorized", "unauthenticated", "permission_denied":
+			return ModelInvokeResult{Outcome: ModelInvokeAuthRequired, Reason: "DSH authentication is required"}
+		case "model_not_found", "model_unavailable":
+			return ModelInvokeResult{Outcome: ModelInvokeRuntimeIncompatible, Reason: "The DSH model is not available"}
+		case "context_length_exceeded", "context_window_exceeded", "prompt_too_long":
+			return ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
+		case "rate_limit_exceeded", "resource_exhausted":
+			return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "DSH model service is temporarily unavailable"}
+		}
+	}
 
 	if failureCode != "" || diagnostics.Code != "" || diagnostics.StatusCode != nil {
 		classified := ClassifyExecutionFailure(runtimeType, "", "failed", failureCode, diagnostics)

@@ -92,6 +92,12 @@ const serviceFeatureOperationBackgroundWait = "operation_background_wait"
 // seven-value set in runtime diagnostics and model source status.
 const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
 
+// serviceFeatureExtendedLocalRuntimes in runner.welcome's service_features
+// says the Agent Service accepts the DSH, ZCode, and Stepcode Runtime types and
+// protocols. Older services reject them in runner.hello, so the Daemon publishes
+// those diagnostics only after this feature is negotiated.
+const serviceFeatureExtendedLocalRuntimes = "extended_local_runtimes"
+
 // serviceFeatureLocalModelsAdmissionV2 in runner.welcome's service_features
 // says the Agent Service accepts elastic admission metadata on LocalModel,
 // LocalModelError, and LocalModelActionRefusal rows. Older services close the

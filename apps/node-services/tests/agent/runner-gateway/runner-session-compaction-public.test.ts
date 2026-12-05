@@ -245,6 +245,9 @@ describe("RunnerGateway session compaction", () => {
           "antigravity",
         ),
       ).toBe(false);
+      expect(
+        oldComputer.gateway.supportsSessionCompaction("runner-local", "dsh"),
+      ).toBe(false);
       await expect(
         oldComputer.gateway.compactParkedSession(target, {
           runtimeType: "pi",
@@ -334,13 +337,13 @@ describe("RunnerGateway session compaction", () => {
       piOnlyComputer.connection.disconnect();
     }
 
-    for (const daemonVersion of ["0.66.0", "dev"] as const) {
+    for (const daemonVersion of ["0.76.0", "dev"] as const) {
       const current = await connect({
         ...hello(),
         daemon_version: daemonVersion,
-        runtimes: ["codex", "pi", "antigravity"],
+        runtimes: ["codex", "pi", "antigravity", "dsh"],
         runtime_diagnostics: runtimeDiagnostics({
-          ready: ["codex", "pi", "antigravity"],
+          ready: ["codex", "pi", "antigravity", "dsh"],
           link: "api",
         }),
       });
@@ -354,6 +357,9 @@ describe("RunnerGateway session compaction", () => {
             "antigravity",
           ),
         ).toBe(true);
+        expect(
+          current.gateway.supportsSessionCompaction("runner-local", "dsh"),
+        ).toBe(false);
         expect(
           current.gateway.supportsSessionCompaction("runner-local", "claude"),
         ).toBe(false);

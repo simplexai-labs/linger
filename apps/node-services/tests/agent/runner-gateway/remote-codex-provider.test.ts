@@ -68,7 +68,7 @@ describe("RemoteCodexProvider", () => {
     ["the judge's verdict", false, false],
     ["unavailable when the judge fails", true, false],
     ["a logged delivery rejection", false, true],
-  ])(
+  ] as const)(
     "answers a permission review with %s without holding the event stream",
     async (_name, fails, deliveryFails) => {
       const base = new ScriptedDispatcher();
@@ -120,7 +120,10 @@ describe("RemoteCodexProvider", () => {
                       request_id: "review-1",
                       kind: "permission_review",
                       action: {
-                        runtime: "codex",
+                        runtime:
+                          target.request.kind === "run.start"
+                            ? target.request.runtime.type
+                            : "codex",
                         surface: "shell",
                         tool: "Bash",
                       },
@@ -657,6 +660,103 @@ describe("RemoteCodexProvider", () => {
     await provider.close();
   });
 
+  it("reserves a DSH identity locally and adopts the ACP sessionId from the first run", async () => {
+    const dispatcher = new ScriptedDispatcher();
+    const provider = createProvider(dispatcher, "dsh");
+    const session = await provider.createSession(sessionOptions());
+    expect(dispatcher.requests).toEqual([]);
+    expect(session).toEqual({
+      provider: "dsh",
+      sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      lingerMaterialized: false,
+    });
+    const reservedSessionId = (session as { sessionId: string }).sessionId;
+    const sent: RuntimeOperationRequest[] = [];
+    const original = dispatcher.startOperation.bind(dispatcher);
+    // The scripted checkpoint must use DSH's sessionId shape, not a Codex
+    // threadId, or the first Run cannot adopt a native identity.
+    dispatcher.startOperation = async (target) => {
+      sent.push(structuredClone(target.request));
+      const operation = await original(target);
+      return {
+        ...operation,
+        events: (async function* () {
+          for await (const event of operation.events) {
+            yield event.type === "run.started"
+              ? {
+                  ...event,
+                  session: {
+                    provider: "dsh",
+                    sessionId: "acp-session-1",
+                    lingerMaterialized: true,
+                  },
+                }
+              : event;
+          }
+        })(),
+      };
+    };
+    const run = await provider.startRun(
+      session,
+      { type: "text", text: "First task" },
+      runSpec,
+    );
+    await run.wait();
+    expect(sent[0]).toMatchObject({
+      kind: "run.start",
+      runtime: { type: "dsh" },
+      session: {
+        provider: "dsh",
+        sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        lingerMaterialized: false,
+      },
+    });
+    const firstRequest = sent[0];
+    if (firstRequest?.kind !== "run.start") throw new Error("no run.start");
+    const firstSession = firstRequest.session;
+    if (
+      typeof firstSession !== "object" ||
+      firstSession === null ||
+      !("sessionId" in firstSession) ||
+      typeof firstSession.sessionId !== "string"
+    ) {
+      throw new Error("invalid DSH session checkpoint");
+    }
+    expect(firstSession.sessionId).toBe(reservedSessionId);
+    expect(session).toEqual({
+      provider: "dsh",
+      sessionId: "acp-session-1",
+      lingerMaterialized: true,
+      last_turn_id: "turn-1",
+    });
+    const restored = createProvider(dispatcher, "dsh");
+    const restoredSession = await restored.resumeSession(
+      session,
+      sessionOptions(),
+    );
+    expect(restoredSession).toEqual(session);
+    const nextStart = dispatcher.requests.length;
+    const next = await restored.startRun(
+      restoredSession,
+      { type: "text", text: "Continue" },
+      runSpec,
+    );
+    await next.wait();
+    expect(
+      dispatcher.requests
+        .slice(nextStart)
+        .find(({ request }) => request.kind === "run.start")?.request,
+    ).toMatchObject({
+      kind: "run.start",
+      runtime: { type: "dsh" },
+      session: { provider: "dsh", sessionId: "acp-session-1" },
+    });
+    expect(
+      dispatcher.requests.filter(({ request }) => request.kind === "run.start"),
+    ).toHaveLength(2);
+    await Promise.all([provider.close(), restored.close()]);
+  });
+
   it("defers the Pi session to the first run without a Daemon round trip", async () => {
     const dispatcher = new ScriptedDispatcher();
     const provider = createProvider(dispatcher, "pi");
@@ -1046,7 +1146,7 @@ describe("RemoteCodexProvider", () => {
     await Promise.all([provider.close(), restored.close()]);
   });
 
-  it.each(["claude", "pi"] as const)(
+  it.each(["claude", "pi", "dsh"] as const)(
     "activates a %s session without a session.resume and resumes it in run.start",
     async (runtimeType) => {
       const dispatcher = new ScriptedDispatcher();
@@ -1083,7 +1183,14 @@ describe("RemoteCodexProvider", () => {
       expect(sent[0]).toMatchObject({
         kind: "run.start",
         runtime: { type: runtimeType },
-        session: retained,
+        session:
+          runtimeType === "dsh"
+            ? {
+                provider: "dsh",
+                sessionId: "native-session-retained",
+                lingerMaterialized: true,
+              }
+            : retained,
         session_options: {
           base_instructions: expect.stringContaining(
             "Always respond in Chinese.",
@@ -1095,7 +1202,7 @@ describe("RemoteCodexProvider", () => {
   );
 
   it.each(
-    ["claude", "pi"].flatMap((runtimeType) =>
+    (["claude", "pi", "dsh"] as const).flatMap((runtimeType) =>
       [{}, { sessionId: "" }, { sessionId: 123 }].map((session) => ({
         runtimeType,
         session,
@@ -1105,10 +1212,7 @@ describe("RemoteCodexProvider", () => {
     "rejects invalid $runtimeType retained identity without dispatching: $session",
     async ({ runtimeType, session }) => {
       const dispatcher = new ScriptedDispatcher();
-      const provider = createProvider(
-        dispatcher,
-        runtimeType as "claude" | "pi",
-      );
+      const provider = createProvider(dispatcher, runtimeType);
       await expect(
         provider.resumeSession(session, sessionOptions()),
       ).rejects.toThrow("Retained native session identity is invalid");
@@ -1785,6 +1889,7 @@ describe("RemoteCodexProvider session compaction", () => {
         { signal: signal() },
       ),
     ).resolves.toEqual({ status: "nothing_to_compact" });
+    expect(createProvider(dispatcher, "dsh").compactSession).toBeUndefined();
     expect(dispatcher.compactions).toEqual([]);
   });
 
@@ -1828,6 +1933,12 @@ describe("RemoteCodexProvider session compaction", () => {
         { instructions: "Keep task ids", signal: signal() },
       ),
     ).resolves.toEqual({ status: "compacted", preTokens: 12_345 });
+    const dshProvider = createProvider(dispatcher, "dsh");
+    expect(dshProvider.compactSession).toBeUndefined();
+    expect(createProvider(dispatcher, "zcode").compactSession).toBeUndefined();
+    expect(
+      createProvider(dispatcher, "stepcode").compactSession,
+    ).toBeUndefined();
 
     expect(dispatcher.compactions).toEqual([
       {
@@ -1860,6 +1971,113 @@ describe("RemoteCodexProvider session compaction", () => {
     expect(createProvider(new ScriptedDispatcher()).compactSession).toBe(
       undefined,
     );
+  });
+
+  it("returns unsupported DSH history without a Daemon round trip", async () => {
+    const inspectLocalContext = vi.fn();
+    const provider = new RemoteCodexProvider({
+      dispatcher: { startOperation: vi.fn(), compactParkedSession: vi.fn() },
+      target: {
+        tenantId: "tenant-acme",
+        runnerId: "runner-local",
+        ...contextScope,
+        agentId: "agent-reviewer",
+        workspaceGrantId: "grant-repo",
+      },
+      runtime: { type: "dsh" },
+      contextRunResources: contextRunResources(),
+      debugRunnerRevision: 1,
+      debugInspector: { inspectLocalContext },
+    });
+    await expect(
+      provider.inspectHistory!(
+        { provider: "dsh", sessionId: "acp-1", lingerMaterialized: true },
+        {},
+      ),
+    ).resolves.toMatchObject({
+      status: "unsupported",
+      providerKind: "dsh",
+      records: [],
+    });
+    expect(inspectLocalContext).not.toHaveBeenCalled();
+    await provider.close();
+  });
+
+  it("forwards DSH permission reviews through the common Runtime event path", async () => {
+    const dispatcher = new ScriptedDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
+    const onPermissionReview = vi.fn(
+      async (_input: unknown, _signal: AbortSignal) => ({
+        decision: "needs_approval",
+        message: "wait",
+        policy_version: "v",
+      }),
+    );
+    const provider = new RemoteCodexProvider({
+      dispatcher,
+      target: {
+        tenantId: "tenant-acme",
+        runnerId: "runner-local",
+        ...contextScope,
+        agentId: "agent-reviewer",
+        workspaceGrantId: "grant-repo",
+      },
+      runtime: { type: "dsh" },
+      contextRunResources: contextRunResources(),
+      logger,
+      onPermissionReview,
+    });
+    const original = dispatcher.startOperation.bind(dispatcher);
+    dispatcher.startOperation = async (target) => {
+      const operation = await original(target);
+      return {
+        ...operation,
+        events: (async function* () {
+          yield* operation.events;
+          yield {
+            type: "human_interaction.requested" as const,
+            request: {
+              request_id: "dsh-review-1",
+              kind: "permission_review",
+              action: {
+                runtime: "dsh",
+                surface: "shell",
+                tool: "Bash",
+              },
+            },
+          };
+        })(),
+      };
+    };
+    const session = await provider.createSession(sessionOptions());
+    const run = await provider.startRun(
+      session,
+      { type: "text", text: "First task" },
+      runSpec,
+    );
+    await run.wait();
+    expect(onPermissionReview).toHaveBeenCalledTimes(1);
+    expect(onPermissionReview.mock.calls[0]?.[0]).toMatchObject({
+      executionRunRef: "run-1",
+      operationId: "operation-1",
+      request: {
+        request_id: "dsh-review-1",
+        kind: "permission_review",
+        action: { runtime: "dsh" },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(dispatcher.runInputs).toContainEqual(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            runtime_response: expect.objectContaining({
+              request_id: "dsh-review-1",
+            }),
+          }),
+        }),
+      ),
+    );
+    await provider.close();
   });
 
   it("returns unavailable antigravity_transcript without a Daemon round trip before the first Antigravity Run", async () => {
@@ -2056,7 +2274,14 @@ describe("RemoteCodexProvider session compaction", () => {
 
 const createProvider = (
   dispatcher: RunnerOperationDispatcher,
-  runtimeType: "codex" | "claude" | "pi" | "antigravity" = "codex",
+  runtimeType:
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "dsh"
+    | "zcode"
+    | "stepcode" = "codex",
 ) =>
   new RemoteCodexProvider({
     dispatcher,
@@ -2164,7 +2389,14 @@ const operationScript = (
           {
             type: "run.started",
             turn_id: "turn-1",
-            session: { threadId: "thread-resumed" },
+            session:
+              request.runtime.type === "dsh"
+                ? {
+                    provider: "dsh",
+                    sessionId: "acp-session-1",
+                    lingerMaterialized: true,
+                  }
+                : { threadId: "thread-resumed" },
           },
           { type: "status.changed", status: "working" },
           {
@@ -2220,14 +2452,24 @@ const operationScript = (
             : Promise.resolve({
                 type: "run",
                 final_response: "Done",
-                session: {
-                  threadId: "thread-resumed",
-                  last_turn_id: "turn-1",
-                },
+                session: sessionResult(request.runtime.type),
               }),
       };
   }
 };
+
+const sessionResult = (runtime: string): OperationResult["session"] =>
+  runtime === "dsh"
+    ? {
+        provider: "dsh",
+        sessionId: "acp-session-1",
+        lingerMaterialized: true,
+        last_turn_id: "turn-1",
+      }
+    : {
+        threadId: "thread-resumed",
+        last_turn_id: "turn-1",
+      };
 
 const iterate = async function* <T>(values: readonly T[]): AsyncIterable<T> {
   yield* values;

@@ -19,6 +19,9 @@ export const appOrder: readonly TeamHubLocalRuntimeType[] = [
   "codex",
   "pi",
   "antigravity",
+  "dsh",
+  "zcode",
+  "stepcode",
 ];
 
 export const appNames = {
@@ -26,6 +29,9 @@ export const appNames = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity",
+  dsh: "DeepSeek Harness",
+  zcode: "ZCode",
+  stepcode: "Stepcode",
 } satisfies Record<TeamHubLocalRuntimeType, string>;
 
 export const appDescriptions = {
@@ -33,6 +39,9 @@ export const appDescriptions = {
   codex: computersMessages.descriptionCodex,
   pi: computersMessages.descriptionPi,
   antigravity: computersMessages.descriptionAntigravity,
+  dsh: computersMessages.descriptionDsh,
+  zcode: computersMessages.descriptionZcode,
+  stepcode: computersMessages.descriptionStepcode,
 } satisfies Record<TeamHubLocalRuntimeType, Message<string>>;
 
 export const runtimeStatusLabels = {
@@ -69,6 +78,9 @@ export function appStatus(
 // cannot change that; only updating Linger there can.
 const firstComputerVersion: Partial<Record<TeamHubLocalRuntimeType, string>> = {
   antigravity: "0.56.0",
+  dsh: "0.76.0",
+  zcode: "0.76.0",
+  stepcode: "0.76.0",
 };
 
 /** Whether the Computer's Linger can run the app once it is installed. */

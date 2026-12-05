@@ -84,6 +84,9 @@ Options:
   --claude-path <path>         Use this Claude Code executable
   --pi-path <path>             Use this Pi executable
   --antigravity-path <path>    Use this Antigravity (agy) executable
+  --dsh-path <path>            Use this DeepSeek Harness executable
+  --zcode-path <path>          Use this ZCode executable
+  --stepcode-path <path>       Use this Stepcode executable
   --config <path>              Use another Computer config file
 `
 	if commandHelp["login"] != want {

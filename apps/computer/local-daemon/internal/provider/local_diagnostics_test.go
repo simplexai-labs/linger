@@ -34,6 +34,8 @@ func TestLocalDiagnosticsPreserveTurnIngressCorrelationFields(t *testing.T) {
 		"session_resumes", 1,
 		"rebounds", 0,
 		"recycles", "incompatible:skills=1",
+		"exec", `C:\runtime\linger-dsh-launcher.exe`,
+		"arg_count", 2,
 	)
 
 	content, err := os.ReadFile(filepath.Join(directory, "runner-diagnostics.log"))
@@ -65,6 +67,8 @@ func TestLocalDiagnosticsPreserveTurnIngressCorrelationFields(t *testing.T) {
 		"session_resumes":         "1",
 		"rebounds":                "0",
 		"recycles":                "incompatible:skills=1",
+		"exec":                    `C:\runtime\linger-dsh-launcher.exe`,
+		"arg_count":               "2",
 	} {
 		if got := entry[key]; got != want {
 			t.Fatalf("%s=%v, want %v; entry=%v", key, got, want, entry)

@@ -347,7 +347,20 @@ func EnsureDir(path string) error {
 	} else if err != nil {
 		return err
 	}
-	file, err := openHandle(cleanPath, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.OPEN_EXISTING, nil)
+	// An already-private directory needs no ACL write. Validate through a
+	// read-only handle first: limited Windows tokens can be denied WRITE_DAC
+	// even for a directory they own and can otherwise use.
+	file, err := openHandle(cleanPath, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, nil)
+	if err != nil {
+		return err
+	}
+	if validateHandle(file, "directory", true) == nil && hasProtectedOwnerOnlyDACL(windows.Handle(file.Fd())) {
+		return file.Close()
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	file, err = openHandle(cleanPath, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.OPEN_EXISTING, nil)
 	if err != nil {
 		return err
 	}

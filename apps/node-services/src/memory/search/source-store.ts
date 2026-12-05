@@ -1,4 +1,8 @@
-import { assertDirectoryLock, withDirectoryLock } from "../filesystem-lock.js";
+import {
+  assertDirectoryLock,
+  canonicalRealDirectory,
+  withDirectoryLock,
+} from "../filesystem-lock.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
@@ -982,8 +986,7 @@ async function ensureSafeDirectory(
     relative.split("/").some((part) => !part || part === "." || part === "..")
   )
     throw new Error("Invalid source directory");
-  if ((await fs.lstat(root)).isSymbolicLink())
-    throw new Error("Unsafe source workspace");
+  await canonicalRealDirectory(root, "Unsafe source workspace");
   let current = root;
   for (const part of relative.split("/")) {
     current = path.join(current, part);
@@ -995,9 +998,7 @@ async function ensureSafeDirectory(
       )
         throw error;
     }
-    const stat = await fs.lstat(current);
-    if (!stat.isDirectory() || stat.isSymbolicLink())
-      throw new Error("Unsafe source directory");
+    await canonicalRealDirectory(current, "Unsafe source directory");
   }
 }
 

@@ -214,6 +214,9 @@ type Daemon struct {
 	// dynamicReasoningEfforts holds whether the current Agent Service declared
 	// serviceFeatureDynamicReasoningEfforts in its welcome.
 	dynamicReasoningEfforts atomic.Bool
+	// extendedLocalRuntimes holds whether the current Agent Service declared
+	// serviceFeatureExtendedLocalRuntimes in its welcome.
+	extendedLocalRuntimes atomic.Bool
 	// antigravityHistory holds whether the current Agent Service declared
 	// serviceFeatureAntigravityHistory in its welcome.
 	antigravityHistory atomic.Bool

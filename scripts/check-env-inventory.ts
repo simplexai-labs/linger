@@ -56,6 +56,7 @@ const SYSTEM_VARIABLES = new Set([
   "PATH",
   "PATHEXT",
   "PROGRAMFILES",
+  "PROGRAMW6432",
   "PWD",
   "SHELL",
   "SYSTEMROOT",

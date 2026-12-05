@@ -123,13 +123,16 @@ components:
       default: general
     LocalRuntimeType:
       type: string
-      enum: [codex, claude, pi, antigravity]
+      enum: [codex, claude, pi, antigravity, dsh, zcode, stepcode]
       x-enum-varnames:
         [
           LocalRuntimeTypeCodex,
           LocalRuntimeTypeClaude,
           LocalRuntimeTypePi,
           LocalRuntimeTypeAntigravity,
+          LocalRuntimeTypeDsh,
+          LocalRuntimeTypeZcode,
+          LocalRuntimeTypeStepcode,
         ]
     AgentRuntimePlacement:
       type: object
@@ -306,7 +309,7 @@ components:
           description: Active Operations the Computer reported at its last heartbeat; 0 while it is offline.
         runtimes:
           type: array
-          maxItems: 4
+          maxItems: 7
           description: Runtimes and models as the Computer last reported them, kept while it is offline so an Agent can be placed there.
           items:
             $ref: "#/components/schemas/LocalComputerRuntime"

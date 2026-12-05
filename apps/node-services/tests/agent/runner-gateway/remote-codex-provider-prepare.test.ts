@@ -62,7 +62,21 @@ class RecordingDispatcher implements RunnerOperationDispatcher {
             {
               type: "run.started",
               turn_id: "turn-1",
-              session: resumedSession,
+              session:
+                operationTarget.request.runtime.type === "dsh" ||
+                operationTarget.request.runtime.type === "zcode" ||
+                operationTarget.request.runtime.type === "stepcode"
+                  ? {
+                      provider: operationTarget.request.runtime.type,
+                      sessionId:
+                        operationTarget.request.runtime.type === "dsh"
+                          ? "dsh-acp-1"
+                          : operationTarget.request.runtime.type === "zcode"
+                            ? "zcode-v4-1"
+                            : "stepcode-sdk-1",
+                      lingerMaterialized: true,
+                    }
+                  : resumedSession,
             },
           ]
         : [];
@@ -88,7 +102,16 @@ class RecordingDispatcher implements RunnerOperationDispatcher {
 
 const createProvider = (
   dispatcher: RunnerOperationDispatcher,
-  runtime: { type: "codex" | "claude" | "pi" | "antigravity" } = {
+  runtime: {
+    type:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode";
+  } = {
     type: "codex",
   },
   resolveGate?: Promise<void>,
@@ -425,6 +448,43 @@ describe("RemoteCodexProvider presence prepare", () => {
       { source: "room_presence", reason: "session_not_started" },
     );
   });
+
+  it.each(["dsh", "zcode", "stepcode"] as const)(
+    "skips provider prepare for non-resident %s but preserves the run.start session checkpoint",
+    async (runtimeType) => {
+      const dispatcher = new RecordingDispatcher();
+      const logger = { log: vi.fn(), child: () => logger };
+      const provider = createProvider(
+        dispatcher,
+        { type: runtimeType },
+        undefined,
+        logger,
+      );
+      const session = await provider.createSession(sessionOptions());
+
+      provider.prepareForPresence(session);
+      expect(dispatcher.prepares).toHaveLength(0);
+      expect(logger.log).toHaveBeenCalledWith(
+        "info",
+        "runner.provider.prepare_skipped",
+        { source: "room_presence", reason: "runtime_unsupported" },
+      );
+
+      await provider.startRun(
+        session,
+        { type: "text", text: "work" },
+        runSpec(),
+      );
+      const [start] = runStartTargets(dispatcher);
+      if (start?.request.kind !== "run.start") throw new Error("no run.start");
+      expect(start.request.session).toMatchObject({ provider: runtimeType });
+      expect(session).toMatchObject({
+        provider: runtimeType,
+        lingerMaterialized: true,
+      });
+      await provider.close();
+    },
+  );
 
   it("sends an Antigravity presence prepare for both blank and resumed rooms matching run.start", async () => {
     for (const initial of [

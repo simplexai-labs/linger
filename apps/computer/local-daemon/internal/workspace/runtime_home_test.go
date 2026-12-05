@@ -154,6 +154,96 @@ func TestRuntimeHomeInspectionAndReuseIgnoreRetiredBindingMarker(t *testing.T) {
 	}
 }
 
+func TestDSHRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	identity := RuntimeHomeIdentity{
+		TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1",
+		ScopeID: "room-1", ProviderType: "dsh",
+	}
+	expected, err := RuntimeHomePath(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(expected, filepath.Join(root, "dsh")+string(os.PathSeparator)) {
+		t.Fatalf("DSH RuntimeHomePath = %q", expected)
+	}
+	home, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home.Path != expected {
+		t.Fatalf("home.Path = %q, want %q", home.Path, expected)
+	}
+	if _, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity); !errors.Is(err, ErrRuntimeHomeInUse) {
+		t.Fatalf("concurrent claim err = %v, want ErrRuntimeHomeInUse", err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Path != expected {
+		t.Fatalf("reopened.Path = %q, want %q", reopened.Path, expected)
+	}
+	for name, other := range map[string]RuntimeHomeIdentity{
+		"tenant": {TenantID: "tenant-2", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "room-1", ProviderType: "dsh"},
+		"owner":  {TenantID: "tenant-1", OwnerActorID: "owner-2", AgentID: "agent-1", ScopeID: "room-1", ProviderType: "dsh"},
+		"agent":  {TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-2", ScopeID: "room-1", ProviderType: "dsh"},
+		"scope":  {TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "room-2", ProviderType: "dsh"},
+	} {
+		otherHome, err := PrepareIsolatedRuntimeHome(context.Background(), root, other)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if otherHome.Path == expected {
+			_ = otherHome.Close()
+			t.Fatalf("%s DSH home collided with %q", name, expected)
+		}
+		if err := otherHome.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStepcodeRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	identity := RuntimeHomeIdentity{
+		TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1",
+		ScopeID: "room-1", ProviderType: "stepcode",
+	}
+	expected, err := RuntimeHomePath(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(expected, filepath.Join(root, "stepcode")+string(os.PathSeparator)) {
+		t.Fatalf("Stepcode RuntimeHomePath = %q", expected)
+	}
+	home, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home.Path != expected {
+		t.Fatalf("home.Path = %q, want %q", home.Path, expected)
+	}
+	if _, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity); !errors.Is(err, ErrRuntimeHomeInUse) {
+		t.Fatalf("concurrent claim err = %v, want ErrRuntimeHomeInUse", err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Path != expected {
+		t.Fatalf("reopened.Path = %q, want %q", reopened.Path, expected)
+	}
+}
+
 func TestAntigravitySourceHomeCaseInsensitiveLookup(t *testing.T) {
 	base := t.TempDir()
 	homeDir := filepath.Join(base, "home-user")

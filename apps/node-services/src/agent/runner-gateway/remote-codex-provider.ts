@@ -229,7 +229,14 @@ export class RemoteRuntimeProvider implements AgentProvider {
    * Context without a parked process cannot be compacted now.
    */
   async #compactSession(
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType:
+      | "codex"
+      | "claude"
+      | "pi"
+      | "antigravity"
+      | "dsh"
+      | "zcode"
+      | "stepcode",
     session: RuntimeSession,
     options: ProviderCompactOptions,
   ): Promise<ProviderCompactResult> {
@@ -311,6 +318,33 @@ export class RemoteRuntimeProvider implements AgentProvider {
         : this.#debugRunnerRevision;
     const executionContextKey = this.#target.executionContextKey;
     const runtimeInstanceId = this.#target.runtimeInstanceId;
+    if (
+      this.#runtime.type === "dsh" ||
+      this.#runtime.type === "zcode" ||
+      this.#runtime.type === "stepcode"
+    ) {
+      const providerKind = this.#runtime.type;
+      const reason =
+        providerKind === "dsh"
+          ? "DeepSeek Harness ACP does not expose transcript replay"
+          : providerKind === "zcode"
+            ? "ZCode V4 NDJSON does not expose transcript replay"
+            : "Stepcode SDK v1 does not expose transcript replay";
+      return {
+        status: "unsupported",
+        providerKind,
+        reason,
+        instructions: {
+          status: "unavailable",
+          // Neither protocol exposes a native transcript source; this is the
+          // neutral History fallback, not a Codex rollout scan.
+          source: "codex_rollout",
+          reason,
+          blocks: [],
+        },
+        records: [],
+      };
+    }
     if (!inspector || runnerRevision === undefined) {
       throw new Error(
         "Local Runtime does not expose rollout history inspection",
@@ -384,13 +418,14 @@ export class RemoteRuntimeProvider implements AgentProvider {
         : options,
     );
     // Every Runtime defers its native session to the first run.start. Codex's
-    // and Antigravity's "" threadId, and Claude's and Pi's UUID, are the
-    // first-run markers, so activation needs no Daemon round trip. A retry after a failed first
-    // run.start reuses the same pending or UUID identity. CLI installation is
-    // awaited by run.start (#start), off the activation path.
+    // and Antigravity's "" threadId, and Claude's, Pi's and DSH's UUID, are
+    // first-run markers, so activation needs no Daemon round trip. A retry after
+    // a failed first run.start reuses the same pending or reserved identity.
+    // CLI installation is awaited by run.start (#start), off the activation path.
     this.#sessionOptions = sessionOptions;
-    // Antigravity, like Codex, names its own session, which the first
-    // run.start reports as its checkpoint.
+    // Codex and Antigravity name their own sessions. DSH assigns its native
+    // ACP sessionId on session/new; the reserved UUID is only a local marker
+    // and is never sent as an existing native identity.
     const session: RuntimeSession =
       this.#runtime.type === "codex" || this.#runtime.type === "antigravity"
         ? { threadId: "" }
@@ -431,7 +466,13 @@ export class RemoteRuntimeProvider implements AgentProvider {
           }
         : options,
     );
-    if (this.#runtime.type === "claude" || this.#runtime.type === "pi") {
+    if (
+      this.#runtime.type === "claude" ||
+      this.#runtime.type === "pi" ||
+      this.#runtime.type === "dsh" ||
+      this.#runtime.type === "zcode" ||
+      this.#runtime.type === "stepcode"
+    ) {
       const retained = requireOpaqueObject(session, "session");
       if (typeof retained.sessionId !== "string" || !retained.sessionId) {
         throw new TypeError("Retained native session identity is invalid");
@@ -569,7 +610,31 @@ export class RemoteRuntimeProvider implements AgentProvider {
         throw localRunFailure(error, false, this.#runtime.type);
       }
     }
-    if (mutableSession.threadId === "") {
+    if (
+      (this.#runtime.type === "dsh" ||
+        this.#runtime.type === "zcode" ||
+        this.#runtime.type === "stepcode") &&
+      typeof mutableSession.sessionId === "string" &&
+      mutableSession.lingerMaterialized === false
+    ) {
+      const checkpoint = first.value.session;
+      if (
+        !checkpoint ||
+        typeof checkpoint.sessionId !== "string" ||
+        !checkpoint.sessionId.trim()
+      ) {
+        await this.#cancel(
+          operation,
+          "missing initial RuntimeSession checkpoint",
+        );
+        throw new RuntimeExecutionError({
+          code: "protocol_incompatible",
+          runtime_type: this.#runtime.type,
+          detail: "Runtime did not return an initial session checkpoint",
+        });
+      }
+      replaceOpaqueObject(mutableSession, checkpoint);
+    } else if (mutableSession.threadId === "") {
       const checkpoint = first.value.session;
       if (
         !checkpoint ||
@@ -853,8 +918,8 @@ export class RemoteRuntimeProvider implements AgentProvider {
 
   /**
    * Advisory and never throws: after a Room-presence activation without input,
-   * start the Codex, Claude, Pi, or Antigravity Runtime early so the first Run
-   * adopts it. Every call sends a fresh prepare; the Daemon answers
+   * start the Codex, Claude, Pi, DSH, or Antigravity Runtime early so the first
+   * Run adopts it. Every call sends a fresh prepare; the Daemon answers
    * already_ready while a compatible process stays parked, and keeps a prepared
    * process parked like a Run's, so nothing is ever renewed or canceled. When a
    * pre-prepare hook is configured, the prepare is sent only after it resolves,
@@ -894,7 +959,8 @@ export class RemoteRuntimeProvider implements AgentProvider {
   ): void {
     let prepared: SentProviderPrepare | string;
     try {
-      // Claude, Pi, and Antigravity are prepared only for Room presence, where no input is waiting.
+      // Claude, Pi, DSH, and Antigravity are prepared only for Room presence,
+      // where no input is waiting.
       prepared =
         source === "accepted_input" && this.#runtime.type !== "codex"
           ? "runtime_unsupported"
@@ -927,11 +993,10 @@ export class RemoteRuntimeProvider implements AgentProvider {
   /**
    * Sends one provider prepare for the session's Codex thread, Claude
    * conversation, Pi session, or Antigravity ACP server, or returns why it was
-   * not sent. For a Context that has no Codex thread yet the Daemon starts one,
-   * and the Context's first Run adopts it. A Claude or Pi session id always
-   * exists, so the Daemon creates the session it names when it is not
-   * materialized. Antigravity warms its ACP server for both blank and resumed
-   * rooms without creating a conversation ahead of the first Run.
+   * not sent. A Context without a Codex thread gets one its first Run adopts.
+   * Claude and Pi materialize their named session; Antigravity warms its ACP
+   * server for blank and resumed rooms. DSH, ZCode, and Stepcode have no resident
+   * provider process, so a prepare round-trip cannot help them.
    */
   #sendProviderPrepare(session: RuntimeSession): SentProviderPrepare | string {
     const target = this.#target;

@@ -205,6 +205,11 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventDaemonHello, nil)
 	appendEvent(protocol.EventRuntimeObserved, map[string]any{"count": 0})
 	appendEvent(protocol.EventRuntimeDiagnostics, runnerWireRuntimeDiagnostics())
+	appendEvent(protocol.EventExtendedRuntimeSnapshot, map[string]any{
+		"runtime_diagnostics": json.RawMessage(runnerWireRuntimeDiagnostics()),
+		"agent_runners":       []any{},
+		"active_operations":   []any{},
+	})
 	appendEvent(protocol.EventRunnerHeartbeat, map[string]any{"active_operation_ids": []string{}})
 	credential := map[string]any{"sha256": strings.Repeat("a", 64), "assignment_revision": 1, "profile": map[string]any{"url": "https://teamhub.example", "tenant_id": "tenant-1", "agent_id": "agent-1"}}
 	appendEvent(protocol.EventAgentRunnerReady, map[string]any{"cli_credential": credential})
@@ -274,6 +279,16 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventOperationInputRejected, map[string]any{"expected_turn_id": "turn-1", "effect": "definitely_not_applied", "reason": "rejected", "message": "Fixture rejection"})
 	appendEvent(protocol.EventOperationInputClosed, map[string]any{"expected_turn_id": "turn-1", "effect": "definitely_not_applied"})
 	appendEvent(protocol.EventOperationCompleted, map[string]any{"type": "run", "final_response": "done", "session": map[string]any{"threadId": "thread-1"}})
+	for _, runtimeType := range []string{"dsh", "zcode", "stepcode"} {
+		event := base
+		event.Type = protocol.EventOperationCompleted
+		event.RuntimeType = runtimeType
+		event.Payload = raw(map[string]any{
+			"type": "run", "final_response": "done",
+			"session": map[string]any{"provider": runtimeType, "sessionId": "session-1", "lingerMaterialized": true},
+		})
+		events = append(events, event)
+	}
 	appendEvent(protocol.EventOperationFailed, failure)
 	appendEvent(protocol.EventOperationCancelled, map[string]any{"reason": "Fixture cancellation"})
 	appendEvent(protocol.EventProviderPrepared, map[string]any{"type": "prepared", "target": "provider", "command_id": "command-1", "runner_id": "computer-1", "prepare_id": "prepare-1", "execution_context_key": "context-1", "outcome": "ready", "duration_ms": 1})
@@ -283,7 +298,7 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 }
 
 func runnerWireRuntimeDiagnostics() json.RawMessage {
-	return json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-10-28T00:00:00Z","version":"codex-cli 1.0.0","models":[]},{"type":"claude","status":"ready","protocol":"stream-json","checked_at":"2026-10-28T00:00:00Z","version":"2.1.282","models":[]}]`)
+	return json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-10-28T00:00:00Z","version":"codex-cli 1.0.0","models":[]},{"type":"claude","status":"ready","protocol":"stream-json","checked_at":"2026-10-28T00:00:00Z","version":"2.1.282","models":[]},{"type":"dsh","status":"ready","protocol":"acp","checked_at":"2026-10-28T00:00:00Z","version":"0.2.2-rc.5","models":[]},{"type":"zcode","status":"ready","protocol":"zcode-v4-ndjson","checked_at":"2026-10-28T00:00:00Z","version":"0.18.3","models":[]},{"type":"stepcode","status":"ready","protocol":"step-agent-sdk","checked_at":"2026-10-28T00:00:00Z","version":"1.0.1","models":[]}]`)
 }
 
 func TestGatewayRequiresCurrentProviderPreparationAndDebugAssignment(t *testing.T) {

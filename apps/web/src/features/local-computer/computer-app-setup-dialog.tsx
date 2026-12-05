@@ -27,10 +27,12 @@ import {
 import { CopyValueButton } from "./computer-setup-instructions";
 import { computersMessages } from "./computers.messages";
 import { useDesktopComputer } from "./desktop-computer";
+import { LocalRuntimeInstallGuidance } from "./local-runtime-install-guidance";
 import {
   installCommand,
   signInCommand,
   updateCommand,
+  usesDesktopInstaller,
 } from "./local-runtime-commands";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
@@ -183,6 +185,14 @@ export function AppSetupDialog({
               ))}
           </div>
         ) : null}
+        {usesDesktopInstaller(app) && (
+          <div className="mb-4">
+            <LocalRuntimeInstallGuidance
+              computerName={computer.display_name}
+              runtimeTypes={[app]}
+            />
+          </div>
+        )}
         <ol className="grid grid-cols-3 gap-3">
           <VisualStep
             label={t(
@@ -193,13 +203,21 @@ export function AppSetupDialog({
             number={1}
             state={installed ? "done" : "current"}
           >
-            <MiniTerminal command={setup} />
+            {usesDesktopInstaller(app) ? (
+              <MiniWindow>
+                <AppBrandIcon active app={app} size={14} />
+              </MiniWindow>
+            ) : (
+              <MiniTerminal command={setup} />
+            )}
           </VisualStep>
           <VisualStep
             hint={
               app === "pi"
                 ? t(computersMessages.piLoginHint)
-                : t(computersMessages.signInPageHint)
+                : app === "dsh"
+                  ? t(computersMessages.dshProfileHint)
+                  : t(computersMessages.signInPageHint)
             }
             label={t(computersMessages.signIn)}
             number={2}
@@ -227,7 +245,7 @@ export function AppSetupDialog({
             </span>
           </VisualStep>
         </ol>
-        {current ? (
+        {current && !(current === "install" && usesDesktopInstaller(app)) ? (
           <div className="mt-4">
             <p className="text-xs text-muted-foreground">
               {current === "install"

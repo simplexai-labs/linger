@@ -483,6 +483,30 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 			RunnerID: event.RunnerID, SentAt: event.SentAt.Format(time.RFC3339Nano),
 			Revision: event.Revision, RuntimeDiagnostics: diagnostics,
 		}
+	case event.Type == protocol.EventExtendedRuntimeSnapshot:
+		var payload struct {
+			RuntimeDiagnostics []wire.RuntimeDiagnostic `json:"runtime_diagnostics"`
+			AgentRunners       []json.RawMessage        `json:"agent_runners"`
+			ActiveOperations   []wire.ActiveOperation   `json:"active_operations"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return fmt.Errorf("decode extended Runtime snapshot: %w", err)
+		}
+		if payload.RuntimeDiagnostics == nil {
+			payload.RuntimeDiagnostics = []wire.RuntimeDiagnostic{}
+		}
+		if payload.AgentRunners == nil {
+			payload.AgentRunners = []json.RawMessage{}
+		}
+		if payload.ActiveOperations == nil {
+			payload.ActiveOperations = []wire.ActiveOperation{}
+		}
+		value = wire.RunnerExtendedRuntimeSnapshot{
+			Type: wire.TypeRunnerExtendedRuntimeSnapshot, ProtocolVersion: protocol.Version,
+			RunnerID: event.RunnerID, ConnectionEpoch: event.ConnectionEpoch, SentAt: event.SentAt.Format(time.RFC3339Nano),
+			Revision: event.Revision, RuntimeDiagnostics: payload.RuntimeDiagnostics,
+			AgentRunners: payload.AgentRunners, ActiveOperations: payload.ActiveOperations,
+		}
 	case event.Type == protocol.EventRunnerHeartbeat:
 		var payload struct {
 			ActiveOperationIDs []string              `json:"active_operation_ids"`

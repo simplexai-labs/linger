@@ -101,16 +101,19 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	if err != nil {
 		return transport.Hello{}, 0, fmt.Errorf("load active Operation snapshots: %w", err)
 	}
+	activeOperations, _ = filterLegacyActiveOperationsJSON(activeOperations)
 	nonce, err := connectionNonce()
 	if err != nil {
 		return transport.Hello{}, 0, err
 	}
 	runtimes, runtimeDiagnostics, runtimeObservations, snapshotRev := d.runtimeInventoryWithRevision()
 	// runner.hello is sent before runner.welcome reveals service_features, so
-	// non-legacy reasoning efforts are filtered here and published right after
-	// welcome when the service advertises dynamic_reasoning_efforts.
-	helloDiagnostics, _ := filterLegacyReasoningEffortsJSON(runtimeDiagnostics)
+	// extended Runtimes and non-legacy reasoning efforts are filtered here and
+	// published right after welcome when the service advertises support.
+	helloRuntimes, _ := filterLegacyLocalRuntimes(runtimes)
+	helloDiagnostics := legacyHelloRuntimeDiagnostics(runtimeDiagnostics)
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
+	registrations = filterLegacyRegistrationObservations(registrations)
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
 		ProtocolVersion:    d.protocolVersion,
@@ -119,7 +122,7 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 		Identity:           deviceIdentity,
 		SentAt:             time.Now().UTC(),
 		DisplayName:        d.displayName,
-		Runtimes:           runtimes,
+		Runtimes:           helloRuntimes,
 		RuntimeDiagnostics: helloDiagnostics,
 		WorkspaceGrants:    append(json.RawMessage(nil), d.workspaceGrants...),
 		Capabilities:       d.capabilities(),
@@ -422,6 +425,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.runtimeFailureDetail.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeFailureDetail))
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
+	d.extendedLocalRuntimes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureExtendedLocalRuntimes))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
 	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
@@ -431,7 +435,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
-	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
+	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev, command.ConnectionEpoch); err != nil {
 		return err
 	}
 	d.setLocalSpeechStream(stream, localVoiceAsr)
@@ -499,8 +503,14 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if d.diagnosticsStream == nil || revision <= d.sentDiagnosticsRevision {
 		return nil
 	}
+	if !d.extendedLocalRuntimes.Load() {
+		payload, _ = filterLegacyLocalRuntimesJSON(payload)
+	}
 	if !d.dynamicReasoningEfforts.Load() {
 		payload, _ = filterLegacyReasoningEffortsJSON(payload)
+	}
+	if emptyRuntimeDiagnostics(payload) {
+		return nil
 	}
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
@@ -609,6 +619,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.runtimeFailureDetail.Store(false)
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
+		d.extendedLocalRuntimes.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
 		d.piUsageProvider.Store(false)
@@ -778,7 +789,7 @@ func (d *Daemon) setLocalTtsStream(stream transport.Stream, enabled bool) {
 // latest runtime diagnostics when inventory advanced after runner.hello or
 // when the Agent Service advertises dynamic_reasoning_efforts and runner.hello
 // filtered out non-legacy efforts.
-func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.Stream, operationIDs []string, localModels bool, helloRev uint64) error {
+func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.Stream, operationIDs []string, localModels bool, helloRev, connectionEpoch uint64) error {
 	d.connectionMu.Lock()
 	defer d.connectionMu.Unlock()
 	d.diagnosticsStream = stream
@@ -792,22 +803,68 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		return err
 	}
 	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
+	allowExtendedRuntimes := d.extendedLocalRuntimes.Load()
+	if allowExtendedRuntimes {
+		d.inventoryMu.Lock()
+		if d.diagnosticsRevision == 0 {
+			d.diagnosticsRevision = 1
+		}
+		latestRev := d.diagnosticsRevision
+		latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
+		if len(latestDiag) == 0 {
+			latestDiag = json.RawMessage(`[]`)
+		}
+		d.inventoryMu.Unlock()
+		assignedRunners, err := d.assignments.List(ctx)
+		if err != nil {
+			return fmt.Errorf("load Agent Runner snapshots: %w", err)
+		}
+		if assignedRunners == nil {
+			assignedRunners = []assignment.Record{}
+		}
+		activeOperations, err := d.ledger.Active(ctx)
+		if err != nil {
+			return fmt.Errorf("load active Operation snapshots: %w", err)
+		}
+		if len(activeOperations) == 0 {
+			activeOperations = json.RawMessage(`[]`)
+		}
+		payload := mustJSON(struct {
+			RuntimeDiagnostics json.RawMessage     `json:"runtime_diagnostics"`
+			AgentRunners       []assignment.Record `json:"agent_runners"`
+			ActiveOperations   json.RawMessage     `json:"active_operations"`
+		}{latestDiag, assignedRunners, activeOperations})
+		if err := stream.Send(ctx, protocol.Event{
+			Type: protocol.EventExtendedRuntimeSnapshot, ProtocolVersion: d.protocolVersion,
+			RunnerID: d.computerID, ConnectionEpoch: connectionEpoch, Revision: latestRev, SentAt: time.Now().UTC(),
+			Payload: payload,
+		}); err != nil {
+			return err
+		}
+		d.sentDiagnosticsRevision = max(d.sentDiagnosticsRevision, latestRev)
+		return nil
+	}
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	_, filtered := filterLegacyReasoningEffortsJSON(d.runtimeDiagnostics)
-	needPublish := len(latestDiag) > 0 &&
+	legacyDiag, _ := filterLegacyLocalRuntimesJSON(d.runtimeDiagnostics)
+	_, effortsFiltered := filterLegacyReasoningEffortsJSON(legacyDiag)
+	needPublish := len(legacyDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
-			(allowDynamicEfforts && filtered))
+			(allowDynamicEfforts && effortsFiltered))
 	if needPublish && latestRev <= d.sentDiagnosticsRevision {
 		d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
 		latestRev = d.diagnosticsRevision
 	}
 	d.inventoryMu.Unlock()
 	if needPublish {
+		latestDiag = legacyDiag
 		if !allowDynamicEfforts {
 			latestDiag, _ = filterLegacyReasoningEffortsJSON(latestDiag)
+		}
+		if emptyRuntimeDiagnostics(latestDiag) {
+			return nil
 		}
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
@@ -821,37 +878,154 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	return nil
 }
 
-// filterLegacyAgentRunnerEfforts returns a copy of records with any non-legacy
-// runtime.reasoning_effort removed so runner.hello remains valid for older
-// Agent Services enforcing the 7-value enum schema.
+// filterLegacyAgentRunnerEfforts returns a copy of records without extended
+// Runtimes or non-legacy runtime.reasoning_effort values so runner.hello remains
+// valid for older Agent Services enforcing the legacy enums.
 func filterLegacyAgentRunnerEfforts(records []assignment.Record) []assignment.Record {
 	if len(records) == 0 {
 		return records
 	}
-	result := make([]assignment.Record, len(records))
-	for i, record := range records {
-		result[i] = record
+	result := make([]assignment.Record, 0, len(records))
+	for _, record := range records {
 		if len(record.Runtime) == 0 {
+			result = append(result, record)
 			continue
 		}
 		var runtimeFields map[string]json.RawMessage
 		if json.Unmarshal(record.Runtime, &runtimeFields) != nil {
+			result = append(result, record)
 			continue
 		}
-		rawEffort, ok := runtimeFields["reasoning_effort"]
-		if !ok {
+		var runtimeType string
+		_ = json.Unmarshal(runtimeFields["type"], &runtimeType)
+		if extendedLocalRuntime(runtimeType) {
 			continue
 		}
-		var effort string
-		if json.Unmarshal(rawEffort, &effort) != nil || provider.LegacyRuntimeReasoningEffort(effort) {
-			continue
+		if rawEffort, ok := runtimeFields["reasoning_effort"]; ok {
+			var effort string
+			if json.Unmarshal(rawEffort, &effort) == nil && !provider.LegacyRuntimeReasoningEffort(effort) {
+				delete(runtimeFields, "reasoning_effort")
+				if encoded, err := json.Marshal(runtimeFields); err == nil {
+					record.Runtime = encoded
+				}
+			}
 		}
-		delete(runtimeFields, "reasoning_effort")
-		if encoded, err := json.Marshal(runtimeFields); err == nil {
-			result[i].Runtime = encoded
-		}
+		result = append(result, record)
 	}
 	return result
+}
+
+func filterLegacyActiveOperationsJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	var operations []wire.ActiveOperation
+	if json.Unmarshal(raw, &operations) != nil {
+		return raw, false
+	}
+	filtered := make([]wire.ActiveOperation, 0, len(operations))
+	changed := false
+	for _, operation := range operations {
+		if extendedLocalRuntime(operation.RuntimeType) {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, operation)
+	}
+	if !changed {
+		return raw, false
+	}
+	encoded, err := json.Marshal(filtered)
+	if err != nil {
+		return raw, false
+	}
+	return encoded, true
+}
+
+func filterLegacyRegistrationObservations(observations []transport.RegistrationObservation) []transport.RegistrationObservation {
+	if len(observations) == 0 {
+		return observations
+	}
+	filtered := make([]transport.RegistrationObservation, 0, len(observations))
+	for _, observation := range observations {
+		if !extendedLocalRuntime(observation.ProviderType) {
+			filtered = append(filtered, observation)
+		}
+	}
+	return filtered
+}
+
+func extendedLocalRuntime(runtimeType string) bool {
+	switch runtimeType {
+	case "dsh", "zcode", "stepcode":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterLegacyLocalRuntimes(runtimes []string) ([]string, bool) {
+	filtered := make([]string, 0, len(runtimes))
+	changed := false
+	for _, runtimeType := range runtimes {
+		if extendedLocalRuntime(runtimeType) {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, runtimeType)
+	}
+	return filtered, changed
+}
+
+func legacyHelloRuntimeDiagnostics(raw json.RawMessage) json.RawMessage {
+	filtered, _ := filterLegacyLocalRuntimesJSON(raw)
+	filtered, _ = filterLegacyReasoningEffortsJSON(filtered)
+	if !emptyRuntimeDiagnostics(filtered) {
+		return filtered
+	}
+	// runner.hello requires at least one diagnostic even when the Computer only
+	// enables extended Runtimes. Keep the legacy frame valid until the
+	// post-welcome snapshot publishes the real inventory.
+	diagnostic, _ := json.Marshal([]provider.RuntimeDiagnostic{{
+		Type: "codex", Status: "not_installed", Protocol: "app-server",
+		CheckedAt: time.Now().UTC(), Models: []provider.RuntimeModel{},
+	}})
+	return diagnostic
+}
+
+func emptyRuntimeDiagnostics(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var diagnostics []provider.RuntimeDiagnostic
+	return json.Unmarshal(raw, &diagnostics) == nil && len(diagnostics) == 0
+}
+
+func filterLegacyLocalRuntimesJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	var diagnostics []provider.RuntimeDiagnostic
+	if json.Unmarshal(raw, &diagnostics) != nil {
+		return raw, false
+	}
+	filtered := make([]provider.RuntimeDiagnostic, 0, len(diagnostics))
+	changed := false
+	for _, diagnostic := range diagnostics {
+		if extendedLocalRuntime(diagnostic.Type) {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, diagnostic)
+	}
+	if !changed {
+		return raw, false
+	}
+	encoded, err := json.Marshal(filtered)
+	if err != nil {
+		return raw, false
+	}
+	return encoded, true
 }
 
 func filterLegacyReasoningEffortsJSON(raw json.RawMessage) (json.RawMessage, bool) {

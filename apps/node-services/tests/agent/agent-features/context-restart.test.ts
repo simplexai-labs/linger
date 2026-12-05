@@ -186,15 +186,16 @@ describe("context-restart feature", () => {
     });
   });
 
-  it("does not compact Runtimes without native compaction", () => {
-    const { composed, advance, succeed, timers } = setup({
-      runtimeType: "other",
-    });
-    succeed();
-    advance(PERIOD);
-    expect(timers.set).not.toHaveBeenCalled();
-    expect(composed.decideMaintenance({ kind: "idle_suspend" })).toBeNull();
-  });
+  it.each(["other", "dsh", "zcode", "stepcode"] as const)(
+    "does not compact %s Runtimes without native compaction",
+    (runtimeType) => {
+      const { composed, advance, succeed, timers } = setup({ runtimeType });
+      succeed();
+      advance(PERIOD);
+      expect(timers.set).not.toHaveBeenCalled();
+      expect(composed.decideMaintenance({ kind: "idle_suspend" })).toBeNull();
+    },
+  );
 
   it("adds the compacted notice to exactly the first new input after a compaction", () => {
     const { composed, advance, succeed, complete } = setup();

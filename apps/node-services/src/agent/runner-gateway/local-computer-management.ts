@@ -35,7 +35,14 @@ import type {
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
-export type LocalRuntimeType = "claude" | "codex" | "pi" | "antigravity";
+export type LocalRuntimeType =
+  | "claude"
+  | "codex"
+  | "pi"
+  | "antigravity"
+  | "dsh"
+  | "zcode"
+  | "stepcode";
 
 export const isSupportedLocalRuntimeType = (
   value: unknown,
@@ -43,7 +50,11 @@ export const isSupportedLocalRuntimeType = (
   value === "codex" ||
   value === "claude" ||
   value === "pi" ||
-  value === "antigravity";
+  value === "antigravity" ||
+  value === "dsh" ||
+  value === "zcode" ||
+  value === "stepcode";
+
 // A Computer below this release is refused with `upgrade_required` and the
 // user reruns the installer.
 export const MINIMUM_COMPUTER_VERSION = "0.22.0";
@@ -159,6 +170,26 @@ export const FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION = "0.74.0";
 // closes the connection on a command kind it cannot decode.
 export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
 
+// The first release that sends the post-welcome extended Runtime snapshot.
+// Older Computers keep the legacy hello-only reconciliation path.
+export const FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION = "0.76.0";
+
+// The first release that reports and accepts the DSH ACP Runtime. Older
+// Computers close a connection on an unknown Runtime type.
+export const FIRST_DSH_RUNTIME_COMPUTER_VERSION = "0.76.0";
+
+// The first release that reports and accepts the ZCode V4 NDJSON Runtime.
+// Older Computers close a connection on an unknown Runtime type.
+export const FIRST_ZCODE_RUNTIME_COMPUTER_VERSION = "0.76.0";
+
+// The first release that reports and accepts the Stepcode SDK v1 Runtime.
+// Older Computers close a connection on an unknown Runtime type.
+export const FIRST_STEPCODE_RUNTIME_COMPUTER_VERSION = "0.76.0";
+
+// The first release that inherits DSH provider configuration and supports
+// one-shot headless model invocation on a DSH-configured provider/model.
+export const FIRST_DSH_MODEL_INVOKE_COMPUTER_VERSION = "0.76.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -228,6 +259,27 @@ export const DEFAULT_LOCAL_RUNTIME_MODELS: LocalRuntimeModelCatalog = {
     {
       id: "antigravity-default",
       label: "Antigravity default",
+      allowedReasoningEffort: [],
+    },
+  ],
+  dsh: [
+    {
+      id: "dsh-default",
+      label: "DeepSeek Harness default",
+      allowedReasoningEffort: [],
+    },
+  ],
+  zcode: [
+    {
+      id: "zcode-default",
+      label: "ZCode default",
+      allowedReasoningEffort: [],
+    },
+  ],
+  stepcode: [
+    {
+      id: "stepcode-default",
+      label: "Stepcode default",
       allowedReasoningEffort: [],
     },
   ],
@@ -312,7 +364,8 @@ export interface LocalSkillScanCommand {
   readonly computerId: string;
   readonly commandId: string;
   readonly scanId: string;
-  readonly runtimeType: LocalRuntimeType;
+  // The skills_scan protocol supports only these three native layouts.
+  readonly runtimeType: Exclude<LocalRuntimeType, "dsh" | "zcode" | "stepcode">;
   readonly expiresAt: string;
   readonly signal?: AbortSignal;
 }
@@ -808,7 +861,15 @@ export const runtimeModelCatalogForComputer = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of [
+    "claude",
+    "codex",
+    "pi",
+    "antigravity",
+    "dsh",
+    "zcode",
+    "stepcode",
+  ] as const) {
     const diagnostic = hello.runtime_diagnostics.find(
       ({ type }) => type === runtimeType,
     );
@@ -877,7 +938,15 @@ export const validateRuntimeModelCatalog = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of [
+    "claude",
+    "codex",
+    "pi",
+    "antigravity",
+    "dsh",
+    "zcode",
+    "stepcode",
+  ] as const) {
     const models = catalog[runtimeType];
     const ids = new Set<string>();
     if (!Array.isArray(models) || models.length > 100) {

@@ -37,4 +37,12 @@ var runtimeDetectionPolicies = map[string]runtimeDetectionPolicy{
 	},
 	"pi":          {authenticationProbe: probePiAuthentication, authenticationRefresh: true},
 	"antigravity": {authenticationProbe: probeAntigravityAuthentication, authenticationRefresh: true},
+	// DSH's ACP profile is configured per Computer. Rebuilding its catalog on
+	// every authentication refresh would create a new empty native session, so
+	// readiness is re-established through normal discovery instead.
+	"dsh": {authenticationProbe: probeDSH, authenticationRefresh: false},
+	// Stepcode's catalog comes from a private SDK process. Normal discovery
+	// re-establishes it without creating a user session on every refresh.
+	"zcode":    {authenticationProbe: probeZCode, authenticationRefresh: false},
+	"stepcode": {authenticationProbe: probeStepcode, authenticationRefresh: false},
 }

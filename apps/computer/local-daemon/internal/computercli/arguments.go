@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var runtimeTypes = []string{"codex", "claude", "pi", "antigravity"}
+var runtimeTypes = []string{"codex", "claude", "pi", "antigravity", "dsh", "zcode", "stepcode"}
 
 // command is one parsed command line.
 type command struct {
@@ -183,7 +183,7 @@ func parseArguments(rawArgs []string, options parseOptions) (command, error) {
 			}
 			runtime, ok := runtimeAliases[runtimeName]
 			if !ok {
-				return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, or pi.", runtimeName))
+				return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, pi, antigravity, dsh, zcode, or stepcode.", runtimeName))
 			}
 			parsed.runtime = runtime
 		}
@@ -194,11 +194,11 @@ func parseArguments(rawArgs []string, options parseOptions) (command, error) {
 			return command{}, err
 		}
 		if len(args) != 1 {
-			return command{}, newError(categoryUsage, "runtime login requires one runtime: codex, claude, pi, or antigravity")
+			return command{}, newError(categoryUsage, "runtime login requires one runtime: codex, claude, pi, antigravity, dsh, zcode, or stepcode")
 		}
 		runtime, ok := runtimeAliases[args[0]]
 		if !ok {
-			return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, pi, or antigravity.", args[0]))
+			return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, pi, antigravity, dsh, zcode, or stepcode.", args[0]))
 		}
 		parsed.name, parsed.runtime = "runtime-login", runtime
 		return parsed, nil
@@ -274,7 +274,7 @@ func parseArguments(rawArgs []string, options parseOptions) (command, error) {
 	return command{}, unknown()
 }
 
-var runtimeAliases = map[string]string{"codex": "codex", "claude": "claude", "claude-code": "claude", "pi": "pi", "antigravity": "antigravity", "agy": "antigravity"}
+var runtimeAliases = map[string]string{"codex": "codex", "claude": "claude", "claude-code": "claude", "pi": "pi", "antigravity": "antigravity", "agy": "antigravity", "dsh": "dsh", "deepseek-harness": "dsh", "zcode": "zcode", "stepcode": "stepcode", "step-code": "stepcode"}
 
 func parseLogin(args []string, configPath string, options parseOptions) (command, error) {
 	parsed := command{name: "login", configPath: configPath}
@@ -400,7 +400,7 @@ func removeEnabledRuntimes(args *[]string) ([]string, error) {
 		return nil, nil
 	}
 	if !validRuntimeSelection(types) {
-		return nil, newError(categoryUsage, "--enabled-runtime requires unique codex, claude or pi values")
+		return nil, newError(categoryUsage, "--enabled-runtime requires unique supported Runtime values")
 	}
 	return types, nil
 }

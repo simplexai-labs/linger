@@ -379,6 +379,61 @@ describe("Runtime model call", () => {
     expect(none.invokeModel.mock.calls[0]![1].runtimeType).toBe("antigravity");
   });
 
+  it("dispatches a DSH background call through DSH without falling back", async () => {
+    const dsh: ModelPlacement = {
+      ...alice,
+      runtimeType: "dsh",
+      model: '["stepfun","step-5"]',
+    };
+    const own = setup({
+      placements: [dsh],
+      ready: () => true,
+      runtimeModels: () => [
+        {
+          id: '["stepfun","step-5"]',
+          runtimeModel: '["stepfun","step-5"]',
+          contextWindow: 1_024_000,
+        },
+      ],
+    });
+    await own.modelCall.call({ ...ask, owner: alice, input: "x" });
+    expect(own.invokeModel.mock.calls[0]![1]).toMatchObject({
+      runtimeType: "dsh",
+      model: '["stepfun","step-5"]',
+    });
+    expect(own.invokeModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a ZCode background call explicitly without falling back or dispatching", async () => {
+    const zcode: ModelPlacement = { ...alice, runtimeType: "zcode" };
+    const none = setup({ placements: [zcode], ready: () => false });
+    await expect(
+      none.modelCall.call({ ...ask, owner: alice, input: "x" }),
+    ).rejects.toMatchObject({
+      kind: "runtime_unavailable",
+      message: expect.stringContaining(
+        "does not support background model calls",
+      ),
+    });
+    expect(none.invokeModel).not.toHaveBeenCalled();
+    expect(none.acquireModelCall).not.toHaveBeenCalled();
+  });
+
+  it("rejects a Stepcode background call explicitly without falling back or dispatching", async () => {
+    const stepcode: ModelPlacement = { ...alice, runtimeType: "stepcode" };
+    const none = setup({ placements: [stepcode], ready: () => false });
+    await expect(
+      none.modelCall.call({ ...ask, owner: alice, input: "x" }),
+    ).rejects.toMatchObject({
+      kind: "runtime_unavailable",
+      message: expect.stringContaining(
+        "does not support background model calls",
+      ),
+    });
+    expect(none.invokeModel).not.toHaveBeenCalled();
+    expect(none.acquireModelCall).not.toHaveBeenCalled();
+  });
+
   it("caches an owner's placement for 30 seconds and drops it when the Computer is offline", async () => {
     const { modelCall, placements, advance } = setup({
       placements: [alice],

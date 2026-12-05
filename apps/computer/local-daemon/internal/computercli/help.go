@@ -5,7 +5,10 @@ import "strings"
 const runtimePathOptions = `  --codex-path <path>          Use this Codex executable
   --claude-path <path>         Use this Claude Code executable
   --pi-path <path>             Use this Pi executable
-  --antigravity-path <path>    Use this Antigravity (agy) executable`
+  --antigravity-path <path>    Use this Antigravity (agy) executable
+  --dsh-path <path>            Use this DeepSeek Harness executable
+  --zcode-path <path>          Use this ZCode executable
+  --stepcode-path <path>       Use this Stepcode executable`
 
 const configOption = `  --config <path>              Use another Computer config file`
 
@@ -98,15 +101,15 @@ Options:
   linger-computer daemon service stop <name>
 `,
 	"runtime": `Usage:
-  linger-computer runtime check [codex|claude|pi|antigravity] [options]
-  linger-computer runtime login <codex|claude|pi|antigravity> [options]
+  linger-computer runtime check [codex|claude|pi|antigravity|dsh|zcode|stepcode] [options]
+  linger-computer runtime login <codex|claude|pi|antigravity|dsh|zcode|stepcode> [options]
 
 Commands:
-  check                        Check Codex, Claude Code, Pi, and Antigravity on this computer
+  check                        Check Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, ZCode, and Stepcode on this computer
   login                        Open one of them here so you can sign in to it
 `,
 	"runtime login": `Usage:
-  linger-computer runtime login <codex|claude|pi|antigravity> [options]
+  linger-computer runtime login <codex|claude|pi|antigravity|dsh|zcode|stepcode> [options]
 
 Open a runtime on this terminal so you can sign in to it, for example enter
 /login in Pi. The runtime starts the way the daemon starts it: its native entry
@@ -116,7 +119,7 @@ Node on your PATH. When the runtime exits, this command checks it again.
 Options:
 ` + runtimePathOptions + "\n" + configOption + "\n",
 	"runtime check": `Usage:
-  linger-computer runtime check [codex|claude|pi|antigravity] [options]
+  linger-computer runtime check [codex|claude|pi|antigravity|dsh|zcode|stepcode] [options]
 
 Check whether each runtime is installed, signed in, and compatible.
 Works without login and without a running daemon.
@@ -161,7 +164,7 @@ Commands:
   daemon start|stop|restart    Manage the background daemon
   daemon status                Show the connection and runtime summary
   daemon logs [-f]             Show daemon logs
-  runtime check [name]         Check Codex, Claude Code, Pi, and Antigravity
+  runtime check [name]         Check Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, ZCode, and Stepcode
   runtime login <name>         Open a runtime here to sign in to it
   doctor                       Check installation, connection, and runtimes
   version                      Show the CLI version
