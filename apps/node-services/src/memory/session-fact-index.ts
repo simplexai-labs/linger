@@ -97,6 +97,25 @@ interface PendingWindow {
   readonly item: FactBatchWindow;
 }
 
+/** SQLSTATE of a PostgreSQL error, or the name of another error. */
+const windowErrorCode = (error: unknown): string => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code)
+    ? code
+    : error instanceof Error
+      ? error.name
+      : "unknown";
+};
+
+/**
+ * Whether storing one window failed on that window's own values: a value
+ * PostgreSQL refuses (SQLSTATE class 22), a constraint (class 23), or a date
+ * the client cannot send (a RangeError). Any other error, such as a lost connection, would
+ * fail every window alike and still ends the sync.
+ */
+const isWindowDataError = (error: unknown): boolean =>
+  /^2[23]/u.test(windowErrorCode(error)) || error instanceof RangeError;
+
 const present = (value: string | undefined) =>
   value && !/^n\/?a$/iu.test(value.trim()) ? value.trim() : undefined;
 
@@ -380,7 +399,24 @@ export class SessionFactIndex {
           lastErrorKind = "invalid_output";
           continue;
         }
-        await this.#store(source, item.window, facts);
+        try {
+          await this.#store(source, item.window, facts);
+        } catch (error) {
+          if (!isWindowDataError(error)) throw error;
+          // The window is not recorded as done; the others are still stored.
+          result.failed += 1;
+          lastErrorKind = "unknown";
+          memoryLogger().log("error", "memory.session_fact_store_failed", {
+            error_code: windowErrorCode(error),
+            agent_id: agentId,
+            tenant_id: tenantId,
+            owner_id: ownerActorId,
+            source_id: source.id,
+            window_sha256: item.window.sha256,
+            facts: facts.length,
+          });
+          continue;
+        }
         result.extracted += 1;
         result.facts += facts.length;
       }
