@@ -168,7 +168,7 @@ export async function initializeInstance(
   if (
     options.computerName !== undefined &&
     (!options.computerName.trim() ||
-      options.computerName.length > 120 ||
+      [...options.computerName].length > 120 ||
       /\p{Cc}/u.test(options.computerName))
   )
     throw new Error("Invalid Computer name");
