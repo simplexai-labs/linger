@@ -195,6 +195,7 @@ export interface LocalContextRuntimeGateway
     > {
   readonly readReadyLocalAgentRunnerRevision?: RunnerGateway["readReadyLocalAgentRunnerRevision"];
   readonly localComputerPlatform?: RunnerGateway["localComputerPlatform"];
+  readonly localComputerHasWindowsGitBash?: RunnerGateway["localComputerHasWindowsGitBash"];
   readonly contextViewContent?: ContextViewContent;
   readonly awaitLocalComputerReconnect?: RunnerGateway["awaitLocalComputerReconnect"];
   readonly inspectDetachedLocalHistory?: RunnerContextDebugInspector["inspectDetachedLocalHistory"];
@@ -244,6 +245,12 @@ export function createLocalContextRuntimeBackend(
           request.runtime.placement.computerId,
         ),
         request.runtime.placement.runtimeType,
+        {
+          windowsGitBash:
+            options.gateway.localComputerHasWindowsGitBash?.(
+              request.runtime.placement.computerId,
+            ) === true,
+        },
       );
       return {
         instructionTier,

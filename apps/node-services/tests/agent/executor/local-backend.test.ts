@@ -123,6 +123,7 @@ function backendFixture(
   readRevision: () => number = () => 7,
   credential?: (input: { runnerRevision: number }) => Promise<void>,
   platform?: string,
+  windowsGitBash?: boolean,
 ) {
   const targets: RunnerOperationTarget[] = [];
   const relay = { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() };
@@ -135,6 +136,9 @@ function backendFixture(
       ...(platform === undefined
         ? {}
         : { localComputerPlatform: () => platform }),
+      ...(windowsGitBash === undefined
+        ? {}
+        : { localComputerHasWindowsGitBash: () => windowsGitBash }),
       ...(credential ? { ensureAgentCliCredential: credential } : {}),
       ...(inspectLocalContext ? { inspectLocalContext } : {}),
       async startOperation(target) {
@@ -318,22 +322,45 @@ describe("Local Context Runtime backend", () => {
   );
 
   it.each([
-    ["win32", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
-    ["win32", "codex", { instructionTier: "full", shellDialect: "windows" }],
+    ["win32", "pi", true, { instructionTier: "full" }],
+    ["windows", "pi", true, { instructionTier: "full" }],
+    [
+      "win32",
+      "pi",
+      false,
+      { instructionTier: "full", shellDialect: "windows-pi" },
+    ],
+    [
+      "windows",
+      "pi",
+      undefined,
+      { instructionTier: "full", shellDialect: "windows-pi" },
+    ],
+    [
+      "win32",
+      "codex",
+      true,
+      { instructionTier: "full", shellDialect: "windows" },
+    ],
     [
       "win32",
       "antigravity",
+      false,
       { instructionTier: "full", shellDialect: "windows" },
     ],
-    ["windows", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
-    ["windows", "codex", { instructionTier: "full", shellDialect: "windows" }],
-    ["win32", "claude", { instructionTier: "full" }],
-    ["windows", "claude", { instructionTier: "full" }],
-    ["darwin", "pi", { instructionTier: "full" }],
-    ["linux", "codex", { instructionTier: "full" }],
+    [
+      "windows",
+      "codex",
+      undefined,
+      { instructionTier: "full", shellDialect: "windows" },
+    ],
+    ["win32", "claude", false, { instructionTier: "full" }],
+    ["windows", "claude", undefined, { instructionTier: "full" }],
+    ["darwin", "pi", false, { instructionTier: "full" }],
+    ["linux", "codex", false, { instructionTier: "full" }],
   ] as const)(
-    "returns %s (%s) platform shell dialect from preflight",
-    async (platform, runtimeType, expected) => {
+    "returns %s (%s, windowsGitBash=%s) platform shell dialect from preflight",
+    async (platform, runtimeType, windowsGitBash, expected) => {
       const base = requestFixture();
       const { backend } = backendFixture(
         viewContent(FIRST).content,
@@ -343,6 +370,7 @@ describe("Local Context Runtime backend", () => {
         undefined,
         undefined,
         platform,
+        windowsGitBash,
       );
       expect(
         await backend.preflight?.({

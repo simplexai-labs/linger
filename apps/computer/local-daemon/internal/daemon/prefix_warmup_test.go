@@ -234,7 +234,7 @@ func TestPrefixWarmupRunnerSelectsVariantAndCleansTempDir(t *testing.T) {
 		},
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(serviceCommand, toolGuide, hostGuide, true, true, true)
+	guides := lingercontext.PiDaemonStaticGuides(serviceCommand, toolGuide, hostGuide, true, true, true, false)
 
 	// <= 128K selects compact variants.
 	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
@@ -353,7 +353,7 @@ func TestPrefixWarmupRunnerSelectsMinimalVariantWithCompactFallback(t *testing.T
 		},
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true)
+	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true, false)
 	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "model-16k",
 		PiModel:       "localmodels/model-16k",
