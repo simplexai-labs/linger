@@ -49,6 +49,7 @@ export function desktopEsbuildConfigs({
   diagnosticsUploadUrl = hostedDiagnosticsUploadUrl(
     process.env.LINGER_DIAGNOSTICS_UPLOAD_URL,
   ),
+  imessage = process.env.LINGER_DESKTOP_IMESSAGE === "1",
 }) {
   const common = {
     absWorkingDir: desktopDir,
@@ -63,6 +64,7 @@ export function desktopEsbuildConfigs({
       __SOURCE_DEPENDENCIES__: JSON.stringify(sourceDependencies),
       __BUNDLED_CHANGELOG__: JSON.stringify(bundledChangelog),
       __HOSTED_DIAGNOSTICS_UPLOAD_URL__: JSON.stringify(diagnosticsUploadUrl),
+      __IMESSAGE_ENABLED__: JSON.stringify(imessage),
     },
     logLevel: "warning",
   };

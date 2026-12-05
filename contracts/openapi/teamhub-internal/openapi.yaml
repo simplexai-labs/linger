@@ -1100,6 +1100,202 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+  /internal/v1/channels/bindings:
+    get:
+      operationId: listInternalIMChannelBindings
+      summary: List all enabled IM channel bindings with decrypted credentials for Node Services channel supervision.
+      responses:
+        "200":
+          description: Enabled IM channel bindings.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelBindingList
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/status:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    post:
+      operationId: reportInternalIMChannelStatus
+      summary: Update runtime status, adapter state, cooldown, outbound cursor, or pending card for an IM channel binding.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelStatusReport
+      responses:
+        "204":
+          description: Status recorded.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/inbound:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    post:
+      operationId: ingestInternalIMChannelInbound
+      summary: Ingest one inbound IM message as the bound Human Actor into their Another Me direct Chat or submit a pending question card answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelInboundRequest
+      responses:
+        "200":
+          description: Inbound message handled.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelInboundResponse
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/outbound:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: listInternalIMChannelOutbound
+      summary: Read Another Me direct Chat Room events after a sequence for outbound IM delivery.
+      parameters:
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Room events available for outbound delivery.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelOutboundPage
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/documents/{documentId}:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    get:
+      operationId: downloadInternalIMChannelDocument
+      summary: Download the latest content of a Document visible to the bound Human for outbound IM delivery.
+      responses:
+        "200":
+          description: Document content stream.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "202":
+          description: Native Document export is still rendering; retry shortly.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+      security:
+        - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/attachments:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+    post:
+      operationId: uploadInternalIMChannelAttachment
+      summary: Upload an inbound IM media attachment into the bound Human's isolated Channel Room.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [filename, content]
+              properties:
+                filename:
+                  type: string
+                media_type:
+                  type: string
+                content:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Uploaded attachment token ready to attach to an inbound message.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelAttachmentUploadResponse
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: Attachment exceeds the configured size limit.
+      security:
+        - agentServiceToTeamHubBearer: []
 components:
   securitySchemes:
     agentBearer:

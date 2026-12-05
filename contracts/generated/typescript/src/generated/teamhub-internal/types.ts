@@ -1478,6 +1478,119 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/internal/v1/channels/bindings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List all enabled IM channel bindings with decrypted credentials for Node Services channel supervision. */
+    get: operations["listInternalIMChannelBindings"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/internal/v1/channels/bindings/{bindingId}/status": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Update runtime status, adapter state, cooldown, outbound cursor, or pending card for an IM channel binding. */
+    post: operations["reportInternalIMChannelStatus"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/internal/v1/channels/bindings/{bindingId}/inbound": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Ingest one inbound IM message as the bound Human Actor into their Another Me direct Chat or submit a pending question card answer. */
+    post: operations["ingestInternalIMChannelInbound"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/internal/v1/channels/bindings/{bindingId}/outbound": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Read Another Me direct Chat Room events after a sequence for outbound IM delivery. */
+    get: operations["listInternalIMChannelOutbound"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/internal/v1/channels/bindings/{bindingId}/documents/{documentId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+        documentId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Download the latest content of a Document visible to the bound Human for outbound IM delivery. */
+    get: operations["downloadInternalIMChannelDocument"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/internal/v1/channels/bindings/{bindingId}/attachments": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Upload an inbound IM media attachment into the bound Human's isolated Channel Room. */
+    post: operations["uploadInternalIMChannelAttachment"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2053,6 +2166,17 @@ export interface components {
           document_id: components["schemas"]["Id"];
         };
     AgentRuntimeContextKey: string;
+    /**
+     * @description External messaging channel bridged to this Room.
+     * @enum {string}
+     */
+    RoomChannel:
+      | "imessage"
+      | "wechat"
+      | "whatsapp"
+      | "telegram"
+      | "discord"
+      | "slack";
     AgentRuntimeInt64: string;
     /** @description Trusted identity of the shared Task directory this Context reads or writes. Present for a Room-bound Meta Context (role meta, no task_id) and for an alter_ego Context whose current Task generation is coordinated by a Room-bound Meta Context of the same Agent (role alter_ego, task_id required). The origin Room is that frozen coordinator's Room, never the Task Room. */
     AgentRuntimeSharedTaskScope: {
@@ -2084,6 +2208,7 @@ export interface components {
        * @enum {string}
        */
       room_kind?: "direct" | "collaboration";
+      room_channel?: components["schemas"]["RoomChannel"];
       /** @enum {string} */
       target_residency: "active" | "suspended";
       state_revision: components["schemas"]["AgentRuntimePositiveInt64"];
@@ -4019,6 +4144,132 @@ export interface components {
       agent_id: string;
       context: components["schemas"]["McpContextReference"];
       document_comment_runtime?: components["schemas"]["McpDocumentCommentRuntimeProjection"];
+    };
+    /**
+     * @description Network IM channel provider identifier.
+     * @enum {string}
+     */
+    IMChannelProvider: "wechat" | "whatsapp" | "telegram" | "discord" | "slack";
+    /**
+     * @description Live operational state of one IM channel binding.
+     * @enum {string}
+     */
+    IMChannelRuntimeStatus:
+      | "starting"
+      | "connected"
+      | "cooldown"
+      | "conflict"
+      | "auth_expired"
+      | "disconnected"
+      | "error";
+    InternalIMChannelBinding: {
+      id: components["schemas"]["Id"];
+      tenant_id: components["schemas"]["Id"];
+      account_id: components["schemas"]["Id"];
+      human_actor_id: components["schemas"]["Id"];
+      provider: components["schemas"]["IMChannelProvider"];
+      enabled: boolean;
+      credentials: {
+        [key: string]: unknown;
+      };
+      config: {
+        [key: string]: unknown;
+      };
+      adapter_state: {
+        [key: string]: unknown;
+      };
+      another_me_actor_id?: string;
+      another_me_room_id?: string;
+      outbound_room_id?: string;
+      /** Format: int64 */
+      outbound_room_seq: number;
+      pending_card?: {
+        [key: string]: unknown;
+      };
+      runtime_status: components["schemas"]["IMChannelRuntimeStatus"];
+      runtime_error_code?: string;
+      cooldown_until?: components["schemas"]["Timestamp"];
+    };
+    InternalIMChannelBindingList: {
+      bindings: components["schemas"]["InternalIMChannelBinding"][];
+    };
+    InternalIMChannelStatusReport: {
+      runtime_status?: components["schemas"]["IMChannelRuntimeStatus"];
+      runtime_error_code?: string;
+      clear_error_code?: boolean;
+      cooldown_until?: components["schemas"]["Timestamp"];
+      clear_cooldown?: boolean;
+      adapter_state_patch?: {
+        [key: string]: unknown;
+      };
+      outbound_room_id?: string;
+      /** Format: int64 */
+      outbound_room_seq?: number;
+      pending_card?: {
+        [key: string]: unknown;
+      };
+      clear_pending_card?: boolean;
+      touch_inbound?: boolean;
+      touch_outbound?: boolean;
+    };
+    InternalIMChannelInboundRequest: {
+      external_id: string;
+      sender_external_id: string;
+      text?: string;
+      attachment_upload_ids?: string[];
+      context_message_ids?: components["schemas"]["Id"][];
+      quoted_text?: string;
+      adapter_state_patch?: {
+        [key: string]: unknown;
+      };
+    };
+    InternalIMChannelInboundResponse: {
+      accepted: boolean;
+      /** @enum {string} */
+      kind:
+        | "message"
+        | "decision"
+        | "question_step"
+        | "decision_conflict"
+        | "decision_rejected"
+        | "no_another_me";
+      room_id?: string;
+      message_id?: components["schemas"]["Id"];
+      reply_hint_code?: string;
+      next_prompt?: string;
+    };
+    InternalIMChannelOutboundDocument: {
+      document_id: components["schemas"]["Id"];
+      filename: string;
+      media_type?: string;
+    };
+    InternalIMChannelOutboundEvent: {
+      /** Format: int64 */
+      room_seq: number;
+      /** @enum {string} */
+      event_type: "message_created" | "card_changed";
+      message_id?: string;
+      author_actor_id?: string;
+      author_kind?: string;
+      message_kind?: string;
+      raw_message?: string;
+      card?: {
+        [key: string]: unknown;
+      };
+      documents?: components["schemas"]["InternalIMChannelOutboundDocument"][];
+      has_html_fragment?: boolean;
+    };
+    InternalIMChannelOutboundPage: {
+      room_id: string;
+      another_me_actor_id: string;
+      human_actor_id: string;
+      /** Format: int64 */
+      latest_room_seq: number;
+      has_more: boolean;
+      items: components["schemas"]["InternalIMChannelOutboundEvent"][];
+    };
+    InternalIMChannelAttachmentUploadResponse: {
+      id: string;
     };
     /** @description WebRTC audio statistics the browser observed since its previous audio_stats report, as deltas rather than cumulative totals. Reply fields come from the reply track's inbound-rtp stats and packets_sent from the microphone's outbound-rtp stats; a field is absent when the browser does not report it, a replaced reply or microphone track counts from zero, and a counter that went down (packets_lost after late packets) reports 0. No audio or text. */
     VoiceLiveAudioStats: {
@@ -6627,6 +6878,186 @@ export interface operations {
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  listInternalIMChannelBindings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Enabled IM channel bindings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelBindingList"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  reportInternalIMChannelStatus: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InternalIMChannelStatusReport"];
+      };
+    };
+    responses: {
+      /** @description Status recorded. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  ingestInternalIMChannelInbound: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InternalIMChannelInboundRequest"];
+      };
+    };
+    responses: {
+      /** @description Inbound message handled. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelInboundResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  listInternalIMChannelOutbound: {
+    parameters: {
+      query?: {
+        after_seq?: number;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Room events available for outbound delivery. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelOutboundPage"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  downloadInternalIMChannelDocument: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+        documentId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Document content stream. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+        };
+      };
+      /** @description Native Document export is still rendering; retry shortly. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  uploadInternalIMChannelAttachment: {
+    parameters: {
+      query?: never;
+      header: {
+        "Idempotency-Key": string;
+      };
+      path: {
+        bindingId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "multipart/form-data": {
+          filename: string;
+          media_type?: string;
+          /** Format: binary */
+          content: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Uploaded attachment token ready to attach to an inbound message. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelAttachmentUploadResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      /** @description Attachment exceeds the configured size limit. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
     };
   };
 }

@@ -96,6 +96,14 @@ You are a specialist Agent defined by your configured role, working for the Huma
 ${you}`;
 };
 
+const minimalExternalChannelNote = (
+  channel: MetaInstructionsInput["roomChannel"],
+): string => {
+  if (!channel) return "";
+  const label = channel === "imessage" ? "iMessage" : "WeChat";
+  return `External channel (${label}): no HTML chat cards (html_fragment) or reaction-only replies; send plain text, Documents, or files. Question/approval cards work via text; OAuth, API keys, and computer permissions happen in Linger.`;
+};
+
 const currentContext = (input: MetaInstructionsInput): string => {
   const where = `## Current context
 Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep files in ./playground/${input.roomId}/.`;
@@ -103,6 +111,7 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
     input.roomKind === "direct"
       ? `In a direct chat, keep continuity and match emotion only as far as supported.`
       : `In a Room, speak only when adding an answer, correction, decision, or next step; silence is often right.`;
+  const channelNote = minimalExternalChannelNote(input.roomChannel);
   const connectable =
     input.connectableAppKeys.length > 0
       ? ` Connectable apps: ${input.connectableAppKeys.join(", ")} (run teamhub apps connect <app-key> for an auth card instead of asking for credentials or using the browser; read public pages via teamhub web or browser${input.connectableAppKeys.includes("feishu_mail") ? "; use teamhub feishu-mail, never lark-cli mail directly" : ""}).`
@@ -116,7 +125,9 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, apps, sources].filter(Boolean).join("\n\n");
+  return [where, register, channelNote, apps, sources]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 const collaboration = (

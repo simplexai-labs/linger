@@ -3,7 +3,7 @@
 ## Boundary
 
 - This app is one deployable Node process that hosts roles. The roles are `memory`, `llm-wiki`, `agent` (the Agent Service),
-  `document`, and `voice`.
+  `document`, `voice`, and `channels`.
 - `agent`, `memory`, and `llm-wiki` share one HTTP listener
   (`src/http-host.ts`, `NODE_SERVICES_HTTP_ADDRESS` as `host:port`,
   default `127.0.0.1:4319`; `DOCUMENT_RUNTIME_HTTP_ADDRESS`, default
@@ -31,17 +31,34 @@
   and must not install process globals.
 - `NODE_SERVICES_ROLES` selects roles as a comma-separated list. An unset or
   empty value starts every role; an unknown role fails startup. Selected roles
-  always start in the order `memory`, `llm-wiki`, `agent`, `voice`, `document`,
-  except that when `document` is selected, its worker thread launches eagerly
-  alongside the earlier roles and is awaited in its normal `document` slot (and
-  cleanly stopped if an earlier role fails or startup aborts), preserving the
-  exact `running` order so shutdown starts media draining immediately while
-  other roles stop in reverse (`document` first). Passing `--wait-teamhub` to
-  `src/main.ts` (as `scripts/dev-supervisor.ts --compiled` does so `dist/main.js`
-  boots immediately alongside TeamHub instead of blocking before spawn) waits
-  for TeamHub's `/healthz` (`src/teamhub-health.ts`) once, just before the first
-  TeamHub-dependent role (`agent` or `voice`), while `memory`, `llm-wiki`, and
-  the eager `document` worker start in parallel with TeamHub.
+  always start in the order `memory`, `llm-wiki`, `agent`, `voice`, `channels`,
+  `document`, except that when `document` is selected, its worker thread
+  launches eagerly alongside the earlier roles and is awaited in its normal
+  `document` slot (and cleanly stopped if an earlier role fails or startup
+  aborts), preserving the exact `running` order so shutdown starts media
+  draining immediately while other roles stop in reverse (`document` first).
+  Passing `--wait-teamhub` to `src/main.ts` (as `scripts/dev-supervisor.ts
+--compiled` does so `dist/main.js` boots immediately alongside TeamHub
+  instead of blocking before spawn) waits for TeamHub's `/healthz`
+  (`src/teamhub-health.ts`) once, just before the first TeamHub-dependent role
+  (`agent`, `voice`, or `channels`), while `memory`, `llm-wiki`, and the eager
+  `document` worker start in parallel with TeamHub.
+- The `channels` role mounts `/v1/channels` on the shared HTTP listener and
+  supervises network IM protocol adapters (starting with WeChat ClawBot over
+  iLink v2.4.10 long-polling and AES-128-ECB CDN media). It holds no local state on disk: credentials,
+  adapter cursors, outbound Room watermarks, and pending question/approval cards live in
+  TeamHub (`im_channel_bindings`) and are read over `teamhub-internal` on
+  startup, `POST /v1/channels:reconcile`, and periodic fallback polls. It bridges
+  multi-question (with free-text Other) and approval cards, uploads inbound IM
+  attachments, resolves WeChat quoted replies (`ref_msg` inline text/media,
+  `svr_id` via a bounded `quote_cache` in `adapter_state`, and `partial_text`
+  selections) into native TeamHub Room `context_message_ids` (matching recent
+  Room history via `quoted_text` when an ID mapping is absent), and delivers
+  outbound attachments and Documents (preserving Markdown Documents as
+  `<title>.md`). Meta contexts for channel Rooms also carry
+  `room_channel` from TeamHub so the Agent avoids interactive HTML chat cards
+  and reaction-only acknowledgments in external messaging channels without
+  altering normal Rooms.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's
