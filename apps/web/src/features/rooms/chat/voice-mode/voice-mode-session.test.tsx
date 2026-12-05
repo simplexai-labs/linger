@@ -340,4 +340,143 @@ describe("Voice Mode session", () => {
     await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
     expect(api.session?.target.roomId).toBe("room-voice");
   });
+
+  it("exits an active session when the desktop floating window closes even before MiniWindow mounts", async () => {
+    const { openVoicePip, resetVoicePipForTest } = await import("./voice-pip");
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const listeners = new Map<string, Set<() => void>>();
+    const popup = {
+      closed: false,
+      document: frame.contentDocument!,
+      addEventListener: (type: string, listener: () => void) => {
+        let bucket = listeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          listeners.set(type, bucket);
+        }
+        bucket.add(listener);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        listeners.get(type)?.delete(listener);
+      },
+      close: vi.fn(() => {
+        popup.closed = true;
+        for (const listener of [...(listeners.get("pagehide") ?? [])]) {
+          listener();
+        }
+      }),
+    };
+    const previousOpen = Object.getOwnPropertyDescriptor(window, "open");
+    const previousDesktop = Object.getOwnPropertyDescriptor(
+      window,
+      "lingerDesktop",
+    );
+    Object.defineProperty(window, "open", {
+      configurable: true,
+      value: vi.fn(() => {
+        popup.closed = false;
+        return popup as unknown as Window;
+      }),
+    });
+    Object.defineProperty(window, "lingerDesktop", {
+      configurable: true,
+      value: { voiceWindow: { floats: true } },
+    });
+    try {
+      renderSession();
+      await act(() =>
+        api.start(target, prefix, { dictation: true, live: false }, () =>
+          openVoicePip("voice-mode"),
+        ),
+      );
+      await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+      expect(api.session?.entered).toBe(true);
+
+      // VoiceModeMiniWindow is NOT mounted in this tree; closing the floating
+      // window must still exit the session and close the transport.
+      act(() => {
+        popup.close();
+      });
+      await waitFor(() => expect(api.session).toBeUndefined());
+      expect(transport.close).toHaveBeenCalledOnce();
+    } finally {
+      resetVoicePipForTest();
+      frame.remove();
+      if (previousOpen) Object.defineProperty(window, "open", previousOpen);
+      else Reflect.deleteProperty(window, "open");
+      if (previousDesktop)
+        Object.defineProperty(window, "lingerDesktop", previousDesktop);
+      else Reflect.deleteProperty(window, "lingerDesktop");
+    }
+  });
+
+  it("does not start a session when its floating window already closed before opening completes", async () => {
+    const { openVoicePip, resetVoicePipForTest } = await import("./voice-pip");
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const listeners = new Map<string, Set<() => void>>();
+    const popup = {
+      closed: false,
+      document: frame.contentDocument!,
+      addEventListener: (type: string, listener: () => void) => {
+        let bucket = listeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          listeners.set(type, bucket);
+        }
+        bucket.add(listener);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        listeners.get(type)?.delete(listener);
+      },
+      close: vi.fn(() => {
+        popup.closed = true;
+        for (const listener of [...(listeners.get("pagehide") ?? [])]) {
+          listener();
+        }
+      }),
+    };
+    const previousOpen = Object.getOwnPropertyDescriptor(window, "open");
+    const previousDesktop = Object.getOwnPropertyDescriptor(
+      window,
+      "lingerDesktop",
+    );
+    Object.defineProperty(window, "open", {
+      configurable: true,
+      value: vi.fn(() => {
+        popup.closed = false;
+        return popup as unknown as Window;
+      }),
+    });
+    Object.defineProperty(window, "lingerDesktop", {
+      configurable: true,
+      value: { voiceWindow: { floats: true } },
+    });
+    try {
+      renderSession();
+      await act(async () => {
+        await api.start(
+          target,
+          prefix,
+          { dictation: true, live: false },
+          async () => {
+            const opened = await openVoicePip("voice-mode");
+            popup.close();
+            return opened;
+          },
+        );
+      });
+      expect(transport.open).not.toHaveBeenCalled();
+      expect(api.session).toBeUndefined();
+    } finally {
+      resetVoicePipForTest();
+      frame.remove();
+      if (previousOpen) Object.defineProperty(window, "open", previousOpen);
+      else Reflect.deleteProperty(window, "open");
+      if (previousDesktop)
+        Object.defineProperty(window, "lingerDesktop", previousDesktop);
+      else Reflect.deleteProperty(window, "lingerDesktop");
+    }
+  });
 });

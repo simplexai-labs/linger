@@ -105,6 +105,7 @@ export class VoiceModeController {
   };
   private connection?: VoiceModeConnection;
   private microphone?: VoiceModeMicrophone;
+  private openAbort?: AbortController;
   private opening?: Promise<void>;
   private closing?: Promise<void>;
   private automatic = false;
@@ -134,6 +135,7 @@ export class VoiceModeController {
         receive: (event: VoiceModeEvent) => void,
         fail: (error: unknown) => void,
         microphone: (microphone: VoiceModeMicrophone | undefined) => void,
+        signal: AbortSignal,
       ) => Promise<VoiceModeConnection>;
       send: (turn: Turn) => Promise<void>;
       prepareSend?: (turn: Turn) => TurnSend;
@@ -177,6 +179,8 @@ export class VoiceModeController {
       error: undefined,
       errorCode: undefined,
     });
+    const openAbort = new AbortController();
+    this.openAbort = openAbort;
     const operation = (async () => {
       try {
         await this.closing;
@@ -198,19 +202,24 @@ export class VoiceModeController {
                 if (generation === this.generation) this.fail(error);
               });
           },
+          openAbort.signal,
         );
-        this.connection = connection;
+        if (this.openAbort === openAbort) this.openAbort = undefined;
         if (!this.automatic || generation !== this.generation) {
           await connection.close();
-          if (this.connection === connection) this.connection = undefined;
           return;
         }
+        this.connection = connection;
         if (this.muted) await connection.setMuted?.(true);
         this.recoveryAttempts = 0;
         this.publish({ status: "listening" });
         void this.deliver();
       } catch (error) {
-        this.fail(error);
+        if (this.openAbort === openAbort) this.openAbort = undefined;
+        if (generation === this.generation) {
+          this.opening = undefined;
+          this.fail(error);
+        }
       }
     })();
     this.opening = operation;
@@ -238,8 +247,19 @@ export class VoiceModeController {
   pause(): Promise<void> {
     this.automatic = false;
     this.recoveryAttempts = 0;
-    if (this.recoveryTimer !== undefined) clearTimeout(this.recoveryTimer);
-    if (this.closing) return this.closing;
+    if (this.recoveryTimer !== undefined) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+    this.openAbort?.abort();
+    this.openAbort = undefined;
+    if (this.closing) {
+      const inFlight = this.closing;
+      const pendingOpen = this.opening;
+      return pendingOpen
+        ? Promise.allSettled([inFlight, pendingOpen]).then(() => undefined)
+        : inFlight;
+    }
     this.microphone = undefined;
     this.publish({ status: "closing", microphoneActive: false });
     const operation = (async () => {
@@ -399,8 +419,13 @@ export class VoiceModeController {
 
   private fail(error: unknown) {
     const connection = this.connection;
+    const pendingOpen = this.opening;
+    const openAbort = this.openAbort;
     this.connection = undefined;
     this.microphone = undefined;
+    this.openAbort = undefined;
+    this.generation += 1;
+    openAbort?.abort(error);
     if (
       this.automatic &&
       !this.closing &&
@@ -408,8 +433,10 @@ export class VoiceModeController {
       this.recoveryAttempts < 3
     ) {
       this.recoveryAttempts += 1;
-      const operation =
-        connection?.close().catch(() => undefined) ?? Promise.resolve();
+      const operation = Promise.allSettled([
+        connection?.close(),
+        pendingOpen,
+      ]).then(() => undefined);
       this.closing = operation;
       this.publish({
         status: "connecting",
@@ -434,8 +461,11 @@ export class VoiceModeController {
       error: describe(error),
       errorCode: voiceModeErrorCode(error),
     });
-    if (connection && !this.closing) {
-      const operation = connection.close().catch(() => undefined);
+    if ((connection || pendingOpen) && !this.closing) {
+      const operation = Promise.allSettled([
+        connection?.close(),
+        pendingOpen,
+      ]).then(() => undefined);
       this.closing = operation;
       void operation.finally(() => {
         if (this.closing === operation) this.closing = undefined;

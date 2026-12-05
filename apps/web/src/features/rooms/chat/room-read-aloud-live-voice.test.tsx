@@ -800,4 +800,203 @@ describe("RoomChat read-aloud with Live Voice and cross-room Voice Mode", () => 
     // Auto-read pill remains available during transient directoryUnavailable!
     await screen.findByTestId("auto-read-pill");
   });
+
+  it("re-enables Read Aloud and auto-read when Voice Mode enters terminal error or Meeting Recording enters finalizing", async () => {
+    const spoken: string[] = [];
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel: vi.fn(),
+        getVoices: () => [],
+        speak: vi.fn((utterance: { onend?: () => void; text: string }) => {
+          spoken.push(utterance.text);
+          queueMicrotask(() => utterance.onend?.());
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class FakeUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.messagesByRoom.set(roomId, [
+      agentMessage(
+        "msg-seed",
+        "Initial agent message for read-aloud state checks.",
+        "2026-12-01T12:00:00Z",
+      ),
+    ]);
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+      keep_loaded_seconds: 900,
+      language: "auto",
+      silence_timeout_seconds: 0,
+      speech_provider: "auto",
+      tts_auto_read_reply: true,
+      tts_coexist_policy: "yield_to_llm",
+      tts_engine: "system",
+      tts_show_read_button: true,
+      tts_speed: 1,
+      tts_volume: 100,
+      use_gpu: true,
+    }));
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(withoutRealtime(runtime), queryClient);
+    const seedRow = await waitFor(() => {
+      const row = document.querySelector('[data-message-id="msg-seed"]');
+      expect(
+        row?.querySelector('button[aria-label="Read aloud"]'),
+      ).not.toBeNull();
+      return row!;
+    });
+
+    // Active Voice Mode disables manual Read Aloud and suppresses auto-read.
+    act(() => {
+      voiceStore.set(
+        makeLiveSession({
+          live: undefined,
+          state: {
+            flushing: false,
+            microphoneActive: true,
+            sending: false,
+            status: "listening",
+            text: "",
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      const btn = seedRow.querySelector(
+        'button[aria-label="Unavailable during active voice or recording"]',
+      );
+      expect(btn).toBeDisabled();
+    });
+
+    // Terminal Voice Mode error releases audio input even while the error banner stays mounted.
+    act(() => {
+      voiceStore.set(
+        makeLiveSession({
+          closing: false,
+          entered: true,
+          live: undefined,
+          state: {
+            error: "Transcription unavailable",
+            flushing: false,
+            microphoneActive: false,
+            sending: false,
+            status: "error",
+            text: "",
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      const btn = seedRow.querySelector('button[aria-label="Read aloud"]');
+      expect(btn).toBeEnabled();
+    });
+    appendCommittedMessage(
+      queryClient,
+      agentMessage(
+        "msg-after-voice-error",
+        "Auto-read works again after terminal voice error.",
+        "2026-12-01T12:00:10Z",
+      ),
+    );
+    await waitFor(() =>
+      expect(spoken).toEqual([
+        "Auto-read works again after terminal voice error.",
+      ]),
+    );
+
+    // Closing Voice Mode stays disabled until teardown settles.
+    act(() => {
+      voiceStore.set(
+        makeLiveSession({
+          closing: true,
+          entered: false,
+          live: undefined,
+          state: {
+            flushing: false,
+            microphoneActive: false,
+            sending: false,
+            status: "closing",
+            text: "",
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        seedRow.querySelector(
+          'button[aria-label="Unavailable during active voice or recording"]',
+        ),
+      ).toBeDisabled();
+    });
+    act(() => {
+      voiceStore.set(undefined);
+    });
+    await waitFor(() => {
+      expect(
+        seedRow.querySelector('button[aria-label="Read aloud"]'),
+      ).toBeEnabled();
+    });
+
+    // Meeting Recording blocks during starting/recording, but finalizing drains
+    // in the background with the microphone already closed.
+    act(() => {
+      voiceControlStore.set({
+        captureState: {
+          capture: { id: "cap-active" } as TeamHubVoiceCapture,
+          status: "recording",
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        seedRow.querySelector(
+          'button[aria-label="Unavailable during active voice or recording"]',
+        ),
+      ).toBeDisabled();
+    });
+
+    act(() => {
+      voiceControlStore.set({
+        captureState: {
+          capture: { id: "cap-active" } as TeamHubVoiceCapture,
+          status: "finalizing",
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        seedRow.querySelector('button[aria-label="Read aloud"]'),
+      ).toBeEnabled();
+    });
+    appendCommittedMessage(
+      queryClient,
+      agentMessage(
+        "msg-during-finalizing",
+        "Auto-read resumes once recording enters background finalizing.",
+        "2026-12-01T12:00:20Z",
+      ),
+    );
+    await waitFor(() =>
+      expect(spoken).toEqual([
+        "Auto-read works again after terminal voice error.",
+        "Auto-read resumes once recording enters background finalizing.",
+      ]),
+    );
+  });
 });

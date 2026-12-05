@@ -27,7 +27,10 @@ import {
   type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
 import { voiceModeStatusLabel } from "./voice-mode/voice-mode-presentation";
-import { useOptionalVoiceModeSession } from "./voice-mode/voice-mode-session";
+import {
+  useOptionalVoiceModeSession,
+  type VoiceModeSession,
+} from "./voice-mode/voice-mode-session";
 import {
   useOptionalVoiceControl,
   type VoiceCaptureState,
@@ -53,9 +56,16 @@ const POST_CLOSE_LIVE_REPLY_WINDOW_MS = 60_000;
 function isMeetingRecordingActive(
   status: VoiceCaptureState["status"] | undefined,
 ): boolean {
-  return (
-    status === "starting" || status === "recording" || status === "finalizing"
-  );
+  return status === "starting" || status === "recording";
+}
+
+function isVoiceModeAudioInputActive(
+  session: VoiceModeSession | undefined,
+): boolean {
+  if (!session) return false;
+  if (session.closing) return true;
+  if (!session.entered) return false;
+  return session.state.status !== "error" && session.state.status !== "paused";
 }
 
 interface RetainedClosedLiveSession {
@@ -184,9 +194,7 @@ export function useRoomChatConversationState({
     voiceSession.target.roomId === roomId
       ? voiceSession
       : undefined;
-  const voiceSessionActive = Boolean(
-    voiceSession && (voiceSession.entered || voiceSession.closing),
-  );
+  const voiceSessionActive = isVoiceModeAudioInputActive(voiceSession);
   const meetingRecordingActive = isMeetingRecordingActive(
     voiceControl?.captureState.status,
   );

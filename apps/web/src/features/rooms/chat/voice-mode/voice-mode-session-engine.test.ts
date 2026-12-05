@@ -328,4 +328,96 @@ describe("Voice Mode session engine live mode", () => {
     expect(session?.muted).toBe(false);
     engine.dispose();
   });
+
+  it("stops dictation reply watcher after terminal error and resets cleanly across consecutive sessions", async () => {
+    const { QueryClient } = await import("@tanstack/react-query");
+    const { roomMessagesQueryKey } =
+      await import("@/features/rooms/room-queries");
+    const { voiceSettingsQueryKey } =
+      await import("@/features/voice-settings/voice-settings-queries");
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(voiceSettingsQueryKey(target.tenantId), {
+      keep_loaded_seconds: 900,
+      language: "auto",
+      silence_timeout_seconds: 0,
+      speech_provider: "auto",
+      tts_auto_read_reply: true,
+      tts_coexist_policy: "yield_to_llm",
+      tts_engine: "local",
+      tts_show_read_button: true,
+      tts_speed: 1,
+      tts_volume: 100,
+      use_gpu: true,
+    });
+    const messagesKey = roomMessagesQueryKey(target.tenantId, target.roomId);
+    queryClient.setQueryData(messagesKey, {
+      pageParams: [undefined],
+      pages: [{ items: [] }],
+    });
+
+    let session: VoiceModeSession | undefined;
+    const engine = createVoiceModeSessionEngine({
+      bindings: new Map(),
+      deps: () => ({
+        hardware: null,
+        queryClient,
+        runtime: {
+          client: {},
+          composition: { kind: "plain" },
+        } as unknown as TeamHubRuntime,
+      }),
+      publish: (next) => {
+        session = next;
+      },
+      publishLevel: vi.fn(),
+    });
+
+    engine.start(target, prefix, { dictation: true, live: false });
+    await vi.waitFor(() => expect(session?.state.status).toBe("listening"));
+
+    // Terminal failure stops dictation reply playback from watching new replies.
+    dictation.opened!.fail(new Error("Local ASR unavailable"));
+    await vi.waitFor(() => expect(session?.state.status).toBe("error"));
+    queryClient.setQueryData(messagesKey, {
+      pageParams: [undefined],
+      pages: [
+        {
+          items: [
+            {
+              attachments: [],
+              author: {
+                display_name: "Codex",
+                id: "actor-codex",
+                kind: "agent",
+                tenant_id: target.tenantId,
+              },
+              created_at: new Date(Date.now() + 5_000).toISOString(),
+              id: "msg-after-terminal-error",
+              message_kind: "conversation",
+              raw_message: "Reply after error",
+              room_id: target.roomId,
+              segments: [{ content: "Reply after error", type: "text" }],
+              tenant_id: target.tenantId,
+            },
+          ],
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dictation.speakReply).not.toHaveBeenCalled();
+
+    // Dispose mid-closing must clear entered and closing flags so a subsequent
+    // session starts cleanly without lingering closing=true.
+    void engine.exit();
+    expect(session?.closing).toBe(true);
+    engine.dispose();
+
+    engine.start(target, prefix, { dictation: true, live: false });
+    expect(session?.closing).toBe(false);
+    expect(session?.entered).toBe(true);
+    await vi.waitFor(() => expect(session?.state.status).toBe("listening"));
+    await engine.exit();
+    expect(session).toBeUndefined();
+  });
 });

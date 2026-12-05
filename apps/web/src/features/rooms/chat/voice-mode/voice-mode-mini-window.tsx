@@ -247,10 +247,31 @@ function MiniWindow({
   const [floated, setFloated] = useState(false);
   if (pip && !floated) setFloated(true);
   const leavingPip = floated && !pip;
+  const closedByHumanRef = useRef(false);
+  useEffect(() => {
+    if (pip) closedByHumanRef.current = false;
+  }, [pip]);
   useEffect(
-    () => onVoicePipClosedByHuman("voice-mode", () => exitRef.current()),
+    () =>
+      onVoicePipClosedByHuman("voice-mode", () => {
+        closedByHumanRef.current = true;
+        exitRef.current();
+      }),
     [],
   );
+  // Once floated in a desktop window, losing that window without an active
+  // shutdown must exit instead of leaving an invisible session running.
+  useEffect(() => {
+    if (
+      leavingPip &&
+      session.entered &&
+      !session.closing &&
+      !closedByHumanRef.current
+    ) {
+      closedByHumanRef.current = true;
+      exitRef.current();
+    }
+  }, [leavingPip, session.closing, session.entered]);
 
   const state = session.state;
   const muted = session.muted;

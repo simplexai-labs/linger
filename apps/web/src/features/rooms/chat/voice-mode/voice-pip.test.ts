@@ -534,4 +534,18 @@ describe("Voice Mode picture-in-picture window", () => {
       (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
     }
   });
+
+  it("replaces a closed floating window instead of returning the closed instance", async () => {
+    const fake = installFakeDesktopVoiceWindow();
+    const first = await openVoicePip("voice-mode");
+    expect(first).toBe(fake.voiceWindow);
+    expect(fake.open).toHaveBeenCalledTimes(1);
+
+    // Simulate the native window closing without firing DOM pagehide/unload.
+    fake.voiceWindow.closed = true;
+    const second = await openVoicePip("voice-mode");
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    expect(second).toBe(fake.voiceWindow);
+    expect(second?.closed).toBe(false);
+  });
 });

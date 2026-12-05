@@ -239,10 +239,46 @@ export function VoiceModeSessionProvider({
             if (!mounted.current) return;
             closeVoicePip("recording");
           }
-          if (!mounted.current) return;
+          if (!mounted.current || engine.current?.isRunning()) return;
+          let openedWindow: Window | undefined;
+          let windowClosedBeforeStart = false;
           const floated = openWindow?.();
+          if (
+            floated &&
+            typeof floated === "object" &&
+            "then" in floated &&
+            typeof floated.then === "function"
+          ) {
+            void floated.then(
+              (win) => {
+                if (win && typeof win === "object" && "closed" in win) {
+                  openedWindow = win as Window;
+                  if (openedWindow.closed) {
+                    windowClosedBeforeStart = true;
+                    void engine.current?.exit();
+                  }
+                }
+              },
+              () => undefined,
+            );
+          }
           const loaded = await load();
-          if (mounted.current) loaded.start(target, prefix, modes);
+          // Let an already-resolved openWindow promise report its Window so a
+          // floating window closed during startup aborts before opening media.
+          await Promise.resolve();
+          const closedBeforeStart =
+            windowClosedBeforeStart ||
+            Boolean(
+              openedWindow &&
+              (openedWindow.closed || loaded.activeWindow() !== openedWindow),
+            );
+          if (!mounted.current || closedBeforeStart) {
+            if (!loaded.isRunning()) loaded.closeWindow();
+            await floated;
+            return;
+          }
+          const started = loaded.start(target, prefix, modes);
+          if (!started && !loaded.isRunning()) loaded.closeWindow();
           await floated;
         });
       },

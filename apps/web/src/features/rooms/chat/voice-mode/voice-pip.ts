@@ -127,7 +127,8 @@ export async function setVoicePipBounds(
   owner: VoicePipOwner,
   bounds: VoicePipBounds,
 ): Promise<VoicePipBoundsResult> {
-  if (pip?.owner !== owner || !pip.frameless) return { applied: false };
+  if (pip?.owner !== owner || !pip.frameless || pip.window.closed)
+    return { applied: false };
   const setBounds = desktopVoiceWindow()?.setBounds;
   if (typeof setBounds !== "function") return { applied: false };
   try {
@@ -177,7 +178,12 @@ export async function openVoicePip(
 ): Promise<Window | undefined> {
   if (!voicePipSupported()) return undefined;
   // A page gets one such window; the newest owner takes it.
-  if (pip?.owner === owner) return pip.window;
+  if (pip?.owner === owner) {
+    if (!pip.window.closed) return pip.window;
+    const stale = pip;
+    publish(undefined);
+    stale.cleanup();
+  }
   if (pip) closeVoicePip(pip.owner);
   try {
     const frameless = owner === "voice-mode" && voicePipFramelessIsland();
@@ -284,6 +290,11 @@ export function onVoicePipClosedByHuman(
   };
 }
 
+/** Returns the owner's currently open desktop floating window, if any. */
+export function activeVoicePipWindow(owner: VoicePipOwner): Window | undefined {
+  return pip?.owner === owner && !pip.window.closed ? pip.window : undefined;
+}
+
 /** This owner's desktop floating window, when it is open. */
 export function useVoicePip(owner: VoicePipOwner) {
   return useSyncExternalStore(
@@ -291,7 +302,7 @@ export function useVoicePip(owner: VoicePipOwner) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => (pip?.owner === owner ? pip.window : undefined),
+    () => activeVoicePipWindow(owner),
     () => undefined,
   );
 }

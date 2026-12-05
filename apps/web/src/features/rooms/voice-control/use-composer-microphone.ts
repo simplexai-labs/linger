@@ -46,6 +46,7 @@ export function useComposerMicrophone(
         recording()
       )
         throw new Error(translate(composerMessages.microphoneInUse));
+      let acquiredPublisherLease = false;
       if (!refs.publisherLeaseRef.current) {
         const release = await tryAcquireVoicePublisherLease(tenantId);
         if (!release)
@@ -60,10 +61,21 @@ export function useComposerMicrophone(
           throw new Error(translate(composerMessages.microphoneInUse));
         }
         refs.publisherLeaseRef.current = release;
+        acquiredPublisherLease = true;
       }
       refs.composerLeaseRef.current = true;
       setComposerMicrophoneActive(true);
-      await cleanupMedia();
+      try {
+        await cleanupMedia();
+      } catch (error) {
+        refs.composerLeaseRef.current = false;
+        setComposerMicrophoneActive(false);
+        if (acquiredPublisherLease) {
+          refs.publisherLeaseRef.current?.();
+          refs.publisherLeaseRef.current = undefined;
+        }
+        throw error;
+      }
       setListenerStatus("composer_recording");
       let released = false;
       return async () => {
@@ -71,7 +83,11 @@ export function useComposerMicrophone(
         released = true;
         refs.composerLeaseRef.current = false;
         setComposerMicrophoneActive(false);
-        if (refs.bindingRef.current && !refs.manuallyDisabledRef.current)
+        if (
+          options?.resumeListening !== false &&
+          refs.bindingRef.current &&
+          !refs.manuallyDisabledRef.current
+        )
           await enable(true);
         else {
           refs.publisherLeaseRef.current?.();

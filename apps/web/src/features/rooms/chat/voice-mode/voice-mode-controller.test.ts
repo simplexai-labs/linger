@@ -515,4 +515,117 @@ describe("Voice Mode microphone refusal", () => {
     });
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it("aborts an in-flight open and reconnects cleanly when a recoverable error fires during startup", async () => {
+    let firstAborted = false;
+    let triggerFail!: (error: unknown) => void;
+    let firstAttempt = true;
+    const secondConnection = {
+      close: vi.fn(async () => undefined),
+      commit: vi.fn(async () => undefined),
+      setMuted: vi.fn(async () => undefined),
+    };
+    const open = vi.fn(
+      async (
+        _receive: (event: VoiceModeEvent) => void,
+        fail: (error: unknown) => void,
+        _microphone: (
+          mic: { setMuted: (muted: boolean) => Promise<void> } | undefined,
+        ) => void,
+        signal?: AbortSignal,
+      ) => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          triggerFail = fail;
+          return await new Promise<typeof secondConnection>(
+            (_resolve, reject) => {
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  firstAborted = true;
+                  reject(new DOMException("Aborted", "AbortError"));
+                },
+                { once: true },
+              );
+            },
+          );
+        }
+        return secondConnection;
+      },
+    );
+    const controller = new VoiceModeController({
+      open,
+      send: vi.fn(async () => undefined),
+    });
+
+    void controller.start();
+    await tick();
+    expect(open).toHaveBeenCalledTimes(1);
+
+    triggerFail(
+      new VoiceModeDisconnectedError("Lost connection during startup"),
+    );
+    expect(firstAborted).toBe(true);
+    expect(controller.getState().status).toBe("connecting");
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(controller.getState().status).toBe("listening");
+  });
+
+  it("aborts an in-flight open on non-recoverable error and waits for open cleanup on pause", async () => {
+    let firstAborted = false;
+    let finishCleanup!: () => void;
+    let triggerFail!: (error: unknown) => void;
+    const open = vi.fn(
+      async (
+        _receive: (event: VoiceModeEvent) => void,
+        fail: (error: unknown) => void,
+        _microphone: (
+          mic: { setMuted: (muted: boolean) => Promise<void> } | undefined,
+        ) => void,
+        signal?: AbortSignal,
+      ) => {
+        triggerFail = fail;
+        return await new Promise<{
+          close: () => Promise<void>;
+          commit: () => Promise<void>;
+        }>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              firstAborted = true;
+              finishCleanup = () =>
+                reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      },
+    );
+    const controller = new VoiceModeController({
+      open,
+      send: vi.fn(async () => undefined),
+    });
+
+    void controller.start();
+    await tick();
+    triggerFail(new Error("Microphone device failed"));
+    expect(firstAborted).toBe(true);
+    expect(controller.getState()).toMatchObject({
+      status: "error",
+      error: "Microphone device failed",
+      microphoneActive: false,
+    });
+
+    let paused = false;
+    const pausing = controller.pause().then(() => {
+      paused = true;
+    });
+    await tick();
+    expect(paused).toBe(false);
+    finishCleanup();
+    await pausing;
+    expect(paused).toBe(true);
+  });
 });

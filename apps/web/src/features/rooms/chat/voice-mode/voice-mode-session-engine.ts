@@ -36,7 +36,11 @@ import {
   openVoiceLive,
   type VoiceLiveConnection,
 } from "./live/voice-live-transport";
-import { closeVoicePip } from "./voice-pip";
+import {
+  activeVoicePipWindow,
+  closeVoicePip,
+  onVoicePipClosedByHuman,
+} from "./voice-pip";
 import { roomMessageSender } from "../room-message-sender";
 import { translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "./voice-session.messages";
@@ -221,11 +225,17 @@ export function runVoiceModeSession({
       tenantId,
       roomId,
       startedAt,
-      isActive: () =>
-        entered() &&
-        mode === "dictation" &&
-        !soundOff() &&
-        readTtsEnabled(tenantId),
+      isActive: () => {
+        const status = controller.getState().status;
+        return (
+          entered() &&
+          mode === "dictation" &&
+          !soundOff() &&
+          readTtsEnabled(tenantId) &&
+          status !== "error" &&
+          status !== "paused"
+        );
+      },
       onReply: (reply) => {
         if (reply.engine === "system") {
           dictationConnection?.cancelReplySpeech?.("system_reply");
@@ -337,14 +347,15 @@ export function runVoiceModeSession({
     });
   };
   const controller = new VoiceModeController({
-    open: async (receive, fail, microphone) => {
+    open: async (receive, fail, microphone, openSignal) => {
       const abort = new AbortController();
       abortRef.current = abort;
+      const signal = AbortSignal.any([abort.signal, openSignal]);
       if (mode === "live")
         try {
-          return await openLive(receive, fail, microphone, abort.signal);
+          return await openLive(receive, fail, microphone, signal);
         } catch (error) {
-          if (abort.signal.aborted) throw error;
+          if (signal.aborted) throw error;
           // Not available or not ready: continue as dictation at once.
           fallBack();
           if (!modes.dictation) throw error;
@@ -359,7 +370,7 @@ export function runVoiceModeSession({
 
         receive,
         fail,
-        signal: abort.signal,
+        signal,
         level: onLevel,
         onSilenceChange,
         microphone,
@@ -510,6 +521,7 @@ export function createVoiceModeSessionEngine({
   let exitPromise: Promise<void> | undefined;
   let controller: VoiceModeController | undefined;
   let stop: (() => void) | undefined;
+  let stopPipCloseListener: (() => void) | undefined;
   const abortRef: { current: AbortController | undefined } = {
     current: undefined,
   };
@@ -555,13 +567,22 @@ export function createVoiceModeSessionEngine({
   });
 
   const engine = {
+    activeWindow() {
+      return activeVoicePipWindow("voice-mode");
+    },
+    closeWindow() {
+      closeVoicePip("voice-mode");
+    },
+    isRunning() {
+      return Boolean(run);
+    },
     start(
       target: VoiceModeSessionTarget,
       prefix: VoiceTurnPrefix,
       modes: VoiceModeModes = { dictation: true, live: false },
     ) {
       const { hardware, queryClient, runtime } = deps();
-      if (run || !runtime) return;
+      if (run || !runtime) return false;
       const current: Run = {
         prefix,
         // Plain-http origins have no crypto.randomUUID.
@@ -573,6 +594,12 @@ export function createVoiceModeSessionEngine({
       };
       run = current;
       entered = true;
+      closing = false;
+      // Subscribe at engine scope so closing a floating desktop window ends
+      // Voice Mode even before lazy-loaded VoiceModeMiniWindow finishes mounting.
+      stopPipCloseListener ??= onVoicePipClosedByHuman("voice-mode", () => {
+        void engine.exit();
+      });
       muted = false;
       microphoneSilent = false;
       soundOff = false;
@@ -584,29 +611,35 @@ export function createVoiceModeSessionEngine({
       stop = runVoiceModeSession({
         abortRef,
         binding: (roomId) => bindings.get(roomId),
-        entered: () => entered,
+        entered: () => run === current && entered,
         exitByVoice: () => {
-          void engine.exit();
+          if (run === current) void engine.exit();
         },
         hardware: () => deps().hardware ?? hardware,
         modes,
         muted: () => muted,
         onDictationConnection: (next) => {
+          if (run !== current) return;
           dictationConnection = next;
           snapshot();
         },
-        onLevel: publishLevel,
+        onLevel: (next) => {
+          if (run === current) publishLevel(next);
+        },
         onLive: (next) => {
+          if (run !== current) return;
           live = next;
           snapshot();
         },
         onSilenceChange: (silent) => {
+          if (run !== current) return;
           const next = silent && !muted;
           if (next === microphoneSilent) return;
           microphoneSilent = next;
           snapshot();
         },
         onState: (next) => {
+          if (run !== current) return;
           state = next;
           if (!next.microphoneActive && microphoneSilent)
             microphoneSilent = false;
@@ -617,12 +650,13 @@ export function createVoiceModeSessionEngine({
         queryClient,
         runtime,
         setController: (next) => {
-          controller = next;
+          if (run === current) controller = next;
         },
         soundOff: () => soundOff,
         startedAt: current.startedAt,
         target,
       });
+      return true;
     },
     exit({ switchingToMeeting = false } = {}) {
       const current = run;
@@ -645,18 +679,25 @@ export function createVoiceModeSessionEngine({
       // The window always closes: past the ceiling a stuck send or shutdown
       // stops holding it, and unsent words still return to the draft.
       const microphoneClosed = exiting?.pause();
+      let exitCeilingTimer: ReturnType<typeof setTimeout> | undefined;
       const drained = Promise.race([
         Promise.all([
           microphoneClosed,
           switchingToMeeting ? undefined : exiting?.whenDeliverySettles(),
         ]),
-        new Promise<void>((resolve) =>
-          setTimeout(resolve, voiceModeExitCeilingMs),
-        ),
-      ]);
+        new Promise<void>((resolve) => {
+          exitCeilingTimer = setTimeout(resolve, voiceModeExitCeilingMs);
+        }),
+      ]).finally(() => {
+        if (exitCeilingTimer !== undefined) {
+          clearTimeout(exitCeilingTimer);
+          exitCeilingTimer = undefined;
+        }
+      });
       const finished = finishVoiceModeSession({
         before,
-        binding: () => bindings.get(current.target.roomId),
+        binding: () =>
+          run === current ? bindings.get(current.target.roomId) : undefined,
         controller: exiting,
         drained,
         prefix: current.prefix,
@@ -665,6 +706,7 @@ export function createVoiceModeSessionEngine({
       })
         .catch(() => undefined)
         .then(() => {
+          if (run !== current) return;
           stop?.();
           stop = undefined;
           run = undefined;
@@ -678,10 +720,11 @@ export function createVoiceModeSessionEngine({
         });
       // A mode switch must wait for the microphone even if the UI reaches its
       // deadline for preserving the last turn.
-      exitPromise = Promise.all([finished, microphoneClosed]).then(() => {
-        exitPromise = undefined;
+      const pendingExit = Promise.all([finished, microphoneClosed]).then(() => {
+        if (exitPromise === pendingExit) exitPromise = undefined;
       });
-      return exitPromise;
+      exitPromise = pendingExit;
+      return pendingExit;
     },
     /** A composer that mounts mid-session resumes the live presentation. */
     resume(roomId: string, binding: VoiceModeRoomBinding) {
@@ -710,10 +753,19 @@ export function createVoiceModeSessionEngine({
       snapshot();
     },
     dispose() {
+      stopPipCloseListener?.();
+      stopPipCloseListener = undefined;
       closeVoicePip("voice-mode");
       stop?.();
       stop = undefined;
       run = undefined;
+      entered = false;
+      closing = false;
+      exitPromise = undefined;
+      microphoneSilent = false;
+      state = idleState;
+      live = undefined;
+      dictationConnection = undefined;
     },
   };
   return engine;

@@ -66,7 +66,7 @@ export function usePocketDictation({
   useLayoutEffect(() => {
     if (!runtime || !roomId) return;
     const controller = new VoiceModeController({
-      open: (receive, fail, microphone) => {
+      open: (receive, fail, microphone, openSignal) => {
         const abort = new AbortController();
         abortRef.current = abort;
         return openVoiceMode({
@@ -75,7 +75,7 @@ export function usePocketDictation({
           roomId,
           receive,
           fail,
-          signal: abort.signal,
+          signal: AbortSignal.any([abort.signal, openSignal]),
           level: setLevel,
           microphone,
           deviceId: latest.current.hardware?.boundDevice?.deviceId,

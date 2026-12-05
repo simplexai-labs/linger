@@ -41,7 +41,9 @@ const pip = vi.hoisted(() => ({
   open: vi.fn(async () => undefined),
 }));
 vi.mock("./voice-pip", () => ({
+  activeVoicePipWindow: () => undefined,
   closeVoicePip: pip.close,
+  onVoicePipClosedByHuman: () => () => undefined,
   openVoicePip: pip.open,
 }));
 vi.mock("./voice-mode-transport", () => ({

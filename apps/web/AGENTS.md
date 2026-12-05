@@ -270,12 +270,14 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
      linking to Settings › Voice remain available everywhere, while hiding only
      the `Auto-read on` quick-mute pill when the Room cannot receive replies).
      Active Voice Mode sessions (Live Voice and dictation, including cross-room
-     sessions and closing teardown), Meeting Recording, and composer/Pocket
-     Notes mic recording all stop active read-aloud playback, suppress
-     auto-read, and disable manual row read-aloud buttons; unsettled Live Voice
-     replies are retained for the 60-second post-close persistence window so
-     late `settledLiveReplyMessageIds` are skipped without replaying after call
-     teardown. Non-Live Voice Mode (`chat_dictation`) with `tts_engine: "local"`
+     sessions and closing teardown, but excluding terminal `error`/`paused`
+     states once audio input is released), active foreground Meeting Recording
+     (`starting`/`recording`, not background `finalizing` drain), and
+     composer/Pocket Notes mic recording all stop active read-aloud playback,
+     suppress auto-read, and disable manual row read-aloud buttons; unsettled
+     Live Voice replies are retained for the 60-second post-close persistence
+     window so late `settledLiveReplyMessageIds` are skipped without replaying
+     after call teardown. Non-Live Voice Mode (`chat_dictation`) with `tts_engine: "local"`
      speaks replies itself: it subscribes to the runtime's
      `linger-dictation-reply` LiveKit audio track (preserving native WebRTC AEC
      for spoken barge-in), streams newly arriving Agent replies via
@@ -444,7 +446,10 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   after the close keeps a still-running recording and opens its floating
   window again at full size, showing why Stop did not end it. Nothing sizes a
   window right after `window.open`: it has not laid out yet and reports no
-  inner height. Closing a floated Voice Mode window ends the call. Browser visibility or focus changes never decide
+  inner height. Closing a floated Voice Mode window ends the call at the
+  session-engine layer even before lazy-loaded `VoiceModeMiniWindow` mounts,
+  and losing a floated window without a human close event also exits instead of
+  leaving an invisible session active. Browser visibility or focus changes never decide
   whether a window close ends a session.
   Recording moves one portal host between documents so paused state, Ask
   drafts and transcript scroll survive the move. Hide it while processing a
