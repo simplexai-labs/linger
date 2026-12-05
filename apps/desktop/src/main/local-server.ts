@@ -2113,6 +2113,8 @@ export class LocalServerModule implements Module {
           this.#installerScript(),
           "--home",
           this.#options.home,
+          "--instance",
+          LOCAL_INSTANCE,
           "--inspect",
           "--inspect-target",
           targetHome,

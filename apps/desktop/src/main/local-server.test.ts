@@ -2622,6 +2622,8 @@ describe("LocalServerModule", () => {
     expect(inspectArgs(f.home)).toEqual([
       "--home",
       f.home,
+      "--instance",
+      "desktop",
       "--inspect",
       "--inspect-target",
       f.home,
@@ -4592,6 +4594,8 @@ describe("LocalServerModule install location", () => {
       expect(inspectArgs(f.home)).toEqual([
         "--home",
         f.home,
+        "--instance",
+        "desktop",
         "--inspect",
         "--inspect-target",
         picked,
@@ -4624,6 +4628,8 @@ describe("LocalServerModule install location", () => {
           expect(inspectArgs(f.home)).toEqual([
             "--home",
             f.home,
+            "--instance",
+            "desktop",
             "--inspect",
             "--inspect-target",
             picked,

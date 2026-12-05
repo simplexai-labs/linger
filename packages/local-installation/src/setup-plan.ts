@@ -11,7 +11,7 @@ import {
   recommendRuntimeFromDaemon,
   type DaemonRuntimeStatus,
 } from "./daemon-runtime-probe.js";
-import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
+import { DEFAULT_GPU_SHARING, readGpuSharing } from "./setup-selection.js";
 import {
   isLibraryModel,
   listSetupModels,
@@ -167,6 +167,12 @@ export interface SetupReport {
 }
 export interface SetupOptions {
   shareGpu?: boolean;
+  /**
+   * The instance whose saved GPU-sharing consent applies to this inspection.
+   * Without it the inspection plans on GPUs other programs also use, which is
+   * also what an instance with no saved consent gets.
+   */
+  instanceName?: string;
   home?: string;
   targetHome?: string;
   userHome?: string;
@@ -280,6 +286,19 @@ export async function inspectSetup(
     options.home ?? path.join(options.userHome ?? homedir(), ".simplexai"),
   );
   const targetHome = path.resolve(options.targetHome ?? home);
+  // A caller that names an instance gets that instance's saved consent, the
+  // same resolution a plan applies. The inspection stays read-only, so an
+  // instance record that cannot be read falls back to the default instead of
+  // failing the whole check.
+  const shareGpu =
+    options.shareGpu ??
+    (options.instanceName
+      ? await readGpuSharing({
+          name: options.instanceName,
+          home,
+        }).catch(() => undefined)
+      : undefined) ??
+    DEFAULT_GPU_SHARING;
   let failure: string | undefined;
   try {
     const probeEnv = options.env ?? process.env;
@@ -292,7 +311,7 @@ export async function inspectSetup(
       "none",
       "--offline",
       "--defer-services",
-      ...((options.shareGpu ?? DEFAULT_GPU_SHARING) ? ["--share-gpu"] : []),
+      ...(shareGpu ? ["--share-gpu"] : []),
       // Reason messages and the summary in English, as the app shows them.
       "--lang",
       "en",

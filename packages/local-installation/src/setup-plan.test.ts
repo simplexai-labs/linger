@@ -1,5 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { initializeInstance } from "./instance.js";
+import { writeGpuSharing } from "./setup-selection.js";
 import { inspectSetup, type SetupOptions } from "./setup-plan.js";
 import { WINDOWS_PRIVATE_PATH_UNSAFE } from "./windows-private.js";
 
@@ -426,6 +430,88 @@ it("inspects with GPU sharing unless sharing was explicitly declined", async () 
   expect(inspects()[1]).toContain("--share-gpu");
   await inspectWithoutDaemon({ localmodels });
   expect(inspects()[2]).toContain("--share-gpu");
+});
+
+// A desktop that already answered the GPU-sharing question keeps that answer
+// when the check runs again: the plan honours it, so the check must too, or a
+// machine with barely enough free memory never offers local models at all.
+async function consentedHome(name: string, consent?: boolean) {
+  const home = await mkdtemp(path.join(tmpdir(), "setup-consent-"));
+  const instance = await initializeInstance({ name, home });
+  if (consent !== undefined) await writeGpuSharing(instance, consent);
+  return home;
+}
+
+it("plans on the saved GPU-sharing consent of the named instance", async () => {
+  const localmodels = runner();
+  const inspects = () =>
+    localmodels.mock.calls
+      .map((call) => call[1])
+      .filter((args) => args[0] === "setup" && args[1] === "inspect");
+  const name = "desktop";
+  const homes = [
+    await consentedHome(name, false),
+    await consentedHome(name, true),
+    await consentedHome(name),
+  ];
+  try {
+    await inspectWithoutDaemon({
+      home: homes[0],
+      instanceName: name,
+      localmodels,
+    });
+    expect(inspects()[0]).not.toContain("--share-gpu");
+    await inspectWithoutDaemon({
+      home: homes[1],
+      instanceName: name,
+      localmodels,
+    });
+    expect(inspects()[1]).toContain("--share-gpu");
+    // An instance that was never asked still shares, as before this change.
+    await inspectWithoutDaemon({
+      home: homes[2],
+      instanceName: name,
+      localmodels,
+    });
+    expect(inspects()[2]).toContain("--share-gpu");
+    // A caller that answers for itself still wins over the saved consent.
+    await inspectWithoutDaemon({
+      home: homes[0],
+      instanceName: name,
+      localmodels,
+      shareGpu: true,
+    });
+    expect(inspects()[3]).toContain("--share-gpu");
+  } finally {
+    await Promise.all(
+      homes.map((home) => rm(home, { recursive: true, force: true })),
+    );
+  }
+});
+
+it("keeps inspecting when the named instance cannot be read", async () => {
+  const localmodels = runner();
+  const home = await mkdtemp(path.join(tmpdir(), "setup-consent-"));
+  const root = path.join(home, "instances", "desktop");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(root, "instance.json"), "{ not settings", {
+    mode: 0o600,
+  });
+  try {
+    const report = await inspectWithoutDaemon({
+      home,
+      instanceName: "desktop",
+      localmodels,
+    });
+    expect(
+      localmodels.mock.calls
+        .map((call) => call[1])
+        .filter((args) => args[0] === "setup" && args[1] === "inspect")[0],
+    ).toContain("--share-gpu");
+    expect(report.localModels.eligible).toBe(true);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("checks the installation target while keeping tool state in the existing home", async () => {

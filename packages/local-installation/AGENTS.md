@@ -169,6 +169,10 @@ still up, so its graceful shutdown requeues in-flight Agent Runs.
 
 `inspectSetup` keeps tool downloads and state in `home`; `targetHome`, when
 provided, selects the installation paths to inspect independently of that cache.
+`instanceName`, when provided, resolves the check's GPU sharing the way a plan
+does — the caller's `shareGpu`, then that instance's saved consent, then
+`DEFAULT_GPU_SHARING` — and an instance record that cannot be read falls back to
+the default instead of failing the check; without an instance the check shares.
 During setup (`inspectSetup`), runtime preparation (`installNativeRuntime`,
 `prepareRuntime`), and runtime sign-in checks (`inspectRuntime`), CLI Runtime
 discovery, minimum-version verification, and authentication status are owned by

@@ -378,6 +378,7 @@ async function inspect(options: ReturnType<typeof parseInstallerArguments>) {
     report = await inspectSetup({
       home: options.home,
       targetHome: options.inspectTarget,
+      ...(options.instanceName ? { instanceName: options.instanceName } : {}),
       signal: AbortSignal.any([
         controller.signal,
         AbortSignal.timeout(10 * 60_000),
