@@ -4,6 +4,7 @@
  * register what they offer while they are mounted; nothing else is reachable.
  */
 
+import { clipText } from "./voice-text";
 import { voiceWindowSelector } from "./voice-window-selector";
 
 export interface VoiceSearchResult {
@@ -282,7 +283,7 @@ function accessibleName(element: HTMLElement) {
   return clean(name);
 }
 
-const clean = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 120);
+const clean = (text: string) => clipText(text.replace(/\s+/g, " ").trim(), 120);
 
 function elementArea(element: HTMLElement, rect: DOMRect): VoiceElementArea {
   if (element.closest('[role="dialog"], dialog[open]')) return "dialog";
@@ -308,7 +309,9 @@ function labelOf(node: Element) {
       ?.split(/\s+/)
       .map((id) => document.getElementById(id)?.textContent ?? "")
       .join(" ");
-  return label?.replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
+  return label
+    ? clipText(label.replace(/\s+/g, " ").trim(), 60) || undefined
+    : undefined;
 }
 
 function groupLabel(group: Element | null) {
