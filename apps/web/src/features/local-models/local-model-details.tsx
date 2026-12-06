@@ -27,6 +27,7 @@ import {
   usedByAgentNames,
 } from "./local-model-agents";
 import { engineNameCopy } from "./local-model-engine";
+import { LocalModelEngineUpgradeSection } from "./local-model-engine-upgrade";
 import {
   baselineSavingsCopy,
   capabilityCopy,
@@ -303,10 +304,12 @@ export function ModelFacts({
   hasPrimaryAssignAction = false,
   isLocalDesktop = false,
   onAssignAgent,
+  onCancelEngineUpgrade,
   onForceLoad,
   onRecheck,
   onRetryLoad,
   onUpdateDriver,
+  onUpgradeEngine,
   rechecking = false,
   view,
 }: {
@@ -318,10 +321,12 @@ export function ModelFacts({
   hasPrimaryAssignAction?: boolean;
   isLocalDesktop?: boolean;
   onAssignAgent?: (agent: AssignableLocalModelAgent) => void;
+  onCancelEngineUpgrade?: () => void;
   onForceLoad?: () => void;
   onRecheck?: () => void;
   onRetryLoad?: () => void;
   onUpdateDriver?: () => void;
+  onUpgradeEngine?: () => void;
   rechecking?: boolean;
   view: LocalModelsView;
 }) {
@@ -678,6 +683,15 @@ export function ModelFacts({
           ) : null}
         </div>
       ) : null}
+
+      <LocalModelEngineUpgradeSection
+        disabled={disabled}
+        entry={entry}
+        onCancelEngineUpgrade={onCancelEngineUpgrade}
+        onUpdateDriver={onUpdateDriver}
+        onUpgradeEngine={onUpgradeEngine}
+        view={view}
+      />
 
       <ModelStorageFact
         isLocalDesktop={isLocalDesktop}
