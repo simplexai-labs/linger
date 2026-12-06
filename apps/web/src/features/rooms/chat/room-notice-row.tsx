@@ -33,12 +33,15 @@ const linkClass =
  */
 export function RoomNoticeRow({
   currentActorId,
+  directRoom = false,
   entering = false,
   message,
   onOpenDirectChat,
   onOpenProfile,
 }: {
   currentActorId?: string;
+  /** In a Direct Room, a created Agent never joins the Room it is announced in. */
+  directRoom?: boolean;
   entering?: boolean;
   message: TeamHubMessage;
   onOpenDirectChat?: (actorId: string) => void;
@@ -56,6 +59,7 @@ export function RoomNoticeRow({
         <NoticeLine
           author={message.author}
           currentActorId={currentActorId}
+          directRoom={directRoom}
           fallback={message.raw_message}
           notice={notice}
           onOpenDirectChat={onOpenDirectChat}
@@ -74,6 +78,7 @@ const pillClass =
 function NoticeLine({
   author,
   currentActorId,
+  directRoom,
   fallback,
   notice,
   onOpenDirectChat,
@@ -81,6 +86,7 @@ function NoticeLine({
 }: {
   author: TeamHubActorRef;
   currentActorId?: string;
+  directRoom: boolean;
   fallback: string;
   notice: RoomNotice;
   onOpenDirectChat?: (actorId: string) => void;
@@ -119,7 +125,11 @@ function NoticeLine({
         <Pill icon={UserAdd01Icon}>
           {!approver ? (
             <RichMessage
-              message={chatMessages.noticeAgentCreated}
+              message={
+                directRoom
+                  ? chatMessages.noticeAgentCreatedInDirectRoom
+                  : chatMessages.noticeAgentCreated
+              }
               tags={tags}
               values={names}
             />

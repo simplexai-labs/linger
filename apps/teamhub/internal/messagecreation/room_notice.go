@@ -47,8 +47,9 @@ type Notice struct {
 }
 
 // AgentCreated announces an Agent the author created. Without approvedBy it
-// joined this Room; with it, it was created after that Human's approval and
-// joined no Room.
+// joined this Room, except in a Direct Room, which never gains a member: there
+// the Agent gets a Direct Room of its own. With approvedBy, it was created
+// after that Human's approval and joined no Room.
 func AgentCreated(agent store.Actor, approvedBy *store.Actor) Notice {
 	notice := Notice{Type: "agent_created", Agent: noticeRefOf(agent)}
 	if approvedBy != nil {

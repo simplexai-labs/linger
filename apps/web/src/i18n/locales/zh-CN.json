@@ -318,6 +318,7 @@
     "jumpToLatest": "跳到最新消息",
     "roomTimeline": "Room 消息列表",
     "noticeAgentCreated": "<author>{author}</author> 创建了 <agent>{agent}</agent> 并加入了这个 Room",
+    "noticeAgentCreatedInDirectRoom": "<author>{author}</author> 创建了 <agent>{agent}</agent>",
     "noticeAgentCreatedAfterYourApproval": "<author>{author}</author> 在你批准后创建了 <agent>{agent}</agent>",
     "noticeAgentCreatedAfterApproval": "<author>{author}</author> 在 {approver} 批准后创建了 <agent>{agent}</agent>",
     "noticeMemberAdded": "<author>{author}</author> 将 <member>{member}</member> 加入了这个 Room",

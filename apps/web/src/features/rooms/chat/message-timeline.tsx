@@ -119,6 +119,8 @@ interface MessageTimelineProps {
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
+  /** Whether this is a Direct Room, which some Room notices word differently. */
+  directRoom?: boolean;
   documentTitles?: Readonly<Record<string, string>>;
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
   loadingOlder: boolean;
@@ -189,6 +191,7 @@ export function MessageTimeline({
   bottomClearance = "default",
   canLoadOlder,
   currentActorId,
+  directRoom = false,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingOlder,
@@ -365,6 +368,7 @@ export function MessageTimeline({
           }
           actorDisplayNames={actorDisplayNames}
           currentActorId={currentActorId}
+          directRoom={directRoom}
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           message={message}

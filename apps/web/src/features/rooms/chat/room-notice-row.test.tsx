@@ -51,6 +51,7 @@ function renderNotice(
   message: TeamHubMessage,
   options: {
     currentActorId?: string;
+    directRoom?: boolean;
     onOpenDirectChat?: (actorId: string) => void;
     onOpenProfile?: (actorId: string) => void;
   } = {},
@@ -60,6 +61,7 @@ function renderNotice(
     <QueryClientProvider client={new QueryClient()}>
       <RoomNoticeRow
         currentActorId={options.currentActorId}
+        directRoom={options.directRoom}
         message={message}
         onOpenDirectChat={options.onOpenDirectChat}
         onOpenProfile={onOpenProfile}
@@ -81,6 +83,15 @@ describe("RoomNoticeRow", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "View profile" }));
     expect(onOpenProfile).toHaveBeenCalledWith(reviewer.id);
+  });
+
+  it("does not claim a Direct Room gained the Agent it announces", () => {
+    const row = renderNotice(
+      notice(nova, { agent: reviewer, type: "agent_created" }),
+      { directRoom: true },
+    );
+    expect(row).toHaveTextContent("Nova created Release Reviewer");
+    expect(row).not.toHaveTextContent("added it to this Room");
   });
 
   it("names the approver of an Agent created after approval", () => {

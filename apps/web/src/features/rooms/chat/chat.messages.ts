@@ -69,6 +69,9 @@ export const chatMessages = defineMessages("chat", {
   // Room notices.
   noticeAgentCreated:
     "<author>{author}</author> created <agent>{agent}</agent> and added it to this Room",
+  // A Direct Room never gains a third member: the new Agent gets its own Direct Room.
+  noticeAgentCreatedInDirectRoom:
+    "<author>{author}</author> created <agent>{agent}</agent>",
   noticeAgentCreatedAfterYourApproval:
     "<author>{author}</author> created <agent>{agent}</agent> after your approval",
   noticeAgentCreatedAfterApproval:
