@@ -38,6 +38,7 @@ import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
 import { availabilityLabel } from "./agent-availability-text";
 import { AgentStatus, AgentStatusDot } from "./agent-status";
+import { RoomAgentConfiguration } from "./room-agent-configuration";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
 
@@ -200,22 +201,40 @@ export function RoomMembersSection({
                 ) : null}
                 {/* One line per member: the name and its tags; only a
                     non-member role is named. */}
-                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <span className="truncate text-[14px] font-medium leading-[18px]">
-                    {member.actor.display_name}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[14px] font-medium leading-[18px]">
+                      {member.actor.display_name}
+                    </span>
+                    {member.role !== "member" ? (
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                        {role ? t(role) : member.role}
+                      </span>
+                    ) : null}
+                    {member.actor.kind === "agent" ? (
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                        {t(agentInfoMessages.agent)}
+                      </span>
+                    ) : null}
                   </span>
-                  {member.role !== "member" ? (
-                    <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                      {role ? t(role) : member.role}
-                    </span>
-                  ) : null}
-                  {member.actor.kind === "agent" ? (
-                    <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                      {t(agentInfoMessages.agent)}
-                    </span>
+                  {agent ? (
+                    <RoomAgentConfiguration
+                      agent={agent}
+                      client={client}
+                      compact
+                      tenantId={tenantId}
+                    />
                   ) : null}
                 </span>
               </button>
+              {agent && agent.created_by.id === currentActorId ? (
+                <RoomAgentConfiguration
+                  agent={agent}
+                  client={client}
+                  tenantId={tenantId}
+                  variant="button"
+                />
+              ) : null}
               {isOwner && member.actor.id !== currentActorId ? (
                 <Button
                   data-voice-risk="never"

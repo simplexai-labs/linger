@@ -2710,6 +2710,8 @@
     "noCreatedAgents": "暂无创建的 Agent。"
   },
   "roomSettings": {
+    "agentSetup": "Agent 设置",
+    "configureAgent": "配置",
     "loading": "正在加载 Room 设置…",
     "loadFailed": "无法加载 Room 设置。",
     "members": "成员",
