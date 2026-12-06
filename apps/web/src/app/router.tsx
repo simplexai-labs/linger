@@ -78,7 +78,9 @@ export function createAppRoutes(
         const loadRoot = async () => {
           const [sessionResult, tenantsResult] = await Promise.allSettled([
             queryClient.fetchQuery(teamHubSessionQueryOptions(client)),
-            queryClient.fetchQuery(teamHubTenantsQueryOptions(client)),
+            queryClient.fetchQuery(
+              teamHubTenantsQueryOptions(client, { quietAuth: true }),
+            ),
           ]);
 
           // Inspect session before tenants so a 401 always redirects to /login
@@ -192,7 +194,9 @@ export function createAppRoutes(
         const loadConnectComputer = () =>
           Promise.all([
             queryClient.ensureQueryData(teamHubSessionQueryOptions(client)),
-            queryClient.ensureQueryData(teamHubTenantsQueryOptions(client)),
+            queryClient.ensureQueryData(
+              teamHubTenantsQueryOptions(client, { quietAuth: true }),
+            ),
           ]);
         try {
           try {

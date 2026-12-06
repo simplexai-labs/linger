@@ -42,6 +42,7 @@ export type TrayMenuItem =
 export interface TrayMenuState {
   readonly status: StatusSummary;
   readonly preventSleep: boolean;
+  readonly preventSleepPausedOnBattery?: boolean;
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
   readonly computerUseApps?: readonly ComputerUseApp[];
@@ -73,7 +74,10 @@ export const trayMenu = (
   {
     kind: "action",
     action: "toggle-prevent-sleep",
-    label: t(m.preventSleep),
+    label:
+      state.preventSleep && state.preventSleepPausedOnBattery
+        ? t(m.preventSleepPausedOnBattery)
+        : t(m.preventSleep),
     checked: state.preventSleep,
   },
   { kind: "separator" },

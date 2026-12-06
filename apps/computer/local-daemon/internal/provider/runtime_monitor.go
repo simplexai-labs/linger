@@ -427,10 +427,29 @@ func refreshAuthenticationProbe(ctx context.Context, diagnostic RuntimeDiagnosti
 	if diagnostic.Type != "codex" {
 		return probeRuntimeAuthentication(ctx, diagnostic.Type, diagnostic.ExecutablePath, environment, budget, probeOpts)
 	}
+	outcome := probeCodexAuthenticationOnce(ctx, diagnostic, environment, budget, probeOpts)
+	if diagnostic.Status != "ready" || outcome.Status != "authentication_required" {
+		return outcome
+	}
+	// A ready Codex install that briefly reports signed-out (token refresh,
+	// concurrent CLI write) gets one confirmation probe before flapping.
+	timer := time.NewTimer(codexAuthConfirmDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return outcome
+	}
+	return probeCodexAuthenticationOnce(ctx, diagnostic, environment, budget, probeOpts)
+}
+
+var codexAuthConfirmDelay = 250 * time.Millisecond
+
+func probeCodexAuthenticationOnce(ctx context.Context, diagnostic RuntimeDiagnostic, environment map[string]string, budget time.Duration, probeOpts probeOptions) runtimeProbeOutcome {
 	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	// An authentication probe lists no models, so its home needs no cache.
-	prepared, release, err := localworkspace.CodexProbeEnvironment(probe, environment, diagnostic.Version, nil, options.TempBase)
+	prepared, release, err := localworkspace.CodexProbeEnvironment(probe, environment, diagnostic.Version, nil, probeOpts.tempBase)
 	if err != nil {
 		return runtimeProbeOutcome{Status: "error", Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Codex diagnostic home could not be prepared"}
 	}

@@ -2,10 +2,12 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -83,7 +85,30 @@ func invokePiModel(
 	default:
 		result = ModelInvokeResult{Outcome: ModelInvokeCompleted, Text: answer.Output}
 	}
+	if result.Outcome == ModelInvokeCompleted && request.Mode == ModelInvokeStructured {
+		result.Text = stripMarkdownJSONFence(result.Text)
+	}
 	return attachNativeModelInvokeOutcome(result, model, answer.Usage)
+}
+
+func stripMarkdownJSONFence(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "```") {
+		return raw
+	}
+	newline := strings.IndexByte(trimmed, '\n')
+	if newline < 0 {
+		return raw
+	}
+	inner := strings.TrimRight(trimmed[newline+1:], " \t\r\n")
+	if !strings.HasSuffix(inner, "```") {
+		return raw
+	}
+	candidate := strings.TrimSpace(strings.TrimSuffix(inner, "```"))
+	if candidate == "" || !json.Valid([]byte(candidate)) {
+		return raw
+	}
+	return candidate
 }
 
 // classifyPiModelInvokeFailure maps Pi background call errors to sanitized

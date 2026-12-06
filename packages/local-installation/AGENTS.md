@@ -341,7 +341,8 @@ per-home `owned.json` and its `runtime/localmodels/plan.json` names a
 deployment that the shared `owned.json` owns, every call gets that directory as
 `LOCALMODELS_TOOLS_DIR`, and the choice is recorded once in
 `<home>/runtime/localmodels/tools-dir` for the installer and the Daemon to
-follow.
+follow. Legacy `~/.simplexai` directories from older installations are kept
+intact on disk for backward compatibility and are not automatically deleted.
 
 Setup sets the Computer's model source exclusively through
 `linger-computer-daemon model-source apply` (`daemon-model-source.ts`,

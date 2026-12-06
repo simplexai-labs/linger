@@ -2558,6 +2558,7 @@
   "auth": {
     "loginTitle": "登录",
     "loginSubtitle": "欢迎回到 Linger。",
+    "interfaceLanguage": "界面语言",
     "sessionExpired": "登录已过期，请重新登录后继续。",
     "localAccountSignIn": "用这台电脑的账号登录",
     "or": "或",
@@ -3227,6 +3228,7 @@
     "outlookCalendar": "让 Agent 使用你的 Outlook 日历和日程。"
   },
   "teamHubErrors": {
+    "invalidCredentials": "邮箱或密码错误。",
     "unauthenticated": "登录已过期，请重新登录。",
     "rateLimited": "请求过于频繁，请稍后再试。",
     "unavailable": "服务器暂时不可用，请稍后再试。",
