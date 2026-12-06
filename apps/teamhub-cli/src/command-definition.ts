@@ -45,6 +45,8 @@ export interface CommandExecutionContext {
   readonly timing?: CliTiming;
   readonly fetch?: typeof fetch;
   readonly target?: CommandTarget;
+  /** Trusted loopback bridge config path injected by Local Computer Daemon. */
+  readonly webAccessConfigPath?: string;
 }
 
 /**

@@ -108,6 +108,8 @@ describe("teamhub web search", () => {
     [["web", "search"]],
     [["web", "search", "q", "--limit", "21"]],
     [["web", "search", "q", "--backend", "direct"]],
+    [["web", "search", "q", "--backend", "duckduckgo"]],
+    [["web", "search", "q", "--backend", "you"]],
     [["web", "search", "q", "--recency", "hour"]],
   ])("rejects %j before any request", async (args) => {
     const f = await fixture(() => Response.json({}));
@@ -190,12 +192,22 @@ describe("teamhub web open", () => {
         ? page(
             `<!doctype html><html><head><title>Launch  notes</title><style>p{}</style></head><body><nav>Home</nav><main><h1>Launch</h1><p>Read <a href="/b">more</a>.</p><script>x()</script><ul><li>One</li></ul></main><footer>Footer</footer></body></html>`,
           )
-        : Response.json({}, { status: 500 }),
+        : url.endsWith("/api/agent/v1/web/backends/query")
+          ? Response.json({
+              default_open: "direct",
+              allow_provider_open: false,
+              can_save_keys: true,
+              backends: [],
+            })
+          : Response.json({}, { status: 500 }),
     );
     expect(
       await f.run(["web", "open", "https://news.example/a", "--json"]),
     ).toBe(0);
-    expect(f.calls.map((call) => call.url)).toEqual(["https://news.example/a"]);
+    expect(f.calls.map((call) => call.url)).toEqual([
+      "https://news.example/a",
+      "https://teamhub.example/api/agent/v1/web/backends/query",
+    ]);
     expect(JSON.parse(f.output.join(""))).toEqual({
       url: "https://news.example/a",
       title: "Launch notes",
@@ -250,12 +262,18 @@ describe("teamhub web open", () => {
       }),
     );
     expect(
-      await f.run(["web", "open", "https://spa.example/", "--backend", "you"]),
+      await f.run([
+        "web",
+        "open",
+        "https://spa.example/",
+        "--backend",
+        "firecrawl",
+      ]),
     ).toBe(0);
     expect(f.calls).toEqual([
       {
         url: "https://teamhub.example/api/agent/v1/web/open",
-        body: { url: "https://spa.example/", backend: "you" },
+        body: { url: "https://spa.example/", backend: "firecrawl" },
       },
     ]);
     expect(f.output.join("")).toBe(
@@ -263,7 +281,16 @@ describe("teamhub web open", () => {
     );
   });
   it("explains a page this computer cannot read", async () => {
-    const f = await fixture(() => new Response("no", { status: 403 }));
+    const f = await fixture((url) =>
+      url.endsWith("/api/agent/v1/web/backends/query")
+        ? Response.json({
+            default_open: "direct",
+            allow_provider_open: false,
+            can_save_keys: true,
+            backends: [],
+          })
+        : new Response("no", { status: 403 }),
+    );
     expect(await f.run(["web", "open", "https://blocked.example/"])).toBe(1);
     expect(f.errors.join("")).toContain(
       "page_unreadable: The site answered HTTP 403. Try a provider backend with --backend",

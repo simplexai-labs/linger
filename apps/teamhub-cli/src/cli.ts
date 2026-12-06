@@ -5,6 +5,7 @@ import {
   configurationDirectory,
   createLocalPathResolver,
   loadConfig,
+  webAccessConfigPath,
   withScope,
   type TeamHubConfig,
 } from "./config.js";
@@ -360,6 +361,7 @@ export async function runCli(
             fetch: dependencies.fetch,
             timing: dependencies.timing,
             target,
+            webAccessConfigPath: webAccessConfigPath(dependencies.env),
           });
         const endpoint = routes!.routesByToolName[toolName];
         if (!endpoint)
