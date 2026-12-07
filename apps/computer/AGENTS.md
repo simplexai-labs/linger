@@ -247,10 +247,11 @@
   detached Desktop helper keeps staging intact and offers one Retry without
   first reopening the old app. The notice can list known Linger executables
   running from that install but never stops them. After confirmation it
-  revalidates the two directories and checks their filesystem identities before
-  retrying. Cancel or a second rename failure reopens the old version; a
-  continuing failure is reported with a Windows setup suggestion. Nothing
-  else calls either.
+  revalidates both directories and compares their identities plus the identity,
+  size and last write time of both `Linger.exe` files before retrying. Changed
+  files abort the update and show a notice. Cancel or a second rename failure
+  reopens the old version. A continuing failure is reported with a Windows
+  setup suggestion. Nothing else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket

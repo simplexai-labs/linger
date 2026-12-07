@@ -66,6 +66,51 @@ func runningLingerImages(installDir string) []string {
 	return candidates
 }
 
+// retrySnapshot records the installation and staging in that order. Directory
+// identity survives an in-place upgrade, so also record both Linger.exe files.
+type retrySnapshot struct {
+	directories [2]windows.ByHandleFileInformation
+	executables [2]windows.ByHandleFileInformation
+}
+
+func captureRetrySnapshot(installDir, stagedDir string) (retrySnapshot, error) {
+	var snapshot retrySnapshot
+	for i, dir := range [...]string{installDir, stagedDir} {
+		directory, err := statNoReparse(dir)
+		if err != nil {
+			return retrySnapshot{}, err
+		}
+		const pathType = windows.FILE_ATTRIBUTE_DIRECTORY | windows.FILE_ATTRIBUTE_REPARSE_POINT
+		if directory.FileAttributes&pathType != windows.FILE_ATTRIBUTE_DIRECTORY {
+			return retrySnapshot{}, fmt.Errorf("expected a non-reparse directory: %s", dir)
+		}
+
+		exePath := filepath.Join(dir, "Linger.exe")
+		executable, err := statNoReparse(exePath)
+		if err != nil {
+			return retrySnapshot{}, err
+		}
+		if executable.FileAttributes&pathType != 0 {
+			return retrySnapshot{}, fmt.Errorf("expected a non-reparse executable: %s", exePath)
+		}
+		snapshot.directories[i] = directory
+		snapshot.executables[i] = executable
+	}
+	return snapshot, nil
+}
+
+func (before retrySnapshot) matches(after retrySnapshot) bool {
+	for i, directory := range before.directories {
+		exe, nextExe := before.executables[i], after.executables[i]
+		if !sameFileIdentity(directory, after.directories[i]) || !sameFileIdentity(exe, nextExe) ||
+			exe.FileSizeHigh != nextExe.FileSizeHigh || exe.FileSizeLow != nextExe.FileSizeLow ||
+			exe.LastWriteTime != nextExe.LastWriteTime {
+			return false
+		}
+	}
+	return true
+}
+
 func sameFileIdentity(a, b windows.ByHandleFileInformation) bool {
 	return a.VolumeSerialNumber == b.VolumeSerialNumber && a.FileIndexHigh == b.FileIndexHigh && a.FileIndexLow == b.FileIndexLow
 }

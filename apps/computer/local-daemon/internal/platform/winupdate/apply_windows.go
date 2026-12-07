@@ -99,6 +99,9 @@ func ApplyConfigFile(ctx context.Context, configPath string) error {
 	return err
 }
 
+// errRetryFilesChanged marks a stopped retry that the detached helper must report.
+var errRetryFilesChanged = errors.New("installation or staging changed while waiting to retry")
+
 type moveAsideError struct {
 	err             error
 	relaunch        bool
@@ -110,8 +113,15 @@ func (e *moveAsideError) Error() string { return "move existing installation asi
 func (e *moveAsideError) Unwrap() error { return e.err }
 
 func reportMoveAsideFailure(err error, warn func(string)) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if errors.Is(err, errRetryFilesChanged) {
+		warn("Linger did not install this update because the installation or staged files changed while waiting to retry. Reopen Linger and check for updates again.")
+		return
+	}
 	var failure *moveAsideError
-	if !errors.As(err, &failure) || !failure.relaunch || failure.cancelled || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !errors.As(err, &failure) || !failure.relaunch || failure.cancelled {
 		return
 	}
 	message := "Linger could not replace its installation folder. This update was not installed."
@@ -248,29 +258,34 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	err = moveAside()
 	cancelled := false
 	canPrompt := isTransientLockError(err) && validated.relaunch && req.ParentPID > 0 && deps.retryBlockedMove != nil && ctx.Err() == nil
-	var installIdentity, stagedIdentity windows.ByHandleFileInformation
+	var beforePrompt retrySnapshot
 	if canPrompt {
-		var installErr, stagedErr error
-		installIdentity, installErr = statNoReparse(validated.installDir)
-		stagedIdentity, stagedErr = statNoReparse(validated.stagedDir)
-		canPrompt = installErr == nil && stagedErr == nil
+		var snapshotErr error
+		beforePrompt, snapshotErr = captureRetrySnapshot(validated.installDir, validated.stagedDir)
+		canPrompt = snapshotErr == nil
+		if snapshotErr != nil {
+			logger.printf("could not snapshot installation for retry: %v", snapshotErr)
+		}
 	}
 	if canPrompt {
 		logger.printf("first move-aside attempt blocked: %v", err)
 		// Keep the verified staging and do not reopen Desktop while the user
 		// can release a blocker; restarting it would take the files back in use.
 		if deps.retryBlockedMove(validated.installDir) {
-			// A person may leave the prompt open. Recheck both paths and choose
-			// a fresh backup name before moving anything after that pause.
+			// Setup can replace files in place while the prompt is open. Check
+			// the executables as well as the directories before retrying.
 			if _, validationErr := validateRequest(req); validationErr != nil {
 				logger.printf("cancelled move-aside retry: %v", validationErr)
-				return fmt.Errorf("revalidate installation for retry: %w", validationErr)
+				return fmt.Errorf("%w: %w", errRetryFilesChanged, validationErr)
 			}
-			nextInstall, installErr := statNoReparse(validated.installDir)
-			nextStaged, stagedErr := statNoReparse(validated.stagedDir)
-			if installErr != nil || stagedErr != nil || !sameFileIdentity(installIdentity, nextInstall) || !sameFileIdentity(stagedIdentity, nextStaged) {
-				logger.printf("cancelled move-aside retry: installation or staging changed")
-				return errors.New("installation or staging changed while waiting to retry")
+			afterPrompt, snapshotErr := captureRetrySnapshot(validated.installDir, validated.stagedDir)
+			if snapshotErr != nil {
+				logger.printf("cancelled move-aside retry: %v", snapshotErr)
+				return fmt.Errorf("%w: %w", errRetryFilesChanged, snapshotErr)
+			}
+			if !beforePrompt.matches(afterPrompt) {
+				logger.printf("cancelled move-aside retry: %v", errRetryFilesChanged)
+				return errRetryFilesChanged
 			}
 			if nextDir, chooseErr := chooseOldDir(validated.parentDir, deps.nowFn()); chooseErr == nil {
 				oldDir = nextDir

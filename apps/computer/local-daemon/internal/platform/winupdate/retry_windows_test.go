@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,8 +45,39 @@ func TestWinUpdateFixtureHoldImage(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestRetrySnapshotMatchesExecutableIdentityAndMetadata(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	before, err := captureRetrySnapshot(installDir, stagedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := captureRetrySnapshot(installDir, stagedDir)
+	if err != nil || !before.matches(same) {
+		t.Fatalf("expected unchanged paths to match: %v", err)
+	}
+
+	// Keep the directories fixed while varying one executable property at a time.
+	for _, tc := range []struct {
+		name   string
+		change func(*retrySnapshot)
+	}{
+		{"installed executable identity", func(s *retrySnapshot) { s.executables[0].FileIndexLow++ }},
+		{"staged executable identity", func(s *retrySnapshot) { s.executables[1].FileIndexLow++ }},
+		{"staged executable size", func(s *retrySnapshot) { s.executables[1].FileSizeLow++ }},
+		{"staged executable write time", func(s *retrySnapshot) { s.executables[1].LastWriteTime.LowDateTime++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := before
+			tc.change(&after)
+			if before.matches(after) {
+				t.Fatal("expected the retry snapshot to detect the executable change")
+			}
+		})
+	}
+}
+
 func TestRetryAfterInstalledDaemonExits(t *testing.T) {
-	for _, mode := range []string{"image only", "legacy apply", "cancel", "retry", "staging changed"} {
+	for _, mode := range []string{"image only", "legacy apply", "cancel", "retry", "still blocked", "staging changed", "staging missing"} {
 		t.Run(mode, func(t *testing.T) {
 			parent, installDir, _, stagedDir := setupDirs(t, true)
 			root := filepath.Dir(parent)
@@ -107,6 +139,17 @@ func TestRetryAfterInstalledDaemonExits(t *testing.T) {
 			deps.rename1Timeout = 80 * time.Millisecond
 			deps.retryInterval = 10 * time.Millisecond
 			var prompts, reopenOld int
+			backupTargets := map[string]bool{}
+			if mode == "still blocked" {
+				backupTime := time.UnixMilli(100)
+				deps.nowFn = func() time.Time { return backupTime }
+				deps.renameFn = func(from, to string) error {
+					backupTargets[to] = true
+					// Distinct times let the test check that Retry chooses a fresh backup name.
+					backupTime = backupTime.Add(time.Millisecond)
+					return os.Rename(from, to)
+				}
+			}
 			if mode != "retry" && mode != "image only" {
 				deps.relaunchFn = func(_, _ string) error { reopenOld++; return nil }
 			}
@@ -124,13 +167,18 @@ func TestRetryAfterInstalledDaemonExits(t *testing.T) {
 					if mode == "cancel" {
 						return false
 					}
+					if mode == "still blocked" {
+						return true
+					}
 					if err := release(); err != nil {
 						t.Fatal(err)
 					}
-					if mode == "staging changed" {
+					if mode == "staging changed" || mode == "staging missing" {
 						if err := os.Rename(stagedDir, stagedDir+"-previous"); err != nil {
 							t.Fatal(err)
 						}
+					}
+					if mode == "staging changed" {
 						if err := os.Mkdir(stagedDir, 0o755); err != nil {
 							t.Fatal(err)
 						}
@@ -159,8 +207,8 @@ func TestRetryAfterInstalledDaemonExits(t *testing.T) {
 				t.Fatalf("update config not removed: %v", statErr)
 			}
 			if mode != "retry" && mode != "image only" {
-				if mode == "staging changed" {
-					if err == nil || !strings.Contains(err.Error(), "staging changed") || reopenOld != 0 {
+				if mode == "staging changed" || mode == "staging missing" {
+					if !errors.Is(err, errRetryFilesChanged) || reopenOld != 0 {
 						t.Fatalf("expected no swap or relaunch after staging changed, got %v, reopen=%d", err, reopenOld)
 					}
 				} else if !isTransientLockError(err) || reopenOld != 1 {
@@ -193,7 +241,26 @@ func TestRetryAfterInstalledDaemonExits(t *testing.T) {
 					t.Fatalf("previous installation not retained: %q (%v)", got, err)
 				}
 			}
-			if want := map[string]int{"cancel": 1, "retry": 1, "staging changed": 1}[mode]; prompts != want {
+			var warnings []string
+			reportMoveAsideFailure(err, func(message string) { warnings = append(warnings, message) })
+			switch mode {
+			case "cancel":
+				if len(warnings) != 0 {
+					t.Fatalf("Cancel should stay silent, got %q", warnings)
+				}
+			case "still blocked":
+				if len(backupTargets) != 2 {
+					t.Fatalf("expected one fresh backup path for Retry, got %v", backupTargets)
+				}
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "The previous version is reopening.") {
+					t.Fatalf("expected a warning after the second blocked rename, got %q", warnings)
+				}
+			case "staging changed", "staging missing":
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "installation or staged files changed") {
+					t.Fatalf("expected a warning after aborting a stale retry, got %q", warnings)
+				}
+			}
+			if want := map[string]int{"cancel": 1, "retry": 1, "still blocked": 1, "staging changed": 1, "staging missing": 1}[mode]; prompts != want {
 				t.Fatalf("prompted %d times; want %d", prompts, want)
 			}
 			if b, readErr := os.ReadFile(data); readErr != nil || string(b) != "existing user data" {

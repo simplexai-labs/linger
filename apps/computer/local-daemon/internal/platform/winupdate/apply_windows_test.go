@@ -367,6 +367,7 @@ func TestReportMoveAsideFailureOnlyForInteractiveMoveAsideErrors(t *testing.T) {
 		windows.ERROR_ACCESS_DENIED,
 		&moveAsideError{err: windows.ERROR_ACCESS_DENIED},
 		&moveAsideError{err: context.Canceled, relaunch: true},
+		&moveAsideError{err: windows.ERROR_ACCESS_DENIED, relaunch: true, cancelled: true},
 	} {
 		reportMoveAsideFailure(err, func(message string) { t.Fatalf("unexpected notice for %v: %s", err, message) })
 	}
