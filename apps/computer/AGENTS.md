@@ -342,6 +342,36 @@
   and is deterministically regenerated via
   `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
 
+- `internal/linger/webaccess` owns the local anonymous web-access engine and
+  authenticated loopback bridge (`127.0.0.1:0`, bearer token persisted in
+  `0600` `<StateDirectory>/runtime/web-access.json` and forwarded to Agent
+  Runtime environments as `LINGER_WEB_ACCESS_CONFIG`, with
+  `LINGER_WEB_ACCESS_CONFIG/p` in `WSLENV` on Windows):
+  - **CH2 (`anonymous_headless`)**: lazily starts one system Chrome/Edge/Chromium
+    in `--headless=new --incognito` on a throwaway Snap-safe profile deleted on
+    idle exit or shutdown, serves per-request isolated CDP BrowserContexts
+    bounded by a concurrency semaphore and 15 s timeout, blocks every intranet,
+    loopback, link-local, ULA, and cloud-IMDS host or redirect via CDP
+    `Fetch.enable`, and searches Google (5 s reachability timeout) with Bing
+    fallback.
+  - **CH3 (`anonymous_window`)**: opens a single throwaway zero-CDP real
+    desktop browser window (never passing `--remote-debugging-port` or
+    `--remote-debugging-pipe`), preflights public redirects before launch,
+    reads rendered page/SERP signals through the OS accessibility tree, deletes
+    its temporary profile on exit, and fails closed with `desktop_unavailable`
+    when no unlocked desktop session exists.
+  - **CH4 logged-in zero-CDP window (`POST /v1/web/login-open`,
+    `logged_in_window`)**: re-verifies the active `(Human, Agent, eTLD+1)`
+    grant directly with TeamHub via the Daemon's trusted `clicredential.Store`
+    (never trusting caller-supplied TeamHub URLs and verifying the caller's
+    Agent token in constant time), enforces centralized per-site limits
+    (`SiteBudgetConfig`: 50 pages/task, 300 pages/day persisted in `0600`
+    `<StateDirectory>/runtime/web-site-budgets.json`), serializes reads on the
+    persistent zero-CDP `agent-chrome` profile with calm human pacing, NEVER
+    passes CDP flags (`--remote-debugging-port`/`--remote-debugging-pipe`), and
+    NEVER falls back to CDP when the page requires sign-in, captcha, or is
+    unreadable.
+
 ## Release Versioning
 
 - A deployment ships the Computer built from its own commit inside the

@@ -47,6 +47,14 @@ export interface CommandExecutionContext {
   readonly target?: CommandTarget;
   /** Trusted loopback bridge config path injected by Local Computer Daemon. */
   readonly webAccessConfigPath?: string;
+  /** Agent identity and token from TeamHubConfig, for loopback CH4 L5 checks. */
+  readonly agentIdentity?: {
+    readonly tenantId: string;
+    readonly agentId: string;
+  };
+  readonly agentToken?: string;
+  readonly runId?: string;
+  readonly taskId?: string;
 }
 
 /**

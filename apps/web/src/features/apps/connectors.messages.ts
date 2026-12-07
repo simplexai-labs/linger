@@ -207,6 +207,14 @@ export const connectorMessages = defineMessages("connectors", {
     "Allow search providers to read unreadable public pages",
   allowProviderOpenDescription:
     "Off by default. When on, public pages your computer cannot read directly may be sent to a connected provider (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent.",
+  authorizedSitesHeading: "Authorized signed-in sites",
+  authorizedSitesDescription:
+    "Sites you allowed an Agent to read using your signed-in local browser. Revoking immediately stops further reads.",
+  authorizedSitesEmpty: "No signed-in sites authorized yet.",
+  authorizedSiteScopeAlways: "Always",
+  authorizedSiteScopeOnce: "1 hour",
+  revokeSiteAuthorization: "Revoke",
+  revokeSiteAuthorizationFor: "Revoke {site} for {agent}",
   usageAfterFirstSearch: "Usage shows after the first search",
   usageUnavailable: "Usage unavailable right now",
   // {amount} is a number or "remaining / limit", such as "40 / 1,000".

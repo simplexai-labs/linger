@@ -7,7 +7,10 @@ import { assertPositionals, option, values } from "./command-input.js";
 import { displayText } from "./display-text.js";
 import { CliError } from "./errors.js";
 import { teamHubData } from "./http-client.js";
-import { loadDaemonWebBridge } from "./web-daemon-client.js";
+import {
+  loadDaemonWebBridge,
+  type DaemonWebBridge,
+} from "./web-daemon-client.js";
 import { isIntranetURL } from "./web-signals.js";
 
 type Json = Record<string, unknown>;
@@ -247,13 +250,191 @@ async function queryOptionalProviderOpenBackend(
   }
 }
 
-function loginRequiredError(finalUrl: string): CliError {
-  return new CliError(
+async function openLoggedInPage(
+  finalUrl: string,
+  context: CommandExecutionContext,
+  existingBridge?: DaemonWebBridge,
+): Promise<Json> {
+  // L1 -> L2: Check TeamHub site authorization; if missing, TeamHub posts a
+  // blocking web_site_auth card and returns 409 login_site_requested.
+  let checkResp: {
+    site_domain?: string;
+    tenant_id?: string;
+    agent_id?: string;
+  };
+  try {
+    checkResp = await teamHubData(
+      context.client.api.POST("/api/agent/v1/web/site-authorizations/check", {
+        body: { url: finalUrl, request_if_missing: true },
+      }),
+    );
+  } catch (error) {
+    if (error instanceof CliError && error.code === "login_site_requested") {
+      const domain =
+        typeof error.details.site_domain === "string" &&
+        error.details.site_domain
+          ? error.details.site_domain
+          : "this site";
+      throw new CliError(
+        "login_site_requested",
+        `This page requires sign-in on ${line(domain)}. A card asking the user to authorize signed-in local browser access for ${line(domain)} is in the chat. End your turn and wait for the decision; if approved, run teamhub web open again.`,
+        error.details,
+      );
+    }
+    throw new CliError(
+      "authorization_required",
+      `This page (${line(finalUrl)}) requires sign-in. Tell the user sign-in is required; never send a private or signed-in page to a third-party web extractor.`,
+      {
+        reason: "login_required",
+        next: ["report_blocker"],
+      },
+    );
+  }
+
+  const siteDomain =
+    typeof checkResp.site_domain === "string" ? checkResp.site_domain : "";
+  const tenantId =
+    context.agentIdentity?.tenantId ??
+    (typeof checkResp.tenant_id === "string" ? checkResp.tenant_id : "");
+  const agentId =
+    context.agentIdentity?.agentId ??
+    (typeof checkResp.agent_id === "string" ? checkResp.agent_id : "");
+  const agentToken = context.agentToken ?? "";
+
+  const bridge =
+    existingBridge ??
+    (await loadDaemonWebBridge(context.webAccessConfigPath, context.fetch));
+  if (
+    !bridge ||
+    !bridge.capabilities.includes("logged_in_window") ||
+    !tenantId ||
+    !agentId ||
+    !agentToken
+  ) {
+    throw new CliError(
+      "capability_unavailable",
+      `Signed-in access to ${line(siteDomain || finalUrl)} is authorized, but this Local Computer does not support the signed-in zero-CDP local browser reader yet. Upgrade Local Computer or ask the user to open the page in their browser.`,
+      { reason: "logged_in_window_unavailable" },
+    );
+  }
+
+  // L5 -> L6: Daemon re-verifies grant directly with TeamHub and reads in the
+  // persistent zero-CDP Agent browser window. NEVER falls back to CDP.
+  const opened = await bridge.loginOpen({
+    url: finalUrl,
+    tenant_id: tenantId,
+    agent_id: agentId,
+    agent_token: agentToken,
+    ...(context.runId ? { run_id: context.runId } : {}),
+    ...(context.taskId ? { task_id: context.taskId } : {}),
+  });
+  if (!opened.ok) {
+    if (opened.code === "site_not_authorized") {
+      // Grant expired or was revoked between L1 and L5: request fresh card.
+      try {
+        await teamHubData(
+          context.client.api.POST(
+            "/api/agent/v1/web/site-authorizations/check",
+            { body: { url: finalUrl, request_if_missing: true } },
+          ),
+        );
+      } catch (retryErr) {
+        if (
+          retryErr instanceof CliError &&
+          retryErr.code === "login_site_requested"
+        ) {
+          throw new CliError(
+            "login_site_requested",
+            `Your signed-in authorization for ${line(siteDomain || finalUrl)} expired or was revoked. A new authorization card was posted in the chat; end your turn and wait for the user's decision.`,
+            retryErr.details,
+          );
+        }
+      }
+      throw new CliError(
+        "authorization_required",
+        `Signed-in access to ${line(siteDomain || finalUrl)} is no longer authorized. Tell the user.`,
+        { reason: "site_not_authorized", site_domain: siteDomain },
+      );
+    }
+    if (opened.code === "site_budget_exceeded") {
+      throw new CliError(
+        "capability_unavailable",
+        `Reached the per-site signed-in reading limit for ${line(siteDomain || finalUrl)} (50 pages per task or 300 pages per day). Stop reading more pages on this site and report what you have to the user.`,
+        { reason: "site_budget_exceeded", site_domain: siteDomain },
+      );
+    }
+    if (opened.code === "desktop_unavailable") {
+      throw new CliError(
+        "capability_unavailable",
+        `Reading signed-in pages on ${line(siteDomain || finalUrl)} requires an unlocked desktop session on this Computer. Tell the user.`,
+        { reason: "desktop_unavailable", site_domain: siteDomain },
+      );
+    }
+    if (opened.code === "intranet_not_allowed") {
+      throw new CliError(
+        "page_unreadable",
+        "Intranet and local network addresses are never opened in a browser.",
+        { reason: "intranet_not_allowed" },
+      );
+    }
+    throw new CliError(
+      "page_unreadable",
+      `Could not read ${line(finalUrl)} in the signed-in local browser window. Never fall back to CDP with sign-in; report the blocker to the user.`,
+      {
+        reason: opened.code,
+        site_domain: siteDomain,
+        next: ["report_blocker"],
+      },
+    );
+  }
+
+  // L7: Handle outcome. NEVER fall back to CDP with login!
+  if (opened.data.signal === "ok") {
+    const receiptDomain = opened.data.site_domain || siteDomain;
+    if (receiptDomain) {
+      try {
+        await teamHubData(
+          context.client.api.POST("/api/agent/v1/web/site-receipts", {
+            body: {
+              site_domain: receiptDomain,
+              url: opened.data.final_url || finalUrl,
+              ...(context.runId ? { run_id: context.runId } : {}),
+              pages_increment: 1,
+            },
+          }),
+        );
+      } catch {
+        // Receipt posting failure must not lose the already-read page.
+      }
+    }
+    return {
+      url: opened.data.final_url || finalUrl,
+      ...(opened.data.title ? { title: opened.data.title } : {}),
+      markdown: opened.data.text,
+      truncated: opened.data.truncated,
+    };
+  }
+
+  if (opened.data.signal === "captcha") {
+    throw new CliError(
+      "page_unreadable",
+      `The signed-in browser window hit a captcha check on ${line(siteDomain || finalUrl)}. Do not try to bypass it and never fall back to CDP; report the blocker to the user so they can handle it in the browser window, then retry.`,
+      {
+        reason: "captcha",
+        site_domain: siteDomain,
+        next: ["report_blocker"],
+      },
+    );
+  }
+
+  // SignalLogin or unreadable short_body in logged-in window -> LB blocker.
+  throw new CliError(
     "authorization_required",
-    `This page (${line(finalUrl)}) requires sign-in. Tell the user sign-in is required; never send a private or signed-in page to a third-party web extractor.`,
+    `The Agent's local browser is not signed in or could not read ${line(siteDomain || finalUrl)}. Never fall back to CDP; report the blocker to the user so they can sign in inside the Agent's browser window, then retry.`,
     {
       reason: "login_required",
-      next: ["login_open"],
+      site_domain: siteDomain,
+      next: ["report_blocker"],
     },
   );
 }
@@ -328,9 +509,9 @@ async function openAutoPage(
     );
   }
 
-  // O4: Login signal -> enter login flow (OL).
+  // O4: Login signal -> enter login flow (OL -> L1-L7).
   if (direct.signal === "login") {
-    throw loginRequiredError(direct.finalUrl);
+    return openLoggedInPage(direct.finalUrl, context);
   }
 
   let sawCaptcha = direct.signal === "captcha";
@@ -355,7 +536,11 @@ async function openAutoPage(
         };
       }
       if (headless.data.signal === "login") {
-        throw loginRequiredError(headless.data.final_url || direct.finalUrl);
+        return openLoggedInPage(
+          headless.data.final_url || direct.finalUrl,
+          context,
+          bridge,
+        );
       }
       if (headless.data.signal === "captcha") sawCaptcha = true;
     } else if (headless.code === "intranet_not_allowed") {
@@ -403,7 +588,11 @@ async function openAutoPage(
         };
       }
       if (win.data.signal === "login") {
-        throw loginRequiredError(win.data.final_url || direct.finalUrl);
+        return openLoggedInPage(
+          win.data.final_url || direct.finalUrl,
+          context,
+          bridge,
+        );
       }
       if (win.data.signal === "captcha") {
         throw captchaBlockerError();

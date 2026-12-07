@@ -127,6 +127,10 @@ export type TeamHubWebSearchSearchBackend =
   components["schemas"]["WebSearchSearchBackend"];
 export type TeamHubWebSearchBackendList =
   components["schemas"]["WebSearchBackendList"];
+export type TeamHubWebSiteAuthorization =
+  components["schemas"]["WebSiteAuthorization"];
+export type TeamHubWebSiteAuthorizationList =
+  components["schemas"]["WebSiteAuthorizationList"];
 export type TeamHubExternalAppKey = components["schemas"]["ExternalAppKey"];
 export type TeamHubExternalAppList = components["schemas"]["ExternalAppList"];
 export type TeamHubExternalProviderKeyStatus =

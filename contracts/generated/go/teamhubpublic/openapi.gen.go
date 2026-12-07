@@ -995,6 +995,7 @@ const (
 	DecisionKindRoomCreation          DecisionKind = "room_creation"
 	DecisionKindRuntimePermission     DecisionKind = "runtime_permission"
 	DecisionKindSearchKey             DecisionKind = "search_key"
+	DecisionKindWebSiteAuth           DecisionKind = "web_site_auth"
 )
 
 // Valid indicates whether the value is a known member of the DecisionKind enum.
@@ -1025,6 +1026,8 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindRuntimePermission:
 		return true
 	case DecisionKindSearchKey:
+		return true
+	case DecisionKindWebSiteAuth:
 		return true
 	default:
 		return false
@@ -5762,6 +5765,24 @@ func (e WebSearchSearchBackend) Valid() bool {
 	}
 }
 
+// Defines values for WebSiteAuthScope.
+const (
+	WebSiteAuthScopeAlways WebSiteAuthScope = "always"
+	WebSiteAuthScopeOnce   WebSiteAuthScope = "once"
+)
+
+// Valid indicates whether the value is a known member of the WebSiteAuthScope enum.
+func (e WebSiteAuthScope) Valid() bool {
+	switch e {
+	case WebSiteAuthScopeAlways:
+		return true
+	case WebSiteAuthScopeOnce:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkItemActivityKind.
 const (
 	WorkItemActivityKindAccessGrantAdded          WorkItemActivityKind = "access_grant_added"
@@ -7056,6 +7077,9 @@ type DecisionRequestedMessageCard struct {
 	// Title What the card asks; a question card's prompt.
 	Title   string `json:"title"`
 	Version int64  `json:"version"`
+
+	// WebSiteAuth The view of a web_site_auth decision: the registrable domain (eTLD+1) and URL the Agent wants to read using the Human's signed-in local browser. Approving saves a 1-hour (once) or revocable persistent (always) grant for Human + Agent + site_domain.
+	WebSiteAuth *WebSiteAuthDecisionView `json:"web_site_auth,omitempty"`
 }
 
 // DecisionStatus For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
@@ -12263,6 +12287,47 @@ type WebSearchSettings struct {
 	AllowProviderOpen bool `json:"allow_provider_open"`
 }
 
+// WebSiteAccessNotice Receipt summarizing that the Message author (an Agent) read one or more pages on a site using the Human's authorized signed-in local browser.
+type WebSiteAccessNotice struct {
+	PageCount  int    `json:"page_count"`
+	SiteDomain string `json:"site_domain"`
+	Type       string `json:"type"`
+}
+
+// WebSiteAuthDecisionView The view of a web_site_auth decision: the registrable domain (eTLD+1) and URL the Agent wants to read using the Human's signed-in local browser. Approving saves a 1-hour (once) or revocable persistent (always) grant for Human + Agent + site_domain.
+type WebSiteAuthDecisionView struct {
+	SiteDomain string `json:"site_domain"`
+	Url        string `json:"url"`
+}
+
+// WebSiteAuthScope once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+type WebSiteAuthScope string
+
+// WebSiteAuthorization defines model for WebSiteAuthorization.
+type WebSiteAuthorization struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId     Id     `json:"agent_actor_id"`
+	AgentDisplayName string `json:"agent_display_name"`
+
+	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CreatedAt Timestamp `json:"created_at"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id Id `json:"id"`
+
+	// Scope once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
+	Scope      WebSiteAuthScope `json:"scope"`
+	SiteDomain string           `json:"site_domain"`
+}
+
+// WebSiteAuthorizationList defines model for WebSiteAuthorizationList.
+type WebSiteAuthorizationList struct {
+	Items []WebSiteAuthorization `json:"items"`
+}
+
 // WorkItem defines model for WorkItem.
 type WorkItem struct {
 	// ArchivedAt UTC timestamp in RFC 3339 format with an explicit offset.
@@ -14248,6 +14313,34 @@ func (t *MessageNotice) MergeAgentProfileChangedNotice(v AgentProfileChangedNoti
 	return err
 }
 
+// AsWebSiteAccessNotice returns the union data inside the MessageNotice as a WebSiteAccessNotice
+func (t MessageNotice) AsWebSiteAccessNotice() (WebSiteAccessNotice, error) {
+	var body WebSiteAccessNotice
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWebSiteAccessNotice overwrites any union data inside the MessageNotice as the provided WebSiteAccessNotice
+func (t *MessageNotice) FromWebSiteAccessNotice(v WebSiteAccessNotice) error {
+	v.Type = "web_site_access"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWebSiteAccessNotice performs a merge with any union data inside the MessageNotice, using the provided WebSiteAccessNotice
+func (t *MessageNotice) MergeWebSiteAccessNotice(v WebSiteAccessNotice) error {
+	v.Type = "web_site_access"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t MessageNotice) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -14268,6 +14361,8 @@ func (t MessageNotice) ValueByDiscriminator() (interface{}, error) {
 		return t.AsAgentProfileChangedNotice()
 	case "member_added":
 		return t.AsMemberAddedNotice()
+	case "web_site_access":
+		return t.AsWebSiteAccessNotice()
 	default:
 		return nil, errors.New("unknown discriminator value: " + discriminator)
 	}

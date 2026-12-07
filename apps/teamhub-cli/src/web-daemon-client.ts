@@ -47,6 +47,30 @@ export interface DaemonWebOpenResponse {
   readonly signal: WebPageSignal;
 }
 
+export interface DaemonWebLoginOpenRequest {
+  readonly url: string;
+  readonly tenant_id: string;
+  readonly agent_id: string;
+  readonly agent_token: string;
+  readonly run_id?: string;
+  readonly task_id?: string;
+}
+
+export interface DaemonWebLoginOpenResponse {
+  readonly channel: string;
+  readonly site_domain: string;
+  readonly url: string;
+  readonly final_url: string;
+  readonly title?: string;
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly signal: WebPageSignal;
+  readonly task_pages_used: number;
+  readonly daily_pages_used: number;
+  readonly max_pages_per_task?: number;
+  readonly max_pages_per_day?: number;
+}
+
 export interface DaemonCapabilitiesResponse {
   readonly version: number;
   readonly capabilities: readonly string[];
@@ -76,6 +100,9 @@ export interface DaemonWebBridge {
   open(
     req: DaemonWebOpenRequest,
   ): Promise<DaemonBridgeResult<DaemonWebOpenResponse>>;
+  loginOpen(
+    req: DaemonWebLoginOpenRequest,
+  ): Promise<DaemonBridgeResult<DaemonWebLoginOpenResponse>>;
 }
 
 interface RawBridgeConfig {
@@ -219,5 +246,11 @@ export async function loadDaemonWebBridge(
       requestJSON<DaemonWebSearchResponse>("POST", "/v1/web/search", req),
     open: (req) =>
       requestJSON<DaemonWebOpenResponse>("POST", "/v1/web/open", req),
+    loginOpen: (req) =>
+      requestJSON<DaemonWebLoginOpenResponse>(
+        "POST",
+        "/v1/web/login-open",
+        req,
+      ),
   };
 }

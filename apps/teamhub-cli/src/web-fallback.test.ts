@@ -21,7 +21,7 @@ afterEach(async () => {
 
 async function makeFixture(
   respond: (url: string, body: unknown, headers: Headers) => Response,
-  options?: { withBridge?: boolean },
+  options?: { withBridge?: boolean; capabilities?: readonly string[] },
 ) {
   const cwd = await mkdtemp(path.join(tmpdir(), "teamhub-web-fb-"));
   roots.push(cwd);
@@ -34,7 +34,11 @@ async function makeFixture(
         version: 1,
         url: "http://127.0.0.1:43123",
         token: "secret-bridge-token",
-        capabilities: ["anonymous_headless", "anonymous_window"],
+        capabilities: options.capabilities ?? [
+          "anonymous_headless",
+          "anonymous_window",
+          "logged_in_window",
+        ],
       }),
       { mode: 0o600 },
     );
@@ -58,6 +62,8 @@ async function makeFixture(
       env: {
         TEAMHUB_URL: "https://teamhub.example",
         TEAMHUB_TOKEN: "th_agent_fixture",
+        TEAMHUB_TENANT_ID: "tenant_1",
+        TEAMHUB_AGENT_ID: "agent_1",
         ...(bridgeConfigPath
           ? { LINGER_WEB_ACCESS_CONFIG: bridgeConfigPath }
           : {}),
@@ -384,7 +390,7 @@ describe("web open O0-O10 auto-fallback chain", () => {
     expect(f.calls.map((c) => c.url)).toEqual(["http://192.168.1.50/admin"]);
   });
 
-  it("O4 login signal stops with authorization_required and never calls third-party provider", async () => {
+  it("O4 login signal enters L1->L2 site authorization card and never calls third-party provider", async () => {
     const f = await makeFixture(
       (url) => {
         if (url === "https://app.example/private") {
@@ -392,6 +398,14 @@ describe("web open O0-O10 auto-fallback chain", () => {
             '<html><body><form><input type="password" name="pw"></form></body></html>',
             { headers: { "content-type": "text/html" } },
           );
+        }
+        if (url.endsWith("/api/agent/v1/web/site-authorizations/check")) {
+          return teamHubError(409, "login_site_requested", {
+            site_domain: "app.example",
+            room_id: "room_1",
+            message_id: "msg_1",
+            interaction_id: "decision_1",
+          });
         }
         throw new Error(`login page leaked to ${url}`);
       },
@@ -401,8 +415,12 @@ describe("web open O0-O10 auto-fallback chain", () => {
       await f.run(["web", "open", "https://app.example/private", "--json"]),
     ).toBe(4);
     expect(JSON.parse(f.errors.join("")).error).toMatchObject({
-      code: "authorization_required",
-      details: { reason: "login_required", next: ["login_open"] },
+      code: "login_site_requested",
+      details: {
+        site_domain: "app.example",
+        message_id: "msg_1",
+        interaction_id: "decision_1",
+      },
     });
 
     // Redirect to SSO host returning HTTP 403 still classifies as login, never O8.
@@ -417,6 +435,13 @@ describe("web open O0-O10 auto-fallback chain", () => {
         if (url === "https://accounts.google.com/v3/signin") {
           return new Response("forbidden", { status: 403 });
         }
+        if (url.endsWith("/api/agent/v1/web/site-authorizations/check")) {
+          return teamHubError(409, "login_site_requested", {
+            site_domain: "google.com",
+            message_id: "msg_2",
+            interaction_id: "decision_2",
+          });
+        }
         throw new Error(`SSO 403 leaked to ${url}`);
       },
       { withBridge: true },
@@ -425,8 +450,8 @@ describe("web open O0-O10 auto-fallback chain", () => {
       await f2.run(["web", "open", "https://app.example/sso", "--json"]),
     ).toBe(4);
     expect(JSON.parse(f2.errors.join("")).error).toMatchObject({
-      code: "authorization_required",
-      details: { reason: "login_required", next: ["login_open"] },
+      code: "login_site_requested",
+      details: { site_domain: "google.com" },
     });
   });
 
@@ -555,5 +580,193 @@ describe("web open O0-O10 auto-fallback chain", () => {
     expect(f.calls.some((c) => c.url.endsWith("/api/agent/v1/web/open"))).toBe(
       true,
     );
+  });
+
+  it("OL -> L1 authorized -> L6 CH4 logged-in window -> LR Room receipt", async () => {
+    const privateText =
+      "Private dashboard metrics and engineering notes. ".repeat(10);
+    const receipts: unknown[] = [];
+    const f = await makeFixture(
+      (url, body) => {
+        if (url === "https://github.com/org/private-repo") {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (url.endsWith("/api/agent/v1/web/site-authorizations/check")) {
+          return Response.json({
+            authorized: true,
+            site_domain: "github.com",
+            scope: "always",
+            grant_id: "web_site_auth_1",
+            tenant_id: "tenant_1",
+            agent_id: "agent_1",
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/login-open") {
+          expect(body).toMatchObject({
+            url: "https://github.com/org/private-repo",
+            tenant_id: "tenant_1",
+            agent_id: "agent_1",
+            agent_token: "th_agent_fixture",
+          });
+          return Response.json({
+            channel: "logged_in_window",
+            site_domain: "github.com",
+            url: "https://github.com/org/private-repo",
+            final_url: "https://github.com/org/private-repo",
+            title: "Private Repo",
+            text: privateText,
+            truncated: false,
+            signal: "ok",
+            task_pages_used: 1,
+            daily_pages_used: 1,
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/site-receipts")) {
+          receipts.push(body);
+          return Response.json({
+            message_id: "msg_receipt_1",
+            site_domain: "github.com",
+            page_count: 1,
+          });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      { withBridge: true },
+    );
+
+    expect(
+      await f.run([
+        "web",
+        "open",
+        "https://github.com/org/private-repo",
+        "--json",
+      ]),
+    ).toBe(0);
+    expect(JSON.parse(f.output.join(""))).toEqual({
+      url: "https://github.com/org/private-repo",
+      title: "Private Repo",
+      truncated: false,
+      markdown: privateText,
+    });
+    expect(receipts).toEqual([
+      {
+        site_domain: "github.com",
+        url: "https://github.com/org/private-repo",
+        pages_increment: 1,
+      },
+    ]);
+  });
+
+  it("L7 unreadable / signed-out / captcha in CH4 emits LB report_blocker and NEVER falls back to CDP", async () => {
+    let ch4Signal: "login" | "captcha" | "short_body" = "login";
+    const f = await makeFixture(
+      (url) => {
+        if (url === "https://github.com/org/private-repo") {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (url.endsWith("/api/agent/v1/web/site-authorizations/check")) {
+          return Response.json({
+            authorized: true,
+            site_domain: "github.com",
+            scope: "once",
+            tenant_id: "tenant_1",
+            agent_id: "agent_1",
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/login-open") {
+          return Response.json({
+            channel: "logged_in_window",
+            site_domain: "github.com",
+            url: "https://github.com/org/private-repo",
+            final_url: "https://github.com/login",
+            title: "Sign in",
+            text: "",
+            truncated: false,
+            signal: ch4Signal,
+            task_pages_used: 0,
+            daily_pages_used: 0,
+          });
+        }
+        throw new Error(`unexpected fallback to ${url}`);
+      },
+      { withBridge: true },
+    );
+
+    expect(
+      await f.run([
+        "web",
+        "open",
+        "https://github.com/org/private-repo",
+        "--json",
+      ]),
+    ).toBe(4);
+    expect(JSON.parse(f.errors.join("")).error).toMatchObject({
+      code: "authorization_required",
+      details: {
+        reason: "login_required",
+        site_domain: "github.com",
+        next: ["report_blocker"],
+      },
+    });
+    expect(f.calls.some((c) => c.url.endsWith("/v1/web/open"))).toBe(false);
+
+    ch4Signal = "captcha";
+    f.errors.length = 0;
+    expect(
+      await f.run([
+        "web",
+        "open",
+        "https://github.com/org/private-repo",
+        "--json",
+      ]),
+    ).toBe(1);
+    expect(JSON.parse(f.errors.join("")).error).toMatchObject({
+      code: "page_unreadable",
+      details: {
+        reason: "captcha",
+        site_domain: "github.com",
+        next: ["report_blocker"],
+      },
+    });
+  });
+
+  it("L5 site_budget_exceeded stops cleanly with LX explanation", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url === "https://github.com/org/private-repo") {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (url.endsWith("/api/agent/v1/web/site-authorizations/check")) {
+          return Response.json({
+            authorized: true,
+            site_domain: "github.com",
+            scope: "always",
+            tenant_id: "tenant_1",
+            agent_id: "agent_1",
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/login-open") {
+          return Response.json(
+            { error: { code: "site_budget_exceeded", message: "limit hit" } },
+            { status: 429 },
+          );
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      { withBridge: true },
+    );
+
+    expect(
+      await f.run([
+        "web",
+        "open",
+        "https://github.com/org/private-repo",
+        "--json",
+      ]),
+    ).toBe(1);
+    expect(JSON.parse(f.errors.join("")).error).toMatchObject({
+      code: "capability_unavailable",
+      details: { reason: "site_budget_exceeded", site_domain: "github.com" },
+    });
   });
 });

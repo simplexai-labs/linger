@@ -362,6 +362,12 @@ export async function runCli(
             timing: dependencies.timing,
             target,
             webAccessConfigPath: webAccessConfigPath(dependencies.env),
+            ...(config.identity ? { agentIdentity: config.identity } : {}),
+            agentToken: config.token,
+            ...(config.runId ? { runId: config.runId } : {}),
+            ...(config.scope?.kind === "task"
+              ? { taskId: config.scope.id }
+              : {}),
           });
         const endpoint = routes!.routesByToolName[toolName];
         if (!endpoint)
