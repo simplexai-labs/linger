@@ -2,9 +2,15 @@ package integration_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // A Message's transaction decides how it reaches each Context: it joins the
@@ -240,4 +246,109 @@ func TestQueuedInboxRunIsDurableWork(t *testing.T) {
 	if err != nil || len(started.WaitingContextKeys) != 1 || started.WaitingContextKeys[0] != env.contextKey {
 		t.Fatalf("queued Run was not taken up by a new epoch: %+v %v", started, err)
 	}
+}
+
+func TestWaitingAndStartupWakeQueriesFilterUnclaimableDocumentAndArchivedTaskRuns(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newRoomDocumentRealtimeEnvWithRuntimeOptions(t, 0, 0, 0, roomDocumentRuntimeTestOptions{
+		revisionExport: true, jobPollInterval: 10 * time.Millisecond,
+	})
+	ctx := t.Context()
+	queries := store.New(env.pool)
+	service := agentruntimestate.New(env.pool)
+	startRuntimeEpoch(t, service, "wake-filter-epoch")
+
+	assertWakeMembership := func(contextKey string, want bool, stage string) {
+		t.Helper()
+		queued, err := queries.ListAgentContextsWithQueuedWork(ctx)
+		if err != nil {
+			t.Fatalf("%s ListAgentContextsWithQueuedWork: %v", stage, err)
+		}
+		waiting, err := queries.ListAgentContextsWithWaitingRuns(ctx)
+		if err != nil {
+			t.Fatalf("%s ListAgentContextsWithWaitingRuns: %v", stage, err)
+		}
+		if got := slices.Contains(queued, contextKey); got != want {
+			t.Fatalf("%s ListAgentContextsWithQueuedWork contains %s = %t, want %t (got=%v)", stage, contextKey, got, want, queued)
+		}
+		if got := slices.Contains(waiting, contextKey); got != want {
+			t.Fatalf("%s ListAgentContextsWithWaitingRuns contains %s = %t, want %t (got=%v)", stage, contextKey, got, want, waiting)
+		}
+	}
+
+	// 1. A claimable alter_ego queued Run appears in both startup and waiting
+	// queries once past the grace period, and disappears when task_archive_suspended is set.
+	const taskID, taskRoomID = "task_wake_filter", "room_task_wake_filter"
+	insertRuntimeRoomMembership(t, env.pool, taskRoomID)
+	seedTaskActivityParticipant(t, env, taskID, taskRoomID)
+	ensuredTask, err := service.EnsureContext(ctx, agentruntimestate.EnsureContextInput{
+		Ref:             agentruntimestate.ContextRef{Kind: "alter_ego", AgentID: testRuntimeAgentID, TaskID: taskID},
+		TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskRun, err := service.SubmitTrustedTurn(ctx, agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: ensuredTask.Context.ContextKey,
+		Epoch:      "wake-filter-epoch",
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("wake-filter-task-1", "trusted_turn", "meta:actor_acme_official:"+taskID, "run task")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE agent_local_runs SET created_at = clock_timestamp() - interval '60 seconds' WHERE run_id = $1`, taskRun.RunID); err != nil {
+		t.Fatal(err)
+	}
+	assertWakeMembership(ensuredTask.Context.ContextKey, true, "active alter_ego queued run")
+
+	if _, err := env.pool.Exec(ctx, `UPDATE agent_execution_contexts SET task_archive_suspended = true WHERE context_key = $1`, ensuredTask.Context.ContextKey); err != nil {
+		t.Fatal(err)
+	}
+	assertWakeMembership(ensuredTask.Context.ContextKey, false, "archived alter_ego context")
+
+	// 2. A pending-anchor Document comment Run is excluded while unclaimable,
+	// and appears in both queries once its anchor attaches.
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	roomID := createPrivateRoom(t, env, alice, "Wake filter doc "+suffix, "wake-filter-doc-room-"+suffix)
+	addDocumentAgentToRoom(t, env, alice, roomID, "wake-filter-doc-agent-"+suffix)
+	doc := createRoomDocumentForCommentRefs(t, env, alice, roomID, "Wake filter doc", "wake-filter-doc-"+suffix)
+	status, _, body := env.request(alice, http.MethodPost, "/v0/documents/"+doc.ID+"/comment-threads", map[string]any{
+		"current_context": map[string]any{"binding_kind": "room", "context_id": roomID},
+		"anchor":          map[string]any{"quoted_text": "selected text", "block_id": "block_wake_filter_1", "context_before": "", "context_after": ""},
+		"initial_comment": map[string]any{"segments": []map[string]any{{"type": "text", "content": "Review "}, {"type": "reference", "content": "@official", "actor_id": "actor_acme_official"}}},
+		"durable_head":    durableHeadPayload(doc.DurableHead.PersistedSeq, doc.DurableHead.StateHash, doc.DurableHead.StateHashVersion),
+	}, "wake-filter-comment-"+suffix)
+	if status != http.StatusCreated {
+		t.Fatalf("create document comment thread: status=%d body=%s", status, body)
+	}
+	var thread roomDocumentCommentThreadResponse
+	decode(t, body, &thread)
+	docRunID := waitForDocumentCommentRun(t, env, thread.Comments[0].ID)
+	docContextKey := fmt.Sprintf(`["document","%s","%s"]`, acmeOfficialAgentManagementID, doc.ID)
+	if _, err := env.pool.Exec(ctx, `UPDATE agent_local_runs SET created_at = clock_timestamp() - interval '60 seconds' WHERE run_id = $1`, docRunID); err != nil {
+		t.Fatal(err)
+	}
+	var claimable bool
+	if err := env.pool.QueryRow(ctx, `SELECT agent_document_run_claimable($1, $2)`, docRunID, docContextKey).Scan(&claimable); err != nil {
+		t.Fatal(err)
+	}
+	if claimable {
+		t.Fatalf("pending-anchor document run %s unexpectedly claimable", docRunID)
+	}
+	assertWakeMembership(docContextKey, false, "pending-anchor document run")
+
+	credential := openRoomDocumentSessionForCommentRefs(t, env, alice, doc.ID, "wake-filter-runtime-"+suffix)
+	if check := validateCommentThreadRefs(t, env, doc.ID, []string{thread.ID}); check != "available" {
+		t.Fatalf("check anchors: %s", check)
+	}
+	appendCommentThreadRefs(t, env, doc.ID, credential.claims(t).ActorID, "wake-filter-batch-"+suffix, 0, []string{thread.ID})
+	waitForDocumentCommentRunQueued(t, env, docRunID, "active")
+
+	if err := env.pool.QueryRow(ctx, `SELECT agent_document_run_claimable($1, $2)`, docRunID, docContextKey).Scan(&claimable); err != nil {
+		t.Fatal(err)
+	}
+	if !claimable {
+		t.Fatalf("attached-anchor document run %s not claimable", docRunID)
+	}
+	assertWakeMembership(docContextKey, true, "attached-anchor document run")
 }

@@ -775,3 +775,140 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 		t.Fatalf("upstream 3xx status = %d, want 502", respRedirect.StatusCode)
 	}
 }
+
+func TestByokConcurrencyResolvePersistSummaryAndProbe(t *testing.T) {
+	stateDir := t.TempDir()
+	u64 := func(v uint64) *uint64 { return &v }
+	reuse := true
+
+	// Valid concurrency values (1, 4, 32) are accepted; 0 and 33 are rejected.
+	for _, valid := range []uint64{1, 4, 32} {
+		ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			BaseURL:     "http://127.0.0.1:8000",
+			Path:        "/v1",
+			Endpoint:    "/chat/completions",
+			Protocol:    "openai-chat",
+			ModelID:     "vllm/qwen3-32b",
+			Concurrency: u64(valid),
+		}, true, true)
+		if err != nil {
+			t.Fatalf("ResolveByokEndpoint(concurrency=%d) unexpected err: %v", valid, err)
+		}
+		if ep.Concurrency != valid {
+			t.Fatalf("ResolveByokEndpoint(concurrency=%d).Concurrency = %d", valid, ep.Concurrency)
+		}
+	}
+	for _, invalid := range []uint64{0, 33} {
+		_, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			BaseURL:     "http://127.0.0.1:8000",
+			Path:        "/v1",
+			Endpoint:    "/chat/completions",
+			Protocol:    "openai-chat",
+			ModelID:     "vllm/qwen3-32b",
+			Concurrency: u64(invalid),
+		}, true, true)
+		var msErr *ModelSourceError
+		if !errors.As(err, &msErr) || msErr.Code != "BYOK_INVALID_CONFIG" {
+			t.Fatalf("ResolveByokEndpoint(concurrency=%d) = %v, want BYOK_INVALID_CONFIG", invalid, err)
+		}
+	}
+
+	// ProbeByokUpstream carries Concurrency onto ByokCredentials, and Save/Load round-trips it.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"vllm/qwen3-32b","context_length":65536}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:     upstream.URL,
+		Path:        "/v1",
+		Endpoint:    "/chat/completions",
+		Protocol:    "openai-chat",
+		APIKey:      "sk-test",
+		ModelID:     "vllm/qwen3-32b",
+		Concurrency: u64(4),
+	}, true, true)
+	if err != nil {
+		t.Fatalf("ResolveByokEndpoint: %v", err)
+	}
+	probed, err := ProbeByokUpstream(t.Context(), upstream.Client(), ep)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream: %v", err)
+	}
+	if probed.Concurrency != 4 {
+		t.Fatalf("ProbeByokUpstream.Concurrency = %d, want 4", probed.Concurrency)
+	}
+	if err := SaveByokCredentials(stateDir, probed); err != nil {
+		t.Fatalf("SaveByokCredentials: %v", err)
+	}
+	loaded, err := LoadByokCredentials(stateDir)
+	if err != nil || loaded == nil || loaded.Concurrency != 4 {
+		t.Fatalf("LoadByokCredentials = (%+v, %v), want Concurrency=4", loaded, err)
+	}
+	summary := ByokSummaryFrom(loaded)
+	if summary.Concurrency == nil || *summary.Concurrency != 4 {
+		t.Fatalf("ByokSummaryFrom.Concurrency = %v, want 4", summary.Concurrency)
+	}
+
+	// ResolveByokEndpoint with input == nil preserves saved Concurrency.
+	reused, err := ResolveByokEndpoint(stateDir, nil, false, true)
+	if err != nil || reused.Concurrency != 4 {
+		t.Fatalf("ResolveByokEndpoint(nil) = (%+v, %v), want Concurrency=4", reused, err)
+	}
+
+	// ResolveByokEndpoint with explicit input omitting Concurrency resets to 0 (Auto).
+	resetEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:       upstream.URL,
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		Protocol:      "openai-chat",
+		ModelID:       "vllm/qwen3-32b",
+		ReuseSavedKey: &reuse,
+	}, true, true)
+	if err != nil || resetEp.Concurrency != 0 {
+		t.Fatalf("ResolveByokEndpoint(omitted concurrency) = (%+v, %v), want Concurrency=0", resetEp, err)
+	}
+	autoSummary := ByokSummaryFrom(&ByokCredentials{
+		Protocol:      "openai-chat",
+		BaseURL:       upstream.URL,
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		ModelID:       "vllm/qwen3-32b",
+		ContextWindow: 65536,
+		Concurrency:   0,
+		KeySaved:      true,
+	})
+	if autoSummary.Concurrency != nil {
+		t.Fatalf("ByokSummaryFrom(0).Concurrency = %v, want nil", *autoSummary.Concurrency)
+	}
+
+	// Legacy byok.json without concurrency loads cleanly as 0 (Auto).
+	legacyDir := t.TempDir()
+	legacyJSON := `{"schema":"localmodels.byok-credentials/v2","protocol":"openai-chat","base_url":"http://127.0.0.1:8000","path":"/v1","endpoint":"/chat/completions","api_key":"","model_id":"m","context_window":65536}`
+	if err := os.WriteFile(filepath.Join(legacyDir, byokCredentialsFileName), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCreds, err := LoadByokCredentials(legacyDir)
+	if err != nil || legacyCreds == nil || legacyCreds.Concurrency != 0 {
+		t.Fatalf("legacy LoadByokCredentials = (%+v, %v), want Concurrency=0", legacyCreds, err)
+	}
+
+	// Hand-edited byok.json with out-of-range concurrency clamps safely to maxByokConcurrency.
+	clampedDir := t.TempDir()
+	clampedJSON := `{"schema":"localmodels.byok-credentials/v2","protocol":"openai-chat","base_url":"http://127.0.0.1:8000","path":"/v1","endpoint":"/chat/completions","api_key":"","model_id":"m","context_window":65536,"concurrency":99}`
+	if err := os.WriteFile(filepath.Join(clampedDir, byokCredentialsFileName), []byte(clampedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clampedCreds, err := LoadByokCredentials(clampedDir)
+	if err != nil || clampedCreds == nil || clampedCreds.Concurrency != maxByokConcurrency {
+		t.Fatalf("clamped LoadByokCredentials = (%+v, %v), want Concurrency=%d", clampedCreds, err, maxByokConcurrency)
+	}
+}

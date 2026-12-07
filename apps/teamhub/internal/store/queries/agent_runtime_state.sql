@@ -1508,13 +1508,18 @@ ORDER BY run_id;
 -- steers, however recent.
 SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
-    SELECT run.context_key FROM agent_local_runs run WHERE run.status='queued'
+    SELECT run.context_key FROM agent_local_runs run
+    WHERE run.status='queued'
+      AND agent_document_run_claimable(run.run_id, run.context_key)
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering'
       AND input.selection_result->>'selected' IN ('trusted_inbox_notification','runtime_response')
 ) waiting
-JOIN agent_execution_contexts context ON context.context_key=waiting.context_key AND context.terminal_reason IS NULL
+JOIN agent_execution_contexts context
+  ON context.context_key=waiting.context_key
+ AND context.terminal_reason IS NULL
+ AND NOT context.task_archive_suspended
 ORDER BY 1
 LIMIT 1000;
 
@@ -1601,17 +1606,19 @@ SET queue_ahead=sqlc.narg(queue_ahead)::integer,
     updated_at=clock_timestamp()
 WHERE run_id=sqlc.arg(run_id)::text
   AND status IN ('queued','running')
-  AND visibility_kind='starting'
   AND queue_ahead IS DISTINCT FROM sqlc.narg(queue_ahead)::integer;
 
 -- name: PromoteStartingRunToForeground :execrows
 UPDATE agent_local_runs
-SET visibility_kind='foreground',
+SET visibility_kind=CASE
+        WHEN visibility_kind='starting' THEN 'foreground'
+        ELSE visibility_kind
+    END,
     queue_ahead=NULL,
     updated_at=clock_timestamp()
 WHERE run_id=sqlc.arg(run_id)::text
   AND status IN ('queued','running')
-  AND visibility_kind='starting';
+  AND (visibility_kind='starting' OR queue_ahead IS NOT NULL);
 
 -- name: ResolveAgentRuntimeInputsVisibility :one
 WITH classified AS (

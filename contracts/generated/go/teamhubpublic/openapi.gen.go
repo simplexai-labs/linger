@@ -6633,9 +6633,12 @@ type ByokEndpointInput struct {
 
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 type ByokInput struct {
-	ApiKey        *string `json:"api_key,omitempty"`
-	BaseUrl       string  `json:"base_url"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	ApiKey  *string `json:"api_key,omitempty"`
+	BaseUrl string  `json:"base_url"`
+
+	// Concurrency Explicit maximum concurrent model requests; omitted uses automatic adaptive concurrency.
+	Concurrency   *int `json:"concurrency,omitempty"`
+	ContextWindow *int `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint ByokUrlPath `json:"endpoint"`
@@ -6671,9 +6674,12 @@ type ByokProtocol string
 
 // ByokSummary Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
 type ByokSummary struct {
-	BaseUrl       *string `json:"base_url,omitempty"`
-	Configured    bool    `json:"configured"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	BaseUrl *string `json:"base_url,omitempty"`
+
+	// Concurrency Explicit maximum concurrent model requests; omitted when using automatic adaptive concurrency.
+	Concurrency   *int `json:"concurrency,omitempty"`
+	Configured    bool `json:"configured"`
+	ContextWindow *int `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint *ByokUrlPath `json:"endpoint,omitempty"`

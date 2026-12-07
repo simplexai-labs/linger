@@ -1004,6 +1004,57 @@ func TestNormalizeRuntimeModelsCapsReasoningEffortsAt32(t *testing.T) {
 	}
 }
 
+func TestStripRuntimeModelConcurrencyAndValidRuntimeModelBounds(t *testing.T) {
+	noConcurrency := []RuntimeDiagnostic{{
+		Type: "pi", Status: "ready",
+		Models: []RuntimeModel{{
+			ID:                     "localmodels-byok/demo",
+			Label:                  "demo",
+			AllowedReasoningEffort: []string{"none"},
+			DefaultReasoningEffort: "none",
+		}},
+	}}
+	if _, changed := StripRuntimeModelConcurrency(noConcurrency); changed {
+		t.Fatal("diagnostics without concurrency reported changed")
+	}
+
+	withConcurrency := []RuntimeDiagnostic{{
+		Type: "pi", Status: "ready",
+		Models: []RuntimeModel{{
+			ID:                     "localmodels-byok/demo",
+			Label:                  "demo",
+			AllowedReasoningEffort: []string{"none"},
+			DefaultReasoningEffort: "none",
+			Concurrency:            4,
+		}},
+	}}
+	stripped, changed := StripRuntimeModelConcurrency(withConcurrency)
+	if !changed {
+		t.Fatal("diagnostics with concurrency were not stripped")
+	}
+	if stripped[0].Models[0].Concurrency != 0 {
+		t.Fatalf("stripped concurrency = %d, want 0", stripped[0].Models[0].Concurrency)
+	}
+	if withConcurrency[0].Models[0].Concurrency != 4 {
+		t.Fatalf("StripRuntimeModelConcurrency mutated input: %d", withConcurrency[0].Models[0].Concurrency)
+	}
+
+	for _, c := range []int{0, 1, MaxRuntimeModelConcurrency} {
+		m := withConcurrency[0].Models[0]
+		m.Concurrency = c
+		if !ValidRuntimeModel(m) {
+			t.Fatalf("ValidRuntimeModel rejected concurrency=%d", c)
+		}
+	}
+	for _, c := range []int{-1, MaxRuntimeModelConcurrency + 1} {
+		m := withConcurrency[0].Models[0]
+		m.Concurrency = c
+		if ValidRuntimeModel(m) {
+			t.Fatalf("ValidRuntimeModel accepted concurrency=%d", c)
+		}
+	}
+}
+
 func writeFakePiScript(t *testing.T, target, version string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {

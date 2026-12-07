@@ -86,6 +86,7 @@ function abortController(ref: { current: AbortController | null }) {
 
 export interface ByokDraftState {
   apiKey: string;
+  concurrency: string;
   editing: boolean;
   modelId: string;
   replacingKey: boolean;
@@ -101,6 +102,8 @@ export function initialByokDraft(status: ModelSourceStatus): ByokDraftState {
   );
   return {
     apiKey: "",
+    concurrency:
+      saved.concurrency !== undefined ? String(saved.concurrency) : "",
     editing: !hasSavedConfig,
     modelId: initialModelId,
     replacingKey: !saved.key_saved,
@@ -117,7 +120,8 @@ export function isByokDraftDirty(
   return (
     draft.urlValue !== baseline.urlValue ||
     draft.modelId !== baseline.modelId ||
-    draft.apiKey !== baseline.apiKey
+    draft.apiKey !== baseline.apiKey ||
+    draft.concurrency !== baseline.concurrency
   );
 }
 
@@ -126,6 +130,7 @@ type ByokDraftAction =
   | { type: "normalizeUrl" }
   | { type: "replaceKey" }
   | { type: "setApiKey"; value: string }
+  | { type: "setConcurrency"; value: string }
   | { type: "setModelId"; value: string }
   | { type: "setUrl"; value: string }
   | { type: "startEditing" }
@@ -144,6 +149,8 @@ function byokDraftReducer(
       return { ...state, urlValue: normalizeByokFullUrl(state.urlValue) };
     case "setApiKey":
       return { ...state, apiKey: action.value };
+    case "setConcurrency":
+      return { ...state, concurrency: action.value };
     case "replaceKey":
       return { ...state, replacingKey: true };
     case "keepSavedKey":
@@ -187,7 +194,8 @@ export function ByokPanel({
   const initialModelId = initialDraft.modelId;
   const hasSavedConfig = !initialDraft.editing;
   const currentDraft = draft ?? initialDraft;
-  const { apiKey, editing, modelId, replacingKey, urlValue } = currentDraft;
+  const { apiKey, concurrency, editing, modelId, replacingKey, urlValue } =
+    currentDraft;
 
   function dispatchDraft(action: ByokDraftAction) {
     onDraftChange(byokDraftReducer(currentDraft, action));
@@ -225,12 +233,35 @@ export function ByokPanel({
       }
     : null;
   const trimmedModelId = modelId.trim();
+  const trimmedConcurrency = concurrency.trim();
+  let parsedConcurrency: number | undefined;
+  let concurrencyInvalid = false;
+  if (trimmedConcurrency !== "") {
+    if (/^\d+$/.test(trimmedConcurrency)) {
+      const value = Number(trimmedConcurrency);
+      if (Number.isSafeInteger(value) && value >= 1 && value <= 32) {
+        parsedConcurrency = value;
+      } else {
+        concurrencyInvalid = true;
+      }
+    } else {
+      concurrencyInvalid = true;
+    }
+  }
   const input: ByokInput | null = address
-    ? { ...address, model_id: trimmedModelId }
+    ? {
+        ...address,
+        model_id: trimmedModelId,
+        ...(parsedConcurrency !== undefined
+          ? { concurrency: parsedConcurrency }
+          : {}),
+      }
     : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
-  const complete = Boolean(input && trimmedModelId !== "");
+  const complete = Boolean(
+    input && trimmedModelId !== "" && !concurrencyInvalid,
+  );
   const active = status.mode === "byok";
 
   const modelsAbortRef = useRef<AbortController | null>(null);
@@ -326,7 +357,7 @@ export function ByokPanel({
   }
 
   function submitByok() {
-    if (!input || !parsedUrl) return;
+    if (!complete || !input || !parsedUrl) return;
     abortController(modelsAbortRef);
     if (models.isPending) models.reset();
     abortController(testAbortRef);
@@ -356,7 +387,7 @@ export function ByokPanel({
   }
 
   function runTest() {
-    if (!input) return;
+    if (!complete || !input) return;
     setToastShown(false);
     test.mutate({ byok: input }, { onSettled: () => setToastShown(true) });
   }
@@ -459,7 +490,14 @@ export function ByokPanel({
             {testToastNode}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5",
+            saved.concurrency !== undefined
+              ? "sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+              : "sm:grid-cols-[minmax(0,1fr)_auto]",
+          )}
+        >
           <div className="min-w-0">
             <span className="block text-[11px] font-medium text-muted-foreground">
               {t(m.byokUrl)}
@@ -471,6 +509,16 @@ export function ByokPanel({
               {initialUrl}
             </span>
           </div>
+          {saved.concurrency !== undefined ? (
+            <div className="shrink-0">
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                {t(m.byokConcurrency)}
+              </span>
+              <span className="mt-0.5 block font-mono text-xs text-foreground/85">
+                {saved.concurrency}
+              </span>
+            </div>
+          ) : null}
           <div className="shrink-0">
             <span className="block text-[11px] font-medium text-muted-foreground">
               {t(m.apiKey)}
@@ -500,6 +548,7 @@ export function ByokPanel({
 
   const urlHintId = `${ids}-url-hint`;
   const modelHintId = `${ids}-model-hint`;
+  const concurrencyHintId = `${ids}-concurrency-hint`;
 
   return (
     <form
@@ -699,6 +748,52 @@ export function ByokPanel({
               {failureCopy(models.error, t)}
             </p>
           ) : null}
+        </div>
+
+        <div>
+          <label
+            className="mb-2 block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+            htmlFor={`${ids}-concurrency`}
+          >
+            {t(m.byokConcurrency)}
+          </label>
+          <input
+            aria-describedby={concurrencyHintId}
+            aria-invalid={concurrencyInvalid || undefined}
+            autoComplete="off"
+            className={cn(
+              byokInputClassName,
+              "max-w-36 font-mono text-[13px]",
+              concurrencyInvalid &&
+                "border-destructive/40 focus:border-destructive/60",
+            )}
+            disabled={disabled}
+            id={`${ids}-concurrency`}
+            inputMode="numeric"
+            onChange={(event) => {
+              dispatchDraft({
+                type: "setConcurrency",
+                value: event.target.value,
+              });
+              resetTest();
+            }}
+            placeholder={t(m.byokConcurrencyAuto)}
+            spellCheck={false}
+            value={concurrency}
+          />
+          <p
+            className={cn(
+              "mt-1.5 text-xs",
+              concurrencyInvalid ? "text-destructive" : "text-muted-foreground",
+            )}
+            id={concurrencyHintId}
+          >
+            {t(
+              concurrencyInvalid
+                ? m.byokConcurrencyInvalid
+                : m.byokConcurrencyHint,
+            )}
+          </p>
         </div>
       </div>
 

@@ -912,6 +912,9 @@ export class ExecutorRegistry<
         );
         throw error;
       }
+      // If activation was already in flight when the turn persisted, the Run
+      // loop did not exist yet during acceptTrustedTurn; nudge it now.
+      context.notifyWorkAvailable();
       return { agentRunRef: runId };
     }, delivery.target);
   }

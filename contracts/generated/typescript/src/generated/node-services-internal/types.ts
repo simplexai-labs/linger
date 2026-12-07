@@ -2098,6 +2098,8 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Explicit maximum concurrent model requests; omitted when using automatic adaptive concurrency. */
+      concurrency?: number;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -2121,6 +2123,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description Explicit maximum concurrent model requests; omitted uses automatic adaptive concurrency. */
+      concurrency?: number;
       reuse_saved_key?: boolean;
     };
     /** @description Internal command sent from TeamHub to Agent Service to switch a Computer's model source. */

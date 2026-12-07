@@ -72,43 +72,59 @@ func TestNormalizeOfferedPresentationEventLoadingLocalModelStage(t *testing.T) {
 	}
 }
 
-func TestRoomRunStatusIncludesVisibilityAndActiveStartingQueueAhead(t *testing.T) {
+func TestRoomRunStatusIncludesVisibilityAndActiveQueueAhead(t *testing.T) {
 	ahead := int32(3)
-	for _, kind := range []httpapi.RoomRunVisibilityKind{
-		httpapi.Foreground,
-		httpapi.Starting,
-		httpapi.BackgroundCallback,
-		httpapi.BackgroundCheck,
-		httpapi.BackgroundProactive,
-		httpapi.BackgroundRoutine,
+	for _, tc := range []struct {
+		name           string
+		runStatus      string
+		visibilityKind string
+		wantQueueAhead bool
+	}{
+		{name: "task_queued", runStatus: "queued", visibilityKind: "", wantQueueAhead: true},
+		{name: "task_running", runStatus: "running", visibilityKind: "", wantQueueAhead: true},
+		{name: "starting_queued", runStatus: "queued", visibilityKind: string(httpapi.Starting), wantQueueAhead: true},
+		{name: "starting_running", runStatus: "running", visibilityKind: string(httpapi.Starting), wantQueueAhead: true},
+		{name: "foreground_running_yielded", runStatus: "running", visibilityKind: string(httpapi.Foreground), wantQueueAhead: true},
+		{name: "background_callback", runStatus: "queued", visibilityKind: string(httpapi.BackgroundCallback), wantQueueAhead: false},
+		{name: "background_check", runStatus: "queued", visibilityKind: string(httpapi.BackgroundCheck), wantQueueAhead: false},
+		{name: "background_proactive", runStatus: "queued", visibilityKind: string(httpapi.BackgroundProactive), wantQueueAhead: false},
+		{name: "background_routine", runStatus: "queued", visibilityKind: string(httpapi.BackgroundRoutine), wantQueueAhead: false},
 	} {
 		status := RoomRunStatus(RoomRunStatusFields{
-			RunID: "run-1", RoomID: "room-1", RunStatus: "queued",
+			RunID: "run-1", RoomID: "room-1", RunStatus: tc.runStatus,
 			AgentActorID: "actor-1", AgentKind: "agent", AgentDisplayName: "Codex",
-			VisibilityKind: string(kind), QueueAhead: &ahead, VisibilityTitle: "Voxel pelican",
+			VisibilityKind: tc.visibilityKind, QueueAhead: &ahead, VisibilityTitle: "Voxel pelican",
 		})
-		if status.VisibilityKind == nil || *status.VisibilityKind != kind {
-			t.Fatalf("kind=%s got %v", kind, status.VisibilityKind)
+		if tc.visibilityKind == "" {
+			if status.VisibilityKind != nil {
+				t.Fatalf("%s unexpectedly set visibility_kind=%v", tc.name, *status.VisibilityKind)
+			}
+		} else if status.VisibilityKind == nil || string(*status.VisibilityKind) != tc.visibilityKind {
+			t.Fatalf("%s visibility_kind=%v, want %q", tc.name, status.VisibilityKind, tc.visibilityKind)
 		}
-		if kind == httpapi.Starting {
+		if tc.wantQueueAhead {
 			if status.QueueAhead == nil || *status.QueueAhead != 3 {
-				t.Fatalf("starting status omitted queue_ahead: %v", status.QueueAhead)
+				t.Fatalf("%s omitted queue_ahead: %v", tc.name, status.QueueAhead)
 			}
 		} else if status.QueueAhead != nil {
-			t.Fatalf("kind=%s unexpectedly carried queue_ahead=%d", kind, *status.QueueAhead)
+			t.Fatalf("%s unexpectedly carried queue_ahead=%d", tc.name, *status.QueueAhead)
 		}
 		if status.VisibilityTitle == nil || *status.VisibilityTitle != "Voxel pelican" {
-			t.Fatalf("visibility_title=%v", status.VisibilityTitle)
+			t.Fatalf("%s visibility_title=%v", tc.name, status.VisibilityTitle)
 		}
 	}
 
-	terminal := RoomRunStatus(RoomRunStatusFields{
-		RunID: "run-1", RoomID: "room-1", RunStatus: "canceled",
-		AgentActorID: "actor-1", AgentKind: "agent", AgentDisplayName: "Codex",
-		VisibilityKind: string(httpapi.Starting), QueueAhead: &ahead,
-	})
-	if terminal.QueueAhead != nil {
-		t.Fatalf("terminal status kept queue_ahead=%d", *terminal.QueueAhead)
+	for _, runStatus := range []string{"succeeded", "failed", "canceled"} {
+		for _, kind := range []string{"", string(httpapi.Starting), string(httpapi.Foreground)} {
+			terminal := RoomRunStatus(RoomRunStatusFields{
+				RunID: "run-1", RoomID: "room-1", RunStatus: runStatus,
+				AgentActorID: "actor-1", AgentKind: "agent", AgentDisplayName: "Codex",
+				VisibilityKind: kind, QueueAhead: &ahead,
+			})
+			if terminal.QueueAhead != nil {
+				t.Fatalf("terminal status=%s kind=%q kept queue_ahead=%d", runStatus, kind, *terminal.QueueAhead)
+			}
+		}
 	}
 }
 

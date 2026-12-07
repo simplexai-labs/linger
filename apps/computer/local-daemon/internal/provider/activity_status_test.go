@@ -321,10 +321,38 @@ func TestThinkingCompletionAndToolCallStart(t *testing.T) {
 		t.Fatalf("tool call start did not transition titled thinking to working: %v", transitioned)
 	}
 
-	// EventToolCallStart emits nothing when not thinking.
+	// EventToolCallStart without thinking emits one working status to signal
+	// native work, and subsequent starts emit nothing.
 	projection = eventProjection{operationID: "operation"}
-	if idle := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"}); len(idle) != 0 {
-		t.Fatalf("tool call start emitted events while idle: %v", idle)
+	firstStart := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"})
+	if len(firstStart) != 1 || firstStart[0].(map[string]any)["type"] != "status.changed" || firstStart[0].(map[string]any)["status"] != "working" {
+		t.Fatalf("first tool call start while not thinking = %v, want single working status", firstStart)
+	}
+	if secondStart := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-4", ToolName: "bash"}); len(secondStart) != 0 {
+		t.Fatalf("second tool call start emitted events: %v", secondStart)
+	}
+
+	// EventToolCallStart after earlier native work (tool call, text, or
+	// reasoning) emits nothing when not thinking.
+	projection = eventProjection{operationID: "operation"}
+	projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "call-5", ToolName: "bash", ActivityKind: native.ActivityCommand, Input: map[string]any{"command": "ls"}})
+	if afterTool := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-6", ToolName: "bash"}); len(afterTool) != 0 {
+		t.Fatalf("tool call start after tool call emitted events: %v", afterTool)
+	}
+
+	projection = eventProjection{operationID: "operation"}
+	projection.project(native.Event{Kind: native.EventText, ID: "msg-1", Body: "hello"})
+	if afterText := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-7", ToolName: "bash"}); len(afterText) != 0 {
+		t.Fatalf("tool call start after text emitted events: %v", afterText)
+	}
+
+	projection = eventProjection{operationID: "operation"}
+	projection.project(native.Event{Kind: native.EventReasoning, Body: "Plan\n"})
+	if leaveThinking := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-8", ToolName: "bash"}); len(leaveThinking) != 1 || leaveThinking[0].(map[string]any)["status"] != "working" {
+		t.Fatalf("first tool call start after reasoning = %v, want single working status", leaveThinking)
+	}
+	if afterReasoning := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-9", ToolName: "bash"}); len(afterReasoning) != 0 {
+		t.Fatalf("second tool call start after reasoning emitted events: %v", afterReasoning)
 	}
 }
 

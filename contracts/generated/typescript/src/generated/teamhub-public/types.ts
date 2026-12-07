@@ -6302,6 +6302,8 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Explicit maximum concurrent model requests; omitted when using automatic adaptive concurrency. */
+      concurrency?: number;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -6366,6 +6368,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description Explicit maximum concurrent model requests; omitted uses automatic adaptive concurrency. */
+      concurrency?: number;
       reuse_saved_key?: boolean;
     };
     /** @description Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch. */

@@ -336,4 +336,70 @@ describe("Agent Management model-source routes", () => {
       message: detail,
     });
   });
+
+  it("validates and forwards optional BYOK concurrency (1..32) and rejects out-of-range or non-integer values", async () => {
+    const fn = vi.fn(async (cmd: LocalModelSourceCommand) =>
+      cmd.action === "test"
+        ? {
+            testResult: {
+              ok: true,
+              protocol: "anthropic" as const,
+              url: "https://api.anthropic.com/v1/messages",
+              model_id: "claude-sonnet-4-6",
+              context_window: 200_000,
+            },
+          }
+        : { status: sampleStatus },
+    );
+    const app = buildTestApp(fn);
+
+    for (const valid of [1, 4, 32]) {
+      const res = await app.request(basePath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode: "byok",
+          runtime: "pi",
+          byok: {
+            base_url: "https://api.anthropic.com",
+            path: "/v1",
+            endpoint: "/messages",
+            protocol: "anthropic",
+            api_key: secretKey,
+            model_id: "claude-sonnet-4-6",
+            concurrency: valid,
+          },
+        }),
+      });
+      expect(res.status).toBe(200);
+      expect(fn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: "apply",
+          byok: expect.objectContaining({ concurrency: valid }),
+        }),
+      );
+    }
+
+    const callsBeforeInvalid = fn.mock.calls.length;
+    for (const invalid of [0, 33, -1, 1.5, "4", null]) {
+      const res = await app.request(`${basePath}/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          byok: {
+            base_url: "https://api.anthropic.com",
+            path: "/v1",
+            endpoint: "/messages",
+            protocol: "anthropic",
+            api_key: secretKey,
+            model_id: "claude-sonnet-4-6",
+            concurrency: invalid,
+          },
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toContain(secretKey);
+    }
+    expect(fn).toHaveBeenCalledTimes(callsBeforeInvalid);
+  });
 });

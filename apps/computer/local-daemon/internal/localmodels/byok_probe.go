@@ -32,6 +32,8 @@ const (
 
 	defaultByokContextWindow = uint64(131072)
 	maxByokContextWindow     = uint64(2147483647)
+	minByokConcurrency       = uint64(1)
+	maxByokConcurrency       = uint64(32)
 	maxByokURLBytes          = 2048
 	maxByokURLPathBytes      = 256
 	maxByokAPIKeyBytes       = 4096
@@ -69,6 +71,7 @@ type ByokCredentials struct {
 	APIKey        string `json:"api_key"`
 	ModelID       string `json:"model_id"`
 	ContextWindow uint64 `json:"context_window"`
+	Concurrency   uint64 `json:"concurrency,omitempty"`
 	KeySaved      bool   `json:"key_saved"`
 }
 
@@ -83,6 +86,7 @@ type ByokEndpoint struct {
 	ModelID               string
 	ContextWindow         uint64
 	ExplicitContextWindow bool
+	Concurrency           uint64
 	Private               bool
 }
 
@@ -242,6 +246,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		APIKey        string `json:"api_key"`
 		ModelID       string `json:"model_id"`
 		ContextWindow uint64 `json:"context_window"`
+		Concurrency   uint64 `json:"concurrency"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -277,6 +282,10 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	if window == 0 || window > maxByokContextWindow {
 		window = defaultByokContextWindow
 	}
+	concurrency := doc.Concurrency
+	if concurrency > maxByokConcurrency {
+		concurrency = maxByokConcurrency
+	}
 	creds := &ByokCredentials{
 		Schema:        byokCredentialsSchema,
 		Protocol:      doc.Protocol,
@@ -286,6 +295,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		APIKey:        doc.APIKey,
 		ModelID:       modelID,
 		ContextWindow: window,
+		Concurrency:   concurrency,
 		KeySaved:      doc.APIKey != "",
 	}
 	if converted {
@@ -314,7 +324,7 @@ func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 		return wire.ByokSummary{Configured: false, KeySaved: false}
 	}
 	window := creds.ContextWindow
-	return wire.ByokSummary{
+	summary := wire.ByokSummary{
 		Configured:    true,
 		Protocol:      creds.Protocol,
 		BaseURL:       creds.BaseURL,
@@ -324,6 +334,11 @@ func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 		ContextWindow: &window,
 		KeySaved:      creds.KeySaved,
 	}
+	if creds.Concurrency >= minByokConcurrency && creds.Concurrency <= maxByokConcurrency {
+		c := creds.Concurrency
+		summary.Concurrency = &c
+	}
+	return summary
 }
 
 // ResolveByokEndpoint validates incoming BYOK input, falling back to saved
@@ -354,6 +369,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 			APIKey:        saved.APIKey,
 			ModelID:       saved.ModelID,
 			ContextWindow: saved.ContextWindow,
+			Concurrency:   saved.Concurrency,
 			Private:       private,
 		}, nil
 	}
@@ -391,6 +407,15 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		window = *input.ContextWindow
 		explicitWindow = true
 	}
+	// Omitting concurrency on an explicit BYOK input resets to automatic
+	// adaptive concurrency (0) rather than inheriting a previously saved limit.
+	var concurrency uint64
+	if input.Concurrency != nil {
+		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
+			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}
+		}
+		concurrency = *input.Concurrency
+	}
 	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
 	if err != nil {
 		return ByokEndpoint{}, err
@@ -404,6 +429,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		ModelID:               modelID,
 		ContextWindow:         window,
 		ExplicitContextWindow: explicitWindow,
+		Concurrency:           concurrency,
 		Private:               private,
 	}, nil
 }
@@ -704,6 +730,7 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		APIKey:        endpoint.APIKey,
 		ModelID:       endpoint.ModelID,
 		ContextWindow: window,
+		Concurrency:   endpoint.Concurrency,
 		KeySaved:      endpoint.APIKey != "",
 	}, nil
 }

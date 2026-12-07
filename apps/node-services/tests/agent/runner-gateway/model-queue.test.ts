@@ -1975,4 +1975,243 @@ describe("endpointConcurrency", () => {
       endpointConcurrency([{ id: piModel, link: "api" }], legacyLoadedSnapshot),
     ).toEqual({ initial: 1, max: 8 });
   });
+
+  it("pins fixed BYOK default concurrency without letting coexisting BYOK override local mode", () => {
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-byok/vllm/qwen3-32b",
+          link: "api",
+          concurrency: 4,
+          concurrencyFixed: true,
+          isDefault: true,
+        },
+        {
+          id: "localmodels-lib-qwen3-4b/Qwen3-4B",
+          link: "api",
+          concurrency: 1,
+        },
+      ]),
+    ).toEqual({ initial: 4, max: 4, fixed: true });
+
+    // Local default model ignores coexisting fixed BYOK concurrency.
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-lib-qwen3-4b/Qwen3-4B",
+          link: "api",
+          concurrency: 2,
+          isDefault: true,
+        },
+        {
+          id: "localmodels-byok/vllm/qwen3-32b",
+          link: "api",
+          concurrency: 4,
+          concurrencyFixed: true,
+        },
+      ]),
+    ).toEqual({ initial: 2, max: 8 });
+
+    // Local default model without probed concurrency falls back to API_CONCURRENCY, not coexisting BYOK.
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-lib-qwen3-4b/Qwen3-4B",
+          link: "api",
+          isDefault: true,
+        },
+        {
+          id: "localmodels-byok/vllm/qwen3-32b",
+          link: "api",
+          concurrency: 4,
+          concurrencyFixed: true,
+        },
+      ]),
+    ).toEqual({ initial: 1, max: 8 });
+
+    // Without isDefault: all-fixed models pin to min fixed; mixed models keep probed non-fixed.
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-byok/a",
+          link: "api",
+          concurrency: 8,
+          concurrencyFixed: true,
+        },
+      ]),
+    ).toEqual({ initial: 8, max: 8, fixed: true });
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-byok/a",
+          link: "api",
+          concurrency: 4,
+          concurrencyFixed: true,
+        },
+        {
+          id: "localmodels-lib/b",
+          link: "api",
+          concurrency: 2,
+        },
+      ]),
+    ).toEqual({ initial: 2, max: 8 });
+    // Without isDefault: a standby local model (concurrency: undefined) coexisting
+    // with a saved fixed BYOK model must fall back to API_CONCURRENCY, not BYOK's fixed limit.
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-lib/standby",
+          link: "api",
+          isDefault: false,
+        },
+        {
+          id: "localmodels-byok/saved",
+          link: "api",
+          concurrency: 8,
+          concurrencyFixed: true,
+          isDefault: false,
+        },
+      ]),
+    ).toEqual({ initial: 1, max: 8 });
+  });
+
+  it("recreates AdaptiveLimit on refreshEndpoint when transitioning between adaptive, fixed, and same-bound fixed ranges", async () => {
+    let now = 1_000;
+    let range: { initial: number; max: number; fixed?: boolean } = {
+      initial: 1,
+      max: 8,
+    };
+    const queue = new ModelQueue(
+      () => range,
+      () => now,
+    );
+    const pi: ModelEndpoint = {
+      computerId: "computer-byok",
+      runtimeType: "pi",
+    };
+    const signal = new AbortController().signal;
+
+    // 1. Start adaptive {1, 8}: only 1 interactive lease admits immediately; 2nd waits.
+    const first = await queue.acquire(
+      pi,
+      { priority: 0, kind: "run", key: "run-1" },
+      signal,
+    );
+    let secondAdmitted = false;
+    const secondPromise = queue
+      .acquire(pi, { priority: 0, kind: "run", key: "run-2" }, signal)
+      .then((lease) => {
+        secondAdmitted = true;
+        return lease;
+      });
+    await Promise.resolve();
+    expect(secondAdmitted).toBe(false);
+
+    // Switch to fixed 4 via refreshEndpoint: waiting interactive work admits immediately and ignores overload.
+    range = { initial: 4, max: 4, fixed: true };
+    queue.refreshEndpoint(pi);
+    const second = await secondPromise;
+    expect(secondAdmitted).toBe(true);
+    const third = await queue.acquire(
+      pi,
+      { priority: 0, kind: "run", key: "run-3" },
+      signal,
+    );
+    const fourth = await queue.acquire(
+      pi,
+      { priority: 0, kind: "run", key: "run-4" },
+      signal,
+    );
+    queue.observe(pi, { type: "overload" });
+    first.release({ outcome: "completed" });
+    second.release({ outcome: "completed" });
+    third.release({ outcome: "completed" });
+    fourth.release({ outcome: "completed" });
+
+    // After overload on fixed 4, all 4 slots remain available.
+    const afterOverload = await Promise.all([
+      queue.acquire(pi, { priority: 0, kind: "run", key: "r-a" }, signal),
+      queue.acquire(pi, { priority: 0, kind: "run", key: "r-b" }, signal),
+      queue.acquire(pi, { priority: 0, kind: "run", key: "r-c" }, signal),
+      queue.acquire(pi, { priority: 0, kind: "run", key: "r-d" }, signal),
+    ]);
+    for (const lease of afterOverload) lease.release({ outcome: "completed" });
+
+    // 2. Switch back to adaptive {1, 8}: second interactive run waits again.
+    range = { initial: 1, max: 8 };
+    queue.refreshEndpoint(pi);
+    const backFirst = await queue.acquire(
+      pi,
+      { priority: 0, kind: "run", key: "back-1" },
+      signal,
+    );
+    let backSecondAdmitted = false;
+    const backSecondPromise = queue
+      .acquire(pi, { priority: 0, kind: "run", key: "back-2" }, signal)
+      .then((lease) => {
+        backSecondAdmitted = true;
+        return lease;
+      });
+    await Promise.resolve();
+    expect(backSecondAdmitted).toBe(false);
+    backFirst.release({ outcome: "completed" });
+    (await backSecondPromise).release({ outcome: "completed" });
+
+    // 3. Transition between {4, 4} (non-fixed) and {4, 4, fixed: true} recreates
+    // AdaptiveLimit even when initial and max are identical.
+    range = { initial: 4, max: 4 };
+    queue.refreshEndpoint(pi);
+    now += 100;
+    // Non-fixed {4, 4} halves to 2 on overload.
+    queue.observe(pi, { type: "overload" });
+    const halvedLeases = await Promise.all([
+      queue.acquire(pi, { priority: 0, kind: "run", key: "h-1" }, signal),
+      queue.acquire(pi, { priority: 0, kind: "run", key: "h-2" }, signal),
+    ]);
+    let thirdBlocked = true;
+    const thirdPending = queue
+      .acquire(pi, { priority: 0, kind: "run", key: "h-3" }, signal)
+      .then((lease) => {
+        thirdBlocked = false;
+        return lease;
+      });
+    await Promise.resolve();
+    expect(thirdBlocked).toBe(true);
+
+    // Switching to {4, 4, fixed: true} recreates AdaptiveLimit back at 4 and admits h-3.
+    range = { initial: 4, max: 4, fixed: true };
+    queue.refreshEndpoint(pi);
+    const h3 = await thirdPending;
+    expect(thirdBlocked).toBe(false);
+    const h4 = await queue.acquire(
+      pi,
+      { priority: 0, kind: "run", key: "h-4" },
+      signal,
+    );
+    queue.observe(pi, { type: "overload" });
+    for (const lease of [...halvedLeases, h3, h4]) {
+      lease.release({ outcome: "completed" });
+    }
+
+    // Switching back to non-fixed {4, 4} recreates AdaptiveLimit so overload halves it again.
+    range = { initial: 4, max: 4 };
+    queue.refreshEndpoint(pi);
+    now += 100;
+    queue.observe(pi, { type: "overload" });
+    const afterBack = await Promise.all([
+      queue.acquire(pi, { priority: 0, kind: "run", key: "b-1" }, signal),
+      queue.acquire(pi, { priority: 0, kind: "run", key: "b-2" }, signal),
+    ]);
+    let b3Blocked = true;
+    const b3Pending = queue
+      .acquire(pi, { priority: 0, kind: "run", key: "b-3" }, signal)
+      .then((lease) => {
+        b3Blocked = false;
+        return lease;
+      });
+    await Promise.resolve();
+    expect(b3Blocked).toBe(true);
+    for (const lease of afterBack) lease.release({ outcome: "completed" });
+    (await b3Pending).release({ outcome: "completed" });
+  });
 });

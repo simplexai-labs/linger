@@ -817,6 +817,7 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           "api_key",
           "model_id",
           "context_window",
+          "concurrency",
           "reuse_saved_key",
         ].includes(key),
     ) ||
@@ -828,6 +829,11 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
       (!Number.isSafeInteger(value.context_window) ||
         Number(value.context_window) < 1 ||
         Number(value.context_window) > 2_147_483_647)) ||
+    (value.concurrency !== undefined &&
+      (typeof value.concurrency !== "number" ||
+        !Number.isSafeInteger(value.concurrency) ||
+        value.concurrency < 1 ||
+        value.concurrency > 32)) ||
     (value.reuse_saved_key !== undefined &&
       typeof value.reuse_saved_key !== "boolean")
   ) {
@@ -843,6 +849,9 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     model_id: value.model_id.trim(),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
+      : {}),
+    ...(value.concurrency !== undefined
+      ? { concurrency: value.concurrency }
       : {}),
     ...(value.reuse_saved_key !== undefined
       ? { reuse_saved_key: value.reuse_saved_key }

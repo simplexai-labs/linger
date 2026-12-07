@@ -25,8 +25,9 @@ type eventProjection struct {
 	thinkingTitle string
 	// reasoning collects thinking a Runtime streams without titles until a
 	// title can be read from it; titled marks that one was.
-	reasoning string
-	titled    bool
+	reasoning          string
+	titled             bool
+	nativeWorkSignaled bool
 }
 
 // project maps a provider Message to wire events. Thinking follows the Cloud
@@ -93,6 +94,7 @@ func (projection *eventProjection) project(message native.Event) []any {
 		if message.Response == nil {
 			return nil
 		}
+		projection.nativeWorkSignaled = true
 		return []any{modelResponded(*message.Response, message.ObservedAt)}
 	}
 	if message.Kind == native.EventReasoning {
@@ -119,6 +121,7 @@ func (projection *eventProjection) project(message native.Event) []any {
 			return nil
 		}
 		projection.thinking, projection.thinkingTitle = true, message.Title
+		projection.nativeWorkSignaled = true
 		return []any{normalizeMessage(message, projection.operationID)}
 	}
 	if message.Kind == native.EventToolCallStart {
@@ -128,6 +131,10 @@ func (projection *eventProjection) project(message native.Event) []any {
 		}
 		if projection.thinking {
 			projection.thinking, projection.thinkingTitle = false, ""
+			projection.nativeWorkSignaled = true
+			events = append(events, map[string]any{"type": "status.changed", "status": "working"})
+		} else if !projection.nativeWorkSignaled {
+			projection.nativeWorkSignaled = true
 			events = append(events, map[string]any{"type": "status.changed", "status": "working"})
 		}
 		return events
@@ -215,6 +222,7 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 		session["canYield"] = true
 	}
 	if event["type"] == "message.delta" {
+		projection.nativeWorkSignaled = true
 		remaining := strings.ToValidUTF8(event["delta"].(string), "\ufffd")
 		events := make([]any, 0)
 		for len(remaining) > 64*1024 {
@@ -233,6 +241,7 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 		return append(events, event)
 	}
 	if message.Kind == native.EventToolCall {
+		projection.nativeWorkSignaled = true
 		if projection.tools == nil {
 			projection.tools = make(map[string]string)
 		}
@@ -259,6 +268,7 @@ func (projection *eventProjection) projectActivity(message native.Event) []any {
 		return []any{event, activity}
 	}
 	if message.Kind == native.EventToolOutput {
+		projection.nativeWorkSignaled = true
 		callID := event["call_id"].(string)
 		if projection.quiet[callID] {
 			delete(projection.tools, callID)

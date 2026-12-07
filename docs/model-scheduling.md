@@ -9,10 +9,18 @@ their requests would reach the model beside the Run's own without waiting.
 | Endpoint                                                       | Starts at | Grows to |
 | -------------------------------------------------------------- | --------- | -------- |
 | A runtime whose models go through a gateway or key             | 1         | 8        |
+| A BYOK endpoint with operator-configured concurrency (`1..32`) | `N`       | `N`      |
 | A runtime whose every model is on your account                 | 10        | 10       |
 | A computer that does not say how it reaches them               | 1         | 8        |
 | A local library model probed as single-slot (`concurrency: 1`) | 1         | 1        |
 | A local library model probed at `N >= 2`                       | `N`       | 8        |
+
+Scheduling is governed solely by `ModelQueue` and `endpointConcurrency`; the
+legacy `local_computers.capacity` column is deprecated and ignored.
+
+When an operator configures explicit BYOK concurrency (`1..32`), `ModelQueue`
+pins that endpoint's limit to `{ initial: N, max: N, fixed: true }` and
+disables adaptive background probing and latency/overload downgrades.
 
 When a Computer loads a local library model whose configured concurrency
 exceeds one, its Daemon runs a one-time loopback concurrency probe before
@@ -94,13 +102,16 @@ reminder the user asked for runs on time instead of waiting for a long Task,
 and the Task gives up its current turn for it. Work of one
 priority never swaps out its own kind. A Run can yield once the Runtime has a
 resumable native session and the Run has produced model output, its thinking
-included, or a tool event since it last started or resumed. Its original input
+included, or a tool event since it last started or resumed (on Pi, starting to
+stream a tool call via `toolcall_start` also signals native work even when
+reasoning/thinking is disabled). Its original input
 is then in its history, and every resume makes some progress before the Run
 can be swapped out again. A pending tool approval or human interaction is
 answered before yielding. The waiting work starts after the Computer confirms
 cleanup. A Run that finishes on its own while it is asked to yield completes
 normally. The yielded Run keeps its ID, running status and claim while it
-waits, and continues in the same session when admitted again. A user stop
+waits, logs `outcome: "yielded"` on `model_queue.finished`, and continues in
+the same session when admitted again. A user stop
 still ends it. A yield the Computer has not finished after 90 seconds no
 longer blocks other swaps: the Agent Service logs it, does not ask that Run
 again, and lets the waiting work ask the next Run below it. A Task the user

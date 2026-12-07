@@ -145,3 +145,34 @@ func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
 		t.Fatalf("bundled pi must be excluded from runtime_paths, got %+v", overlay.RuntimePaths)
 	}
 }
+
+func TestDecodeCLIByokStdinParsesConcurrency(t *testing.T) {
+	withConcurrency, err := decodeCLIByokStdin(strings.NewReader(`{
+		"base_url": "http://127.0.0.1:8000",
+		"path": "/v1",
+		"endpoint": "/chat/completions",
+		"protocol": "openai-chat",
+		"model_id": "vllm/qwen3",
+		"concurrency": 4
+	}`))
+	if err != nil {
+		t.Fatalf("decodeCLIByokStdin with concurrency: %v", err)
+	}
+	if withConcurrency.Concurrency == nil || *withConcurrency.Concurrency != 4 {
+		t.Fatalf("Concurrency = %v, want 4", withConcurrency.Concurrency)
+	}
+
+	withoutConcurrency, err := decodeCLIByokStdin(strings.NewReader(`{
+		"baseUrl": "http://127.0.0.1:8000",
+		"path": "/v1",
+		"endpoint": "/chat/completions",
+		"protocol": "openai-chat",
+		"modelId": "vllm/qwen3"
+	}`))
+	if err != nil {
+		t.Fatalf("decodeCLIByokStdin without concurrency: %v", err)
+	}
+	if withoutConcurrency.Concurrency != nil {
+		t.Fatalf("Concurrency = %v, want nil", *withoutConcurrency.Concurrency)
+	}
+}

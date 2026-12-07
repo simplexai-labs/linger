@@ -545,7 +545,8 @@ func validByokInput(input httpapi.ByokInput) bool {
 	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) &&
 		strings.TrimSpace(input.ModelId) != "" && len(input.ModelId) <= 256 &&
 		(input.ApiKey == nil || len(*input.ApiKey) <= 4096) &&
-		(input.ContextWindow == nil || *input.ContextWindow >= 1)
+		(input.ContextWindow == nil || *input.ContextWindow >= 1) &&
+		(input.Concurrency == nil || (*input.Concurrency >= 1 && *input.Concurrency <= 32))
 }
 
 func publicModelSourceStatus(status nodeservicesinternal.ModelSourceStatus) (httpapi.ModelSourceStatus, error) {

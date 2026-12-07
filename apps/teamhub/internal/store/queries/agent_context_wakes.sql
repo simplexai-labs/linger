@@ -25,12 +25,16 @@ SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
     SELECT run.context_key FROM agent_local_runs run
     WHERE run.status='queued' AND run.created_at<clock_timestamp()-interval '30 seconds'
+      AND agent_document_run_claimable(run.run_id, run.context_key)
       AND NOT EXISTS (SELECT 1 FROM agent_local_runs active WHERE active.context_key=run.context_key AND active.status='running')
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering' AND input.created_at<clock_timestamp()-interval '30 seconds'
       AND input.selection_result->>'selected' IN ('trusted_inbox_notification','runtime_response')
 ) waiting
-JOIN agent_execution_contexts context ON context.context_key=waiting.context_key AND context.terminal_reason IS NULL
+JOIN agent_execution_contexts context
+  ON context.context_key=waiting.context_key
+ AND context.terminal_reason IS NULL
+ AND NOT context.task_archive_suspended
 ORDER BY 1
 LIMIT 1000;

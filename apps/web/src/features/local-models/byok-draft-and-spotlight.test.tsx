@@ -310,6 +310,7 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       isByokDraftDirty(
         {
           apiKey: "",
+          concurrency: "",
           editing: false,
           modelId: "acme/stale-0",
           replacingKey: false,

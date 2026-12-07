@@ -183,7 +183,14 @@ take precedence.
   and the envelope; it is never logged, stored or returned. A command with a
   BYOK input goes only to Computer 0.56.0 or later
   (`FIRST_BYOK_ENDPOINT_COMPUTER_VERSION`), whose welcome also names the
-  `byok_endpoint` service feature.
+  `byok_endpoint` service feature. A BYOK input with explicit `concurrency`
+  (1..32) goes only to Computer 0.77.0 or later
+  (`FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION`), and `runner.welcome`'s
+  `service_features` unconditionally advertises `byok_concurrency` so current
+  Daemons report `concurrency` on `ByokSummary` and `RuntimeModel` (pinning
+  `ModelQueue`/`AdaptiveLimit` to `{ initial: N, max: N, fixed: true }` when
+  the fixed model is active) while stripping it from `runner.hello` and for
+  older Agent Services.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects

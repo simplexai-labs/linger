@@ -625,6 +625,35 @@ describe("TeamHub Execution Context store", () => {
       ).not.toThrow();
     }
   });
+
+  it("re-emits a cached held record on work claimByKey without another network read, while non-work claims stay quiet", async () => {
+    const context = runtimeContext("suspended");
+    const getContext = vi.fn(async () => context);
+    const store = await startedStore({ getContext });
+    const published: ExecutionContextRecord[] = [];
+    store.subscribe((record) => published.push(record));
+
+    try {
+      await store.claimByKey(context.context_key, false, "work");
+      expect(getContext).toHaveBeenCalledTimes(1);
+      expect(published).toHaveLength(1);
+
+      // A repeated work claim for an already-held Context re-emits the cached
+      // record with zero extra network reads so a missing executor can recover.
+      await store.claimByKey(context.context_key, false, "work");
+      expect(getContext).toHaveBeenCalledTimes(1);
+      expect(published).toHaveLength(2);
+      expect(published[1]).toEqual(published[0]);
+
+      // Non-work claims returning the cached record do not re-emit.
+      await store.claimByKey(context.context_key, false, "changed", "1");
+      await store.claimByKey(context.context_key, false, "ensure");
+      expect(getContext).toHaveBeenCalledTimes(1);
+      expect(published).toHaveLength(2);
+    } finally {
+      await store.close();
+    }
+  });
 });
 
 const startedStore = async (

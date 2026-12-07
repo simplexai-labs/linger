@@ -369,6 +369,12 @@ export const localModelsMessages = defineMessages("localModels", {
   byokDiscardChanges: "Discard",
   model: "Model",
   listModels: "List models",
+  byokConcurrency: "Concurrency",
+  byokConcurrencyAuto: "Auto",
+  byokConcurrencyHint:
+    "Max concurrent requests (1–32). Leave blank for automatic detection.",
+  byokConcurrencyInvalid:
+    "Enter a whole number between 1 and 32, or leave blank for Auto.",
   byokContextTokens: "{tokens}-token context",
   byokContextKilo: "{thousands}K context",
   byokTest: "Test",

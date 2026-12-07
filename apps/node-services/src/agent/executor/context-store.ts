@@ -199,8 +199,18 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
         stateRevision !== undefined &&
         held !== undefined &&
         BigInt(held) >= BigInt(stateRevision);
-      if (!refreshRecord || current)
-        return this.#records.get(contextKey) ?? null;
+      if (!refreshRecord || current) {
+        const record = this.#records.get(contextKey) ?? null;
+        // A work wake only calls claimByKey when no wake target is bound.
+        // Re-emitting the held record triggers #reconcileStoredContext without
+        // another network read or ensure_binding so an already-held Context
+        // missing an executor still materializes, binds inbox-source, and
+        // drains its early wake.
+        if (record && mode === "work") {
+          for (const listener of this.#listeners) listener(record);
+        }
+        return record;
+      }
     }
     const observation = this.#beginObservation();
     try {

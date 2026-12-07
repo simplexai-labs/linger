@@ -2,6 +2,9 @@
 export interface ConcurrencyRange {
   readonly initial: number;
   readonly max: number;
+  /** When true, the endpoint stays pinned to `initial`, disabling background
+   * probing and adaptive overload/slowdown downgrades. */
+  readonly fixed?: boolean;
 }
 
 /**
@@ -134,7 +137,11 @@ export class AdaptiveLimit {
 
   /** Whether a background probe for one more unit may start now. */
   canStartProbe(now: number): boolean {
-    if (this.#probing !== undefined || this.#limit >= this.range.max)
+    if (
+      this.range.fixed ||
+      this.#probing !== undefined ||
+      this.#limit >= this.range.max
+    )
       return false;
     const calls = this.#latencies.get("call");
     if (!calls || calls.baseline.length < BASELINE_MIN_SAMPLES) return false;
@@ -149,7 +156,11 @@ export class AdaptiveLimit {
 
   /** Enters a background probe for one more unit above the confirmed limit. */
   startProbe(): number | undefined {
-    if (this.#probing !== undefined || this.#limit >= this.range.max)
+    if (
+      this.range.fixed ||
+      this.#probing !== undefined ||
+      this.#limit >= this.range.max
+    )
       return undefined;
     this.#probing = this.#limit + 1;
     this.#clearProbeWindows();
@@ -176,6 +187,7 @@ export class AdaptiveLimit {
     },
   ): Observation {
     if (signal.type === "overload") {
+      if (this.range.fixed) return {};
       this.#cooldownUntil = endpoint.now + OVERLOAD_COOLDOWN_MS;
       if (this.#probing !== undefined) {
         return { probeFailure: this.#failProbe("overload", endpoint.now) };
@@ -283,7 +295,8 @@ export class AdaptiveLimit {
       ...(baseline === undefined ? {} : { baseline }),
       ...(window === undefined ? {} : { window }),
     };
-    if (baseline === undefined || window === undefined) return { latency };
+    if (this.range.fixed || baseline === undefined || window === undefined)
+      return { latency };
     const ratio = window / baseline;
     if (ratio > LOWER_ABOVE) {
       this.abortProbe();

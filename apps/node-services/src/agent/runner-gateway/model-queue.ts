@@ -51,18 +51,27 @@ function probedConcurrencyRange(limit: number): ConcurrencyRange {
   return { initial: limit, max: Math.max(limit, API_CONCURRENCY.max) };
 }
 
+function isValidConcurrency(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 1;
+}
+
 /**
  * Units an endpoint runs at once, from where it starts to how far probing may
- * take it. The signed-in account serves many requests and starts high. Local
- * library models on Computers supporting concurrency probing carry a verified
- * post-load concurrency (`concurrency`): a verified 1 stays capped at 1, while
- * verified >= 2 starts at that limit and still allows adaptive probing up to
- * the API ceiling. Other API links start at one and grow only while requests
- * stay as fast.
+ * take it. The signed-in account serves many requests and starts high. An
+ * operator-configured fixed concurrency (such as BYOK settings) pins the
+ * endpoint without adaptive probing or downgrades. Local library models on
+ * Computers supporting concurrency probing carry a verified post-load
+ * concurrency (`concurrency`): a verified 1 stays capped at 1, while verified
+ * >= 2 starts at that limit and still allows adaptive probing up to the API
+ * ceiling. Other API links start at one and grow only while requests stay as
+ * fast.
  */
 export function endpointConcurrency(
   models:
-    | readonly (Pick<LocalComputerModel, "link" | "concurrency"> & {
+    | readonly (Pick<
+        LocalComputerModel,
+        "link" | "concurrency" | "concurrencyFixed" | "isDefault"
+      > & {
         readonly id?: string;
       })[]
     | undefined,
@@ -71,29 +80,52 @@ export function endpointConcurrency(
   if (models?.length && models.every(({ link }) => link === "subscription")) {
     return SUBSCRIPTION_CONCURRENCY;
   }
-  const explicitConcurrencies =
-    models
-      ?.map((model) => model.concurrency)
-      .filter(
-        (concurrency): concurrency is number =>
-          concurrency !== undefined &&
-          Number.isSafeInteger(concurrency) &&
-          concurrency >= 1,
-      ) ?? [];
-  if (explicitConcurrencies.length > 0) {
-    return probedConcurrencyRange(Math.min(...explicitConcurrencies));
+  const defaultModel = models?.find((model) => model.isDefault);
+  if (defaultModel !== undefined) {
+    if (
+      defaultModel.concurrencyFixed &&
+      isValidConcurrency(defaultModel.concurrency)
+    ) {
+      return {
+        initial: defaultModel.concurrency,
+        max: defaultModel.concurrency,
+        fixed: true,
+      };
+    }
+    const nonFixedExplicit = (models ?? [])
+      .filter((model) => !model.concurrencyFixed)
+      .map((model) => model.concurrency)
+      .filter(isValidConcurrency);
+    if (nonFixedExplicit.length > 0) {
+      return probedConcurrencyRange(Math.min(...nonFixedExplicit));
+    }
+    return API_CONCURRENCY;
+  }
+  if (
+    models &&
+    models.length > 0 &&
+    models.every(
+      (model) =>
+        model.concurrencyFixed === true &&
+        isValidConcurrency(model.concurrency),
+    )
+  ) {
+    const minFixed = Math.min(...models.map((model) => model.concurrency!));
+    return { initial: minFixed, max: minFixed, fixed: true };
+  }
+  const nonFixedExplicit = (models ?? [])
+    .filter((model) => !model.concurrencyFixed)
+    .map((model) => model.concurrency)
+    .filter(isValidConcurrency);
+  if (nonFixedExplicit.length > 0) {
+    return probedConcurrencyRange(Math.min(...nonFixedExplicit));
   }
   const libraryRows = localModels?.available ? localModels.models : undefined;
   if (!models?.length && libraryRows?.length) {
     const loadedConcurrencies = libraryRows
       .filter((row) => row.state === "loaded")
       .map((row) => row.concurrency)
-      .filter(
-        (concurrency): concurrency is number =>
-          concurrency !== undefined &&
-          Number.isSafeInteger(concurrency) &&
-          concurrency >= 1,
-      );
+      .filter(isValidConcurrency);
     if (loadedConcurrencies.length > 0) {
       return probedConcurrencyRange(Math.min(...loadedConcurrencies));
     }
@@ -416,7 +448,8 @@ export class ModelQueue {
     if (
       !limit ||
       limit.range.initial !== range.initial ||
-      limit.range.max !== range.max
+      limit.range.max !== range.max ||
+      Boolean(limit.range.fixed) !== Boolean(range.fixed)
     ) {
       limit = new AdaptiveLimit(range);
       this.#limits.set(key, limit);

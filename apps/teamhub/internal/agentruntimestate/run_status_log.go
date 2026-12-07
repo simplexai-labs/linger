@@ -201,8 +201,10 @@ func RoomRunStatus(fields RoomRunStatusFields) httpapi.RoomRunStatus {
 		status.VisibilityKind = &kind
 	}
 	if status.Status == httpapi.RoomRunStatusStateActive &&
-		fields.VisibilityKind == string(httpapi.Starting) &&
-		fields.QueueAhead != nil {
+		fields.QueueAhead != nil &&
+		(fields.VisibilityKind == "" ||
+			fields.VisibilityKind == string(httpapi.Starting) ||
+			fields.VisibilityKind == string(httpapi.Foreground)) {
 		queueAhead := *fields.QueueAhead
 		status.QueueAhead = &queueAhead
 	}

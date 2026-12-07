@@ -33,12 +33,17 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		return &changed
 	}
 	blankURL := with(func(b *httpapi.ByokInput) { b.BaseUrl = "  " })
+	intPtr := func(v int) *int { return &v }
 	for _, test := range []struct {
 		name    string
 		request httpapi.ModelSourceSwitchRequest
 		valid   bool
 	}{
 		{"byok", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byok}, true},
+		{"byok with valid concurrency", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: with(func(b *httpapi.ByokInput) { b.Concurrency = intPtr(4) })}, true},
+		{"byok with concurrency bounds", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: with(func(b *httpapi.ByokInput) { b.Concurrency = intPtr(32) })}, true},
+		{"byok with concurrency zero", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: with(func(b *httpapi.ByokInput) { b.Concurrency = intPtr(0) })}, false},
+		{"byok with concurrency 33", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: with(func(b *httpapi.ByokInput) { b.Concurrency = intPtr(33) })}, false},
 		{"byok on pi", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: byok}, true},
 		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, true},
 		{"byok without endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude}, false},
@@ -236,5 +241,62 @@ func TestWriteModelSourceFailureClassifiesTimeoutsCancelsAndRedactsAllowedMessag
 	}
 	if !strings.Contains(body.Error.Message, "'/bin/ps'") {
 		t.Fatalf("BYOK_GATEWAY_FAILED redacted benign binary path '/bin/ps' in %q", body.Error.Message)
+	}
+}
+
+func TestModelSourceHandlersRejectOutOfRangeByokConcurrencyWith400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	application := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	for _, tc := range []struct {
+		name        string
+		concurrency int
+	}{
+		{"zero", 0},
+		{"above max", 33},
+	} {
+		t.Run("switch/"+tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"mode": "byok",
+				"byok": map[string]any{
+					"base_url":    "https://api.example.com",
+					"path":        "/v1",
+					"endpoint":    "/chat/completions",
+					"protocol":    "openai-chat",
+					"model_id":    "vllm/qwen3",
+					"concurrency": tc.concurrency,
+				},
+			})
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("request_id", "req_byok_concurrency")
+			c.Request = httptest.NewRequest(http.MethodPost, "/model-source", strings.NewReader(string(body)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			application.switchLocalComputerModelSource(c)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
+		t.Run("test/"+tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"byok": map[string]any{
+					"base_url":    "https://api.example.com",
+					"path":        "/v1",
+					"endpoint":    "/chat/completions",
+					"protocol":    "openai-chat",
+					"model_id":    "vllm/qwen3",
+					"concurrency": tc.concurrency,
+				},
+			})
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("request_id", "req_byok_concurrency")
+			c.Request = httptest.NewRequest(http.MethodPost, "/model-source/test", strings.NewReader(string(body)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			application.testLocalComputerModelSource(c)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }

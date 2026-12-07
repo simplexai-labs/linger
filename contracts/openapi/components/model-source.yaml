@@ -78,6 +78,13 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        concurrency:
+          description: >-
+            Explicit maximum concurrent model requests; omitted uses automatic
+            adaptive concurrency.
+          type: integer
+          minimum: 1
+          maximum: 32
         reuse_saved_key:
           type: boolean
     ByokEndpointInput:
@@ -174,6 +181,13 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        concurrency:
+          description: >-
+            Explicit maximum concurrent model requests; omitted when using
+            automatic adaptive concurrency.
+          type: integer
+          minimum: 1
+          maximum: 32
         key_saved:
           type: boolean
     ModelSourceStatus:
