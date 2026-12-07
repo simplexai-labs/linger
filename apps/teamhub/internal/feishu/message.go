@@ -15,6 +15,8 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html/charset"
 )
 
 // Attachment is one file part of a message.
@@ -165,7 +167,7 @@ func ParseMessage(raw []byte) (Message, error) {
 	if err != nil {
 		return Message{}, errors.Join(ErrMalformedMessage, err)
 	}
-	decoder := new(mime.WordDecoder)
+	decoder := &mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
 	subject, err := decoder.DecodeHeader(parsed.Header.Get("Subject"))
 	if err != nil {
 		subject = parsed.Header.Get("Subject")
@@ -215,6 +217,16 @@ func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth i
 	}
 	contentID := strings.Trim(header.Get("Content-ID"), "<> ")
 	if disposition == "" && name == "" && contentID == "" && (mediaType == "text/plain" || mediaType == "text/html") {
+		if label := params["charset"]; label != "" && !strings.EqualFold(label, "utf-8") {
+			reader, err := charset.NewReaderLabel(label, bytes.NewReader(content))
+			if err != nil {
+				return errors.Join(ErrMalformedMessage, err)
+			}
+			content, err = io.ReadAll(reader)
+			if err != nil {
+				return errors.Join(ErrMalformedMessage, err)
+			}
+		}
 		// Mail carries CRLF line breaks; TeamHub's bodies use LF.
 		text := strings.ReplaceAll(string(content), "\r\n", "\n")
 		if mediaType == "text/html" && msg.HTML == "" {

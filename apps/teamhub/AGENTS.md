@@ -80,7 +80,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   before the first write, so partial uploads cannot use an old confirmation.
   Graph's empty 202 acknowledges sending without supplying a sent message ID;
   an uncertain send is never replayed automatically. All three share draft
-  bindings and delivery receipts.
+  bindings and delivery receipts. Feishu draft rebuilds decode declared text
+  charsets before emitting UTF-8; an unsupported body charset refuses the
+  rebuild instead of relabeling the original bytes.
 - `internal/urlpreview`: `GET /v0/url-preview/framing` reads a page's
   framing rules (`X-Frame-Options`, CSP `frame-ancestors`) for the Web link
   preview panel, which cannot read a cross-origin frame's headers. It sends
