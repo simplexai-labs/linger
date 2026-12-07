@@ -243,7 +243,14 @@
   atomically with bounded retries and rollback, updating HKCU `DisplayVersion`
   when `InstallLocation` matches, removing the empty `.Linger-update-*`
   wrapper, and relaunching `Linger.exe` detached with that same folder as
-  its cwd; nothing else calls either.
+  its cwd. If the first move-aside remains blocked after bounded retries, the
+  detached Desktop helper keeps staging intact and offers one Retry without
+  first reopening the old app. The notice can list known Linger executables
+  running from that install but never stops them. After confirmation it
+  revalidates the two directories and checks their filesystem identities before
+  retrying. Cancel or a second rename failure reopens the old version; a
+  continuing failure is reported with a Windows setup suggestion. Nothing
+  else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket
