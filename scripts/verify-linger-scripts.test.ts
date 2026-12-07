@@ -33,7 +33,9 @@ import {
   evaluateUpgradeCheckpoint,
   isDefaultUserHome,
   parseSha256Sums,
+  readLocalModelsKitRecords,
   resolveDefaultInstallerEntry,
+  summarizeLocalModelsEngineUpdates,
   verifyArtifactDigest,
 } from "../.agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs";
 import {
@@ -502,6 +504,233 @@ describe("verify-desktop-upgrade helpers", () => {
     ).toBe(
       path.join("/repo", "apps", "linger-installer", "dist", "installer.js"),
     );
+  });
+
+  it("reads redacted localmodels active, bundled, and rejected kit records safely", () => {
+    const home = makeTempDir("linger-upgrade-kit-records-");
+    expect(readLocalModelsKitRecords(home)).toEqual({
+      active: { exists: false },
+      bundled: { exists: false },
+      rejected: { exists: false, count: 0, entries: [] },
+    });
+
+    const toolsDir = path.join(home, "tools", "localmodels");
+    mkdirSync(toolsDir, { recursive: true });
+    const manifestRaw = JSON.stringify({
+      schema: 2,
+      version: "0.1.0.dev114",
+      channel: "next",
+      sequence: 114,
+    });
+    const prevManifestRaw = JSON.stringify({
+      schema: 2,
+      version: "0.1.0.dev113",
+      channel: "next",
+      sequence: 113,
+    });
+    writeFileSync(
+      path.join(toolsDir, "active.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-active/v1",
+        manifestRaw,
+        signature: "secret-signature-value-omitted",
+        target: "linux-x64",
+        kitDir: path.join(toolsDir, "a".repeat(64)),
+        updatedAt: "2026-12-07T10:00:00Z",
+        previous: {
+          manifestRaw: prevManifestRaw,
+          signature: "prev-sig",
+          target: "linux-x64",
+          kitDir: path.join(toolsDir, "b".repeat(64)),
+          updatedAt: "2026-12-07T09:00:00Z",
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(toolsDir, "bundled.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-bundled/v1",
+        version: "0.1.0.dev113",
+        kitDir: path.join(toolsDir, "b".repeat(64)),
+        updatedAt: "2026-12-07T08:00:00Z",
+      }),
+    );
+    writeFileSync(
+      path.join(toolsDir, "rejected.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-rejected/v1",
+        entries: [
+          {
+            key: `0.1.0.dev115:${"c".repeat(64)}`,
+            version: "0.1.0.dev115",
+            sha256: "c".repeat(64),
+            reason: "manual_rollback",
+            rejectedAt: "2026-12-07T11:00:00Z",
+          },
+        ],
+      }),
+    );
+
+    const records = readLocalModelsKitRecords(home);
+    expect(records.active).toMatchObject({
+      exists: true,
+      schema: "linger.localmodels-active/v1",
+      target: "linux-x64",
+      version: "0.1.0.dev114",
+      channel: "next",
+      sequence: 114,
+      updatedAt: "2026-12-07T10:00:00Z",
+      previous: {
+        version: "0.1.0.dev113",
+        channel: "next",
+        updatedAt: "2026-12-07T09:00:00Z",
+      },
+    });
+    expect("signature" in records.active).toBe(false);
+    expect("manifestRaw" in records.active).toBe(false);
+    expect(records.bundled).toMatchObject({
+      exists: true,
+      schema: "linger.localmodels-bundled/v1",
+      version: "0.1.0.dev113",
+      updatedAt: "2026-12-07T08:00:00Z",
+    });
+    expect(records.rejected).toEqual({
+      exists: true,
+      schema: "linger.localmodels-rejected/v1",
+      count: 1,
+      entries: [
+        {
+          version: "0.1.0.dev115",
+          sha256: "c".repeat(64),
+          reason: "manual_rollback",
+          rejectedAt: "2026-12-07T11:00:00Z",
+        },
+      ],
+    });
+
+    // Reject symlinks and report corrupt JSON cleanly without throwing.
+    const symlinkHome = makeTempDir("linger-upgrade-kit-symlink-");
+    const symlinkToolsDir = path.join(symlinkHome, "tools", "localmodels");
+    mkdirSync(symlinkToolsDir, { recursive: true });
+    symlinkSync(
+      path.join(toolsDir, "active.json"),
+      path.join(symlinkToolsDir, "active.json"),
+    );
+    writeFileSync(path.join(symlinkToolsDir, "bundled.json"), "{broken-json");
+    const badRecords = readLocalModelsKitRecords(symlinkHome);
+    expect(badRecords.active).toEqual({
+      exists: true,
+      error: "not_a_regular_file",
+    });
+    expect(badRecords.bundled.exists).toBe(true);
+    expect(String(badRecords.bundled.error)).toContain("invalid_json");
+  });
+
+  it("summarizes installed and upgradeable local model engine_update status", () => {
+    const summary = summarizeLocalModelsEngineUpdates({
+      models: [
+        {
+          model: {
+            id: "qwen3-4b",
+            state: "loaded",
+            engine: "llama.cpp",
+            engine_update: {
+              available: true,
+              upgradeable: true,
+              installed_version: "b11370",
+              target_version: "b12977",
+              upgrade_state: "waiting_for_idle",
+              reuses_weights: true,
+              download_bytes: 120_000_000,
+              deferred: true,
+            },
+          },
+          used_by: [{ agent_id: "agent-1", name: "Helper" }],
+        },
+        {
+          model: {
+            id: "gemma-4-9b",
+            state: "idle",
+            engine: "polystrata",
+          },
+          used_by: [],
+        },
+        {
+          model: {
+            id: "absent-model",
+            state: "absent",
+            engine: "llama.cpp",
+          },
+          used_by: [],
+        },
+      ],
+    });
+
+    expect(summary).toEqual([
+      {
+        id: "qwen3-4b",
+        state: "loaded",
+        engine: "llama.cpp",
+        available: true,
+        upgradeable: true,
+        installedVersion: "b11370",
+        targetVersion: "b12977",
+        upgradeState: "waiting_for_idle",
+        reusesWeights: true,
+        downloadBytes: 120_000_000,
+        blockedReason: null,
+        deferred: true,
+      },
+      {
+        id: "gemma-4-9b",
+        state: "idle",
+        engine: "polystrata",
+        available: false,
+        upgradeable: false,
+        installedVersion: null,
+        targetVersion: null,
+        upgradeState: null,
+        reusesWeights: null,
+        downloadBytes: null,
+        blockedReason: null,
+        deferred: null,
+      },
+    ]);
+    expect(
+      summarizeLocalModelsEngineUpdates({
+        models: [
+          {
+            id: "qwen3-8b",
+            state: "loaded",
+            engine: "llama.cpp",
+            engine_update: {
+              available: true,
+              upgradeable: true,
+              installed_version: "b11370",
+              target_version: "b12977",
+              reuses_weights: true,
+              download_bytes: 0,
+            },
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        id: "qwen3-8b",
+        state: "loaded",
+        engine: "llama.cpp",
+        available: true,
+        upgradeable: true,
+        installedVersion: "b11370",
+        targetVersion: "b12977",
+        upgradeState: null,
+        reusesWeights: true,
+        downloadBytes: 0,
+        blockedReason: null,
+        deferred: null,
+      },
+    ]);
+    expect(summarizeLocalModelsEngineUpdates(null)).toEqual([]);
   });
 });
 
