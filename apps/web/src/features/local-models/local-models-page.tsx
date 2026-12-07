@@ -141,8 +141,7 @@ import {
   modelEntries,
   parseLocalModelRefusalDetails,
   poolFreeBytes,
-  poolOf,
-  requiredLoadBytes,
+  readyLoadCheck,
   type LocalModelRefusalDetails,
   type ModelCardGroup,
   type ModelEntry,
@@ -1512,21 +1511,10 @@ function Library({
     dialog && "modelId" in dialog && dialog.modelId
       ? find(dialog.modelId)
       : undefined;
-  const dialogPool = dialogEntry
-    ? poolOf(view, dialogEntry.model.pool)
-    : undefined;
   const makeRoom =
     dialog?.kind === "makeRoom" && dialogEntry
       ? (loadCheck(view, dialogEntry.model) ??
-        (dialogPool
-          ? {
-              freeBytes: poolFreeBytes(dialogPool),
-              kept: [],
-              loaded: [],
-              needBytes: requiredLoadBytes(dialogEntry.model),
-              pool: dialogPool,
-            }
-          : null))
+        readyLoadCheck(view, dialogEntry.model))
       : null;
   const failedEntry = failure ? find(failure.modelId) : undefined;
   const debugCopy =
@@ -1812,6 +1800,7 @@ function Library({
           free: formatGigabytes(freeMemoryBytes, t),
         })
       : null;
+  const gpuCount = view.computer.host?.gpus.length ?? 0;
   const canAddModel = !offline && !readOnly && !blocker;
 
   return (
@@ -2143,15 +2132,33 @@ function Library({
               <SettingsSection
                 actions={
                   <div className="flex flex-wrap items-center gap-3">
-                    {freeMemoryText ? (
+                    {freeMemoryText || gpuCount > 1 ? (
                       <button
-                        className="text-xs font-normal tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className={cn(
+                          "text-xs font-normal tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          freeMemoryText &&
+                            gpuCount > 1 &&
+                            "inline-flex items-center gap-1.5 whitespace-nowrap",
+                        )}
                         data-free-memory=""
                         onClick={() => setDialog({ kind: "advanced" })}
                         title={t(m.details)}
                         type="button"
                       >
-                        {freeMemoryText}
+                        {freeMemoryText && gpuCount > 1 ? (
+                          <>
+                            <span>{freeMemoryText}</span>{" "}
+                            <span
+                              aria-hidden="true"
+                              className="text-muted-foreground/60"
+                            >
+                              ·
+                            </span>{" "}
+                            <span>{t(m.gpuCount, { count: gpuCount })}</span>
+                          </>
+                        ) : (
+                          (freeMemoryText ?? t(m.gpuCount, { count: gpuCount }))
+                        )}
                       </button>
                     ) : null}
                     {canAddModel && sections.myModels.length > 0 ? (
