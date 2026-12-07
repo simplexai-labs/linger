@@ -550,10 +550,30 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateActionRetry: "Retry",
   kitUpdateActionDismiss: "Dismiss",
   kitUpdateIncompatibleTitle: "Engine update requires a newer Linger",
+  kitUpdateIncompatibleTitleGeneric:
+    "Engine update isn't compatible with this Linger version",
   kitUpdateIncompatibleBody:
     "Update Linger to {minVersion} or newer to install this update.",
   kitUpdateIncompatibleBodyGeneric:
     "Update Linger on this computer to install this update.",
+  kitUpdateIncompatibleLingerMismatchBody:
+    "This update isn't compatible with the Linger version on this computer.",
+  kitUpdateIncompatibleDaemonTitle:
+    "Engine update requires a newer Computer Daemon",
+  kitUpdateIncompatibleDaemonBody:
+    "Update the Linger Computer Daemon on this computer before installing this engine update.",
+  kitUpdateIncompatibleProtocolTitle:
+    "Engine update requires a compatible Linger release",
+  kitUpdateIncompatibleProtocolBody:
+    "This engine update uses a newer protocol than the Linger release on this computer. Update Linger to continue.",
+  kitUpdateIncompatibleRuntimeTitle:
+    "Engine update requires newer runtime baselines",
+  kitUpdateIncompatibleRuntimeBody:
+    "This update doesn't meet the minimum runtime version requirements on this computer.",
+  kitUpdateIncompatibleTargetTitle:
+    "Engine update isn't available for this platform",
+  kitUpdateIncompatibleTargetBody:
+    "This update doesn't include a build for this computer's operating system and architecture.",
   kitUpdateDownloadingTitle: "Downloading engine update…",
   kitUpdateDownloadProgress: "{downloaded} / {total}",
   kitUpdateVerifyingTitle: "Verifying engine update…",
@@ -581,6 +601,24 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateFailedTitle: "Engine update failed",
   kitUpdateFailedBody:
     "The update could not finish on this computer. Try again.",
+  kitErrorFetchFailed:
+    "Couldn't reach the update server. Check your network connection and try again.",
+  kitErrorVerificationFailed:
+    "The update metadata failed security verification. Try checking again later.",
+  kitErrorDownloadFailed:
+    "Couldn't finish downloading the engine update. Check your network and retry.",
+  kitErrorPackageVerifyFailed:
+    "The downloaded engine package was incomplete or corrupted. Retry to download it again.",
+  kitErrorHealthCheckFailed:
+    "The updated engine failed verification on this computer.",
+  kitErrorBusy:
+    "Local model tasks are still running on this computer. Retry once they finish.",
+  kitErrorCanceled:
+    "The engine update was interrupted before completion. Retry to continue.",
+  kitErrorWriteFailed:
+    "Couldn't save the updated engine configuration on this computer. Retry or check disk permissions.",
+  kitErrorNoRollbackTarget:
+    "There is no previous local models engine version available to restore.",
   kitStateIdle: "Ready",
   kitStateChecking: "Checking for updates…",
   kitStateUpToDate: "Up to date",
@@ -588,6 +626,11 @@ export const localModelsMessages = defineMessages("localModels", {
   kitStateAvailableGeneric: "Update available",
   kitStateIncompatible: "Requires Linger {minVersion}+",
   kitStateIncompatibleGeneric: "Requires newer Linger",
+  kitStateIncompatibleLingerMismatch: "Incompatible with this Linger version",
+  kitStateIncompatibleDaemon: "Requires newer Computer Daemon",
+  kitStateIncompatibleProtocol: "Protocol incompatible",
+  kitStateIncompatibleRuntime: "Runtime baseline incompatible",
+  kitStateIncompatibleTarget: "Unsupported platform",
   kitStateDownloading: "Downloading update…",
   kitStateVerifying: "Verifying update…",
   kitStateWaitingForJobs: "Waiting for active tasks…",

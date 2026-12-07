@@ -1349,7 +1349,11 @@ building a package.
   with path-traversal and symlink/hardlink escape checks) and `renameRetrying`,
   crash-safe pointers (`current.json`, `pending.json`, `previous.json`,
   `denylist.json`), shell-baseline cold-start seeding (`ensureSeeded`), and
-  reference-counted GC. On startup, `BundleStore.start()` preserves both
+  reference-counted GC. On cold start, `resolveColdStartDaemonLaunch` checks
+  `release.appVersion < shellVersion` first and preserves `release.appVersion`
+  even when `modules.backend.source === "shell"` (`web`-only updates) so
+  `ComputerDaemon` receives the same effective `LINGER_APP_VERSION` as
+  `LocalServer`. On startup, `BundleStore.start()` preserves both
   `state/pending.json` and `state/upgrade-write-fence` whenever a valid pending
   pointer exists; `ReleaseOrchestrator.recoverInterruptedPending()` runs via
   `LocalServer.beforeResume` before local services resume to stop fenced

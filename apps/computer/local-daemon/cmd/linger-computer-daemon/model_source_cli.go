@@ -137,7 +137,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, false)
+		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{})
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,

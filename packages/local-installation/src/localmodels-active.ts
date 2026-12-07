@@ -24,11 +24,16 @@ export const MAX_ACTIVE_KIT_FILE_BYTES = 640 * 1024;
 export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;
 export const ACTIVE_KIT_RECORD_SCHEMA = "linger.localmodels-active/v1";
 export const ACTIVE_KIT_FILE_NAME = "active.json";
+export const BUNDLED_KIT_RECORD_SCHEMA = "linger.localmodels-bundled/v1";
+export const BUNDLED_KIT_FILE_NAME = "bundled.json";
+export const MAX_BUNDLED_KIT_FILE_BYTES = 64 * 1024;
 export const SUPPORTED_CLI_CONTRACT_MAJOR = 3;
 export const SUPPORTED_ARCHIVE_LAYOUT = "npm-package-v1";
 export const DEFAULT_MAX_CATALOG_MODELS = 1024;
 export const MAX_KIT_ARCHIVE_BYTES = 5 * 1024 ** 3;
 export const MAX_KIT_MIRRORS = 4;
+// Must stay aligned with apps/computer/package.json's version.
+export const SUPPORTED_DAEMON_VERSION = "0.77.0";
 
 export type KitChannel = "next" | "stable";
 export type KitOrigin = "active" | "bundled" | "dev";
@@ -165,14 +170,29 @@ export interface VerifyLocalmodelsManifestOptions {
   publicKeys?: Readonly<Record<string, KeyObject | string>>;
   /** Platform target key in kits (defaults to `${process.platform}-${process.arch}`). */
   target?: string;
-  /** Effective Linger app version checked against min/maxLingerVersion when set. */
+  /** Effective Linger app version checked against min/maxLingerVersion (required unless allowMissingLingerVersion is true). */
   lingerVersion?: string;
-  /** Local Computer Daemon version checked against minDaemonVersion when set. */
+  /** Local Computer Daemon version checked against minDaemonVersion (always required). */
   daemonVersion?: string;
+  /**
+   * Explicitly permits an empty lingerVersion for standalone headless
+   * environments with no Desktop shell. daemonVersion is still strictly
+   * enforced even when true.
+   */
+  allowMissingLingerVersion?: boolean;
   /** Override maxCatalogModels upper bound (defaults to 1024). */
   maxCatalogModelsCap?: number;
   /** Override minimum managed runtime baselines for tests. */
   minimumRuntimeBaselines?: Readonly<Record<string, string>>;
+}
+
+export interface BundledKitRecord {
+  schema: typeof BUNDLED_KIT_RECORD_SCHEMA;
+  kitDir: string;
+  python: string;
+  moduleDirectory: string;
+  version?: string;
+  updatedAt?: string;
 }
 
 export interface ActiveKitSnapshot {
@@ -231,8 +251,8 @@ const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+)$/;
-const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$/;
+const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+(?:\.\d+)*)$/;
+const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+(?:\.\d+)*)$/;
 const MAJOR_MINOR_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const HEX40_PATTERN = /^[a-f0-9]{40}$/;
 const HEX64_PATTERN = /^[a-f0-9]{64}$/;
@@ -1062,7 +1082,14 @@ export function validateLocalmodelsManifestCompatibility(
     }
   }
   const lingerVersion = options.lingerVersion?.trim() ?? "";
-  if (lingerVersion) {
+  if (!lingerVersion) {
+    if (!options.allowMissingLingerVersion) {
+      throw new KitManifestError(
+        "incompatible_linger_version",
+        "current Linger version is missing",
+      );
+    }
+  } else {
     if (!isValidSemver(lingerVersion)) {
       throw new KitManifestError(
         "incompatible_linger_version",
@@ -1093,19 +1120,23 @@ export function validateLocalmodelsManifestCompatibility(
     );
   }
   const daemonVersion = options.daemonVersion?.trim() ?? "";
-  if (daemonVersion) {
-    if (!isValidSemver(daemonVersion)) {
-      throw new KitManifestError(
-        "incompatible_daemon_version",
-        `current Daemon version "${daemonVersion}" is not valid semver`,
-      );
-    }
-    if (compareSemver(daemonVersion, compat.minDaemonVersion) < 0) {
-      throw new KitManifestError(
-        "incompatible_daemon_version",
-        `Daemon ${daemonVersion} is below minDaemonVersion ${compat.minDaemonVersion}`,
-      );
-    }
+  if (!daemonVersion) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      "current Daemon version is missing",
+    );
+  }
+  if (!isValidSemver(daemonVersion)) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      `current Daemon version "${daemonVersion}" is not valid semver`,
+    );
+  }
+  if (compareSemver(daemonVersion, compat.minDaemonVersion) < 0) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      `Daemon ${daemonVersion} is below minDaemonVersion ${compat.minDaemonVersion}`,
+    );
   }
 
   const capLimit =
@@ -1234,20 +1265,14 @@ function parseSemver(raw: string): ParsedSemver {
   };
 }
 
-export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  for (let i = 0; i < 3; i++) {
-    if (pa.core[i]! < pb.core[i]!) return -1;
-    if (pa.core[i]! > pb.core[i]!) return 1;
-  }
-  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
-  if (pa.pre.length === 0) return 1;
-  if (pb.pre.length === 0) return -1;
-  const limit = Math.min(pa.pre.length, pb.pre.length);
+function compareSemverPrerelease(
+  a: readonly string[],
+  b: readonly string[],
+): -1 | 0 | 1 {
+  const limit = Math.min(a.length, b.length);
   for (let i = 0; i < limit; i++) {
-    const x = pa.pre[i]!;
-    const y = pb.pre[i]!;
+    const x = a[i]!;
+    const y = b[i]!;
     if (x === y) continue;
     const xNumeric = /^\d+$/.test(x);
     const yNumeric = /^\d+$/.test(y);
@@ -1262,9 +1287,22 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
     if (yNumeric) return 1;
     return x < y ? -1 : 1;
   }
-  if (pa.pre.length < pb.pre.length) return -1;
-  if (pa.pre.length > pb.pre.length) return 1;
+  if (a.length < b.length) return -1;
+  if (a.length > b.length) return 1;
   return 0;
+}
+
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i]! < pb.core[i]!) return -1;
+    if (pa.core[i]! > pb.core[i]!) return 1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  return compareSemverPrerelease(pa.pre, pb.pre);
 }
 
 function pep440PrereleaseTagRank(tag: string): number | undefined {
@@ -1300,10 +1338,13 @@ export function compareKitVersion(a: string, b: string): -1 | 0 | 1 {
   if (pb.pre.length === 0) return -1;
   const rankA = pep440PrereleaseTagRank(pa.pre[0]!);
   const rankB = pep440PrereleaseTagRank(pb.pre[0]!);
-  if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
-    return rankA < rankB ? -1 : 1;
+  if (rankA !== undefined && rankB !== undefined) {
+    if (rankA !== rankB) {
+      return rankA < rankB ? -1 : 1;
+    }
+    return compareSemverPrerelease(pa.pre.slice(1), pb.pre.slice(1));
   }
-  return compareSemver(na, nb);
+  return compareSemverPrerelease(pa.pre, pb.pre);
 }
 
 export function allowedChannelsForBaseline(
@@ -1355,6 +1396,10 @@ export function localmodelsToolsRoot(home: string): string {
 
 export function activeKitFilePath(toolsRoot: string): string {
   return path.join(path.resolve(toolsRoot), ACTIVE_KIT_FILE_NAME);
+}
+
+export function bundledKitFilePath(toolsRoot: string): string {
+  return path.join(path.resolve(toolsRoot), BUNDLED_KIT_FILE_NAME);
 }
 
 function hasDotDotSegment(raw: string): boolean {
@@ -1501,6 +1546,68 @@ export async function clearActiveKitRecord(toolsRoot: string): Promise<void> {
   await rm(activeKitFilePath(toolsRoot), { force: true });
 }
 
+async function verifyKitDirectory(
+  kitDir: string,
+  expectedTarget: string,
+  options: {
+    expectedManifestSha256?: string;
+    expectedSourceCommit?: string;
+  } = {},
+): Promise<{ python: string; moduleDir: string }> {
+  const dirInfo = await lstat(kitDir);
+  if (
+    dirInfo.isSymbolicLink() ||
+    !dirInfo.isDirectory() ||
+    (process.platform !== "win32" && dirInfo.uid !== process.getuid?.())
+  ) {
+    throw new Error("active kit directory must be an owned non-symlink dir");
+  }
+
+  const toolJsonPath = await verifyRelativeKitEntry(kitDir, "tool.json", false);
+  const toolJsonInfo = await lstat(toolJsonPath);
+  if (toolJsonInfo.size > MAX_TOOL_MANIFEST_BYTES) {
+    throw new Error("active kit tool.json exceeds maximum size");
+  }
+  const toolJsonRaw = await readFile(toolJsonPath);
+  if (options.expectedManifestSha256) {
+    const actualManifestHash = createHash("sha256")
+      .update(toolJsonRaw)
+      .digest("hex");
+    if (actualManifestHash !== options.expectedManifestSha256) {
+      throw new Error("active kit tool.json sha256 mismatch");
+    }
+  }
+  const toolManifest = JSON.parse(
+    toolJsonRaw.toString("utf8"),
+  ) as Partial<KitToolManifest>;
+  if (
+    toolManifest.schemaVersion !== 1 ||
+    typeof toolManifest.platform !== "string" ||
+    typeof toolManifest.arch !== "string" ||
+    `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
+    (options.expectedSourceCommit &&
+      toolManifest.sourceCommit !== options.expectedSourceCommit) ||
+    !toolManifest.assets ||
+    typeof toolManifest.python !== "string" ||
+    !toolManifest.assets[toolManifest.python] ||
+    typeof toolManifest.moduleDir !== "string"
+  ) {
+    throw new Error("active kit tool.json metadata mismatch");
+  }
+
+  const python = await verifyRelativeKitEntry(
+    kitDir,
+    toolManifest.python,
+    false,
+  );
+  const moduleDir = await verifyRelativeKitEntry(
+    kitDir,
+    toolManifest.moduleDir,
+    true,
+  );
+  return { python, moduleDir };
+}
+
 export async function readVerifiedActiveKit(
   toolsRoot: string,
   options: VerifyLocalmodelsManifestOptions & {
@@ -1579,57 +1686,13 @@ export async function readVerifiedActiveKit(
     throw new Error("active.json kitDir does not match <toolsRoot>/<sha256>");
   }
 
-  const dirInfo = await lstat(expectedDir);
-  if (
-    dirInfo.isSymbolicLink() ||
-    !dirInfo.isDirectory() ||
-    (process.platform !== "win32" && dirInfo.uid !== process.getuid?.())
-  ) {
-    throw new Error("active kit directory must be an owned non-symlink dir");
-  }
-
-  const toolJsonPath = await verifyRelativeKitEntry(
+  const { python, moduleDir } = await verifyKitDirectory(
     expectedDir,
-    "tool.json",
-    false,
-  );
-  const toolJsonInfo = await lstat(toolJsonPath);
-  if (toolJsonInfo.size > MAX_TOOL_MANIFEST_BYTES) {
-    throw new Error("active kit tool.json exceeds maximum size");
-  }
-  const toolJsonRaw = await readFile(toolJsonPath);
-  const actualManifestHash = createHash("sha256")
-    .update(toolJsonRaw)
-    .digest("hex");
-  if (actualManifestHash !== kit.manifestSha256) {
-    throw new Error("active kit tool.json sha256 mismatch");
-  }
-  const toolManifest = JSON.parse(
-    toolJsonRaw.toString("utf8"),
-  ) as Partial<KitToolManifest>;
-  if (
-    toolManifest.schemaVersion !== 1 ||
-    typeof toolManifest.platform !== "string" ||
-    typeof toolManifest.arch !== "string" ||
-    `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
-    toolManifest.sourceCommit !== kit.sourceCommit ||
-    !toolManifest.assets ||
-    typeof toolManifest.python !== "string" ||
-    !toolManifest.assets[toolManifest.python] ||
-    typeof toolManifest.moduleDir !== "string"
-  ) {
-    throw new Error("active kit tool.json metadata mismatch");
-  }
-
-  const python = await verifyRelativeKitEntry(
-    expectedDir,
-    toolManifest.python,
-    false,
-  );
-  const moduleDir = await verifyRelativeKitEntry(
-    expectedDir,
-    toolManifest.moduleDir,
-    true,
+    expectedTarget,
+    {
+      expectedManifestSha256: kit.manifestSha256,
+      expectedSourceCommit: kit.sourceCommit,
+    },
   );
 
   const runtimeBaselines: Partial<Record<ManagedHarnessRuntime, string>> = {};
@@ -1695,7 +1758,110 @@ export function effectiveLingerAppVersion(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | undefined {
   const value = env.LINGER_APP_VERSION?.trim();
-  return value && isValidSemver(value) ? value : undefined;
+  return value || undefined;
+}
+
+function shouldRetireActiveOnCompatError(
+  error: unknown,
+  lingerVersion: string,
+  daemonVersion: string,
+): boolean {
+  if (!(error instanceof KitManifestError)) return false;
+  if (error.code === "incompatible_linger_version") {
+    return Boolean(lingerVersion && isValidSemver(lingerVersion));
+  }
+  if (error.code === "incompatible_daemon_version") {
+    return Boolean(daemonVersion && isValidSemver(daemonVersion));
+  }
+  return isKitCompatibilityError(error);
+}
+
+/**
+ * Refreshes an existing `<toolsRoot>/bundled.json` to match `bundled` when the
+ * bundled kit directory is already verified on disk. Never creates `bundled.json`
+ * from scratch on installs that have never hot-updated, and never mutates when
+ * `bundled` is absent or unverified on disk.
+ */
+export async function refreshBundledKitRecordIfPresent(
+  toolsRoot: string,
+  bundled: LocalmodelsToolSource | undefined,
+  options: {
+    target?: string;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    excludeKitDir?: string;
+  } = {},
+): Promise<boolean> {
+  if (!bundled || !HEX64_PATTERN.test(bundled.sha256)) return false;
+  const cleanRoot = path.resolve(toolsRoot);
+  const bundledFile = bundledKitFilePath(cleanRoot);
+  let fileInfo;
+  try {
+    fileInfo = await lstat(bundledFile);
+  } catch {
+    return false;
+  }
+  if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) return false;
+
+  const expectedDir = path.join(cleanRoot, bundled.sha256);
+  if (
+    options.excludeKitDir &&
+    (await samePathOrResolvedParent(expectedDir, options.excludeKitDir))
+  ) {
+    return false;
+  }
+
+  try {
+    if (fileInfo.size <= MAX_BUNDLED_KIT_FILE_BYTES) {
+      const existingRaw = await readPrivate(bundledFile);
+      if (existingRaw) {
+        const parsed = JSON.parse(existingRaw) as Partial<BundledKitRecord>;
+        if (
+          parsed.schema === BUNDLED_KIT_RECORD_SCHEMA &&
+          typeof parsed.kitDir === "string" &&
+          (await samePathOrResolvedParent(parsed.kitDir, expectedDir))
+        ) {
+          return false;
+        }
+      }
+    }
+  } catch {
+    // Existing bundled.json is corrupt or unreadable; overwrite once the new
+    // bundled kit directory verifies cleanly on disk.
+  }
+
+  try {
+    const expectedTarget =
+      options.target?.trim() ||
+      currentKitTarget(
+        options.platform ?? process.platform,
+        options.arch ?? process.arch,
+      );
+    const { python, moduleDir: moduleDirectory } = await verifyKitDirectory(
+      expectedDir,
+      expectedTarget,
+      {
+        ...(bundled.manifestSha256
+          ? { expectedManifestSha256: bundled.manifestSha256 }
+          : {}),
+        ...(bundled.sourceCommit
+          ? { expectedSourceCommit: bundled.sourceCommit }
+          : {}),
+      },
+    );
+    const record: BundledKitRecord = {
+      schema: BUNDLED_KIT_RECORD_SCHEMA,
+      kitDir: expectedDir,
+      python,
+      moduleDirectory,
+      ...(bundled.version?.trim() ? { version: bundled.version.trim() } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    await atomicPrivate(bundledFile, `${JSON.stringify(record, null, 2)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function resolveEffectiveToolSource(
@@ -1706,25 +1872,36 @@ export async function resolveEffectiveToolSource(
   const toolsRoot = localmodelsToolsRoot(home);
   const lingerVersion =
     options.lingerVersion !== undefined
-      ? options.lingerVersion
-      : effectiveLingerAppVersion();
+      ? options.lingerVersion.trim()
+      : (effectiveLingerAppVersion() ?? "");
+  const daemonVersion =
+    options.daemonVersion !== undefined
+      ? options.daemonVersion.trim()
+      : SUPPORTED_DAEMON_VERSION;
 
   let active: VerifiedActiveKit | undefined;
   try {
     active = await readVerifiedActiveKit(toolsRoot, {
       ...options,
-      ...(lingerVersion ? { lingerVersion } : {}),
+      lingerVersion,
+      daemonVersion,
     });
   } catch (error) {
     if (isKitCompatibilityError(error)) {
       let retiredStale = false;
-      if (options.retireStale) {
+      if (
+        options.retireStale &&
+        shouldRetireActiveOnCompatError(error, lingerVersion, daemonVersion)
+      ) {
         try {
           await clearActiveKitRecord(toolsRoot);
           retiredStale = true;
         } catch {
           retiredStale = false;
         }
+      }
+      if (retiredStale) {
+        await refreshBundledKitRecordIfPresent(toolsRoot, bundled, options);
       }
       return {
         source: bundled,
@@ -1744,6 +1921,9 @@ export async function resolveEffectiveToolSource(
   }
 
   if (!active) {
+    if (options.retireStale) {
+      await refreshBundledKitRecordIfPresent(toolsRoot, bundled, options);
+    }
     return {
       source: bundled,
       origin: "bundled",
@@ -1769,6 +1949,7 @@ export async function resolveEffectiveToolSource(
         } catch {
           retiredStale = false;
         }
+        await refreshBundledKitRecordIfPresent(toolsRoot, bundled, options);
       }
       return {
         source: bundled,
@@ -1799,6 +1980,7 @@ export async function resolveEffectiveToolSource(
         } catch {
           retiredStale = false;
         }
+        await refreshBundledKitRecordIfPresent(toolsRoot, bundled, options);
       }
       return {
         source: bundled,
@@ -1807,6 +1989,13 @@ export async function resolveEffectiveToolSource(
         reason: "bundled_overtook_active",
       };
     }
+  }
+
+  if (options.retireStale) {
+    await refreshBundledKitRecordIfPresent(toolsRoot, bundled, {
+      ...options,
+      excludeKitDir: active.kitDir,
+    });
   }
 
   return {

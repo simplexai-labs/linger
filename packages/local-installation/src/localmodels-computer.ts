@@ -1,7 +1,11 @@
 import type { KeyObject } from "node:crypto";
 import path from "node:path";
 import { privateDirectory } from "./instance.js";
-import { resolveEffectiveToolSource } from "./localmodels-active.js";
+import {
+  localmodelsToolsRoot,
+  refreshBundledKitRecordIfPresent,
+  resolveEffectiveToolSource,
+} from "./localmodels-active.js";
 import {
   configuredDevTool,
   ensureLocalmodelsTool,
@@ -38,6 +42,9 @@ export async function localmodelsComputerTool(
   options: {
     signal?: AbortSignal;
     lingerVersion?: string;
+    daemonVersion?: string;
+    allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
     /** When false, returns an already-installed verified kit without downloading. Defaults to true. */
     installIfMissing?: boolean;
@@ -45,16 +52,24 @@ export async function localmodelsComputerTool(
 ): Promise<LocalmodelsComputerTool | undefined> {
   if (!source) return undefined;
   const devTool = configuredDevTool();
+  const retireStale = options.retireStale ?? true;
   let tool: LocalmodelsToolLocation | undefined;
   if (devTool && source.url?.startsWith("https://dev.invalid/")) {
     tool = devTool;
   } else if (options.installIfMissing === false) {
     try {
       tool = await installedPinnedTool(home, source, {
-        ...(options.lingerVersion
+        ...(options.lingerVersion !== undefined
           ? { lingerVersion: options.lingerVersion }
           : {}),
+        ...(options.daemonVersion !== undefined
+          ? { daemonVersion: options.daemonVersion }
+          : {}),
+        ...(options.allowMissingLingerVersion !== undefined
+          ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
+          : {}),
         ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+        retireStale,
       });
     } catch {
       // Treat an unreadable or unverified kit as absent during non-blocking
@@ -65,18 +80,36 @@ export async function localmodelsComputerTool(
     if (!tool) return undefined;
   } else {
     const effective = await resolveEffectiveToolSource(home, source, {
-      ...(options.lingerVersion
+      ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
         : {}),
+      ...(options.daemonVersion !== undefined
+        ? { daemonVersion: options.daemonVersion }
+        : {}),
+      ...(options.allowMissingLingerVersion !== undefined
+        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
+        : {}),
       ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
-      retireStale: true,
+      retireStale,
     });
     if (!effective.source) return undefined;
-    const { installIfMissing: _installIfMissing, ...ensureOptions } = options;
+    const {
+      installIfMissing: _installIfMissing,
+      daemonVersion: _daemonVersion,
+      allowMissingLingerVersion: _allowMissingLingerVersion,
+      retireStale: _retireStale,
+      ...ensureOptions
+    } = options;
     tool = await ensureLocalmodelsTool(home, ensureOptions, {
       source: effective.source,
       origin: effective.origin,
     });
+    if (retireStale && effective.origin === "bundled") {
+      await refreshBundledKitRecordIfPresent(
+        localmodelsToolsRoot(home),
+        source,
+      );
+    }
   }
   const stateDirectory = localmodelsStateDirectory(home);
   const baseDirectory = localmodelsBaseDirectory(home);

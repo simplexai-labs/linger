@@ -409,6 +409,7 @@ describe("Zero-bloat shell-baseline seed & hybrid Shell+Store lifecycle", () => 
         env: {},
       });
       expect(coldStart.source).toBe("shell");
+      expect(coldStart.appVersion).toBe("0.1.11-v2test.1");
       expect(coldStart.daemonPath).toBe(
         "/Applications/Linger.app/Contents/Resources/computer/linger-computer-daemon",
       );

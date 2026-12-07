@@ -2153,6 +2153,9 @@ export async function installedPinnedTool(
   pinnedSource?: LocalmodelsToolSource,
   options: {
     lingerVersion?: string;
+    daemonVersion?: string;
+    allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     platform?: NodeJS.Platform;
     arch?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
@@ -2164,9 +2167,15 @@ export async function installedPinnedTool(
     home,
     pinnedSource ?? pinnedToolSource(),
     {
-      retireStale: false,
+      retireStale: options.retireStale ?? false,
       ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.daemonVersion !== undefined
+        ? { daemonVersion: options.daemonVersion }
+        : {}),
+      ...(options.allowMissingLingerVersion !== undefined
+        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
         : {}),
       ...(options.platform ? { platform: options.platform } : {}),
       ...(options.arch ? { arch: options.arch } : {}),
