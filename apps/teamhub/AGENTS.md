@@ -95,6 +95,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   its answer in between.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
+- Mail listener text and authored evidence separate HTML table cells and rows;
+  inline text within a cell stays contiguous, and quoted-history filtering
+  still applies to authored evidence.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),

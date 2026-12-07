@@ -337,14 +337,19 @@ func renderHTMLText(value string, authored bool) string {
 		if node.Type == html.TextNode {
 			output.WriteString(node.Data)
 		}
-		if node.Type == html.ElementNode && (node.Data == "br" || node.Data == "p" || node.Data == "div" || node.Data == "li") {
+		if node.Type == html.ElementNode && (node.Data == "br" || node.Data == "p" || node.Data == "div" || node.Data == "li" || node.Data == "tr") {
 			output.WriteString("\n")
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)
 		}
-		if node.Type == html.ElementNode && (node.Data == "p" || node.Data == "div" || node.Data == "li") {
-			output.WriteString("\n")
+		if node.Type == html.ElementNode {
+			switch node.Data {
+			case "p", "div", "li", "tr":
+				output.WriteString("\n")
+			case "td", "th":
+				output.WriteString(" ")
+			}
 		}
 	}
 	walk(document)
