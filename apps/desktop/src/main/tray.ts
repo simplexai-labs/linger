@@ -23,6 +23,7 @@ import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
 import { EnrollmentError, type EnrollmentModule } from "./enrollment.js";
+import { DESKTOP_FLAVOR } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
@@ -66,6 +67,9 @@ const ARTWORK: Record<number, TrayArtwork> = {
   2: { mark: Buffer.from(mark32), tile: Buffer.from(tile32) },
 };
 
+const FLAVOR_ACCENT =
+  DESKTOP_FLAVOR.id === "stable" ? undefined : ("canary" as const);
+
 const icon = (
   tone: StatusTone,
   frame: number,
@@ -73,7 +77,7 @@ const icon = (
   darkMenuBar: boolean,
 ): NativeImage => {
   const isMac = process.platform === "darwin";
-  const useTemplate = isMac && !computerUseActive;
+  const useTemplate = isMac && !computerUseActive && !FLAVOR_ACCENT;
   const image = nativeImage.createEmpty();
   for (const scale of [1, 2]) {
     image.addRepresentation({
@@ -86,6 +90,7 @@ const icon = (
         artwork: ARTWORK[scale]!,
         computerUseActive,
         darkMenuBar,
+        ...(FLAVOR_ACCENT ? { flavorAccent: FLAVOR_ACCENT } : {}),
       }),
     });
   }
@@ -143,7 +148,7 @@ export class TrayModule implements Module {
     try {
       if (headless()) throw new Error("No display");
       this.#tray = new Tray(this.#icon());
-      this.#tray.setToolTip("Linger");
+      this.#tray.setToolTip(DESKTOP_FLAVOR.displayName);
       // Windows and Linux open the window on click; macOS shows the menu.
       if (process.platform !== "darwin")
         this.#tray.on("click", () => setup.showApp());
@@ -152,7 +157,7 @@ export class TrayModule implements Module {
     }
     this.#started = true;
     const onThemeUpdated = (): void => {
-      if (this.#computerUseApps().length > 0) this.#refresh();
+      if (this.#computerUseApps().length > 0 || FLAVOR_ACCENT) this.#refresh();
     };
     nativeTheme.on("updated", onThemeUpdated);
     this.#unsubscribe.push(
@@ -229,7 +234,9 @@ export class TrayModule implements Module {
     if (!this.#tray) return;
     this.#tray.setImage(this.#icon());
     this.#tray.setToolTip(
-      this.#t(trayMessages.tooltip, { status: this.#status().label }),
+      DESKTOP_FLAVOR.id === "stable"
+        ? this.#t(trayMessages.tooltip, { status: this.#status().label })
+        : `${DESKTOP_FLAVOR.displayName} \u00b7 ${this.#status().label}`,
     );
     this.#tray.setContextMenu(this.#menu());
   }
