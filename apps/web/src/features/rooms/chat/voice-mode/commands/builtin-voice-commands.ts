@@ -10,6 +10,7 @@ import {
   teamHubSessionQueryKey,
   tenantRoomsQueryKey,
 } from "../../../room-queries";
+import { clipText } from "../voice-text";
 import {
   collectVoiceElements,
   type VoiceElementArea,
@@ -129,7 +130,7 @@ export function sectionOptions() {
     offeredSections.set(id, heading);
     return {
       id,
-      name: `${heading.textContent.trim().slice(0, 100)} (section ${index + 1})`,
+      name: `${clipText(heading.textContent.trim(), 100)} (section ${index + 1})`,
     };
   });
 }

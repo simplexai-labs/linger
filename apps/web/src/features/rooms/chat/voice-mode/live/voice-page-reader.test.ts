@@ -98,4 +98,15 @@ describe("voice page reader", () => {
     expect(page).toContain("Last sentence");
     expect(page).toContain("(More content further on was not read.)");
   });
+
+  it("never ends the viewing label inside a surrogate pair", () => {
+    // The robot sits at units 119-120 of the heading, so the 120-char cut
+    // would split it and leave a lone high surrogate in the spoken label.
+    document.body.innerHTML = `<main><h1>${"A".repeat(119)}🤖Tail</h1></main>`;
+    const page = readVoicePage();
+    const viewing = page.split("Viewing: ")[1]?.split("\n")[0] ?? "";
+    const last = viewing.charCodeAt(viewing.length - 1);
+    expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+    expect(viewing).toBe("A".repeat(119));
+  });
 });
