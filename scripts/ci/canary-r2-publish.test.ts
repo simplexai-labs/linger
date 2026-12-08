@@ -1,0 +1,854 @@
+import { execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  buildR2UploadPlan,
+  checkCanaryMigrations,
+  checkPublishedVersionImmutability,
+  deriveCanaryPublicKey,
+  fetchPublishedCanaryState,
+  pruneOldCanaryR2Versions,
+  runCli,
+  selectCanaryVersionsToPrune,
+  stageCanaryR2Release,
+  uploadCanaryR2Stage,
+} from "./canary-r2-publish.mjs";
+import { compareSemver } from "./changelog.mjs";
+
+const temporary: string[] = [];
+
+function folder() {
+  const dir = mkdtempSync(path.join(tmpdir(), "canary-r2-test-"));
+  temporary.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of temporary.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createAssetsFixture(version = "0.2.4-canary.1") {
+  const dir = folder();
+  const files = {
+    [`Linger-Canary-${version}-macos-arm64.dmg`]: "dmg-bytes",
+    [`Linger-Canary-${version}-macos-arm64.app.tar.gz`]: "app-tar-bytes",
+    [`Linger-Canary-${version}-windows-x64-setup.exe`]: "setup-exe-bytes",
+    [`Linger-Canary-${version}-windows-x64-portable.zip`]: "portable-zip-bytes",
+    [`Linger-Canary-${version}-linux-x64.tar.gz`]: "linux-tar-bytes",
+  };
+  const { privateKey } = generateKeyPairSync("ed25519");
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(path.join(dir, name), content);
+  }
+  const manifestObj = {
+    schema: 2,
+    version,
+    packages: {
+      "darwin-arm64": {
+        file: `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
+        sha256: createHash("sha256").update("app-tar-bytes").digest("hex"),
+        size: "app-tar-bytes".length,
+      },
+      "win32-x64": {
+        file: `Linger-Canary-${version}-windows-x64-setup.exe`,
+        sha256: createHash("sha256").update("setup-exe-bytes").digest("hex"),
+        size: "setup-exe-bytes".length,
+      },
+      "linux-x64": {
+        file: `Linger-Canary-${version}-linux-x64.tar.gz`,
+        sha256: createHash("sha256").update("linux-tar-bytes").digest("hex"),
+        size: "linux-tar-bytes".length,
+      },
+    },
+  };
+  const manifestBytes = Buffer.from(
+    `${JSON.stringify(manifestObj, null, 2)}\n`,
+  );
+  const sig = `${sign(null, manifestBytes, privateKey).toString("base64")}\n`;
+  writeFileSync(path.join(dir, "manifest.json"), manifestBytes);
+  writeFileSync(path.join(dir, "manifest.json.sig"), sig);
+
+  const sumNames = [
+    ...Object.keys(files),
+    "manifest.json",
+    "manifest.json.sig",
+  ].sort();
+  const sums = sumNames
+    .map((name) => {
+      const digest = createHash("sha256")
+        .update(readFileSync(path.join(dir, name)))
+        .digest("hex");
+      return `${digest}  ${name}\n`;
+    })
+    .join("");
+  writeFileSync(path.join(dir, "SHA256SUMS.txt"), sums);
+  return dir;
+}
+
+describe("canary-r2-publish", () => {
+  it("stages the full R2 layout, handles leading-dash notes via --notes-file, escapes HTML metadata, and generates a valid changelog feed", async () => {
+    const version = "0.2.4-canary.1";
+    const assetsDir = createAssetsFixture(version);
+    const outDir = path.join(folder(), "r2-stage");
+    const notesFile = path.join(folder(), "notes.txt");
+    writeFileSync(
+      notesFile,
+      '- Verify <script>alert("xss")</script> isolation & updater\n- Verify tray pip',
+    );
+    await runCli([
+      "write-changelog",
+      `--version=${version}`,
+      `--out=${path.join(assetsDir, "changelog.json")}`,
+      "--commit=abcdef1234567890",
+      `--notes-file=${notesFile}`,
+    ]);
+    const changelogSha = createHash("sha256")
+      .update(readFileSync(path.join(assetsDir, "changelog.json")))
+      .digest("hex");
+    writeFileSync(
+      path.join(assetsDir, "SHA256SUMS.txt"),
+      `${readFileSync(path.join(assetsDir, "SHA256SUMS.txt"), "utf8")}${changelogSha}  changelog.json\n`,
+    );
+
+    await runCli([
+      "stage",
+      `--assets=${assetsDir}`,
+      `--version=${version}`,
+      `--out=${outDir}`,
+      "--commit=abcdef1234567890",
+      "--branch=canary",
+      `--notes-file=${notesFile}`,
+    ]);
+    const metadata = JSON.parse(
+      readFileSync(path.join(outDir, "releases.json"), "utf8"),
+    ) as { version: string; downloads: unknown[] };
+
+    expect(metadata.version).toBe(version);
+    expect(metadata.downloads).toHaveLength(4);
+    expect(existsSync(path.join(outDir, "index.html"))).toBe(true);
+    expect(existsSync(path.join(outDir, "releases.json"))).toBe(true);
+    expect(existsSync(path.join(outDir, "changelog.json"))).toBe(true);
+    expect(existsSync(path.join(outDir, "latest/download/manifest.json"))).toBe(
+      true,
+    );
+    expect(
+      existsSync(path.join(outDir, "latest/download/manifest.json.sig")),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(outDir, "latest/download/changelog.json")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(
+          outDir,
+          `download/desktop-v${version}/Linger-Canary-${version}-macos-arm64.dmg`,
+        ),
+      ),
+    ).toBe(true);
+
+    const html = readFileSync(path.join(outDir, "index.html"), "utf8");
+    expect(html).not.toContain("<script>alert");
+    expect(html).toContain(
+      "- Verify &lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;",
+    );
+    expect(html).toContain(
+      `./download/desktop-v${version}/Linger-Canary-${version}-macos-arm64.dmg`,
+    );
+    expect(html).toContain("~/.linger-canary");
+
+    const changelog = JSON.parse(
+      readFileSync(path.join(outDir, "changelog.json"), "utf8"),
+    ) as {
+      schema: number;
+      releases: Array<{
+        version: string;
+        publishedAt: string;
+        en: { headline: string; highlights: unknown[]; fixes: string[] };
+        zh: { headline: string; highlights: unknown[]; fixes: string[] };
+      }>;
+    };
+    expect(changelog.schema).toBe(1);
+    expect(changelog.releases[0]?.version).toBe(version);
+    expect(changelog.releases[0]?.en.highlights.length).toBeGreaterThan(0);
+    expect(changelog.releases[0]?.zh.highlights.length).toBeGreaterThan(0);
+  });
+
+  it("rejects non-numeric canary versions and checksum tampering", async () => {
+    const version = "0.2.4-canary.2";
+    const assetsDir = createAssetsFixture(version);
+
+    for (const badVersion of [
+      "0.2.4",
+      "0.2.4-canary.hotfix1",
+      "0.2.4-canary.01",
+      "0.2.4-canary.1..2",
+    ]) {
+      await expect(
+        stageCanaryR2Release({
+          assetsDir,
+          version: badVersion,
+          outDir: path.join(folder(), "out-bad"),
+        }),
+      ).rejects.toThrow(/X\.Y\.Z-canary\.<N>/);
+    }
+
+    writeFileSync(
+      path.join(assetsDir, `Linger-Canary-${version}-macos-arm64.dmg`),
+      "tampered",
+    );
+    await expect(
+      stageCanaryR2Release({
+        assetsDir,
+        version,
+        outDir: path.join(folder(), "out-tampered"),
+      }),
+    ).rejects.toThrow(/SHA-256 mismatch/);
+  });
+
+  it("uploads binaries before commit markers and explicit latest/root s3 cp pointers, and supports partial-upload retries", async () => {
+    const version = "0.2.4-canary.3";
+    const assetsDir = createAssetsFixture(version);
+    const stageDir = path.join(folder(), "r2-upload");
+    await stageCanaryR2Release({ assetsDir, version, outDir: stageDir });
+
+    const plan = buildR2UploadPlan({
+      stageDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+    });
+
+    expect(plan.map((step) => step.phase)).toEqual([
+      "versioned-binaries",
+      "versioned-commit",
+      "versioned-commit",
+      "versioned-commit",
+      "latest-pointers",
+      "latest-pointers",
+      "latest-pointers",
+      "latest-pointers",
+      "root-pointers",
+      "root-pointers",
+      "root-pointers",
+    ]);
+    expect(plan[0]?.args).toContain("public, max-age=31536000, immutable");
+    expect(plan[0]?.args).toContain(
+      `s3://linger-canary/download/desktop-v${version}`,
+    );
+    // Versioned manifest.json is committed after manifest.json.sig and SHA256SUMS.txt.
+    expect(plan[3]?.args).toContain(
+      `s3://linger-canary/download/desktop-v${version}/manifest.json`,
+    );
+    // latest/download/* uses explicit ordered `s3 cp` with manifest.json after .sig.
+    const latestSteps = plan.filter((step) => step.phase === "latest-pointers");
+    expect(latestSteps.every((step) => step.args[1] === "cp")).toBe(true);
+    expect(latestSteps[2]?.args).toContain(
+      "s3://linger-canary/latest/download/manifest.json.sig",
+    );
+    expect(latestSteps[3]?.args).toContain(
+      "s3://linger-canary/latest/download/manifest.json",
+    );
+    expect(plan[plan.length - 1]?.args).toContain(
+      "s3://linger-canary/index.html",
+    );
+
+    const invoked: Array<{
+      args: string[];
+      env: Record<string, string | undefined>;
+    }> = [];
+    uploadCanaryR2Stage({
+      stageDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      exec: (_cmd, args, options) => {
+        invoked.push({
+          args,
+          env: (options?.env ?? {}) as Record<string, string | undefined>,
+        });
+        if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+          return { status: 0, stdout: JSON.stringify({ Contents: [] }) };
+        }
+        return { status: 0 };
+      },
+    });
+    expect(invoked).toHaveLength(plan.length + 1);
+    expect(invoked[0]?.args).toContain("--no-paginate");
+    expect(invoked[0]?.args).toContain("--output");
+    expect(invoked[1]?.env.AWS_PAGER).toBe("");
+    expect(invoked[1]?.env.AWS_DEFAULT_REGION).toBe("auto");
+    expect(invoked[1]?.env.AWS_REQUEST_CHECKSUM_CALCULATION).toBe(
+      "when_required",
+    );
+
+    // Partial binary upload without committed manifest.json is allowed to retry.
+    const partialRetryInvoked: string[][] = [];
+    uploadCanaryR2Stage({
+      stageDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      exec: (_cmd, args) => {
+        partialRetryInvoked.push(args);
+        if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              Contents: [
+                {
+                  Key: `download/desktop-v${version}/Linger-Canary-${version}-macos-arm64.dmg`,
+                },
+              ],
+            }),
+          };
+        }
+        return { status: 0 };
+      },
+    });
+    expect(partialRetryInvoked).toHaveLength(plan.length + 1);
+
+    // Committed R2 version prefix (manifest.json present) with differing SHA256SUMS.txt MUST fail closed.
+    expect(() =>
+      uploadCanaryR2Stage({
+        stageDir,
+        version,
+        bucket: "linger-canary",
+        endpoint: "https://account.r2.cloudflarestorage.com",
+        exec: (_cmd, args) => {
+          if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                Contents: [
+                  { Key: `download/desktop-v${version}/manifest.json` },
+                ],
+              }),
+            };
+          }
+          if (args[0] === "s3" && args[1] === "cp" && args[3] === "-") {
+            return { status: 0, stdout: "different-checksum  manifest.json\n" };
+          }
+          return { status: 0 };
+        },
+      }),
+    ).toThrow(/Refusing to overwrite immutable Canary version/);
+
+    // Exact-digest retry (matching SHA256SUMS.txt) is allowed to resume pointers.
+    const localSums = readFileSync(
+      path.join(stageDir, "download", `desktop-v${version}`, "SHA256SUMS.txt"),
+      "utf8",
+    );
+    const retryInvoked: string[][] = [];
+    uploadCanaryR2Stage({
+      stageDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      exec: (_cmd, args) => {
+        retryInvoked.push(args);
+        if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              Contents: [{ Key: `download/desktop-v${version}/manifest.json` }],
+            }),
+          };
+        }
+        if (args[0] === "s3" && args[1] === "cp" && args[3] === "-") {
+          return { status: 0, stdout: localSums };
+        }
+        return { status: 0 };
+      },
+    });
+    expect(retryInvoked).toHaveLength(plan.length + 2);
+  });
+
+  it("fails closed when fetching published releases.json fails or a version already exists", async () => {
+    // Verified 404 is the ONLY state that means no Canary has been published yet.
+    const first = await fetchPublishedCanaryState({
+      feedUrl: "https://canary.heylinger.com/",
+      fetchFn: async () => new Response("Not Found", { status: 404 }),
+    });
+    expect(first).toEqual({ exists: false, latest: null });
+
+    // HTTP 503, network error, corrupt JSON, and missing commit MUST all fail closed.
+    await expect(
+      fetchPublishedCanaryState({
+        feedUrl: "https://canary.heylinger.com",
+        fetchFn: async () =>
+          new Response("Service Unavailable", { status: 503 }),
+      }),
+    ).rejects.toThrow(/HTTP 503/);
+
+    await expect(
+      fetchPublishedCanaryState({
+        feedUrl: "https://canary.heylinger.com",
+        fetchFn: async () => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    ).rejects.toThrow(/ETIMEDOUT/);
+
+    await expect(
+      fetchPublishedCanaryState({
+        feedUrl: "https://canary.heylinger.com",
+        fetchFn: async () => new Response("{bad json", { status: 200 }),
+      }),
+    ).rejects.toThrow(/Invalid JSON/);
+
+    await expect(
+      fetchPublishedCanaryState({
+        feedUrl: "https://canary.heylinger.com",
+        fetchFn: async () =>
+          new Response(JSON.stringify({ version: "0.2.4-canary.1" }), {
+            status: 200,
+          }),
+      }),
+    ).rejects.toThrow(/valid Canary version and git commit SHA/);
+
+    const existing = await fetchPublishedCanaryState({
+      feedUrl: "https://canary.heylinger.com",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            version: "0.2.4-canary.2",
+            commit: "a".repeat(40),
+            publishedVersions: ["0.2.4-canary.1", "0.2.4-canary.2"],
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(existing).toEqual({
+      exists: true,
+      latest: {
+        version: "0.2.4-canary.2",
+        commit: "a".repeat(40),
+        publishedVersions: ["0.2.4-canary.1", "0.2.4-canary.2"],
+      },
+    });
+
+    // Reject versions listed in releases.json, lower than latest, or present on R2 manifest HEAD.
+    await expect(
+      checkPublishedVersionImmutability({
+        feedUrl: "https://canary.heylinger.com",
+        version: "0.2.4-canary.1",
+        publishedState: existing,
+        fetchFn: async () => new Response(null, { status: 404 }),
+      }),
+    ).rejects.toThrow(/already published/);
+
+    await expect(
+      checkPublishedVersionImmutability({
+        feedUrl: "https://canary.heylinger.com",
+        version: "0.2.3-canary.99",
+        publishedState: existing,
+        fetchFn: async () => new Response(null, { status: 404 }),
+      }),
+    ).rejects.toThrow(/strictly newer/);
+
+    await expect(
+      checkPublishedVersionImmutability({
+        feedUrl: "https://canary.heylinger.com",
+        version: "0.2.4-canary.3",
+        publishedState: existing,
+        fetchFn: async () => new Response(null, { status: 200 }),
+      }),
+    ).rejects.toThrow(/already exists/);
+
+    await expect(
+      checkPublishedVersionImmutability({
+        feedUrl: "https://canary.heylinger.com",
+        version: "0.2.4-canary.3",
+        publishedState: existing,
+        fetchFn: async () => new Response(null, { status: 503 }),
+      }),
+    ).rejects.toThrow(/HTTP 503/);
+
+    await expect(
+      checkPublishedVersionImmutability({
+        feedUrl: "https://canary.heylinger.com",
+        version: "0.2.4-canary.3",
+        publishedState: existing,
+        fetchFn: async () => new Response(null, { status: 404 }),
+      }),
+    ).resolves.toEqual({ available: true });
+  });
+
+  it("derives an Ed25519 SPKI public key and refuses reusing the stable key", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const privatePem = privateKey
+      .export({ type: "pkcs8", format: "pem" })
+      .toString();
+    const expectedPublicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString()
+      .trim();
+
+    expect(deriveCanaryPublicKey({ privateKeyPem: privatePem })).toBe(
+      expectedPublicPem,
+    );
+
+    const fakeManifest = path.join(folder(), "update-manifest.ts");
+    writeFileSync(
+      fakeManifest,
+      `export const UPDATE_PUBLIC_KEY = \`${expectedPublicPem}\`;\n`,
+    );
+    expect(() =>
+      deriveCanaryPublicKey({
+        privateKeyPem: privatePem,
+        updateManifestPath: fakeManifest,
+      }),
+    ).toThrow(/cannot match the stable UPDATE_PUBLIC_KEY/);
+  });
+
+  it("enforces migration history against base and previous Canary commits", () => {
+    const repo = folder();
+    const runGit = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, ...args], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      }).trim();
+
+    runGit("init", "-b", "main");
+    mkdirSync(path.join(repo, "apps/teamhub/scripts"), { recursive: true });
+    mkdirSync(path.join(repo, "apps/teamhub/migrations"), { recursive: true });
+    copyFileSync(
+      path.join(
+        process.cwd(),
+        "apps/teamhub/scripts/check-migration-history.sh",
+      ),
+      path.join(repo, "apps/teamhub/scripts/check-migration-history.sh"),
+    );
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00900_base.sql"),
+      "SELECT 1;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "base");
+    const mainSha = runGit("rev-parse", "HEAD");
+
+    // Previous Canary shipped experimental migration 00901_exp.sql.
+    runGit("checkout", "-b", "canary-exp");
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00901_exp.sql"),
+      "CREATE TABLE exp_a (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "exp migration");
+    const prevCanarySha = runGit("rev-parse", "HEAD");
+
+    // 1. Linear forward migration on top of previous Canary passes both checks.
+    runGit("checkout", "-b", "canary-linear");
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00902_next.sql"),
+      "CREATE TABLE next_a (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "linear migration");
+    const linearCheck = checkCanaryMigrations({
+      repoDir: repo,
+      baseRef: mainSha,
+      candidateRef: "HEAD",
+      previousRef: prevCanarySha,
+    });
+    expect(linearCheck.ok).toBe(true);
+    expect(linearCheck.warning).toBeNull();
+
+    // 2. Resetting canary back to main (dropping 00901_exp.sql with no new files)
+    // must FAIL CLOSED against previous Canary unless allowPreviousReset=true.
+    runGit("checkout", "main");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: mainSha,
+        candidateRef: "HEAD",
+        previousRef: prevCanarySha,
+      }),
+    ).toThrow(/missing previously published Canary migration .*00901_exp\.sql/);
+    const resetToMainAllowed = checkCanaryMigrations({
+      repoDir: repo,
+      baseRef: mainSha,
+      candidateRef: "HEAD",
+      previousRef: prevCanarySha,
+      allowPreviousReset: true,
+    });
+    expect(resetToMainAllowed.ok).toBe(true);
+    expect(resetToMainAllowed.warning).toContain("allow_migration_reset=true");
+
+    // 3. Dropping 00901_exp.sql and adding a higher version 00902_real.sql
+    // must ALSO fail closed against previous Canary.
+    runGit("checkout", "-b", "canary-skip-901");
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00902_real.sql"),
+      "CREATE TABLE real_b (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "skip 901");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: mainSha,
+        candidateRef: "HEAD",
+        previousRef: prevCanarySha,
+      }),
+    ).toThrow(/missing previously published Canary migration .*00901_exp\.sql/);
+
+    // 4. Unreachable previousRef (e.g. force-pushed away) must fail closed
+    // unless allowPreviousReset=true.
+    const missingSha = "deadbeef".repeat(5);
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: mainSha,
+        candidateRef: "HEAD",
+        previousRef: missingSha,
+      }),
+    ).toThrow(/unreachable in git history/);
+    const unreachableAllowed = checkCanaryMigrations({
+      repoDir: repo,
+      baseRef: mainSha,
+      candidateRef: "HEAD",
+      previousRef: missingSha,
+      allowPreviousReset: true,
+    });
+    expect(unreachableAllowed.ok).toBe(true);
+    expect(unreachableAllowed.warning).toContain("allow_migration_reset=true");
+
+    // 5. Standalone Canary publish MUST include all active origin/main migrations
+    // (cannot skip a migration landed on origin/main after branching, even if adding a higher number).
+    runGit("checkout", "main");
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00901_main_landed.sql"),
+      "CREATE TABLE main_a (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "main landed 901");
+    const advancedMainSha = runGit("rev-parse", "HEAD");
+    runGit("checkout", "canary-skip-901");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: advancedMainSha,
+        candidateRef: "HEAD",
+        requireFullBase: true,
+        allowPreviousReset: true,
+      }),
+    ).toThrow(/missing .*00901_main_landed\.sql/);
+    // PR preview dry-runs (`publish=false` -> requireFullBase: false) still allow PR merge-base rules.
+    expect(
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: advancedMainSha,
+        candidateRef: "HEAD",
+        requireFullBase: false,
+      }).ok,
+    ).toBe(true);
+
+    // 6. Rewriting a migration on main ALWAYS fails closed even with allowPreviousReset=true.
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00900_base.sql"),
+      "SELECT 2;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "rewrite base");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: mainSha,
+        candidateRef: "HEAD",
+        previousRef: prevCanarySha,
+        allowPreviousReset: true,
+      }),
+    ).toThrow(/Migration history check against .* failed/);
+  });
+
+  it("prunes old R2 Canary version prefixes beyond --keep 4 while always protecting the current release", () => {
+    expect(compareSemver("0.2.4-canary.10", "0.2.4-canary.2")).toBeGreaterThan(
+      0,
+    );
+    expect(compareSemver("0.2.5-canary.1", "0.2.4-canary.99")).toBeGreaterThan(
+      0,
+    );
+
+    // Keeps the latest 4 by SemVer, deletes older prefixes oldest-first.
+    const selected = selectCanaryVersionsToPrune({
+      versions: [
+        "0.2.4-canary.1",
+        "0.2.4-canary.2",
+        "0.2.4-canary.10",
+        "0.2.4-canary.3",
+        "0.2.4-canary.9",
+        "0.2.4-canary.11",
+      ],
+      currentVersion: "0.2.4-canary.11",
+      keep: 4,
+    });
+    expect(selected.kept).toEqual([
+      "0.2.4-canary.11",
+      "0.2.4-canary.10",
+      "0.2.4-canary.9",
+      "0.2.4-canary.3",
+    ]);
+    expect(selected.prune).toEqual(["0.2.4-canary.1", "0.2.4-canary.2"]);
+
+    // Always protects currentVersion even if 4 higher SemVer versions exist.
+    const protectedCurrent = selectCanaryVersionsToPrune({
+      versions: [
+        "0.2.4-canary.1",
+        "0.2.4-canary.2",
+        "0.2.4-canary.3",
+        "0.2.4-canary.4",
+        "0.2.4-canary.5",
+      ],
+      currentVersion: "0.2.4-canary.1",
+      keep: 4,
+    });
+    expect(protectedCurrent.kept).toContain("0.2.4-canary.1");
+    expect(protectedCurrent.kept).toHaveLength(4);
+    expect(protectedCurrent.prune).toEqual(["0.2.4-canary.2"]);
+
+    // Rejects invalid keep count and invalid version.
+    expect(() =>
+      selectCanaryVersionsToPrune({
+        versions: ["0.2.4-canary.1"],
+        currentVersion: "0.2.4-canary.1",
+        keep: 0,
+      }),
+    ).toThrow(/positive integer/);
+    expect(() =>
+      selectCanaryVersionsToPrune({
+        versions: ["0.2.4-canary.1"],
+        currentVersion: "0.2.4",
+        keep: 4,
+      }),
+    ).toThrow(/X\.Y\.Z-canary\.<N>/);
+
+    // End-to-end paginated R2 listing + live latest manifest protection + recursive deletion.
+    const calls: string[][] = [];
+    const result = pruneOldCanaryR2Versions({
+      currentVersion: "0.2.4-canary.2",
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      keep: 4,
+      exec: (_cmd, args) => {
+        calls.push(args);
+        if (args[0] === "s3" && args[1] === "cp") {
+          return {
+            status: 0,
+            stdout: JSON.stringify({ version: "0.2.4-canary.6" }),
+          };
+        }
+        if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+          if (!args.includes("--continuation-token")) {
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                IsTruncated: true,
+                NextContinuationToken: "page-2",
+                CommonPrefixes: [
+                  { Prefix: "download/desktop-v0.2.4-canary.1/" },
+                  { Prefix: "download/desktop-v0.2.4-canary.2/" },
+                  { Prefix: "download/desktop-v0.2.4-canary.3/" },
+                  { Prefix: "download/other-prefix/" },
+                  { Prefix: "download/desktop-v0.2.3/" },
+                ],
+              }),
+            };
+          }
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              IsTruncated: false,
+              CommonPrefixes: [
+                { Prefix: "download/desktop-v0.2.4-canary.4/" },
+                { Prefix: "download/desktop-v0.2.4-canary.5/" },
+                { Prefix: "download/desktop-v0.2.4-canary.6/" },
+              ],
+            }),
+          };
+        }
+        return { status: 0 };
+      },
+    });
+
+    // Protects BOTH currentVersion (canary.2) and live R2 latest (canary.6)!
+    expect(result.kept).toEqual([
+      "0.2.4-canary.6",
+      "0.2.4-canary.5",
+      "0.2.4-canary.4",
+      "0.2.4-canary.2",
+    ]);
+    expect(result.pruned).toEqual(["0.2.4-canary.1", "0.2.4-canary.3"]);
+    expect(calls).toHaveLength(5);
+    expect(calls[1]).toContain("--no-paginate");
+    expect(calls[1]).toContain("--output");
+    expect(calls[3]).toEqual([
+      "s3",
+      "rm",
+      "s3://linger-canary/download/desktop-v0.2.4-canary.1/",
+      "--recursive",
+      "--endpoint-url",
+      "https://account.r2.cloudflarestorage.com",
+    ]);
+    expect(calls[4]).toEqual([
+      "s3",
+      "rm",
+      "s3://linger-canary/download/desktop-v0.2.4-canary.3/",
+      "--recursive",
+      "--endpoint-url",
+      "https://account.r2.cloudflarestorage.com",
+    ]);
+
+    // dryRun lists without invoking aws s3 rm (even when latest manifest is 404).
+    const dryCalls: string[][] = [];
+    const dryOutcome = pruneOldCanaryR2Versions({
+      currentVersion: "0.2.4-canary.5",
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      keep: 4,
+      dryRun: true,
+      exec: (_cmd, args) => {
+        dryCalls.push(args);
+        if (args[0] === "s3" && args[1] === "cp") {
+          return { status: 1, stderr: "Not Found (404)" };
+        }
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            IsTruncated: false,
+            CommonPrefixes: [
+              { Prefix: "download/desktop-v0.2.4-canary.1/" },
+              { Prefix: "download/desktop-v0.2.4-canary.2/" },
+              { Prefix: "download/desktop-v0.2.4-canary.3/" },
+              { Prefix: "download/desktop-v0.2.4-canary.4/" },
+              { Prefix: "download/desktop-v0.2.4-canary.5/" },
+            ],
+          }),
+        };
+      },
+    });
+    expect(dryOutcome.pruned).toEqual(["0.2.4-canary.1"]);
+    expect(dryCalls).toHaveLength(2);
+  });
+});
