@@ -920,11 +920,7 @@ Gateway and runs Agents. The daemon exits with the app.
   Screen Recording there and defers the macOS restart, they must quit and
   reopen Linger to apply the grant.
 - `src/main/imessage.ts`: IMessage (macOS only), chatting with Another Me
-  from Messages. It is not offered to everyone yet: only a build made with
-  `LINGER_DESKTOP_IMESSAGE=1` (read by `scripts/build-steps.mjs` into
-  `src/shared/imessage-build.ts`) starts the module and exposes
-  `lingerDesktop.imessage`; without it the SPA hides Settings › iMessage and
-  the sidebar's Connect iMessage. It keeps `imessage` in `config.json` (`enabled`,
+  from Messages. It keeps `imessage` in `config.json` (`enabled`,
   `automationAsked`, and up to ten `handles`: the person's own phone numbers
   as `+` and digits and Apple ID emails lowercased, normalized by
   `normalizeIMessageHandle` in `config.ts`; a damaged block resets only
@@ -957,7 +953,9 @@ Gateway and runs Agents. The daemon exits with the app.
   Settings page shows it as a QR `sms:` link to the Messages account with the
   code in the text. The first one-to-one iMessage carrying the code as a word
   from an unknown handle adds that handle and ends the pairing; the pairing
-  text itself is not posted. Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
+  text itself is not posted, and the bridge sends the shared post-pairing
+  confirmation greeting (`formatChannelPairedGreeting` / `imessage.pairedGreeting`)
+  back to that chat before completing pairing. Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
   stored reply chat and pending card are forgotten in between) and on
   `server.changed` / `server.moved`, which drops the old connection and reconnects.
   Turning iMessage off deletes `state.json`, so turning it on again starts at the

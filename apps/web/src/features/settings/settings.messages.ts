@@ -6,7 +6,7 @@ export const settingsMessages = defineMessages("settings", {
   sections: "Settings sections",
   account: "Account",
   computers: "Computers",
-  imessage: "iMessage",
+  channels: "Channels",
   models: "Models",
   phones: "Phones",
   voice: "Voice",

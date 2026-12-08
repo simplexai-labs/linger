@@ -12,7 +12,6 @@ import { Suspense, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Skeleton } from "@/components/ui/skeleton";
-import { hasDesktopIMessage } from "@/features/local-computer/desktop-imessage";
 import { useT } from "@/i18n/use-translation";
 
 import { SaveDiagnosticsButton } from "./save-diagnostics-button";
@@ -45,13 +44,11 @@ export function SettingsLayout() {
             label={t(settingsMessages.computers)}
             to="computers"
           />
-          {hasDesktopIMessage() ? (
-            <SettingsLink
-              icon={<Icon icon={BubbleChatIcon} size={14} />}
-              label={t(settingsMessages.imessage)}
-              to="channels"
-            />
-          ) : null}
+          <SettingsLink
+            icon={<Icon icon={BubbleChatIcon} size={14} />}
+            label={t(settingsMessages.channels)}
+            to="channels"
+          />
           <SettingsLink
             icon={<Icon icon={AiChipIcon} size={14} />}
             label={t(settingsMessages.models)}

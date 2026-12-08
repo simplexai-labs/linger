@@ -1,7 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-import { IMESSAGE_BUILD_ENABLED } from "../shared/imessage-build.js";
-
 import {
   IPC,
   framelessVoiceIslandInset,
@@ -159,10 +157,6 @@ const api: LingerDesktopApi = {
         permissions: {
           act: (step) => ipcRenderer.invoke(IPC.permissionAct, step),
         },
-      }
-    : {}),
-  ...(process.platform === "darwin" && IMESSAGE_BUILD_ENABLED
-    ? {
         imessage: {
           getStatus: () => ipcRenderer.invoke(IPC.imessageStatus),
           onStatus: (callback) => {

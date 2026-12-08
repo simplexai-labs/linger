@@ -49,7 +49,6 @@ import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
 import { IMessageModule } from "./imessage.js";
-import { IMESSAGE_BUILD_ENABLED } from "../shared/imessage-build.js";
 import { IMessageChannel } from "./imessage-channel.js";
 import { IMessageStateStore } from "./imessage-state.js";
 import { IMessageTeamHubClient } from "./imessage-teamhub.js";
@@ -795,7 +794,7 @@ async function main(): Promise<void> {
   });
   const imessageStateFile = path.join(userData, "imessage", "state.json");
   const imessage =
-    process.platform === "darwin" && IMESSAGE_BUILD_ENABLED
+    process.platform === "darwin"
       ? new IMessageModule({
           runtime: new IMsgRuntime({
             root: path.join(userData, "imessage", "imsg"),

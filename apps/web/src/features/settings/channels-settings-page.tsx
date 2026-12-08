@@ -1,38 +1,765 @@
-import { Navigate, useSearchParams } from "react-router";
-
 import {
-  hasDesktopIMessage,
-  useDesktopIMessage,
-} from "@/features/local-computer/desktop-imessage";
-import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
-import { desktopIMessageMessages } from "@/features/local-computer/desktop-imessage.messages";
-import { useT } from "@/i18n/use-translation";
+  ArrowDown01Icon,
+  Delete02Icon,
+  InformationCircleIcon,
+} from "@hugeicons/core-free-icons";
+import type { components } from "@linger/wire-contracts/teamhub-public/types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 
-/** Settings › iMessage: chatting with Another Me from Messages on this Mac. */
+import { AutoHeight } from "@/components/ui/auto-height";
+import { Button } from "@/components/ui/button";
+import { FormFeedback } from "@/components/ui/form-feedback";
+import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
+import { Spinner } from "@/components/ui/spinner";
+import { Hint } from "@/features/local-computer/computer-hint";
+import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
+import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
+import { ChannelBrandIcon } from "@/features/rooms/channel-icon";
+import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { useT } from "@/i18n/use-translation";
+import { writeClipboardText } from "@/lib/clipboard";
+import { cn } from "@/lib/cn";
+
+import { ChannelStatusBadge, type ChannelStatusTone } from "./channel-card";
+import { channelsMessages } from "./channels.messages";
+import { QrCodeGraphic } from "./qr-code-graphic";
+
+type IMChannelBinding = components["schemas"]["IMChannelBinding"];
+type IMChannelListResponse = components["schemas"]["IMChannelListResponse"];
+type IMChannelPairingSession = components["schemas"]["IMChannelPairingSession"];
+
+const CHANNELS_QUERY_KEY = ["teamhub", "im-channels"] as const;
+const PAIRING_POLL_INTERVAL_MS = 1_500;
+
+interface WeChatStatusMeta {
+  label?: string;
+  pending?: boolean;
+  tone: ChannelStatusTone;
+}
+
+function weChatStatusMeta(
+  binding: IMChannelBinding | undefined,
+  t: ReturnType<typeof useT>,
+): WeChatStatusMeta {
+  if (!binding) {
+    return { tone: "neutral" };
+  }
+  if (!binding.enabled) {
+    return {
+      label: t(channelsMessages.statusDisconnected),
+      tone: "neutral",
+    };
+  }
+  switch (binding.runtime_status) {
+    case "connected":
+      return {
+        label: t(channelsMessages.statusConnected),
+        tone: "success",
+      };
+    case "starting":
+      return {
+        label: t(channelsMessages.statusStarting),
+        pending: true,
+        tone: "info",
+      };
+    case "cooldown":
+      return {
+        label: t(channelsMessages.statusCooldown),
+        tone: "warning",
+      };
+    case "conflict":
+      return {
+        label: t(channelsMessages.statusConflict),
+        tone: "danger",
+      };
+    case "auth_expired":
+      return {
+        label: t(channelsMessages.statusAuthExpired),
+        tone: "danger",
+      };
+    case "disconnected":
+      return {
+        label: t(channelsMessages.statusDisconnected),
+        tone: "neutral",
+      };
+    case "error":
+      return {
+        label: t(channelsMessages.statusError),
+        tone: "danger",
+      };
+  }
+}
+
+function bindingErrorHint(
+  binding: IMChannelBinding | undefined,
+  t: ReturnType<typeof useT>,
+): string | undefined {
+  if (!binding || !binding.enabled) return undefined;
+  switch (binding.runtime_error_code) {
+    case "WECHAT_SESSION_COOLDOWN":
+      return t(channelsMessages.errorCooldown);
+    case "WECHAT_CONFLICT":
+      return t(channelsMessages.errorConflict);
+    case "NO_ANOTHER_ME":
+      return t(channelsMessages.errorNoAnotherMe);
+    default:
+      return binding.runtime_status === "error" ||
+        binding.runtime_status === "auth_expired"
+        ? t(channelsMessages.errorGeneric)
+        : undefined;
+  }
+}
+
+function WeChatPairingSessionBody({
+  force,
+  onConnected,
+  onRefresh,
+}: {
+  force: boolean;
+  onConnected: () => void;
+  onRefresh: () => void;
+}) {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const [session, setSession] = useState<IMChannelPairingSession | undefined>();
+  const [starting, setStarting] = useState(true);
+  const [error, setError] = useState(false);
+  const [verifyCode, setVerifyCode] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void teamHubData(
+      client.api.POST("/v0/channels/{provider}/pairings", {
+        params: { path: { provider: "wechat" } },
+        body: { force },
+      }),
+    )
+      .then((next) => {
+        if (!active) return;
+        setSession(next);
+        setStarting(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setError(true);
+        setStarting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client.api, force]);
+
+  const pairingId = session?.pairing_id;
+  const pairingStatus = session?.status;
+  const shouldPoll =
+    Boolean(pairingId) &&
+    (pairingStatus === "waiting_scan" || pairingStatus === "scanned");
+
+  useEffect(() => {
+    if (!shouldPoll || !pairingId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = async () => {
+      try {
+        const next = await teamHubData(
+          client.api.GET("/v0/channels/pairings/{pairingId}", {
+            params: { path: { pairingId } },
+          }),
+        );
+        if (!active) return;
+        setSession(next);
+        if (
+          next.status === "confirmed" ||
+          next.status === "already_connected"
+        ) {
+          onConnected();
+          return;
+        }
+        if (next.status === "waiting_scan" || next.status === "scanned") {
+          timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS);
+        }
+      } catch {
+        if (!active) return;
+        timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS * 2);
+      }
+    };
+
+    timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [client.api, onConnected, pairingId, shouldPoll]);
+
+  async function handleSubmitVerifyCode(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = verifyCode.trim();
+    if (!trimmed || !pairingId || verifying) return;
+    setVerifying(true);
+    setError(false);
+    try {
+      const next = await teamHubData(
+        client.api.POST("/v0/channels/pairings/{pairingId}/verify-code", {
+          params: { path: { pairingId } },
+          body: { verify_code: trimmed },
+        }),
+      );
+      setSession(next);
+      setVerifyCode("");
+      if (next.status === "confirmed" || next.status === "already_connected") {
+        onConnected();
+      }
+    } catch {
+      setError(true);
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  function handleCopyLink() {
+    if (!session?.qr_code_url) return;
+    void writeClipboardText(session.qr_code_url)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2_000);
+      })
+      .catch(() => undefined);
+  }
+
+  const showRefresh =
+    error ||
+    pairingStatus === "expired" ||
+    pairingStatus === "failed" ||
+    pairingStatus === "verify_code_blocked";
+
+  return (
+    <div className="flex flex-col items-center gap-4 px-5 pt-2 pb-5 text-center">
+      {starting ? (
+        <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+          <Spinner />
+          <span>{t(channelsMessages.pairingStarting)}</span>
+        </div>
+      ) : null}
+
+      {!starting && session?.qr_code_url && pairingStatus !== "confirmed" ? (
+        <>
+          <QrCodeGraphic
+            label={t(channelsMessages.qrAlt)}
+            value={session.qr_code_url}
+          />
+          <Button
+            onClick={handleCopyLink}
+            size="compact"
+            tone="ghost"
+            type="button"
+          >
+            {copied
+              ? t(channelsMessages.pairingLinkCopied)
+              : t(channelsMessages.pairingCopyLink)}
+          </Button>
+        </>
+      ) : null}
+
+      {pairingStatus === "waiting_scan" ? (
+        <p className="text-sm text-muted-foreground">
+          {t(channelsMessages.pairingWaitingScan)}
+        </p>
+      ) : null}
+
+      {pairingStatus === "scanned" ? (
+        <p className="text-sm text-foreground">
+          {t(channelsMessages.pairingScanned)}
+        </p>
+      ) : null}
+
+      {pairingStatus === "need_verify_code" ? (
+        <form
+          className="flex w-full max-w-xs flex-col gap-2"
+          onSubmit={(event) => {
+            void handleSubmitVerifyCode(event);
+          }}
+        >
+          <label
+            className="text-sm text-foreground"
+            htmlFor="wechat-verify-code"
+          >
+            {t(channelsMessages.pairingNeedVerifyCode)}
+          </label>
+          <div className="flex gap-2">
+            <input
+              autoComplete="one-time-code"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              id="wechat-verify-code"
+              onChange={(event) => setVerifyCode(event.target.value)}
+              placeholder={t(channelsMessages.pairingVerifyPlaceholder)}
+              value={verifyCode}
+            />
+            <Button
+              className="px-3"
+              disabled={verifying || !verifyCode.trim()}
+              size="compact"
+              tone="primary"
+              type="submit"
+            >
+              {verifying
+                ? t(channelsMessages.pairingVerifySubmitting)
+                : t(channelsMessages.pairingVerifySubmit)}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+
+      {pairingStatus === "verify_code_blocked" ? (
+        <p className="text-sm text-app-danger" role="alert">
+          {t(channelsMessages.pairingVerifyBlocked)}
+        </p>
+      ) : null}
+
+      {pairingStatus === "expired" ? (
+        <p className="text-sm text-muted-foreground">
+          {t(channelsMessages.pairingExpired)}
+        </p>
+      ) : null}
+
+      {pairingStatus === "confirmed" ? (
+        <p className="text-sm text-foreground">
+          {t(channelsMessages.pairingConfirmed)}
+        </p>
+      ) : null}
+
+      {pairingStatus === "already_connected" ? (
+        <p className="text-sm text-foreground">
+          {t(channelsMessages.pairingAlreadyConnected)}
+        </p>
+      ) : null}
+
+      {error || pairingStatus === "failed" ? (
+        <p className="text-sm text-app-danger" role="alert">
+          {t(channelsMessages.pairingFailed)}
+        </p>
+      ) : null}
+
+      {showRefresh ? (
+        <Button
+          className="px-3"
+          onClick={onRefresh}
+          size="compact"
+          tone="primary"
+          type="button"
+        >
+          {t(channelsMessages.pairingRefresh)}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function WeChatPairingDialog({
+  onClose,
+  onConnected,
+}: {
+  onClose: () => void;
+  onConnected: () => void;
+}) {
+  const t = useT();
+  const [attempt, setAttempt] = useState(0);
+
+  return (
+    <ModalDialog
+      closeOnBackdrop
+      description={t(channelsMessages.pairingDescription)}
+      onClose={onClose}
+      size="sm"
+      title={t(channelsMessages.pairingTitle)}
+    >
+      <WeChatPairingSessionBody
+        force={attempt > 0}
+        key={attempt}
+        onConnected={onConnected}
+        onRefresh={() => setAttempt((count) => count + 1)}
+      />
+    </ModalDialog>
+  );
+}
+
+function WeChatChannelCard({
+  actionError,
+  available,
+  binding,
+  busy,
+  defaultOpen = false,
+  disconnecting,
+  loading,
+  onConnect,
+  onDisconnect,
+  onToggle,
+  status,
+  statusError,
+}: {
+  actionError: boolean;
+  available: boolean;
+  binding: IMChannelBinding | undefined;
+  busy: boolean;
+  defaultOpen?: boolean;
+  disconnecting: boolean;
+  loading: boolean;
+  onConnect: () => void;
+  onDisconnect: () => void;
+  onToggle: (enabled: boolean) => void;
+  status: WeChatStatusMeta;
+  statusError: string | undefined;
+}) {
+  const t = useT();
+  const bodyId = useId();
+  const [open, setOpen] = useState(
+    defaultOpen || Boolean(statusError || actionError),
+  );
+  const [copiedId, setCopiedId] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== undefined) {
+        window.clearTimeout(copyTimer.current);
+      }
+    };
+  }, []);
+
+  function handleCopyId(id: string) {
+    void writeClipboardText(id)
+      .then(() => {
+        setCopiedId(true);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedId(false), 1_500);
+      })
+      .catch(() => undefined);
+  }
+
+  const expanded = Boolean(binding) && open;
+
+  return (
+    <section className="rounded-2xl bg-card shadow-outline">
+      <div className="flex items-center gap-3 px-4 py-3.5">
+        {binding ? (
+          <button
+            aria-controls={bodyId}
+            aria-expanded={expanded}
+            className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setOpen((current) => !current)}
+            type="button"
+          >
+            <span
+              className={cn(
+                "shrink-0 transition-opacity duration-150 motion-reduce:transition-none",
+                !binding.enabled && "opacity-65",
+              )}
+            >
+              <ChannelBrandIcon channel="wechat" size={36} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-medium text-foreground">
+                {t(channelsMessages.wechatName)}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                {binding.remote_user_id || t(channelsMessages.wechatSubtitle)}
+              </span>
+            </span>
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-3.5">
+            <span className="shrink-0 opacity-65">
+              <ChannelBrandIcon channel="wechat" size={36} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-medium text-foreground">
+                {t(channelsMessages.wechatName)}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                {t(channelsMessages.wechatSubtitle)}
+              </span>
+            </span>
+          </div>
+        )}
+
+        {status.label ? (
+          <ChannelStatusBadge
+            label={status.label}
+            pending={status.pending}
+            tone={status.tone}
+          />
+        ) : null}
+
+        {binding ? (
+          <>
+            <input
+              aria-label={t(channelsMessages.useWeChat)}
+              checked={binding.enabled}
+              className="agent-connector-switch"
+              disabled={busy}
+              onChange={() => onToggle(!binding.enabled)}
+              role="switch"
+              type="checkbox"
+            />
+            <button
+              aria-controls={bodyId}
+              aria-expanded={expanded}
+              aria-label={t(channelsMessages.wechatName)}
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setOpen((current) => !current)}
+              tabIndex={-1}
+              type="button"
+            >
+              <Icon
+                className={cn(
+                  "transition-transform duration-150 motion-reduce:transition-none",
+                  expanded ? "rotate-0" : "-rotate-90",
+                )}
+                icon={ArrowDown01Icon}
+                size={14}
+              />
+            </button>
+          </>
+        ) : (
+          <Button
+            className="px-3"
+            disabled={!available || loading}
+            onClick={onConnect}
+            size="compact"
+            tone="primary"
+            type="button"
+          >
+            {t(channelsMessages.connect)}
+          </Button>
+        )}
+      </div>
+
+      <AutoHeight open={expanded}>
+        <div
+          className="flex flex-col gap-4 border-t border-border/60 px-4 py-4"
+          id={bodyId}
+        >
+          {statusError ? (
+            <FormFeedback tone="danger">{statusError}</FormFeedback>
+          ) : null}
+          {actionError ? (
+            <FormFeedback tone="danger">
+              {t(channelsMessages.actionFailed)}
+            </FormFeedback>
+          ) : null}
+
+          {binding?.remote_user_id ? (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-foreground">
+                  {t(channelsMessages.accountId)}
+                </p>
+                <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                  {binding.remote_user_id}
+                </p>
+              </div>
+              <Button
+                className="shrink-0 px-3"
+                onClick={() => handleCopyId(binding.remote_user_id!)}
+                size="compact"
+                tone="subtle"
+                type="button"
+              >
+                {copiedId
+                  ? t(channelsMessages.pairingLinkCopied)
+                  : t(channelsMessages.copyId)}
+              </Button>
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">
+                {t(channelsMessages.reconnectWeChat)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t(channelsMessages.reconnectDescription)}
+              </p>
+            </div>
+            <Button
+              className="shrink-0 px-3"
+              disabled={!available || busy}
+              onClick={onConnect}
+              size="compact"
+              tone="subtle"
+              type="button"
+            >
+              {t(channelsMessages.reconnectWeChat)}
+            </Button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">
+                {t(channelsMessages.disconnect)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t(channelsMessages.disconnectDescription)}
+              </p>
+            </div>
+            <Button
+              className="shrink-0 border-transparent"
+              data-voice-risk="never"
+              disabled={busy}
+              loading={disconnecting}
+              onClick={onDisconnect}
+              size="compact"
+              tone="danger"
+              type="button"
+            >
+              <Icon icon={Delete02Icon} size={13} />
+              {disconnecting
+                ? t(channelsMessages.disconnecting)
+                : t(channelsMessages.disconnect)}
+            </Button>
+          </div>
+        </div>
+      </AutoHeight>
+    </section>
+  );
+}
+
+/** Settings › Channels: WeChat and macOS desktop iMessage channels for Another Me. */
 export function ChannelsSettingsPage() {
   const t = useT();
-  const imessage = useDesktopIMessage();
-  const status = imessage?.status;
-  // The sidebar's Connect iMessage opens the card.
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const opened = searchParams.get("open") === "imessage";
-  // Only a macOS desktop build with iMessage has this page.
-  if (!hasDesktopIMessage())
-    return <Navigate relative="path" replace to=".." />;
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [actionError, setActionError] = useState(false);
+  const imessage = useDesktopIMessage();
+  const imessageStatus = imessage?.status;
+
+  const openParam = searchParams.get("open");
+  const openIMessage = openParam === "imessage";
+  const openWeChat = openParam === "wechat";
+
+  const channelsQuery = useQuery<IMChannelListResponse>({
+    queryFn: () => teamHubData(client.api.GET("/v0/channels")),
+    queryKey: CHANNELS_QUERY_KEY,
+    refetchInterval: (query) =>
+      query.state.data?.bindings.some(
+        (binding) => binding.enabled && binding.runtime_status === "starting",
+      )
+        ? PAIRING_POLL_INTERVAL_MS
+        : false,
+    retry: false,
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: (enabled: boolean) =>
+      teamHubData(
+        client.api.PATCH("/v0/channels/{provider}", {
+          params: { path: { provider: "wechat" } },
+          body: { enabled },
+        }),
+      ),
+    onMutate: () => setActionError(false),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY });
+    },
+    onError: () => setActionError(true),
+  });
+
+  const disconnectMutation = useMutation({
+    mutationFn: () =>
+      teamHubDone(
+        client.api.DELETE("/v0/channels/{provider}", {
+          params: { path: { provider: "wechat" } },
+        }),
+      ),
+    onMutate: () => setActionError(false),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY });
+    },
+    onError: () => setActionError(true),
+  });
+
+  const data = channelsQuery.data;
+  const wechatBinding = data?.bindings.find(
+    (binding) => binding.provider === "wechat",
+  );
+  const wechatStatus = weChatStatusMeta(wechatBinding, t);
+  const wechatError = bindingErrorHint(wechatBinding, t);
+  const busy = toggleMutation.isPending || disconnectMutation.isPending;
+
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col pb-10">
-      <h1 className="text-2xl text-foreground">
-        {t(desktopIMessageMessages.label)}
-      </h1>
-      {imessage && status ? (
-        <div className="mt-6">
+      <header className="flex items-center gap-2">
+        <h1 className="text-2xl text-foreground">
+          {t(channelsMessages.title)}
+        </h1>
+        <Hint
+          align="start"
+          className="rounded-full"
+          focusable
+          placement="bottom"
+          text={t(channelsMessages.hint)}
+        >
+          <span className="inline-flex text-muted-foreground/55 transition-colors hover:text-muted-foreground">
+            <Icon icon={InformationCircleIcon} size={15} />
+          </span>
+        </Hint>
+      </header>
+
+      <div className="mt-6 flex min-w-0 flex-col gap-4">
+        {channelsQuery.isError ? (
+          <FormFeedback tone="danger">
+            {t(channelsMessages.loadFailed)}
+          </FormFeedback>
+        ) : null}
+
+        {data && !data.available ? (
+          <p className="rounded-2xl bg-card px-4 py-3 text-xs text-muted-foreground shadow-outline">
+            {t(channelsMessages.unavailable)}
+          </p>
+        ) : null}
+
+        <WeChatChannelCard
+          actionError={actionError}
+          available={Boolean(data?.available)}
+          binding={wechatBinding}
+          busy={busy}
+          defaultOpen={openWeChat}
+          disconnecting={disconnectMutation.isPending}
+          loading={channelsQuery.isPending}
+          onConnect={() => setPairingOpen(true)}
+          onDisconnect={() => disconnectMutation.mutate()}
+          onToggle={(enabled) => toggleMutation.mutate(enabled)}
+          status={wechatStatus}
+          statusError={wechatError}
+        />
+
+        {imessage && imessageStatus ? (
           <DesktopIMessageDetail
-            defaultAdding={opened}
-            defaultOpen={opened}
+            defaultAdding={openIMessage}
+            defaultOpen={openIMessage}
             imessage={imessage}
-            status={status}
+            status={imessageStatus}
           />
-        </div>
+        ) : null}
+      </div>
+
+      {pairingOpen ? (
+        <WeChatPairingDialog
+          onClose={() => setPairingOpen(false)}
+          onConnected={() => {
+            void queryClient.invalidateQueries({
+              queryKey: CHANNELS_QUERY_KEY,
+            });
+          }}
+        />
       ) : null}
     </main>
   );

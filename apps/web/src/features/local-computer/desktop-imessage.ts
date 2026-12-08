@@ -69,11 +69,6 @@ function desktopIMessageApi(): DesktopIMessageApi | undefined {
         .lingerDesktop?.imessage;
 }
 
-/** Whether this window runs in the macOS desktop app, where iMessage can be set up. */
-export function hasDesktopIMessage(): boolean {
-  return desktopIMessageApi() !== undefined;
-}
-
 export interface DesktopIMessage {
   readonly status: DesktopIMessageStatus | undefined;
   readonly error: DesktopIMessageError | undefined;

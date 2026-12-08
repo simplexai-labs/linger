@@ -24,7 +24,6 @@ import { Link, useNavigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { hasDesktopIMessage } from "@/features/local-computer/desktop-imessage";
 import { searchShortcutLabel } from "@/features/search/search-shortcut";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
 import { useT } from "@/i18n/use-translation";
@@ -102,12 +101,8 @@ export function RoomSecondaryNavigation({
     ),
   );
   const anotherMeRoom = rooms.find((room) => room.id === anotherMeRoomId);
-  const [iMessageAvailable] = useState(hasDesktopIMessage);
   const channelRooms = rooms
-    // WeChat is not offered in Settings, so its Rooms stay out of the list.
-    .filter(
-      (room) => room.channel === "imessage" && visibleRoomIds.has(room.id),
-    )
+    .filter((room) => Boolean(room.channel) && visibleRoomIds.has(room.id))
     .sort(
       (left, right) =>
         Date.parse(right.latest_message?.created_at ?? right.created_at) -
@@ -298,40 +293,38 @@ export function RoomSecondaryNavigation({
                 working={runningRooms.has(visibleAnotherMeRoom.id)}
               />
             ) : null}
-            {channelRooms.length > 0 || iMessageAvailable ? (
-              <NavSection
-                // Only a desktop build with iMessage can connect it; an
-                // existing iMessage Room stays readable everywhere.
-                action={
-                  iMessageAvailable ? (
-                    <Link
-                      aria-label={t(roomListMessages.connectIMessage)}
-                      className={navPlusButtonClass}
-                      onClick={onCloseMobile}
-                      title={t(roomListMessages.connectIMessage)}
-                      to={`/t/${tenant.id}/settings/channels?open=imessage`}
-                    >
-                      <Icon icon={PlusSignIcon} size={16} />
-                    </Link>
-                  ) : undefined
-                }
-                title={t(roomListMessages.channels)}
-              >
-                {channelRooms.map((room) => (
-                  <NavRow active={room.id === activeRoomId} key={room.id}>
-                    <ChannelRoomLink
-                      active={room.id === activeRoomId}
-                      displayName={t(roomListMessages.channelIMessage)}
-                      failed={failedRooms.has(room.id)}
-                      onNavigate={(event) => completeNavigation(event, room.id)}
-                      room={room}
-                      tenantId={tenant.id}
-                      working={runningRooms.has(room.id)}
-                    />
-                  </NavRow>
-                ))}
-              </NavSection>
-            ) : null}
+            <NavSection
+              action={
+                <Link
+                  aria-label={t(roomListMessages.connectChannel)}
+                  className={navPlusButtonClass}
+                  onClick={onCloseMobile}
+                  title={t(roomListMessages.connectChannel)}
+                  to={`/t/${tenant.id}/settings/channels`}
+                >
+                  <Icon icon={PlusSignIcon} size={16} />
+                </Link>
+              }
+              title={t(roomListMessages.channels)}
+            >
+              {channelRooms.map((room) => (
+                <NavRow active={room.id === activeRoomId} key={room.id}>
+                  <ChannelRoomLink
+                    active={room.id === activeRoomId}
+                    displayName={
+                      room.channel === "wechat"
+                        ? t(roomListMessages.channelWeChat)
+                        : t(roomListMessages.channelIMessage)
+                    }
+                    failed={failedRooms.has(room.id)}
+                    onNavigate={(event) => completeNavigation(event, room.id)}
+                    room={room}
+                    tenantId={tenant.id}
+                    working={runningRooms.has(room.id)}
+                  />
+                </NavRow>
+              ))}
+            </NavSection>
             <NavSection
               action={
                 <AgentCreateMenu

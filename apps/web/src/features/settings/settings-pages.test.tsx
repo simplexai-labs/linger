@@ -132,6 +132,7 @@ describe("Settings surfaces", () => {
     ).toEqual([
       "Account",
       "Computers",
+      "Channels",
       "Models",
       "Phones",
       "Voice",
@@ -205,30 +206,16 @@ describe("Settings surfaces", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("lists iMessage only in a desktop build that has it", async () => {
-    (window as { lingerDesktop?: unknown }).lingerDesktop = {
-      imessage: {
-        getStatus: vi.fn(),
-        onStatus: vi.fn(() => () => {}),
-        set: vi.fn(),
-        act: vi.fn(),
-      },
-    };
-    try {
-      const runtime = await testRuntime();
-      renderSettings(runtime);
-      const nav = await screen.findByRole("navigation", {
-        name: "Settings sections",
-      });
-      expect(
-        within(nav).getByRole("link", { name: "iMessage" }),
-      ).toHaveAttribute(
-        "href",
-        expect.stringMatching(/\/settings\/channels$/u),
-      );
-    } finally {
-      delete (window as { lingerDesktop?: unknown }).lingerDesktop;
-    }
+  it("links Channels in the Settings navigation by default", async () => {
+    const runtime = await testRuntime();
+    renderSettings(runtime);
+    const nav = await screen.findByRole("navigation", {
+      name: "Settings sections",
+    });
+    expect(within(nav).getByRole("link", { name: "Channels" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/\/settings\/channels$/u),
+    );
   });
 
   it("wraps mobile Settings section links cleanly so Models and Language are not clipped at 390px width", async () => {
@@ -247,6 +234,7 @@ describe("Settings surfaces", () => {
     ).toEqual([
       "Account",
       "Computers",
+      "Channels",
       "Models",
       "Phones",
       "Voice",
