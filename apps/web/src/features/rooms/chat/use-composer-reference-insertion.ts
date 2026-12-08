@@ -1,5 +1,6 @@
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
 import { translate } from "@/i18n/language";
+import { composerReferenceReplacement } from "./composer-text-input";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
@@ -29,6 +30,7 @@ export function useComposerReferenceInsertion({
     documentOptions,
     pendingCaretRef,
     resolvingDocumentLinksRef,
+    richInputRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,
@@ -54,10 +56,17 @@ export function useComposerReferenceInsertion({
       return;
     }
 
-    const next = replaceMessageMention(body, mentionQuery, actor);
+    const token = formatMentionToken(actor);
+    const next = composerReferenceReplacement(
+      richInputRef.current,
+      body,
+      mentionQuery,
+      replaceMessageMention(body, mentionQuery, actor),
+      token,
+    );
     pendingCaretRef.current = next.cursor;
     selectedDocumentsRef.current = selectedDocumentsRef.current.filter(
-      (item) => item.token !== formatMentionToken(actor),
+      (item) => item.token !== token,
     );
     if (!selectedMentionsRef.current.some((item) => item.id === actor.id)) {
       selectedMentionsRef.current = [...selectedMentionsRef.current, actor];
@@ -96,7 +105,13 @@ export function useComposerReferenceInsertion({
         .then((resolved) => {
           if (bodyRef.current !== initialBody) return;
           const token = formatDocumentToken(resolved, documentOptions);
-          const next = replaceComposerToken(initialBody, selection, token);
+          const next = composerReferenceReplacement(
+            richInputRef.current,
+            initialBody,
+            selection,
+            replaceComposerToken(initialBody, selection, token),
+            token,
+          );
           pendingCaretRef.current = next.cursor;
           setResolvedDocumentOptions((current) => [
             ...current.filter(
@@ -130,7 +145,13 @@ export function useComposerReferenceInsertion({
       return;
     }
     const token = formatDocumentToken(document, documentOptions);
-    const next = replaceComposerToken(body, mentionQuery, token);
+    const next = composerReferenceReplacement(
+      richInputRef.current,
+      body,
+      mentionQuery,
+      replaceComposerToken(body, mentionQuery, token),
+      token,
+    );
     pendingCaretRef.current = next.cursor;
     // Pin the selection: the catalog may drop it once the search query closes.
     setResolvedDocumentOptions((current) => [
@@ -155,7 +176,13 @@ export function useComposerReferenceInsertion({
   function insertSkill(skill: MessageSkillOption) {
     if (!skillQuery) return;
     const token = formatSkillToken(skill, skillOptions);
-    const next = replaceComposerToken(body, skillQuery, token);
+    const next = composerReferenceReplacement(
+      richInputRef.current,
+      body,
+      skillQuery,
+      replaceComposerToken(body, skillQuery, token),
+      token,
+    );
     pendingCaretRef.current = next.cursor;
     selectedSkillsRef.current = [
       ...selectedSkillsRef.current.filter(
@@ -173,20 +200,29 @@ export function useComposerReferenceInsertion({
   }
 
   function insertMentionAtCursor(actor: TeamHubActorRef) {
-    const textarea = textareaRef.current;
-    const cursor = textarea?.selectionStart ?? body.length;
+    const editor = richInputRef.current ?? textareaRef.current;
+    const cursor = editor?.selectionStart ?? body.length;
+    const selectionEnd = editor?.selectionEnd ?? cursor;
     const before = body.slice(0, cursor);
-    const after = body.slice(textarea?.selectionEnd ?? cursor);
+    const after = body.slice(selectionEnd);
     const prefix = before.length > 0 && !/\s$/.test(before) ? " " : "";
     const suffix = after.length === 0 || !/^\s/.test(after) ? " " : "";
     const token = formatMentionToken(actor);
-    const nextBody = `${before}${prefix}${token}${suffix}${after}`;
-    pendingCaretRef.current =
-      before.length + prefix.length + token.length + suffix.length;
+    const next = composerReferenceReplacement(
+      editor,
+      body,
+      { start: cursor, end: selectionEnd },
+      {
+        body: `${before}${prefix}${token}${suffix}${after}`,
+        cursor: before.length + prefix.length + token.length + suffix.length,
+      },
+      token,
+    );
+    pendingCaretRef.current = next.cursor;
     if (!selectedMentionsRef.current.some((item) => item.id === actor.id)) {
       selectedMentionsRef.current = [...selectedMentionsRef.current, actor];
     }
-    updateBody(nextBody);
+    updateBody(next.body);
     applyMentionQuery(null);
     setSkillQuery(null);
   }

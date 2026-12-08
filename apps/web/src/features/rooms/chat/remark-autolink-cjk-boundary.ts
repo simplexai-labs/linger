@@ -16,7 +16,9 @@
  */
 
 import type { Extension } from "micromark-util-types";
-import type { Plugin } from "unified";
+import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
+import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
+import type { Plugin, Processor } from "unified";
 
 import {
   isNonAsciiBoundary,
@@ -37,6 +39,14 @@ interface MarkdownNode {
 // micromark extensions it passes to `fromMarkdown`.
 interface ParserData {
   micromarkExtensions?: Extension[];
+  fromMarkdownExtensions?: ReturnType<typeof gfmAutolinkLiteralFromMarkdown>[];
+}
+
+/** Recognize bare links in Human Markdown without enabling other GFM syntax. */
+export function remarkBareAutolinks(this: Processor) {
+  const data = this.data() as unknown as ParserData;
+  (data.micromarkExtensions ??= []).push(gfmAutolinkLiteral());
+  (data.fromMarkdownExtensions ??= []).push(gfmAutolinkLiteralFromMarkdown());
 }
 
 export const remarkAutolinkCjkBoundary: Plugin =

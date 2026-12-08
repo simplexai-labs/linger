@@ -17,11 +17,546 @@ import {
   formatDocumentToken,
   formatSkillToken,
 } from "./message-composer-references";
+import type { ComposerTextInput } from "./composer-text-input";
+import { RichComposerEditor } from "./rich-composer-editor";
 import { TEAMHUB_MESSAGE_MAX_LENGTH } from "./use-composer-draft";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { createTeamHubMessageContent } from "@/features/teamhub/teamhub-message-content";
 
 describe("MessageComposer", () => {
+  it.each([
+    { source: "**Hi** foo_bar", from: 11, to: 11 },
+    { source: "foo\\_<https://example.com>", from: 10, to: 10 },
+    { source: "**Hi** foo\\_", from: 12, to: 12 },
+    { source: "**Hi** foo\uE000", from: 11, to: 11 },
+    { source: "**Hi** foo__bar", from: 11, to: 11 },
+    { source: "[foo_bar](https://example.com)", from: 5, to: 5 },
+    { source: "**Read** https://[::1]", from: 22, to: 22 },
+    { source: "**Read** https://[::1]:8080", from: 27, to: 27 },
+    { source: "**Hi**\n\\===", from: 11, to: 11 },
+    { source: "**Hi**\n\\#", from: 9, to: 9 },
+    { source: "1\\. item **Hi**", from: 3, to: 3 },
+    { source: "\\#\n\n**Hi**", from: 2, to: 2 },
+    { source: "**Hi**\n1\\) item", from: 10, to: 10 },
+    { source: "**Hi**\n\\+ item", from: 9, to: 9 },
+    { source: "<https://example.com>", from: 5, to: 5 },
+    {
+      source: "| Person | Notes |\n| --- | --- |\n| @A | Bob |",
+      from: 35,
+      to: 37,
+    },
+  ])(
+    "round-trips rich source selections in $source",
+    ({ source, from, to }) => {
+      const editor = createRef<ComposerTextInput>();
+      render(
+        <RichComposerEditor
+          attributes={{}}
+          onChange={vi.fn()}
+          onClick={vi.fn()}
+          onKeyDown={vi.fn()}
+          onPaste={vi.fn()}
+          readOnly={false}
+          ref={editor}
+          referenceTokens={[]}
+          value={source}
+        />,
+      );
+      act(() => editor.current?.setSelectionRange(from, to));
+      expect(editor.current?.selectionStart).toBe(from);
+      expect(editor.current?.selectionEnd).toBe(to);
+      if (source === "foo\\_<https://example.com>") {
+        let body: string | undefined;
+        act(() => {
+          body = editor.current?.replaceReference?.(from, to, "X", "").body;
+        });
+        expect(body).toBe("foo\\_[httpXs://example.com](https://example.com)");
+      }
+      if (from !== to) {
+        let body: string | undefined;
+        act(() => {
+          body = editor.current?.replaceReference?.(
+            from,
+            to,
+            "@Alice",
+            "@Alice",
+          ).body;
+        });
+        expect(body).toBe(source.replace("@A", "@Alice"));
+      }
+    },
+  );
+
+  it.each([
+    { existing: "Reviewer [one]", document: false },
+    { existing: "Ops~1", document: false },
+    { existing: "Reviewer [one]", document: true },
+    { existing: "Ops~1", document: true },
+  ])(
+    "does not split an already selected reference to $existing (Document paste=$document)",
+    async ({ existing, document }) => {
+      const previous = {
+        display_name: existing,
+        id: "previous",
+        kind: "human" as const,
+        tenant_id: "tenant-1",
+      };
+      const alice = {
+        display_name: "Alice",
+        id: "alice",
+        kind: "human" as const,
+        tenant_id: "tenant-1",
+      };
+      const onSend = vi.fn();
+      const composer = createRef<MessageComposerHandle>();
+      render(
+        <MessageComposer
+          ref={composer}
+          richPasteEnabled
+          initialValue={"**Hi** @" + existing}
+          initialMentions={[previous]}
+          mentionOptions={[previous, alice]}
+          documentOptionsReady
+          documentOptions={[
+            {
+              documentId: "document-plan",
+              name: "Launch plan",
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          onSend={onSend}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole("textbox", { name: "Message Room" })
+            .querySelector("strong"),
+        ).toHaveTextContent("Hi");
+      });
+      act(() => composer.current?.focus());
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      if (document) {
+        fireEvent.paste(editor, {
+          clipboardData: {
+            getData: (kind: string) =>
+              kind === "text/plain"
+                ? window.location.origin + "/t/tenant-1/documents/document-plan"
+                : "",
+          },
+        });
+      } else {
+        act(() => composer.current?.insertMention(alice));
+      }
+      fireEvent.keyDown(editor, { key: "Enter" });
+      const sent = onSend.mock.calls[0]?.[0];
+      expect(sent?.body).toBe(
+        "**Hi** @" + existing + (document ? " @Launch_plan" : " @Alice"),
+      );
+      expect(JSON.stringify(sent?.mentions)).toContain('"previous"');
+      if (document)
+        expect(sent?.documentReferences).toEqual([
+          { documentId: "document-plan", token: "@Launch_plan" },
+        ]);
+    },
+  );
+
+  it("renders Markdown from normal-weight clipboard HTML and restores the textarea after sending", async () => {
+    const onSend = vi.fn();
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<b style="font-weight:normal;">**Hello**</b>'
+            : "**Hello**",
+      },
+    });
+    const rich = await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.querySelector("strong")).toHaveTextContent("Hello");
+      return editor;
+    });
+    fireEvent.keyDown(rich, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({ body: "**Hello**" }),
+    );
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.tagName).toBe("TEXTAREA");
+      expect(editor).toHaveValue("");
+    });
+  });
+
+  it("highlights a long bare URL while leaving its fragment and newlines intact", () => {
+    const onSend = vi.fn();
+    const { container } = render(
+      <MessageComposer onSend={onSend} richPasteEnabled />,
+    );
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    const url =
+      "https://example.com/packages/client/ui-primitives/MarkdownText.module.css#L59-L94";
+    const body = url + "\n\n\nNext line";
+    fireEvent.change(input, { target: { value: body } });
+    const highlight = container.querySelector(
+      ".message-composer-highlight-content",
+    );
+    expect(
+      highlight?.querySelector(".message-composer-bare-link")?.textContent,
+    ).toBe(url);
+    expect(highlight?.textContent).toBe(body);
+    expect(input).toHaveValue(body);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ body }));
+  });
+
+  it("highlights bare URLs in a rich draft alongside a formatted link", async () => {
+    const onSend = vi.fn();
+    const urls = ["https://example.com/one", "https://example.org/two"];
+    const body = "[Guide](https://example.net/guide)\n\n" + urls.join("\uff0c");
+    render(
+      <MessageComposer onSend={onSend} initialValue={body} richPasteEnabled />,
+    );
+    await screen.findByRole("link", { name: "Guide" });
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    expect(
+      [...input.querySelectorAll(".message-composer-bare-link")].map(
+        (link) => link.textContent,
+      ),
+    ).toEqual(urls);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ body }));
+  });
+
+  it("allows tab focus on a pasted link without submitting the draft from that link", async () => {
+    const onSend = vi.fn();
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? "[Read the guide](https://example.com/guide)"
+            : "",
+      },
+    });
+
+    const link = await screen.findByRole("link", { name: "Read the guide" });
+    expect(link).toHaveAttribute("tabindex", "0");
+    link.focus();
+    fireEvent.keyDown(link, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Room" }), {
+      key: "Enter",
+    });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "[Read the guide](https://example.com/guide)",
+      }),
+    );
+  });
+  it("keeps Shift+Enter from a focused link and retains the trailing draft lines on restore", async () => {
+    const onDraftStateChange = vi.fn();
+    const linkMarkdown = "[Read the guide](https://example.com/guide)";
+    const { unmount } = render(
+      <MessageComposer
+        onSend={vi.fn()}
+        onDraftStateChange={onDraftStateChange}
+        initialValue={linkMarkdown}
+        richPasteEnabled
+      />,
+    );
+
+    const link = await screen.findByRole("link", { name: "Read the guide" });
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    link.focus();
+    fireEvent.keyDown(link, { key: "Enter", shiftKey: true });
+    expect(editor).toHaveFocus();
+    fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
+
+    const body = linkMarkdown + "\n\n";
+    expect(onDraftStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body }),
+    );
+    unmount();
+
+    render(
+      <MessageComposer onSend={vi.fn()} initialValue={body} richPasteEnabled />,
+    );
+    const restoredLink = await screen.findByRole("link", {
+      name: "Read the guide",
+    });
+    expect(restoredLink).toHaveAttribute("href", "https://example.com/guide");
+    expect(
+      restoredLink.parentElement?.querySelectorAll(
+        "br:not(.ProseMirror-trailingBreak)",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it.each([
+    { name: "Markdown source", html: "" },
+    {
+      name: "rich clipboard",
+      html: "<p><strong>First paragraph.</strong></p><p><br></p><p><br></p><p>Next paragraph.</p>",
+    },
+  ])("keeps intentional empty paragraphs from $name", async ({ html }) => {
+    const onSend = vi.fn();
+    const body = "**First paragraph.**\n\n\n\nNext paragraph.";
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? html
+            : html
+              ? "First paragraph.\n\n\n\nNext paragraph."
+              : body,
+      },
+    });
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(
+        [...editor.querySelectorAll("p")].map(
+          (paragraph) => paragraph.textContent,
+        ),
+      ).toEqual(["First paragraph.", "", "", "Next paragraph."]);
+    });
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Room" }), {
+      key: "Enter",
+    });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ body }));
+  });
+  it("restores footnote numbers and definitions from copied reply HTML", async () => {
+    const onSend = vi.fn();
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<p>Quoted note<a href="#user-content-fn-note">1</a>.</p><h2>Footnotes</h2><ol><li><p>Note body. <a href="#user-content-fnref-note">Return</a></p></li></ol>'
+            : "Quoted note1. Note body.",
+      },
+    });
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(
+        editor.querySelector("sup[data-composer-footnote-ref]"),
+      ).toHaveTextContent("note");
+      expect(
+        editor.querySelector("[data-composer-footnote-definition]"),
+      ).toHaveTextContent("Note body.");
+      expect(editor).not.toHaveTextContent("Return");
+    });
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Room" }), {
+      key: "Enter",
+    });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "Quoted note[^note].\n\n[^note]: Note body.",
+      }),
+    );
+  });
+  it("removes the generated heading when copying several footnotes", async () => {
+    render(<MessageComposer onSend={vi.fn()} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<p>Notes<a href="#user-content-fn-first">1</a><a href="#user-content-fn-second">2</a></p><h2>Footnotes</h2><ol><li>First <a href="#user-content-fnref-first">Return</a></li><li>Second <a href="#user-content-fnref-second">Return</a></li></ol>'
+            : "Notes",
+      },
+    });
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(
+        editor.querySelectorAll("[data-composer-footnote-definition]"),
+      ).toHaveLength(2);
+      expect(editor.querySelector("h2")).toBeNull();
+    });
+  });
+
+  it("renders copied Markdown source and sends the same supported formatting", async () => {
+    const onSend = vi.fn();
+    const markdown = [
+      "# Heading one",
+      "## Heading two",
+      "### Heading three",
+      "",
+      "**Bold** *Emphasis* ***Both*** ~~Deleted~~ `inline`",
+      "",
+      "> Quoted text",
+      "",
+      "1. Ordered",
+      "2. Parent",
+      "   1. Nested",
+      "",
+      "- Unordered",
+      "",
+      "[Project](https://example.com/project)",
+      "",
+      "| Left | Middle | Right |",
+      "| :--- | :---: | ---: |",
+      "| A | B | C |",
+      "",
+      "```python",
+      "def hello():",
+      "    print('hello')",
+      "```",
+      "",
+      "---",
+      "",
+      "Literal note [^1].",
+      "",
+      "[^1]: \u8fd9\u662f\u811a\u6ce8",
+    ].join("\n");
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    input.focus();
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) => (type === "text/plain" ? markdown : ""),
+      },
+    });
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.querySelector("h1")).toHaveTextContent("Heading one");
+      expect(editor.querySelector("del")).toHaveTextContent("Deleted");
+      expect(editor.querySelector("ol ol")).toHaveTextContent("Nested");
+      expect(editor.querySelector("a")).toHaveAttribute(
+        "href",
+        "https://example.com/project",
+      );
+      expect(editor.querySelector("table th:nth-child(2)")).toHaveStyle({
+        textAlign: "center",
+      });
+      expect(editor.querySelector("pre")).toHaveTextContent("print('hello')");
+      expect(editor.querySelector("hr")).not.toBeNull();
+      expect(
+        editor.querySelector("sup[data-composer-footnote-ref]"),
+      ).toHaveTextContent("1");
+      expect(
+        editor.querySelector("[data-composer-footnote-definition]"),
+      ).toHaveTextContent("\u8fd9\u662f\u811a\u6ce8");
+    });
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Room" }), {
+      key: "Enter",
+    });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining("| :--- | :---: | ---: |"),
+      }),
+    );
+    expect(onSend.mock.calls[0]?.[0].body).toContain("Literal note [^1].");
+    expect(onSend.mock.calls[0]?.[0].body).toContain(
+      "```python\ndef hello():\n    print('hello')",
+    );
+  });
+  it("retains the selected reply formatting in the draft and sends Markdown", async () => {
+    const onSend = vi.fn();
+    const onDraftStateChange = vi.fn();
+    const markdown =
+      "**Selected reply**\n\n* First item\n\n* [Source](https://example.com/repo)";
+    render(
+      <MessageComposer
+        initialValue="Replace me"
+        onDraftStateChange={onDraftStateChange}
+        onSend={onSend}
+        richPasteEnabled
+      />,
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message Room",
+    });
+    input.focus();
+    input.select();
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<p><strong>Selected reply</strong></p><ul><li>First item</li><li><a href="https://example.com/repo">Source</a></li></ul>'
+            : "Selected reply\nFirst item\nSource",
+      },
+    });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.querySelector("strong")).toHaveTextContent(
+        "Selected reply",
+      );
+      expect(editor.querySelectorAll("ul > li")).toHaveLength(2);
+      expect(editor.querySelector("a")).toHaveAttribute(
+        "href",
+        "https://example.com/repo",
+      );
+    });
+    expect(onDraftStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: markdown }),
+    );
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.keyDown(editor, { key: "Enter", isComposing: true });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({ body: markdown }),
+    );
+    await waitFor(() => {
+      const textarea = screen.getByRole("textbox", { name: "Message Room" });
+      expect(textarea.tagName).toBe("TEXTAREA");
+      expect(textarea).toHaveValue("");
+      expect(textarea).toHaveFocus();
+    });
+  });
+
+  it("replaces the selected text and leaves unsafe external links as text", async () => {
+    const onDraftStateChange = vi.fn();
+    render(
+      <MessageComposer
+        initialValue={"First line\nKeep replace tail"}
+        onDraftStateChange={onDraftStateChange}
+        onSend={vi.fn()}
+        richPasteEnabled
+      />,
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message Room",
+    });
+    input.focus();
+    input.setSelectionRange(16, 23);
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<strong>bold</strong> <a href="javascript:alert(1)">label</a>'
+            : "bold label",
+      },
+    });
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.querySelector("strong")).toHaveTextContent("bold");
+      expect(editor.querySelector("a")).toBeNull();
+    });
+    expect(onDraftStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: "First line\nKeep **bold** label tail" }),
+    );
+  });
+
   it("remeasures wrapping after a width change without resubscribing on rerenders", () => {
     const observe = vi.fn();
     const disconnect = vi.fn();
@@ -316,6 +851,7 @@ describe("MessageComposer", () => {
     fireEvent.compositionStart(editor);
     fireEvent.keyDown(editor, { key: "Enter", isComposing: true });
     fireEvent.compositionEnd(editor);
+    fireEvent.keyDown(editor, { key: "Enter", keyCode: 229 });
 
     expect(editor).toHaveValue("@");
     expect(screen.getByRole("option", { name: /Alice/ })).toBeVisible();
@@ -1255,6 +1791,144 @@ describe("MessageComposer", () => {
       files: [],
       mentions: [],
     });
+  });
+
+  it("keeps a Room Document pasted at the caret in the final table cell", async () => {
+    const onSend = vi.fn();
+    const composer = createRef<MessageComposerHandle>();
+    render(
+      <MessageComposer
+        ref={composer}
+        richPasteEnabled
+        documentOptions={[
+          {
+            documentId: "document-plan",
+            name: "Launch plan",
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        initialValue={"| Person |\n| --- |\n| Bob |"}
+        onSend={onSend}
+      />,
+    );
+    await screen.findByRole("cell", { name: "Bob" });
+    composer.current?.focus();
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(editor, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? window.location.origin + "/t/tenant-1/documents/document-plan"
+            : "",
+      },
+    });
+
+    await screen.findByRole("cell", { name: "Bob @Launch_plan" });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "| Person |\n| --- |\n| Bob @Launch_plan |",
+        documentReferences: [
+          { documentId: "document-plan", token: "@Launch_plan" },
+        ],
+      }),
+    );
+  });
+
+  it.each(["**", "*", "~~"])(
+    "keeps an inserted Room Document inside %s and sends its structured reference",
+    async (mark) => {
+      const onSend = vi.fn();
+      const composer = createRef<MessageComposerHandle>();
+      render(
+        <MessageComposer
+          ref={composer}
+          richPasteEnabled
+          documentOptionsReady
+          documentOptions={[
+            {
+              documentId: "document-plan",
+              name: "Launch plan",
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          initialValue={mark + "Hello" + mark}
+          onSend={onSend}
+        />,
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("textbox", { name: "Message Room" }).tagName,
+        ).toBe("DIV"),
+      );
+      composer.current?.focus();
+      const rich = screen.getByRole("textbox", { name: "Message Room" });
+      fireEvent.paste(rich, {
+        clipboardData: {
+          getData: (type: string) =>
+            type === "text/plain"
+              ? window.location.origin + "/t/tenant-1/documents/document-plan"
+              : "",
+        },
+      });
+      const tag = mark === "**" ? "strong" : mark === "*" ? "em" : "del";
+      expect(rich.querySelector(tag)).toHaveTextContent("Hello @Launch_plan");
+      expect(rich.textContent).toBe("Hello @Launch_plan ");
+      fireEvent.keyDown(rich, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: mark + "Hello @Launch_plan" + mark,
+          documentReferences: [
+            { documentId: "document-plan", token: "@Launch_plan" },
+          ],
+        }),
+      );
+    },
+  );
+
+  it("keeps a mention and its separator at the end of a bold draft", async () => {
+    const actor = {
+      display_name: "Alice",
+      id: "actor-alice",
+      kind: "human" as const,
+      tenant_id: "tenant-1",
+    };
+    const onSend = vi.fn();
+    const composer = createRef<MessageComposerHandle>();
+    render(
+      <MessageComposer
+        ref={composer}
+        richPasteEnabled
+        mentionOptions={[actor]}
+        initialValue="**Hello**"
+        onSend={onSend}
+      />,
+    );
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("textbox", { name: "Message Room" })
+          .querySelector("strong"),
+      ).toHaveTextContent("Hello");
+    });
+    act(() => {
+      composer.current?.focus();
+      composer.current?.insertMention(actor);
+    });
+    const rich = screen.getByRole("textbox", { name: "Message Room" });
+    expect(rich).not.toBe(editor);
+    expect(rich.querySelector("strong")).toHaveTextContent("Hello @Alice");
+    fireEvent.keyDown(rich, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "**Hello @Alice**",
+        mentions: expect.any(Array),
+      }),
+    );
   });
 
   it("turns a pasted internal Document link into a structured token at the selection", () => {

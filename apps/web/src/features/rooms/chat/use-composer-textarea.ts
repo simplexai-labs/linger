@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
 } from "react";
 
+import type { ComposerTextInput } from "./composer-text-input";
 import type { MessageComposerHandle } from "./message-composer";
 import type { ComposerAttachments } from "./use-composer-attachments";
 import type { ComposerDraft } from "./use-composer-draft";
@@ -30,6 +31,7 @@ export function useComposerTextarea({
     body,
     highlightContentRef,
     pendingCaretRef,
+    richInputRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,
@@ -57,10 +59,10 @@ export function useComposerTextarea({
       selectedSkillsRef.current = [];
     },
     focus: (options) => {
-      const textarea = textareaRef.current;
-      textarea?.focus(options);
+      const input = richInputRef.current ?? textareaRef.current;
+      input?.focus(options);
       // Continue an existing draft rather than typing ahead of it.
-      textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
+      input?.setSelectionRange(input.value.length, input.value.length);
     },
     insertMention: insertMentionAtCursor,
   }));
@@ -73,6 +75,7 @@ export function useComposerTextarea({
   useComposerTextareaLayout(
     body,
     textareaRef,
+    richInputRef,
     pendingCaretRef,
     highlightContentRef,
     voiceModeEntered,
@@ -89,17 +92,15 @@ export function syncComposerHighlightScroll(
     : "translate(0px, 0px)";
 }
 
-function useComposerTextareaLayout(
-  body: string,
+/** Observe the current native textarea whenever the editor mode swaps it. */
+export function useComposerTextareaResize(
   textareaRef: RefObject<HTMLTextAreaElement | null>,
-  pendingCaretRef: RefObject<number | null>,
   highlightContentRef: RefObject<HTMLDivElement | null>,
-  voiceModeActive = false,
+  hidden: boolean,
 ) {
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
-    if (voiceModeActive || !textarea || typeof ResizeObserver === "undefined")
-      return;
+    if (hidden || !textarea || typeof ResizeObserver === "undefined") return;
     let observedWidth: number | undefined;
     const observer = new ResizeObserver(([entry]) => {
       if (!entry || entry.contentRect.width === observedWidth) return;
@@ -109,8 +110,17 @@ function useComposerTextareaLayout(
     });
     observer.observe(textarea);
     return () => observer.disconnect();
-  }, [highlightContentRef, textareaRef, voiceModeActive]);
+  }, [highlightContentRef, textareaRef, hidden]);
+}
 
+function useComposerTextareaLayout(
+  body: string,
+  textareaRef: RefObject<HTMLTextAreaElement | null>,
+  richInputRef: RefObject<ComposerTextInput | null>,
+  pendingCaretRef: RefObject<number | null>,
+  highlightContentRef: RefObject<HTMLDivElement | null>,
+  voiceModeActive = false,
+) {
   useLayoutEffect(() => {
     if (!voiceModeActive) resizeComposer(textareaRef.current);
     syncComposerHighlightScroll(
@@ -118,17 +128,19 @@ function useComposerTextareaLayout(
       highlightContentRef.current,
     );
     if (pendingCaretRef.current !== null) {
-      textareaRef.current?.setSelectionRange(
+      const input = richInputRef.current ?? textareaRef.current;
+      input?.setSelectionRange(
         pendingCaretRef.current,
         pendingCaretRef.current,
       );
-      textareaRef.current?.focus();
+      input?.focus();
       pendingCaretRef.current = null;
     }
   }, [
     body,
     highlightContentRef,
     pendingCaretRef,
+    richInputRef,
     textareaRef,
     voiceModeActive,
   ]);

@@ -186,6 +186,12 @@
   --chat-bubble-bg: hsl(var(--town-muted) / 0.7);
   --chat-own-bubble-bg: var(--app-ink);
   --chat-own-bubble-text: var(--app-surface);
+  --chat-inline-link: var(--app-info-hover);
+  --chat-own-bubble-link: color-mix(
+    in srgb,
+    var(--app-link) 80%,
+    var(--chat-own-bubble-text)
+  );
   /* Every chat card (decisions, files, message cards) shares one width. */
   --chat-card-width: 500px;
   /* A file in a Message is a compact card, narrower than the other cards. */
@@ -2805,6 +2811,7 @@ a[href][aria-disabled="true"],
 
 .room-message-card[data-current-actor="true"] .room-message-bubble {
   --room-bubble-background: var(--chat-own-bubble-bg);
+  --chat-inline-link: var(--chat-own-bubble-link);
   margin-left: auto;
   color: var(--chat-own-bubble-text);
 }
@@ -2819,13 +2826,32 @@ a[href][aria-disabled="true"],
 
 .room-message-card[data-current-actor="true"]
   .room-message-bubble
-  :is(
-    .message-row-body,
-    .message-markdown,
-    .message-markdown a,
-    .message-markdown blockquote
-  ) {
+  :is(.message-row-body, .message-markdown, .message-markdown blockquote) {
   color: inherit;
+}
+
+:is(.message-markdown, .message-composer-rich) a[href],
+.message-composer-bare-link {
+  color: var(--chat-inline-link);
+}
+
+:is(.message-markdown, .message-composer-rich) a[href] {
+  cursor: pointer;
+  text-decoration: none;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
+@media (hover: hover) {
+  :is(.message-markdown, .message-composer-rich) a[href]:hover {
+    text-decoration: underline dotted;
+  }
+}
+
+:is(.message-markdown, .message-composer-rich) a[href]:focus-visible {
+  text-decoration: underline dotted;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .room-message-card[data-current-actor="true"]

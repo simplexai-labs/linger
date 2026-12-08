@@ -407,6 +407,7 @@ function ThreadPanelContent({
             mentionOptionKinds: mentionOptions.map((actor) => actor.kind),
           })}
           historyScope={draftScope}
+          richPasteEnabled
           initialMentions={initialDraft.mentions}
           initialValue={initialDraft.body}
           mentionOptions={mentionOptions}

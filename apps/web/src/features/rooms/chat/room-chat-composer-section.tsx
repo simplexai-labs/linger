@@ -208,6 +208,7 @@ export function RoomChatComposerSection({
         documentOptionsReady={roomDocuments.isSuccess && !documentsPending}
         hasAgentMembers={hasAgentMembers}
         historyScope={draftScope}
+        richPasteEnabled
         initialDocumentContexts={initialDraft.documentContexts}
         initialDocumentReferences={initialDraft.documentReferences}
         initialMentions={initialDraft.mentions}

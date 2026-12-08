@@ -42,10 +42,11 @@ export function useComposerSend({
   },
   disabled,
   draft: {
-    body,
+    bodyRef,
     documentContexts,
     resolveReferences,
     resolvingDocumentLinksRef,
+    richPastePendingRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,
@@ -64,7 +65,9 @@ export function useComposerSend({
   voiceModeTarget,
 }: ComposerSendInput) {
   async function send() {
-    const normalized = body.trim();
+    // A first formatted paste loads the editor before it can update the draft.
+    if (richPastePendingRef.current) return;
+    const normalized = bodyRef.current.trim();
 
     if (normalized.length > TEAMHUB_MESSAGE_MAX_LENGTH) {
       setMessageError(messageLengthError());

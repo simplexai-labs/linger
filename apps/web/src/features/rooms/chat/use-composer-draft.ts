@@ -7,6 +7,7 @@ import type {
   RoomComposerDocumentContext,
   RoomComposerDocumentReference,
 } from "../room-drafts";
+import type { ComposerTextInput } from "./composer-text-input";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerDraft } from "./message-composer";
 import {
@@ -92,6 +93,8 @@ export function useComposerDraft({
   );
   const highlightContentRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const richInputRef = useRef<ComposerTextInput>(null);
+  const richPastePendingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
   const currentReferences = resolveReferences(body);
 
@@ -157,6 +160,8 @@ export function useComposerDraft({
     resolveReferences,
     resolvingDocumentLinks,
     resolvingDocumentLinksRef,
+    richInputRef,
+    richPastePendingRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,

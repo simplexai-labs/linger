@@ -247,17 +247,6 @@
   word-break: break-word;
 }
 
-.message-markdown a {
-  color: var(--app-link);
-  text-decoration: none;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.message-markdown a:hover {
-  text-decoration: underline;
-}
-
 .message-markdown strong,
 .message-markdown b {
   font-weight: 580;
