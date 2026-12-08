@@ -740,6 +740,7 @@ export class ComputerDaemonModule implements Module {
     child.onExit((code, reason) => {
       if (this.#child !== child) return;
       this.#child = undefined;
+      this.#completePublishedFileRequests();
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
@@ -817,12 +818,18 @@ export class ComputerDaemonModule implements Module {
     }
   }
 
+  #completePublishedFileRequests(): void {
+    // Every request belongs to the detached child; completing it clears its timer.
+    for (const complete of this.#publishedFileRequests.values()) complete();
+  }
+
   async #terminate(): Promise<void> {
     this.#launchGeneration += 1;
     const closingDriver = this.#closeDriver();
     const child = this.#child;
     if (!child) return closingDriver;
     this.#child = undefined;
+    this.#completePublishedFileRequests();
     this.#setRunning(0);
     this.#setModelInvokes(0);
     this.#setComputerUseApps([]);

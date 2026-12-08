@@ -1,6 +1,8 @@
 import { Cancel01Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { desktopPlatform } from "@/app/desktop-shell";
+import { revealFileMessage } from "@/features/local-models/desktop-model-storage";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
@@ -134,10 +136,16 @@ export function MessageFileAttachment({
     download.state.justCompleted;
   const onDownload =
     (!checking && !reveal) || downloadInProgress ? download.start : undefined;
+  const platform = desktopPlatform();
+  const revealLabel = t(
+    platform === "win32" || platform === "darwin"
+      ? revealFileMessage(platform)
+      : filePreviewMessages.showInFileManager,
+  );
   const localAction = (tone: "ghost" | "surface") =>
     reveal && !downloadInProgress ? (
       <Button
-        aria-label={t(filePreviewMessages.showInFileManager)}
+        aria-label={revealLabel}
         className={
           tone === "surface"
             ? "bg-white/90! text-neutral-900! hover:bg-white!"
@@ -145,7 +153,7 @@ export function MessageFileAttachment({
         }
         onClick={reveal}
         size="icon"
-        title={t(filePreviewMessages.showInFileManager)}
+        title={revealLabel}
         tone={tone}
       >
         <Icon icon={FolderOpenIcon} />
