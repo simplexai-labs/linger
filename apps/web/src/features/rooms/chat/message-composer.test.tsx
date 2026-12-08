@@ -30,7 +30,7 @@ describe("MessageComposer", () => {
       clipboardData: {
         getData: (type: string) =>
           type === "text/html"
-            ? '<span style="font-weight: 400">**Hello**</span>'
+            ? '<b style="font-weight:normal;">**Hello**</b>'
             : "**Hello**",
       },
     });
@@ -225,6 +225,27 @@ describe("MessageComposer", () => {
       }),
     );
   });
+  it("removes the generated heading when copying several footnotes", async () => {
+    render(<MessageComposer onSend={vi.fn()} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<p>Notes<a href="#user-content-fn-first">1</a><a href="#user-content-fn-second">2</a></p><h2>Footnotes</h2><ol><li>First <a href="#user-content-fnref-first">Return</a></li><li>Second <a href="#user-content-fnref-second">Return</a></li></ol>'
+            : "Notes",
+      },
+    });
+
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(
+        editor.querySelectorAll("[data-composer-footnote-definition]"),
+      ).toHaveLength(2);
+      expect(editor.querySelector("h2")).toBeNull();
+    });
+  });
+
   it("renders copied Markdown source and sends the same supported formatting", async () => {
     const onSend = vi.fn();
     const markdown = [

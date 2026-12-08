@@ -7,6 +7,7 @@ import {
   type NodeSpec,
 } from "@tiptap/pm/model";
 import DOMPurify from "dompurify";
+import MarkdownIt from "markdown-it";
 
 import { findTeamHubMessageTokenMatches } from "@/features/teamhub/teamhub-message-content";
 import {
@@ -134,7 +135,7 @@ export const composerMarkdownSchema = new Schema({
     }),
 });
 
-const tokenizer = defaultMarkdownParser.tokenizer.enable([
+const tokenizer = new MarkdownIt("commonmark", { html: false }).enable([
   "table",
   "strikethrough",
 ]);
@@ -208,7 +209,11 @@ tokenizer.core.ruler.after("block", "composer_blank_paragraphs", (state) => {
   for (const token of state.tokens) {
     if (token.level === 0 && token.map) {
       const [start, end] = token.map;
-      if (previousEnd !== undefined) {
+      if (previousEnd === undefined) {
+        for (let line = 0; line < start && blank(line); line++) {
+          tokens.push(new state.Token("composer_blank_paragraph", "", 0));
+        }
+      } else {
         for (let line = start - 1; line > previousEnd && blank(line); line--) {
           tokens.push(new state.Token("composer_blank_paragraph", "", 0));
         }
@@ -263,13 +268,10 @@ interface ComposerSerializationOptions {
 }
 
 function writeComposerText(state: MarkdownSerializerState, text: string) {
-  const options: ComposerSerializationOptions = {
-    tightLists: true,
-    ...state.options,
-  };
+  const { referenceTokens } = state.options as ComposerSerializationOptions;
   const literalRanges = [
     ...findComposerBareLinks(text),
-    ...findTeamHubMessageTokenMatches(text, options.referenceTokens ?? []).map(
+    ...findTeamHubMessageTokenMatches(text, referenceTokens ?? []).map(
       ({ index, token }) => ({ start: index, end: index + token.length }),
     ),
     ...Array.from(
@@ -282,17 +284,37 @@ function writeComposerText(state: MarkdownSerializerState, text: string) {
   let offset = 0;
   for (const { start, end } of literalRanges) {
     if (end <= offset) continue;
-    state.text(text.slice(offset, start));
+    if (offset === 0) state.text(text.slice(0, start));
+    else if (start > offset) state.write(state.esc(text.slice(offset, start)));
     state.text(text.slice(Math.max(offset, start), end), false);
     offset = end;
   }
-  state.text(text.slice(offset));
+  if (offset === 0) state.text(text);
+  else if (offset < text.length) state.write(state.esc(text.slice(offset)));
+}
+
+function isEmptyComposerParagraph(node: ProseMirrorNode) {
+  const { paragraph, hard_break: hardBreak } = composerMarkdownSchema.nodes;
+  return (
+    node.type === paragraph &&
+    (node.childCount === 0 ||
+      (node.childCount === 1 && node.firstChild?.type === hardBreak))
+  );
 }
 
 const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
-    text: (state, node) => writeComposerText(state, node.text ?? ""),
+    text(state, node, parent, index) {
+      // The standard serializer keeps the href literal inside <...> autolinks.
+      if (
+        node.marks.some(
+          (mark) => mark.type === composerMarkdownSchema.marks.link,
+        )
+      )
+        defaultMarkdownSerializer.nodes.text!(state, node, parent, index);
+      else writeComposerText(state, node.text ?? "");
+    },
     heading(state, node, parent, index) {
       // Setext syntax keeps heading text that spans more than one line.
       if (
@@ -308,10 +330,11 @@ const markdownSerializer = new MarkdownSerializer(
       }
     },
     paragraph(state, node, parent, index) {
-      const emptyLine =
-        node.childCount === 0 ||
-        (node.childCount === 1 && node.firstChild?.type.name === "hard_break");
-      if (emptyLine && parent.type.name === "doc" && parent.childCount > 1) {
+      if (
+        isEmptyComposerParagraph(node) &&
+        parent.type === composerMarkdownSchema.topNodeType &&
+        parent.childCount > 1
+      ) {
         // Open the normal block separator, then append the explicit blank line.
         state.write("\n");
         return;
@@ -334,6 +357,7 @@ const markdownSerializer = new MarkdownSerializer(
     },
     table(state, table) {
       const { paragraph } = composerMarkdownSchema.nodes;
+      const { referenceTokens } = state.options as ComposerSerializationOptions;
       table.forEach((row, _offset, index) => {
         const cells: string[] = [];
         const separators: string[] = [];
@@ -343,16 +367,17 @@ const markdownSerializer = new MarkdownSerializer(
               null,
               paragraph!.create(null, cell.content),
             ),
+            referenceTokens,
           );
           cells.push(content.replace(/\n/g, " ").replace(/(?<!\\)\|/g, "\\|"));
           separators.push(columnSeparators[cell.attrs.align] ?? "---");
         });
         state.write("| " + cells.join(" | ") + " |");
-        state.ensureNewLine();
         if (index === 0) {
-          state.write("| " + separators.join(" | ") + " |");
           state.ensureNewLine();
+          state.write("| " + separators.join(" | ") + " |");
         }
+        if (index < table.childCount - 1) state.ensureNewLine();
       });
       state.closeBlock(table);
     },
@@ -363,23 +388,56 @@ const markdownSerializer = new MarkdownSerializer(
   },
 );
 
+function appendDraftWhitespace(
+  block: ProseMirrorNode,
+  trailing: string,
+  allowLineBreaks = false,
+): ProseMirrorNode {
+  const {
+    heading,
+    paragraph,
+    hard_break: hardBreak,
+  } = composerMarkdownSchema.nodes;
+  if (block.type === heading || block.type === paragraph) {
+    // Newlines after a heading or nested block must not become part of it.
+    const suffixText =
+      allowLineBreaks && block.type === paragraph
+        ? trailing
+        : trailing.split("\n", 1)[0]!;
+    const suffix = [...suffixText.matchAll(/\n|[ \t]+/g)].map(([part]) =>
+      part === "\n" ? hardBreak!.create() : composerMarkdownSchema.text(part),
+    );
+    return block.copy(block.content.append(Fragment.fromArray(suffix)));
+  }
+  const last = block.lastChild;
+  if (!last || block.type === composerMarkdownSchema.nodes.table) return block;
+  const updated = appendDraftWhitespace(
+    last,
+    trailing,
+    block.type === composerMarkdownSchema.topNodeType,
+  );
+  return block.copy(block.content.replaceChild(block.childCount - 1, updated));
+}
+
 export function parseComposerMarkdown(value: string) {
   const normalized = value.replace(/\r\n?/g, "\n");
   const doc = markdownParser.parse(normalized);
-  const trailing = normalized.match(/[ \t\n]+$/)?.[0];
-  const last = doc.lastChild;
-  const { paragraph, hard_break: hardBreak } = composerMarkdownSchema.nodes;
-  if (!trailing || !last || last.type !== paragraph) return doc;
+  // Scan from the end so pasted whitespace cannot trigger regex backtracking.
+  let end = normalized.length;
+  while (end && " \t\n".includes(normalized[end - 1]!)) end--;
+  if (end === normalized.length) return doc;
 
-  // The Markdown parser trims whitespace the Human can still edit in a draft.
-  const suffix = [...trailing.matchAll(/\n|[ \t]+/g)].map(([part]) =>
-    part === "\n" ? hardBreak!.create() : composerMarkdownSchema.text(part),
+  const trailing = normalized.slice(end);
+  const withInlineWhitespace = appendDraftWhitespace(doc, trailing);
+  if (doc.lastChild?.type === composerMarkdownSchema.nodes.paragraph)
+    return withInlineWhitespace;
+
+  const { paragraph } = composerMarkdownSchema.nodes;
+  const blankLines = Array.from(trailing.matchAll(/\n/g), () =>
+    paragraph!.create(),
   );
-  return doc.copy(
-    doc.content.replaceChild(
-      doc.childCount - 1,
-      last.copy(last.content.append(Fragment.fromArray(suffix))),
-    ),
+  return withInlineWhitespace.copy(
+    withInlineWhitespace.content.append(Fragment.fromArray(blankLines)),
   );
 }
 
@@ -391,7 +449,28 @@ export function serializeComposerMarkdown(
     tightLists: true,
     referenceTokens,
   };
-  return markdownSerializer.serialize(doc, options);
+  return serializeWithBoundaryLines(doc, options);
+}
+
+function serializeWithBoundaryLines(
+  doc: ProseMirrorNode,
+  options: ComposerSerializationOptions,
+) {
+  const blocks = doc.content.content;
+  if (blocks.length <= 1) return markdownSerializer.serialize(doc, options);
+  const first = blocks.findIndex((node) => !isEmptyComposerParagraph(node));
+  if (first < 0) return "\n".repeat(blocks.length - 1);
+
+  let end = blocks.length;
+  while (end > first && isEmptyComposerParagraph(blocks[end - 1]!)) end--;
+  const body = doc.copy(Fragment.fromArray(blocks.slice(first, end)));
+  // The separators between real blocks add two newlines. At the edges,
+  // empty editor paragraphs contribute only their own line.
+  return (
+    "\n".repeat(first) +
+    markdownSerializer.serialize(body, options) +
+    "\n".repeat(blocks.length - end)
+  );
 }
 
 function restoreClipboardFootnotes(fragment: DocumentFragment) {
@@ -428,6 +507,7 @@ function restoreClipboardFootnotes(fragment: DocumentFragment) {
     labelsByNote.set(note, label);
   }
 
+  const footerHeadings = new Map<Element, Element | null>();
   for (const [note, label] of labelsByNote) {
     for (const link of note.querySelectorAll<HTMLAnchorElement>("a[href]")) {
       if (notesByBacklink.get(link.href) === note) link.remove();
@@ -439,19 +519,17 @@ function restoreClipboardFootnotes(fragment: DocumentFragment) {
     ).trimEnd();
     const footer =
       note.closest("section[data-footnotes]") ?? note.parentElement;
+    if (footer && !footerHeadings.has(footer)) {
+      // The chat renderer unwraps the footer and leaves its heading before the list.
+      footerHeadings.set(footer, footer.previousElementSibling);
+    }
     footer?.before(definition);
     note.remove();
-    if (footer && !footer.querySelector("li")) {
-      // The chat renderer unwraps the footer and leaves its heading before the list.
-      if (
-        footer.matches("ol") &&
-        footer.previousElementSibling === definition
-      ) {
-        const heading = definition.previousElementSibling;
-        if (heading?.matches("h2")) heading.remove();
-      }
-      footer.remove();
-    }
+  }
+  for (const [footer, heading] of footerHeadings) {
+    if (footer.querySelector("li")) continue;
+    if (footer.matches("ol") && heading?.matches("h2")) heading.remove();
+    footer.remove();
   }
 }
 export function safeComposerClipboardHtml(html: string) {
@@ -531,32 +609,38 @@ function plainClipboardWithBlankLines(text: string) {
   return new Slice(Fragment.fromArray(blocks), 1, 1);
 }
 
-export function composerClipboardSlice(html: string, text: string) {
+/** Only editable formatting requires switching from the native textarea. */
+export function hasComposerFormatting(content: Fragment): boolean {
+  const { paragraph, hard_break: hardBreak } = composerMarkdownSchema.nodes;
+  return content.content.some((node) => {
+    if (node.type === paragraph) return hasComposerFormatting(node.content);
+    return node.isText ? node.marks.length > 0 : node.type !== hardBreak;
+  });
+}
+
+export function composerClipboardSlice(
+  html: string,
+  text: string,
+  formattedOnly = false,
+) {
   if (html) {
     const container = document.createElement("template");
     container.innerHTML = safeComposerClipboardHtml(html);
-    return clipboardParser.parseSlice(container.content);
+    const slice = clipboardParser.parseSlice(container.content);
+    if (!formattedOnly || hasComposerFormatting(slice.content)) return slice;
   }
 
-  if (!looksLikeComposerMarkdown(text))
-    return plainClipboardWithBlankLines(text);
-  const doc = parseComposerMarkdown(text);
-  const first = doc.firstChild;
-  if (
-    doc.childCount === 1 &&
-    first &&
-    first.type === composerMarkdownSchema.nodes.paragraph
-  ) {
-    // Inline fragments can replace a range without splitting its paragraph.
-    if (
-      !first.content.content.some(
-        (node) =>
-          node.marks.length > 0 ||
-          node.type === composerMarkdownSchema.nodes.footnote_reference,
-      )
-    )
-      return null;
-    return new Slice(first.content, 0, 0);
+  if (looksLikeComposerMarkdown(text)) {
+    const doc = parseComposerMarkdown(text);
+    if (hasComposerFormatting(doc.content)) {
+      const first = doc.firstChild;
+      // Inline fragments can replace a range without splitting its paragraph.
+      return doc.childCount === 1 &&
+        first &&
+        first.type === composerMarkdownSchema.nodes.paragraph
+        ? new Slice(first.content, 0, 0)
+        : new Slice(doc.content, 0, 0);
+    }
   }
-  return new Slice(doc.content, 0, 0);
+  return formattedOnly ? null : plainClipboardWithBlankLines(text);
 }

@@ -27,6 +27,7 @@ import type { ComposerTextInput } from "./composer-text-input";
 import {
   composerClipboardSlice,
   composerMarkdownSchema,
+  hasComposerFormatting,
   parseComposerMarkdown as documentFromMarkdown,
   safeComposerClipboardHtml,
   serializeComposerMarkdown as serialize,
@@ -139,6 +140,16 @@ function positionAtOffset(
       start = middle + 1;
     else end = middle;
   }
+  const character = doc.textBetween(start - 1, start);
+  const rightOffset = markdownOffset(doc, start, markdown, serializeDraft);
+  // Syntax before this character belongs to its left edge, not after the text.
+  if (
+    character &&
+    offset < rightOffset &&
+    markdown.slice(rightOffset - character.length, rightOffset) === character
+  ) {
+    start--;
+  }
   return Selection.near(doc.resolve(start), 1).head;
 }
 
@@ -157,15 +168,7 @@ function sourceSelection(
 
 /** A draft with only plain text can keep using the native textarea. */
 export function hasFormattedComposerDraft(value: string) {
-  return documentFromMarkdown(value).content.content.some(
-    (block) =>
-      block.type !== paragraph ||
-      block.content.content.some(
-        (inline) =>
-          inline.marks.length > 0 ||
-          (!inline.isText && inline.type !== hardBreak),
-      ),
-  );
+  return hasComposerFormatting(documentFromMarkdown(value).content);
 }
 
 /** Imports one clipboard slice at the selected Markdown offsets. */
@@ -179,7 +182,7 @@ export function insertFormattedPaste(
 ) {
   const serializeDraft = (doc: ProseMirrorNode) =>
     serialize(doc, referenceTokens);
-  const slice = composerClipboardSlice(html, text);
+  const slice = composerClipboardSlice(html, text, true);
   if (!slice?.size) return null;
   const doc = documentFromMarkdown(value);
   const state = editorState(

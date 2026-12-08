@@ -92,18 +92,15 @@ export function syncComposerHighlightScroll(
     : "translate(0px, 0px)";
 }
 
-function useComposerTextareaLayout(
-  body: string,
+/** Observe the current native textarea whenever the editor mode swaps it. */
+export function useComposerTextareaResize(
   textareaRef: RefObject<HTMLTextAreaElement | null>,
-  richInputRef: RefObject<ComposerTextInput | null>,
-  pendingCaretRef: RefObject<number | null>,
   highlightContentRef: RefObject<HTMLDivElement | null>,
-  voiceModeActive = false,
+  hidden: boolean,
 ) {
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
-    if (voiceModeActive || !textarea || typeof ResizeObserver === "undefined")
-      return;
+    if (hidden || !textarea || typeof ResizeObserver === "undefined") return;
     let observedWidth: number | undefined;
     const observer = new ResizeObserver(([entry]) => {
       if (!entry || entry.contentRect.width === observedWidth) return;
@@ -113,8 +110,17 @@ function useComposerTextareaLayout(
     });
     observer.observe(textarea);
     return () => observer.disconnect();
-  }, [highlightContentRef, textareaRef, voiceModeActive]);
+  }, [highlightContentRef, textareaRef, hidden]);
+}
 
+function useComposerTextareaLayout(
+  body: string,
+  textareaRef: RefObject<HTMLTextAreaElement | null>,
+  richInputRef: RefObject<ComposerTextInput | null>,
+  pendingCaretRef: RefObject<number | null>,
+  highlightContentRef: RefObject<HTMLDivElement | null>,
+  voiceModeActive = false,
+) {
   useLayoutEffect(() => {
     if (!voiceModeActive) resizeComposer(textareaRef.current);
     syncComposerHighlightScroll(

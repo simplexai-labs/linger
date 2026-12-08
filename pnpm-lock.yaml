@@ -566,6 +566,9 @@ importers:
       lucide-react:
         specifier: 1.21.0
         version: 1.21.0(react@19.2.7)
+      markdown-it:
+        specifier: 14.3.3
+        version: 14.3.3
       mdast-util-gfm-autolink-literal:
         specifier: 2.0.1
         version: 2.0.1
@@ -645,6 +648,9 @@ importers:
       '@testing-library/react':
         specifier: 16.3.2
         version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      '@types/markdown-it':
+        specifier: 14.2.0
+        version: 14.2.0
       '@types/papaparse':
         specifier: 5.5.2
         version: 5.5.2

@@ -118,6 +118,7 @@ import { useComposerSend } from "./use-composer-send";
 import {
   syncComposerHighlightScroll,
   useComposerTextarea,
+  useComposerTextareaResize,
 } from "./use-composer-textarea";
 import {
   useComposerVoiceState,
@@ -792,6 +793,9 @@ function ComposerEditor({
     }
   }, [RichEditor, textareaRef]);
 
+  const editorHidden = voiceMode.entered || Boolean(RichEditor && body);
+  useComposerTextareaResize(textareaRef, highlightContentRef, editorHidden);
+
   const referenceTokens = [
     ...mentions.flatMap(teamHubMentionTokenAliases),
     ...documentReferences.map(({ token }) => token),
@@ -808,6 +812,7 @@ function ComposerEditor({
           richWasFocused.current = true;
         }}
         onBlurCapture={(event) => {
+          if (submitting && !event.relatedTarget) return;
           if (!event.currentTarget.contains(event.relatedTarget))
             richWasFocused.current = false;
         }}
