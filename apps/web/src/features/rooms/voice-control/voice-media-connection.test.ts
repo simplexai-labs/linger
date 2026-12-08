@@ -171,6 +171,59 @@ describe("shared voice microphone connection", () => {
     expect(await opening).toEqual(new Error("Voice request timed out."));
   });
 
+  it("stops a track granted after the microphone deadline without caller cancellation", async () => {
+    let resolve!: (opened: Track) => void;
+    const media = livekit({
+      createLocalAudioTrack: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    });
+    const controller = new AbortController();
+    const opening = openVoiceMicrophone(
+      media.module,
+      undefined,
+      controller.signal,
+    );
+    const rejected = expect(opening).rejects.toThrow(
+      "Voice request timed out.",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+    expect(controller.signal.aborted).toBe(false);
+
+    const late = track();
+    resolve(late);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(late.stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry a late browser abort after the microphone deadline", async () => {
+    let reject!: (reason: unknown) => void;
+    const media = livekit({
+      createLocalAudioTrack: () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    });
+    const opening = openVoiceMicrophone(
+      media.module,
+      undefined,
+      new AbortController().signal,
+    );
+    const rejected = expect(opening).rejects.toThrow(
+      "Voice request timed out.",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+
+    reject(new DOMException("device interrupted", "AbortError"));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(media.createLocalAudioTrack).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["credential", 5_000],
     ["connect", 15_000],

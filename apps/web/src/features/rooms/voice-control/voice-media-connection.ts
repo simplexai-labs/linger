@@ -28,11 +28,13 @@ type LiveKit = typeof import("livekit-client");
  * Opens the bound microphone, or the system default when that device is gone,
  * so it is ready when the Room is. An attempt abandoned meanwhile stops it.
  */
-export function openVoiceMicrophone(
+export async function openVoiceMicrophone(
   livekit: LiveKit,
   deviceId: string | undefined,
   signal: AbortSignal,
 ) {
+  const attempt = new AbortController();
+  const attemptSignal = AbortSignal.any([signal, attempt.signal]);
   const opening = retryOnVoiceMediaAbort(
     () =>
       openBoundMicrophone(deviceId, (device) =>
@@ -41,15 +43,20 @@ export function openVoiceMicrophone(
           deviceId: device,
         }),
       ),
-    signal,
+    attemptSignal,
   );
   void opening.then(
     (track) => {
-      if (signal.aborted) track.stop();
+      if (attemptSignal.aborted) track.stop();
     },
     () => undefined,
   );
-  return bounded(opening, 30_000, signal);
+  try {
+    return await bounded(opening, 30_000, signal);
+  } catch (error) {
+    attempt.abort();
+    throw error;
+  }
 }
 
 /**
