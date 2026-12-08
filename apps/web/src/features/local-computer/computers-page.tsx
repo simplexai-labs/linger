@@ -21,6 +21,7 @@ import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
+import { configureLocalComputerAcpHarness } from "./acp-harness-api";
 import { projectAgentAvailabilitySnapshots } from "./agent-availability";
 import { ComputerBrowserConnection } from "./browser-connection/computer-browser-connection";
 import { ComputerAppGrants } from "./computer-app-grants";
@@ -274,6 +275,31 @@ export function ComputersPage() {
               computer={selectedComputer}
               key={selectedComputer.computer_id}
               localModelsHref={`/t/${tenantId}/settings/models?computer=${encodeURIComponent(selectedComputer.computer_id)}`}
+              onConfigureAcpHarness={
+                modelSource.data?.viewer_is_owner === false
+                  ? undefined
+                  : async (harnessId, body) => {
+                      const view = await configureLocalComputerAcpHarness(
+                        client,
+                        tenantId,
+                        selectedComputer.computer_id,
+                        harnessId,
+                        body,
+                      );
+                      await Promise.all([
+                        queryClient.invalidateQueries({
+                          queryKey: localComputersQueryKey(tenantId),
+                        }),
+                        queryClient.invalidateQueries({
+                          queryKey: tenantAgentAvailabilityQueryOptions(
+                            client,
+                            tenantId,
+                          ).queryKey,
+                        }),
+                      ]);
+                      return view;
+                    }
+              }
               onConnect={cliInstallAvailable ? openSetup : undefined}
               onOpenAgent={(actorId) => {
                 if (!openAgent.isPending) openAgent.mutate(actorId);
@@ -282,6 +308,7 @@ export function ComputersPage() {
                 removeMutation.reset();
                 setRemoveComputerId(selectedComputer.computer_id);
               }}
+              viewerIsOwner={modelSource.data?.viewer_is_owner ?? true}
             />
           ) : requestedComputerId ? (
             <UnavailableComputer

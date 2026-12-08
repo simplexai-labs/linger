@@ -26,6 +26,63 @@ const (
 	TeamHubToRuntimeBearerScopes teamHubToRuntimeBearerContextKey = "teamHubToRuntimeBearer.Scopes"
 )
 
+// Defines values for AcpHarnessSource.
+const (
+	AcpHarnessSourceBuiltin AcpHarnessSource = "builtin"
+	AcpHarnessSourceLocal   AcpHarnessSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the AcpHarnessSource enum.
+func (e AcpHarnessSource) Valid() bool {
+	switch e {
+	case AcpHarnessSourceBuiltin:
+		return true
+	case AcpHarnessSourceLocal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpPluginCapability.
+const (
+	AcpPluginCapabilityConnector AcpPluginCapability = "connector"
+	AcpPluginCapabilityRuntime   AcpPluginCapability = "runtime"
+	AcpPluginCapabilitySkill     AcpPluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginCapability enum.
+func (e AcpPluginCapability) Valid() bool {
+	switch e {
+	case AcpPluginCapabilityConnector:
+		return true
+	case AcpPluginCapabilityRuntime:
+		return true
+	case AcpPluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpPluginConnectorTransport.
+const (
+	AcpPluginConnectorTransportHTTP  AcpPluginConnectorTransport = "http"
+	AcpPluginConnectorTransportStdio AcpPluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginConnectorTransport enum.
+func (e AcpPluginConnectorTransport) Valid() bool {
+	switch e {
+	case AcpPluginConnectorTransportHTTP:
+		return true
+	case AcpPluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentDebugHistoryInstructionsSource.
 const (
 	AgentDebugHistoryInstructionsSourceAntigravityTranscript AgentDebugHistoryInstructionsSource = "antigravity_transcript"
@@ -1160,6 +1217,66 @@ func (e LocalModelsKitUpdateState) Valid() bool {
 	}
 }
 
+// Defines values for LocalRuntimeDiagnosticErrorCode.
+const (
+	LOCALCOMPUTEROFFLINE          LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LOCALCOMPUTERUPGRADEREQUIRED  LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_UPGRADE_REQUIRED"
+	RUNTIMEAUTHENTICATIONREQUIRED LocalRuntimeDiagnosticErrorCode = "RUNTIME_AUTHENTICATION_REQUIRED"
+	RUNTIMEDIAGNOSTICFAILED       LocalRuntimeDiagnosticErrorCode = "RUNTIME_DIAGNOSTIC_FAILED"
+	RUNTIMEINCOMPATIBLE           LocalRuntimeDiagnosticErrorCode = "RUNTIME_INCOMPATIBLE"
+	RUNTIMENOTINSTALLED           LocalRuntimeDiagnosticErrorCode = "RUNTIME_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticErrorCode enum.
+func (e LocalRuntimeDiagnosticErrorCode) Valid() bool {
+	switch e {
+	case LOCALCOMPUTEROFFLINE:
+		return true
+	case LOCALCOMPUTERUPGRADEREQUIRED:
+		return true
+	case RUNTIMEAUTHENTICATIONREQUIRED:
+		return true
+	case RUNTIMEDIAGNOSTICFAILED:
+		return true
+	case RUNTIMEINCOMPATIBLE:
+		return true
+	case RUNTIMENOTINSTALLED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalRuntimeDiagnosticStatus.
+const (
+	LocalRuntimeDiagnosticStatusAuthenticationRequired LocalRuntimeDiagnosticStatus = "authentication_required"
+	LocalRuntimeDiagnosticStatusError                  LocalRuntimeDiagnosticStatus = "error"
+	LocalRuntimeDiagnosticStatusIncompatible           LocalRuntimeDiagnosticStatus = "incompatible"
+	LocalRuntimeDiagnosticStatusNotInstalled           LocalRuntimeDiagnosticStatus = "not_installed"
+	LocalRuntimeDiagnosticStatusReady                  LocalRuntimeDiagnosticStatus = "ready"
+	LocalRuntimeDiagnosticStatusUnknown                LocalRuntimeDiagnosticStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticStatus enum.
+func (e LocalRuntimeDiagnosticStatus) Valid() bool {
+	switch e {
+	case LocalRuntimeDiagnosticStatusAuthenticationRequired:
+		return true
+	case LocalRuntimeDiagnosticStatusError:
+		return true
+	case LocalRuntimeDiagnosticStatusIncompatible:
+		return true
+	case LocalRuntimeDiagnosticStatusNotInstalled:
+		return true
+	case LocalRuntimeDiagnosticStatusReady:
+		return true
+	case LocalRuntimeDiagnosticStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalSkillCandidateImportability.
 const (
 	LocalSkillCandidateReady       LocalSkillCandidateImportability = "ready"
@@ -1955,6 +2072,58 @@ func (e WikiRefreshSessionSourceKind) Valid() bool {
 	}
 }
 
+// AcpHarnessConfigureRequest Owner data-only configuration update for a locally trusted ACP harness. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
+type AcpHarnessConfigureRequest struct {
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	ClearEnvKeys    *[]string          `json:"clear_env_keys,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Env             *map[string]string `json:"env,omitempty"`
+	Uninstall       *bool              `json:"uninstall,omitempty"`
+}
+
+// AcpHarnessEnvKeySpec One allowlisted business environment variable declared by a trusted local ACP harness.
+type AcpHarnessEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// AcpHarnessId Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+type AcpHarnessId = string
+
+// AcpHarnessSource Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
+type AcpHarnessSource string
+
+// AcpPluginCapability Product capability aspect provided by a local plugin bundle.
+type AcpPluginCapability string
+
+// AcpPluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type AcpPluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+	Id        AcpHarnessId                 `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport AcpPluginConnectorTransport `json:"transport"`
+}
+
+// AcpPluginConnectorTransport Transport used by a plugin MCP connector.
+type AcpPluginConnectorTransport string
+
+// AcpPluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type AcpPluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
 // AgentDebugHistoryInstructionBlock defines model for AgentDebugHistoryInstructionBlock.
 type AgentDebugHistoryInstructionBlock struct {
 	ContentOrdinal *int   `json:"content_ordinal,omitempty"`
@@ -2055,6 +2224,17 @@ type AgentDebugRuntimeHistorySource string
 
 // AgentId defines model for AgentId.
 type AgentId = string
+
+// AgentModel defines model for AgentModel.
+type AgentModel struct {
+	AllowedReasoningEffort *[]AgentReasoningEffort `json:"allowed_reasoning_effort,omitempty"`
+	DefaultReasoningEffort *AgentReasoningEffort   `json:"default_reasoning_effort,omitempty"`
+	Id                     string                  `json:"id"`
+
+	// IsDefault The model the Runtime runs when none is selected.
+	IsDefault *bool  `json:"is_default,omitempty"`
+	Label     string `json:"label"`
+}
 
 // AgentReasoningEffort defines model for AgentReasoningEffort.
 type AgentReasoningEffort = string
@@ -2677,6 +2857,36 @@ type LocalAsrTranscribeSegment struct {
 	Text  string  `json:"text"`
 }
 
+// LocalComputerAcpHarness Redacted status and discovered model catalog of one external ACP 1.0 CLI harness on a Local Computer. Secret values and executable argv are never included.
+type LocalComputerAcpHarness struct {
+	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
+	AllowedEnv        []AcpHarnessEnvKeySpec           `json:"allowed_env"`
+	Capabilities      *[]AcpPluginCapability           `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]AcpPluginConnector            `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+	Id            AcpHarnessId      `json:"id"`
+	InstallHint   *string           `json:"install_hint,omitempty"`
+	Installed     bool              `json:"installed"`
+	Message       *string           `json:"message,omitempty"`
+	Models        []AgentModel      `json:"models"`
+	Name          string            `json:"name"`
+	PluginVersion *string           `json:"plugin_version,omitempty"`
+	Skills        *[]AcpPluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
+	Source      AcpHarnessSource             `json:"source"`
+	Status      LocalRuntimeDiagnosticStatus `json:"status"`
+	Uninstalled *bool                        `json:"uninstalled,omitempty"`
+	Version     *string                      `json:"version,omitempty"`
+}
+
 // LocalComputerToolCall defines model for LocalComputerToolCall.
 type LocalComputerToolCall struct {
 	AgentId    string                 `json:"agent_id"`
@@ -2859,6 +3069,12 @@ type LocalModelsKitUpdateStatus struct {
 	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
 	State LocalModelsKitUpdateState `json:"state"`
 }
+
+// LocalRuntimeDiagnosticErrorCode defines model for LocalRuntimeDiagnosticErrorCode.
+type LocalRuntimeDiagnosticErrorCode string
+
+// LocalRuntimeDiagnosticStatus defines model for LocalRuntimeDiagnosticStatus.
+type LocalRuntimeDiagnosticStatus string
 
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
@@ -4011,6 +4227,9 @@ type CallModelJSONRequestBody = ModelCallRequest
 // JudgeProactiveEventJSONRequestBody defines body for JudgeProactiveEvent for application/json ContentType.
 type JudgeProactiveEventJSONRequestBody = ProactiveEventJudgeRequest
 
+// ConfigureLocalComputerAcpHarnessJSONRequestBody defines body for ConfigureLocalComputerAcpHarness for application/json ContentType.
+type ConfigureLocalComputerAcpHarnessJSONRequestBody = AcpHarnessConfigureRequest
+
 // ConfigureLocalComputerBrowserConnectionJSONRequestBody defines body for ConfigureLocalComputerBrowserConnection for application/json ContentType.
 type ConfigureLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigureCommand
 
@@ -5046,6 +5265,11 @@ type ClientInterface interface {
 	// RemoveLocalComputer request
 	RemoveLocalComputer(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ConfigureLocalComputerAcpHarnessWithBody request with any body
+	ConfigureLocalComputerAcpHarnessWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ConfigureLocalComputerAcpHarness(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, body ConfigureLocalComputerAcpHarnessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DisconnectLocalComputerBrowserConnection request
 	DisconnectLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5693,6 +5917,30 @@ func (c *Client) JudgeProactiveEvent(ctx context.Context, body JudgeProactiveEve
 
 func (c *Client) RemoveLocalComputer(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRemoveLocalComputerRequest(c.Server, tenantId, ownerActorId, computerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfigureLocalComputerAcpHarnessWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigureLocalComputerAcpHarnessRequestWithBody(c.Server, tenantId, ownerActorId, computerId, harnessId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfigureLocalComputerAcpHarness(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, body ConfigureLocalComputerAcpHarnessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigureLocalComputerAcpHarnessRequest(c.Server, tenantId, ownerActorId, computerId, harnessId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7361,6 +7609,74 @@ func NewRemoveLocalComputerRequest(server string, tenantId TenantId, ownerActorI
 	return req, nil
 }
 
+// NewConfigureLocalComputerAcpHarnessRequest calls the generic ConfigureLocalComputerAcpHarness builder with application/json body
+func NewConfigureLocalComputerAcpHarnessRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, body ConfigureLocalComputerAcpHarnessJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfigureLocalComputerAcpHarnessRequestWithBody(server, tenantId, ownerActorId, computerId, harnessId, "application/json", bodyReader)
+}
+
+// NewConfigureLocalComputerAcpHarnessRequestWithBody generates requests for ConfigureLocalComputerAcpHarness with any type of body
+func NewConfigureLocalComputerAcpHarnessRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "harnessId", harnessId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/acp-harnesses/%s", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewDisconnectLocalComputerBrowserConnectionRequest generates requests for DisconnectLocalComputerBrowserConnection
 func NewDisconnectLocalComputerBrowserConnectionRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
 	var err error
@@ -8730,6 +9046,11 @@ type ClientWithResponsesInterface interface {
 	// RemoveLocalComputerWithResponse request
 	RemoveLocalComputerWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*RemoveLocalComputerResponse, error)
 
+	// ConfigureLocalComputerAcpHarnessWithBodyWithResponse request with any body
+	ConfigureLocalComputerAcpHarnessWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerAcpHarnessResponse, error)
+
+	ConfigureLocalComputerAcpHarnessWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, body ConfigureLocalComputerAcpHarnessJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerAcpHarnessResponse, error)
+
 	// DisconnectLocalComputerBrowserConnectionWithResponse request
 	DisconnectLocalComputerBrowserConnectionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*DisconnectLocalComputerBrowserConnectionResponse, error)
 
@@ -9747,6 +10068,42 @@ func (r RemoveLocalComputerResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RemoveLocalComputerResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ConfigureLocalComputerAcpHarnessResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalComputerAcpHarness
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ConfigureLocalComputerAcpHarnessResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ConfigureLocalComputerAcpHarnessResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ConfigureLocalComputerAcpHarnessResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10934,6 +11291,23 @@ func (c *ClientWithResponses) RemoveLocalComputerWithResponse(ctx context.Contex
 		return nil, err
 	}
 	return ParseRemoveLocalComputerResponse(rsp)
+}
+
+// ConfigureLocalComputerAcpHarnessWithBodyWithResponse request with arbitrary body returning *ConfigureLocalComputerAcpHarnessResponse
+func (c *ClientWithResponses) ConfigureLocalComputerAcpHarnessWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerAcpHarnessResponse, error) {
+	rsp, err := c.ConfigureLocalComputerAcpHarnessWithBody(ctx, tenantId, ownerActorId, computerId, harnessId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfigureLocalComputerAcpHarnessResponse(rsp)
+}
+
+func (c *ClientWithResponses) ConfigureLocalComputerAcpHarnessWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, harnessId AcpHarnessId, body ConfigureLocalComputerAcpHarnessJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerAcpHarnessResponse, error) {
+	rsp, err := c.ConfigureLocalComputerAcpHarness(ctx, tenantId, ownerActorId, computerId, harnessId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfigureLocalComputerAcpHarnessResponse(rsp)
 }
 
 // DisconnectLocalComputerBrowserConnectionWithResponse request returning *DisconnectLocalComputerBrowserConnectionResponse
@@ -12544,6 +12918,74 @@ func ParseRemoveLocalComputerResponse(rsp *http.Response) (*RemoveLocalComputerR
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseConfigureLocalComputerAcpHarnessResponse parses an HTTP response from a ConfigureLocalComputerAcpHarnessWithResponse call
+func ParseConfigureLocalComputerAcpHarnessResponse(rsp *http.Response) (*ConfigureLocalComputerAcpHarnessResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ConfigureLocalComputerAcpHarnessResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalComputerAcpHarness
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest ServiceUnavailable

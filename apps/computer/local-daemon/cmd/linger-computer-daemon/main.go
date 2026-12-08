@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/acpharness"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/daemon"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
@@ -305,10 +306,32 @@ func run(args []string) (resultErr error) {
 			Environment:      currentProviderEnvironment(),
 		}
 	}
-	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
-		return shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
-	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
+	var onAcpHarnessChanged func(context.Context)
+	var acpHarnesses *acpharness.Manager
+	if computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp") {
+		acpHarnesses = acpharness.NewManager(acpharness.Options{
+			StateDirectory: computer.StateDirectory,
+			TempBase:       operationTempBase,
+			Environment: func() map[string]string {
+				return terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false)
+			},
+			OnChanged: func(changeCtx context.Context) {
+				if onAcpHarnessChanged != nil {
+					onAcpHarnessChanged(changeCtx)
+				}
+			},
+		})
+	}
+	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
+		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
+		if acpHarnesses != nil {
+			acpDiag := acpHarnesses.Discover(context.Background(), terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false))
+			acpDiag.Preferred = computer.PreferredRuntime == "acp"
+			shaped = provider.MergeRuntimeDiagnostics(shaped.Diagnostics, []provider.RuntimeDiagnostic{acpDiag})
+		}
+		return shaped
+	}
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
 		result, err := terminalCache.Discover(ctx, options)
 		if err == nil {
@@ -365,7 +388,7 @@ func run(args []string) (resultErr error) {
 		return err
 	}
 	initialRoots := managedPiRoots.Refresh(providerEnvironment)
-	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir)
+	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir, acpHarnesses)
 	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, withPiSettingsSync)
 	providerCatalog := lingercontext.NewProviderCatalog(providers)
 	workspaceGrants := make(map[string]lingercontext.WorkspaceGrant)
@@ -547,7 +570,19 @@ func run(args []string) (resultErr error) {
 			providerCatalog,
 			controller,
 			inventory,
+			acpHarnesses,
 		)
+	}
+	onAcpHarnessChanged = func(changeCtx context.Context) {
+		if next, discoverErr := discover(changeCtx, currentDiscoveryOptions()); discoverErr == nil {
+			if pubErr := applyDiscovered(changeCtx, next); pubErr != nil {
+				slog.Warn("acp_harness.runtime_publish_failed", "error", pubErr)
+			}
+		}
+		select {
+		case runtimeRefresh <- struct{}{}:
+		default:
+		}
 	}
 	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
 		localModels.RefreshAsync()
@@ -614,6 +649,7 @@ func run(args []string) (resultErr error) {
 		LocalSpeech:         localSpeech,
 		LocalTts:            localTts,
 		ModelSource:         modelSource,
+		AcpHarness:          acpHarnesses,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),
@@ -1130,8 +1166,9 @@ func applyRuntimeDiscovery(
 	providerCatalog *lingercontext.ProviderCatalog,
 	controller *controlController,
 	inventory *runtimeInventory,
+	acpManagers ...*acpharness.Manager,
 ) error {
-	nextProviders, nextRuntimes := providerInstallations(next, environment, localModelsStateDir)
+	nextProviders, nextRuntimes := providerInstallations(next, environment, localModelsStateDir, acpManagers...)
 	providerCatalog.Replace(nextProviders)
 	if controller != nil {
 		controller.UpdateDiagnostics(next.Diagnostics)
@@ -1330,7 +1367,11 @@ func runtimeObservations(computer computerconfig.Config, diagnostics []provider.
 	return result
 }
 
-func providerInstallations(discovered provider.DiscoveryResult, environment map[string]string, localModelsStateDir string) (map[string]lingercontext.ProviderInstallation, []string) {
+func providerInstallations(discovered provider.DiscoveryResult, environment map[string]string, localModelsStateDir string, acpManagers ...*acpharness.Manager) (map[string]lingercontext.ProviderInstallation, []string) {
+	var acpManager *acpharness.Manager
+	if len(acpManagers) > 0 {
+		acpManager = acpManagers[0]
+	}
 	providers := make(map[string]lingercontext.ProviderInstallation, len(discovered.Installations))
 	runtimes := make([]string, 0, len(discovered.Installations))
 	for runtimeType, diagnostic := range discovered.Installations {
@@ -1350,12 +1391,30 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 			}
 		}
 		gateway := localmodels.GatewayRuntime(environment, localModelsStateDir, runtimeType)
-		providers[runtimeType] = lingercontext.ProviderInstallation{
+		installation := lingercontext.ProviderInstallation{
 			Type: runtimeType, ExecutablePath: diagnostic.ExecutablePath, EntryPath: diagnostic.EntryPath,
 			Environment: runtimeEnvironment, Version: diagnostic.Version, ContextWindows: contextWindows,
 			DefaultModel: defaultModel, Models: slices.Clone(diagnostic.Models), ModelGateway: gateway,
 			APILink: gateway || slices.ContainsFunc(diagnostic.Models, provider.RuntimeModel.OnAPILink),
 		}
+		if runtimeType == "acp" && acpManager != nil {
+			installation.ResolveModelHarness = func(model string) (lingercontext.HarnessExecution, bool) {
+				execSpec, ok := acpManager.ResolveModelExecution(model, runtimeEnvironment)
+				if !ok {
+					return lingercontext.HarnessExecution{}, false
+				}
+				return lingercontext.HarnessExecution{
+					HarnessID:      execSpec.HarnessID,
+					HarnessName:    execSpec.HarnessName,
+					ExecutablePath: execSpec.ExecutablePath,
+					EntryPath:      execSpec.EntryPath,
+					LaunchArgs:     execSpec.LaunchArgs,
+					Environment:    execSpec.Environment,
+					RawModel:       execSpec.RawModel,
+				}, true
+			}
+		}
+		providers[runtimeType] = installation
 		runtimes = append(runtimes, runtimeType)
 	}
 	sort.Strings(runtimes)

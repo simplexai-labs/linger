@@ -24,6 +24,7 @@ import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalModelsStorageHost } from "./local-models-storage.js";
+import type { LocalPluginImporterHost } from "./local-plugins.js";
 import type { LocalServerModule } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { sameOrigin } from "./navigation.js";
@@ -139,6 +140,7 @@ export class DesktopIpcModule implements Module {
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #localPluginImporter: LocalPluginImporterHost | undefined;
   readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
   readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
@@ -149,6 +151,7 @@ export class DesktopIpcModule implements Module {
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    localPluginImporter?: LocalPluginImporterHost;
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
   }) {
@@ -157,6 +160,7 @@ export class DesktopIpcModule implements Module {
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
+    this.#localPluginImporter = options.localPluginImporter;
     this.#piPrewarmer = options.piPrewarmer;
     this.#changelog = options.changelog;
   }
@@ -467,6 +471,13 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
         piPrewarmer.prewarm(`settings:${piPrewarmReasonInput.parse(reason)}`);
       });
+    }
+
+    const localPluginImporter = this.#localPluginImporter;
+    if (localPluginImporter) {
+      handleMainFrame(IPC.pluginImportZip, () =>
+        localPluginImporter.importZip(),
+      );
     }
 
     const push = (): void => {

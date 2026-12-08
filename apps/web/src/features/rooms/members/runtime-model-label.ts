@@ -9,6 +9,7 @@ const hostDefaults: Readonly<Record<string, string>> = {
   "codex-default": "Codex",
   "pi-default": "Pi",
   "antigravity-default": "Antigravity",
+  "acp-default": "ACP",
 };
 
 /**

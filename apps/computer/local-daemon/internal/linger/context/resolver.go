@@ -19,6 +19,18 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
+// HarnessExecution binds a locally registered external ACP 1.0 CLI harness for
+// one Operation without accepting executable commands over the wire.
+type HarnessExecution struct {
+	HarnessID      string
+	HarnessName    string
+	ExecutablePath string
+	EntryPath      string
+	LaunchArgs     []string
+	Environment    map[string]string
+	RawModel       string
+}
+
 type ProviderInstallation struct {
 	Type           string
 	ExecutablePath string
@@ -45,6 +57,9 @@ type ProviderInstallation struct {
 	// web search may not run there, so its Agents are told to search with the
 	// TeamHub CLI. Codex and Claude reach every model through one link.
 	APILink bool
+	// ResolveModelHarness resolves the trusted binary, fixed argv, isolated
+	// environment, and raw model ID for a namespaced external ACP model.
+	ResolveModelHarness func(model string) (HarnessExecution, bool)
 }
 
 type WorkspaceGrant struct {
@@ -329,10 +344,37 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		developerInstructions,
 		daemonStaticGuides,
 	)
+	resolvedExecutable := installation.ExecutablePath
+	resolvedModel := request.Runtime.Model
+	resolvedEnv := cloneEnvironment(installation.Environment)
+	contextWindow := installation.ContextWindows[request.Runtime.Model]
+	var harnessID, harnessName string
+	var harnessArgs []string
+	if installation.ResolveModelHarness != nil {
+		harnessExec, resolvedOK := installation.ResolveModelHarness(request.Runtime.Model)
+		if !resolvedOK || harnessExec.ExecutablePath == "" {
+			return provider.OperationSpec{}, errors.New("selected ACP harness or model is unavailable on this Computer")
+		}
+		if harnessExec.EntryPath != "" {
+			if err := provider.ValidateRuntimeExecutable(harnessExec.EntryPath, harnessExec.ExecutablePath); err != nil {
+				return provider.OperationSpec{}, err
+			}
+		}
+		resolvedExecutable = harnessExec.ExecutablePath
+		resolvedModel = harnessExec.RawModel
+		resolvedEnv = cloneEnvironment(harnessExec.Environment)
+		harnessID = harnessExec.HarnessID
+		harnessName = harnessExec.HarnessName
+		harnessArgs = slices.Clone(harnessExec.LaunchArgs)
+		if contextWindow == 0 && harnessID != "" && resolvedModel != "" {
+			contextWindow = installation.ContextWindows[harnessID+"/"+resolvedModel]
+		}
+	}
 	spec := provider.OperationSpec{
 		OperationKind: request.Kind, Provider: command.RuntimeType,
-		ExecutablePath: installation.ExecutablePath, WorkingDirectory: workingDirectory,
-		Model: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		ExecutablePath: resolvedExecutable, WorkingDirectory: workingDirectory,
+		Model: resolvedModel, RequestedModel: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		HarnessID: harnessID, HarnessName: harnessName, HarnessArgs: harnessArgs,
 		Prompt:            request.Input.Text,
 		ExecutionRunRef:   strings.TrimSpace(request.RunContext.ExecutionRunRef),
 		ResumeAfterYield:  request.RunContext.ResumeAfterYield,
@@ -341,8 +383,8 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		StopHook:          request.RunContext.StopHook,
 		TeamHubCLIBin:     r.TeamHubCLIBin,
 		ThinkingLevel:     request.Runtime.ReasoningEffort,
-		ContextWindow:     installation.ContextWindows[request.Runtime.Model],
-		ResumeSessionID:   resumeSessionID, Environment: cloneEnvironment(installation.Environment),
+		ContextWindow:     contextWindow,
+		ResumeSessionID:   resumeSessionID, Environment: resolvedEnv,
 		ThreadName: request.SessionOptions.ThreadName, SystemPrompt: systemPrompt,
 		BaseInstructions:      request.SessionOptions.BaseInstructions,
 		DeveloperInstructions: request.SessionOptions.DeveloperInstructions,

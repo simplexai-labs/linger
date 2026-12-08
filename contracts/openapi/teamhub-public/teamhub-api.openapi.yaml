@@ -1413,6 +1413,44 @@ paths:
           $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
         '504':
           $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/acp-harnesses/{harnessId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '../components/acp-harness.yaml#/components/parameters/AcpHarnessId'
+    post:
+      tags: [Local Computers]
+      operationId: configureLocalComputerAcpHarness
+      summary: Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 harness on an owned Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/acp-harness.yaml#/components/schemas/AcpHarnessConfigureRequest'
+      responses:
+        '200':
+          description: Updated ACP harness configuration and probed catalog view.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/acp-harness.yaml#/components/schemas/AcpHarnessConfigureView'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/acp-harness.yaml#/components/responses/AcpHarnessRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/acp-harness.yaml#/components/responses/AcpHarnessRefused'
+        '502':
+          $ref: '../components/acp-harness.yaml#/components/responses/AcpHarnessRefused'
+        '503':
+          $ref: '../components/acp-harness.yaml#/components/responses/AcpHarnessRefused'
+        '504':
+          $ref: '../components/acp-harness.yaml#/components/responses/AcpHarnessRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

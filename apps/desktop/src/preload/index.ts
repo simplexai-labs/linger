@@ -161,6 +161,9 @@ const api: LingerDesktopApi = {
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
   },
+  plugins: {
+    importZip: () => ipcRenderer.invoke(IPC.pluginImportZip),
+  },
   ...(process.platform === "darwin"
     ? {
         permissions: {

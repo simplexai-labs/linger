@@ -22,6 +22,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+  `POST /v0/tenants/:tenantId/local-computers/:computerId/acp-harnesses/:harnessId`
+  accepts owner-only data configuration (`enabled`, `env`, `clear_env_keys`,
+  never executable commands or arguments), forwards it transiently through Agent
+  Management to the target Computer, and never logs or persists secret values in
+  TeamHub.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio.
   TeamHub verifies connection status independently under the signed-in Account.

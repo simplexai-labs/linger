@@ -39,7 +39,11 @@ take precedence.
   (`FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION`), an Antigravity owner
   runs on Antigravity (tool-free, without workspace mode), falling back to
   Claude and then Codex on the same Computer when Antigravity is unavailable
-  (such as on older Computers). Agent Memory supports Codex, Claude, Pi, and
+  (such as on older Computers). Runtime capability flags are centralized in
+  `LOCAL_RUNTIME_TRAITS`; when an Agent's placement Runtime does not support
+  `model.invoke` (such as `acp`), `runtime-model-call.ts` falls back on the same
+  Computer to ready `pi` (built-in Pi / BYOK / local model) first, then `claude`
+  and `codex`. Agent Memory supports Codex, Claude, Pi, and
   Antigravity (reading Antigravity native transcripts on Computer 0.67.0 or
   later, `FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`).
   It is not a Runtime turn and never creates a Context, Local Run, or

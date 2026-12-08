@@ -1,17 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { type MouseEvent, type ReactNode, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { AcpPluginLogo } from "@/features/local-computer/acp-harness-brand";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { teamHubIdentityQueryOptions } from "@/features/rooms/room-queries";
 import { cn } from "@/lib/cn";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
+  TeamHubAcpPluginConnector,
   TeamHubExternalApp,
   TeamHubExternalAppKey,
   TeamHubExternalConnection,
+  TeamHubLocalComputer,
+  TeamHubLocalComputerAcpHarness,
 } from "@/features/teamhub/teamhub-types";
 import {
   connectedWebSearchBackends,
@@ -55,11 +61,21 @@ function stopCardClick(event: MouseEvent) {
 export function ConnectedAppsPage() {
   const { client } = useTeamHubRuntime();
   const t = useT();
+  const routeTenantId = useParams().tenantId;
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedApp = searchParams.get("app");
   const apps = useQuery(externalAppsQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
   const webSearch = useQuery(webSearchBackendsQueryOptions(client));
+  const identity = useQuery({
+    ...teamHubIdentityQueryOptions(client),
+    enabled: !routeTenantId,
+  });
+  const activeTenantId = routeTenantId ?? identity.data?.actors[0]?.tenant_id;
+  const localComputers = useQuery({
+    ...localComputersQueryOptions(client, activeTenantId ?? ""),
+    enabled: Boolean(activeTenantId),
+  });
   const [filter, setFilter] = useState("all");
   const [connectedOnly, setConnectedOnly] = useState(false);
   // TeamHub lists only Connections that are not revoked.
@@ -111,6 +127,28 @@ export function ConnectedAppsPage() {
     : shownWebSearchBackends(allSearchBackends);
   // DuckDuckGo needs no key, so Connected only always keeps the section.
   const showSearch = effectiveFilter === "all" || searchFilter;
+  const allPluginConnectors = (localComputers.data?.items ?? []).flatMap(
+    (computer) =>
+      (computer.acp_harnesses ?? [])
+        .filter((harness) => harness.enabled)
+        .flatMap((harness) =>
+          (harness.connectors ?? []).map((connector) => ({
+            computer,
+            connector,
+            harness,
+          })),
+        ),
+  );
+  const visiblePluginConnectors = connectedOnly
+    ? allPluginConnectors.filter(
+        ({ computer, connector }) =>
+          computer.status === "online" && connector.status === "ready",
+      )
+    : allPluginConnectors;
+  const showPluginConnectors =
+    effectiveFilter === "all" &&
+    Boolean(activeTenantId) &&
+    visiblePluginConnectors.length > 0;
   const showApps =
     !searchFilter &&
     (selectedGroupApps !== undefined ||
@@ -228,9 +266,9 @@ export function ConnectedAppsPage() {
                 >
                   {filteredApps.map(renderApp)}
                 </section>
-              ) : (
+              ) : !showPluginConnectors ? (
                 <PageMessage>{t(m.noConnectedApps)}</PageMessage>
-              )
+              ) : null
             ) : (
               <div aria-label={t(m.applicationConnections)} role="region">
                 {groups.map(({ group, apps: groupApps }) => (
@@ -252,10 +290,38 @@ export function ConnectedAppsPage() {
                 ))}
               </div>
             )}
+            {showPluginConnectors && activeTenantId ? (
+              <section
+                aria-labelledby="connector-group-plugin-connectors"
+                className={showApps ? "mt-7" : undefined}
+              >
+                <h2
+                  className="mb-2.5 text-[14px] font-medium text-muted-foreground"
+                  id="connector-group-plugin-connectors"
+                >
+                  {t(m.pluginConnectorsSection)}
+                </h2>
+                <div className={APP_GRID_CLASS}>
+                  {visiblePluginConnectors.map(
+                    ({ computer, connector, harness }) => (
+                      <PluginConnectorCard
+                        computer={computer}
+                        connector={connector}
+                        harness={harness}
+                        key={`${computer.computer_id}:${harness.id}:${connector.id}`}
+                        tenantId={activeTenantId}
+                      />
+                    ),
+                  )}
+                </div>
+              </section>
+            ) : null}
             {showSearch ? (
               <WebSearchSection
                 backends={searchBackends}
-                className={showApps ? "mt-7" : undefined}
+                className={
+                  showApps || showPluginConnectors ? "mt-7" : undefined
+                }
                 heading={!searchFilter}
                 list={webSearch}
               />
@@ -428,6 +494,77 @@ function CatalogAppCard({
           onClose={() => setDisconnecting(null)}
         />
       ) : null}
+    </article>
+  );
+}
+
+function PluginConnectorCard({
+  computer,
+  connector,
+  harness,
+  tenantId,
+}: {
+  computer: TeamHubLocalComputer;
+  connector: TeamHubAcpPluginConnector;
+  harness: TeamHubLocalComputerAcpHarness;
+  tenantId: string;
+}) {
+  const t = useT();
+  const ready = computer.status === "online" && connector.status === "ready";
+  const authRequired = connector.status === "authentication_required";
+  const statusLabel = ready
+    ? connector.tool_names.length > 0
+      ? t(m.pluginConnectorReadyWithTools, {
+          computer: computer.display_name,
+          count: connector.tool_names.length,
+        })
+      : t(m.pluginConnectorReady, { computer: computer.display_name })
+    : authRequired
+      ? t(m.pluginConnectorAuthRequired, { computer: computer.display_name })
+      : t(m.pluginConnectorNeedsAttention, {
+          computer: computer.display_name,
+        });
+  const manageUrl = `/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+    computer.computer_id,
+  )}`;
+
+  return (
+    <article className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none">
+      <Link
+        aria-label={connector.name}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        to={manageUrl}
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 text-foreground">
+          <AcpPluginLogo active={ready} iconSvg={harness.icon_svg} size={22} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {connector.name}
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              aria-hidden
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                ready
+                  ? "bg-[var(--app-status-success-text)]"
+                  : "bg-[var(--app-status-warning-text)]",
+              )}
+            />
+            <span className="truncate" title={statusLabel}>
+              {statusLabel}
+            </span>
+          </span>
+        </span>
+      </Link>
+      <Link
+        aria-label={t(m.manageApp, { app: connector.name })}
+        className="inline-flex h-7 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        to={manageUrl}
+      >
+        {t(m.manage)}
+      </Link>
     </article>
   );
 }

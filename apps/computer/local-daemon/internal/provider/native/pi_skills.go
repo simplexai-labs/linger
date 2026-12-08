@@ -23,6 +23,68 @@ const (
 	piSkillHintMaxRunes         = 56
 )
 
+func activePluginSkillsRoot(env map[string]string) string {
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		home = strings.TrimSpace(env["USERPROFILE"])
+	}
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	dir := filepath.Join(home, ".linger", "active-skills")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			if info, statErr := os.Stat(filepath.Join(dir, entry.Name(), "SKILL.md")); statErr == nil && info.Mode().IsRegular() {
+				return dir
+			}
+		}
+	}
+	return ""
+}
+
+func acpWithActivePluginSkills(spec RunSpec, env map[string]string) RunSpec {
+	root := activePluginSkillsRoot(env)
+	if root == "" {
+		return spec
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return spec
+	}
+	var lines []string
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		skillFile := filepath.Join(root, entry.Name(), "SKILL.md")
+		info, statErr := os.Stat(skillFile)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		hint := piSkillHintFromMarkdown(skillFile)
+		if hint != "" {
+			lines = append(lines, "- "+entry.Name()+": "+hint+" (Path: "+skillFile+")")
+		} else {
+			lines = append(lines, "- "+entry.Name()+" (Path: "+skillFile+")")
+		}
+	}
+	if len(lines) == 0 {
+		return spec
+	}
+	slices.Sort(lines)
+	block := "<plugin_skills>\nRead the matching SKILL.md file when a user invokes /<skill-name> or a task matches:\n" + strings.Join(lines, "\n") + "\n</plugin_skills>"
+	if strings.TrimSpace(spec.SystemPrompt) == "" {
+		spec.SystemPrompt = block
+	} else {
+		spec.SystemPrompt = strings.TrimRight(spec.SystemPrompt, "\n") + "\n\n" + block
+	}
+	return spec
+}
+
 func usesMinimalSkillIndex(spec RunSpec) bool {
 	return spec.ContextWindow > 0 && spec.ContextWindow <= piMinimalSkillsMaxContextWindow
 }

@@ -5,19 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
-
-const maxAntigravityContextWindow = 100_000_000
 
 var (
 	antigravityProbeUsageWait   = 250 * time.Millisecond
@@ -35,17 +30,11 @@ func wrapAntigravityProbePrepareError(err error) error {
 
 // AntigravityProbe is what one ACP session/new tells about the signed-in
 // account: whether a session opens and which models it offers.
-type AntigravityProbe struct {
-	AuthenticationRequired bool
-	Models                 ModelList
-}
+type AntigravityProbe = ACPProbe
 
 // PrepareAntigravityProtocolProbe creates an empty isolated Gemini directory
 // and ACP log path for `agy acp` protocol handshakes without copying any user
-// credentials or settings. When tempBase is non-empty, it allocates a
-// lock-tracked private directory via localworkspace.PrivateTempRoot under
-// tempBase; when empty, it falls back to the hardened OS temporary directory.
-// Preparation failures wrap ErrAntigravityProbePrepare.
+// credentials or settings.
 func PrepareAntigravityProtocolProbe(tempBase string) ([]string, func(), error) {
 	args, _, release, err := prepareAntigravityProbe(tempBase, nil, false)
 	return args, release, err
@@ -90,24 +79,12 @@ func prepareAntigravityProbe(tempBase string, env map[string]string, seedCredent
 // AntigravityProbeOptions controls how ProbeAntigravityWithOptions probes
 // `agy acp`.
 type AntigravityProbeOptions struct {
-	// TempBase holds per-probe temporary directories inside the Daemon's
-	// private state directory; empty falls back to the hardened OS temp dir.
-	TempBase string
-	// SkipContextWindows skips per-model context-window sweeping after
-	// session/new (used on steady-state authentication refreshes that carry
-	// previously resolved windows forward and on stateless auth-only probes).
+	TempBase           string
 	SkipContextWindows bool
 }
 
 // ProbeAntigravity opens an empty ACP session inside a temporary isolated
-// Gemini directory and removes that directory after `agy acp` exits, so
-// probing never persists 0-step conversations or ACP logs under the user's
-// ~/.gemini/antigravity-cli store. When tempBase is non-empty, it allocates a
-// lock-tracked private directory via localworkspace.PrivateTempRoot under
-// tempBase; when empty, it falls back to the hardened OS temporary directory.
-// Preparation failures wrap ErrAntigravityProbePrepare. HOME/USERPROFILE stays
-// unchanged so OS keyring auth and GEMINI_API_KEY continue working alongside
-// the copied file-based OAuth token and settings.
+// Gemini directory and removes that directory after `agy acp` exits.
 func ProbeAntigravity(ctx context.Context, inv Invocation, tempBase string) (AntigravityProbe, error) {
 	return ProbeAntigravityWithOptions(ctx, inv, AntigravityProbeOptions{TempBase: tempBase})
 }
@@ -123,7 +100,7 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 		return AntigravityProbe{}, err
 	}
 	defer release()
-	observer := newAntigravityUsageObserver()
+	observer := newACPUsageObserver(hasAntigravityModelOptions)
 	var result AntigravityProbe
 	err = withACPProcess(ctx, inv, workDir, probeArgs, observer.handle, func(conn *acpConn) error {
 		if _, err := acpInitialize(ctx, conn); err != nil {
@@ -159,11 +136,6 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 			}
 		}
 		if (!antigravitySessionHasModels(session) || !antigravitySessionHasAvailableModels(session)) && ctx.Err() == nil {
-			// In a cold isolated --gemini-dir, agy may still be populating
-			// its model catalog when the first session/new answers. Even when
-			// config_option_update delivers model families, reasoning efforts
-			// come from session.Models.AvailableModels, so retry once on the
-			// same process while preserving any config_option_update fallback.
 			retrySession, retryNeedsAuth, retryErr := openSession()
 			if retryNeedsAuth {
 				result.AuthenticationRequired = true
@@ -189,11 +161,7 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 	return result, err
 }
 
-// DiscoverAntigravityModels lists the models of the signed-in account. When
-// tempBase is non-empty, it allocates a lock-tracked private directory via
-// localworkspace.PrivateTempRoot under tempBase; when empty, it falls back to
-// the hardened OS temporary directory. Preparation failures wrap
-// ErrAntigravityProbePrepare.
+// DiscoverAntigravityModels lists the models of the signed-in account.
 func DiscoverAntigravityModels(ctx context.Context, inv Invocation, tempBase string) (ModelList, error) {
 	probe, err := ProbeAntigravity(ctx, inv, tempBase)
 	if err != nil {
@@ -220,8 +188,6 @@ func hasAntigravityModelOptions(options []acpConfigOption) bool {
 	return len(antigravityCatalog(acpSession{ConfigOptions: options}, nil).Models) > 0
 }
 
-// antigravityContextWindowContext bounds best-effort context-window sweeping so
-// it leaves headroom before an enclosing probe deadline for process teardown.
 func antigravityContextWindowContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -234,245 +200,11 @@ func antigravityContextWindowContext(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, remaining-time.Second)
 }
 
-type antigravitySessionUsage struct {
-	latestSize    int
-	usageSeq      uint64
-	cmdSeq        uint64
-	configOptions []acpConfigOption
-}
-
-type antigravityUsageObserver struct {
-	mu       sync.Mutex
-	sessions map[string]*antigravitySessionUsage
-	notifyCh chan struct{}
-}
-
-func newAntigravityUsageObserver() *antigravityUsageObserver {
-	return &antigravityUsageObserver{
-		sessions: map[string]*antigravitySessionUsage{},
-		notifyCh: make(chan struct{}, 1),
-	}
-}
-
-func (o *antigravityUsageObserver) sessionLocked(sessionID string) *antigravitySessionUsage {
-	state, ok := o.sessions[sessionID]
-	if !ok {
-		state = &antigravitySessionUsage{}
-		o.sessions[sessionID] = state
-	}
-	return state
-}
-
-func (o *antigravityUsageObserver) handle(frame acpFrame) {
-	if frame.Method != "session/update" {
-		return
-	}
-	var envelope struct {
-		SessionID string `json:"sessionId"`
-		Update    struct {
-			SessionUpdate string            `json:"sessionUpdate"`
-			Size          json.RawMessage   `json:"size"`
-			ConfigOptions []acpConfigOption `json:"configOptions"`
-		} `json:"update"`
-	}
-	if json.Unmarshal(frame.Params, &envelope) != nil || envelope.SessionID == "" {
-		return
-	}
-	switch envelope.Update.SessionUpdate {
-	case "usage_update":
-		size, ok := parseAntigravityContextWindow(envelope.Update.Size)
-		if !ok {
-			size = 0
-		}
-		o.mu.Lock()
-		state := o.sessionLocked(envelope.SessionID)
-		state.latestSize = size
-		state.usageSeq++
-		o.mu.Unlock()
-		o.signal()
-	case "available_commands_update":
-		o.mu.Lock()
-		state := o.sessionLocked(envelope.SessionID)
-		state.cmdSeq++
-		o.mu.Unlock()
-		o.signal()
-	case "config_option_update":
-		if hasAntigravityModelOptions(envelope.Update.ConfigOptions) {
-			o.mu.Lock()
-			state := o.sessionLocked(envelope.SessionID)
-			state.configOptions = envelope.Update.ConfigOptions
-			o.mu.Unlock()
-			o.signal()
-		}
-	}
-}
-
-func (o *antigravityUsageObserver) waitConfigOptions(ctx context.Context, sessionID string, totalWait time.Duration) ([]acpConfigOption, bool) {
-	check := func() ([]acpConfigOption, bool) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		state, ok := o.sessions[sessionID]
-		if !ok || len(state.configOptions) == 0 {
-			return nil, false
-		}
-		return state.configOptions, true
-	}
-	if options, ok := check(); ok {
-		return options, true
-	}
-	if totalWait <= 0 {
-		return nil, false
-	}
-	timer := time.NewTimer(totalWait)
-	defer timer.Stop()
-	for {
-		select {
-		case <-o.notifyCh:
-			if options, ok := check(); ok {
-				return options, true
-			}
-		case <-timer.C:
-			return check()
-		case <-ctx.Done():
-			return check()
-		}
-	}
-}
-
-func (o *antigravityUsageObserver) signal() {
-	select {
-	case o.notifyCh <- struct{}{}:
-	default:
-	}
-}
-
-func (o *antigravityUsageObserver) snapshot(sessionID string) (usageSeq, cmdSeq uint64) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	state, ok := o.sessions[sessionID]
-	if !ok {
-		return 0, 0
-	}
-	return state.usageSeq, state.cmdSeq
-}
-
-// wait blocks until a new usage_update arrives for sessionID after
-// prevUsageSeq, or until totalWait expires or ctx is cancelled. When
-// settleAfterCmd > 0, observing available_commands_update for sessionID after
-// prevCmdSeq arms a shorter settle window (for model switches where agy omits
-// repeated usage_update notifications for an unchanged context size); passing
-// settleAfterCmd <= 0 disables early settling after available_commands_update.
-// sawCmd reports whether available_commands_update was observed for sessionID
-// after prevCmdSeq.
-func (o *antigravityUsageObserver) wait(
-	ctx context.Context,
-	sessionID string,
-	prevUsageSeq, prevCmdSeq uint64,
-	totalWait, settleAfterCmd time.Duration,
-) (size int, gotUsage, sawCmd bool) {
-	check := func() (int, bool, bool) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		state, ok := o.sessions[sessionID]
-		if !ok {
-			return 0, false, false
-		}
-		return state.latestSize, state.usageSeq > prevUsageSeq, state.cmdSeq > prevCmdSeq
-	}
-	size, gotUsage, sawCmd = check()
-	if gotUsage {
-		return size, true, sawCmd
-	}
-	if totalWait <= 0 {
-		return 0, false, sawCmd
-	}
-	totalTimer := time.NewTimer(totalWait)
-	defer totalTimer.Stop()
-	var settleTimer *time.Timer
-	var settleC <-chan time.Time
-	armSettle := func() {
-		if settleAfterCmd <= 0 || settleTimer != nil {
-			return
-		}
-		settleTimer = time.NewTimer(settleAfterCmd)
-		settleC = settleTimer.C
-	}
-	defer func() {
-		if settleTimer != nil {
-			settleTimer.Stop()
-		}
-	}()
-	if sawCmd {
-		armSettle()
-	}
-	for {
-		select {
-		case <-o.notifyCh:
-			size, gotUsage, sawCmd = check()
-			if gotUsage {
-				return size, true, sawCmd
-			}
-			if sawCmd {
-				armSettle()
-			}
-		case <-settleC:
-			size, gotUsage, sawCmd = check()
-			if gotUsage {
-				return size, true, sawCmd
-			}
-			return 0, false, sawCmd
-		case <-totalTimer.C:
-			size, gotUsage, sawCmd = check()
-			if gotUsage {
-				return size, true, sawCmd
-			}
-			return 0, false, sawCmd
-		case <-ctx.Done():
-			size, gotUsage, sawCmd = check()
-			if gotUsage {
-				return size, true, sawCmd
-			}
-			return 0, false, sawCmd
-		}
-	}
-}
-
-func parseAntigravityContextWindow(raw json.RawMessage) (int, bool) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return 0, false
-	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] < '0' || trimmed[i] > '9' {
-			return 0, false
-		}
-	}
-	size, err := strconv.Atoi(trimmed)
-	if err != nil || size <= 0 || size > maxAntigravityContextWindow {
-		return 0, false
-	}
-	return size, true
-}
-
-func antigravityModelConfigOption(session acpSession) *acpConfigOption {
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].Category == "model" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].ID == "model" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	return nil
-}
-
 type antigravityWindowProber struct {
 	conn         *acpConn
 	env          map[string]string
 	workDir      string
-	observer     *antigravityUsageObserver
+	observer     *acpUsageObserver
 	seenSessions map[string]struct{}
 }
 
@@ -489,14 +221,14 @@ func probeAntigravityContextWindows(
 	conn *acpConn,
 	env map[string]string,
 	workDir string,
-	observer *antigravityUsageObserver,
+	observer *acpUsageObserver,
 	session acpSession,
 ) map[string]int {
 	initialSize, gotNew, _ := observer.wait(ctx, session.SessionID, 0, 0, antigravityProbeUsageWait, 0)
 	if !gotNew || initialSize <= 0 {
 		return nil
 	}
-	families := antigravityModelConfigOption(session)
+	families := acpModelConfigOption(session)
 	if families == nil {
 		return map[string]int{}
 	}
@@ -579,10 +311,6 @@ func (p *antigravityWindowProber) probeModelOnFreshSession(
 	return size, gotUsage, true
 }
 
-// sweepInitialSession probes models on the initial session and accepts an
-// explicit usage_update only while the session is clean; once any switch emits
-// no usage_update (deduplicated or delayed), remaining models are deferred so
-// a late frame from an earlier switch can never poison a later model.
 func (p *antigravityWindowProber) sweepInitialSession(
 	ctx context.Context,
 	sessionID string,
@@ -676,9 +404,6 @@ func (p *antigravityWindowProber) findAlternateAnchor(
 	return probedFromDefault, confirmedInvalid, true
 }
 
-// resolveDeferred verifies deferred models via explicit full-wait probes on
-// fresh sessions, using an alternate-size anchor when deduplication suppresses
-// an update from the default model.
 func (p *antigravityWindowProber) resolveDeferred(
 	ctx context.Context,
 	initialSize int,
@@ -725,7 +450,7 @@ func (p *antigravityWindowProber) resolveDeferred(
 // names each family-and-level pair "<family>-<level>" in availableModels;
 // the levels a family offers are the suffixes of its pairs.
 func antigravityCatalog(session acpSession, windows map[string]int) ModelList {
-	families := antigravityModelConfigOption(session)
+	families := acpModelConfigOption(session)
 	var catalog catalogModels
 	if families == nil {
 		return catalog.list()
@@ -758,35 +483,8 @@ func antigravityCatalog(session acpSession, windows map[string]int) ModelList {
 	return catalog.list()
 }
 
-// antigravityLevels are the product reasoning efforts Antigravity also
-// names, in ascending order.
 var antigravityLevels = []string{"none", "low", "medium", "high", "xhigh", "max"}
 
-// withACPProcess runs exchange against a fresh `agy acp` in dir, then
-// reaps the process tree. ctx bounds the exchange only.
 func withACPProcess(ctx context.Context, inv Invocation, dir string, extraArgs []string, handle func(acpFrame), exchange func(*acpConn) error) error {
-	proc, err := startACP(inv, dir, nil, handle, extraArgs...)
-	if err != nil {
-		return err
-	}
-	exchangeErr := exchange(proc.conn)
-	if !proc.stop() && exchangeErr == nil {
-		exchangeErr = errors.New("Antigravity probe process did not exit")
-	}
-	return exchangeErr
-}
-
-// invocationEnvironment reads back the environment an Invocation carries.
-func invocationEnvironment(inv Invocation) map[string]string {
-	env := map[string]string{}
-	entries := inv.Env
-	if entries == nil {
-		entries = os.Environ()
-	}
-	for _, entry := range entries {
-		if key, value, ok := strings.Cut(entry, "="); ok {
-			env[key] = value
-		}
-	}
-	return env
+	return withACPProcessArgs(ctx, inv, append([]string{"acp"}, extraArgs...), dir, "antigravity", "Antigravity", handle, exchange)
 }

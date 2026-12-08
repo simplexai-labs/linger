@@ -14,6 +14,9 @@ import {
   SettingsRow,
   SettingsRowText,
 } from "@/components/ui/settings-group";
+import { AcpPluginLogo } from "@/features/local-computer/acp-harness-brand";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { tenantAgentsQueryOptions } from "@/features/rooms/room-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubExternalApp,
@@ -47,6 +50,29 @@ export function AgentConnectors({
   const t = useT();
   const apps = useQuery(externalAppsQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
+  const agents = useQuery(tenantAgentsQueryOptions(client, tenantId));
+  const agentRegistration = agents.data?.items.find(
+    (item) => item.actor.id === agentActorId,
+  );
+  const computerId =
+    agentRegistration?.runtime.placement?.type === "local"
+      ? agentRegistration.runtime.placement.computer_id
+      : undefined;
+  const computers = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: Boolean(computerId),
+  });
+  const agentComputer = computers.data?.items.find(
+    (item) => item.computer_id === computerId,
+  );
+  const pluginConnectors = (agentComputer?.acp_harnesses ?? [])
+    .filter((harness) => harness.enabled)
+    .flatMap((harness) =>
+      (harness.connectors ?? []).map((connector) => ({
+        connector,
+        harness,
+      })),
+    );
   const groupLabel = t(m.agentAccounts);
   if (apps.isPending || connections.isPending)
     return (
@@ -93,6 +119,63 @@ export function AgentConnectors({
   const appsPath = `/t/${tenantId}/apps`;
   return (
     <div className="flex flex-col gap-5">
+      {agentComputer && pluginConnectors.length > 0 ? (
+        <SettingsGroup
+          ariaLabel={t(m.agentPluginConnectors, {
+            computer: agentComputer.display_name,
+          })}
+          label={t(m.agentPluginConnectors, {
+            computer: agentComputer.display_name,
+          })}
+        >
+          {pluginConnectors.map(({ connector, harness }) => {
+            const ready =
+              agentComputer.status === "online" && connector.status === "ready";
+            const statusText = ready
+              ? connector.tool_names.length > 0
+                ? t(m.pluginConnectorReadyWithTools, {
+                    computer: agentComputer.display_name,
+                    count: connector.tool_names.length,
+                  })
+                : t(m.pluginConnectorReady, {
+                    computer: agentComputer.display_name,
+                  })
+              : connector.status === "authentication_required"
+                ? t(m.pluginConnectorAuthRequired, {
+                    computer: agentComputer.display_name,
+                  })
+                : t(m.pluginConnectorNeedsAttention, {
+                    computer: agentComputer.display_name,
+                  });
+            return (
+              <SettingsRow
+                icon={
+                  <AcpPluginLogo
+                    active={ready}
+                    iconSvg={harness.icon_svg}
+                    size={20}
+                  />
+                }
+                key={`${harness.id}:${connector.id}`}
+              >
+                <SettingsRowText
+                  description={statusText}
+                  muted={!ready}
+                  title={connector.name}
+                />
+                <Link
+                  className="shrink-0 text-xs font-medium text-app-link hover:underline"
+                  to={`/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+                    agentComputer.computer_id,
+                  )}`}
+                >
+                  {t(m.manage)}
+                </Link>
+              </SettingsRow>
+            );
+          })}
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup ariaLabel={groupLabel}>
         {connected.length ? (
           connected.map(({ app, accounts }) => (

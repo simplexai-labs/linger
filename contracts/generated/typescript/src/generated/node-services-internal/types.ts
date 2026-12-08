@@ -288,6 +288,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/acp-harnesses/{harnessId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        harnessId: components["parameters"]["AcpHarnessId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 harness on an owned Local Computer */
+    post: operations["configureLocalComputerAcpHarness"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/models": {
     parameters: {
       query?: never;
@@ -2134,6 +2156,106 @@ export interface components {
       local_model_id?: components["schemas"]["LocalModelId"];
       byok?: components["schemas"]["ByokInput"];
     };
+    /** @description Stable identifier of a curated or locally registered ACP 1.0 CLI harness. */
+    AcpHarnessId: string;
+    /** @description Owner data-only configuration update for a locally trusted ACP harness. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
+    AcpHarnessConfigureRequest: {
+      enabled?: boolean;
+      allow_unverified?: boolean;
+      uninstall?: boolean;
+      env?: {
+        [key: string]: string;
+      };
+      clear_env_keys?: string[];
+    };
+    /**
+     * @description Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
+     * @enum {string}
+     */
+    AcpHarnessSource: "builtin" | "local";
+    /** @enum {string} */
+    LocalRuntimeDiagnosticStatus:
+      | "not_installed"
+      | "authentication_required"
+      | "ready"
+      | "incompatible"
+      | "error"
+      | "unknown";
+    /** @description One allowlisted business environment variable declared by a trusted local ACP harness. */
+    AcpHarnessEnvKeySpec: {
+      key: string;
+      label: string;
+      secret: boolean;
+      required?: boolean;
+      placeholder?: string;
+    };
+    AgentModel: {
+      id: string;
+      label: string;
+      allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
+      default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description The model the Runtime runs when none is selected. */
+      is_default?: boolean;
+    };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    AcpPluginCapability: "runtime" | "connector" | "skill";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    AcpPluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    AcpPluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    AcpPluginConnector: {
+      id: components["schemas"]["AcpHarnessId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["AcpPluginConnectorTransport"];
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      tool_names: string[];
+      message?: string;
+    };
+    /** @enum {string} */
+    LocalRuntimeDiagnosticErrorCode:
+      | "RUNTIME_NOT_INSTALLED"
+      | "RUNTIME_AUTHENTICATION_REQUIRED"
+      | "RUNTIME_INCOMPATIBLE"
+      | "RUNTIME_DIAGNOSTIC_FAILED"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_COMPUTER_UPGRADE_REQUIRED";
+    /** @description Redacted status and discovered model catalog of one external ACP 1.0 CLI harness on a Local Computer. Secret values and executable argv are never included. */
+    LocalComputerAcpHarness: {
+      id: components["schemas"]["AcpHarnessId"];
+      name: string;
+      description?: string;
+      source: components["schemas"]["AcpHarnessSource"];
+      enabled: boolean;
+      installed: boolean;
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      version?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
+      install_hint?: string;
+      docs_url?: string;
+      allowed_env: components["schemas"]["AcpHarnessEnvKeySpec"][];
+      configured_env_keys: string[];
+      models: components["schemas"]["AgentModel"][];
+      capabilities?: components["schemas"]["AcpPluginCapability"][];
+      skills?: components["schemas"]["AcpPluginSkill"][];
+      connectors?: components["schemas"]["AcpPluginConnector"][];
+      error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
+      message?: string;
+    };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {
       base_url: string;
@@ -2753,6 +2875,7 @@ export interface components {
     OwnerActorId: components["schemas"]["Id"];
     ComputerId: components["schemas"]["Id"];
     DocumentId: components["schemas"]["DocumentInternalId"];
+    AcpHarnessId: components["schemas"]["AcpHarnessId"];
   };
   requestBodies: never;
   headers: never;
@@ -3262,6 +3385,41 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ModelSourceStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  configureLocalComputerAcpHarness: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        harnessId: components["parameters"]["AcpHarnessId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AcpHarnessConfigureRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated redacted ACP harness status and probed catalog without secret values. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerAcpHarness"];
         };
       };
       400: components["responses"]["BadRequest"];

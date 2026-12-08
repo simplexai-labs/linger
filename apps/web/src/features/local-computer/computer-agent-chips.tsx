@@ -6,11 +6,15 @@ import {
   availabilityLabel,
   availabilitySummary,
 } from "@/features/rooms/members/agent-availability-text";
-import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalComputer,
+  TeamHubTenantAgent,
+} from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { resolveAgentAcpHarness } from "./acp-harness-brand";
 import { availabilityOf, type AgentAvailability } from "./agent-availability";
 import { Hint } from "./computer-hint";
 import { appNames } from "./computer-readiness";
@@ -33,10 +37,12 @@ const statusOrder: Record<AgentStatus, number> = {
 export function AgentChips({
   agentAvailabilities,
   agents,
+  computer,
   onOpenAgent,
 }: {
   agentAvailabilities: ReadonlyMap<string, AgentAvailability>;
   agents: TeamHubTenantAgent[];
+  computer?: Pick<TeamHubLocalComputer, "acp_harnesses">;
   onOpenAgent: (actorId: string) => void;
 }) {
   const t = useT();
@@ -62,6 +68,7 @@ export function AgentChips({
         <AgentChip
           agent={agent}
           availability={availabilityOf(agentAvailabilities, agent, t)}
+          computer={computer}
           key={agent.actor.id}
           onOpen={() => onOpenAgent(agent.actor.id)}
         />
@@ -73,16 +80,18 @@ export function AgentChips({
 function AgentChip({
   agent,
   availability,
+  computer,
   onOpen,
 }: {
   agent: TeamHubTenantAgent;
   availability: AgentAvailability;
+  computer?: Pick<TeamHubLocalComputer, "acp_harnesses">;
   onOpen: () => void;
 }) {
   const t = useT();
   const tone = chipTone(availability);
   const warning = tone === "warning";
-  const statusLine = compactStatusText(agent, availability, t);
+  const statusLine = compactStatusText(agent, availability, computer, t);
   const dotTone = warning
     ? "warning"
     : availability.status === "online"
@@ -95,7 +104,7 @@ function AgentChip({
       className="shrink-0"
       floating
       placement="top"
-      text={`${agent.actor.display_name} · ${availabilityText(agent, availability, t)}`}
+      text={`${agent.actor.display_name} · ${availabilityText(agent, availability, computer, t)}`}
     >
       <button
         className={cn(
@@ -177,15 +186,31 @@ function chipTone(
   return "neutral";
 }
 
-function compactStatusText(
+function resolveAgentAppDisplayName(
   agent: TeamHubTenantAgent,
   availability: AgentAvailability,
-  t: Translate,
-) {
+  computer: Pick<TeamHubLocalComputer, "acp_harnesses"> | undefined,
+): string | undefined {
   const runtimeType =
     availability.localRuntimeStatus?.runtime_type ??
     agent.runtime.placement?.runtime_type;
-  const app = runtimeType ? appNames[runtimeType] : undefined;
+  if (!runtimeType) return undefined;
+  if (runtimeType === "acp") {
+    return (
+      resolveAgentAcpHarness(computer, runtimeType, agent.runtime.model)
+        ?.name ?? appNames.acp
+    );
+  }
+  return appNames[runtimeType];
+}
+
+function compactStatusText(
+  agent: TeamHubTenantAgent,
+  availability: AgentAvailability,
+  computer: Pick<TeamHubLocalComputer, "acp_harnesses"> | undefined,
+  t: Translate,
+) {
+  const app = resolveAgentAppDisplayName(agent, availability, computer);
   const wording = {
     current_activity: availability.currentActivity,
     label: availability.label,
@@ -215,12 +240,10 @@ function compactStatusText(
 function availabilityText(
   agent: TeamHubTenantAgent,
   availability: AgentAvailability,
+  computer: Pick<TeamHubLocalComputer, "acp_harnesses"> | undefined,
   t: Translate,
 ) {
-  const runtimeType =
-    availability.localRuntimeStatus?.runtime_type ??
-    agent.runtime.placement?.runtime_type;
-  const app = runtimeType ? appNames[runtimeType] : undefined;
+  const app = resolveAgentAppDisplayName(agent, availability, computer);
   const wording = {
     current_activity: availability.currentActivity,
     label: availability.label,

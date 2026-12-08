@@ -247,6 +247,15 @@ const agentFrames = [
     },
   },
   {
+    type: "execute",
+    kind: "acp_harness",
+    ...localCapability,
+    action: "configure",
+    harness_id: "dsh",
+    enabled: true,
+    env_entries: [{ key: "DEEPSEEK_API_KEY", value: "sk-fixture" }],
+  },
+  {
     type: "prepare",
     target: "operation",
     ...operation,

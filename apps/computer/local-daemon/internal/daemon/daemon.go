@@ -90,6 +90,8 @@ type Options struct {
 	DownloadSourceFile string
 	// DownloadSourceEnv is the environment whose SIMPLEX_REGION overrides a saved preference.
 	DownloadSourceEnv map[string]string
+	// AcpHarness configures and probes locally trusted external ACP 1.0 CLI harnesses.
+	AcpHarness AcpHarnessManager
 }
 
 type OperationResolver interface {
@@ -255,6 +257,9 @@ type Daemon struct {
 	// browserPairing holds whether the current Agent Service declared
 	// serviceFeatureBrowserPairing in its welcome.
 	browserPairing atomic.Bool
+	// acpHarnesses holds whether the current Agent Service declared
+	// serviceFeatureAcpHarnesses in its welcome.
+	acpHarnesses atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged
@@ -279,6 +284,7 @@ type Daemon struct {
 	localSpeech        LocalSpeechLibrary
 	localTts           LocalTtsLibrary
 	modelSource        ModelSourceManager
+	acpHarness         AcpHarnessManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork func(ctx context.Context, network, address string) error
@@ -418,6 +424,7 @@ func New(options Options) (*Daemon, error) {
 		localTts:              options.LocalTts,
 		ttsStreams:            make(map[string]context.CancelFunc),
 		modelSource:           options.ModelSource,
+		acpHarness:            options.AcpHarness,
 		downloadSourceFile:    options.DownloadSourceFile,
 		downloadSourceEnv:     options.DownloadSourceEnv,
 		welcomeRefreshStagger: defaultWelcomeRefreshStagger,

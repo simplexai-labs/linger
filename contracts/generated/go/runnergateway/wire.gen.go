@@ -68,6 +68,7 @@ const (
 	KindLocalTtsStream     = "local_tts_stream"
 	KindModelSource        = "model_source"
 	KindDownloadSource     = "download_source"
+	KindAcpHarness         = "acp_harness"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
 	KindSessionCompact     = "session_compact"
@@ -115,6 +116,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalTtsStreamExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_stream"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
+	{Name: "CapabilityAcpHarness", Type: "execute", Match: map[string]string{"kind": "acp_harness"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompact", Type: "execute", Match: map[string]string{"kind": "session_compact"}},
@@ -169,6 +171,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
 	{Name: "CapabilityDownloadSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "succeeded"}},
 	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
+	{Name: "CapabilityAcpHarnessSucceeded", Type: "executed", Match: map[string]string{"kind": "acp_harness", "outcome": "succeeded"}},
+	{Name: "CapabilityAcpHarnessFailed", Type: "executed", Match: map[string]string{"kind": "acp_harness", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepared", Type: "prepared", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompacted", Type: "executed", Match: map[string]string{"kind": "session_compact"}},
@@ -253,6 +257,98 @@ func (ManagedService) RequiredFields() []string {
 	return []string{"name", "command", "cwd", "log_path", "pid", "state", "observed_at"}
 }
 
+// AcpHarnessEnvKeySpec mirrors the AcpHarnessEnvKeySpec schema shape.
+type AcpHarnessEnvKeySpec struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Secret      bool   `json:"secret"`
+	Required    *bool  `json:"required,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpHarnessEnvKeySpec.
+func (AcpHarnessEnvKeySpec) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpHarnessEnvKeySpec must carry.
+func (AcpHarnessEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
+
+// AcpPluginSkill mirrors the AcpPluginSkill schema shape.
+type AcpPluginSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpPluginSkill.
+func (AcpPluginSkill) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpPluginSkill must carry.
+func (AcpPluginSkill) RequiredFields() []string { return []string{"name", "description"} }
+
+// AcpPluginConnector mirrors the AcpPluginConnector schema shape.
+type AcpPluginConnector struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Transport   string   `json:"transport"`
+	Status      string   `json:"status"`
+	ToolNames   []string `json:"tool_names"`
+	Message     string   `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpPluginConnector.
+func (AcpPluginConnector) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpPluginConnector must carry.
+func (AcpPluginConnector) RequiredFields() []string {
+	return []string{"id", "name", "transport", "status", "tool_names"}
+}
+
+// AcpHarnessDiagnosticError mirrors the AcpHarnessDiagnosticError schema shape.
+type AcpHarnessDiagnosticError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpHarnessDiagnosticError.
+func (AcpHarnessDiagnosticError) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpHarnessDiagnosticError must carry.
+func (AcpHarnessDiagnosticError) RequiredFields() []string { return []string{"code", "message"} }
+
+// AcpHarnessDiagnostic mirrors the AcpHarnessDiagnostic schema shape.
+type AcpHarnessDiagnostic struct {
+	ID                string                     `json:"id"`
+	Name              string                     `json:"name"`
+	Description       string                     `json:"description,omitempty"`
+	Source            string                     `json:"source"`
+	Enabled           bool                       `json:"enabled"`
+	Installed         bool                       `json:"installed"`
+	Status            string                     `json:"status"`
+	Version           string                     `json:"version,omitempty"`
+	PluginVersion     string                     `json:"plugin_version,omitempty"`
+	IconSvg           string                     `json:"icon_svg,omitempty"`
+	Uninstalled       *bool                      `json:"uninstalled,omitempty"`
+	AllowUnverified   *bool                      `json:"allow_unverified,omitempty"`
+	InstallHint       string                     `json:"install_hint,omitempty"`
+	DocsURL           string                     `json:"docs_url,omitempty"`
+	AllowedEnv        []AcpHarnessEnvKeySpec     `json:"allowed_env"`
+	ConfiguredEnvKeys []string                   `json:"configured_env_keys"`
+	Models            []RuntimeModel             `json:"models"`
+	Capabilities      []string                   `json:"capabilities,omitempty"`
+	Skills            []AcpPluginSkill           `json:"skills,omitempty"`
+	Connectors        []AcpPluginConnector       `json:"connectors,omitempty"`
+	Error             *AcpHarnessDiagnosticError `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpHarnessDiagnostic.
+func (AcpHarnessDiagnostic) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpHarnessDiagnostic must carry.
+func (AcpHarnessDiagnostic) RequiredFields() []string {
+	return []string{"id", "name", "source", "enabled", "installed", "status", "allowed_env", "configured_env_keys", "models"}
+}
+
 // RuntimeDiagnostic mirrors the RuntimeDiagnostic schema shape.
 type RuntimeDiagnostic struct {
 	Type              string                  `json:"type"`
@@ -265,6 +361,8 @@ type RuntimeDiagnostic struct {
 	Preferred         *bool                   `json:"preferred,omitempty"`
 	Error             *RuntimeDiagnosticError `json:"error,omitempty"`
 	ManagedServices   []ManagedService        `json:"managed_services,omitempty"`
+	Harnesses         []AcpHarnessDiagnostic  `json:"harnesses,omitempty"`
+	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RuntimeDiagnostic.
@@ -4396,6 +4494,100 @@ func (ComputerToolResult) FixedFields() map[string]string {
 // RequiredFields lists the keys a ComputerToolResult must carry.
 func (ComputerToolResult) RequiredFields() []string {
 	return []string{"type", "protocol_version", "command_id", "runner_id", "connection_epoch", "tenant_id", "owner_actor_id", "agent_id", "result", "kind"}
+}
+
+// AcpHarnessEnvEntry mirrors the AcpHarnessEnvEntry schema shape.
+type AcpHarnessEnvEntry struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpHarnessEnvEntry.
+func (AcpHarnessEnvEntry) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpHarnessEnvEntry must carry.
+func (AcpHarnessEnvEntry) RequiredFields() []string { return []string{"key", "value"} }
+
+// CapabilityAcpHarness mirrors the CapabilityAcpHarness schema shape.
+type CapabilityAcpHarness struct {
+	ProtocolVersion string               `json:"protocol_version"`
+	CommandID       string               `json:"command_id"`
+	RunnerID        string               `json:"runner_id"`
+	TenantID        string               `json:"tenant_id"`
+	OwnerActorID    string               `json:"owner_actor_id"`
+	ConnectionEpoch uint64               `json:"connection_epoch"`
+	ExpiresAt       string               `json:"expires_at"`
+	Type            string               `json:"type"`
+	Kind            string               `json:"kind"`
+	Action          string               `json:"action"`
+	HarnessID       string               `json:"harness_id"`
+	Enabled         *bool                `json:"enabled,omitempty"`
+	AllowUnverified *bool                `json:"allow_unverified,omitempty"`
+	Uninstall       *bool                `json:"uninstall,omitempty"`
+	EnvEntries      []AcpHarnessEnvEntry `json:"env_entries,omitempty"`
+	ClearEnvKeys    []string             `json:"clear_env_keys,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityAcpHarness.
+func (CapabilityAcpHarness) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "acp_harness"}
+}
+
+// RequiredFields lists the keys a CapabilityAcpHarness must carry.
+func (CapabilityAcpHarness) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "harness_id"}
+}
+
+// CapabilityAcpHarnessSucceeded mirrors the CapabilityAcpHarnessSucceeded schema shape.
+type CapabilityAcpHarnessSucceeded struct {
+	ProtocolVersion string               `json:"protocol_version"`
+	CommandID       string               `json:"command_id"`
+	RunnerID        string               `json:"runner_id"`
+	TenantID        string               `json:"tenant_id"`
+	OwnerActorID    string               `json:"owner_actor_id"`
+	ConnectionEpoch uint64               `json:"connection_epoch"`
+	ExpiresAt       string               `json:"expires_at"`
+	Type            string               `json:"type"`
+	Kind            string               `json:"kind"`
+	Action          string               `json:"action"`
+	Outcome         string               `json:"outcome"`
+	Harness         AcpHarnessDiagnostic `json:"harness"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityAcpHarnessSucceeded.
+func (CapabilityAcpHarnessSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "acp_harness", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityAcpHarnessSucceeded must carry.
+func (CapabilityAcpHarnessSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome", "harness"}
+}
+
+// CapabilityAcpHarnessFailed mirrors the CapabilityAcpHarnessFailed schema shape.
+type CapabilityAcpHarnessFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Action          string           `json:"action"`
+	Error           AgentRunnerError `json:"error"`
+	Outcome         string           `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityAcpHarnessFailed.
+func (CapabilityAcpHarnessFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "acp_harness", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityAcpHarnessFailed must carry.
+func (CapabilityAcpHarnessFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
 }
 
 // Shape is a generated message shape.

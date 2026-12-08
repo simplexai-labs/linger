@@ -13,10 +13,6 @@ import {
 import { authenticationOperation } from "@/features/auth/authentication-operation";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  OAUTH_COMPLETE_PATH,
-  OAuthCompletePage,
-} from "@/features/apps/oauth-complete-page";
 import { authenticatedLoginDestination } from "@/features/auth/authentication-return-to";
 import { trySilentDesktopLocalSignIn } from "@/features/auth/desktop-local-account";
 import {
@@ -178,8 +174,11 @@ export function createAppRoutes(
       },
     },
     {
-      element: <OAuthCompletePage />,
-      path: OAUTH_COMPLETE_PATH,
+      lazy: async () => ({
+        Component: (await import("@/features/apps/oauth-complete-page"))
+          .OAuthCompletePage,
+      }),
+      path: "/oauth/composio-complete",
     },
     {
       ErrorBoundary: FullPageRouteErrorSurface,
@@ -674,39 +673,25 @@ function createWorkspaceRoute(): RouteObject {
 }
 
 function createLibraryRoute(): RouteObject {
+  const openLibraryRoot = ({
+    params,
+    request,
+  }: {
+    params: { tenantId?: string };
+    request: Request;
+  }): never => {
+    const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
+    throw redirect(`/t/${tenantId}/library${new URL(request.url).search}`);
+  };
   return {
     children: [
       {
         index: true,
         lazy: loadLibraryDocumentsPage,
       },
-      {
-        loader: ({ params, request }) => {
-          const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-          throw redirect(
-            `/t/${tenantId}/library${new URL(request.url).search}`,
-          );
-        },
-        path: "my-documents",
-      },
-      {
-        loader: ({ params, request }) => {
-          const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-          throw redirect(
-            `/t/${tenantId}/library${new URL(request.url).search}`,
-          );
-        },
-        path: "shared-with-me",
-      },
-      {
-        loader: ({ params, request }) => {
-          const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-          throw redirect(
-            `/t/${tenantId}/library${new URL(request.url).search}`,
-          );
-        },
-        path: "documents",
-      },
+      { loader: openLibraryRoot, path: "my-documents" },
+      { loader: openLibraryRoot, path: "shared-with-me" },
+      { loader: openLibraryRoot, path: "documents" },
       {
         ErrorBoundary: PanelRouteErrorSurface,
         lazy: loadWikiCollectionPage,
@@ -743,79 +728,69 @@ async function loadConnectedAppsPage() {
 
 /** Settings is a page in the Space shell; each section owns its address. */
 function createSettingsRoute(): RouteObject {
-  function openProfile({
-    params,
-    request,
-  }: {
-    params: { tenantId?: string };
-    request: Request;
-  }): never {
-    const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-    throw redirect(
-      `/t/${tenantId}/settings/account${new URL(request.url).search}`,
-    );
-  }
-
-  function openModels({
-    params,
-    request,
-  }: {
-    params: { tenantId?: string };
-    request: Request;
-  }): never {
-    const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-    throw redirect(
-      `/t/${tenantId}/settings/models${new URL(request.url).search}`,
-    );
-  }
+  const openSection =
+    (section: string) =>
+    ({
+      params,
+      request,
+    }: {
+      params: { tenantId?: string };
+      request: Request;
+    }): never => {
+      const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
+      throw redirect(
+        `/t/${tenantId}/settings/${section}${new URL(request.url).search}`,
+      );
+    };
+  const openProfile = openSection("account");
+  const openModels = openSection("models");
+  const section = <K extends string>(
+    path: string,
+    load: () => Promise<Record<K, NonNullable<RouteObject["Component"]>>>,
+    key: K,
+  ): RouteObject => ({
+    lazy: async () => ({ Component: (await load())[key] }),
+    path,
+  });
 
   return {
     children: [
       { index: true, loader: openProfile },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/settings/account-settings-page"))
-            .AccountSettingsPage,
-        }),
-        path: "account",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/local-computer/computers-page"))
-            .ComputersPage,
-        }),
-        path: "computers",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/local-models/local-models-page"))
-            .ModelsPage,
-        }),
-        path: "models",
-      },
-      {
-        lazy: async () => ({
-          Component: (await import("@/features/settings/phones-settings-page"))
-            .PhonesSettingsPage,
-        }),
-        path: "phones",
-      },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/voice-settings/voice-settings-page")
-          ).VoiceSettingsPage,
-        }),
-        path: "voice",
-      },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/settings/language-settings-page")
-          ).LanguageSettingsPage,
-        }),
-        path: "language",
-      },
+      section(
+        "account",
+        () => import("@/features/settings/account-settings-page"),
+        "AccountSettingsPage",
+      ),
+      section(
+        "computers",
+        () => import("@/features/local-computer/computers-page"),
+        "ComputersPage",
+      ),
+      section(
+        "models",
+        () => import("@/features/local-models/local-models-page"),
+        "ModelsPage",
+      ),
+      section(
+        "plugins",
+        () => import("@/features/plugins/plugins-page"),
+        "PluginsPage",
+      ),
+      section(
+        "phones",
+        () => import("@/features/settings/phones-settings-page"),
+        "PhonesSettingsPage",
+      ),
+      section(
+        "voice",
+        () => import("@/features/voice-settings/voice-settings-page"),
+        "VoiceSettingsPage",
+      ),
+      section(
+        "language",
+        () => import("@/features/settings/language-settings-page"),
+        "LanguageSettingsPage",
+      ),
       { loader: openModels, path: "local-models" },
       { loader: openProfile, path: "administration" },
       // Security merged into Account; old links land there.

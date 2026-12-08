@@ -2,6 +2,7 @@ import {
   AiChipIcon,
   LanguageSkillIcon,
   LaptopIcon,
+  Plug01Icon,
   SmartPhone01Icon,
   Mic01Icon,
   UserIcon,
@@ -47,6 +48,11 @@ export function SettingsLayout() {
             icon={<Icon icon={AiChipIcon} size={14} />}
             label={t(settingsMessages.models)}
             to="models"
+          />
+          <SettingsLink
+            icon={<Icon icon={Plug01Icon} size={14} />}
+            label={t(settingsMessages.plugins)}
+            to="plugins"
           />
           <SettingsLink
             icon={<Icon icon={SmartPhone01Icon} size={14} />}

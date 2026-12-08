@@ -10,6 +10,12 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  AcpPluginLogo,
+  hasAcpRuntimeCapability,
+  resolveAgentAcpHarness,
+  stripHarnessPrefixFromModelLabel,
+} from "@/features/local-computer/acp-harness-brand";
+import {
   appNames,
   runtimeStatusLabels,
 } from "@/features/local-computer/computer-readiness";
@@ -67,6 +73,7 @@ const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity",
+  acp: "ACP",
 };
 
 export function QuickCreateLocalAgentDialog({
@@ -80,6 +87,7 @@ export function QuickCreateLocalAgentDialog({
   const t = useT();
   const [computerId, setComputerId] = useState("");
   const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType>();
+  const [acpHarnessId, setAcpHarnessId] = useState("");
   const [modelId, setModelId] = useState("");
   const [effort, setEffort] = useState<TeamHubAgentReasoningEffort>();
   const [target, setTarget] = useState<LocalAgentTarget>();
@@ -138,8 +146,34 @@ export function QuickCreateLocalAgentDialog({
   );
   const selectedComputer = placement.computer;
   const selectedRuntime = placement.runtime;
-  const modelOptions = placement.models;
-  const selectedModel = placement.model;
+  const enabledAcpHarnesses = (selectedComputer?.acp_harnesses ?? []).filter(
+    (item) => item.enabled && hasAcpRuntimeCapability(item),
+  );
+  const activeAcpHarness =
+    selectedRuntime?.type === "acp"
+      ? (enabledAcpHarnesses.find((item) => item.id === acpHarnessId) ??
+        resolveAgentAcpHarness(selectedComputer, "acp", placement.model?.id) ??
+        enabledAcpHarnesses[0])
+      : undefined;
+  const effectiveSelectedRuntime =
+    selectedRuntime?.type === "acp" && activeAcpHarness
+      ? {
+          ...selectedRuntime,
+          status: activeAcpHarness.status,
+          message: activeAcpHarness.message ?? selectedRuntime.message,
+        }
+      : selectedRuntime;
+  const modelOptions =
+    selectedRuntime?.type === "acp" && activeAcpHarness
+      ? placement.models.filter((item) =>
+          item.id.startsWith(`${activeAcpHarness.id}/`),
+        )
+      : placement.models;
+  const selectedModel =
+    selectedRuntime?.type === "acp" && activeAcpHarness
+      ? (modelOptions.find((item) => item.id === placement.model?.id) ??
+        modelOptions[0])
+      : placement.model;
   const selectedEffort = placement.effort;
   const selectedComputerId = selectedComputer?.computer_id ?? "";
   const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
@@ -173,8 +207,8 @@ export function QuickCreateLocalAgentDialog({
     ? loginComputer?.runtimes.find(
         (runtime) => runtime.status === "authentication_required",
       )
-    : selectedRuntime?.status === "authentication_required"
-      ? selectedRuntime
+    : effectiveSelectedRuntime?.status === "authentication_required"
+      ? effectiveSelectedRuntime
       : undefined;
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
@@ -201,6 +235,7 @@ export function QuickCreateLocalAgentDialog({
   function selectComputer(value: string) {
     setComputerId(value);
     setRuntimeType(undefined);
+    setAcpHarnessId("");
     setModelId("");
     setEffort(undefined);
   }
@@ -211,6 +246,20 @@ export function QuickCreateLocalAgentDialog({
       className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
       onClick={onClose}
       to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(selectedComputerId)}`}
+    >
+      {text}
+    </Link>
+  );
+
+  const pluginsLink = (text: string) => (
+    <Link
+      className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
+      onClick={onClose}
+      to={
+        selectedComputerId
+          ? `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(selectedComputerId)}`
+          : `/t/${encodeURIComponent(tenantId)}/settings/plugins`
+      }
     >
       {text}
     </Link>
@@ -392,43 +441,104 @@ export function QuickCreateLocalAgentDialog({
                   disabled={!selectedComputer.runtimes.length}
                   label={t(createAgentMessages.runtime)}
                   onValueChange={(value) => {
+                    if (value.startsWith("acp:")) {
+                      const nextHarnessId = value.slice(4);
+                      const nextHarness = enabledAcpHarnesses.find(
+                        (item) => item.id === nextHarnessId,
+                      );
+                      setRuntimeType("acp");
+                      setAcpHarnessId(nextHarnessId);
+                      setModelId(nextHarness?.models[0]?.id ?? "");
+                      setEffort(undefined);
+                      return;
+                    }
                     setRuntimeType(value as TeamHubLocalRuntimeType);
+                    setAcpHarnessId("");
                     setModelId("");
                     setEffort(undefined);
                   }}
                   placeholder={t(createAgentMessages.noRuntimes)}
-                  value={selectedRuntime?.type ?? ""}
+                  value={
+                    selectedRuntime?.type === "acp" && activeAcpHarness
+                      ? `acp:${activeAcpHarness.id}`
+                      : (selectedRuntime?.type ?? "")
+                  }
                 >
-                  {selectedComputer.runtimes.map((runtime) => (
-                    <SelectItem
-                      key={runtime.type}
-                      triggerLabel={
+                  {selectedComputer.runtimes.flatMap((runtime) => {
+                    if (runtime.type === "acp") {
+                      if (enabledAcpHarnesses.length > 0) {
+                        return enabledAcpHarnesses.map((harness) => (
+                          <SelectItem
+                            key={`acp:${harness.id}`}
+                            triggerLabel={
+                              <ChoiceLabel
+                                leading={
+                                  <AcpPluginLogo iconSvg={harness.icon_svg} />
+                                }
+                                name={harness.name}
+                              />
+                            }
+                            value={`acp:${harness.id}`}
+                          >
+                            <ChoiceLabel
+                              leading={
+                                <AcpPluginLogo iconSvg={harness.icon_svg} />
+                              }
+                              name={harness.name}
+                              status={
+                                <>
+                                  <StatusDot
+                                    tone={
+                                      harness.status === "ready" ? "ok" : "warn"
+                                    }
+                                  />
+                                  {t(runtimeStatusLabels[harness.status])}
+                                </>
+                              }
+                            />
+                          </SelectItem>
+                        ));
+                      }
+                      if (
+                        runtime.status === "not_installed" &&
+                        selectedRuntime?.type !== "acp"
+                      ) {
+                        return [];
+                      }
+                    }
+                    return [
+                      <SelectItem
+                        key={runtime.type}
+                        triggerLabel={
+                          <ChoiceLabel
+                            leading={<RuntimeLogo type={runtime.type} />}
+                            name={localRuntimeLabels[runtime.type]}
+                          />
+                        }
+                        value={runtime.type}
+                      >
                         <ChoiceLabel
                           leading={<RuntimeLogo type={runtime.type} />}
                           name={localRuntimeLabels[runtime.type]}
+                          status={
+                            <>
+                              <StatusDot
+                                tone={
+                                  runtime.status === "ready" ? "ok" : "warn"
+                                }
+                              />
+                              {t(
+                                runtime.type === "pi" &&
+                                  runtime.status === "authentication_required"
+                                  ? piAuthRequiredStatusMessage(piModelsState)
+                                  : runtimeStatusLabels[runtime.status],
+                              )}
+                            </>
+                          }
                         />
-                      }
-                      value={runtime.type}
-                    >
-                      <ChoiceLabel
-                        leading={<RuntimeLogo type={runtime.type} />}
-                        name={localRuntimeLabels[runtime.type]}
-                        status={
-                          <>
-                            <StatusDot
-                              tone={runtime.status === "ready" ? "ok" : "warn"}
-                            />
-                            {t(
-                              runtime.type === "pi" &&
-                                runtime.status === "authentication_required"
-                                ? piAuthRequiredStatusMessage(piModelsState)
-                                : runtimeStatusLabels[runtime.status],
-                            )}
-                          </>
-                        }
-                      />
-                    </SelectItem>
-                  ))}
+                      </SelectItem>,
+                    ];
+                  })}
                 </SettingSelect>
                 <SettingSelect
                   aria-label={t(createAgentMessages.model)}
@@ -442,7 +552,13 @@ export function QuickCreateLocalAgentDialog({
                   value={selectedModel?.id ?? ""}
                 >
                   {modelOptions.map((model) => {
-                    const label = runtimeModelLabel(model, t);
+                    const rawLabel = runtimeModelLabel(model, t);
+                    const label = activeAcpHarness
+                      ? stripHarnessPrefixFromModelLabel(
+                          rawLabel,
+                          activeAcpHarness.name,
+                        )
+                      : rawLabel;
                     const localModel = localPiModels?.get(
                       normalizeLocalPiModel(model.id),
                     );
@@ -481,15 +597,15 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 {!selectedModel && !loginRuntime ? (
                   selectedComputer &&
-                  selectedRuntime?.status === "incompatible" ? (
+                  effectiveSelectedRuntime?.status === "incompatible" ? (
                     <LocalRuntimeUpdateGuidance
                       computerName={selectedComputer.display_name}
-                      diagnosticMessage={selectedRuntime.message}
+                      diagnosticMessage={effectiveSelectedRuntime.message}
                       platform={selectedComputer.platform}
-                      runtimeType={selectedRuntime.type}
+                      runtimeType={effectiveSelectedRuntime.type}
                     />
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "unknown" ? (
+                    effectiveSelectedRuntime?.status === "unknown" ? (
                     <div
                       className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground"
                       role="status"
@@ -497,29 +613,37 @@ export function QuickCreateLocalAgentDialog({
                       <Spinner size={14} />
                       <span>
                         {t(computerSetupMessages.checkingRuntimeBody, {
-                          app: appNames[selectedRuntime.type],
+                          app:
+                            effectiveSelectedRuntime.type === "acp" &&
+                            activeAcpHarness
+                              ? activeAcpHarness.name
+                              : appNames[effectiveSelectedRuntime.type],
                           computer: selectedComputer.display_name,
                         })}
                       </span>
                     </div>
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "error" ? (
+                    effectiveSelectedRuntime?.status === "error" ? (
                     <div
                       className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-xs text-app-body"
                       role="alert"
                     >
                       <p className="font-medium text-foreground">
                         {t(computerSetupMessages.runtimeCheckFailedTitle, {
-                          app: appNames[selectedRuntime.type],
+                          app:
+                            effectiveSelectedRuntime.type === "acp" &&
+                            activeAcpHarness
+                              ? activeAcpHarness.name
+                              : appNames[effectiveSelectedRuntime.type],
                         })}
                       </p>
-                      {selectedRuntime.message ? (
+                      {effectiveSelectedRuntime.message ? (
                         <p className="mt-1 font-mono text-muted-foreground">
-                          {selectedRuntime.message}
+                          {effectiveSelectedRuntime.message}
                         </p>
                       ) : null}
                     </div>
-                  ) : selectedRuntime?.type === "pi" ? (
+                  ) : effectiveSelectedRuntime?.type === "pi" ? (
                     <p className="text-xs text-muted-foreground" role="status">
                       <RichMessage
                         message={createAgentMessages.downloadModel}
@@ -527,12 +651,14 @@ export function QuickCreateLocalAgentDialog({
                       />
                     </p>
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "not_installed" ? (
+                    effectiveSelectedRuntime?.status === "not_installed" ? (
                     <div role="status">
                       <LocalRuntimeInstallGuidance
+                        acpAppName={activeAcpHarness?.name}
+                        acpInstallCommand={activeAcpHarness?.install_hint}
                         computerName={selectedComputer.display_name}
                         platform={selectedComputer.platform}
-                        runtimeTypes={[selectedRuntime.type]}
+                        runtimeTypes={[effectiveSelectedRuntime.type]}
                       />
                     </div>
                   ) : (
@@ -557,8 +683,14 @@ export function QuickCreateLocalAgentDialog({
           ) : (
             <div className="text-xs text-app-muted" role="status">
               <LocalRuntimeAuthenticationGuidance
+                appName={
+                  loginRuntime.type === "acp"
+                    ? activeAcpHarness?.name
+                    : undefined
+                }
                 computer={loginComputer}
                 computerName={loginComputer.display_name}
+                pluginsLink={pluginsLink}
                 runtimeType={loginRuntime.type}
               />
             </div>

@@ -412,6 +412,7 @@ func (e AgentRuntimeLocalComputerPlatform) Valid() bool {
 
 // Defines values for AgentRuntimeLocalComputerRuntimes.
 const (
+	AgentRuntimeLocalComputerRuntimesAcp         AgentRuntimeLocalComputerRuntimes = "acp"
 	AgentRuntimeLocalComputerRuntimesAntigravity AgentRuntimeLocalComputerRuntimes = "antigravity"
 	AgentRuntimeLocalComputerRuntimesClaude      AgentRuntimeLocalComputerRuntimes = "claude"
 	AgentRuntimeLocalComputerRuntimesCodex       AgentRuntimeLocalComputerRuntimes = "codex"
@@ -421,6 +422,8 @@ const (
 // Valid indicates whether the value is a known member of the AgentRuntimeLocalComputerRuntimes enum.
 func (e AgentRuntimeLocalComputerRuntimes) Valid() bool {
 	switch e {
+	case AgentRuntimeLocalComputerRuntimesAcp:
+		return true
 	case AgentRuntimeLocalComputerRuntimesAntigravity:
 		return true
 	case AgentRuntimeLocalComputerRuntimesClaude:
@@ -694,6 +697,7 @@ func (e ConnectAgentRuntimeLocalComputerRequestPlatform) Valid() bool {
 
 // Defines values for ConnectAgentRuntimeLocalComputerRequestRuntimes.
 const (
+	ConnectAgentRuntimeLocalComputerRequestRuntimesAcp         ConnectAgentRuntimeLocalComputerRequestRuntimes = "acp"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesAntigravity ConnectAgentRuntimeLocalComputerRequestRuntimes = "antigravity"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesClaude      ConnectAgentRuntimeLocalComputerRequestRuntimes = "claude"
 	ConnectAgentRuntimeLocalComputerRequestRuntimesCodex       ConnectAgentRuntimeLocalComputerRequestRuntimes = "codex"
@@ -703,6 +707,8 @@ const (
 // Valid indicates whether the value is a known member of the ConnectAgentRuntimeLocalComputerRequestRuntimes enum.
 func (e ConnectAgentRuntimeLocalComputerRequestRuntimes) Valid() bool {
 	switch e {
+	case ConnectAgentRuntimeLocalComputerRequestRuntimesAcp:
+		return true
 	case ConnectAgentRuntimeLocalComputerRequestRuntimesAntigravity:
 		return true
 	case ConnectAgentRuntimeLocalComputerRequestRuntimesClaude:
@@ -1603,6 +1609,7 @@ func (e LocalModelsUnavailableCode) Valid() bool {
 
 // Defines values for LocalRuntimeType.
 const (
+	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
 	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
 	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
 	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
@@ -1612,6 +1619,8 @@ const (
 // Valid indicates whether the value is a known member of the LocalRuntimeType enum.
 func (e LocalRuntimeType) Valid() bool {
 	switch e {
+	case LocalRuntimeTypeAcp:
+		return true
 	case LocalRuntimeTypeAntigravity:
 		return true
 	case LocalRuntimeTypeClaude:
@@ -2113,6 +2122,7 @@ func (e RuntimeHumanInteractionCreatedStatus) Valid() bool {
 
 // Defines values for RuntimePermissionActionRuntime.
 const (
+	RuntimePermissionActionRuntimeAcp         RuntimePermissionActionRuntime = "acp"
 	RuntimePermissionActionRuntimeAntigravity RuntimePermissionActionRuntime = "antigravity"
 	RuntimePermissionActionRuntimeClaude      RuntimePermissionActionRuntime = "claude"
 	RuntimePermissionActionRuntimeCodex       RuntimePermissionActionRuntime = "codex"
@@ -2122,6 +2132,8 @@ const (
 // Valid indicates whether the value is a known member of the RuntimePermissionActionRuntime enum.
 func (e RuntimePermissionActionRuntime) Valid() bool {
 	switch e {
+	case RuntimePermissionActionRuntimeAcp:
+		return true
 	case RuntimePermissionActionRuntimeAntigravity:
 		return true
 	case RuntimePermissionActionRuntimeClaude:
@@ -2506,6 +2518,7 @@ func (e TaskWorkerTransitionRequestTransition) Valid() bool {
 
 // Defines values for TouchAgentRuntimeLocalComputerRequestRuntimes.
 const (
+	TouchAgentRuntimeLocalComputerRequestRuntimesAcp         TouchAgentRuntimeLocalComputerRequestRuntimes = "acp"
 	TouchAgentRuntimeLocalComputerRequestRuntimesAntigravity TouchAgentRuntimeLocalComputerRequestRuntimes = "antigravity"
 	TouchAgentRuntimeLocalComputerRequestRuntimesClaude      TouchAgentRuntimeLocalComputerRequestRuntimes = "claude"
 	TouchAgentRuntimeLocalComputerRequestRuntimesCodex       TouchAgentRuntimeLocalComputerRequestRuntimes = "codex"
@@ -2515,6 +2528,8 @@ const (
 // Valid indicates whether the value is a known member of the TouchAgentRuntimeLocalComputerRequestRuntimes enum.
 func (e TouchAgentRuntimeLocalComputerRequestRuntimes) Valid() bool {
 	switch e {
+	case TouchAgentRuntimeLocalComputerRequestRuntimesAcp:
+		return true
 	case TouchAgentRuntimeLocalComputerRequestRuntimesAntigravity:
 		return true
 	case TouchAgentRuntimeLocalComputerRequestRuntimesClaude:

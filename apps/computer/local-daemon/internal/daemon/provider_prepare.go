@@ -161,8 +161,8 @@ func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream
 // pre-started CLI (Claude, Pi, Antigravity). It never submits a turn and never
 // fails a real start.
 func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Command, request providerPrepareRequest) (outcome, reason string) {
-	if command.RuntimeType != "codex" && command.RuntimeType != "claude" && command.RuntimeType != "pi" && command.RuntimeType != "antigravity" {
-		return "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, and Antigravity"
+	if command.RuntimeType != "codex" && command.RuntimeType != "claude" && command.RuntimeType != "pi" && command.RuntimeType != "antigravity" && command.RuntimeType != "acp" {
+		return "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, Antigravity, and ACP"
 	}
 	start := map[string]any{
 		"kind": "run.start", "runtime": request.Runtime,
@@ -188,7 +188,7 @@ func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Co
 	spec = bindOperationSpec(command, spec)
 	// A Claude or Pi pre-start may create its session. Codex and Antigravity
 	// also prepare blank rooms that have no retained session yet.
-	resumable := command.RuntimeType == "codex" || command.RuntimeType == "antigravity" || spec.ResumeSessionID != "" || spec.CreateProviderSessionID != ""
+	resumable := command.RuntimeType == "codex" || command.RuntimeType == "antigravity" || command.RuntimeType == "acp" || spec.ResumeSessionID != "" || spec.CreateProviderSessionID != ""
 	if spec.Provider != command.RuntimeType || spec.OperationKind != "run.start" || !resumable {
 		return "not_eligible", "Provider session is not resumable for provider preparation"
 	}

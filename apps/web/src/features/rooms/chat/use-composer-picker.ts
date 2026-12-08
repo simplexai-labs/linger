@@ -25,6 +25,7 @@ export type AtPickerItem =
   | { document: MessageDocumentOption; kind: "document" };
 
 export interface ComposerPickerInput {
+  defaultSkillAgent?: TeamHubActorRef;
   documentMentionsEnabled: boolean;
   draft: ComposerDraft;
   mentionOptions: TeamHubActorRef[];
@@ -34,6 +35,7 @@ export interface ComposerPickerInput {
 
 /** The `@` mention picker and the `/` Skill picker opened from the caret. */
 export function useComposerPicker({
+  defaultSkillAgent,
   documentMentionsEnabled,
   draft: { documentOptions, selectedMentionsRef },
   mentionOptions,
@@ -98,7 +100,12 @@ export function useComposerPicker({
     applyMentionQuery(nextMentionQuery);
     const nextSkillQuery = nextMentionQuery
       ? null
-      : findMessageSkillQuery(nextBody, cursor, selectedMentionsRef.current);
+      : findMessageSkillQuery(
+          nextBody,
+          cursor,
+          selectedMentionsRef.current,
+          defaultSkillAgent,
+        );
     setSkillQuery(
       nextSkillQuery &&
         skillOptions.some((skill) => skill.agent.id === nextSkillQuery.agent.id)

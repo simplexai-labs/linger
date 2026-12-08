@@ -1,7 +1,11 @@
 import { type Context, Hono } from "hono";
 import * as AgentManagementRoutes from "@linger/wire-contracts/node-services-internal/server";
-import type { ByokConfigInput } from "@linger/wire-contracts/runner-gateway/types";
+import type {
+  AcpHarnessEnvEntry,
+  ByokConfigInput,
+} from "@linger/wire-contracts/runner-gateway/types";
 import {
+  LocalAcpHarnessError,
   LocalComputerBusyError,
   LocalComputerHasAgentsError,
   LocalComputerCapabilityError,
@@ -109,6 +113,9 @@ export interface LocalComputerRouteHandlers {
     context: Context,
   ): Promise<Response> | Response;
   redetectLocalComputerDownloadSource(
+    context: Context,
+  ): Promise<Response> | Response;
+  configureLocalComputerAcpHarness(
     context: Context,
   ): Promise<Response> | Response;
 }
@@ -757,7 +764,241 @@ export const createLocalComputerRouteHandlers = (options: {
   },
   redetectLocalComputerDownloadSource: (context) =>
     readDownloadSource(options, context, "redetect"),
+  configureLocalComputerAcpHarness: async (context) => {
+    const management = requireAcpHarnessManagement(
+      options.localComputerManagement,
+    );
+    const harnessId = options.pathId(context, "harnessId");
+    if (!ACP_HARNESS_ID_PATTERN.test(harnessId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "ACP_HARNESS_INVALID_CONFIG",
+        "ACP harness id is invalid",
+      );
+    }
+    const body = parseAcpHarnessConfigureBody(
+      await options.readJsonBody(context),
+    );
+    try {
+      const harness = await management.configureAcpHarness({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        harnessId,
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.allowUnverified !== undefined
+          ? { allowUnverified: body.allowUnverified }
+          : {}),
+        ...(body.uninstall ? { uninstall: true } : {}),
+        ...(body.envEntries ? { envEntries: body.envEntries } : {}),
+        ...(body.clearEnvKeys ? { clearEnvKeys: body.clearEnvKeys } : {}),
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, projectAcpHarnessDiagnostic(harness));
+    } catch (error) {
+      throw acpHarnessRequestError(error);
+    }
+  },
 });
+
+const projectAcpHarnessDiagnostic = (
+  harness: import("@linger/wire-contracts/runner-gateway/types").AcpHarnessDiagnostic,
+) => ({
+  id: harness.id,
+  name: harness.name,
+  ...(harness.plugin_version ? { plugin_version: harness.plugin_version } : {}),
+  ...(harness.icon_svg ? { icon_svg: harness.icon_svg } : {}),
+  ...(harness.description ? { description: harness.description } : {}),
+  source: harness.source,
+  enabled: harness.enabled,
+  installed: harness.installed,
+  ...(harness.uninstalled ? { uninstalled: true } : {}),
+  ...(harness.allow_unverified !== undefined
+    ? { allow_unverified: harness.allow_unverified }
+    : {}),
+  status: harness.status,
+  ...(harness.version ? { version: harness.version } : {}),
+  ...(harness.error?.code ? { error_code: harness.error.code } : {}),
+  ...(harness.error?.message ? { message: harness.error.message } : {}),
+  allowed_env: harness.allowed_env,
+  configured_env_keys: harness.configured_env_keys,
+  models: harness.models.map((model) => ({
+    id: model.id,
+    label: model.label,
+    ...(model.allowed_reasoning_effort.length > 0
+      ? { allowed_reasoning_effort: model.allowed_reasoning_effort }
+      : {}),
+    ...(model.default_reasoning_effort
+      ? { default_reasoning_effort: model.default_reasoning_effort }
+      : {}),
+    ...(model.is_default ? { is_default: true } : {}),
+  })),
+  ...(harness.capabilities && harness.capabilities.length > 0
+    ? { capabilities: harness.capabilities }
+    : {}),
+  ...(harness.skills && harness.skills.length > 0
+    ? { skills: harness.skills }
+    : {}),
+  ...(harness.connectors && harness.connectors.length > 0
+    ? { connectors: harness.connectors }
+    : {}),
+  ...(harness.install_hint ? { install_hint: harness.install_hint } : {}),
+  ...(harness.docs_url ? { docs_url: harness.docs_url } : {}),
+});
+
+const ACP_HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const ACP_HARNESS_ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
+const requireAcpHarnessManagement = (
+  management: LocalComputerManagement | undefined,
+): LocalComputerManagement &
+  Required<Pick<LocalComputerManagement, "configureAcpHarness">> => {
+  const available = requireLocalComputerManagement(management);
+  if (!available.configureAcpHarness) {
+    throw new LocalComputerHttpError(
+      503,
+      "ACP_HARNESS_UNAVAILABLE",
+      "External ACP harness management is unavailable",
+    );
+  }
+  return available as LocalComputerManagement &
+    Required<Pick<LocalComputerManagement, "configureAcpHarness">>;
+};
+
+// Never echo or serialize the request body in an error; it carries secret keys.
+const parseAcpHarnessConfigureBody = (
+  value: unknown,
+): {
+  readonly enabled?: boolean;
+  readonly allowUnverified?: boolean;
+  readonly uninstall?: boolean;
+  readonly envEntries?: readonly AcpHarnessEnvEntry[];
+  readonly clearEnvKeys?: readonly string[];
+} => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "enabled",
+          "allow_unverified",
+          "uninstall",
+          "env",
+          "clear_env_keys",
+        ].includes(key),
+    ) ||
+    (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
+    (value.allow_unverified !== undefined &&
+      typeof value.allow_unverified !== "boolean") ||
+    (value.uninstall !== undefined && typeof value.uninstall !== "boolean")
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "ACP_HARNESS_INVALID_CONFIG",
+      "ACP harness configuration request is invalid",
+    );
+  }
+  let envEntries: AcpHarnessEnvEntry[] | undefined;
+  if (value.env !== undefined) {
+    if (!isRecord(value.env) || Object.keys(value.env).length > 16) {
+      throw new LocalComputerHttpError(
+        400,
+        "ACP_HARNESS_INVALID_CONFIG",
+        "ACP harness env map is invalid",
+      );
+    }
+    envEntries = [];
+    for (const [key, rawVal] of Object.entries(value.env)) {
+      if (
+        !ACP_HARNESS_ENV_KEY_PATTERN.test(key) ||
+        typeof rawVal !== "string" ||
+        rawVal.length > 4096
+      ) {
+        throw new LocalComputerHttpError(
+          400,
+          "ACP_HARNESS_INVALID_CONFIG",
+          "ACP harness env entry is invalid",
+        );
+      }
+      envEntries.push({ key, value: rawVal });
+    }
+  }
+  let clearEnvKeys: string[] | undefined;
+  if (value.clear_env_keys !== undefined) {
+    if (
+      !Array.isArray(value.clear_env_keys) ||
+      value.clear_env_keys.length > 16 ||
+      value.clear_env_keys.some(
+        (key) =>
+          typeof key !== "string" || !ACP_HARNESS_ENV_KEY_PATTERN.test(key),
+      )
+    ) {
+      throw new LocalComputerHttpError(
+        400,
+        "ACP_HARNESS_INVALID_CONFIG",
+        "ACP harness clear_env_keys list is invalid",
+      );
+    }
+    clearEnvKeys = [...value.clear_env_keys];
+  }
+  return {
+    ...(value.enabled !== undefined ? { enabled: value.enabled } : {}),
+    ...(value.allow_unverified !== undefined
+      ? { allowUnverified: value.allow_unverified }
+      : {}),
+    ...(value.uninstall ? { uninstall: true } : {}),
+    ...(envEntries ? { envEntries } : {}),
+    ...(clearEnvKeys ? { clearEnvKeys } : {}),
+  };
+};
+
+const acpHarnessRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "ACP_HARNESS_UNAVAILABLE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalAcpHarnessError) {
+    if (
+      error.code === "ACP_HARNESS_TIMEOUT" ||
+      error.code === "ACP_HARNESS_EXPIRED"
+    ) {
+      return new LocalComputerHttpError(503, error.code, error.message);
+    }
+    if (error.code === "ACP_HARNESS_NOT_FOUND") {
+      return new LocalComputerHttpError(404, error.code, error.message);
+    }
+    if (error.code === "ACP_HARNESS_INVALID_CONFIG") {
+      return new LocalComputerHttpError(400, error.code, error.message);
+    }
+    if (
+      error.code === "ACP_HARNESS_UNAVAILABLE" ||
+      error.code === "RUNTIME_NOT_ENABLED"
+    ) {
+      return new LocalComputerHttpError(409, error.code, error.message);
+    }
+    return new LocalComputerHttpError(502, error.code, error.message);
+  }
+  return error instanceof Error
+    ? error
+    : new Error("ACP harness configuration failed");
+};
 
 const requireModelSourceManagement = (
   management: LocalComputerManagement | undefined,
@@ -1092,6 +1333,19 @@ export function registerLocalComputerModelSourceRoutes(
   app.all(testPath, (context) => methodNotAllowed(context, "POST"));
   app.post(modelsPath, handlers.listLocalComputerByokModels);
   app.all(modelsPath, (context) => methodNotAllowed(context, "POST"));
+}
+
+export function registerLocalComputerAcpHarnessRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    "configureLocalComputerAcpHarness"
+  >,
+): void {
+  const harnessPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/acp-harnesses/:harnessId";
+  app.post(harnessPath, handlers.configureLocalComputerAcpHarness);
+  app.all(harnessPath, (context) => methodNotAllowed(context, "POST"));
 }
 
 const computerPermissions = async (

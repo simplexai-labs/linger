@@ -23,6 +23,7 @@ export const TEAMHUB_MESSAGE_MAX_LENGTH = 50_000;
 export interface ComposerDraftInput {
   agentOptionsReady?: boolean;
   catalogDocumentOptions: MessageDocumentOption[];
+  defaultSkillAgent?: TeamHubActorRef;
   documentOptionsReady?: boolean;
   initialDocumentContexts: RoomComposerDocumentContext[];
   initialDocumentReferences: RoomComposerDocumentReference[];
@@ -42,6 +43,7 @@ export interface ComposerDraftInput {
 export function useComposerDraft({
   agentOptionsReady,
   catalogDocumentOptions,
+  defaultSkillAgent,
   documentOptionsReady,
   initialDocumentContexts,
   initialDocumentReferences,
@@ -88,6 +90,7 @@ export function useComposerDraft({
       initialValue,
       initialSkillReferences,
       selectedMentionsRef.current,
+      defaultSkillAgent,
     ),
   );
   const highlightContentRef = useRef<HTMLDivElement>(null);
@@ -133,6 +136,7 @@ export function useComposerDraft({
     return resolveAvailableComposerReferences({
       body: nextBody,
       agentOptionsReady,
+      defaultSkillAgent,
       documentOptions: nextDocumentOptions,
       documentOptionsReady,
       documentReferences: selectedDocumentsRef.current,
@@ -221,6 +225,7 @@ function useLazyRef<T>(initialize: () => T) {
 function resolveAvailableComposerReferences({
   agentOptionsReady,
   body,
+  defaultSkillAgent,
   documentOptions,
   documentOptionsReady,
   documentReferences,
@@ -231,6 +236,7 @@ function resolveAvailableComposerReferences({
 }: {
   agentOptionsReady?: boolean;
   body: string;
+  defaultSkillAgent?: TeamHubActorRef;
   documentOptions: MessageDocumentOption[];
   documentOptionsReady?: boolean;
   documentReferences: RoomComposerDocumentReference[];
@@ -266,6 +272,7 @@ function resolveAvailableComposerReferences({
     body,
     skillReferences,
     availableMentions,
+    defaultSkillAgent,
   );
   const availableSkills = activeSkills.filter((reference) => {
     const current = skillOptions.some(

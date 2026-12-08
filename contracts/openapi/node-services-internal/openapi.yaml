@@ -547,6 +547,42 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/acp-harnesses/{harnessId}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "../components/acp-harness.yaml#/components/parameters/AcpHarnessId"
+    post:
+      summary: Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 harness on an owned Local Computer
+      operationId: configureLocalComputerAcpHarness
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/acp-harness.yaml#/components/schemas/AcpHarnessConfigureRequest
+      responses:
+        "200":
+          description: Updated redacted ACP harness status and probed catalog without secret values.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/acp-harness.yaml#/components/schemas/LocalComputerAcpHarness
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: "#/components/parameters/TenantId"

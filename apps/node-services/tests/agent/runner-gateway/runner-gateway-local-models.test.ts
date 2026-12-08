@@ -239,6 +239,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -278,6 +279,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -316,6 +318,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -354,6 +357,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -391,6 +395,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -428,6 +433,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -465,6 +471,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -501,6 +508,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -536,6 +544,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -571,6 +580,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -605,6 +615,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -639,6 +650,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -672,6 +684,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     [
@@ -705,6 +718,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "acp_harnesses",
       ],
     ],
     ["0.51.0", undefined],

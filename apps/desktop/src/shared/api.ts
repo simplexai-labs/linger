@@ -65,6 +65,18 @@ export type LocalModelsStorageActionResult =
       readonly message?: string;
     };
 
+export type DesktopPluginImportResult =
+  | {
+      readonly ok: true;
+      readonly harnessId: string;
+      readonly name: string;
+    }
+  | {
+      readonly ok: false;
+      readonly canceled?: boolean;
+      readonly message?: string;
+    };
+
 export type DesktopPermissionId =
   | "screen_recording"
   | "accessibility"
@@ -353,6 +365,12 @@ export interface LingerDesktopApi {
   readonly piRuntime?: {
     prewarm(reason: "byok" | "local" | "pi"): Promise<void>;
   };
+  // Native local plugin `.zip` importer: opens a file picker in the main
+  // process, validates the manifest, and writes owner-only (`0600`) metadata
+  // under `~/.linger/harnesses/<id>/manifest.json`.
+  readonly plugins?: {
+    importZip(): Promise<DesktopPluginImportResult>;
+  };
 }
 
 // Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
@@ -396,6 +414,7 @@ export const IPC = {
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
   piRuntimePrewarm: "pi-runtime.prewarm",
+  pluginImportZip: "plugin.import-zip",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localAccountSyncEmail: "local-account.sync-email",

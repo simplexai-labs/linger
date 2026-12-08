@@ -54,8 +54,12 @@ type OperationSpec struct {
 	ExecutablePath       string
 	WorkingDirectory     string
 	Model                string
+	RequestedModel       string
 	DefaultModel         string
 	LocalEngine          string
+	HarnessID            string
+	HarnessName          string
+	HarnessArgs          []string
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -231,8 +235,8 @@ type SteerError struct {
 // when the Run adopts the process, so a prepare carries none. A compatible
 // resident is left parked as it is.
 func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Result, error) {
-	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
-		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, and Antigravity")
+	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
+		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, Antigravity, and ACP")
 	}
 	spec.OperationKind = operationProviderPrepareKind
 	spec.Prompt = ""
@@ -568,6 +572,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		PiConfigDigest:      piConfigDigest,
 		ResidentSkillDigest: residentSkillDigest,
 		LocalEngine:         spec.LocalEngine,
+		HarnessID:           spec.HarnessID,
+		HarnessName:         spec.HarnessName,
+		HarnessArgs:         slices.Clone(spec.HarnessArgs),
 	})
 	if err != nil {
 		if runtimeHome != nil {
@@ -716,7 +723,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		execution.mu.Unlock()
 		close(execution.ready)
 		var executionFailure string
-		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
+		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
 			payload, marshalErr := json.Marshal(map[string]any{
 				"type": "run.started", "turn_id": stableEventID("turn", spec.TaskID),
 			})

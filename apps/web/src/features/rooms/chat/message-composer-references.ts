@@ -25,6 +25,11 @@ export function parseInternalDocumentLink(value: string, origin: string) {
 export interface MessageSkillOption {
   agent: TeamHubActorRef;
   description?: string;
+  /**
+   * Set for Local Computer plugin skills that execute directly on the Computer
+   * without a cloud TeamHub database `agent_skill_registrations` row.
+   */
+  localOnly?: boolean;
   manifestVersion: string;
   name: string;
   skillId: string;
@@ -66,6 +71,7 @@ export function findMessageSkillQuery(
   body: string,
   cursor: number,
   mentions: TeamHubActorRef[],
+  defaultAgent?: TeamHubActorRef,
 ): MessageSkillQuery | null {
   const boundedCursor = Math.max(0, Math.min(cursor, body.length));
   const beforeCursor = body.slice(0, boundedCursor);
@@ -75,7 +81,9 @@ export function findMessageSkillQuery(
   if (!match || !startsMentionToken(beforeCursor, match.index!)) return null;
   const query = match[1] ?? "";
   const start = match.index!;
-  const agent = findNearestMentionedAgent(body.slice(0, start), mentions);
+  const agent =
+    findNearestMentionedAgent(body.slice(0, start), mentions) ??
+    (defaultAgent?.kind === "agent" ? defaultAgent : null);
   if (!agent) return null;
   return {
     agent,
@@ -137,6 +145,7 @@ export function activeSkillReferences(
   body: string,
   references: TeamHubMessageSkillReference[],
   mentions: TeamHubActorRef[],
+  defaultAgent?: TeamHubActorRef,
 ) {
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
@@ -151,7 +160,8 @@ export function activeSkillReferences(
   );
   const activeReferences: TeamHubMessageSkillReference[] = [];
   const seen = new Set<string>();
-  let activeAgentId: string | null = null;
+  let activeAgentId: string | null =
+    defaultAgent?.kind === "agent" ? defaultAgent.id : null;
   const tokens = new Set([
     ...actorsByToken.keys(),
     ...references.map((reference) => reference.token),
@@ -191,7 +201,10 @@ function activeTokenReferences<T extends { token: string }>(
   return ordered;
 }
 
-function findNearestMentionedAgent(body: string, mentions: TeamHubActorRef[]) {
+export function findNearestMentionedAgent(
+  body: string,
+  mentions: TeamHubActorRef[],
+) {
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
       teamHubMentionTokenAliases(actor).map((token) => [token, actor] as const),

@@ -29,6 +29,8 @@ import type {
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
 import type {
+  AcpHarnessDiagnostic,
+  AcpHarnessEnvEntry,
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -39,7 +41,68 @@ import type {
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
-export type LocalRuntimeType = "claude" | "codex" | "pi" | "antigravity";
+export type LocalRuntimeType =
+  | "claude"
+  | "codex"
+  | "pi"
+  | "antigravity"
+  | "acp";
+
+export const ALL_LOCAL_RUNTIME_TYPES: readonly LocalRuntimeType[] = [
+  "claude",
+  "codex",
+  "pi",
+  "antigravity",
+  "acp",
+];
+
+export interface LocalRuntimeTraits {
+  readonly sessionIdentityMode: "server_assigned" | "client_assigned";
+  readonly supportsIdleCompaction: boolean;
+  readonly supportsModelInvoke: boolean;
+  readonly supportsDetachedHistory: boolean;
+  readonly supportsTurnSteering: boolean;
+}
+
+export const LOCAL_RUNTIME_TRAITS: Readonly<
+  Record<LocalRuntimeType, LocalRuntimeTraits>
+> = {
+  codex: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: true,
+  },
+  claude: {
+    sessionIdentityMode: "client_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: false,
+  },
+  pi: {
+    sessionIdentityMode: "client_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: false,
+  },
+  antigravity: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: true,
+  },
+  acp: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: false,
+    supportsModelInvoke: false,
+    supportsDetachedHistory: false,
+    supportsTurnSteering: false,
+  },
+};
 
 export const isSupportedLocalRuntimeType = (
   value: unknown,
@@ -47,7 +110,8 @@ export const isSupportedLocalRuntimeType = (
   value === "codex" ||
   value === "claude" ||
   value === "pi" ||
-  value === "antigravity";
+  value === "antigravity" ||
+  value === "acp";
 // A Computer below this release is refused with `upgrade_required` and the
 // user reruns the installer.
 export const MINIMUM_COMPUTER_VERSION = "0.22.0";
@@ -173,6 +237,10 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
 
+// The first release that understands `acp_harnesses` and decodes
+// `execute:acp_harness` on the Runner Gateway.
+export const FIRST_ACP_HARNESS_COMPUTER_VERSION = "0.78.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -250,6 +318,13 @@ export const DEFAULT_LOCAL_RUNTIME_MODELS: LocalRuntimeModelCatalog = {
       allowedReasoningEffort: [],
     },
   ],
+  acp: [
+    {
+      id: "acp-default",
+      label: "ACP default",
+      allowedReasoningEffort: [],
+    },
+  ],
 };
 
 export interface LocalPlacementRequirement {
@@ -320,6 +395,10 @@ export interface LocalComputerManagement {
   downloadSource?(
     command: LocalDownloadSourceCommand,
   ): Promise<LocalDownloadSourceState>;
+
+  configureAcpHarness?(
+    command: LocalAcpHarnessConfigureCommand,
+  ): Promise<AcpHarnessDiagnostic>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
@@ -641,6 +720,31 @@ export class LocalDownloadSourceError extends Error {
   }
 }
 
+export interface LocalAcpHarnessConfigureCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly harnessId: string;
+  readonly enabled?: boolean;
+  readonly allowUnverified?: boolean;
+  readonly uninstall?: boolean;
+  readonly envEntries?: readonly AcpHarnessEnvEntry[];
+  readonly clearEnvKeys?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
+/** The Computer rejected an ACP harness configuration command or did not answer. */
+export class LocalAcpHarnessError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalAcpHarnessError";
+  }
+}
+
 export class LocalComputerHasAgentsError extends Error {
   readonly code = "local_computer_has_agents";
 
@@ -831,7 +935,7 @@ export const runtimeModelCatalogForComputer = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of ALL_LOCAL_RUNTIME_TYPES) {
     const diagnostic = hello.runtime_diagnostics.find(
       ({ type }) => type === runtimeType,
     );
@@ -909,7 +1013,7 @@ export const validateRuntimeModelCatalog = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of ALL_LOCAL_RUNTIME_TYPES) {
     const models = catalog[runtimeType];
     const ids = new Set<string>();
     if (!Array.isArray(models) || models.length > 100) {

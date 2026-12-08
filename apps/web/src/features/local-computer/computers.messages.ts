@@ -119,6 +119,7 @@ export const computersMessages = defineMessages("computers", {
   descriptionCodex: "OpenAI's coding agent",
   descriptionPi: "Open-source coding agent",
   descriptionAntigravity: "Google's coding agent",
+  descriptionAcp: "External ACP 1.0 CLI harnesses",
   statusSignInRequired: "Sign-in required",
   statusCouldNotCheck: "Could not check",
   statusChecking: "Checking",
@@ -307,4 +308,48 @@ export const computersMessages = defineMessages("computers", {
   startPairingAgain: "Try again",
   fileAccessHint:
     'To upload local files, enable "Allow access to file URLs" in the Linger extension settings.',
+
+  // External ACP 1.0 CLI harnesses configured on one Computer.
+  acpHarnesses: "External ACP harnesses",
+  acpHarnessesHint: "Standard ACP 1.0 CLIs installed on this computer.",
+  acpSourceLocal: "Local",
+  acpDisabled: "Disabled",
+  acpApiKeyRequired: "API key required",
+  acpReadyModels: {
+    one: "Ready · {count} model",
+    other: "Ready · {count} models",
+  },
+  acpConfigure: "Configure",
+  acpSetApiKey: "Set API key",
+  acpOwnerOnly: "Owner only",
+  acpDialogTitle: "Configure {harness}",
+  acpEnableLabel: "Enable on {computer}",
+  acpEnableHint:
+    "Secrets stay on this computer and are never stored on the server.",
+  acpInstallTitle: "Install on {computer}",
+  acpInstallHint: "Run in Terminal on {computer}, then save to check again.",
+  acpGetKeyLink: "Get a key ↗",
+  acpSavedBadge: "Saved",
+  acpReplaceKey: "Replace",
+  acpKeepSavedKey: "Keep saved",
+  acpClearKey: "Clear",
+  acpWillClearHint: "Will be removed from {computer} when saved.",
+  acpShowSecret: "Show value",
+  acpHideSecret: "Mask value",
+  acpAdvancedOptions: "Advanced options",
+  acpSaveAndProbe: "Save & check",
+  acpSaving: "Checking…",
+  acpErrorForbidden:
+    "Only this computer's owner can configure its ACP harnesses.",
+  acpErrorOffline: "This computer is offline. Turn it on and try again.",
+  acpErrorAuthFailed:
+    "The harness rejected these credentials. Check your API key and try again.",
+  acpErrorInvalidConfig:
+    "The computer rejected this configuration. Check your values and try again.",
+  acpErrorProbeFailed:
+    "Could not check this harness on the computer. Verify it is installed and try again.",
+  acpErrorUnavailable:
+    "Update Linger on this computer to configure external ACP harnesses.",
+  acpErrorTimeout: "The computer did not respond in time. Try again.",
+  acpErrorGeneric: "Could not save ACP harness configuration. Try again.",
 });

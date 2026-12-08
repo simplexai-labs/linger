@@ -70,6 +70,7 @@ export class AgentRunnerDesiredState {
     computerId: string,
     placements: readonly AgentRunnerPlacement[],
     reported: readonly AgentRunnerSnapshot[],
+    deferredIdentities?: readonly AgentRunnerIdentity[],
   ): void {
     const previous = new Map(
       [...this.#records].filter(
@@ -77,6 +78,9 @@ export class AgentRunnerDesiredState {
       ),
     );
     for (const key of previous.keys()) this.#records.delete(key);
+    const deferredKeys = new Set(
+      (deferredIdentities ?? []).map((identity) => agentRunnerKey(identity)),
+    );
     const reportedByKey = new Map(
       reported.map((snapshot) => [
         agentRunnerKey({
@@ -107,6 +111,24 @@ export class AgentRunnerDesiredState {
       });
     }
     for (const [key, snapshot] of reportedByKey) {
+      if (deferredKeys.has(key) && snapshot.state === "ready") {
+        this.#records.set(key, {
+          computerId,
+          tenantId: snapshot.tenant_id,
+          agentId: snapshot.agent_id,
+          runtime: structuredClone(snapshot.runtime),
+          workspaceGrantId: snapshot.workspace_grant_id,
+          registrationId: snapshot.registration_id,
+          assignmentRevision: snapshot.assignment_revision,
+          runnerRevision: Math.max(
+            snapshot.runner_revision,
+            previous.get(key)?.runnerRevision ?? 0,
+          ),
+          desiredMode: "ready",
+          observedMode: "ready",
+        });
+        continue;
+      }
       this.#records.set(key, {
         computerId,
         tenantId: snapshot.tenant_id,

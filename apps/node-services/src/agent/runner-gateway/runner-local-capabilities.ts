@@ -1,6 +1,9 @@
 import type {
+  AcpHarnessDiagnostic,
   ByokModelList,
   ByokTestResult,
+  CapabilityAcpHarnessFailed,
+  CapabilityAcpHarnessSucceeded,
   CapabilityDownloadSourceFailed,
   CapabilityDownloadSourceSucceeded,
   CapabilityBrowserConnected,
@@ -19,12 +22,14 @@ import {
   parseAgentToDaemonEnvelope,
 } from "@linger/wire-contracts/runner-gateway/validator";
 import {
+  FIRST_ACP_HARNESS_COMPUTER_VERSION,
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   isComputerVersionAtLeast,
+  LocalAcpHarnessError,
   LocalBrowserConnectionError,
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
@@ -34,6 +39,7 @@ import {
   LocalModelSourceError,
   type LocalDownloadSourceCommand,
   LocalSkillOperationError,
+  type LocalAcpHarnessConfigureCommand,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
   type LocalComputerPermissionCommand,
@@ -116,6 +122,19 @@ export class RunnerLocalCapabilities {
       readonly action: LocalModelSourceCommand["action"];
       readonly resolve: (
         outcome: CapabilityModelSourceSucceeded | CapabilityModelSourceFailed,
+      ) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  >();
+
+  readonly #acpHarnessWaiters = new Map<
+    string,
+    {
+      readonly connection: ConnectedRunner;
+      readonly tenantId: string;
+      readonly ownerActorId: string;
+      readonly resolve: (
+        outcome: CapabilityAcpHarnessSucceeded | CapabilityAcpHarnessFailed,
       ) => void;
       readonly reject: (error: unknown) => void;
     }
@@ -556,7 +575,109 @@ export class RunnerLocalCapabilities {
     return result.download_source;
   }
 
-  /** Fails every browser, permission, and model-source command waiting on this connection. */
+  /**
+   * Sends one owner-scoped ACP harness configuration command to the Computer.
+   * Allowlisted secret values travel only inside the transient envelope and are
+   * never logged, stored in TeamHub, or echoed back.
+   */
+  async configureAcpHarness(
+    command: LocalAcpHarnessConfigureCommand,
+  ): Promise<AcpHarnessDiagnostic> {
+    command.signal?.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(command.computerId);
+    if (!isServingConnection(connection)) {
+      throw new LocalComputerOfflineError();
+    }
+    if (
+      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
+    ) {
+      throw new LocalComputerNotFoundError();
+    }
+    if (
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_ACP_HARNESS_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to configure external ACP harnesses",
+      );
+    }
+    const commandId = this.context.createId();
+    const envelope = parseAgentToDaemonEnvelope({
+      type: "execute",
+      kind: "acp_harness",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: commandId,
+      runner_id: command.computerId,
+      tenant_id: command.tenantId,
+      owner_actor_id: command.ownerActorId,
+      connection_epoch: connection.connectionEpoch,
+      expires_at: new Date(Date.now() + ACP_HARNESS_TIMEOUT_MS).toISOString(),
+      action: "configure",
+      harness_id: command.harnessId,
+      ...(command.enabled !== undefined ? { enabled: command.enabled } : {}),
+      ...(command.allowUnverified !== undefined
+        ? { allow_unverified: command.allowUnverified }
+        : {}),
+      ...(command.uninstall ? { uninstall: true } : {}),
+      ...(command.envEntries && command.envEntries.length > 0
+        ? { env_entries: [...command.envEntries] }
+        : {}),
+      ...(command.clearEnvKeys && command.clearEnvKeys.length > 0
+        ? { clear_env_keys: [...command.clearEnvKeys] }
+        : {}),
+    });
+    const signal = command.signal;
+    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = new Promise<
+      CapabilityAcpHarnessSucceeded | CapabilityAcpHarnessFailed
+    >((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new LocalAcpHarnessError(
+            "ACP_HARNESS_TIMEOUT",
+            "Local Computer did not answer the ACP harness command",
+            true,
+          ),
+        );
+      }, ACP_HARNESS_TIMEOUT_MS);
+      timer.unref();
+      onAbort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#acpHarnessWaiters.set(commandId, {
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        resolve,
+        reject,
+      });
+    });
+    let result: CapabilityAcpHarnessSucceeded | CapabilityAcpHarnessFailed;
+    try {
+      [, result] = await Promise.all([
+        this.owners.connections().sendToCurrentRunner(envelope),
+        outcome,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.#acpHarnessWaiters.delete(commandId);
+    }
+    if (result.outcome === "failed") {
+      throw new LocalAcpHarnessError(
+        result.error.code,
+        result.error.message,
+        result.error.retryable,
+      );
+    }
+    return result.harness;
+  }
+
+  /** Fails every browser, permission, model-source, download-source, and ACP harness command waiting on this connection. */
   rejectConnectionWaiters(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#browserWaiters) {
       if (waiter.connection !== connection) continue;
@@ -576,6 +697,11 @@ export class RunnerLocalCapabilities {
     for (const [commandId, waiter] of this.#downloadSourceWaiters) {
       if (waiter.connection !== connection) continue;
       this.#downloadSourceWaiters.delete(commandId);
+      waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const [commandId, waiter] of this.#acpHarnessWaiters) {
+      if (waiter.connection !== connection) continue;
+      this.#acpHarnessWaiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
     }
   }
@@ -843,6 +969,35 @@ export class RunnerLocalCapabilities {
     waiter.resolve(envelope);
   }
 
+  receiveAcpHarnessOutcome(
+    connection: ConnectedRunner,
+    envelope: CapabilityAcpHarnessSucceeded | CapabilityAcpHarnessFailed,
+  ): void {
+    if (
+      envelope.connection_epoch !== connection.connectionEpoch ||
+      connection.tenantOwners.get(envelope.tenant_id) !==
+        envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner ACP harness outcome identity mismatch",
+      );
+    }
+    const waiter = this.#acpHarnessWaiters.get(envelope.command_id);
+    if (!waiter) return;
+    if (
+      waiter.connection !== connection ||
+      waiter.tenantId !== envelope.tenant_id ||
+      waiter.ownerActorId !== envelope.owner_actor_id ||
+      envelope.action !== "configure"
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner ACP harness command identity mismatch",
+      );
+    }
+    this.#acpHarnessWaiters.delete(envelope.command_id);
+    waiter.resolve(envelope);
+  }
+
   rejectLocalSkillWaiters(runnerId: string): void {
     for (const [commandId, waiters] of this.#localSkillWaiters) {
       for (const waiter of [...waiters]) {
@@ -866,6 +1021,7 @@ const BROWSER_CONNECTION_TIMEOUT_MS = 60_000;
 const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
+const ACP_HARNESS_TIMEOUT_MS = 45_000;
 
 const requireLocalSkillScan = (
   outcome: LocalSkillOutcome,

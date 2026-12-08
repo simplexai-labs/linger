@@ -17,6 +17,102 @@ const (
 	SessionCookieScopes sessionCookieContextKey = "sessionCookie.Scopes"
 )
 
+// Defines values for AcpHarnessErrorCode.
+const (
+	AcpHarnessErrorCodeAuthFailed           AcpHarnessErrorCode = "ACP_HARNESS_AUTH_FAILED"
+	AcpHarnessErrorCodeForbidden            AcpHarnessErrorCode = "ACP_HARNESS_FORBIDDEN"
+	AcpHarnessErrorCodeInvalidConfig        AcpHarnessErrorCode = "ACP_HARNESS_INVALID_CONFIG"
+	AcpHarnessErrorCodeLocalComputerOffline AcpHarnessErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	AcpHarnessErrorCodeNotFound             AcpHarnessErrorCode = "ACP_HARNESS_NOT_FOUND"
+	AcpHarnessErrorCodeProbeFailed          AcpHarnessErrorCode = "ACP_HARNESS_PROBE_FAILED"
+	AcpHarnessErrorCodeServiceUnavailable   AcpHarnessErrorCode = "ACP_HARNESS_SERVICE_UNAVAILABLE"
+	AcpHarnessErrorCodeUnavailable          AcpHarnessErrorCode = "ACP_HARNESS_UNAVAILABLE"
+	AcpHarnessErrorCodeUnconfirmed          AcpHarnessErrorCode = "ACP_HARNESS_UNCONFIRMED"
+)
+
+// Valid indicates whether the value is a known member of the AcpHarnessErrorCode enum.
+func (e AcpHarnessErrorCode) Valid() bool {
+	switch e {
+	case AcpHarnessErrorCodeAuthFailed:
+		return true
+	case AcpHarnessErrorCodeForbidden:
+		return true
+	case AcpHarnessErrorCodeInvalidConfig:
+		return true
+	case AcpHarnessErrorCodeLocalComputerOffline:
+		return true
+	case AcpHarnessErrorCodeNotFound:
+		return true
+	case AcpHarnessErrorCodeProbeFailed:
+		return true
+	case AcpHarnessErrorCodeServiceUnavailable:
+		return true
+	case AcpHarnessErrorCodeUnavailable:
+		return true
+	case AcpHarnessErrorCodeUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpHarnessSource.
+const (
+	AcpHarnessSourceBuiltin AcpHarnessSource = "builtin"
+	AcpHarnessSourceLocal   AcpHarnessSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the AcpHarnessSource enum.
+func (e AcpHarnessSource) Valid() bool {
+	switch e {
+	case AcpHarnessSourceBuiltin:
+		return true
+	case AcpHarnessSourceLocal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpPluginCapability.
+const (
+	AcpPluginCapabilityConnector AcpPluginCapability = "connector"
+	AcpPluginCapabilityRuntime   AcpPluginCapability = "runtime"
+	AcpPluginCapabilitySkill     AcpPluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginCapability enum.
+func (e AcpPluginCapability) Valid() bool {
+	switch e {
+	case AcpPluginCapabilityConnector:
+		return true
+	case AcpPluginCapabilityRuntime:
+		return true
+	case AcpPluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpPluginConnectorTransport.
+const (
+	AcpPluginConnectorTransportHTTP  AcpPluginConnectorTransport = "http"
+	AcpPluginConnectorTransportStdio AcpPluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginConnectorTransport enum.
+func (e AcpPluginConnectorTransport) Valid() bool {
+	switch e {
+	case AcpPluginConnectorTransportHTTP:
+		return true
+	case AcpPluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActorKind.
 const (
 	ActorKindAgent ActorKind = "agent"
@@ -3172,6 +3268,7 @@ func (e LocalRuntimeDiagnosticStatus) Valid() bool {
 
 // Defines values for LocalRuntimeType.
 const (
+	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
 	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
 	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
 	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
@@ -3181,6 +3278,8 @@ const (
 // Valid indicates whether the value is a known member of the LocalRuntimeType enum.
 func (e LocalRuntimeType) Valid() bool {
 	switch e {
+	case LocalRuntimeTypeAcp:
+		return true
 	case LocalRuntimeTypeAntigravity:
 		return true
 	case LocalRuntimeTypeClaude:
@@ -6084,6 +6183,89 @@ type AccountProfileUpdateRequest struct {
 	Organization    *string `json:"organization,omitempty"`
 }
 
+// AcpHarnessConfigureRequest Owner data-only configuration update for a locally trusted ACP harness. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
+type AcpHarnessConfigureRequest struct {
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	ClearEnvKeys    *[]string          `json:"clear_env_keys,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Env             *map[string]string `json:"env,omitempty"`
+	Uninstall       *bool              `json:"uninstall,omitempty"`
+}
+
+// AcpHarnessConfigureView Updated ACP harness state on one Local Computer after an owner configuration request.
+type AcpHarnessConfigureView struct {
+	AllowUnverified *bool `json:"allow_unverified,omitempty"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// Harness Redacted status and discovered model catalog of one external ACP 1.0 CLI harness on a Local Computer. Secret values and executable argv are never included.
+	Harness       LocalComputerAcpHarness `json:"harness"`
+	Online        bool                    `json:"online"`
+	ViewerIsOwner bool                    `json:"viewer_is_owner"`
+}
+
+// AcpHarnessEnvKeySpec One allowlisted business environment variable declared by a trusted local ACP harness.
+type AcpHarnessEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// AcpHarnessError The common error body with error.code narrowed to AcpHarnessErrorCode.
+type AcpHarnessError struct {
+	// Code error.code of a refused ACP harness configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+	Code      AcpHarnessErrorCode `json:"code"`
+	Details   *[]ErrorDetail      `json:"details,omitempty"`
+	Message   string              `json:"message"`
+	RequestId string              `json:"request_id"`
+}
+
+// AcpHarnessErrorCode error.code of a refused ACP harness configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+type AcpHarnessErrorCode string
+
+// AcpHarnessErrorResponse defines model for AcpHarnessErrorResponse.
+type AcpHarnessErrorResponse struct {
+	// Error The common error body with error.code narrowed to AcpHarnessErrorCode.
+	Error AcpHarnessError `json:"error"`
+}
+
+// AcpHarnessId Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+type AcpHarnessId = string
+
+// AcpHarnessSource Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
+type AcpHarnessSource string
+
+// AcpPluginCapability Product capability aspect provided by a local plugin bundle.
+type AcpPluginCapability string
+
+// AcpPluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type AcpPluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+	Id        AcpHarnessId                 `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport AcpPluginConnectorTransport `json:"transport"`
+}
+
+// AcpPluginConnectorTransport Transport used by a plugin MCP connector.
+type AcpPluginConnectorTransport string
+
+// AcpPluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type AcpPluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
 // Actor defines model for Actor.
 type Actor struct {
 	// AccountId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -8180,6 +8362,12 @@ type LocalAgentRuntimeStatusConnectionStatus string
 
 // LocalComputer defines model for LocalComputer.
 type LocalComputer struct {
+	// AcpAllowUnverified Whether the owner enabled execution of unverified community local plugins on this Computer.
+	AcpAllowUnverified *bool `json:"acp_allow_unverified,omitempty"`
+
+	// AcpHarnesses Curated and locally registered external ACP 1.0 CLI harnesses reported by this Computer, without secret values or executable commands.
+	AcpHarnesses *[]LocalComputerAcpHarness `json:"acp_harnesses,omitempty"`
+
 	// ActiveOperations Active Operations the Computer reported at its last heartbeat; 0 while it is offline.
 	ActiveOperations int `json:"active_operations"`
 
@@ -8213,6 +8401,36 @@ type LocalComputerPlatform string
 
 // LocalComputerStatus defines model for LocalComputer.Status.
 type LocalComputerStatus string
+
+// LocalComputerAcpHarness Redacted status and discovered model catalog of one external ACP 1.0 CLI harness on a Local Computer. Secret values and executable argv are never included.
+type LocalComputerAcpHarness struct {
+	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
+	AllowedEnv        []AcpHarnessEnvKeySpec           `json:"allowed_env"`
+	Capabilities      *[]AcpPluginCapability           `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]AcpPluginConnector            `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+	Id            AcpHarnessId      `json:"id"`
+	InstallHint   *string           `json:"install_hint,omitempty"`
+	Installed     bool              `json:"installed"`
+	Message       *string           `json:"message,omitempty"`
+	Models        []AgentModel      `json:"models"`
+	Name          string            `json:"name"`
+	PluginVersion *string           `json:"plugin_version,omitempty"`
+	Skills        *[]AcpPluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
+	Source      AcpHarnessSource             `json:"source"`
+	Status      LocalRuntimeDiagnosticStatus `json:"status"`
+	Uninstalled *bool                        `json:"uninstalled,omitempty"`
+	Version     *string                      `json:"version,omitempty"`
+}
 
 // LocalComputerAppGrant defines model for LocalComputerAppGrant.
 type LocalComputerAppGrant struct {
@@ -12648,6 +12866,9 @@ type WorkItemCommentId = Id
 // WorkItemId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 type WorkItemId = Id
 
+// AcpHarnessRefused defines model for AcpHarnessRefused.
+type AcpHarnessRefused = AcpHarnessErrorResponse
+
 // BadGateway defines model for BadGateway.
 type BadGateway = ErrorResponse
 
@@ -13319,6 +13540,9 @@ type UploadTenantDocumentMultipartRequestBody = DocumentUploadRequest
 
 // CreateLocalComputerEnrollmentJSONRequestBody defines body for CreateLocalComputerEnrollment for application/json ContentType.
 type CreateLocalComputerEnrollmentJSONRequestBody = LocalComputerEnrollmentCreateRequest
+
+// ConfigureLocalComputerAcpHarnessJSONRequestBody defines body for ConfigureLocalComputerAcpHarness for application/json ContentType.
+type ConfigureLocalComputerAcpHarnessJSONRequestBody = AcpHarnessConfigureRequest
 
 // PutLocalComputerBrowserConnectionJSONRequestBody defines body for PutLocalComputerBrowserConnection for application/json ContentType.
 type PutLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigureRequest

@@ -176,5 +176,17 @@ describe("computerReadiness", () => {
       ),
     ).toBe(true);
     expect(appSupported(computer([]), "antigravity")).toBe(true);
+    expect(
+      appSupported(computer([], { daemon_version: "0.76.0" }), "acp"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.78.0" }), "acp"),
+    ).toBe(true);
+    expect(
+      computerReadiness(
+        computer([{ models: [], status: "ready", type: "acp" }]),
+        "online",
+      ),
+    ).toEqual({ app: "acp", kind: "ready" });
   });
 });

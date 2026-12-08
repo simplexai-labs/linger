@@ -195,7 +195,20 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   fresh `POST .../local-models` memory snapshot for the owner, while
   `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
-  pill, and reads no local model library state itself.
+  pill, projects enabled runtime-capable ACP 1.0 plugins
+  (`computer.acp_harnesses` filtered by `hasAcpRuntimeCapability`) directly as
+  first-class brand tiles inside the `Harness` rail (`acp-harness-brand.tsx` +
+  `acp-harness-setup-dialog.tsx`), and reads no local model library state itself.
+- `src/features/plugins`: Settings › Plugins (`settings/plugins`), importing
+  local `.zip` plugin bundles (`runtime`, `connector`, `skill`, or standalone
+  `SKILL.md` archives) in Linger Desktop
+  (`window.lingerDesktop.plugins.importZip()`), rendering capability pills and
+  discovered models/MCP connectors/skills, configuring allowlisted API keys,
+  toggling enablement or uninstalling plugins, and controlling the Computer's
+  `Allow unverified local plugins` child-process gate (`local-policy`). Enabled
+  plugin MCP connectors also project into Connected Apps (`Plugin connectors`)
+  and Agent Info › Connectors, and enabled plugin skills project into Agent Info
+  › Details (`Plugin skills`).
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
   shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
   `Voice` tab of Settings › Models, and the `Speech-to-text` subsection under
