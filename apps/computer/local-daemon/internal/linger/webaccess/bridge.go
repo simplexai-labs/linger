@@ -28,18 +28,22 @@ const (
 // BridgeConfig is persisted to <StateDirectory>/runtime/web-access.json (mode
 // 0600) and passed to Agent Runtime environments via LINGER_WEB_ACCESS_CONFIG.
 type BridgeConfig struct {
-	Version      int      `json:"version"`
-	URL          string   `json:"url"`
-	Token        string   `json:"token"`
-	Capabilities []string `json:"capabilities"`
+	Version           int      `json:"version"`
+	URL               string   `json:"url"`
+	Token             string   `json:"token"`
+	Capabilities      []string `json:"capabilities"`
+	SearchEngines     []string `json:"search_engines,omitempty"`
+	FreeSearchSources []string `json:"free_search_sources,omitempty"`
 }
 
 // CapabilitiesResponse is returned by GET /v1/web/capabilities.
 type CapabilitiesResponse struct {
-	Version          int      `json:"version"`
-	Capabilities     []string `json:"capabilities"`
-	BrowserInstalled bool     `json:"browser_installed"`
-	DesktopAvailable bool     `json:"desktop_available"`
+	Version           int      `json:"version"`
+	Capabilities      []string `json:"capabilities"`
+	SearchEngines     []string `json:"search_engines,omitempty"`
+	FreeSearchSources []string `json:"free_search_sources,omitempty"`
+	BrowserInstalled  bool     `json:"browser_installed"`
+	DesktopAvailable  bool     `json:"desktop_available"`
 }
 
 // BridgeOptions configures StartBridge.
@@ -49,6 +53,7 @@ type BridgeOptions struct {
 	Headless       *HeadlessPool
 	Window         *WindowRunner
 	LoginWindow    *LoginWindowRunner
+	FreeSearch     *FreeSearchRunner
 	CLICredentials *clicredential.Store
 	SiteBudgets    SiteBudgetConfig
 }
@@ -65,6 +70,7 @@ type Bridge struct {
 	headless    *HeadlessPool
 	window      *WindowRunner
 	loginWindow *LoginWindowRunner
+	freeSearch  *FreeSearchRunner
 	closeOnce   sync.Once
 }
 
@@ -96,6 +102,11 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		})
 	}
 
+	freeSearch := opts.FreeSearch
+	if freeSearch == nil {
+		freeSearch = NewFreeSearchRunner(FreeSearchOptions{})
+	}
+
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		_ = headless.Close()
@@ -112,6 +123,7 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		headless:    headless,
 		window:      window,
 		loginWindow: loginWindow,
+		freeSearch:  freeSearch,
 	}
 
 	mux := http.NewServeMux()
@@ -136,10 +148,12 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		}
 		configPath := filepath.Join(runtimeDir, "web-access.json")
 		encoded, err := json.Marshal(BridgeConfig{
-			Version:      bridgeVersion,
-			URL:          b.url,
-			Token:        b.token,
-			Capabilities: b.capabilities(),
+			Version:           bridgeVersion,
+			URL:               b.url,
+			Token:             b.token,
+			Capabilities:      b.capabilities(),
+			SearchEngines:     SupportedSearchEngines,
+			FreeSearchSources: SupportedFreeSearchSources,
 		})
 		if err != nil {
 			_ = listener.Close()
@@ -242,7 +256,7 @@ func (b *Bridge) authenticate(next http.Handler) http.Handler {
 }
 
 func (b *Bridge) capabilities() []string {
-	caps := []string{ChannelAnonymousHeadless, ChannelAnonymousWindow}
+	caps := []string{ChannelAnonymousHeadless, ChannelAnonymousWindow, CapabilityMultiEngineSearch}
 	if b.loginWindow != nil {
 		caps = append(caps, ChannelLoggedInWindow)
 	}
@@ -251,10 +265,12 @@ func (b *Bridge) capabilities() []string {
 
 func (b *Bridge) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
 	writeBridgeJSON(w, http.StatusOK, CapabilitiesResponse{
-		Version:          bridgeVersion,
-		Capabilities:     b.capabilities(),
-		BrowserInstalled: b.headless.BrowserAvailable(),
-		DesktopAvailable: b.window.DesktopAvailable(),
+		Version:           bridgeVersion,
+		Capabilities:      b.capabilities(),
+		SearchEngines:     SupportedSearchEngines,
+		FreeSearchSources: SupportedFreeSearchSources,
+		BrowserInstalled:  b.headless.BrowserAvailable(),
+		DesktopAvailable:  b.window.DesktopAvailable(),
 	})
 }
 
@@ -275,17 +291,26 @@ func (b *Bridge) handleSearch(w http.ResponseWriter, r *http.Request) {
 		channel = "auto"
 	}
 
+	multi := len(req.Sources) > 0 || len(req.FreeSources) > 0
 	var (
 		resp SearchResponse
 		err  error
 	)
 	switch channel {
 	case ChannelAnonymousHeadless:
-		resp, err = b.headless.Search(r.Context(), req)
+		if multi {
+			resp, err = SearchMulti(r.Context(), b.headless, b.freeSearch, req)
+		} else {
+			resp, err = b.headless.Search(r.Context(), req)
+		}
 	case ChannelAnonymousWindow:
 		resp, err = b.window.Search(r.Context(), req)
 	case "auto":
-		resp, err = b.headless.Search(r.Context(), req)
+		if multi {
+			resp, err = SearchMulti(r.Context(), b.headless, b.freeSearch, req)
+		} else {
+			resp, err = b.headless.Search(r.Context(), req)
+		}
 		if err == nil && resp.Signal == SignalCaptcha && b.window.DesktopAvailable() {
 			if winResp, winErr := b.window.Search(r.Context(), req); winErr == nil {
 				resp = winResp
