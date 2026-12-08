@@ -77,6 +77,7 @@ import {
 } from "./voice-mode/voice-live-draft";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
+import { LocalPublishedFileLookupProvider } from "../files/local-published-file-lookup-provider";
 import { ActorAvatar } from "../members/actor-avatar";
 import { isRunWorking } from "@/features/teamhub/run-status";
 import {
@@ -115,6 +116,7 @@ export type MessageTimelineBottomClearance =
 
 interface MessageTimelineProps {
   actorDisplayNames?: Readonly<Record<string, string>>;
+  fileAgentIdsByActor?: ReadonlyMap<string, string>;
   agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
@@ -180,6 +182,7 @@ interface MessageTimelineProps {
 
 export function MessageTimeline({
   actorDisplayNames = EMPTY_LABELS,
+  fileAgentIdsByActor,
   agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
   bottomClearance = "default",
   canLoadOlder,
@@ -357,6 +360,7 @@ export function MessageTimeline({
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           message={message}
+          fileAgentId={fileAgentIdsByActor?.get(message.author.id)}
           messageFilePreview={messageFilePreview}
           canMentionAuthor={mentionableActorIds.has(message.author.id)}
           isAuthorMember={memberActorIds.has(message.author.id)}
@@ -387,7 +391,7 @@ export function MessageTimeline({
     );
   };
 
-  return (
+  const conversationTimeline = (
     <AgentAvatarStatusContext.Provider value={avatarContext}>
       {linkedSource ? (
         <LinkedSourceMessagePanel
@@ -396,6 +400,7 @@ export function MessageTimeline({
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           linkedSource={linkedSource}
+          fileAgentIdsByActor={fileAgentIdsByActor}
           messageFilePreview={messageFilePreview}
           memberActorIds={memberActorIds}
           mentionableActorIds={mentionableActorIds}
@@ -559,6 +564,11 @@ export function MessageTimeline({
         </p>
       ) : null}
     </AgentAvatarStatusContext.Provider>
+  );
+  return (
+    <LocalPublishedFileLookupProvider>
+      {conversationTimeline}
+    </LocalPublishedFileLookupProvider>
   );
 }
 
@@ -1901,6 +1911,7 @@ function LinkedSourceMessagePanel({
   documentTitles,
   documentMetadata,
   linkedSource,
+  fileAgentIdsByActor,
   messageFilePreview,
   memberActorIds,
   mentionableActorIds,
@@ -1923,6 +1934,7 @@ function LinkedSourceMessagePanel({
   documentTitles: Readonly<Record<string, string>>;
   documentMetadata: Readonly<Record<string, DocumentCardMetadata>>;
   linkedSource: LinkedSourceMessage;
+  fileAgentIdsByActor?: ReadonlyMap<string, string>;
   messageFilePreview: "enabled" | "disabled";
   memberActorIds: ReadonlySet<string>;
   mentionableActorIds: ReadonlySet<string>;
@@ -2001,6 +2013,9 @@ function LinkedSourceMessagePanel({
             documentMetadata={documentMetadata}
             messageFilePreview={messageFilePreview}
             message={linkedSource.message}
+            fileAgentId={fileAgentIdsByActor?.get(
+              linkedSource.message.author.id,
+            )}
             onOpenUrl={onOpenUrl}
             canMentionAuthor={mentionableActorIds.has(
               linkedSource.message.author.id,

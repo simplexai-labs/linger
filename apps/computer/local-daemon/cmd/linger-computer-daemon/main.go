@@ -701,6 +701,14 @@ func run(args []string) (resultErr error) {
 	if desktop != nil {
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
+		desktop.findPublishedFile = func(ctx context.Context, file lingercontext.PublishedFileLookup) string {
+			for _, owner := range computer.Owners {
+				if owner.TenantID == file.TenantID {
+					return views.FindPublishedFile(ctx, file)
+				}
+			}
+			return ""
+		}
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}

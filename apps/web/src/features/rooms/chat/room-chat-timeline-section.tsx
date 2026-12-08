@@ -1,4 +1,4 @@
-import { type ComponentProps } from "react";
+import { type ComponentProps, useMemo } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { useT } from "@/i18n/use-translation";
@@ -38,6 +38,7 @@ export function RoomChatTimelineSection({
     tenantId,
   } = data;
   const {
+    agentDirectory,
     agentStreaming,
     conversation,
     currentActorId,
@@ -55,6 +56,14 @@ export function RoomChatTimelineSection({
     voiceLiveDraft,
     voiceLiveReplies,
   } = state;
+  const agents = agentDirectory.data?.items;
+  const fileAgentIdsByActor = useMemo(
+    () =>
+      new Map(
+        agents?.map((agent) => [agent.actor.id, agent.agent_management_id]),
+      ),
+    [agents],
+  );
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -73,6 +82,7 @@ export function RoomChatTimelineSection({
       currentActorId={currentActorId}
       documentTitles={documentTitles}
       documentMetadata={documentMetadata}
+      fileAgentIdsByActor={fileAgentIdsByActor}
       initialScrollReady={timeline.initialScrollReady}
       loadingOlder={messages.isFetchingNextPage}
       linkedSource={

@@ -75,6 +75,11 @@ func (s *ViewStore) taskPlaygroundDirectory(ctx context.Context, scope SharedTas
 	if !found {
 		return "", ErrPlaygroundFolder
 	}
+	return storage.retainedTaskDirectory(scope)
+}
+
+// retainedTaskDirectory validates the directory after a matching scope was read from the store.
+func (storage *SharedTaskStorage) retainedTaskDirectory(scope SharedTaskScope) (string, error) {
 	directory := storage.taskDirectory(scope, scope.TaskID)
 	relative, err := filepath.Rel(storage.root, directory)
 	if err != nil {

@@ -44,6 +44,19 @@ import type { WindowManagerModule } from "./window-manager.js";
 import type { WorkspaceGrantsModule } from "./workspace-grants.js";
 
 const grantIdInput = z.string().min(1).max(128);
+const publishedFileInput = z.strictObject({
+  tenant_id: grantIdInput,
+  room_id: grantIdInput,
+  agent_id: grantIdInput,
+  filename: z.string().min(1).max(255),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  size_bytes: z
+    .number()
+    .int()
+    .min(0)
+    .max(50 * 1024 * 1024),
+});
+const publishedFileActionInput = z.enum(["check", "reveal"]);
 const languageInput = z.enum(LANGUAGES);
 const channelInput = z.enum(["stable", "beta", "canary"]);
 const changelogVersionInput = z
@@ -134,6 +147,7 @@ export class DesktopIpcModule implements Module {
     "Language",
   ];
   readonly #defaultDisplayName: string;
+  readonly #showItemInFolder: (filePath: string) => void;
   readonly #shellVersion: string | undefined;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
@@ -145,6 +159,7 @@ export class DesktopIpcModule implements Module {
 
   constructor(options: {
     defaultDisplayName: string;
+    showItemInFolder: (filePath: string) => void;
     shellVersion?: string;
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
@@ -153,6 +168,7 @@ export class DesktopIpcModule implements Module {
     changelog?: ChangelogReader;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
+    this.#showItemInFolder = options.showItemInFolder;
     this.#shellVersion = options.shellVersion;
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
@@ -446,6 +462,28 @@ export class DesktopIpcModule implements Module {
     handleMainFrame(IPC.voiceWindowShowMain, () => {
       windows.show();
       if (process.platform === "darwin") app.focus({ steal: true });
+    });
+
+    handleMainFrame(IPC.publishedFileLocate, async (file, action) => {
+      const parsed = publishedFileInput.safeParse(file);
+      const parsedAction = publishedFileActionInput.safeParse(action);
+      const config = ctx.config.get();
+      if (
+        !parsed.success ||
+        parsed.data.tenant_id !== config.tenantId ||
+        !parsedAction.success
+      )
+        return false;
+      const found = await daemon.findPublishedFile(parsed.data);
+      const current = ctx.config.get();
+      if (
+        !found ||
+        current.tenantId !== config.tenantId ||
+        current.computerId !== config.computerId
+      )
+        return false;
+      if (parsedAction.data === "reveal") this.#showItemInFolder(found);
+      return true;
     });
 
     const localModelsStorage = this.#localModelsStorage;

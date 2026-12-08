@@ -17,7 +17,7 @@ import {
 } from "@linger/local-installation/localmodels-computer";
 import { mergeCaseInsensitiveEnv } from "@linger/local-installation/service-proxy";
 
-import type { RuntimeState } from "../shared/api.js";
+import type { PublishedFileLookup, RuntimeState } from "../shared/api.js";
 import type {
   ComputerCredential,
   CredentialStore,
@@ -310,6 +310,7 @@ export class ComputerDaemonModule implements Module {
   // Invalidates in-flight async launches when a restart or stop overtakes them.
   #launchGeneration = 0;
   readonly #unsubscribe: (() => void)[] = [];
+  readonly #publishedFileRequests = new Map<string, (found?: string) => void>();
 
   constructor(options: ComputerDaemonOptions) {
     this.#options = options;
@@ -323,6 +324,25 @@ export class ComputerDaemonModule implements Module {
   // files and local instance state.
   stateDirectory(): string {
     return path.join(this.#options.directory, "state");
+  }
+
+  /** Resolves a published version through the current local Daemon. */
+  async findPublishedFile(
+    file: PublishedFileLookup,
+  ): Promise<string | undefined> {
+    const child = this.#child;
+    if (!child || this.#publishedFileRequests.size >= 32) return undefined;
+    const id = randomBytes(12).toString("hex");
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => complete(), 2500);
+      const complete = (found?: string) => {
+        clearTimeout(timer);
+        this.#publishedFileRequests.delete(id);
+        resolve(this.#child === child ? found : undefined);
+      };
+      this.#publishedFileRequests.set(id, complete);
+      this.#send(child, { type: "published_file.lookup", id, file });
+    });
   }
 
   // Operations the daemon is executing right now.
@@ -678,10 +698,22 @@ export class ComputerDaemonModule implements Module {
         active_operations?: unknown;
         active_model_invokes?: unknown;
         computer_use_apps?: unknown;
+        path?: unknown;
       };
       try {
         status = JSON.parse(line) as typeof status;
       } catch {
+        return;
+      }
+      if (status.type === "published_file.result") {
+        if (typeof status.id === "string") {
+          const found = status.path;
+          this.#publishedFileRequests.get(status.id)?.(
+            typeof found === "string" && path.isAbsolute(found)
+              ? found
+              : undefined,
+          );
+        }
         return;
       }
       if (status.type === "permission.request") {

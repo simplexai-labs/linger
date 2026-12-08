@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 )
 
@@ -52,14 +53,15 @@ type desktopPermissionRequest struct {
 
 // desktopLine is any line the Desktop app writes to the Daemon's stdin.
 type desktopLine struct {
-	Type        string                        `json:"type"`
-	Features    []string                      `json:"features"`
-	ID          string                        `json:"id"`
-	OK          bool                          `json:"ok"`
-	Permissions []localtools.LingerPermission `json:"permissions"`
-	Error       string                        `json:"error"`
-	BundleID    string                        `json:"bundle_id"`
-	PID         int                           `json:"pid"`
+	Type        string                             `json:"type"`
+	Features    []string                           `json:"features"`
+	ID          string                             `json:"id"`
+	OK          bool                               `json:"ok"`
+	Permissions []localtools.LingerPermission      `json:"permissions"`
+	Error       string                             `json:"error"`
+	BundleID    string                             `json:"bundle_id"`
+	PID         int                                `json:"pid"`
+	File        *lingercontext.PublishedFileLookup `json:"file,omitempty"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -78,10 +80,12 @@ type desktopChannel struct {
 	pending              map[string]chan desktopLine
 	onStopComputerUseApp func(bundleID string, pid int)
 	onStopAllComputerUse func()
+	findPublishedFile    func(context.Context, lingercontext.PublishedFileLookup) string
+	fileLookupSlots      chan struct{}
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
-	return &desktopChannel{encoder: json.NewEncoder(stdout), timeout: desktopPermissionTimeout, pending: map[string]chan desktopLine{}}
+	return &desktopChannel{encoder: json.NewEncoder(stdout), timeout: desktopPermissionTimeout, pending: map[string]chan desktopLine{}, fileLookupSlots: make(chan struct{}, 2)}
 }
 
 // encode writes one JSON line to the Desktop app.
@@ -134,6 +138,9 @@ func (c *desktopChannel) receive(line desktopLine) {
 			reply <- line
 		}
 		c.mu.Unlock()
+	case "published_file.lookup":
+		c.mu.Unlock()
+		c.lookupPublishedFile(line)
 	case "computer_use.stop_app":
 		cb := c.onStopComputerUseApp
 		c.mu.Unlock()
@@ -149,6 +156,25 @@ func (c *desktopChannel) receive(line desktopLine) {
 	default:
 		c.mu.Unlock()
 	}
+}
+
+func (c *desktopChannel) lookupPublishedFile(line desktopLine) {
+	if c.findPublishedFile == nil || line.ID == "" || line.File == nil {
+		return
+	}
+	// File lookups never hold up the desktop control pipe.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var path string
+		select {
+		case c.fileLookupSlots <- struct{}{}:
+			path = c.findPublishedFile(ctx, *line.File)
+			<-c.fileLookupSlots
+		case <-ctx.Done():
+		}
+		_ = c.encode(map[string]string{"type": "published_file.result", "id": line.ID, "path": path})
+	}()
 }
 
 // LingerPermissions sends one permission request to the Desktop app and

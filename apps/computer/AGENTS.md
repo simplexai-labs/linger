@@ -13,6 +13,9 @@
   child. A `desktop` config section selects Desktop mode: no
   self-update, shutdown when stdin closes, status lines on stdout, and the
   app's TeamHub CLI directory.
+- Desktop publication lookup checks retained Room and Task output folders for
+  the sending Agent. It verifies the published filename, size and SHA-256.
+  Unknown, changed or ambiguous files have no local match.
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.

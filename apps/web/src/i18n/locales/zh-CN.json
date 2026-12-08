@@ -3607,6 +3607,7 @@
     "cursor": "{name} 的光标"
   },
   "filePreview": {
+    "showInFileManager": "在资源管理器中显示",
     "noPublishedVersion": "这个文件还没有发布的版本。",
     "previewLoadFailed": "无法加载文件预览。",
     "downloadFailed": "文件下载失败。",
