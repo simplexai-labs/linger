@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ReadOnlyBlockNoteDocument } from "./read-only-blocknote-document";
+import { setTheme } from "@/app/theme";
 import { serveMermaidRuntime } from "@/test/mermaid-runtime";
 
 describe("ReadOnlyBlockNoteDocument", () => {
@@ -131,6 +132,23 @@ describe("ReadOnlyBlockNoteDocument", () => {
     expect(document.querySelector('[contenteditable="true"]')).toBeNull();
     expect(screen.getByRole("heading", { name: "Architecture" })).toBeVisible();
     expect(screen.getByText("TeamHub owns state")).toBeVisible();
+  });
+
+  it("follows the app theme for BlockNote chrome and highlights", () => {
+    const view = render(
+      <ReadOnlyBlockNoteDocument
+        ariaLabel="Theme document"
+        markdown={"Highlighted text"}
+      />,
+    );
+    const root = view.container.querySelector(".bn-root");
+    expect(root).toHaveClass(
+      "bn-mantine",
+      "read-only-blocknote-document__view",
+    );
+    expect(root).toHaveAttribute("data-color-scheme", "light");
+    act(() => setTheme("dark"));
+    expect(root).toHaveAttribute("data-color-scheme", "dark");
   });
 
   it("does not create network-capable media from untrusted Markdown", () => {

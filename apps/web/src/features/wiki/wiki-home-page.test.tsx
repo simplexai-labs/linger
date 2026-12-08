@@ -4,12 +4,24 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { expect, it, vi } from "vitest";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { WikiHomePage } from "./wiki-home-page";
+import { WikiHomePage, entityColor, personAvatarStyle } from "./wiki-home-page";
 import {
   serveWikiDocuments,
   serveWikiStatus,
   wikiDocument,
 } from "./wiki.test-support";
+
+it("uses theme-aware Nature colors for Wiki entities", () => {
+  expect(entityColor(0)).toBe("var(--color-bluebell-700)");
+  expect(entityColor(2)).toBe("var(--color-lavender-700)");
+  expect(entityColor(4)).toBe("var(--color-sun-700)");
+  expect(entityColor(6)).toBe(entityColor(0));
+  expect(personAvatarStyle(2)).toEqual({
+    background:
+      "color-mix(in srgb, var(--color-lavender-700) 10%, transparent)",
+    color: "var(--color-lavender-700)",
+  });
+});
 
 it("shows real collection pages on the Wiki tab and returns to Profile", async () => {
   const runtime = createTestTeamHubRuntime();

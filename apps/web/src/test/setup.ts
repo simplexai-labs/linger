@@ -1,6 +1,7 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { afterEach, vi } from "vitest";
 
+import { resetThemeForTest } from "@/app/theme";
 import { resetComposerAttachmentDraftsForTest } from "@/features/rooms/chat/composer-attachment-drafts";
 import { resetLanguageForTest } from "@/i18n/language";
 import { setRoomDiagnosticsEnabledForTest } from "@/lib/room-diagnostics";
@@ -184,6 +185,7 @@ afterEach(() => {
     // would pause every later file's queries in this worker.
     focusManager.setFocused(undefined);
     onlineManager.setOnline(true);
+    resetThemeForTest();
     resetDocumentGlobals();
     resetComposerAttachmentDraftsForTest();
     // The language on screen is module state the files of a worker share.

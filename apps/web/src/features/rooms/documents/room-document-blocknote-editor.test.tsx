@@ -3,6 +3,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import { setTheme } from "@/app/theme";
 import {
   createDocumentTestRuntime,
   seedRoomDocument,
@@ -50,6 +51,14 @@ describe("RoomDocumentBlockNoteEditor", () => {
       await waitFor(() => {
         expect(editorRef.current?.domElement).toBeTruthy();
       });
+      const blockNoteRoot = view.container.querySelector(".bn-root");
+      expect(blockNoteRoot).toHaveClass(
+        "bn-mantine",
+        "room-document-blocknote__view",
+      );
+      expect(blockNoteRoot).toHaveAttribute("data-color-scheme", "light");
+      act(() => setTheme("dark"));
+      expect(blockNoteRoot).toHaveAttribute("data-color-scheme", "dark");
       const editor = editorRef.current!;
 
       act(() => {

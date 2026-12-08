@@ -53,12 +53,12 @@ import { wikiMessages as m } from "./wiki.messages";
 import "./wiki-home-page.css";
 
 const entityHues = [
-  "#1c509c",
-  "#9c731c",
-  "#4a1c9c",
-  "#1c9c2f",
-  "#9c2a1c",
-  "#5e9c1c",
+  "var(--color-bluebell-700)",
+  "var(--color-acorn-700)",
+  "var(--color-lavender-700)",
+  "var(--color-grass-700)",
+  "var(--color-sun-700)",
+  "var(--color-lichen-700)",
 ];
 
 /** People and companies take the palette in order for their initials and icon stroke. */
@@ -69,7 +69,10 @@ export function entityColor(index: number): string {
 /** A person's initials sit on a light tint of their color. */
 export function personAvatarStyle(index: number) {
   const color = entityColor(index);
-  return { background: `${color}1a`, color };
+  return {
+    background: `color-mix(in srgb, ${color} 10%, transparent)`,
+    color,
+  };
 }
 
 export function pageName(page: TeamHubDocument) {

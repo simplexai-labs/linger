@@ -28,10 +28,10 @@ import { HideMeetingDialog } from "./hide-meeting-dialog";
 import { meetingsMessages as m } from "./meetings.messages";
 
 const levelClass = [
-  "bg-[#f1f0ec]",
-  "bg-[#dedcd1]",
-  "bg-[#b5b3a5]",
-  "bg-[#7d7b6e]",
+  "bg-app-ink/6",
+  "bg-app-ink/18",
+  "bg-app-ink/35",
+  "bg-app-ink/70",
   "bg-app-ink",
 ] as const;
 const recentDayCount = 7;

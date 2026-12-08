@@ -689,7 +689,7 @@ function MiniWindow({
           </VoiceAvatarBeat>
           <button
             className={cn(
-              "min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+              "min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-voice-island-ink",
               framelessPip && styles.pipNoDrag,
             )}
             onClick={() => {
@@ -772,7 +772,7 @@ function MiniWindow({
                 confirmed, as its English name never was. */}
             <button
               aria-label={t(m.end)}
-              className="grid size-9 place-items-center rounded-full bg-app-voice-end text-white transition-[background-color,transform] hover:bg-app-voice-end-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus active:scale-90"
+              className="grid size-9 place-items-center rounded-full bg-app-voice-end text-white transition-[background-color,transform] hover:bg-app-voice-end-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-voice-island-ink active:scale-90"
               onClick={onExit}
               type="button"
             >
@@ -1249,7 +1249,7 @@ function IslandButton({ className, ...props }: ComponentProps<"button">) {
   return (
     <button
       className={cn(
-        "grid size-9 shrink-0 place-items-center rounded-full bg-app-voice-island-control text-app-voice-island-ink transition-colors hover:bg-app-voice-island-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-40 aria-pressed:bg-app-voice-island-ink aria-pressed:text-app-voice-island",
+        "grid size-9 shrink-0 place-items-center rounded-full bg-app-voice-island-control text-app-voice-island-ink transition-colors hover:bg-app-voice-island-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-voice-island-ink disabled:opacity-40 aria-pressed:bg-app-voice-island-ink aria-pressed:text-app-voice-island",
         className,
       )}
       type="button"

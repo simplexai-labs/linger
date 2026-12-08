@@ -116,6 +116,8 @@
   },
   "accountMenu": {
     "label": "账号菜单",
+    "switchToDark": "切换到深色模式",
+    "switchToLight": "切换到浅色模式",
     "settings": "设置",
     "logOut": "退出登录",
     "loggingOut": "正在退出…",

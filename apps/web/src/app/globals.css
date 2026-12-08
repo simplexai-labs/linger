@@ -66,27 +66,27 @@
   --color-sidebar: hsl(var(--town-sidebar));
   --color-sidebar-muted: hsl(var(--town-sidebar-muted));
   --color-sun-500: #d95b31;
-  --color-sun-700: #912b00;
+  --color-sun-700: var(--town-sun-700);
   --color-lichen-500: #839127;
-  --color-lichen-700: #515a16;
+  --color-lichen-700: var(--town-lichen-700);
   --color-rain-500: #4e9ba2;
-  --color-rain-700: #2c5b60;
+  --color-rain-700: var(--town-rain-700);
   --color-butter-500: #a08e00;
-  --color-butter-700: #5f5302;
+  --color-butter-700: var(--town-butter-700);
   --color-lake-500: #509578;
-  --color-lake-700: #305d4a;
+  --color-lake-700: var(--town-lake-700);
   --color-bubblegum-500: #df5583;
-  --color-bubblegum-700: #95154b;
+  --color-bubblegum-700: var(--town-bubblegum-700);
   --color-grass-500: #5e9662;
-  --color-grass-700: #39603c;
+  --color-grass-700: var(--town-grass-700);
   --color-lavender-500: #a17cb9;
-  --color-lavender-700: #65417b;
+  --color-lavender-700: var(--town-lavender-700);
   --color-acorn-500: #b88022;
-  --color-acorn-700: #6e4b0f;
+  --color-acorn-700: var(--town-acorn-700);
   --color-bluebell-500: #698cc7;
-  --color-bluebell-700: #2e518d;
+  --color-bluebell-700: var(--town-bluebell-700);
   --color-fawn-500: #b07f77;
-  --color-fawn-700: #6b4944;
+  --color-fawn-700: var(--town-fawn-700);
   --font-sans: var(--app-font-sans);
   --font-slab: var(--app-font-slab);
   --font-weight-normal: 400;
@@ -1727,7 +1727,7 @@ a[href][aria-disabled="true"],
     font-size: 14px;
     font-weight: 500;
     text-transform: uppercase;
-    color: rgb(0 0 0 / 40%);
+    color: hsl(var(--town-foreground) / 40%);
   }
   :root[data-desktop-shell]
     .room-secondary-navigation-list
@@ -1735,7 +1735,7 @@ a[href][aria-disabled="true"],
     > div
     > h2
     > button:hover {
-    color: rgb(0 0 0 / 60%);
+    color: hsl(var(--town-foreground) / 60%);
   }
   :root[data-desktop-shell]
     .room-secondary-navigation-list
@@ -2626,7 +2626,7 @@ a[href][aria-disabled="true"],
   .room-message-bubble
   .message-markdown
   :is(:not(pre) > code, pre) {
-  background: hsl(0 0% 100% / 0.14);
+  background: color-mix(in srgb, var(--chat-own-bubble-text) 14%, transparent);
   color: inherit;
 }
 
@@ -2732,7 +2732,7 @@ a[href][aria-disabled="true"],
 
 .message-composer-send {
   background: var(--composer-send);
-  color: #fff;
+  color: var(--app-action-foreground);
 }
 
 .message-composer-send:hover {
@@ -2855,6 +2855,9 @@ a[href][aria-disabled="true"],
 }
 .composer-agent-mention {
   color: var(--agent-mention-ink);
+}
+:root[data-theme="dark"] .composer-agent-mention {
+  color: color-mix(in srgb, var(--agent-mention-color) 45%, var(--app-ink));
 }
 .composer-agent-mention-at {
   position: relative;
@@ -5816,7 +5819,7 @@ button.question-choice:focus-visible {
   padding: 5px 9px;
   border-radius: var(--radius-md);
   background: var(--app-ink);
-  color: #fdfdfc;
+  color: var(--app-canvas);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;

@@ -215,13 +215,13 @@
 .room-message-card[data-current-actor="true"]
   .room-message-bubble
   .message-code-copy {
-  color: rgb(255 255 255 / 72%);
+  color: color-mix(in srgb, var(--chat-own-bubble-text) 72%, transparent);
 }
 
 .room-message-card[data-current-actor="true"]
   .room-message-bubble
   .message-code-copy:hover {
-  background: rgb(255 255 255 / 14%);
+  background: color-mix(in srgb, var(--chat-own-bubble-text) 14%, transparent);
   color: inherit;
 }
 
@@ -368,9 +368,16 @@ button.agent-mention:focus-visible {
   outline: 2px solid var(--app-focus);
   outline-offset: 1px;
 }
+:root[data-theme="dark"] .agent-mention {
+  color: color-mix(in srgb, var(--agent-mention-color) 45%, var(--app-ink));
+}
 /* On the reader's own dark bubble the colour is lifted toward white. */
 .room-message-card[data-current-actor="true"]
   .room-message-bubble
   .agent-mention {
-  color: color-mix(in srgb, var(--agent-mention-color) 45%, white);
+  color: color-mix(
+    in srgb,
+    var(--agent-mention-color) 45%,
+    var(--chat-own-bubble-text)
+  );
 }

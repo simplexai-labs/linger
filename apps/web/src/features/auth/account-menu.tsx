@@ -1,10 +1,14 @@
 import {
   Download04Icon,
   Logout01Icon,
+  Moon02Icon,
   RefreshIcon,
   Settings01Icon,
+  Sun02Icon,
 } from "@hugeicons/core-free-icons";
+import { useSyncExternalStore } from "react";
 
+import { getTheme, setTheme, subscribeToTheme } from "@/app/theme";
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import {
@@ -122,6 +126,7 @@ export function AccountMenu({
   const identifier = identity.account.email;
   const inSettings = settingsOpen;
   const desktop = useDesktopUpdate();
+  const theme = useSyncExternalStore(subscribeToTheme, getTheme, getTheme);
   const t = useT();
   const update = updatePresentation(desktop?.state, t);
   const action = desktop && update.action;
@@ -140,6 +145,7 @@ export function AccountMenu({
             />
           ),
           onSelect: action.run === "install" ? desktop.install : desktop.check,
+          separatorBefore: true,
         },
       ]
     : [];
@@ -198,6 +204,17 @@ export function AccountMenu({
       iconClassName="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
       itemClassName="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
       items={[
+        {
+          label: t(
+            theme === "light"
+              ? accountMenuMessages.switchToDark
+              : accountMenuMessages.switchToLight,
+          ),
+          icon: (
+            <Icon icon={theme === "light" ? Moon02Icon : Sun02Icon} size={14} />
+          ),
+          onSelect: () => setTheme(theme === "light" ? "dark" : "light"),
+        },
         ...updateItems,
         {
           label: t(accountMenuMessages.settings),

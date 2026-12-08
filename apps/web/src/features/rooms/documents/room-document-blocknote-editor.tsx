@@ -23,11 +23,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent,
   type MutableRefObject,
 } from "react";
 import { useNavigate } from "react-router";
 
+import { getTheme, subscribeToTheme } from "@/app/theme";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";
@@ -146,6 +148,7 @@ export function RoomDocumentBlockNoteEditor({
   session,
   tenantId,
 }: RoomDocumentBlockNoteEditorProps) {
+  const theme = useSyncExternalStore(subscribeToTheme, getTheme, getTheme);
   const { language, t } = useTranslation();
   const navigate = useNavigate();
   const openDocument = (path: string) => {
@@ -519,7 +522,7 @@ export function RoomDocumentBlockNoteEditor({
           );
         }}
         slashMenu={false}
-        theme="light"
+        theme={theme}
       >
         <SuggestionMenuController
           floatingUIOptions={{

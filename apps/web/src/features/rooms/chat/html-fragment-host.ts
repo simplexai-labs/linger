@@ -123,6 +123,7 @@ export function extractWidgetBody(html: string): string {
  * fallback is used where no app stylesheet is loaded (tests, exports).
  */
 const fragmentThemeTokens = [
+  ["--color-scheme", "color-scheme", "light"],
   ["--color-text-primary", "--app-ink", "#1a1a17"],
   ["--color-text-secondary", "--app-body", "#414038"],
   ["--color-text-tertiary", "--app-muted", "#726f66"],
@@ -158,12 +159,14 @@ export const defaultFragmentTheme = Object.fromEntries(
 /** The fragment variables as the app's stylesheet currently resolves them. */
 export function currentFragmentTheme(
   root: Element = document.documentElement,
+  theme: "light" | "dark" = "light",
 ): FragmentTheme {
   const style = getComputedStyle(root);
   return Object.fromEntries(
     fragmentThemeTokens.map(([name, token, fallback]) => [
       name,
-      style.getPropertyValue(token).trim() || fallback,
+      style.getPropertyValue(token).trim() ||
+        (name === "--color-scheme" ? theme : fallback),
     ]),
   ) as FragmentTheme;
 }
@@ -199,11 +202,13 @@ export function appFontFaces(root: Document = document): string {
 
 function fragmentThemeDeclarations(theme: FragmentTheme): string {
   return [
-    "      color-scheme: light;",
-    ...Object.entries(theme).map(
-      // A value never closes the declaration or the style element.
-      ([name, value]) => `      ${name}: ${value.replace(/[;{}<>]/g, "")};`,
-    ),
+    `      color-scheme: ${theme["--color-scheme"].replace(/[;{}<>]/g, "")};`,
+    ...Object.entries(theme)
+      .filter(([name]) => name !== "--color-scheme")
+      .map(
+        // A value never closes the declaration or the style element.
+        ([name, value]) => `      ${name}: ${value.replace(/[;{}<>]/g, "")};`,
+      ),
   ].join("\n");
 }
 

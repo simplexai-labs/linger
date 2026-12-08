@@ -12,7 +12,7 @@ export function AuthShell({
   title: string;
 }) {
   return (
-    <main className="auth-page min-h-dvh text-foreground">
+    <main className="auth-page min-h-dvh text-foreground" data-theme="light">
       <header className="auth-brand">
         <img
           alt="Linger"

@@ -1,6 +1,7 @@
 /* Town design system: semantic tokens are bare HSL triplets consumed as
    hsl(var(--town-x) / alpha); every --app-* role below derives from them. */
-:root {
+:root,
+[data-theme="light"] {
   color-scheme: light;
   --town-background: 60 20% 99%;
   --town-foreground: 60 8% 9.4%;
@@ -36,6 +37,17 @@
   --town-comment-amber: 45 93% 47%;
   --town-send: 221 97% 53%;
   --town-send-hover: 225 84% 49%;
+  --town-sun-700: #912b00;
+  --town-lichen-700: #515a16;
+  --town-rain-700: #2c5b60;
+  --town-butter-700: #5f5302;
+  --town-lake-700: #305d4a;
+  --town-bubblegum-700: #95154b;
+  --town-grass-700: #39603c;
+  --town-lavender-700: #65417b;
+  --town-acorn-700: #6e4b0f;
+  --town-bluebell-700: #2e518d;
+  --town-fawn-700: #6b4944;
   --town-shadow-outline: 0 0 0 1px #1a191a0d;
   --town-shadow-sm: 0 0 0 1px #1a191a0d, 0 1px 3px #0000000a, 0 0 1px #0000000a;
   --town-shadow-md: 0 0 0 1px #1a191a0d, 0 2px 8px #0000000f, 0 0 2px #0000000a;
@@ -47,7 +59,8 @@
     0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
 }
 
-:root {
+:root,
+[data-theme="light"] {
   --app-canvas: hsl(var(--town-background));
   --app-surface: hsl(var(--town-card));
   --app-surface-soft: hsl(var(--town-muted));
@@ -198,4 +211,63 @@
   --app-sculpt-orb-stroke: #bebbb0;
   --app-sculpt-orb-local-stroke: rgba(217, 146, 59, 0.65);
   --app-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --town-background: 60 6% 8%;
+  --town-foreground: 60 12% 92%;
+  --town-card: 60 6% 11%;
+  --town-popover: 60 6% 11%;
+  --town-primary: 60 12% 92%;
+  --town-primary-foreground: 60 8% 10%;
+  --town-model-accuracy: 227 65% 72%;
+  --town-model-efficiency: 95 45% 62%;
+  --town-model-multilingual: 270 55% 74%;
+  --town-secondary: 60 5% 16%;
+  --town-secondary-foreground: 60 8% 78%;
+  --town-muted: 60 5% 15%;
+  --town-muted-foreground: 55 6% 62%;
+  --town-accent: 60 5% 18%;
+  --town-accent-foreground: 60 12% 92%;
+  --town-destructive: 14 85% 62%;
+  --town-destructive-foreground: 0 0% 100%;
+  --town-info: 207 90% 65%;
+  --town-success: 98 45% 60%;
+  --town-warning: 37 95% 62%;
+  --town-border: 60 5% 20%;
+  --town-border-hover: 60 5% 28%;
+  --town-border-heavy: 60 12% 92%;
+  --town-input: 60 5% 22%;
+  --town-input-hover: 60 5% 30%;
+  --town-sidebar: 60 8% 10%;
+  --town-sidebar-foreground: 60 12% 92%;
+  --town-sidebar-muted: 60 5% 16%;
+  --town-sidebar-border: 60 5% 20%;
+  --town-highlight: 207 90% 65%;
+  --town-button-accent: 208 60% 60%;
+  --town-comment-amber: 45 90% 60%;
+  --town-send: 221 90% 60%;
+  --town-send-hover: 225 85% 65%;
+  --town-sun-700: #df7653;
+  --town-lichen-700: #a0b130;
+  --town-rain-700: #64aeb5;
+  --town-butter-700: #c9b200;
+  --town-lake-700: #63ab8d;
+  --town-bubblegum-700: #e5779c;
+  --town-grass-700: #75a878;
+  --town-lavender-700: #b497c7;
+  --town-acorn-700: #d8972b;
+  --town-bluebell-700: #87a3d2;
+  --town-fawn-700: #bf9791;
+  --town-shadow-outline: 0 0 0 1px #ffffff14;
+  --town-shadow-sm: 0 0 0 1px #ffffff14, 0 1px 3px #00000040;
+  --town-shadow-md: 0 0 0 1px #ffffff14, 0 2px 8px #00000050;
+  --town-shadow-lg: 0 0 0 1px #ffffff14, 0 4px 16px #00000060;
+  --town-shadow-xl: 0 0 0 1px #ffffff14, 0 8px 32px #00000070;
+  --town-shadow-button: 0 1px 3px #00000060, 0 1px 2px #00000040;
+  --app-voice-island: hsl(0 0% 100%);
+  --app-voice-island-ink: hsl(60 8% 9.4%);
+  --app-voice-island-control: hsl(60 8% 9.4% / 0.06);
+  --app-voice-island-control-hover: hsl(60 8% 9.4% / 0.1);
 }

@@ -246,7 +246,7 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
     workspace_grants: [],
     runtimes: [
       { type: "claude", status: "not_installed", models: [] },
-      { type: "codex", status: "not_installed", models: [] },
+      { type: "codex", status: "authentication_required", models: [] },
       { type: "pi", status: "ready", version: "1.6.0", models: [] },
       { type: "antigravity", status: "ready", models: [] },
     ],
@@ -318,13 +318,17 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   // OS and app version sit directly on the hero card without requiring hover.
   expect(screen.getByText("macOS · App 0.65.0")).toBeVisible();
 
-  // Active and installed harnesses precede available ones on the horizontal rail.
+  // Active ready first, then every other ready harness, then installed harnesses
+  // that still need action, then available installations.
   const harnessRegion = screen.getByRole("region", { name: "Harness" });
   const harnessText = harnessRegion.textContent ?? "";
   expect(harnessText.indexOf("Pi")).toBeLessThan(
     harnessText.indexOf("Antigravity"),
   );
   expect(harnessText.indexOf("Antigravity")).toBeLessThan(
+    harnessText.indexOf("Codex"),
+  );
+  expect(harnessText.indexOf("Codex")).toBeLessThan(
     harnessText.indexOf("Claude Code"),
   );
   expect(harnessRegion).toHaveTextContent("In use");

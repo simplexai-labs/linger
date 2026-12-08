@@ -185,6 +185,13 @@ describe("Meetings panel", () => {
     });
     expect(todaySquare).toHaveTextContent("2");
     expect(todaySquare).toHaveAttribute("aria-pressed", "true");
+    expect(todaySquare).toHaveClass("bg-app-ink/35");
+    expect(
+      within(calendar).getByRole("button", { name: "2026-09-28: 1 meeting" }),
+    ).toHaveClass("bg-app-ink/18");
+    expect(
+      within(calendar).getByRole("button", { name: "2026-09-25: 0 meetings" }),
+    ).toHaveClass("bg-app-ink/6");
     expect(within(calendar).getByText("Today")).toBeVisible();
   });
 

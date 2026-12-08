@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { setTheme } from "@/app/theme";
 import { defineGlobalProperty } from "@/test/global-properties";
 
 import {
@@ -31,6 +32,29 @@ describe("MessageHtmlFragment", () => {
     expect(frame.getAttribute("srcdoc")).toContain('id="vis-container"');
     expect(frame.getAttribute("srcdoc")).toContain("#vis-container > svg");
     expect(frame.getAttribute("srcdoc")).toContain(htmlFragmentSizeMessageType);
+  });
+
+  it("updates a mounted fragment when the app theme changes", () => {
+    document.documentElement.style.setProperty("color-scheme", "light");
+    try {
+      render(
+        <MessageHtmlFragment
+          html="<p>Theme-aware widget</p>"
+          title="Theme widget"
+        />,
+      );
+      const frame = screen.getByTitle("Theme widget");
+      expect(frame.getAttribute("srcdoc")).toContain("color-scheme: light");
+
+      act(() => {
+        setTheme("dark");
+        document.documentElement.style.setProperty("color-scheme", "dark");
+      });
+
+      expect(frame.getAttribute("srcdoc")).toContain("color-scheme: dark");
+    } finally {
+      document.documentElement.style.removeProperty("color-scheme");
+    }
   });
 
   it("wraps a fixed-size SVG fragment so it can scale inside vis-container", () => {

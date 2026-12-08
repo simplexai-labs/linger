@@ -11,7 +11,9 @@ import {
 } from "@blocknote/core";
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+
+import { getTheme, subscribeToTheme } from "@/app/theme";
 import { createKnowledgeReadingExtension } from "./knowledge-reading-extension";
 import { documentEditorMessages } from "@/features/rooms/documents/document-editor.messages";
 import { roomDocumentCodeBlockSpec } from "@/features/rooms/documents/room-document-mermaid-code-block";
@@ -45,6 +47,7 @@ export function ReadOnlyBlockNoteDocument({
   hiddenSectionTitles,
   resolveLink,
 }: ReadOnlyBlockNoteDocumentProps) {
+  const theme = useSyncExternalStore(subscribeToTheme, getTheme, getTheme);
   const t = useT();
   const mediaOmitted = t(documentEditorMessages.embeddedMediaOmitted);
   const initialContent = useMemo(
@@ -107,7 +110,7 @@ export function ReadOnlyBlockNoteDocument({
         sideMenu={false}
         slashMenu={false}
         tableHandles={false}
-        theme="light"
+        theme={theme}
       />
     </article>
   );

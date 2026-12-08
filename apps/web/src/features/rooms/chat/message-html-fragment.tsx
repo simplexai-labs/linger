@@ -5,9 +5,17 @@ import {
   MoreHorizontalIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Icon } from "@/components/ui/icon";
 
+import { getTheme, subscribeToTheme } from "@/app/theme";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -46,9 +54,15 @@ export function MessageHtmlFragment({
   title: string;
 }) {
   // The fragment takes the app's theme values, so its colors and font match.
+  const theme = useSyncExternalStore(subscribeToTheme, getTheme, getTheme);
   const source = useMemo(
-    () => hostedFragmentDocument(html, currentFragmentTheme(), appFontFaces()),
-    [html],
+    () =>
+      hostedFragmentDocument(
+        html,
+        currentFragmentTheme(document.documentElement, theme),
+        appFontFaces(),
+      ),
+    [html, theme],
   );
   return <HtmlFragmentFrame source={source} title={title} widgetHtml={html} />;
 }
