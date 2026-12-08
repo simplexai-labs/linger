@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
+import { AdaptiveLimit } from "../../../src/agent/runner-gateway/adaptive-limit.js";
 import {
   endpointConcurrency,
   INTERACTIVE_STALL_MS,
@@ -455,7 +456,7 @@ describe("ModelQueue limit", () => {
     }
 
     // Two waiting background calls trigger a silent probe for two and promote
-    // once both stay within 1.3x of the baseline.
+    // once both stay within raiseAtMost(2) (1.6x) of the baseline.
     const p1 = await queue.acquire(codex, call("wiki", "p1"), signal);
     const p2 = track(queue.acquire(codex, call("wiki", "p2"), signal));
     await flush();
@@ -579,7 +580,7 @@ describe("ModelQueue limit", () => {
     next1.release(done);
   });
 
-  it("rejects a gray-zone probe (1.3x to 1.8x) so confirmed concurrency stays at one", async () => {
+  it("rejects a gray-zone probe (1.6x to 1.8x) so confirmed concurrency stays at one", async () => {
     let now = 0;
     const queue = new ModelQueue(
       () => ({ initial: 1, max: 3 }),
@@ -596,11 +597,11 @@ describe("ModelQueue limit", () => {
     const p2 = track(queue.acquire(codex, call("memory", "p2"), signal));
     await flush();
     expect(p2.value).toBeDefined();
-    // Both samples are 1.5x slower (between 1.3 and 1.8): probe fails.
-    now += 15_000;
-    queue.observe(codex, callLatency(750));
+    // Both samples are 1.7x slower (between 1.6 and 1.8): probe fails.
+    now += 17_000;
+    queue.observe(codex, callLatency(850));
     p1.release(done);
-    queue.observe(codex, callLatency(750));
+    queue.observe(codex, callLatency(850));
     p2.value!.release(done);
     await flush();
 
@@ -610,6 +611,116 @@ describe("ModelQueue limit", () => {
     await flush();
     expect(c2.value).toBeUndefined();
     c1.release(done);
+  });
+
+  it("promotes a batched 1 -> 2 probe at 1.45x with full overlap while still fast-failing 2.0x FIFO", async () => {
+    let now = 0;
+    const batched = new ModelQueue(
+      () => ({ initial: 1, max: 4 }),
+      () => now,
+    );
+    for (let i = 0; i < 3; i++) {
+      const bg = await batched.acquire(codex, call("wiki", `b${i}`), signal);
+      now += 10_000;
+      batched.observe(codex, callLatency(500));
+      bg.release(done);
+    }
+
+    // Both concurrent calls run at 1.45x baseline (725 ms/1k) with 100% overlap:
+    // aggregate throughput gain is 2 / 1.45 = 1.38x >= 1.25x, so limit promotes to 2.
+    const p1 = await batched.acquire(codex, call("wiki", "p1"), signal);
+    const p2 = track(batched.acquire(codex, call("wiki", "p2"), signal));
+    await flush();
+    expect(p2.value).toBeDefined();
+    now += 14_500;
+    batched.observe(codex, callLatency(725));
+    p1.release(done);
+    batched.observe(codex, callLatency(725));
+    p2.value!.release(done);
+    await flush();
+
+    const r1 = await batched.acquire(codex, run("r1"), signal);
+    const r2 = track(batched.acquire(codex, run("r2"), signal));
+    await flush();
+    expect(r2.value).toBeDefined();
+    r1.release(done);
+    r2.value!.release(done);
+
+    // 1-slot FIFO server at 2.0x still fast-fails back to 1.
+    let nowFifo = 0;
+    const fifo = new ModelQueue(
+      () => ({ initial: 1, max: 4 }),
+      () => nowFifo,
+    );
+    for (let i = 0; i < 3; i++) {
+      const bg = await fifo.acquire(codex, call("wiki", `f${i}`), signal);
+      nowFifo += 10_000;
+      fifo.observe(codex, callLatency(500));
+      bg.release(done);
+    }
+    const f1 = await fifo.acquire(codex, call("wiki", "fp1"), signal);
+    const f2 = track(fifo.acquire(codex, call("wiki", "fp2"), signal));
+    await flush();
+    expect(f2.value).toBeDefined();
+    nowFifo += 10_000;
+    fifo.observe(codex, callLatency(500));
+    f1.release(done);
+    nowFifo += 10_000;
+    fifo.observe(codex, callLatency(1_000));
+    f2.value!.release(done);
+    await flush();
+
+    const c1 = await fifo.acquire(codex, run("c1"), signal);
+    const c2 = track(fifo.acquire(codex, run("c2"), signal));
+    await flush();
+    expect(c2.value).toBeUndefined();
+    c1.release(done);
+  });
+
+  it("keeps confirmed limit 4 stable at 2.3x steady-state ratio and demotes to 3 above 3.1x", async () => {
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 4, max: 8 }),
+      () => now,
+    );
+    // Establish lone-unit run baseline (500 ms/1k).
+    const r1 = await queue.acquire(codex, run("r1"), signal);
+    for (let i = 0; i < 3; i++) {
+      now += 10_000;
+      queue.observe(codex, latency(500));
+    }
+
+    // Ramp up to 4 concurrent runs at 2.3x baseline (1150 ms/1k < lowerAbove(4) = 3.1x):
+    // confirmed limit must stay at 4.
+    const r2 = await queue.acquire(codex, run("r2"), signal);
+    const r3 = await queue.acquire(codex, run("r3"), signal);
+    const r4 = await queue.acquire(codex, run("r4"), signal);
+    for (let i = 0; i < 4; i++) {
+      now += 10_000;
+      queue.observe(codex, latency(1_150));
+    }
+    r4.release(done);
+    const r4Replacement = track(queue.acquire(codex, run("r4-next"), signal));
+    await flush();
+    expect(r4Replacement.value).toBeDefined();
+
+    // Genuine thrashing above 3.1x (3.2x = 1600 ms/1k) demotes limit from 4 to 3.
+    for (let i = 0; i < 4; i++) {
+      now += 10_000;
+      queue.observe(codex, latency(1_600));
+    }
+    r4Replacement.value!.release(done);
+    const blockedFourth = track(queue.acquire(codex, run("r5"), signal));
+    await flush();
+    expect(blockedFourth.value).toBeUndefined();
+
+    // Releasing one more brings active count to 2 (< 3), admitting the waiter.
+    r3.release(done);
+    await flush();
+    expect(blockedFourth.value).toBeDefined();
+    r1.release(done);
+    r2.release(done);
+    blockedFourth.value!.release(done);
   });
 
   it("aborts a probe at once when interactive work arrives and asks all extra probing calls to yield", async () => {
@@ -1218,30 +1329,521 @@ describe("ModelQueue limit", () => {
     await flush();
     expect(w2.value).toBeUndefined();
 
-    // w1 finishes at t=28s after queueing 10s behind m1/m2 (1.56x, mean 1.71, peak 3).
-    // Probe 3 must fail and record ceiling 3 instead of promoting to 3.
+    // w1 finishes at t=28s after queueing 10s behind m1/m2 (1.56x, exceeding
+    // marginal gain over 2-way prevBase = 1050 ms/1k). Probe 3 must fail fast
+    // and record ceiling 3 instead of promoting to 3 or re-probing immediately.
     now += 18_000;
     queue.observe(codex, sample(28_000, 18_000));
     w1.value!.release(done);
     await flush();
     expect(w2.value).toBeDefined();
 
+    // Ceiling 3 is recorded: a fresh burst of 3 background calls must NOT
+    // immediately re-probe 3 (only softLimit(2) = 1 runs).
+    const retryA = track(queue.acquire(codex, call("wiki", "retry-a"), signal));
+    const retryB = track(queue.acquire(codex, call("wiki", "retry-b"), signal));
+    await flush();
+    expect(retryA.value).toBeUndefined();
+    expect(retryB.value).toBeUndefined();
+
     // Confirmed limit remains 2: only one background call runs in steady state,
     // leaving the second slot free for an interactive Room Run with zero wait.
-    const wikiLong = track(queue.acquire(codex, call("wiki", "long"), signal));
     const chat = track(queue.acquire(codex, run("room-chat"), signal));
     await flush();
-    expect(wikiLong.value).toBeUndefined();
     expect(chat.value).toBeDefined();
 
     w2.value!.release(done);
     chat.value!.release(done);
     await flush();
-    expect(wikiLong.value).toBeDefined();
-    wikiLong.value!.release(done);
+    expect(retryA.value).toBeDefined();
+    expect(retryB.value).toBeUndefined();
+    retryA.value!.release(done);
+    await flush();
+    expect(retryB.value).toBeDefined();
+    retryB.value!.release(done);
   });
 
-  it("fails a concurrency-3 probe when one of three colliding calls slows past 1.3x instead of hiding it behind the median", async () => {
+  it("fast-fails a 2-slot FIFO server probing 3 on equal-length calls and records ceiling 3 without looping", async () => {
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 8 }),
+      () => now,
+    );
+    const sample = (latencyMs: number, workTokens: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens,
+    });
+
+    // Establish lone baseline of 1,000 ms/1k.
+    for (let i = 0; i < 3; i++) {
+      const bg = await queue.acquire(codex, call("wiki", `b${i}`), signal);
+      now += 10_000;
+      queue.observe(codex, sample(10_000, 10_000));
+      bg.release(done);
+    }
+
+    // Promote 1 -> 2 cleanly (1.0x).
+    const p1 = await queue.acquire(codex, call("wiki", "p1"), signal);
+    const p2 = track(queue.acquire(codex, call("wiki", "p2"), signal));
+    await flush();
+    expect(p2.value).toBeDefined();
+    now += 10_000;
+    queue.observe(codex, sample(10_000, 10_000));
+    p1.release(done);
+    queue.observe(codex, sample(10_000, 10_000));
+    p2.value!.release(done);
+    await flush();
+
+    // Probe 3 with 3 equal-length 10k-token calls on a 2-slot FIFO server:
+    // slots 1 & 2 finish at t=10s (1.0x), queued call 3 finishes at t=20s (2.0x).
+    const q1 = await queue.acquire(codex, call("wiki", "q1"), signal);
+    const q2 = track(queue.acquire(codex, call("wiki", "q2"), signal));
+    const q3 = track(queue.acquire(codex, call("wiki", "q3"), signal));
+    await flush();
+    expect(q2.value).toBeDefined();
+    expect(q3.value).toBeDefined();
+
+    now += 10_000;
+    queue.observe(codex, sample(10_000, 10_000));
+    q1.release(done);
+    queue.observe(codex, sample(10_000, 10_000));
+    q2.value!.release(done);
+    now += 10_000;
+    queue.observe(codex, sample(20_000, 10_000));
+    q3.value!.release(done);
+    await flush();
+
+    // Ceiling 3 must block immediate re-probing (no infinite probe restart loop).
+    const n1 = await queue.acquire(codex, call("wiki", "n1"), signal);
+    const n2 = track(queue.acquire(codex, call("wiki", "n2"), signal));
+    const n3 = track(queue.acquire(codex, call("wiki", "n3"), signal));
+    await flush();
+    expect(n2.value).toBeUndefined();
+    expect(n3.value).toBeUndefined();
+    n1.release(done);
+    await flush();
+    expect(n2.value).toBeDefined();
+    expect(n3.value).toBeUndefined();
+    n2.value!.release(done);
+    await flush();
+    expect(n3.value).toBeDefined();
+    n3.value!.release(done);
+  });
+
+  it("fast-fails a 4-slot server probing 5 and records ceiling 5 to prevent runaway promotion", async () => {
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 4, max: 8 }),
+      () => now,
+    );
+    const sample = (latencyMs: number, workTokens: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens,
+    });
+
+    // Establish lone baseline of 500 ms/1k.
+    for (let i = 0; i < 3; i++) {
+      const bg = await queue.acquire(codex, call("wiki", `b${i}`), signal);
+      now += 10_000;
+      queue.observe(codex, sample(5_000, 10_000));
+      bg.release(done);
+    }
+
+    // Record a full steady WINDOW (4 samples) of 4-way call latency at 2.0x
+    // baseline (1,000 ms/1k) using 2 waves of (2 background calls + 2 runs)
+    // so mean = 4 with no probe started and limitRatios.get(4) = 2.0 is calibrated.
+    for (let wave = 0; wave < 2; wave++) {
+      const s1 = await queue.acquire(codex, call("wiki", `s${wave}-1`), signal);
+      const s2 = await queue.acquire(codex, call("wiki", `s${wave}-2`), signal);
+      const r1 = await queue.acquire(codex, run(`r${wave}-1`), signal);
+      const r2 = await queue.acquire(codex, run(`r${wave}-2`), signal);
+      now += 10_000;
+      queue.observe(codex, sample(10_000, 10_000));
+      s1.release(done);
+      queue.observe(codex, sample(10_000, 10_000));
+      s2.release(done);
+      r1.release(done);
+      r2.release(done);
+      await flush();
+    }
+
+    // Background burst of 5 triggers probe 5: 4 slots finish at 2.0x (1,000 ms/1k),
+    // queued 5th finishes at 2.8x (1,400 ms/1k > marginal cap 1,116 ms/1k).
+    const w1 = await queue.acquire(codex, call("wiki", "w1"), signal);
+    const w2 = track(queue.acquire(codex, call("wiki", "w2"), signal));
+    const w3 = track(queue.acquire(codex, call("wiki", "w3"), signal));
+    const w4 = track(queue.acquire(codex, call("wiki", "w4"), signal));
+    const w5 = track(queue.acquire(codex, call("wiki", "w5"), signal));
+    await flush();
+    expect(w2.value).toBeDefined();
+    expect(w3.value).toBeDefined();
+    expect(w4.value).toBeDefined();
+    expect(w5.value).toBeDefined();
+
+    now += 10_000;
+    queue.observe(codex, sample(10_000, 10_000));
+    w1.release(done);
+    queue.observe(codex, sample(10_000, 10_000));
+    w2.value!.release(done);
+    queue.observe(codex, sample(10_000, 10_000));
+    w3.value!.release(done);
+    queue.observe(codex, sample(10_000, 10_000));
+    w4.value!.release(done);
+    now += 4_000;
+    queue.observe(codex, sample(14_000, 10_000));
+    w5.value!.release(done);
+    await flush();
+
+    // Ceiling 5 must block immediate re-probing: at confirmed limit 4, softLimit(4) = 3
+    // background calls start while calls 4 and 5 stay queued.
+    const next = [
+      track(queue.acquire(codex, call("wiki", "n1"), signal)),
+      track(queue.acquire(codex, call("wiki", "n2"), signal)),
+      track(queue.acquire(codex, call("wiki", "n3"), signal)),
+      track(queue.acquire(codex, call("wiki", "n4"), signal)),
+      track(queue.acquire(codex, call("wiki", "n5"), signal)),
+    ];
+    await flush();
+    expect(next.slice(0, 3).every(({ value }) => value)).toBe(true);
+    expect(next[3]!.value).toBeUndefined();
+    expect(next[4]!.value).toBeUndefined();
+    for (const item of next.slice(0, 3)) item.value!.release(done);
+    await flush();
+    expect(next[3]!.value).toBeDefined();
+    expect(next[4]!.value).toBeDefined();
+    next[3]!.value!.release(done);
+    next[4]!.value!.release(done);
+  });
+
+  it("grows a real 4-slot batched server smoothly 1 -> 2 -> 3 -> 4 and stays stable at 2.3x steady state", async () => {
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 8 }),
+      () => now,
+    );
+    // Establish lone baseline of 500 ms/1k.
+    for (let i = 0; i < 3; i++) {
+      const bg = await queue.acquire(codex, call("wiki", `b${i}`), signal);
+      now += 10_000;
+      queue.observe(codex, callLatency(500));
+      bg.release(done);
+    }
+
+    // Step 1 -> 2 at 1.40x (700 ms/1k, aggregate gain 1.43x).
+    const a1 = await queue.acquire(codex, call("wiki", "a1"), signal);
+    const a2 = track(queue.acquire(codex, call("wiki", "a2"), signal));
+    await flush();
+    expect(a2.value).toBeDefined();
+    now += 10_000;
+    queue.observe(codex, callLatency(700));
+    a1.release(done);
+    queue.observe(codex, callLatency(700));
+    a2.value!.release(done);
+    await flush();
+
+    // Step 2 -> 3 at 1.80x (900 ms/1k, marginal gain 1.17x over 2-way).
+    const b1 = await queue.acquire(codex, call("wiki", "b1"), signal);
+    const b2 = track(queue.acquire(codex, call("wiki", "b2"), signal));
+    const b3 = track(queue.acquire(codex, call("wiki", "b3"), signal));
+    await flush();
+    expect(b2.value).toBeDefined();
+    expect(b3.value).toBeDefined();
+    now += 10_000;
+    queue.observe(codex, callLatency(900));
+    b1.release(done);
+    queue.observe(codex, callLatency(900));
+    b2.value!.release(done);
+    queue.observe(codex, callLatency(900));
+    b3.value!.release(done);
+    await flush();
+
+    // Step 3 -> 4 at 2.10x (1,050 ms/1k, marginal gain 1.14x over 3-way).
+    const c1 = await queue.acquire(codex, call("wiki", "c1"), signal);
+    const c2 = track(queue.acquire(codex, call("wiki", "c2"), signal));
+    const c3 = track(queue.acquire(codex, call("wiki", "c3"), signal));
+    const c4 = track(queue.acquire(codex, call("wiki", "c4"), signal));
+    await flush();
+    expect(c2.value).toBeDefined();
+    expect(c3.value).toBeDefined();
+    expect(c4.value).toBeDefined();
+    now += 10_000;
+    queue.observe(codex, callLatency(1_050));
+    c1.release(done);
+    queue.observe(codex, callLatency(1_050));
+    c2.value!.release(done);
+    queue.observe(codex, callLatency(1_050));
+    c3.value!.release(done);
+    queue.observe(codex, callLatency(1_050));
+    c4.value!.release(done);
+    await flush();
+
+    // Confirmed limit is now 4: establish run baseline (500 ms/1k) and verify
+    // 4 concurrent interactive Runs stay stable at 2.3x (1,150 ms/1k < 3.1x).
+    const r1 = await queue.acquire(codex, run("r1"), signal);
+    for (let i = 0; i < 3; i++) {
+      now += 10_000;
+      queue.observe(codex, latency(500));
+    }
+    const r2 = await queue.acquire(codex, run("r2"), signal);
+    const r3 = await queue.acquire(codex, run("r3"), signal);
+    const r4 = await queue.acquire(codex, run("r4"), signal);
+    for (let i = 0; i < 4; i++) {
+      now += 10_000;
+      queue.observe(codex, latency(1_150));
+    }
+    r4.release(done);
+    const r5 = track(queue.acquire(codex, run("r5"), signal));
+    await flush();
+    expect(r5.value).toBeDefined();
+    r1.release(done);
+    r2.release(done);
+    r3.release(done);
+    r5.value!.release(done);
+  });
+
+  it("tracks dimensionless limit ratios across upward and downward baseline drift", async () => {
+    // 1. Upward drift (500 -> 1000 ms/1k) after 1 -> 2 promotion must NOT block
+    // a genuine 3-slot server running at 1.0x of the new baseline (1000 ms/1k).
+    let nowUp = 0;
+    const driftUp = new ModelQueue(
+      () => ({ initial: 1, max: 8 }),
+      () => nowUp,
+    );
+    for (let i = 0; i < 3; i++) {
+      const bg = await driftUp.acquire(codex, call("wiki", `u-b${i}`), signal);
+      nowUp += 10_000;
+      driftUp.observe(codex, callLatency(500));
+      bg.release(done);
+    }
+    const u1 = await driftUp.acquire(codex, call("wiki", "u-p1"), signal);
+    const u2 = track(driftUp.acquire(codex, call("wiki", "u-p2"), signal));
+    await flush();
+    nowUp += 10_000;
+    driftUp.observe(codex, callLatency(500));
+    u1.release(done);
+    driftUp.observe(codex, callLatency(500));
+    u2.value!.release(done);
+    await flush();
+
+    // Baseline drifts up to 1,000 ms/1k (6 lone calls shift median over the 3 old 500s).
+    for (let i = 0; i < 6; i++) {
+      const bg = await driftUp.acquire(
+        codex,
+        call("wiki", `u-slow-${i}`),
+        signal,
+      );
+      nowUp += 10_000;
+      driftUp.observe(codex, callLatency(1_000));
+      bg.release(done);
+    }
+    const q1 = await driftUp.acquire(codex, call("wiki", "u-q1"), signal);
+    const q2 = track(driftUp.acquire(codex, call("wiki", "u-q2"), signal));
+    const q3 = track(driftUp.acquire(codex, call("wiki", "u-q3"), signal));
+    await flush();
+    expect(q2.value).toBeDefined();
+    expect(q3.value).toBeDefined();
+    nowUp += 10_000;
+    driftUp.observe(codex, callLatency(1_000));
+    q1.release(done);
+    driftUp.observe(codex, callLatency(1_000));
+    q2.value!.release(done);
+    driftUp.observe(codex, callLatency(1_000));
+    q3.value!.release(done);
+    await flush();
+
+    const r1 = await driftUp.acquire(codex, run("r1"), signal);
+    const r2 = track(driftUp.acquire(codex, run("r2"), signal));
+    const r3 = track(driftUp.acquire(codex, run("r3"), signal));
+    await flush();
+    expect(r2.value).toBeDefined();
+    expect(r3.value).toBeDefined();
+    r1.release(done);
+    r2.value!.release(done);
+    r3.value!.release(done);
+
+    // 2. Downward drift (1000 -> 500 ms/1k) after 1 -> 2 promotion must STILL
+    // fast-fail a 2-slot FIFO server probing 3 at 2.0x new baseline (1000 ms/1k)
+    // and record ceiling 3 (no probe loop).
+    let nowDown = 0;
+    const driftDown = new ModelQueue(
+      () => ({ initial: 1, max: 8 }),
+      () => nowDown,
+    );
+    const sample = (latencyMs: number, workTokens: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens,
+    });
+    for (let i = 0; i < 3; i++) {
+      const bg = await driftDown.acquire(
+        codex,
+        call("wiki", `d-b${i}`),
+        signal,
+      );
+      nowDown += 10_000;
+      driftDown.observe(codex, sample(10_000, 10_000));
+      bg.release(done);
+    }
+    const d1 = await driftDown.acquire(codex, call("wiki", "d-p1"), signal);
+    const d2 = track(driftDown.acquire(codex, call("wiki", "d-p2"), signal));
+    await flush();
+    nowDown += 10_000;
+    driftDown.observe(codex, sample(10_000, 10_000));
+    d1.release(done);
+    driftDown.observe(codex, sample(10_000, 10_000));
+    d2.value!.release(done);
+    await flush();
+
+    // Baseline drifts down to 500 ms/1k (6 lone calls shift median over the 3 old 1000s).
+    for (let i = 0; i < 6; i++) {
+      const bg = await driftDown.acquire(
+        codex,
+        call("wiki", `d-fast-${i}`),
+        signal,
+      );
+      nowDown += 5_000;
+      driftDown.observe(codex, sample(5_000, 10_000));
+      bg.release(done);
+    }
+    const f1 = await driftDown.acquire(codex, call("wiki", "d-f1"), signal);
+    const f2 = track(driftDown.acquire(codex, call("wiki", "d-f2"), signal));
+    const f3 = track(driftDown.acquire(codex, call("wiki", "d-f3"), signal));
+    await flush();
+    expect(f2.value).toBeDefined();
+    expect(f3.value).toBeDefined();
+    nowDown += 5_000;
+    driftDown.observe(codex, sample(5_000, 10_000));
+    f1.release(done);
+    driftDown.observe(codex, sample(5_000, 10_000));
+    f2.value!.release(done);
+    nowDown += 5_000;
+    driftDown.observe(codex, sample(10_000, 10_000));
+    f3.value!.release(done);
+    await flush();
+
+    // Ceiling 3 must block immediate re-probing (only softLimit(2) = 1 starts).
+    const n1 = await driftDown.acquire(codex, call("wiki", "d-n1"), signal);
+    const n2 = track(driftDown.acquire(codex, call("wiki", "d-n2"), signal));
+    const n3 = track(driftDown.acquire(codex, call("wiki", "d-n3"), signal));
+    await flush();
+    expect(n2.value).toBeUndefined();
+    expect(n3.value).toBeUndefined();
+    n1.release(done);
+    await flush();
+    n2.value!.release(done);
+    await flush();
+    n3.value!.release(done);
+  });
+
+  it("ignores a single steady-state slow glitch sample when calibrating limit ratios and guards zero-latency overlap", async () => {
+    // 1. After promoting 1 -> 2 at 1.0x, a single 1.8x steady-state glitch
+    // (window.length === 1 < WINDOW) must NOT poison limitRatios[2] or prevent
+    // a subsequent 2-slot FIFO probe of 3 (at 2.0x) from recording ceiling 3.
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 8 }),
+      () => now,
+    );
+    const sample = (latencyMs: number, workTokens: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens,
+    });
+    for (let i = 0; i < 3; i++) {
+      const bg = await queue.acquire(codex, call("wiki", `b${i}`), signal);
+      now += 5_000;
+      queue.observe(codex, sample(5_000, 10_000));
+      bg.release(done);
+    }
+    const p1 = await queue.acquire(codex, call("wiki", "p1"), signal);
+    const p2 = track(queue.acquire(codex, call("wiki", "p2"), signal));
+    await flush();
+    now += 5_000;
+    queue.observe(codex, sample(5_000, 10_000));
+    p1.release(done);
+    queue.observe(codex, sample(5_000, 10_000));
+    p2.value!.release(done);
+    await flush();
+
+    // One steady-state glitch sample at concurrency 2 (1.8x = 900 ms/1k).
+    const glitchCall = await queue.acquire(codex, call("wiki", "g1"), signal);
+    const glitchRun = await queue.acquire(codex, run("g-run"), signal);
+    now += 9_000;
+    queue.observe(codex, sample(9_000, 10_000));
+    glitchCall.release(done);
+    glitchRun.release(done);
+    await flush();
+
+    // 2-slot FIFO probe of 3 (2.0x = 1000 ms/1k) must still fail fast and set ceiling 3.
+    const q1 = await queue.acquire(codex, call("wiki", "q1"), signal);
+    const q2 = track(queue.acquire(codex, call("wiki", "q2"), signal));
+    const q3 = track(queue.acquire(codex, call("wiki", "q3"), signal));
+    await flush();
+    expect(q2.value).toBeDefined();
+    expect(q3.value).toBeDefined();
+    now += 5_000;
+    queue.observe(codex, sample(5_000, 10_000));
+    q1.release(done);
+    queue.observe(codex, sample(5_000, 10_000));
+    q2.value!.release(done);
+    now += 5_000;
+    queue.observe(codex, sample(10_000, 10_000));
+    q3.value!.release(done);
+    await flush();
+
+    const c1 = await queue.acquire(codex, call("wiki", "c1"), signal);
+    const c2 = track(queue.acquire(codex, call("wiki", "c2"), signal));
+    const c3 = track(queue.acquire(codex, call("wiki", "c3"), signal));
+    await flush();
+    expect(c2.value).toBeUndefined();
+    expect(c3.value).toBeUndefined();
+    c1.release(done);
+    await flush();
+    c2.value!.release(done);
+    await flush();
+    c3.value!.release(done);
+
+    // 2. Zero-latency synthetic samples (baseline = 0) must NOT produce NaN and
+    // bypass requiredOverlap on low-overlap probe samples.
+    const limit = new AdaptiveLimit({ initial: 1, max: 4 });
+    const zeroCall = {
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs: 0,
+      endedMsAgo: 0,
+      workTokens: 1_000,
+    };
+    for (let i = 0; i < 3; i++) {
+      limit.observe(zeroCall, {
+        concurrency: { mean: 1, peak: 1 },
+        saturated: false,
+        now: i * 1_000,
+      });
+    }
+    expect(limit.startProbe()).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const obs = limit.observe(zeroCall, {
+        concurrency: { mean: 1.1, peak: 2, targetOverlap: 0.1 },
+        saturated: true,
+        now: 10_000 + i * 1_000,
+      });
+      expect(obs.change).toBeUndefined();
+      expect(obs.probeFailure).toBeUndefined();
+    }
+    expect(limit.value).toBe(1);
+  });
+
+  it("fails a concurrency-3 probe when one of three colliding calls slows past 2.2x instead of hiding it behind the median", async () => {
     let now = 0;
     const queue = new ModelQueue(
       () => ({ initial: 1, max: 8 }),
@@ -1265,7 +1867,7 @@ describe("ModelQueue limit", () => {
     p2.value!.release(done);
     await flush();
 
-    // Probe 3: two calls finish fast (1.0x), third slows to 1.56x (below 1.8x).
+    // Probe 3: two calls finish fast (1.0x), third slows to 2.3x (above raiseAtMost(3) = 2.2x, below lowerAbove(3) = 2.4x).
     const q1 = await queue.acquire(codex, call("wiki", "q1"), signal);
     const q2 = track(queue.acquire(codex, call("wiki", "q2"), signal));
     const q3 = track(queue.acquire(codex, call("wiki", "q3"), signal));
@@ -1277,7 +1879,7 @@ describe("ModelQueue limit", () => {
     q1.release(done);
     queue.observe(codex, callLatency(500));
     q2.value!.release(done);
-    queue.observe(codex, callLatency(780));
+    queue.observe(codex, callLatency(1_150));
     q3.value!.release(done);
     await flush();
 
@@ -1385,11 +1987,12 @@ describe("ModelQueue limit", () => {
     await flush();
     expect(p3.value).toBeUndefined();
 
-    // p2 drains alone for 20s and finishes at 30s at 1.0x (mean 1.33, peak 2).
-    // Even though mean concurrency dropped below 1.5, the wave collided cleanly
-    // at 2 and must promote the confirmed limit to 2.
-    now += 20_000;
-    queue.observe(codex, sample(30_000, 30_000));
+    // p2 drains alone for 11s and finishes at 21s at 1.0x (mean 1.48 < 1.5,
+    // overlap 47.6% >= minProbeOverlapFraction(2) = 45.5%, peak 2). Even though
+    // mean concurrency dropped below 1.5, the wave collided cleanly at 2 and
+    // must promote the confirmed limit to 2.
+    now += 11_000;
+    queue.observe(codex, sample(21_000, 21_000));
     p2.value!.release(done);
     await flush();
     expect(p3.value).toBeDefined();
@@ -1410,7 +2013,7 @@ describe("ModelQueue limit", () => {
     bgExtra.value!.release(done);
   });
 
-  it("fails a fixed probe wave with uneven call lengths when the longer tail call slows past 1.3x", async () => {
+  it("fails a fixed probe wave with uneven call lengths when the longer tail call slows past 1.6x", async () => {
     let now = 0;
     const queue = new ModelQueue(
       () => ({ initial: 1, max: 4 }),
@@ -1451,10 +2054,10 @@ describe("ModelQueue limit", () => {
     await flush();
     expect(p3.value).toBeUndefined();
 
-    // p2 waited 10s behind p1, then ran 18s alone (28s for 18k tokens = 1.56x,
-    // mean 1.36, peak 2): probe fails and records ceiling 2.
-    now += 18_000;
-    queue.observe(codex, sample(28_000, 18_000));
+    // p2 waited 10s behind p1, then ran 15s alone (25s for 15k tokens = 1.67x,
+    // mean 1.40, peak 2): probe fails and records ceiling 2.
+    now += 15_000;
+    queue.observe(codex, sample(25_000, 15_000));
     p2.value!.release(done);
     await flush();
     expect(p3.value).toBeDefined();
@@ -1477,7 +2080,7 @@ describe("ModelQueue limit", () => {
     c1.release(done);
   });
 
-  it("stays conservative and backs off when a noisy API endpoint exceeds 1.3x during a probe wave", async () => {
+  it("stays conservative and backs off when a noisy API endpoint exceeds 1.6x during a probe wave", async () => {
     let now = 0;
     const queue = new ModelQueue(
       () => ({ initial: 1, max: 8 }),
@@ -1500,7 +2103,7 @@ describe("ModelQueue limit", () => {
       await flush();
     }
 
-    // Probe wave at P=2: one call finishes at 1350 ms/1k (1.35x median), which
+    // Probe wave at P=2: one call finishes at 1650 ms/1k (1.65x median), which
     // intentionally fails the probe and records a ceiling with 5-minute backoff.
     const p1 = await queue.acquire(codex, call("wiki", "p1"), signal);
     const p2 = track(queue.acquire(codex, call("wiki", "p2"), signal));
@@ -1512,8 +2115,8 @@ describe("ModelQueue limit", () => {
     p1.release(done);
     await flush();
 
-    now += 350;
-    queue.observe(codex, sample(1_350));
+    now += 650;
+    queue.observe(codex, sample(1_650));
     p2.value!.release(done);
     await flush();
 

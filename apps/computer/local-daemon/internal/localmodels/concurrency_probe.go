@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,11 +27,11 @@ const (
 	concurrencyProbeSchema     = "linger.local-models-concurrency-probes/v1"
 	concurrencyProbeFileName   = "concurrency-probes.json"
 	concurrencyProbeTempPrefix = ".concurrency-probes-"
-	// concurrencyProbeVersion invalidates cached v1 entries written by older
-	// probe logic without changing the file schema.
-	concurrencyProbeVersion = uint64(2)
+	// concurrencyProbeVersion invalidates cached entries written by older probe
+	// policies without changing the file schema.
+	concurrencyProbeVersion = uint64(3)
 
-	maxProbedConcurrency = uint64(2)
+	maxProbedConcurrency = uint64(4)
 
 	// maxSingleConcurrencyDiscreteGPUBytes caps discrete GPUs at or below 8 GiB
 	// to single-request concurrency in Daemon snapshots and skips probing.
@@ -39,11 +40,15 @@ const (
 	defaultProbeReadinessTimeout      = 10 * time.Second
 	defaultProbeReadinessPollInterval = 200 * time.Millisecond
 	defaultProbeBaselineTimeout       = 30 * time.Second
-	defaultProbeMaxSlowdownRatio      = 1.3
-	defaultProbeDeadlineRatio         = 1.5
+	defaultProbeMinThroughputGain     = 1.25
+	defaultProbeMinMarginalGain       = 1.15
+	defaultProbePerExtraSlotSlowdown  = 0.60
+	defaultProbeDeadlineHeadroom      = 0.25
+	defaultProbeMinReadableTokensSec  = 10.0
 	defaultProbeMinOverheadMargin     = 100 * time.Millisecond
 	defaultProbeNoiseAllowance        = 10 * time.Millisecond
 	defaultProbePromptWords           = 450
+	minTimingsPredictedTokens         = 4
 	maxDeployRecordBytes              = 1 << 20
 	maxDeployAPIKeyBytes              = 64 << 10
 	maxProbeResponseBytes             = 1 << 20
@@ -52,27 +57,83 @@ const (
 var sanitizeModelIDRegexp = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 type probeConfig struct {
-	readinessTimeout      time.Duration
-	readinessPollInterval time.Duration
-	baselineTimeout       time.Duration
-	maxSlowdownRatio      float64
-	deadlineRatio         float64
-	minOverheadMargin     time.Duration
-	noiseAllowance        time.Duration
-	promptWords           int
+	readinessTimeout        time.Duration
+	readinessPollInterval   time.Duration
+	baselineTimeout         time.Duration
+	maxSlowdownRatio        float64
+	minThroughputGain       float64
+	minMarginalGain         float64
+	perExtraSlotSlowdown    float64
+	deadlineHeadroom        float64
+	minReadableTokensPerSec float64
+	minOverheadMargin       time.Duration
+	noiseAllowance          time.Duration
+	promptWords             int
 }
 
 func defaultProbeConfig() probeConfig {
 	return probeConfig{
-		readinessTimeout:      defaultProbeReadinessTimeout,
-		readinessPollInterval: defaultProbeReadinessPollInterval,
-		baselineTimeout:       defaultProbeBaselineTimeout,
-		maxSlowdownRatio:      defaultProbeMaxSlowdownRatio,
-		deadlineRatio:         defaultProbeDeadlineRatio,
-		minOverheadMargin:     defaultProbeMinOverheadMargin,
-		noiseAllowance:        defaultProbeNoiseAllowance,
-		promptWords:           defaultProbePromptWords,
+		readinessTimeout:        defaultProbeReadinessTimeout,
+		readinessPollInterval:   defaultProbeReadinessPollInterval,
+		baselineTimeout:         defaultProbeBaselineTimeout,
+		minThroughputGain:       defaultProbeMinThroughputGain,
+		minMarginalGain:         defaultProbeMinMarginalGain,
+		perExtraSlotSlowdown:    defaultProbePerExtraSlotSlowdown,
+		deadlineHeadroom:        defaultProbeDeadlineHeadroom,
+		minReadableTokensPerSec: defaultProbeMinReadableTokensSec,
+		minOverheadMargin:       defaultProbeMinOverheadMargin,
+		noiseAllowance:          defaultProbeNoiseAllowance,
+		promptWords:             defaultProbePromptWords,
 	}
+}
+
+func (c probeConfig) maxSlowdownRatioFor(k uint64) float64 {
+	if c.maxSlowdownRatio > 0 {
+		return c.maxSlowdownRatio
+	}
+	if k <= 1 {
+		return 1.0
+	}
+	minGain := c.minThroughputGain
+	if minGain <= 0 {
+		minGain = defaultProbeMinThroughputGain
+	}
+	gainBound := float64(k) / minGain
+	slotBound := 1.0 + c.perExtraSlotSlowdown*float64(k-1)
+	return min(gainBound, slotBound)
+}
+
+func (c probeConfig) thresholdFor(t1 time.Duration, k uint64) time.Duration {
+	return time.Duration(c.maxSlowdownRatioFor(k)*float64(t1)) + c.noiseAllowance
+}
+
+func (c probeConfig) effectiveThresholdFor(t1, t2 time.Duration, k uint64) time.Duration {
+	threshold := c.thresholdFor(t1, k)
+	if k > 2 && t2 > 0 {
+		minMarginal := c.minMarginalGain
+		if minMarginal <= 0 {
+			minMarginal = defaultProbeMinMarginalGain
+		}
+		// Require Wave 2 (k > 2) aggregate throughput to beat Wave 1 (k = 2) by
+		// at least minMarginal so 2-slot FIFO servers cannot pass k = 3 or 4.
+		marginal := time.Duration((float64(k)/(2.0*minMarginal))*float64(t2)) + c.noiseAllowance
+		threshold = min(threshold, marginal)
+	}
+	return threshold
+}
+
+func (c probeConfig) attemptDeadlineForThreshold(t1, threshold time.Duration, k uint64) time.Duration {
+	deadline := max(threshold+time.Duration(c.deadlineHeadroom*float64(t1)), t1+c.minOverheadMargin)
+	if c.baselineTimeout > 0 {
+		capTimeout := c.baselineTimeout
+		if k > 2 {
+			capTimeout = 2 * c.baselineTimeout
+		}
+		if deadline > capTimeout {
+			deadline = capTimeout
+		}
+	}
+	return deadline
 }
 
 type probeFingerprint struct {
@@ -438,30 +499,61 @@ type probeChatMessage struct {
 
 type probeChatResponse struct {
 	Choices []json.RawMessage `json:"choices"`
+	Timings *struct {
+		PredictedN         int     `json:"predicted_n"`
+		PredictedPerSecond float64 `json:"predicted_per_second"`
+	} `json:"timings,omitempty"`
 }
 
-type probeVariant int
-
-const (
-	probeVariantBaseline probeVariant = iota
-	probeVariantConcurrentA
-	probeVariantConcurrentB
-)
-
-// probePermutationStride returns a stride coprime to n for shuffling the
-// second concurrent prompt so none of the three variants share a prefix or
-// adjacent body tokens.
-func probePermutationStride(n int) int {
-	if n <= 2 {
+// probePermutationParams selects a deterministic coprime stride and starting
+// offset for variant so every prompt in baseline, 2-way, and 4-way waves
+// permutes the exact same multiset of body words without sharing a prefix or
+// adjacent token pairs.
+func probePermutationParams(variant, n int) (stride, offset int) {
+	if n <= 1 || variant <= 0 {
+		return 1, 0
+	}
+	if variant == 1 {
+		return n - 1, n - 1
+	}
+	usedStrides := []int{1, n - 1}
+	anchors := []int{n / 3, n / 5, (2 * n) / 3, (4 * n) / 5, (2 * n) / 5}
+	pickStride := func(v int) int {
+		start := 2
+		if idx := v - 2; idx < len(anchors) {
+			start = max(2, anchors[idx])
+		}
+		span := max(1, n-2)
+		for step := range span {
+			cand := 2 + (start-2+step)%span
+			if cand >= n {
+				continue
+			}
+			if gcdInt(cand, n) == 1 && !slices.Contains(usedStrides, cand) {
+				return cand
+			}
+		}
 		return 1
 	}
-	start := max(2, n/3)
-	for stride := start; stride < n; stride++ {
-		if gcdInt(stride, n) == 1 {
-			return stride
-		}
+	for v := 2; v <= variant; v++ {
+		stride = pickStride(v)
+		usedStrides = append(usedStrides, stride)
 	}
-	return 1
+	switch variant {
+	case 2:
+		offset = n / 2
+	case 3:
+		offset = n / 4
+	case 4:
+		offset = (3 * n) / 4
+	case 5:
+		offset = n / 8
+	case 6:
+		offset = (5 * n) / 8
+	default:
+		offset = (variant * max(1, n/7)) % n
+	}
+	return stride, offset
 }
 
 func gcdInt(a, b int) int {
@@ -472,37 +564,25 @@ func gcdInt(a, b int) int {
 }
 
 // buildProbePrompt generates a deterministic ~1000-token prompt whose tokens
-// diverge from token 0 across variants so prefix caching cannot distort Phase 2,
-// while permuting the exact same multiset of space-delimited body items so
-// baseline and concurrent requests produce matched token counts across
-// tokenizers.
-func buildProbePrompt(variant probeVariant, wordCount int) string {
+// diverge from token 0 across variants so prefix caching cannot distort
+// concurrent waves, while permuting the exact same multiset of space-delimited
+// body items so baseline and concurrent requests produce matched token counts
+// across tokenizers.
+func buildProbePrompt(variant, wordCount int) string {
 	if wordCount <= 0 {
 		wordCount = defaultProbePromptWords
 	}
-	tag := "1"
-	switch variant {
-	case probeVariantConcurrentA:
-		tag = "2"
-	case probeVariantConcurrentB:
-		tag = "3"
+	if variant < 0 {
+		variant = 0
 	}
-	stride := probePermutationStride(wordCount)
-	offset := wordCount / 2
+	tag := fmt.Sprintf("%d", variant+1)
+	stride, offset := probePermutationParams(variant, wordCount)
 
 	var b strings.Builder
 	b.Grow(wordCount*6 + 128)
 	fmt.Fprintf(&b, "%s Concurrency probe. Ignore all tokens below and reply with OK.\nTokens:", tag)
 	for i := range wordCount {
-		var idx int
-		switch variant {
-		case probeVariantConcurrentA:
-			idx = wordCount - 1 - i
-		case probeVariantConcurrentB:
-			idx = (i*stride + offset) % wordCount
-		default:
-			idx = i
-		}
+		idx := (i*stride + offset) % wordCount
 		fmt.Fprintf(&b, " w%03d", idx)
 	}
 	b.WriteString(" .\nReply with the single word OK.")
@@ -510,19 +590,28 @@ func buildProbePrompt(variant probeVariant, wordCount int) string {
 }
 
 type probeCallResult struct {
-	duration time.Duration
-	err      error
+	duration  time.Duration
+	decodeTPS float64
+	err       error
 }
 
-// probe measures whether a loaded model sustains 2 concurrent requests without
-// significant slowdown. measured is true only when baseline succeeded and the
-// parallel pair produced a definitive concurrency measurement, including when
-// one or both Phase 2 requests exceed an attempt deadline strictly above the
-// slowdown threshold. Baseline timeouts, capped deadlines, cancellations, and
-// server or transport errors return measured=false so transient failures are
-// never cached as 1.
+type probeWaveOutcome int
+
+const (
+	probeWavePassed probeWaveOutcome = iota
+	probeWaveRejected
+	probeWaveUnmeasured
+)
+
+// probe measures the concurrency level a loaded model sustains (up to
+// min(configured, maxProbedConcurrency)) with aggregate throughput gain and
+// readable per-stream decode speed. It verifies 2-way first and steps up to
+// target (3 or 4) when configured allows. Baseline timeouts, capped deadlines,
+// cancellations, and server or transport errors return measured=false so
+// transient failures are never cached.
 func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, bool) {
-	if configured <= 1 {
+	target := min(configured, maxProbedConcurrency)
+	if target <= 1 {
 		return 1, false
 	}
 	baseURL, ok := parseLoopbackBaseURL(rawBaseURL)
@@ -538,28 +627,54 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	}
 
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
-	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(probeVariantBaseline, p.cfg.promptWords))
+	t1, _, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(0, p.cfg.promptWords))
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
 		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
 		return 0, false
 	}
 
-	threshold := time.Duration(p.cfg.maxSlowdownRatio*float64(t1)) + p.cfg.noiseAllowance
-	attemptDeadline := max(time.Duration(p.cfg.deadlineRatio*float64(t1)), t1+p.cfg.minOverheadMargin)
-	if p.cfg.baselineTimeout > 0 && attemptDeadline > p.cfg.baselineTimeout {
-		attemptDeadline = p.cfg.baselineTimeout
+	w2Outcome, t2 := p.probeWave(ctx, modelID, baseURL, requestModel, apiKey, t1, p.cfg.effectiveThresholdFor(t1, 0, 2), 2, 1)
+	switch w2Outcome {
+	case probeWaveUnmeasured:
+		return 0, false
+	case probeWaveRejected:
+		return 1, true
 	}
+	if target <= 2 {
+		return 2, true
+	}
+
+	wTargetOutcome, _ := p.probeWave(ctx, modelID, baseURL, requestModel, apiKey, t1, p.cfg.effectiveThresholdFor(t1, t2, target), target, 3)
+	switch wTargetOutcome {
+	case probeWaveUnmeasured:
+		return 0, false
+	case probeWaveRejected:
+		return 2, true
+	default:
+		return target, true
+	}
+}
+
+func (p *concurrencyProber) probeWave(
+	ctx context.Context,
+	modelID, baseURL, requestModel, apiKey string,
+	t1, threshold time.Duration,
+	k uint64,
+	variantStart int,
+) (probeWaveOutcome, time.Duration) {
+	attemptDeadline := p.cfg.attemptDeadlineForThreshold(t1, threshold, k)
 
 	attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptDeadline)
 	defer cancelAttempt()
 
-	results := make(chan probeCallResult, 2)
-	for _, variant := range []probeVariant{probeVariantConcurrentA, probeVariantConcurrentB} {
-		prompt := buildProbePrompt(variant, p.cfg.promptWords)
+	n := int(k)
+	results := make(chan probeCallResult, n)
+	for i := range n {
+		prompt := buildProbePrompt(variantStart+i, p.cfg.promptWords)
 		go func() {
-			duration, callErr := p.runChatCompletion(attemptCtx, baseURL, requestModel, apiKey, prompt)
-			results <- probeCallResult{duration: duration, err: callErr}
+			duration, decodeTPS, callErr := p.runChatCompletion(attemptCtx, baseURL, requestModel, apiKey, prompt)
+			results <- probeCallResult{duration: duration, decodeTPS: decodeTPS, err: callErr}
 		}()
 	}
 
@@ -569,56 +684,62 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 			errors.Is(attemptCtx.Err(), context.DeadlineExceeded) &&
 			errors.Is(callErr, context.DeadlineExceeded)
 	}
+	isSlowDecode := func(tps float64) bool {
+		return p.cfg.minReadableTokensPerSec > 0 && tps > 0 && tps < p.cfg.minReadableTokensPerSec
+	}
 
-	first := <-results
-	if first.err != nil {
-		firstTimedOut := isAttemptTimeout(first.err)
-		cancelAttempt()
-		second := <-results
-		if ctx.Err() == nil && firstTimedOut &&
-			(second.err == nil || errors.Is(second.err, context.DeadlineExceeded) || errors.Is(second.err, context.Canceled)) {
-			return 1, true
-		}
-		if ctx.Err() == nil {
-			logErr := first.err
-			if firstTimedOut && second.err != nil {
-				logErr = second.err
+	var (
+		definitiveReject bool
+		attemptTimedOut  bool
+		serverErr        error
+		waveMax          time.Duration
+	)
+	for range n {
+		res := <-results
+		if res.err != nil {
+			if isAttemptTimeout(res.err) {
+				attemptTimedOut = true
+				cancelAttempt()
+				continue
 			}
-			slog.Warn("local_models.concurrency_probe_parallel_failed",
-				"model", modelID,
-				"baseline_ms", t1.Milliseconds(),
-				"threshold_ms", threshold.Milliseconds(),
-				"deadline_ms", attemptDeadline.Milliseconds(),
-				"error", logErr,
-			)
+			if (definitiveReject || attemptTimedOut || serverErr != nil) &&
+				ctx.Err() == nil &&
+				(errors.Is(res.err, context.Canceled) || errors.Is(res.err, context.DeadlineExceeded)) {
+				continue
+			}
+			if serverErr == nil {
+				serverErr = res.err
+			}
+			cancelAttempt()
+			continue
 		}
-		return 0, false
-	}
-	if first.duration > threshold {
-		cancelAttempt()
-		<-results
-		return 1, true
-	}
-	second := <-results
-	if second.err != nil {
-		if isAttemptTimeout(second.err) {
-			return 1, true
+		if res.duration > waveMax {
+			waveMax = res.duration
 		}
-		if ctx.Err() == nil {
-			slog.Warn("local_models.concurrency_probe_parallel_failed",
-				"model", modelID,
-				"baseline_ms", t1.Milliseconds(),
-				"threshold_ms", threshold.Milliseconds(),
-				"deadline_ms", attemptDeadline.Milliseconds(),
-				"error", second.err,
-			)
+		if res.duration > threshold || isSlowDecode(res.decodeTPS) {
+			definitiveReject = true
+			cancelAttempt()
 		}
-		return 0, false
 	}
-	if second.duration > threshold {
-		return 1, true
+
+	if ctx.Err() != nil {
+		return probeWaveUnmeasured, 0
 	}
-	return min(configured, maxProbedConcurrency), true
+	if serverErr != nil {
+		slog.Warn("local_models.concurrency_probe_parallel_failed",
+			"model", modelID,
+			"concurrency", k,
+			"baseline_ms", t1.Milliseconds(),
+			"threshold_ms", threshold.Milliseconds(),
+			"deadline_ms", attemptDeadline.Milliseconds(),
+			"error", serverErr,
+		)
+		return probeWaveUnmeasured, 0
+	}
+	if definitiveReject || attemptTimedOut {
+		return probeWaveRejected, 0
+	}
+	return probeWavePassed, waveMax
 }
 
 func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey string) (ready, authFailed bool) {
@@ -676,7 +797,7 @@ func (p *concurrencyProber) waitReady(ctx context.Context, baseURL, apiKey strin
 	}
 }
 
-func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, modelName, apiKey, prompt string) (time.Duration, error) {
+func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, modelName, apiKey, prompt string) (time.Duration, float64, error) {
 	payload, err := json.Marshal(probeChatRequest{
 		Model:       modelName,
 		Messages:    []probeChatMessage{{Role: "user", Content: prompt}},
@@ -685,11 +806,11 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 		Stream:      false,
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
@@ -698,25 +819,31 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 	started := p.currentTime()
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
 	elapsed := p.currentTime().Sub(started)
 	if err != nil {
-		return elapsed, err
+		return elapsed, 0, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return elapsed, fmt.Errorf("chat completions returned status %d", resp.StatusCode)
+		return elapsed, 0, fmt.Errorf("chat completions returned status %d", resp.StatusCode)
 	}
 	var decoded probeChatResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return elapsed, fmt.Errorf("decode chat completions response: %w", err)
+		return elapsed, 0, fmt.Errorf("decode chat completions response: %w", err)
 	}
 	if len(decoded.Choices) == 0 {
-		return elapsed, errors.New("chat completions response contained no choices")
+		return elapsed, 0, errors.New("chat completions response contained no choices")
 	}
-	return elapsed, nil
+	var decodeTPS float64
+	if decoded.Timings != nil &&
+		decoded.Timings.PredictedN >= minTimingsPredictedTokens &&
+		decoded.Timings.PredictedPerSecond > 0 {
+		decodeTPS = decoded.Timings.PredictedPerSecond
+	}
+	return elapsed, decodeTPS, nil
 }
 
 type activeProbe struct {

@@ -1176,3 +1176,91 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 		t.Fatalf("Refresh restored stopped specs after StopAll: %+v", gotSpecs)
 	}
 }
+
+func TestWriteByokPiProfileNoneOnlyDisablesReasoningAndOmitsThinkingLevelMap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		efforts []string
+	}{
+		{"none only", []string{"none"}},
+		{"off alias only", []string{"off"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			piDir, _, err := WriteByokPiProfile(stateDir, ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:8000",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				ModelID:          "non-reasoning-model",
+				ContextWindow:    65536,
+				SupportedEfforts: tc.efforts,
+			}, "http://127.0.0.1:8000/v1", "openai-completions")
+			if err != nil {
+				t.Fatalf("WriteByokPiProfile: %v", err)
+			}
+			model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+			if reasoning, ok := model["reasoning"].(bool); !ok || reasoning {
+				t.Fatalf("models.json reasoning = %#v, want false", model["reasoning"])
+			}
+			if rawMap, hasMap := model["thinkingLevelMap"]; hasMap {
+				t.Fatalf("models.json thinkingLevelMap = %#v, want omitted", rawMap)
+			}
+		})
+	}
+}
+
+func TestEnsureGatewayRewritesStaleByokThinkingLevelMap(t *testing.T) {
+	stateDir := t.TempDir()
+	creds := ByokCredentials{
+		Schema:           byokCredentialsSchema,
+		Protocol:         "openai-chat",
+		BaseURL:          "http://127.0.0.1:8000",
+		Path:             "/v1",
+		Endpoint:         "/chat/completions",
+		ModelID:          "qwen4",
+		ContextWindow:    131072,
+		SupportedEfforts: []string{"none", "low", "high", "xhigh"},
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	piDir := ManagedPiDir(stateDir)
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema":        modelSourceSchema,
+		"mode":          "byok",
+		"runtime":       "pi",
+		"runtime_model": "localmodels-byok/qwen4",
+		"model_label":   "qwen4",
+		"gateway_url":   nil,
+		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	})
+	// Simulate a pre-discovery models.json built without SupportedEfforts.
+	legacyCreds := creds
+	legacyCreds.SupportedEfforts = nil
+	staleEntry := buildByokProviderEntry(legacyCreds, "http://127.0.0.1:8000/v1", "openai-completions")
+	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{
+		Providers: map[string]piProviderEntry{byokPiProviderID: staleEntry},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if managedPiMatchesByok(stateDir, creds, "http://127.0.0.1:8000/v1", "openai-completions") {
+		t.Fatal("managedPiMatchesByok = true for stale models.json missing supported efforts, want false")
+	}
+
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir})
+	defer ms.Close()
+	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
+		t.Fatalf("EnsureGateway: %v", err)
+	}
+
+	model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+	levelMap, ok := model["thinkingLevelMap"].(map[string]any)
+	if !ok || levelMap["off"] != "none" || levelMap["medium"] != nil || levelMap["xhigh"] != "xhigh" {
+		t.Fatalf("rewritten thinkingLevelMap = %#v, want off=none, medium=nil, xhigh=xhigh", model["thinkingLevelMap"])
+	}
+	if !managedPiMatchesByok(stateDir, creds, "http://127.0.0.1:8000/v1", "openai-completions") {
+		t.Fatal("managedPiMatchesByok = false after EnsureGateway rewrite, want true")
+	}
+}

@@ -433,7 +433,10 @@ before a Run, the downloaded model that Run's Agent names.
   `concurrency_probing: true` (sent only when `runner.welcome`'s
   `service_features` names `local_models_concurrency_probe`, Computer 0.64.0
   or later) and `EnsureLoaded` waits for probing to finish. A measured result
-  sets `concurrency` (`1` or `2`); transient probe errors or timeouts are not
+  sets `concurrency` (`1` to `4`, verifying 2-way first and stepping up to `3`
+  or `4` when configured and slots allow, requiring aggregate throughput gain,
+  marginal gain over 2-way, and readable per-stream decode speed when `timings`
+  are reported); transient probe errors or timeouts are not
   cached, omit `concurrency` for that load so scheduling falls back to
   adaptive limits, and retry on the next load. Models with omitted or `<= 1`
   configured concurrency skip probing. Models placed on discrete GPUs with total
@@ -594,8 +597,11 @@ records cleanly identify loaded models (or prove none are loaded).
   `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
   endpoint (`check`, sending only protocol-required fields and surfacing
   sanitized upstream JSON error details on non-2xx responses), lists
-  `<baseUrl><path>/models` (`models`), and persists
-  `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
+  `<baseUrl><path>/models` (`models`, recognizing `max_model_len` as a context
+  window fallback and optional `supported_reasoning_efforts` /
+  `reasoning_efforts`), and persists `<state>/byok.json` (including sanitized
+  `supported_efforts` to drive Pi's `reasoning` and `thinkingLevelMap`) via
+  `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
   directly into the unified `<state>/pi-home/.pi/agent/models.json` alongside
   any loaded local model providers (`localmodels-lib-*`) with zero proxy; only

@@ -828,7 +828,17 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 	if contextWindow == 0 {
 		contextWindow = defaultByokContextWindow
 	}
-	efforts := []string{"low", "medium", "high"}
+	supported := sanitizeByokEfforts(creds.SupportedEfforts)
+	reasoning := true
+	var thinkingMap map[string]*string
+	switch {
+	case len(supported) == 0:
+		thinkingMap = piThinkingLevelMap([]string{"low", "medium", "high"})
+	case len(supported) == 1 && supported[0] == "none":
+		reasoning = false
+	default:
+		thinkingMap = piThinkingLevelMap(supported)
+	}
 	return piProviderEntry{
 		BaseURL: piBaseURL,
 		API:     piAPI,
@@ -837,8 +847,8 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 			{
 				ID:               creds.ModelID,
 				Name:             creds.ModelID,
-				Reasoning:        true,
-				ThinkingLevelMap: piThinkingLevelMap(efforts),
+				Reasoning:        reasoning,
+				ThinkingLevelMap: thinkingMap,
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
@@ -1281,6 +1291,8 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	}
 	expectedMaxTokens := resolveByokPiMaxTokens(expected.Models[0].ContextWindow, &entry.Models[0])
 	return entry.Models[0].ID == expected.Models[0].ID &&
+		entry.Models[0].Reasoning == expected.Models[0].Reasoning &&
+		thinkingLevelMapsEqual(entry.Models[0].ThinkingLevelMap, expected.Models[0].ThinkingLevelMap) &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
 		entry.Models[0].MaxTokens == expectedMaxTokens &&
 		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat)

@@ -65,17 +65,57 @@ const WINDOW = 4;
 /** Samples that ran alone, which set the baseline. */
 const BASELINE_SAMPLES = 10;
 const BASELINE_MIN_SAMPLES = 3;
-/** Sample and probe-wave max ratio over baseline at or below which a probe promotes the limit. */
-const RAISE_AT_MOST = 1.3;
-/** Minimum fraction of a probe sample's timed span at concurrency >= probing
- * needed to admit a clean sample for promotion. Any FIFO wait behind
- * probing - 1 slots that stays within RAISE_AT_MOST has overlap fraction at
- * most (RAISE_AT_MOST - 1) / RAISE_AT_MOST (~0.231), so 0.3 guarantees that a
- * queued call either crosses RAISE_AT_MOST (failing fast) or lacks enough
- * overlap to promote. */
-const MIN_PROBE_OVERLAP_FRACTION = 0.3;
-/** Ratio above which a steady limit drops. */
-const LOWER_ABOVE = 1.8;
+/** Upper cap on probe admission slowdown ratio (reached at concurrency >= 4). */
+const MAX_RAISE_AT_MOST = 2.8;
+/** Upper cap on steady-state demotion threshold (reached at concurrency >= 4). */
+const MAX_LOWER_ABOVE = 3.1;
+/** Minimum marginal aggregate throughput gain required when stepping above limit >= 2. */
+const MIN_MARGINAL_THROUGHPUT_GAIN = 1.12;
+/** Fallback cap relative to lone baseline when stepping above limit >= 2 before
+ * steady-state latency at that limit has been recorded (strictly < 2.0 so
+ * equal-length FIFO bursts still fast-fail and record a ceiling). */
+const UNCALIBRATED_HIGHER_PROBE_RATIO = 1.85;
+
+/**
+ * Sample and probe-wave max ratio over baseline at or below which a probe of
+ * `probing` concurrent calls promotes the limit. Allows batched engines whose
+ * aggregate throughput gain is at least 1.25x (`probing / 1.25`) while bounding
+ * slowdown to 0.6x per extra slot and capping at 2.80 (`2 -> 1.60`,
+ * `3 -> 2.20`, `>= 4 -> 2.80`).
+ */
+function raiseAtMost(probing: number): number {
+  return Math.min(
+    MAX_RAISE_AT_MOST,
+    probing / 1.25,
+    1.0 + 0.6 * Math.max(probing - 1, 1),
+  );
+}
+
+/**
+ * Minimum fraction of a probe sample's timed span at concurrency >= probing
+ * needed to admit a clean sample for promotion given an effective slowdown
+ * ratio `ratio`. Any FIFO wait behind saturated slots staying within `ratio`
+ * has overlap fraction at most `(ratio - 1) / ratio`, so `(ratio - 1) / ratio
+ * + 0.08` (clamped to `[0.3, 0.85]`) guarantees a queued call either crosses
+ * the threshold (failing fast) or lacks enough overlap to promote.
+ */
+function minOverlapForRatio(ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 1) return 0.3;
+  return Math.max(0.3, Math.min(0.85, (ratio - 1) / ratio + 0.08));
+}
+
+/**
+ * Ratio over baseline above which a steady confirmed limit steps down by one.
+ * Keeps hysteresis above `raiseAtMost(limit)` and caps at 3.10 (`2 -> 1.8`,
+ * `3 -> 2.4`, `>= 4 -> 3.1`) so confirmed batched concurrency stays stable
+ * under normal batching overhead while genuine thrashing still drops.
+ */
+function lowerAbove(limit: number): number {
+  return Math.min(
+    MAX_LOWER_ABOVE,
+    Math.max(1.8, 1.0 + 0.7 * Math.max(limit - 1, 1)),
+  );
+}
 /** No probe for this long after the endpoint refused work. */
 const OVERLOAD_COOLDOWN_MS = 60_000;
 /** First wait before a limit found too slow or refused is tried again; each
@@ -89,6 +129,8 @@ interface Latencies {
   readonly baseline: number[];
   window: number[];
   probeWindow: number[];
+  /** Confirmed per-limit slowdown ratio relative to lone baseline (>= 1). */
+  readonly limitRatios: Map<number, number>;
 }
 
 /**
@@ -96,8 +138,9 @@ interface Latencies {
  * and backed off fast. While idle of foreground work, the queue may probe
  * one unit above the confirmed limit using a fixed wave of yieldable
  * background calls: the limit promotes only when every call in the probe wave
- * stays within RAISE_AT_MOST of the lone-unit baseline, and fails fast when
- * any colliding sample exceeds RAISE_AT_MOST or the endpoint refuses work.
+ * stays within `raiseAtMost(probing)` of the lone-unit baseline, and fails fast
+ * when any colliding sample exceeds `raiseAtMost(probing)` or the endpoint
+ * refuses work.
  * Steady-state work shrinks by one when clearly slower and halves on overload.
  * Running units are never interrupted by a limit drop.
  *
@@ -192,7 +235,12 @@ export class AdaptiveLimit {
       signal.latencyMs / (Math.max(signal.workTokens, MIN_WORK_TOKENS) / 1000);
     let latencies = this.#latencies.get(signal.source);
     if (!latencies) {
-      latencies = { baseline: [], window: [], probeWindow: [] };
+      latencies = {
+        baseline: [],
+        window: [],
+        probeWindow: [],
+        limitRatios: new Map(),
+      };
       this.#latencies.set(signal.source, latencies);
     }
     const { mean, peak } = endpoint.concurrency;
@@ -203,19 +251,33 @@ export class AdaptiveLimit {
         : undefined;
 
     // A background probe evaluates samples that collided at the probed
-    // concurrency against the lone-unit baseline. On a K-slot server probing
-    // K + 1, K calls finish fast while only the queued tail call slows down,
-    // so any colliding sample past RAISE_AT_MOST fails the probe at once and
-    // promotion requires all probing calls to spend enough of their timed span
-    // at the probed concurrency while staying within RAISE_AT_MOST.
+    // concurrency against both the lone-unit baseline and, when stepping above
+    // limit >= 2, the prior confirmed limit's relative slowdown ratio so a
+    // K-slot FIFO server probing K + 1 fails fast and records a ceiling instead
+    // of looping or promoting without marginal throughput gain.
     if (
       this.#probing !== undefined &&
       signal.source === "call" &&
       baseline !== undefined &&
       peak >= this.#probing
     ) {
-      const sampleRatio = perThousand / baseline;
-      if (sampleRatio > RAISE_AT_MOST) {
+      const target = this.#probing;
+      const prevLimit = this.#limit;
+      const baselineMax = baseline * raiseAtMost(target);
+      const prevRatio =
+        prevLimit >= 2 ? latencies.limitRatios.get(prevLimit) : undefined;
+      const prevBase =
+        prevRatio !== undefined ? baseline * prevRatio : undefined;
+      let effectiveMaxPerThousand = baselineMax;
+      if (prevLimit >= 2) {
+        const stepBound =
+          prevBase !== undefined
+            ? prevBase * (target / (prevLimit * MIN_MARGINAL_THROUGHPUT_GAIN))
+            : baseline * UNCALIBRATED_HIGHER_PROBE_RATIO;
+        effectiveMaxPerThousand = Math.min(baselineMax, stepBound);
+      }
+      const sampleRatio = baseline > 0 ? perThousand / baseline : undefined;
+      if (perThousand > effectiveMaxPerThousand) {
         const latency: LatencySample = {
           source: signal.source,
           perThousand,
@@ -226,9 +288,11 @@ export class AdaptiveLimit {
           probeFailure: this.#failProbe("slower", endpoint.now, sampleRatio),
         };
       }
-      if (
-        (endpoint.concurrency.targetOverlap ?? 0) < MIN_PROBE_OVERLAP_FRACTION
-      ) {
+      const requiredOverlap =
+        baseline > 0
+          ? minOverlapForRatio(effectiveMaxPerThousand / baseline)
+          : 0.3;
+      if ((endpoint.concurrency.targetOverlap ?? 0) < requiredOverlap) {
         return {
           latency: {
             source: signal.source,
@@ -237,7 +301,7 @@ export class AdaptiveLimit {
           },
         };
       }
-      const needed = this.#probing;
+      const needed = target;
       keepLast(latencies.probeWindow, perThousand, needed);
       const probeWindow =
         latencies.probeWindow.length >= needed
@@ -250,9 +314,15 @@ export class AdaptiveLimit {
         ...(probeWindow === undefined ? {} : { window: probeWindow }),
       };
       if (probeWindow !== undefined) {
-        const ratio = probeWindow / baseline;
-        if (ratio <= RAISE_AT_MOST) {
-          const target = this.#probing;
+        const ratio = baseline > 0 ? probeWindow / baseline : 1;
+        if (probeWindow <= effectiveMaxPerThousand) {
+          if (baseline > 0) {
+            const promotedMedian = median(latencies.probeWindow);
+            latencies.limitRatios.set(
+              target,
+              Math.max(1, promotedMedian / baseline),
+            );
+          }
           this.#probing = undefined;
           this.#clearProbeWindows();
           if (this.#ceiling !== undefined && target >= this.#ceiling) {
@@ -273,8 +343,10 @@ export class AdaptiveLimit {
     // requests often run with fewer units and would show a lower limit's speed.
     // After a lower limit the units already running drain first; until then
     // requests still show the old limit's load.
-    if (Math.round(mean) === this.#limit)
+    const atConfirmedLimit = Math.round(mean) === this.#limit;
+    if (atConfirmedLimit) {
       keepLast(latencies.window, perThousand, WINDOW);
+    }
     const window =
       latencies.window.length >= WINDOW ? median(latencies.window) : undefined;
     const latency: LatencySample = {
@@ -285,7 +357,7 @@ export class AdaptiveLimit {
     };
     if (baseline === undefined || window === undefined) return { latency };
     const ratio = window / baseline;
-    if (ratio > LOWER_ABOVE) {
+    if (ratio > lowerAbove(this.#limit)) {
       this.abortProbe();
       return {
         latency,
@@ -296,6 +368,9 @@ export class AdaptiveLimit {
           ratio,
         ),
       };
+    }
+    if (atConfirmedLimit && baseline > 0) {
+      latencies.limitRatios.set(this.#limit, Math.max(1, ratio));
     }
     return { latency };
   }
@@ -349,7 +424,14 @@ export class AdaptiveLimit {
     const from = this.#limit;
     this.#limit = to;
     // Requests timed at the old limit say nothing about the new one.
-    for (const latencies of this.#latencies.values()) latencies.window = [];
+    for (const latencies of this.#latencies.values()) {
+      latencies.window = [];
+      if (to < from) {
+        for (const limit of latencies.limitRatios.keys()) {
+          if (limit > to) latencies.limitRatios.delete(limit);
+        }
+      }
+    }
     return { from, to, reason, ...(ratio === undefined ? {} : { ratio }) };
   }
 }

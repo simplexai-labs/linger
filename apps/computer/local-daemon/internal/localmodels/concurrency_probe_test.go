@@ -40,11 +40,7 @@ func (c *closeNotifyReadCloser) Close() error {
 }
 
 func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
-	variants := []probeVariant{
-		probeVariantBaseline,
-		probeVariantConcurrentA,
-		probeVariantConcurrentB,
-	}
+	variants := []int{0, 1, 2, 3, 4, 5, 6}
 
 	extractBodyTokens := func(t *testing.T, prompt string) []string {
 		t.Helper()
@@ -109,13 +105,13 @@ func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
 					if prompts[i][0] == prompts[j][0] {
 						t.Fatalf("variants %d and %d share token-0 byte %q", i, j, prompts[i][0])
 					}
-					if bodies[i][0] == bodies[j][0] {
+					if tc.wantWords >= len(variants) && bodies[i][0] == bodies[j][0] {
 						t.Fatalf("variants %d and %d share first body token %q", i, j, bodies[i][0])
 					}
 				}
 			}
 
-			if tc.wantWords == defaultProbePromptWords {
+			if tc.wantWords >= 64 {
 				for i := 0; i < len(variants); i++ {
 					pairs := make(map[string]struct{}, tc.wantWords-1)
 					for k := 0; k+1 < len(bodies[i]); k++ {
@@ -213,7 +209,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		prober.cfg.minOverheadMargin = 2 * time.Second
 		prober.cfg.noiseAllowance = 20 * time.Millisecond
 
-		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
 		if detected != 2 || !measured {
 			t.Fatalf("probe = (%d, %t), want (2, true)", detected, measured)
 		}
@@ -482,6 +478,521 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 			})
 		}
 	})
+
+	t.Run("2-way at 1.45x slowdown promotes to 2", func(t *testing.T) {
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		var completions atomic.Int32
+		bothArrived := make(chan struct{})
+		var closeBarrier sync.Once
+		releaseBarrier := func() { closeBarrier.Do(func() { close(bothArrived) }) }
+		clockAdvanced := make(chan struct{})
+		var advanceOnce sync.Once
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				n := completions.Add(1)
+				if n == 1 {
+					clock.Advance(100 * time.Millisecond)
+				} else {
+					if n == 3 {
+						releaseBarrier()
+					}
+					select {
+					case <-bothArrived:
+					case <-r.Context().Done():
+						return
+					}
+					advanceOnce.Do(func() {
+						clock.Advance(145 * time.Millisecond)
+						close(clockAdvanced)
+					})
+					<-clockAdvanced
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":8,"predicted_per_second":18.5}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+		defer releaseBarrier()
+
+		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
+		prober.cfg.promptWords = 32
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+		prober.cfg.minOverheadMargin = 2 * time.Second
+
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		if detected != 2 || !measured {
+			t.Fatalf("probe at 1.45x = (%d, %t), want (2, true)", detected, measured)
+		}
+	})
+
+	t.Run("4-way batched model with readable decode speed promotes to 4", func(t *testing.T) {
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		var mu sync.Mutex
+		var prompts []string
+		var completions atomic.Int32
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		wave2Ready := make(chan struct{})
+		wave4Ready := make(chan struct{})
+		wave2Done := make(chan struct{})
+		wave4Done := make(chan struct{})
+		var closeW2, closeW4, advW2, advW4 sync.Once
+		releaseAll := func() {
+			closeW2.Do(func() { close(wave2Ready) })
+			closeW4.Do(func() { close(wave4Ready) })
+		}
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				body, _ := io.ReadAll(r.Body)
+				var decoded probeChatRequest
+				if err := json.Unmarshal(body, &decoded); err != nil {
+					t.Errorf("invalid request JSON: %v", err)
+				}
+				mu.Lock()
+				prompts = append(prompts, decoded.Messages[0].Content)
+				mu.Unlock()
+
+				n := completions.Add(1)
+				var tps float64
+				switch {
+				case n == 1:
+					clock.Advance(100 * time.Millisecond)
+					tps = 26.0
+				case n <= 3:
+					if n == 3 {
+						closeW2.Do(func() { close(wave2Ready) })
+					}
+					select {
+					case <-wave2Ready:
+					case <-r.Context().Done():
+						return
+					}
+					advW2.Do(func() {
+						clock.Advance(140 * time.Millisecond)
+						close(wave2Done)
+					})
+					<-wave2Done
+					tps = 18.0
+				default:
+					if n == 7 {
+						closeW4.Do(func() { close(wave4Ready) })
+					}
+					select {
+					case <-wave4Ready:
+					case <-r.Context().Done():
+						return
+					}
+					advW4.Do(func() {
+						clock.Advance(220 * time.Millisecond)
+						close(wave4Done)
+					})
+					<-wave4Done
+					tps = 14.0
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":8,"predicted_per_second":%.1f}}`, tps)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+		defer releaseAll()
+
+		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
+		prober.cfg.promptWords = 64
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+		prober.cfg.minOverheadMargin = 2 * time.Second
+
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+		if detected != 4 || !measured {
+			t.Fatalf("4-way probe = (%d, %t), want (4, true)", detected, measured)
+		}
+		if maxInFlight.Load() < 4 {
+			t.Fatalf("maxInFlight = %d, want >= 4", maxInFlight.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(prompts) != 7 {
+			t.Fatalf("len(prompts) = %d, want 7 (1 baseline + 2-way + 4-way)", len(prompts))
+		}
+		seenTags := make(map[byte]struct{}, len(prompts))
+		for i, p := range prompts {
+			if len(p) != len(prompts[0]) {
+				t.Fatalf("prompt %d byte len = %d, want %d", i, len(p), len(prompts[0]))
+			}
+			if _, dup := seenTags[p[0]]; dup {
+				t.Fatalf("prompt %d shares leading token byte %q across waves", i, p[0])
+			}
+			seenTags[p[0]] = struct{}{}
+		}
+	})
+
+	t.Run("4-way falls back cleanly to 2 when wave 4 drops below readable speed or exceeds slowdown", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			wave4Delay time.Duration
+			wave4TPS   float64
+			wave4PredN int
+			wantDetect uint64
+		}{
+			{
+				name:       "unreadable decode speed at k=4 lands at 2",
+				wave4Delay: 220 * time.Millisecond,
+				wave4TPS:   8.5,
+				wave4PredN: 8,
+				wantDetect: 2,
+			},
+			{
+				name:       "excess slowdown at k=4 lands at 2",
+				wave4Delay: 300 * time.Millisecond,
+				wave4TPS:   14.0,
+				wave4PredN: 8,
+				wantDetect: 2,
+			},
+			{
+				name:       "short predicted_n (< 4) ignores noisy timings and allows k=4",
+				wave4Delay: 220 * time.Millisecond,
+				wave4TPS:   5.0,
+				wave4PredN: 3,
+				wantDetect: 4,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+				var completions atomic.Int32
+				wave2Ready := make(chan struct{})
+				wave4Ready := make(chan struct{})
+				wave2Done := make(chan struct{})
+				wave4Done := make(chan struct{})
+				var closeW2, closeW4, advW2, advW4 sync.Once
+				releaseAll := func() {
+					closeW2.Do(func() { close(wave2Ready) })
+					closeW4.Do(func() { close(wave4Ready) })
+				}
+
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/models":
+						w.WriteHeader(http.StatusOK)
+					case "/v1/chat/completions":
+						_, _ = io.Copy(io.Discard, r.Body)
+						n := completions.Add(1)
+						switch {
+						case n == 1:
+							clock.Advance(100 * time.Millisecond)
+							_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":8,"predicted_per_second":25.0}}`)
+						case n <= 3:
+							if n == 3 {
+								closeW2.Do(func() { close(wave2Ready) })
+							}
+							select {
+							case <-wave2Ready:
+							case <-r.Context().Done():
+								return
+							}
+							advW2.Do(func() {
+								clock.Advance(140 * time.Millisecond)
+								close(wave2Done)
+							})
+							<-wave2Done
+							_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":8,"predicted_per_second":18.0}}`)
+						default:
+							if n == 7 {
+								closeW4.Do(func() { close(wave4Ready) })
+							}
+							select {
+							case <-wave4Ready:
+							case <-r.Context().Done():
+								return
+							}
+							advW4.Do(func() {
+								clock.Advance(tc.wave4Delay)
+								close(wave4Done)
+							})
+							<-wave4Done
+							_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":%d,"predicted_per_second":%.1f}}`, tc.wave4PredN, tc.wave4TPS)
+						}
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				defer server.CloseClientConnections()
+				defer releaseAll()
+
+				prober := newConcurrencyProber("", "")
+				prober.now = clock.Now
+				prober.cfg.promptWords = 32
+				prober.cfg.noiseAllowance = 5 * time.Millisecond
+				prober.cfg.minOverheadMargin = 2 * time.Second
+
+				detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+				if detected != tc.wantDetect || !measured {
+					t.Fatalf("probe = (%d, %t), want (%d, true)", detected, measured, tc.wantDetect)
+				}
+			})
+		}
+	})
+
+	t.Run("2-slot FIFO server is rejected back to 2 for configured 4 and 3", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			configured  uint64
+			queuedExtra time.Duration
+		}{
+			{name: "configured 4 queues 2 behind 2 slots (110ms = 2.2x t1)", configured: 4, queuedExtra: 55 * time.Millisecond},
+			{name: "configured 3 queues 1 behind 2 slots (105ms = 2.1x t1)", configured: 3, queuedExtra: 50 * time.Millisecond},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+				var completions atomic.Int32
+				wave2Ready := make(chan struct{})
+				wave2Done := make(chan struct{})
+				waveNextReady := make(chan struct{})
+				batch1Done := make(chan struct{})
+				batch2Done := make(chan struct{})
+				var closeW2, advW2, closeNext, advB1, advB2 sync.Once
+				releaseAll := func() {
+					closeW2.Do(func() { close(wave2Ready) })
+					closeNext.Do(func() { close(waveNextReady) })
+					advB1.Do(func() { close(batch1Done) })
+					advB2.Do(func() { close(batch2Done) })
+				}
+				totalExpected := int32(1 + 2 + tc.configured)
+
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/models":
+						w.WriteHeader(http.StatusOK)
+					case "/v1/chat/completions":
+						_, _ = io.Copy(io.Discard, r.Body)
+						n := completions.Add(1)
+						switch {
+						case n == 1:
+							clock.Advance(50 * time.Millisecond)
+						case n <= 3:
+							if n == 3 {
+								closeW2.Do(func() { close(wave2Ready) })
+							}
+							select {
+							case <-wave2Ready:
+							case <-r.Context().Done():
+								return
+							}
+							advW2.Do(func() {
+								clock.Advance(55 * time.Millisecond)
+								close(wave2Done)
+							})
+							<-wave2Done
+						case n <= 5:
+							if n == totalExpected {
+								closeNext.Do(func() { close(waveNextReady) })
+							}
+							select {
+							case <-waveNextReady:
+							case <-r.Context().Done():
+								return
+							}
+							advB1.Do(func() {
+								clock.Advance(55 * time.Millisecond)
+								close(batch1Done)
+							})
+							<-batch1Done
+						default:
+							if n == totalExpected {
+								closeNext.Do(func() { close(waveNextReady) })
+							}
+							select {
+							case <-waveNextReady:
+							case <-r.Context().Done():
+								return
+							}
+							select {
+							case <-batch1Done:
+							case <-r.Context().Done():
+								return
+							}
+							advB2.Do(func() {
+								clock.Advance(tc.queuedExtra)
+								close(batch2Done)
+							})
+							<-batch2Done
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}],"timings":{"predicted_n":8,"predicted_per_second":22.0}}`)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				defer server.CloseClientConnections()
+				defer releaseAll()
+
+				prober := newConcurrencyProber("", "")
+				prober.now = clock.Now
+				prober.cfg.promptWords = 32
+				prober.cfg.noiseAllowance = 5 * time.Millisecond
+				prober.cfg.minOverheadMargin = 2 * time.Second
+
+				detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", tc.configured)
+				if detected != 2 || !measured {
+					t.Fatalf("2-slot FIFO probe (configured=%d) = (%d, %t), want (2, true)", tc.configured, detected, measured)
+				}
+			})
+		}
+	})
+
+	t.Run("wave 2 deadline is not clamped to single-request baselineTimeout", func(t *testing.T) {
+		cfg := defaultProbeConfig()
+		t1 := 12 * time.Second
+		t2 := 17500 * time.Millisecond
+		eff := cfg.effectiveThresholdFor(t1, t2, 4)
+		deadline := cfg.attemptDeadlineForThreshold(t1, eff, 4)
+		if eff <= cfg.baselineTimeout {
+			t.Fatalf("expected effectiveThreshold (%s) > baselineTimeout (%s) for slow 12s model", eff, cfg.baselineTimeout)
+		}
+		if deadline <= eff || deadline > 2*cfg.baselineTimeout {
+			t.Fatalf("wave 2 deadline = %s, want strictly > effectiveThreshold (%s) and <= %s", deadline, eff, 2*cfg.baselineTimeout)
+		}
+
+		// End-to-end scaled clock: baselineTimeout=100ms, t1=40ms, t2=55ms ->
+		// effectiveThreshold=100.65ms > baselineTimeout, deadline=110.65ms <= 200ms.
+		// Hanging Wave 2 requests must definitively reject to 2 (not unmeasured).
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		var completions atomic.Int32
+		wave2Ready := make(chan struct{})
+		wave2Done := make(chan struct{})
+		var closeW2, advW2 sync.Once
+		releaseAll := func() { closeW2.Do(func() { close(wave2Ready) }) }
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				n := completions.Add(1)
+				switch {
+				case n == 1:
+					clock.Advance(40 * time.Millisecond)
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+				case n <= 3:
+					if n == 3 {
+						closeW2.Do(func() { close(wave2Ready) })
+					}
+					select {
+					case <-wave2Ready:
+					case <-r.Context().Done():
+						return
+					}
+					advW2.Do(func() {
+						clock.Advance(55 * time.Millisecond)
+						close(wave2Done)
+					})
+					<-wave2Done
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+				default:
+					select {
+					case <-r.Context().Done():
+					case <-time.After(3 * time.Second):
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+					}
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+		defer releaseAll()
+
+		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
+		prober.cfg.promptWords = 16
+		prober.cfg.baselineTimeout = 100 * time.Millisecond
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+		prober.cfg.minOverheadMargin = 10 * time.Millisecond
+
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+		if detected != 2 || !measured {
+			t.Fatalf("wave 2 timeout above baselineTimeout = (%d, %t), want (2, true)", detected, measured)
+		}
+	})
+
+	t.Run("slow HTTP 200 followed by sibling HTTP 500 returns unmeasured", func(t *testing.T) {
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		var chatCalls atomic.Int32
+		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
+		prober.cfg.promptWords = 16
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+		prober.cfg.minOverheadMargin = 2 * time.Second
+		prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/v1/models" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+					Header:     make(http.Header),
+				}, nil
+			}
+			n := chatCalls.Add(1)
+			switch n {
+			case 1:
+				clock.Advance(40 * time.Millisecond)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`)),
+					Header:     make(http.Header),
+				}, nil
+			case 2:
+				// Request A finishes first with slow HTTP 200 (> threshold 69ms),
+				// causing probeWave to set definitiveReject=true and cancel attemptCtx.
+				clock.Advance(120 * time.Millisecond)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`)),
+					Header:     make(http.Header),
+				}, nil
+			default:
+				// Wait until probeWave processed Request A and canceled attemptCtx,
+				// then surface an HTTP 500 response from the server.
+				<-req.Context().Done()
+				return &http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Body:       io.NopCloser(strings.NewReader("server failure")),
+					Header:     make(http.Header),
+				}, nil
+			}
+		})
+
+		detected, measured := prober.probe(context.Background(), testModel, "http://127.0.0.1:18080/v1", 2)
+		if detected != 0 || measured {
+			t.Fatalf("slow 200 + sibling 500 = (%d, %t), want (0, false)", detected, measured)
+		}
+	})
 }
 
 func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
@@ -657,12 +1168,19 @@ func TestProbeCachePersistenceAndInvalidation(t *testing.T) {
 	}
 
 	cache := newProbeCache(dir)
-	cache.put(base, 2, time.Unix(1700000000, 0).UTC())
+	cache.put(base, 4, time.Unix(1700000000, 0).UTC())
 
 	reloaded := newProbeCache(dir)
-	if detected, ok := reloaded.get(base); !ok || detected != 2 {
-		t.Fatalf("reloaded.get(base) = (%d, %t), want (2, true)", detected, ok)
+	if detected, ok := reloaded.get(base); !ok || detected != 4 {
+		t.Fatalf("reloaded.get(base) = (%d, %t), want (4, true)", detected, ok)
 	}
+	overCap := base
+	overCap.ConfiguredConcurrency = 8
+	reloaded.put(overCap, maxProbedConcurrency+1, time.Unix(1700000001, 0).UTC())
+	if detected, ok := reloaded.get(overCap); ok {
+		t.Fatalf("reloaded.get(overCap) = (%d, true), want miss above maxProbedConcurrency", detected)
+	}
+	reloaded.put(base, 4, time.Unix(1700000002, 0).UTC())
 
 	mutations := []probeFingerprint{
 		func() probeFingerprint { f := base; f.Engine = "polystrata"; return f }(),
@@ -680,26 +1198,37 @@ func TestProbeCachePersistenceAndInvalidation(t *testing.T) {
 		}
 	}
 
-	// Legacy v1 cache entries written without probe_version miss cleanly so the
-	// equalized probe re-runs once without invalidating the file schema.
-	legacyDir := t.TempDir()
-	legacyJSON := `{"schema":"` + concurrencyProbeSchema + `","entries":{"` + testModel + `":{"fingerprint":{"model_id":"` + testModel + `","engine":"llamacpp","engine_label":"llama.cpp b11370","pool":"gpu:0","context_tokens":32768,"configured_concurrency":4,"tool_version":"0.9.0"},"detected":1,"probed_at":"2026-11-24T00:00:00Z"}}}`
-	if err := os.WriteFile(filepath.Join(legacyDir, concurrencyProbeFileName), []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyCache := newProbeCache(legacyDir)
-	if detected, ok := legacyCache.get(base); ok {
-		t.Fatalf("legacyCache.get(base) = (%d, true), want miss for unversioned entry", detected)
-	}
-	legacyFP := base
-	legacyFP.ProbeVersion = 0
-	if detected, ok := legacyCache.get(legacyFP); !ok || detected != 1 {
-		t.Fatalf("legacyCache.get(legacyFP) = (%d, %t), want (1, true)", detected, ok)
-	}
-	legacyCache.put(base, 2, time.Unix(1700000100, 0).UTC())
-	upgraded := newProbeCache(legacyDir)
-	if detected, ok := upgraded.get(base); !ok || detected != 2 {
-		t.Fatalf("upgraded.get(base) = (%d, %t), want (2, true)", detected, ok)
+	// Stale v2 cache entries (probe_version=2) and legacy unversioned entries
+	// miss cleanly under v3 so models re-probe without invalidating the schema.
+	for _, tc := range []struct {
+		name         string
+		versionField string
+		legacyVer    uint64
+	}{
+		{name: "legacy unversioned v1", versionField: "", legacyVer: 0},
+		{name: "stale v2", versionField: `,"probe_version":2`, legacyVer: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacyDir := t.TempDir()
+			legacyJSON := `{"schema":"` + concurrencyProbeSchema + `","entries":{"` + testModel + `":{"fingerprint":{"model_id":"` + testModel + `","engine":"llamacpp","engine_label":"llama.cpp b11370","pool":"gpu:0","context_tokens":32768,"configured_concurrency":4,"tool_version":"0.9.0"` + tc.versionField + `},"detected":1,"probed_at":"2026-11-24T00:00:00Z"}}}`
+			if err := os.WriteFile(filepath.Join(legacyDir, concurrencyProbeFileName), []byte(legacyJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			legacyCache := newProbeCache(legacyDir)
+			if detected, ok := legacyCache.get(base); ok {
+				t.Fatalf("legacyCache.get(base) = (%d, true), want miss for %s entry", detected, tc.name)
+			}
+			legacyFP := base
+			legacyFP.ProbeVersion = tc.legacyVer
+			if detected, ok := legacyCache.get(legacyFP); !ok || detected != 1 {
+				t.Fatalf("legacyCache.get(legacyFP) = (%d, %t), want (1, true)", detected, ok)
+			}
+			legacyCache.put(base, 4, time.Unix(1700000100, 0).UTC())
+			upgraded := newProbeCache(legacyDir)
+			if detected, ok := upgraded.get(base); !ok || detected != 4 {
+				t.Fatalf("upgraded.get(base) = (%d, %t), want (4, true)", detected, ok)
+			}
+		})
 	}
 }
 
@@ -838,7 +1367,7 @@ func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
 
 	waitFor(t, "loaded snapshot with detected concurrency", func() bool {
 		m := modelState(record.last(), testModel)
-		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 4
 	})
 	waitFor(t, "runtimeChanged after probe published loaded model", func() bool {
 		return record.changes() > 0
@@ -852,7 +1381,7 @@ func TestLibraryProbeLifecycleOverlayEnsureLoadedAndCacheReuse(t *testing.T) {
 	cachedSnapshot := restarted.Refresh(context.Background())
 	cachedRow := modelState(cachedSnapshot, testModel)
 	if cachedRow == nil || cachedRow.State != "loaded" || cachedRow.ConcurrencyProbing != nil ||
-		cachedRow.Concurrency == nil || *cachedRow.Concurrency != 2 {
+		cachedRow.Concurrency == nil || *cachedRow.Concurrency != 4 {
 		t.Fatalf("restarted cached row = %+v", cachedRow)
 	}
 	if httpCalls.Load() != callsBeforeRestart {
@@ -1225,9 +1754,9 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 		t.Fatalf("load answered=%t refusal=%+v", answered, refusal)
 	}
 
-	waitFor(t, "loaded snapshot with measured concurrency 2 after reload", func() bool {
+	waitFor(t, "loaded snapshot with measured concurrency 4 after reload", func() bool {
 		m := modelState(record.last(), testModel)
-		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 2
+		return m != nil && m.State == "loaded" && m.ConcurrencyProbing == nil && m.Concurrency != nil && *m.Concurrency == 4
 	})
 	if _, err := os.Stat(cachePath); err != nil {
 		t.Fatalf("expected probe cache file after measured reload: %v", err)
@@ -1714,10 +2243,10 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 		library.progressInterval = time.Hour
 
 		library.Refresh(context.Background())
-		waitFor(t, "initial 4-slot probe finishes with detected=2", func() bool {
+		waitFor(t, "initial 4-slot probe finishes with detected=4", func() bool {
 			row := modelState(record.last(), testModel)
 			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil &&
-				row.Concurrency != nil && *row.Concurrency == 2
+				row.Concurrency != nil && *row.Concurrency == 4
 		})
 		callsAfterInitial := httpCalls.Load()
 		if callsAfterInitial == 0 {
@@ -1739,8 +2268,8 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 		restoredSnap := library.Refresh(context.Background())
 		restoredRow := modelState(restoredSnap, testModel)
 		if restoredRow == nil || restoredRow.State != "loaded" || restoredRow.ConcurrencyProbing != nil ||
-			restoredRow.Concurrency == nil || *restoredRow.Concurrency != 2 {
-			t.Fatalf("restored 4-slot row = %+v, want loaded with cached concurrency=2", restoredRow)
+			restoredRow.Concurrency == nil || *restoredRow.Concurrency != 4 {
+			t.Fatalf("restored 4-slot row = %+v, want loaded with cached concurrency=4", restoredRow)
 		}
 		if httpCalls.Load() != callsAfterInitial {
 			t.Fatalf("expected 0 HTTP calls after restoring 4-slot load, got %d", httpCalls.Load()-callsAfterInitial)
