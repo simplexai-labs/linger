@@ -48,7 +48,7 @@ import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
-import { DESKTOP_FLAVOR } from "./flavor.js";
+import { DESKTOP_FLAVOR, type DesktopFlavor } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalServerModule } from "./local-server.js";
 import { MODEL_LOGOS } from "./model-logos.js";
@@ -82,6 +82,7 @@ export interface SetupWindowOptions {
   // Called when the user closes the first-run setup window before installing
   // or opening the main app window, so the app quits instead of idling hidden.
   readonly onClosedWithoutApp?: () => void;
+  readonly flavor?: Pick<DesktopFlavor, "id" | "displayName">;
 }
 
 const SETUP_URL = "app://setup/";
@@ -238,6 +239,7 @@ export class SetupWindowModule implements Module {
       }
       return;
     }
+    const flavor = this.#options.flavor ?? DESKTOP_FLAVOR;
     const window = new BrowserWindow({
       width: 760,
       height: 660,
@@ -246,12 +248,12 @@ export class SetupWindowModule implements Module {
       fullscreenable: false,
       show: false,
       title:
-        DESKTOP_FLAVOR.id === "stable"
+        flavor.id === "stable"
           ? this.#t(dialogMessages.setupTitle)
-          : DESKTOP_FLAVOR.displayName,
+          : flavor.displayName,
       backgroundColor: "#fbfbf9",
       icon: nativeImage.createFromBuffer(
-        Buffer.from(DESKTOP_FLAVOR.id === "canary" ? canaryIconPng : iconPng),
+        Buffer.from(flavor.id === "canary" ? canaryIconPng : iconPng),
       ),
       ...(process.platform === "darwin"
         ? {
@@ -268,10 +270,10 @@ export class SetupWindowModule implements Module {
         spellcheck: false,
       },
     });
-    const contents = window.webContents;
-    contents.on("page-title-updated", (event) => {
-      if (DESKTOP_FLAVOR.id !== "stable") event.preventDefault();
+    window.on("page-title-updated", (event) => {
+      if (flavor.id !== "stable") event.preventDefault();
     });
+    const contents = window.webContents;
     contents.on("will-navigate", (event) => event.preventDefault());
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-attach-webview", (event) => event.preventDefault());

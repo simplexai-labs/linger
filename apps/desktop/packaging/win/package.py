@@ -47,8 +47,6 @@ from flavor import STABLE_FLAVOR, load_flavor_or_exit  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 DAEMON = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-computer-daemon.exe")
 TEAMHUB_LAUNCHER = os.path.join(DESKTOP, "dist", "teamhub-cli", "teamhub.exe")
-TEAMHUB_ARCHIVE_LAUNCHER = "Linger/resources/app/dist/teamhub-cli/teamhub.exe"
-TEAMHUB_ARCHIVE_LEGACY_CMD = "Linger/resources/app/dist/teamhub-cli/teamhub.cmd"
 PWSH_VERSION = "7.6.10"
 PWSH_ARCHIVE = f"PowerShell-{PWSH_VERSION}-win-x64.zip"
 PWSH_SHA256 = "7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166"
