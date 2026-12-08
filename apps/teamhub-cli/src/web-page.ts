@@ -208,12 +208,12 @@ export async function htmlToMarkdown(
     .slice(0, maxTitleCharacters)
     .trim();
   // A lone article is the page's text; several are a feed inside main.
-  const articles = findAll(tree, "article");
+  const articles = findAll(tree, "article", nonContent);
   const content =
     (articles.length === 1 ? articles[0] : undefined) ??
-    find(tree, "main") ??
+    find(tree, "main", nonContent) ??
     articles[0] ??
-    find(tree, "body") ??
+    find(tree, "body", nonContent) ??
     tree;
   prune(
     content,
@@ -234,18 +234,43 @@ export async function htmlToMarkdown(
   };
 }
 
-function find(node: HastNode, tagName: string): HastNode | undefined {
+function find(
+  node: HastNode,
+  tagName: string,
+  exclude?: (node: HastNode) => boolean,
+): HastNode | undefined {
+  if (exclude?.(node)) return undefined;
   if (node.tagName === tagName) return node;
   for (const child of node.children ?? []) {
-    const found = find(child, tagName);
+    const found = find(child, tagName, exclude);
     if (found) return found;
   }
   return undefined;
 }
 
-function findAll(node: HastNode, tagName: string): HastNode[] {
+function findAll(
+  node: HastNode,
+  tagName: string,
+  exclude?: (node: HastNode) => boolean,
+): HastNode[] {
+  if (exclude?.(node)) return [];
   if (node.tagName === tagName) return [node];
-  return (node.children ?? []).flatMap((child) => findAll(child, tagName));
+  return (node.children ?? []).flatMap((child) =>
+    findAll(child, tagName, exclude),
+  );
+}
+
+function nonContent(node: HastNode, inCode = false): boolean {
+  const properties = node.properties ?? {};
+  const tag = node.tagName ?? "";
+  return (
+    (properties.hidden !== undefined && properties.hidden !== false) ||
+    properties.ariaHidden === true ||
+    properties.ariaHidden === "true" ||
+    (typeof properties.role === "string" &&
+      droppedRoles.has(properties.role)) ||
+    (alwaysDropped.has(tag) && (!inCode || codeDropped.has(tag)))
+  );
 }
 
 function textOf(node: HastNode | undefined): string {
@@ -298,13 +323,8 @@ function prune(
     const properties = child.properties ?? {};
     const code = inCode || tag === "pre" || tag === "code";
     if (
-      (properties.hidden !== undefined && properties.hidden !== false) ||
-      properties.ariaHidden === true ||
-      properties.ariaHidden === "true" ||
+      nonContent(child, code) ||
       (dropChrome && chrome.has(tag)) ||
-      (typeof properties.role === "string" &&
-        droppedRoles.has(properties.role)) ||
-      (alwaysDropped.has(tag) && (!code || codeDropped.has(tag))) ||
       (!code && linkList(child))
     )
       return [];
@@ -329,7 +349,9 @@ function prune(
 // A table holding another table lays the page out; Markdown cannot nest
 // tables, so its cells become plain blocks.
 const layoutTable = (table: HastNode) =>
-  (table.children ?? []).some((child) => find(child, "table") !== undefined);
+  (table.children ?? []).some(
+    (child) => find(child, "table", nonContent) !== undefined,
+  );
 const tableParts = new Set([
   "table",
   "thead",
