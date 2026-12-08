@@ -104,7 +104,7 @@ func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIM
 			b.Enabled = true
 			b.SealedCredentials = arg.SealedCredentials
 			b.ConfigJson = arg.ConfigJson
-			b.AdapterStateJson = []byte(`{}`)
+			b.AdapterStateJson = []byte(`{"paired_greeting_pending":true}`)
 			b.OutboundRoomID = arg.OutboundRoomID
 			b.OutboundRoomSeq = arg.OutboundRoomSeq
 			b.PendingCardJson = nil
@@ -123,7 +123,7 @@ func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIM
 		Enabled:           true,
 		SealedCredentials: arg.SealedCredentials,
 		ConfigJson:        arg.ConfigJson,
-		AdapterStateJson:  []byte(`{}`),
+		AdapterStateJson:  []byte(`{"paired_greeting_pending":true}`),
 		OutboundRoomID:    arg.OutboundRoomID,
 		OutboundRoomSeq:   arg.OutboundRoomSeq,
 		RuntimeStatus:     "starting",

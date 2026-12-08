@@ -435,6 +435,7 @@
     "ok": "好"
   },
   "imessage": {
+    "pairedGreeting": "已连接到 Linger，现在可以直接发消息和 Linger 对话了。",
     "replyWithNumber": "回复一个数字。",
     "replyWithNumbers": "回复数字，例如 1,3。",
     "replyRadioOrOther": "回复数字，或直接输入你的回答。",

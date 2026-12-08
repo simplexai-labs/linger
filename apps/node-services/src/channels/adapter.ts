@@ -9,9 +9,7 @@ export type ChannelPairingStatus =
 
 export interface ChannelCapabilities {
   readonly maxTextChars: number;
-  readonly supportsClickableLinks: boolean;
   readonly supportsTyping: boolean;
-  readonly supportsMarkdown: boolean;
 }
 
 export interface InboundChannelAttachment {
@@ -76,6 +74,7 @@ export interface ChannelAdapter {
   readonly provider: ChannelProvider;
   readonly capabilities: ChannelCapabilities;
   start(ctx: AdapterRunContext): Promise<void>;
+  formatText?(markdown: string): string;
   sendText(message: OutboundChannelMessage): Promise<SendOutcome>;
   sendMedia?(media: OutboundChannelMedia): Promise<SendOutcome>;
   setTyping?(active: boolean): Promise<void>;

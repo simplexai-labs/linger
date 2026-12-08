@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   advancePendingCard,
+  formatChannelPairedGreeting,
   formatPendingCard,
   formatUnsupportedCardNotice,
   isReachableExternalUrl,
@@ -1078,6 +1079,28 @@ export class IMessageChannel {
     );
   }
 
+  async #sendPairedGreeting(
+    chatId: number | undefined,
+    handle: string,
+  ): Promise<void> {
+    const target: IMsgSendTarget =
+      chatId !== undefined ? { chatId } : { to: handle };
+    const greeting = formatChannelPairedGreeting(
+      this.#options.t(m.pairedGreeting),
+    );
+    try {
+      const result = await this.#options.transport.send(target, greeting);
+      this.#options.log.info(
+        result.ok
+          ? "imessage.paired_greeting_sent"
+          : "imessage.paired_greeting_failed",
+        {},
+      );
+    } catch {
+      this.#options.log.warn("imessage.paired_greeting_failed", {});
+    }
+  }
+
   // At most once: only a send imsg proves was never dispatched is retried.
   async #sendOne(
     target: IMsgSendTarget,
@@ -1200,6 +1223,10 @@ export class IMessageChannel {
       if (chat?.service?.toLowerCase() === "imessage" && !fromThisAccount) {
         // The pairing text only proves the handle; it is not a Message.
         log.info("imessage.pairing_received", {});
+        await this.#sendPairedGreeting(
+          typeof message.chat_id === "number" ? message.chat_id : undefined,
+          pairedHandle,
+        );
         store.update({ rowid: message.id });
         this.#options.pairing!.paired(pairedHandle);
         return "done";

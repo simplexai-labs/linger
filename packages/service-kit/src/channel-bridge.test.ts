@@ -6,6 +6,8 @@ import {
   channelIdempotencyKey,
   channelPlainText,
   channelText,
+  DEFAULT_CHANNEL_PAIRED_GREETING,
+  formatChannelPairedGreeting,
   formatPendingCard,
   formatQuestionCard,
   formatUnsupportedCardNotice,
@@ -302,5 +304,17 @@ describe("matchQuotedRoomMessage", () => {
       undefined,
     );
     expect(matchQuotedRoomMessage(messages, "   ")).toBeUndefined();
+  });
+});
+
+describe("formatChannelPairedGreeting", () => {
+  it("returns the shared default greeting or trimmed localized copy", () => {
+    expect(formatChannelPairedGreeting()).toBe(DEFAULT_CHANNEL_PAIRED_GREETING);
+    expect(formatChannelPairedGreeting("   ")).toBe(
+      DEFAULT_CHANNEL_PAIRED_GREETING,
+    );
+    expect(formatChannelPairedGreeting("  Ready to chat!  ")).toBe(
+      "Ready to chat!",
+    );
   });
 });

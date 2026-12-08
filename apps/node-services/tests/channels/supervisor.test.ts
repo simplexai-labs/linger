@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type {
   AdapterRunContext,
   ChannelAdapter,
+  ChannelProvider,
   OutboundChannelMedia,
   OutboundChannelMessage,
   SendOutcome,
@@ -25,17 +26,20 @@ function silentLogger() {
 }
 
 class FakeAdapter implements ChannelAdapter {
-  readonly provider = "wechat" as const;
+  readonly provider: ChannelProvider;
   readonly capabilities = {
     maxTextChars: 3800,
-    supportsClickableLinks: false,
     supportsTyping: true,
-    supportsMarkdown: false,
   };
+
+  constructor(provider: ChannelProvider = "wechat") {
+    this.provider = provider;
+  }
 
   readonly sent: OutboundChannelMessage[] = [];
   readonly sentMedia: OutboundChannelMedia[] = [];
   readonly typing: boolean[] = [];
+  formatText?: (markdown: string) => string;
   ctx: AdapterRunContext | undefined;
 
   async start(ctx: AdapterRunContext): Promise<void> {
@@ -679,6 +683,204 @@ describe("ChannelSupervisor", () => {
     expect(inbounds[0]?.context_message_ids).toEqual(["m_12"]);
     expect(inbounds[0]?.quoted_text).toBe("Cached reply");
     expect(recordedInbound).toEqual([["wx_in_1", "m_13"]]);
+
+    await supervisor.stop();
+  });
+
+  it("uses adapter.formatText when provided so WeChat preserves Markdown links", async () => {
+    const adapter = new FakeAdapter();
+    adapter.formatText = (markdown: string) => markdown.trim();
+    const outboundPage: InternalIMChannelOutboundPage = {
+      room_id: "room_1",
+      another_me_actor_id: "act_am",
+      human_actor_id: "act_human",
+      latest_room_seq: 11,
+      has_more: false,
+      items: [
+        {
+          room_seq: 11,
+          event_type: "message_created",
+          message_id: "m_11",
+          author_actor_id: "act_am",
+          author_kind: "agent",
+          message_kind: "conversation",
+          raw_message: "See [Doctor Profile](https://example.com/doc/1).",
+        },
+      ],
+    };
+
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          {
+            id: "imc_1",
+            tenant_id: "ten_1",
+            account_id: "acc_1",
+            human_actor_id: "act_human",
+            provider: "wechat",
+            enabled: true,
+            credentials: { bot_token: "tok" },
+            config: { remote_user_id: "u@im.wechat" },
+            adapter_state: {},
+            another_me_actor_id: "act_am",
+            another_me_room_id: "room_1",
+            outbound_room_id: "room_1",
+            outbound_room_seq: 10,
+            runtime_status: "connected",
+          },
+        ];
+      },
+      async reportStatus() {},
+      async ingestInbound() {
+        return { accepted: true, kind: "message", room_id: "room_1" };
+      },
+      async listOutbound(_id, afterSeq) {
+        return {
+          ...outboundPage,
+          items: outboundPage.items.filter((ev) => ev.room_seq > afterSeq),
+        };
+      },
+    };
+
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+    });
+    await supervisor.reconcile();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(adapter.sent).toEqual([
+      {
+        text: "See [Doctor Profile](https://example.com/doc/1).",
+        roomSeq: 11,
+        teamHubMessageId: "m_11",
+      },
+    ]);
+
+    await supervisor.stop();
+  });
+
+  it("sends the shared post-pairing greeting once for newly paired channels and clears the pending flag", async () => {
+    const adapter = new FakeAdapter("telegram");
+    const reports: InternalIMChannelStatusReport[] = [];
+
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          {
+            id: "imc_new",
+            tenant_id: "ten_1",
+            account_id: "acc_1",
+            human_actor_id: "act_human",
+            provider: "telegram",
+            enabled: true,
+            credentials: { bot_token: "tok" },
+            config: { remote_user_id: "u_telegram" },
+            adapter_state: { paired_greeting_pending: true },
+            another_me_actor_id: "act_am",
+            another_me_room_id: "room_1",
+            outbound_room_id: "room_1",
+            outbound_room_seq: 10,
+            runtime_status: "starting",
+          },
+        ];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+      },
+      async ingestInbound() {
+        return { accepted: true, kind: "message", room_id: "room_1" };
+      },
+      async listOutbound() {
+        return {
+          room_id: "room_1",
+          another_me_actor_id: "act_am",
+          human_actor_id: "act_human",
+          latest_room_seq: 10,
+          has_more: false,
+          items: [],
+        };
+      },
+    };
+
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+    });
+    await supervisor.reconcile();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(adapter.sent).toEqual([
+      {
+        text: "Connected to Linger. Send a message anytime to chat with Linger.",
+        roomSeq: 10,
+      },
+    ]);
+    expect(reports).toContainEqual({
+      adapter_state_patch: { paired_greeting_pending: false },
+      touch_outbound: true,
+    });
+
+    await supervisor.stop();
+  });
+
+  it("skips the post-pairing greeting for wechat and clears the pending flag", async () => {
+    const adapter = new FakeAdapter("wechat");
+    const reports: InternalIMChannelStatusReport[] = [];
+
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          {
+            id: "imc_wx_new",
+            tenant_id: "ten_1",
+            account_id: "acc_1",
+            human_actor_id: "act_human",
+            provider: "wechat",
+            enabled: true,
+            credentials: { bot_token: "tok" },
+            config: { remote_user_id: "u@im.wechat" },
+            adapter_state: { paired_greeting_pending: true },
+            another_me_actor_id: "act_am",
+            another_me_room_id: "room_1",
+            outbound_room_id: "room_1",
+            outbound_room_seq: 10,
+            runtime_status: "starting",
+          },
+        ];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+      },
+      async ingestInbound() {
+        return { accepted: true, kind: "message", room_id: "room_1" };
+      },
+      async listOutbound() {
+        return {
+          room_id: "room_1",
+          another_me_actor_id: "act_am",
+          human_actor_id: "act_human",
+          latest_room_seq: 10,
+          has_more: false,
+          items: [],
+        };
+      },
+    };
+
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+    });
+    await supervisor.reconcile();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(adapter.sent).toEqual([]);
+    expect(reports).toContainEqual({
+      adapter_state_patch: { paired_greeting_pending: false },
+    });
 
     await supervisor.stop();
   });

@@ -538,7 +538,7 @@ const setup = (
 };
 
 describe("IMessageChannel pairing", () => {
-  it("reports the handle a pairing code came from without posting it", async () => {
+  it("reports the handle a pairing code came from, sends the shared paired greeting, and does not post it", async () => {
     const paired = vi.fn();
     const f = setup({
       handles: [],
@@ -551,6 +551,12 @@ describe("IMessageChannel pairing", () => {
     await vi.waitFor(() => expect(f.state().rowid).toBe(2));
     expect(paired).toHaveBeenCalledExactlyOnceWith(ME);
     expect(f.teamhub.postMessage).not.toHaveBeenCalled();
+    expect(f.sent).toEqual([
+      {
+        target: { chatId: 7 },
+        text: "Connected to Linger. Send a message anytime to chat with Linger.",
+      },
+    ]);
     await f.channel.stop();
   });
 

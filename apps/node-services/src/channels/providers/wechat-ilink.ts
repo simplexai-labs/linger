@@ -66,10 +66,91 @@ const LOSSLESS_ID_FIELDS = new Set(["message_id", "msg_id", "svr_id"]);
 
 export const WECHAT_CAPABILITIES: ChannelCapabilities = Object.freeze({
   maxTextChars: 3800,
-  supportsClickableLinks: false,
   supportsTyping: true,
-  supportsMarkdown: false,
 });
+
+const WECHAT_MD_FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+const WECHAT_MD_HR =
+  /^\s{0,3}(?:-\s*-\s*-+|\*\s*\*\s*\*+|_\s*_\s*_+)[\s\-*_]*$/;
+const WECHAT_MD_H5_H6 = /^(\s{0,3})#{5,6}\s+/;
+const WECHAT_MD_IMAGE = /!\[[^\]]*\]\(\s*<?[^)\s>]+>?(?:\s+"[^"]*")?\s*\)/g;
+const WECHAT_MD_LINK = /(\[[^\]]*\]\(\s*<?[^)\s>]+>?(?:\s+"[^"]*")?\s*\))/g;
+const WECHAT_MD_CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+const WECHAT_MD_BOLD_ITALIC_STAR = /\*\*\*([^*\n]+?)\*\*\*/g;
+const WECHAT_MD_BOLD_ITALIC_UNDER = /___([^_\n]+?)___/g;
+const WECHAT_MD_ITALIC_STAR = /(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g;
+const WECHAT_MD_ITALIC_UNDER = /(?<![\w_])_(?!_)([^_\n]+?)(?<!_)_(?![\w_])/g;
+
+function stripWeChatUnsupportedEmphasis(text: string): string {
+  return text
+    .replace(WECHAT_MD_BOLD_ITALIC_STAR, (match, content: string) =>
+      WECHAT_MD_CJK.test(content) ? content : match,
+    )
+    .replace(WECHAT_MD_BOLD_ITALIC_UNDER, (match, content: string) =>
+      WECHAT_MD_CJK.test(content) ? content : match,
+    )
+    .replace(WECHAT_MD_ITALIC_STAR, (match, content: string) =>
+      WECHAT_MD_CJK.test(content) ? content : match,
+    )
+    .replace(WECHAT_MD_ITALIC_UNDER, (match, content: string) =>
+      WECHAT_MD_CJK.test(content) ? content : match,
+    );
+}
+
+function filterWeChatInline(line: string): string {
+  const parts = line.split(/(`+)([^`]+?)\1/);
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i % 3 === 1) {
+      const ticks = parts[i] ?? "";
+      const code = parts[i + 1] ?? "";
+      out.push(`${ticks}${code}${ticks}`);
+      i += 1;
+      continue;
+    }
+    const withoutImages = (parts[i] ?? "").replace(WECHAT_MD_IMAGE, "");
+    const segments = withoutImages.split(WECHAT_MD_LINK);
+    for (let j = 0; j < segments.length; j += 1) {
+      const segment = segments[j] ?? "";
+      // Preserve Markdown links verbatim so URLs are never altered.
+      out.push(j % 2 === 1 ? segment : stripWeChatUnsupportedEmphasis(segment));
+    }
+  }
+  return out.join("");
+}
+
+/**
+ * Filters Markdown for WeChat ClawBot bubbles (matching openclaw-weixin):
+ * passes through links, bold, code fences, inline code, tables, H1-H4,
+ * blockquotes, lists, horizontal rules, and non-CJK italic while removing
+ * inline image syntax, H5/H6 hashes, and CJK italic/bold-italic markers.
+ */
+export function filterWeChatMarkdown(markdown: string): string {
+  const out: string[] = [];
+  let fence: string | undefined;
+  for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const opener = WECHAT_MD_FENCE.exec(line)?.[1];
+    if (fence) {
+      out.push(line);
+      if (opener && opener[0] === fence[0] && opener.length >= fence.length) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (opener) {
+      fence = opener;
+      out.push(line);
+      continue;
+    }
+    if (WECHAT_MD_HR.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const cleaned = line.replace(WECHAT_MD_H5_H6, "$1");
+    out.push(filterWeChatInline(cleaned));
+  }
+  return out.join("\n").trim();
+}
 
 interface WeixinCdnMedia {
   readonly encrypt_query_param?: string;
@@ -820,6 +901,10 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   readonly provider = "wechat" as const;
   readonly capabilities = WECHAT_CAPABILITIES;
 
+  formatText(markdown: string): string {
+    return filterWeChatMarkdown(markdown);
+  }
+
   readonly #bindingId: string;
   readonly #botToken: string;
   readonly #baseUrl: string;
@@ -832,6 +917,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   #typingTicket: string | undefined;
   #typingTicketFetchedAt = 0;
   #cooldownUntilMs: number;
+  #startReady: Promise<void> | undefined;
   readonly #quoteCache = new Map<
     string,
     { readonly text: string; readonly messageId?: string }
@@ -933,7 +1019,15 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   }
 
   async start(ctx: AdapterRunContext): Promise<void> {
-    await this.#notifyBestEffort("ilink/bot/msg/notifystart");
+    let resolveReady!: () => void;
+    this.#startReady = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    try {
+      await this.#notifyBestEffort("ilink/bot/msg/notifystart");
+    } finally {
+      resolveReady();
+    }
     let nextTimeoutMs = DEFAULT_LONG_POLL_TIMEOUT_MS;
     let consecutiveFailures = 0;
     let markedConnected = false;
@@ -1062,6 +1156,9 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   }
 
   async sendText(message: OutboundChannelMessage): Promise<SendOutcome> {
+    if (this.#startReady) {
+      await this.#startReady;
+    }
     const remainingMs = this.#cooldownUntilMs - Date.now();
     if (remainingMs > 0) {
       return {
@@ -1167,6 +1264,9 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   }
 
   async sendMedia(media: OutboundChannelMedia): Promise<SendOutcome> {
+    if (this.#startReady) {
+      await this.#startReady;
+    }
     const remainingMs = this.#cooldownUntilMs - Date.now();
     if (remainingMs > 0) {
       return {

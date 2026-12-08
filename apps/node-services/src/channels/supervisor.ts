@@ -1,6 +1,9 @@
 import {
+  channelChunks,
   channelIdempotencyKey,
+  channelPlainText,
   channelText,
+  formatChannelPairedGreeting,
   formatPendingCard,
   formatUnsupportedCardNotice,
   isCardPlaceholderMessage,
@@ -314,7 +317,56 @@ export class ChannelSupervisor {
 
     (runner as { done: Promise<void> }).done = done;
     this.#runners.set(binding.id, runner);
-    void this.#drainOutbound(runner);
+    if (binding.adapter_state?.paired_greeting_pending === true) {
+      void this.#sendPairedGreeting(runner).finally(() => {
+        if (!runner.controller.signal.aborted) {
+          void this.#drainOutbound(runner);
+        }
+      });
+    } else {
+      void this.#drainOutbound(runner);
+    }
+  }
+
+  async #sendPairedGreeting(runner: ActiveRunner): Promise<void> {
+    if (runner.controller.signal.aborted) return;
+    // WeChat iLink silently drops outbound messages sent before the user's
+    // first inbound message (no context_token), so skip the greeting there.
+    if (runner.adapter.provider === "wechat") {
+      await this.#teamHub.reportStatus(runner.bindingId, {
+        adapter_state_patch: { paired_greeting_pending: false },
+      });
+      return;
+    }
+    const greeting = formatChannelPairedGreeting();
+    const text = runner.adapter.formatText
+      ? runner.adapter.formatText(greeting)
+      : channelPlainText(greeting);
+    const outcome = await this.#sendWithRetry(runner, text, runner.outboundSeq);
+    if (runner.controller.signal.aborted) return;
+    if (outcome.ok) {
+      this.#logger.log("info", "channels.paired_greeting_sent", {
+        binding_id: runner.bindingId,
+        provider: runner.adapter.provider,
+      });
+      await this.#teamHub.reportStatus(runner.bindingId, {
+        adapter_state_patch: {
+          ...outcome.adapterStatePatch,
+          paired_greeting_pending: false,
+        },
+        touch_outbound: true,
+      });
+      return;
+    }
+    this.#logger.log("warn", "channels.paired_greeting_failed", {
+      binding_id: runner.bindingId,
+      provider: runner.adapter.provider,
+      error_code: outcome.errorCode,
+      retryable: outcome.retryable,
+    });
+    await this.#teamHub.reportStatus(runner.bindingId, {
+      adapter_state_patch: { paired_greeting_pending: false },
+    });
   }
 
   async #handleInbound(
@@ -534,9 +586,12 @@ export class ChannelSupervisor {
       !(card && isCardPlaceholderMessage(event.raw_message, card))
     ) {
       chunks.push(
-        ...channelText(event.raw_message, caps.maxTextChars, {
-          includeLinkUrls: caps.supportsClickableLinks,
-        }),
+        ...(runner.adapter.formatText
+          ? channelChunks(
+              runner.adapter.formatText(event.raw_message),
+              caps.maxTextChars,
+            )
+          : channelText(event.raw_message, caps.maxTextChars)),
       );
     }
 

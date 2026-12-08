@@ -1,7 +1,9 @@
+import { DEFAULT_CHANNEL_PAIRED_GREETING } from "@linger/service-kit/channel-bridge";
 import { defineMessages } from "@linger/service-kit/messages";
 
 // The texts the iMessage bridge itself sends to the person's phone.
 export const imessageMessages = defineMessages("imessage", {
+  pairedGreeting: DEFAULT_CHANNEL_PAIRED_GREETING,
   replyWithNumber: "Reply with a number.",
   replyWithNumbers: "Reply with numbers, e.g. 1,3.",
   replyRadioOrOther: "Reply with a number, or type your own answer.",

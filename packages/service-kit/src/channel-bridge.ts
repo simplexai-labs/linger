@@ -623,6 +623,20 @@ export function formatQuestionCard(
   };
 }
 
+/** Default first confirmation message sent to a user right after any IM channel pairs. */
+export const DEFAULT_CHANNEL_PAIRED_GREETING =
+  "Connected to Linger. Send a message anytime to chat with Linger.";
+
+/**
+ * Formats the shared post-pairing confirmation message sent by any IM channel
+ * right after pairing succeeds. Transports with a localized catalog pass their
+ * translated copy; otherwise the shared default is used.
+ */
+export function formatChannelPairedGreeting(localized?: string): string {
+  const trimmed = localized?.trim();
+  return trimmed || DEFAULT_CHANNEL_PAIRED_GREETING;
+}
+
 /** Builds a valid TeamHub IdempotencyKey (8..128 chars) for an inbound IM message. */
 export function channelIdempotencyKey(
   provider: string,

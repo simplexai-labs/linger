@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   extractWeChatInboundText,
   extractWeChatQuoteReference,
+  filterWeChatMarkdown,
   parseWeixinApiJson,
   resolveWeChatPartialQuote,
   WeChatClawBotAdapter,
@@ -648,5 +649,96 @@ describe("WeChatClawBotAdapter", () => {
         }[]
       )?.find((entry) => entry.id === "9007199254740995002")?.messageId,
     ).toBe("message_in_41");
+  });
+
+  it("waits for notifystart before sending outbound messages when starting", async () => {
+    const order: string[] = [];
+    let releaseNotifyStart!: () => void;
+    const notifyGate = new Promise<void>((resolve) => {
+      releaseNotifyStart = resolve;
+    });
+    const controller = new AbortController();
+
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.includes("notifystart")) {
+        order.push("notifystart:begin");
+        await notifyGate;
+        order.push("notifystart:end");
+        return new Response(JSON.stringify({ ret: 0 }), { status: 200 });
+      }
+      if (url.includes("sendmessage")) {
+        order.push("sendmessage");
+        return new Response(JSON.stringify({ ret: 0, message_id: "1001" }), {
+          status: 200,
+        });
+      }
+      if (url.includes("getupdates")) {
+        controller.abort();
+        return new Response(JSON.stringify({ ret: 0, msgs: [] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ ret: 0 }), { status: 200 });
+    });
+
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok_1",
+      remoteUserId: "user_1@im.wechat",
+      logger: silentLogger(),
+      fetchImpl,
+    });
+
+    const started = adapter.start({
+      signal: controller.signal,
+      onInbound: async () => {},
+      onStatus: async () => {},
+    });
+    const sentPromise = adapter.sendText({
+      roomSeq: 0,
+      text: "Connected to Linger. Send a message anytime to chat with Linger.",
+    });
+
+    await Promise.resolve();
+    expect(order).toEqual(["notifystart:begin"]);
+    releaseNotifyStart();
+
+    const sent = await sentPromise;
+    await started;
+    expect(sent.ok).toBe(true);
+    expect(order).toEqual([
+      "notifystart:begin",
+      "notifystart:end",
+      "sendmessage",
+    ]);
+  });
+});
+
+describe("filterWeChatMarkdown", () => {
+  it("preserves Markdown links, bold, code, tables, and non-CJK italic while filtering unsupported syntax", () => {
+    const input = [
+      "## Summary",
+      "##### Deep Heading",
+      "See [Doctor Profile](https://example.com/doctor/74/494) and **key point**.",
+      "Inline `a_b` with *italic* and *\u4e2d\u6587\u659c\u4f53* plus ***\u7c97\u659c\u4f53***.",
+      "![chart](https://example.com/chart.png)",
+      "```ts",
+      "const x = '*\u4e2d\u6587*';",
+      "```",
+    ].join("\n");
+
+    expect(filterWeChatMarkdown(input)).toBe(
+      [
+        "## Summary",
+        "Deep Heading",
+        "See [Doctor Profile](https://example.com/doctor/74/494) and **key point**.",
+        "Inline `a_b` with *italic* and \u4e2d\u6587\u659c\u4f53 plus \u7c97\u659c\u4f53.",
+        "",
+        "```ts",
+        "const x = '*\u4e2d\u6587*';",
+        "```",
+      ].join("\n"),
+    );
   });
 });
