@@ -13412,5 +13412,67 @@ describe("LocalServerModule setup sources", () => {
         displayName: "Linger",
       }),
     ).toContain("unreadable or damaged");
+
+    // Explicit custom LINGER_HOME launched twice before install (with state/,
+    // releases/, store/, desktop/ created on first launch) stays owned by Canary
+    // on the second launch and blocks Stable takeover.
+    const customCanaryHome = path.join(edgeRoot, "custom-canary-env-home");
+    const defaultCanaryHome = path.join(edgeRoot, ".linger-canary");
+    expect(
+      await checkLocationFlavorOwnership(customCanaryHome, {
+        flavorId: "canary",
+        displayName: "Linger Canary",
+        forbiddenHomes: [stableDefaultHome],
+        knownOwnHome: defaultCanaryHome,
+      }),
+    ).toBeUndefined();
+    await writeFlavorMarker(customCanaryHome, "canary");
+    const firstLaunch = fixture((home) => ({
+      ...withCheckout(home),
+      home: customCanaryHome,
+      allowLegacyMigration: false,
+      flavorId: "canary",
+      flavorDisplayName: "Linger Canary",
+      forbiddenHomes: [stableDefaultHome],
+    }));
+    await firstLaunch.host.start();
+    try {
+      for (const subdir of ["state", "releases", "store", "desktop"]) {
+        mkdirSync(path.join(customCanaryHome, subdir), { recursive: true });
+      }
+      expect(firstLaunch.module.status().phase).toBe("idle");
+    } finally {
+      await firstLaunch.host.stop("quit");
+    }
+
+    expect(
+      await checkLocationFlavorOwnership(customCanaryHome, {
+        flavorId: "canary",
+        displayName: "Linger Canary",
+        forbiddenHomes: [stableDefaultHome],
+        knownOwnHome: defaultCanaryHome,
+      }),
+    ).toBeUndefined();
+    const secondLaunch = fixture((home) => ({
+      ...withCheckout(home),
+      home: customCanaryHome,
+      allowLegacyMigration: false,
+      flavorId: "canary",
+      flavorDisplayName: "Linger Canary",
+      forbiddenHomes: [stableDefaultHome],
+    }));
+    await secondLaunch.host.start();
+    try {
+      expect(secondLaunch.module.status().phase).toBe("idle");
+    } finally {
+      await secondLaunch.host.stop("quit");
+    }
+    expect(
+      await checkLocationFlavorOwnership(customCanaryHome, {
+        flavorId: "stable",
+        displayName: "Linger",
+        forbiddenHomes: [defaultCanaryHome],
+      }),
+    ).toContain("Linger (canary)");
   });
 });

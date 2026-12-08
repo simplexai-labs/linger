@@ -883,11 +883,16 @@ export class LocalServerModule implements Module {
         if (home === inUse) migrationFailure = failure;
       }
     }
-    if (!ownershipFailure && record) {
-      this.#home = record.home;
-      await writeFlavorMarker(record.home, this.#flavorId()).catch(
+    if (!ownershipFailure) {
+      await writeFlavorMarker(this.#options.home, this.#flavorId()).catch(
         () => undefined,
       );
+      if (record) {
+        this.#home = record.home;
+        await writeFlavorMarker(record.home, this.#flavorId()).catch(
+          () => undefined,
+        );
+      }
     }
     const config = ctx.config.get();
     const resumes =
@@ -6570,6 +6575,7 @@ export class LocalServerModule implements Module {
 
   async #writeRecord(record: LocalRecord): Promise<void> {
     await this.#assertOwnedHome(this.#options.home);
+    await writeFlavorMarker(this.#options.home, this.#flavorId());
     await mkdir(this.#desktopDirectory(), { recursive: true, mode: 0o700 });
     // Written aside and moved into place: a record cut short by a power loss
     // would read as no installation while the window still points at it.

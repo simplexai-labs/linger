@@ -71,6 +71,7 @@ import {
   checkLocationFlavorOwnership,
   signInWithLocalIdentity,
   signInWithPassword,
+  writeFlavorMarker,
   type SourceArchive,
   type SourceDependencies,
 } from "./local-server.js";
@@ -289,6 +290,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   }
   let devLocalmodels: ReturnType<typeof readDevLocalmodelsOverride>;
   try {
+    await writeFlavorMarker(home, DESKTOP_FLAVOR.id);
     devLocalmodels = readDevLocalmodelsOverride(process.env, home);
   } catch (error) {
     log.error("desktop.start_failed", { error: String(error) });
