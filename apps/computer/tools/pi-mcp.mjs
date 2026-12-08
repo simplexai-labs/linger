@@ -3323,6 +3323,7 @@ function extractAllowlistedSummaryFields(summary) {
   let currentGeneration = null;
   let hasUnknownActions = false;
   let stateLedger = null;
+  let appHint = null;
 
   if (!summary) {
     return {
@@ -3336,6 +3337,7 @@ function extractAllowlistedSummaryFields(summary) {
       currentGeneration,
       hasUnknownActions,
       stateLedger,
+      appHint,
     };
   }
 
@@ -3348,6 +3350,13 @@ function extractAllowlistedSummaryFields(summary) {
     summary.ui_state_ledger.length <= 640
   ) {
     stateLedger = summary.ui_state_ledger;
+  }
+  if (
+    typeof summary.app_hint === "string" &&
+    summary.app_hint.trim().length > 0 &&
+    summary.app_hint.length <= 480
+  ) {
+    appHint = summary.app_hint.trim();
   }
   if (
     typeof summary.error_code === "string" &&
@@ -3424,6 +3433,7 @@ function extractAllowlistedSummaryFields(summary) {
     currentGeneration,
     hasUnknownActions,
     stateLedger,
+    appHint,
   };
 }
 
@@ -3471,6 +3481,12 @@ function sanitizePersistedDetailsMeta(raw) {
     raw.stateLedger.length <= 640
       ? raw.stateLedger
       : null;
+  const appHint =
+    typeof raw.appHint === "string" &&
+    raw.appHint.trim().length > 0 &&
+    raw.appHint.length <= 480
+      ? raw.appHint.trim()
+      : null;
   return {
     summaryParsed: true,
     errorCode,
@@ -3482,6 +3498,7 @@ function sanitizePersistedDetailsMeta(raw) {
     currentGeneration: nonNegativeSafeInt(raw.currentGeneration) ?? null,
     hasUnknownActions,
     stateLedger,
+    appHint,
   };
 }
 
@@ -3560,6 +3577,7 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
     : [];
   const uiMetaEntries = [];
   let latestLedger = null;
+  let latestAppHint = null;
   let seq = 0;
   for (const msg of toSummarize) {
     if (msg?.role !== "toolResult" || !isUiExecToolName(msg.toolName)) {
@@ -3569,6 +3587,9 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
     const meta = extractUiExecObservationMeta(msg);
     if (meta.stateLedger) {
       latestLedger = meta.stateLedger;
+    }
+    if (meta.appHint) {
+      latestAppHint = meta.appHint;
     }
     uiMetaEntries.push({ seq, ...meta });
   }
@@ -3580,6 +3601,9 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
   ];
   for (const entry of uiMetaEntries.slice(-16)) {
     lines.push("- " + buildUiObservationMaskStub(entry));
+  }
+  if (latestAppHint && (opts.preserveAppHint ?? activeUiFeatures.app_hints)) {
+    lines.push("", `Active app hint: ${latestAppHint}`);
   }
   if (latestLedger) {
     lines.push("", latestLedger);
@@ -3933,6 +3957,27 @@ export function registerUiObservationMasking(pi, opts = {}) {
     }
 
     skipWarmAfterMaskEpoch = true;
+    // Preserve the most recent canonical app_hint if it was only present on
+    // masked entries so epochal masking never drops active app guidance.
+    let latestMaskedAppHint = null;
+    for (const item of chosen.selected) {
+      if (item.entry.appHint) {
+        latestMaskedAppHint = item.entry.appHint;
+      }
+    }
+    if (latestMaskedAppHint && activeUiFeatures.app_hints) {
+      const maskedIds = new Set(
+        chosen.selected.map((item) => item.entry.entryId),
+      );
+      const keptHasSameHint = observations.some(
+        (obs) =>
+          !maskedIds.has(obs.entryId) && obs.appHint === latestMaskedAppHint,
+      );
+      if (!keptHasSameHint) {
+        const lastItem = chosen.selected[chosen.selected.length - 1];
+        lastItem.stub += `\nActive app hint: ${latestMaskedAppHint}`;
+      }
+    }
     const edits = chosen.selected.map((item) => ({
       type: "context_edit",
       targetId: item.entry.entryId,
