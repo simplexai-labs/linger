@@ -126,6 +126,7 @@ interface MessageRowProps {
   documentTitles: Readonly<Record<string, string>>;
   documentMetadata: Readonly<Record<string, DocumentCardMetadata>>;
   fileAgentId?: string;
+  fileRoomId?: string;
   message: TeamHubMessage;
   messageFilePreview?: "enabled" | "disabled";
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
@@ -233,6 +234,7 @@ function ConversationMessageRow({
   documentTitles,
   documentMetadata,
   fileAgentId,
+  fileRoomId,
   message,
   messageFilePreview = "enabled",
   onCardDecision,
@@ -430,32 +432,33 @@ function ConversationMessageRow({
       versionId ??
       metadata?.current_version?.id ??
       attachment?.document.current_version?.id;
-    let source:
-      | DocumentCardMetadata["version"]
-      | DocumentCardMetadata["importedVersion"];
-    if (isAgent && fileAgentId) {
-      if (metadata?.format === "blocknote") {
-        const original = metadata.importedVersion;
-        if (original?.created_by.id === message.author.id) source = original;
-      } else if (shownVersionId) {
-        // Match the message's version even if the Document has since changed.
-        const published = message.attachments?.find(
+    const isNativeDocument = metadata?.format === "blocknote";
+    // A live Document can change without creating a new file version.
+    const canFindOriginal =
+      isAgent &&
+      fileAgentId &&
+      !isNativeDocument &&
+      shownVersionId &&
+      (metadata || versionId);
+    const published = canFindOriginal
+      ? message.attachments?.find(
           (entry) =>
             entry.document_id === documentId &&
             entry.document_version_id === shownVersionId &&
             entry.available,
-        );
-        const version = metadata?.version;
-        source =
-          published ?? (version?.id === shownVersionId ? version : undefined);
-      }
-    }
+        )
+      : undefined;
+    const version = metadata?.version;
+    const source = canFindOriginal
+      ? (published ?? (version?.id === shownVersionId ? version : undefined))
+      : undefined;
     return {
       localFile:
         fileAgentId && source?.sha256 && source.size_bytes !== undefined
           ? {
               tenant_id: tenantId,
-              room_id: message.room_id,
+              room_id:
+                published?.source_room_id ?? fileRoomId ?? message.room_id,
               agent_id: fileAgentId,
               filename: source.filename,
               sha256: source.sha256,
@@ -467,8 +470,8 @@ function ConversationMessageRow({
         : { filename: attachedName }),
       disabled: attachment ? !attachment.available : false,
       documentId,
-      // The chat download shortcut is for files sent by another actor.
-      downloadEnabled: !isOwn,
+      // Editable Documents still need an export of their current contents.
+      downloadEnabled: !isOwn || isNativeDocument,
       // A live Document saves as its exported file; a stored file keeps the
       // name it was uploaded under.
       downloadFilename: !metadata
@@ -478,7 +481,7 @@ function ConversationMessageRow({
           : (metadata.version?.filename ?? attachedName),
       previewEnabled: messageFilePreview === "enabled",
       versionId: shownVersionId,
-      waitForLocalComputer: isAgent,
+      waitForLocalComputer: isAgent && !isNativeDocument,
       sizeBytes: attachment?.sizeBytes ?? metadata?.version?.size_bytes,
     };
   };

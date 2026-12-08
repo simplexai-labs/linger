@@ -16,9 +16,13 @@ const (
 	maxPublishedFileBytes   = 50 * 1024 * 1024
 	maxPublishedFileEntries = 4096
 	maxPublishedFileFolders = 64
+	maxPublishedFileScopes  = 4 * maxPublishedFileFolders
 )
 
-var errPublishedFileLookupIncomplete = errors.New("published file lookup incomplete")
+var (
+	errPublishedFileLookupIncomplete = errors.New("published file lookup incomplete")
+	errPublishedFileAmbiguous        = errors.New("published file lookup ambiguous")
+)
 
 // PublishedFileLookup names a published version and its source Room. The
 // Desktop renderer never supplies a host path.
@@ -41,51 +45,60 @@ func (s *ViewStore) FindPublishedFile(ctx context.Context, lookup PublishedFileL
 		return ""
 	}
 
-	directories, err := s.publishedFileDirectories(ctx, lookup)
+	// A current Room output can be verified without traversing old task scopes.
+	room, err := s.roomPlaygroundDirectory(ctx, lookup.TenantID, lookup.AgentID, lookup.RoomID)
+	if err == nil {
+		match, lookupErr := findPublishedFileInDirectories(ctx, []string{room}, lookup)
+		if lookupErr != nil || match != "" {
+			return match
+		}
+	} else if !errors.Is(err, ErrPlaygroundFolder) {
+		return ""
+	}
+	directories, err := s.publishedTaskDirectories(ctx, lookup)
 	if err != nil {
 		return ""
 	}
-	return findPublishedFileInDirectories(ctx, directories, lookup)
+	match, err := findPublishedFileInDirectories(ctx, directories, lookup)
+	if err != nil {
+		return ""
+	}
+	return match
 }
 
-func (s *ViewStore) publishedFileDirectories(ctx context.Context, lookup PublishedFileLookup) ([]string, error) {
-	var directories []string
-	room, err := s.roomPlaygroundDirectory(ctx, lookup.TenantID, lookup.AgentID, lookup.RoomID)
-	if err == nil {
-		directories = append(directories, room)
-	} else if !errors.Is(err, ErrPlaygroundFolder) {
-		return nil, err
-	}
+func (s *ViewStore) publishedTaskDirectories(ctx context.Context, lookup PublishedFileLookup) ([]string, error) {
 	storage := s.sharedTaskStorage()
 	if storage == nil {
-		return directories, nil
+		return nil, nil
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT json_extract(scope_json,'$.task_id')
+	// Registrations outlive retained folders. Inspect recent registrations and
+	// count only folders still present on this Computer.
+	rows, err := s.db.QueryContext(ctx, `SELECT json_extract(scope_json,'$.task_id')
 		FROM shared_task_scopes WHERE json_extract(scope_json,'$.tenant_id')=?
 		AND json_extract(scope_json,'$.agent_id')=? AND json_extract(scope_json,'$.origin_room_id')=?
-		AND json_extract(scope_json,'$.role')=? LIMIT ?`, lookup.TenantID, lookup.AgentID, lookup.RoomID,
-		sharedTaskRoleAlterEgo, maxPublishedFileFolders+1)
+		AND json_extract(scope_json,'$.role')=?
+		GROUP BY json_extract(scope_json,'$.task_id') ORDER BY MAX(rowid) DESC LIMIT ?`,
+		lookup.TenantID, lookup.AgentID, lookup.RoomID, sharedTaskRoleAlterEgo, maxPublishedFileScopes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	count := len(directories)
-	for rows.Next() {
+	var directories []string
+	for len(directories) < maxPublishedFileFolders && rows.Next() {
 		var taskID string
 		if err := rows.Scan(&taskID); err != nil {
 			return nil, err
 		}
-		count++
-		if count > maxPublishedFileFolders || !sharedTaskIDPattern.MatchString(taskID) {
-			return nil, errPublishedFileLookupIncomplete
+		if !sharedTaskIDPattern.MatchString(taskID) {
+			continue
 		}
 		scope := SharedTaskScope{TenantID: lookup.TenantID, AgentID: lookup.AgentID, OriginRoomID: lookup.RoomID, TaskID: taskID}
 		directory, err := storage.retainedTaskDirectory(scope)
+		if errors.Is(err, ErrPlaygroundFolder) {
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, ErrPlaygroundFolder) {
-				continue
-			}
 			return nil, err
 		}
 		directories = append(directories, directory)
@@ -93,25 +106,34 @@ func (s *ViewStore) publishedFileDirectories(ctx context.Context, lookup Publish
 	return directories, rows.Err()
 }
 
-func findPublishedFileInDirectories(ctx context.Context, directories []string, lookup PublishedFileLookup) string {
+func findPublishedFileInDirectories(ctx context.Context, directories []string, lookup PublishedFileLookup) (string, error) {
 	var match string
-	remaining := maxPublishedFileEntries
 	for _, directory := range directories {
+		var found string
+		remaining := maxPublishedFileEntries
 		err := filepath.WalkDir(directory, func(candidate string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			remaining--
-			if remaining < 0 || ctx.Err() != nil {
-				return errPublishedFileLookupIncomplete
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			if entry.IsDir() {
-				if candidate != directory && strings.HasPrefix(entry.Name(), ".") {
-					return filepath.SkipDir
-				}
+			isDirectory := entry.IsDir()
+			if isDirectory && candidate != directory && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if !isDirectory && (!entry.Type().IsRegular() || entry.Name() != lookup.Filename) {
 				return nil
 			}
-			if !entry.Type().IsRegular() || entry.Name() != lookup.Filename {
+			// Irrelevant filenames do not consume the directory and digest budget.
+			remaining--
+			if remaining < 0 {
+				return errPublishedFileLookupIncomplete
+			}
+			if isDirectory {
 				return nil
 			}
 			relative, err := filepath.Rel(directory, candidate)
@@ -121,17 +143,24 @@ func findPublishedFileInDirectories(ctx context.Context, directories []string, l
 			if !publishedFileMatches(directory, relative, lookup) {
 				return nil
 			}
-			if match != "" && match != candidate {
-				return errPublishedFileLookupIncomplete
+			if (found != "" && found != candidate) || (match != "" && match != candidate) {
+				return errPublishedFileAmbiguous
 			}
-			match = candidate
+			found = candidate
 			return nil
 		})
+		// Do not keep a match from a folder whose walk did not finish.
+		if errors.Is(err, errPublishedFileLookupIncomplete) {
+			continue
+		}
 		if err != nil {
-			return ""
+			return "", err
+		}
+		if found != "" {
+			match = found
 		}
 	}
-	return match
+	return match, nil
 }
 
 func publishedFileMatches(directory, relative string, lookup PublishedFileLookup) bool {

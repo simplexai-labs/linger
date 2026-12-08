@@ -7,7 +7,6 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { documentQueryKey } from "../room-queries";
 import type { DocumentCardMetadata } from "./document-card-metadata";
-import { getPublishedFilesBridge } from "./use-local-published-file";
 
 export function documentCardVersionQueryKey(
   tenantId: string,
@@ -34,13 +33,11 @@ export function useDocumentCardMetadata(
   >,
   messages: Array<
     Pick<TeamHubMessage, "segments"> &
-      Partial<Pick<TeamHubMessage, "attachments" | "author">>
+      Partial<Pick<TeamHubMessage, "attachments">>
   >,
   options: { documentsPending?: boolean } = {},
 ): Record<string, DocumentCardMetadata> {
   const referencedIds = new Set<string>();
-  const agentDocumentIds = new Set<string>();
-  const supportsLocalLookup = Boolean(getPublishedFilesBridge());
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
       referencedIds.add(attachment.document_id);
@@ -48,13 +45,6 @@ export function useDocumentCardMetadata(
     for (const segment of message.segments) {
       if (segment.type === "document" || segment.type === "file") {
         referencedIds.add(segment.document_id);
-      }
-      if (
-        supportsLocalLookup &&
-        message.author?.kind === "agent" &&
-        segment.type === "document"
-      ) {
-        agentDocumentIds.add(segment.document_id);
       }
     }
   }
@@ -89,33 +79,6 @@ export function useDocumentCardMetadata(
       document.representation_format === "binary" &&
       document.current_version,
   );
-  // An imported online Document keeps the original Agent upload in version history.
-  const importedDocuments = availableDocuments.filter(
-    (document) =>
-      document.format === "blocknote" && agentDocumentIds.has(document.id),
-  );
-  const importedVersions = useQueries({
-    queries: importedDocuments.map(({ id }) => ({
-      queryKey: ["teamhub", tenantId, "document-card-imported-version", id],
-      queryFn: async () => {
-        const history = await teamHubData(
-          client.api.GET("/v0/documents/{documentId}/versions", {
-            params: { path: { documentId: id }, query: { limit: 2 } },
-          }),
-        );
-        const [version] = history.items;
-        return !history.page.has_more &&
-          history.items.length === 1 &&
-          version?.document_id === id &&
-          version.source === "agent_publication" &&
-          version.representation_format === "markdown"
-          ? version
-          : null;
-      },
-      staleTime: 60_000,
-      retry: false,
-    })),
-  });
   return useQueries({
     queries: versionDocuments.map((document) => ({
       queryKey: documentCardVersionQueryKey(
@@ -150,12 +113,6 @@ export function useDocumentCardMetadata(
       );
       versionDocuments.forEach((document, index) => {
         metadata[document.id] = { ...document, version: results[index]?.data };
-      });
-      importedDocuments.forEach((document, index) => {
-        metadata[document.id] = {
-          ...document,
-          importedVersion: importedVersions[index]?.data ?? undefined,
-        };
       });
       return metadata;
     },

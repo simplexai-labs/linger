@@ -543,9 +543,9 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   download shortcut only for files sent by another actor. The sender can
   still open or preview their attachment. Agent file cards offer Show in
   file manager when Desktop verifies an exact local match for the displayed
-  Version, using the author's AgentManagement ID to scope the lookup. For a
-  native Document imported from a single Agent-published Markdown Version,
-  the lookup uses that original Version. Visible cards wait for the local
+  Version, using the author's AgentManagement ID and the attachment's source
+  Room to scope the lookup. Editable native Documents keep their Download
+  action so it exports the current body. Visible cards wait for the local
   Computer to finish starting before checking for originals. A placeholder
   keeps the file card's trailing action space stable until the lookup offers
   Show in file manager or download.

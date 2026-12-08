@@ -134,14 +134,19 @@ export function MessageFileAttachment({
     download.state.justCompleted;
   const onDownload =
     (!checking && !reveal) || downloadInProgress ? download.start : undefined;
-  const localAction =
+  const localAction = (tone: "ghost" | "surface") =>
     reveal && !downloadInProgress ? (
       <Button
         aria-label={t(filePreviewMessages.showInFileManager)}
+        className={
+          tone === "surface"
+            ? "bg-white/90! text-neutral-900! hover:bg-white!"
+            : undefined
+        }
         onClick={reveal}
         size="icon"
         title={t(filePreviewMessages.showInFileManager)}
-        tone="ghost"
+        tone={tone}
       >
         <Icon icon={FolderOpenIcon} />
       </Button>
@@ -178,7 +183,7 @@ export function MessageFileAttachment({
       actionPending={checking}
       disabled={disabled}
       downloadState={download.state}
-      localAction={localAction}
+      localAction={localAction("ghost")}
       name={filename}
       onCancelDownload={download.cancel}
       onDownload={onDownload}
@@ -197,7 +202,7 @@ export function MessageFileAttachment({
           fallback={item}
           filename={filename}
           key={`${image.documentId}:${image.versionId}`}
-          localAction={localAction}
+          localAction={localAction("surface")}
           onCancelDownload={download.cancel}
           onDownload={onDownload}
         />
@@ -206,7 +211,7 @@ export function MessageFileAttachment({
           fallback={item}
           filename={filename}
           key={video}
-          localAction={localAction}
+          localAction={localAction("surface")}
           versionId={video}
         />
       ) : (

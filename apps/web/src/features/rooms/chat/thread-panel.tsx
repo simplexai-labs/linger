@@ -307,6 +307,7 @@ function ThreadPanelContent({
           isAuthorMember={rowContext.memberIds.has(message.author.id)}
           message={message}
           fileAgentId={rowContext.fileAgentIdsByActor.get(message.author.id)}
+          fileRoomId={parentRoomId}
           onCardDecision={decideCard}
           onMentionAuthor={
             participating

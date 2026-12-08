@@ -970,7 +970,7 @@ describe("Room Message timeline cards", () => {
   );
 
   it.each(["message attachment", "historical version", "imported Markdown"])(
-    "previews an Agent file and restores download when its local copy disappears (%s)",
+    "reveals verified Agent files and keeps native Documents exportable (%s)",
     async (metadataSource) => {
       const runtime = createDocumentTestRuntime();
       const locate = vi.fn(
@@ -1012,6 +1012,7 @@ describe("Room Message timeline cards", () => {
               {
                 id: "attachment-brief",
                 ...file,
+                source_room_id: "room-publication-origin",
                 sha256,
                 size_bytes: 5,
                 available: true,
@@ -1052,14 +1053,7 @@ describe("Room Message timeline cards", () => {
                       title: file.filename,
                       format: imported ? "blocknote" : "markdown",
                       representation_format: "markdown",
-                      ...(imported
-                        ? {
-                            importedVersion: {
-                              ...version,
-                              created_by: message.author,
-                            },
-                          }
-                        : { version }),
+                      version,
                     },
                   },
             })}
@@ -1074,6 +1068,17 @@ describe("Room Message timeline cards", () => {
         const slot = preview.parentElement!.querySelector<HTMLElement>(
           "[data-message-file-action]",
         );
+        if (imported) {
+          expect(
+            screen.getByRole("button", { name: "Download brief.md" }),
+          ).toBeVisible();
+          act(() => reportStatus?.({ ...starting, runtime: "ready" }));
+          expect(locate).not.toHaveBeenCalled();
+          expect(
+            screen.queryByRole("button", { name: "Show in file manager" }),
+          ).not.toBeInTheDocument();
+          return;
+        }
         expect(slot).toHaveAttribute("data-message-file-action", "pending");
         expect(preview).toHaveClass("pr-14");
         expect(locate).not.toHaveBeenCalled();
@@ -1096,7 +1101,9 @@ describe("Room Message timeline cards", () => {
         expect(locate).toHaveBeenLastCalledWith(
           {
             tenant_id: "tenant-1",
-            room_id: message.room_id,
+            room_id: messageAttachment
+              ? "room-publication-origin"
+              : message.room_id,
             agent_id: "agent-management-brief",
             filename: "brief.md",
             sha256,
