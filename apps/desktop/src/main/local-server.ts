@@ -101,6 +101,7 @@ import {
 import {
   LIBRARY_MODEL_ID,
   parseGpuVendor,
+  selectFallbackGpu,
   type SetupChoice,
   type SetupMemory,
   setupChoices,
@@ -2451,7 +2452,7 @@ export class LocalServerModule implements Module {
     const selectedGpu =
       (selectedGpuIndex !== null
         ? hardware.gpus?.find((item) => item.index === selectedGpuIndex)
-        : undefined) ?? hardware.gpus?.[0];
+        : undefined) ?? selectFallbackGpu(hardware.gpus);
     const gpu = selectedGpu?.name;
     const estimate = report.localModels.estimate;
     const bytes = (value: unknown) =>

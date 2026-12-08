@@ -106,7 +106,8 @@ export function MakeRoomDialog({
   const t = useT();
   const [selected, setSelected] = useState(() => makeRoomSelection(check));
   const [switchAgents, setSwitchAgents] = useState(true);
-  const roomFreeNow = check.freeBytes >= check.needBytes;
+  const roomFreeNow =
+    check.roomFreeNow === true || check.freeBytes >= check.needBytes;
   const loadedIds = new Set(check.loaded.map((item) => item.model.id));
   const effectiveSelected = roomFreeNow
     ? []
@@ -125,8 +126,9 @@ export function MakeRoomDialog({
   const reachable =
     roomFreeNow ||
     makesRoom(check, new Set(check.loaded.map((item) => item.model.id)));
-  // Free memory never exceeds the pool's total, whatever else closes.
-  const tooBig = check.needBytes > check.pool.total_bytes;
+  // Free memory never exceeds the pool's total, whatever else closes, unless
+  // a multi-GPU recheck already confirmed the model fits across cards.
+  const tooBig = !roomFreeNow && check.needBytes > check.pool.total_bytes;
   const inUse = [
     ...(otherBytes
       ? [{ bytes: otherBytes, id: "other-apps", name: t(m.otherApps) }]
@@ -176,9 +178,7 @@ export function MakeRoomDialog({
     !enough &&
     Boolean(onForceLoad) &&
     (check.canForce === true ||
-      entry.model.error?.can_force === true ||
       (check.canForce !== false &&
-        entry.model.error?.can_force !== false &&
         supportsElasticAdmission &&
         unifiedFitsHardware));
   const switchAgentIds = switchSource
@@ -190,11 +190,21 @@ export function MakeRoomDialog({
   const targetName = targetBadge
     ? stripEngineSuffix(entry.model.name, entry.model.engine)
     : entry.model.name;
+  const gpuPoolCount = view.pools.filter(
+    (candidate) => candidate.kind === "gpu",
+  ).length;
+  const descriptionPool =
+    roomFreeNow &&
+    check.pool.kind === "gpu" &&
+    gpuPoolCount > 1 &&
+    check.freeBytes > check.pool.total_bytes
+      ? t(m.gpuCount, { count: gpuPoolCount })
+      : pool;
   const descriptionText = t(m.makeRoomDescription, {
     free: formatGigabytes(check.freeBytes, t),
     name: targetName,
     need: formatGigabytes(check.needBytes, t),
-    pool,
+    pool: descriptionPool,
   });
 
   return (

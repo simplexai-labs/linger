@@ -1,6 +1,10 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { inspectSetup, type SetupOptions } from "./setup-plan.js";
+import {
+  inspectSetup,
+  selectFallbackGpu,
+  type SetupOptions,
+} from "./setup-plan.js";
 import { WINDOWS_PRIVATE_PATH_UNSAFE } from "./windows-private.js";
 
 const noDaemon = async () => null;
@@ -1366,4 +1370,137 @@ it("keeps bundled Pi excluded from both localmodels and daemon setup inspection"
   expect(daemonBacked.choices).toEqual(["local-models", "codex", "claude"]);
   expect(daemonBacked.recommendation).not.toBe("pi");
   expect(daemonBacked.recommendation).toBe("claude");
+});
+
+it("selects the best fallback GPU across hybrid iGPU+dGPU and multi-GPU hosts", () => {
+  expect(selectFallbackGpu(undefined)).toBeUndefined();
+  expect(selectFallbackGpu([])).toBeUndefined();
+
+  // Prefers NVIDIA over an integrated GPU at index 0 regardless of order.
+  expect(
+    selectFallbackGpu([
+      {
+        index: 0,
+        name: "Intel(R) UHD Graphics 770",
+        total_bytes: 2e9,
+        free_bytes: 2e9,
+      },
+      {
+        index: 1,
+        name: "NVIDIA GeForce RTX 4090",
+        total_bytes: 24e9,
+        free_bytes: 10e9,
+      },
+    ]),
+  ).toMatchObject({ index: 1, name: "NVIDIA GeForce RTX 4090" });
+
+  // Among identical NVIDIA GPUs, prefers the card with the most free memory.
+  expect(
+    selectFallbackGpu([
+      {
+        index: 0,
+        name: "NVIDIA GeForce RTX 4090 D",
+        totalMemoryBytes: 48e9,
+        freeMemoryBytes: 4e9,
+      },
+      {
+        index: 1,
+        name: "NVIDIA GeForce RTX 4090 D",
+        totalMemoryBytes: 48e9,
+        freeMemoryBytes: 47e9,
+      },
+    ]),
+  ).toMatchObject({ index: 1 });
+
+  // Breaks equal free-memory ties by total memory, then preserves input order.
+  expect(
+    selectFallbackGpu([
+      {
+        index: 0,
+        name: "NVIDIA GeForce RTX 3060",
+        total_bytes: 12e9,
+        free_bytes: 0,
+      },
+      {
+        index: 1,
+        name: "NVIDIA GeForce RTX 4090",
+        total_bytes: 24e9,
+        free_bytes: 0,
+      },
+      {
+        index: 2,
+        name: "NVIDIA GeForce RTX 4090",
+        total_bytes: 24e9,
+        free_bytes: 0,
+      },
+    ]),
+  ).toMatchObject({ index: 1, name: "NVIDIA GeForce RTX 4090" });
+
+  // Prefers discrete non-NVIDIA over integrated graphics.
+  expect(
+    selectFallbackGpu([
+      { index: 0, name: "Intel(R) Iris(R) Xe Graphics", total_bytes: 2e9 },
+      { index: 1, name: "AMD Radeon RX 7900 XTX", total_bytes: 24e9 },
+    ]),
+  ).toMatchObject({ index: 1, name: "AMD Radeon RX 7900 XTX" });
+});
+
+it("chooses the best placed GPU index when a plan or upgrade spans multiple GPUs", async () => {
+  const base = upstream(true);
+  const report = await inspectWithoutDaemon({
+    runDaemon: runner({
+      ...base,
+      facts: {
+        ...base.facts,
+        gpus: [
+          {
+            index: 0,
+            name: "NVIDIA GeForce RTX 4090",
+            total_bytes: 24_000_000_000,
+            free_bytes: 2_000_000_000,
+          },
+          {
+            index: 1,
+            name: "NVIDIA GeForce RTX 4090",
+            total_bytes: 24_000_000_000,
+            free_bytes: 23_000_000_000,
+          },
+        ],
+      },
+      stack: {
+        ...base.stack,
+        plan: {
+          ...base.stack.plan!,
+          llm: {
+            ...base.stack.plan!.llm,
+            placement: { gpus: [{ index: 0 }, { index: 1 }] },
+          },
+        },
+        upgrade: {
+          plan: {
+            llm: {
+              model: { id: "inkling-2-mini" },
+              placement: { gpus: [{ index: 0 }, { index: 1 }] },
+            },
+            budget: {
+              download_bytes: 12_000_000_000,
+              disk_needed_bytes: 13_000_000_000,
+              ram_needed_bytes: 16_000_000_000,
+            },
+          },
+          reasons: [
+            {
+              code: "gpu-memory-required",
+              message: "Close apps to free VRAM.",
+              gpuIndex: 0,
+              freeBytes: 2_000_000_000,
+              requiredBytes: 16_000_000_000,
+            },
+          ],
+        },
+      },
+    }),
+  });
+  expect(report.localModels.selectedGpuIndex).toBe(1);
+  expect(report.localModels.upgrade?.selectedGpuIndex).toBe(1);
 });
