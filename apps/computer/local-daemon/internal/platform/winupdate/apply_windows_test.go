@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -322,6 +323,11 @@ func TestApplyRollsBackWhenPromoteFails(t *testing.T) {
 
 func TestApplyRelaunchesExistingWhenMoveAsideFails(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
+	held, err := os.Open(filepath.Join(installDir, "Linger.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
 	var relaunched []string
 	deps := defaultApplyDeps()
 	deps.rename1Timeout = 100 * time.Millisecond
@@ -330,18 +336,14 @@ func TestApplyRelaunchesExistingWhenMoveAsideFails(t *testing.T) {
 		relaunched = append(relaunched, exePath)
 		return nil
 	}
-	deps.renameFn = func(from, to string) error {
-		return errors.New("simulated lock")
-	}
-
-	err := apply(context.Background(), Request{
+	err = apply(context.Background(), Request{
 		InstallDir:   installDir,
 		StagedDir:    stagedDir,
 		Version:      "0.17.0",
 		SkipRegistry: true,
 	}, deps)
-	if err == nil || !strings.Contains(err.Error(), "simulated lock") {
-		t.Fatalf("expected move-aside error, got %v", err)
+	if !isTransientLockError(err) {
+		t.Fatalf("expected Windows lock error, got %v", err)
 	}
 	gotExe, readErr := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
 	if readErr != nil || string(gotExe) != "old-linger" {
@@ -349,6 +351,30 @@ func TestApplyRelaunchesExistingWhenMoveAsideFails(t *testing.T) {
 	}
 	if len(relaunched) != 1 || relaunched[0] != filepath.Join(installDir, "Linger.exe") {
 		t.Fatalf("expected relaunch of existing app, got %v", relaunched)
+	}
+	var messages []string
+	reportMoveAsideFailure(err, func(message string) { messages = append(messages, message) })
+	if len(messages) != 1 || !strings.Contains(messages[0], "This update was not installed. The previous version is reopening.") ||
+		!strings.Contains(messages[0], "Windows setup installer") {
+		t.Fatalf("expected one actionable failure notice, got %q", messages)
+	}
+	t.Logf("Windows rename error under an open handle: %v", errors.Unwrap(errors.Unwrap(err)))
+}
+
+func TestReportMoveAsideFailureOnlyForInteractiveMoveAsideErrors(t *testing.T) {
+	for _, err := range []error{
+		nil,
+		windows.ERROR_ACCESS_DENIED,
+		&moveAsideError{err: windows.ERROR_ACCESS_DENIED},
+		&moveAsideError{err: context.Canceled, relaunch: true},
+		&moveAsideError{err: windows.ERROR_ACCESS_DENIED, relaunch: true, cancelled: true},
+	} {
+		reportMoveAsideFailure(err, func(message string) { t.Fatalf("unexpected notice for %v: %s", err, message) })
+	}
+	var message string
+	reportMoveAsideFailure(&moveAsideError{err: windows.ERROR_ACCESS_DENIED, relaunch: true}, func(text string) { message = text })
+	if !strings.Contains(message, "could not be reopened") {
+		t.Fatalf("expected notice to distinguish relaunch failure, got %q", message)
 	}
 }
 
