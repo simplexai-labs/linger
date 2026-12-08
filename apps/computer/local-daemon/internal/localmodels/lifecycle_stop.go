@@ -481,6 +481,10 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 		}
 		for _, rec := range records {
 			hasAny = true
+			// Standby-First: custom hub models never auto-load on app restart.
+			if isCustomOriginModel(rec.Origin, rec.ID) {
+				continue
+			}
 			if rec.State == "loaded" || rec.State == "starting" || rec.State == "loading" {
 				add(rec.ID)
 			} else if rec.State == "failed" && !isNonRecoverableFailedErrorCode(rec.ErrorCode) {
@@ -489,6 +493,9 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 		}
 		for _, id := range readDiskLoadJobModelIDs(stateDir) {
 			hasAny = true
+			if isCustomOriginModel("", id) {
+				continue
+			}
 			add(id)
 		}
 	}
@@ -500,6 +507,9 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 				}
 				if row.State != "absent" {
 					hasAny = true
+				}
+				if isCustomOriginModel(row.Origin, row.ID) {
+					continue
 				}
 				if row.State == "loaded" || row.State == "loading" {
 					add(row.ID)

@@ -1681,7 +1681,9 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 	for i := range l.current.Models {
 		model := &l.current.Models[i]
 		activeJob := l.jobs[model.ID]
-		if activeJob != nil && activeJob.action.Name == ActionDownload && model.State == "downloading" && model.Download != nil {
+		if activeJob != nil &&
+			(activeJob.action.Name == ActionDownload || activeJob.action.Name == ActionCustomDownload) &&
+			model.State == "downloading" && model.Download != nil {
 			live[model.ID] = model.Download
 		}
 	}
@@ -1755,12 +1757,19 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
+	_, refusal, answered = l.ActWithResult(ctx, action, deadline)
+	return refusal, answered
+}
+
+// ActWithResult is like Act and also returns the assigned model ID when the
+// tool decides it dynamically (such as custom_download).
+func (l *Library) ActWithResult(ctx context.Context, action Action, deadline time.Time) (modelID string, refusal *wire.LocalModelActionRefusal, answered bool) {
 	tool := l.currentTool()
 	if tool == nil || !tool.installed() {
 		if action.Name == ActionRefresh {
 			l.Refresh(ctx)
 		}
-		return &wire.LocalModelActionRefusal{Code: CodeToolNotInstalled}, true
+		return action.Model, &wire.LocalModelActionRefusal{Code: CodeToolNotInstalled}, true
 	}
 	switch action.Name {
 	case ActionRefresh:
@@ -1771,10 +1780,10 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 				code = snapshot.Reason.Code
 				detail = snapshot.Reason.Detail
 			}
-			return &wire.LocalModelActionRefusal{Code: code, Detail: detail}, true
+			return "", &wire.LocalModelActionRefusal{Code: code, Detail: detail}, true
 		}
-		return nil, true
-	case ActionDownload:
+		return "", nil, true
+	case ActionDownload, ActionSmokeTest, ActionCustomDownload:
 		l.mu.Lock()
 		known := l.current != nil
 		l.mu.Unlock()
@@ -1784,22 +1793,50 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
-		return l.startLoad(ctx, action, deadline, false)
+		ref, ok := l.startLoad(ctx, action, deadline, false)
+		return action.Model, ref, ok
 	case ActionUpgradeEngine:
-		return l.startEngineUpgrade(ctx, action, deadline)
+		ref, ok := l.startEngineUpgrade(ctx, action, deadline)
+		return action.Model, ref, ok
 	case ActionCancel:
 		if l.cancelDeferredEngineUpgrade(action.Model) {
-			return nil, true
+			return action.Model, nil, true
 		}
-		return l.runAction(ctx, action, deadline)
+		ref, ok := l.runAction(ctx, action, deadline)
+		return action.Model, ref, ok
 	case ActionUnload, ActionRemove:
 		l.mu.Lock()
 		delete(l.pendingEngineUpgrades, action.Model)
 		delete(l.engineUpgradeNotices, action.Model)
 		l.mu.Unlock()
-		return l.runAction(ctx, action, deadline)
+		ref, ok := l.runAction(ctx, action, deadline)
+		return action.Model, ref, ok
 	}
-	return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "unknown local model action"}, true
+	return action.Model, &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "unknown local model action"}, true
+}
+
+// SearchCustom runs a synchronous custom repository search via the tool.
+func (l *Library) SearchCustom(ctx context.Context, input wire.LocalModelCustomSearchInput) (wire.LocalModelCustomSearchResult, error) {
+	tool := l.currentTool()
+	if tool == nil || !tool.installed() {
+		return wire.LocalModelCustomSearchResult{}, &CustomHubError{
+			Code:    CodeToolNotInstalled,
+			Message: "The localmodels tool is not installed on this Computer.",
+		}
+	}
+	return tool.runCustomSearch(ctx, l.environment, l.jobDirectory, input)
+}
+
+// ProbeCustom runs a synchronous zero-download repository probe via the tool.
+func (l *Library) ProbeCustom(ctx context.Context, input wire.LocalModelCustomProbeInput) (wire.LocalModelCustomProbeResult, error) {
+	tool := l.currentTool()
+	if tool == nil || !tool.installed() {
+		return wire.LocalModelCustomProbeResult{}, &CustomHubError{
+			Code:    CodeToolNotInstalled,
+			Message: "The localmodels tool is not installed on this Computer.",
+		}
+	}
+	return tool.runCustomProbe(ctx, l.environment, l.jobDirectory, input)
 }
 
 // runOnce runs a call that prints one JSON document and returns its stdout.
@@ -1820,8 +1857,8 @@ func (l *Library) runOnceWithTool(ctx context.Context, tool *Tool, action Action
 	}
 	output, stderrBytes, exitCode, err := tool.runBuffered(ctx, l.environment, l.jobDirectory, "job", limit, tool.arguments(action), nil)
 	if exitCode != 0 && len(stderrBytes) > 0 {
-		// Local diagnostics only: tool prose can name local paths.
-		slog.Debug("local_models.tool_stderr", "action", action.Name, "stderr", string(stderrBytes))
+		// Local diagnostics only: redact secrets before debug logging.
+		slog.Debug("local_models.tool_stderr", "action", action.Name, "stderr", redact.Text(string(stderrBytes)))
 	}
 	return output, exitCode, err
 }
@@ -1894,39 +1931,55 @@ func documentRefusal(stdout []byte, exitCode int, err error) *wire.LocalModelAct
 	return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "localmodels exited without a result"}
 }
 
+type actionAnswer struct {
+	refusal *wire.LocalModelActionRefusal
+	modelID string
+}
+
 // pendingAnswer carries the tool's one answer to the requester, who waits
 // until its deadline. Whether the answer missed it is recorded, so the side
 // that produced the answer knows to make the outcome visible another way.
 type pendingAnswer struct {
-	answer chan *wire.LocalModelActionRefusal
+	answer chan actionAnswer
 	late   atomic.Bool
 }
 
 func newPendingAnswer() *pendingAnswer {
-	return &pendingAnswer{answer: make(chan *wire.LocalModelActionRefusal, 1)}
+	return &pendingAnswer{answer: make(chan actionAnswer, 1)}
 }
 
-func (p *pendingAnswer) give(refusal *wire.LocalModelActionRefusal) { p.answer <- refusal }
+func (p *pendingAnswer) give(refusal *wire.LocalModelActionRefusal) {
+	p.giveModel(refusal, "")
+}
+
+func (p *pendingAnswer) giveModel(refusal *wire.LocalModelActionRefusal, modelID string) {
+	p.answer <- actionAnswer{refusal: refusal, modelID: modelID}
+}
 
 // missed reports whether the requester stopped waiting before the answer.
 func (p *pendingAnswer) missed() bool { return p.late.Load() }
 
 func (p *pendingAnswer) await(ctx context.Context, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+	_, refusal, answered := p.awaitModel(ctx, deadline)
+	return refusal, answered
+}
+
+func (p *pendingAnswer) awaitModel(ctx context.Context, deadline time.Time) (string, *wire.LocalModelActionRefusal, bool) {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
-	case refusal := <-p.answer:
-		return refusal, true
+	case res := <-p.answer:
+		return res.modelID, res.refusal, true
 	case <-timer.C:
 	case <-ctx.Done():
 	}
 	p.late.Store(true)
 	// An answer given at the same moment still counts.
 	select {
-	case refusal := <-p.answer:
-		return refusal, true
+	case res := <-p.answer:
+		return res.modelID, res.refusal, true
 	default:
-		return nil, false
+		return "", nil, false
 	}
 }
 
@@ -1966,7 +2019,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 			l.mu.Unlock()
 			hadBusySettle := !snapshotTrusted || (!settledBefore && settleWaited)
 			tool := l.currentTool()
-			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 && tool != nil {
+			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 && action.ContextTokens == 0 && tool != nil {
 				if scan, rec, found := findDiskModelByID(tool.StateDirectory, action.Model); found {
 					if l.tryDiskLoadedFastPath(launchCtx, scan, rec, diskLoadedFastPathOptions{
 						touchActivity:   true,
@@ -1988,7 +2041,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 					return
 				}
 			}
-			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 {
+			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 && action.ContextTokens == 0 {
 				l.mu.Lock()
 				row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == action.Model })
 				unloading := row != nil && l.isUnloadingLocked(row.ID)
@@ -2047,11 +2100,12 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 	return answer.await(ctx, deadline)
 }
 
-// startJob starts a download or load and answers from its first event.
-func (l *Library) startJob(ctx context.Context, action Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+// startJob starts a download, custom_download, load, or smoke_test and answers
+// from its first event.
+func (l *Library) startJob(ctx context.Context, action Action, deadline time.Time) (string, *wire.LocalModelActionRefusal, bool) {
 	launchCtx, gen, refusal := l.enterPreLaunch()
 	if refusal != nil {
-		return refusal, true
+		return action.Model, refusal, true
 	}
 	answer := newPendingAnswer()
 	go func() {
@@ -2059,22 +2113,37 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 		defer l.leavePreLaunch()
 		l.launchJob(launchCtx, action, answer, false, gen)
 	}()
-	return answer.await(ctx, deadline)
+	return answer.awaitModel(ctx, deadline)
 }
 
-// launchJob spawns a download or load child process and supervises it, giving
-// the first refusal or acceptance to answer. When refreshOnRefusal is true (a
-// reset-unload already changed state on disk), any refusal refreshes the
-// snapshot and signals runtimeChanged so the idle state is published.
+// launchJob spawns a download, custom_download, load, or smoke_test child
+// process and supervises it, giving the first refusal or acceptance to answer.
+// When refreshOnRefusal is true (a reset-unload already changed state on disk),
+// any refusal refreshes the snapshot and signals runtimeChanged so the idle
+// state is published.
 func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pendingAnswer, refreshOnRefusal bool, gen uint64) {
 	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
-		answer.give(fenced)
+		answer.giveModel(fenced, action.Model)
 		return
+	}
+	var stdinBytes []byte
+	if action.Name == ActionCustomDownload {
+		if action.CustomDownload == nil {
+			answer.giveModel(&wire.LocalModelActionRefusal{Code: "MODEL_UNKNOWN", Detail: "custom download input is required"}, "")
+			return
+		}
+		encoded, err := json.Marshal(action.CustomDownload)
+		if err != nil {
+			answer.giveModel(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "could not encode custom download input"}, "")
+			return
+		}
+		stdinBytes = encoded
+		defer clear(stdinBytes)
 	}
 	output, err := l.jobOutput()
 	if err != nil {
 		slog.Warn("local_models.job_output_failed", "error", err)
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"})
+		answer.giveModel(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"}, action.Model)
 		if (refreshOnRefusal || answer.missed()) && launchCtx.Err() == nil {
 			l.Refresh(launchCtx)
 			if refreshOnRefusal {
@@ -2088,7 +2157,7 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 	if fenced := l.reserveLaunch(gen); fenced != nil {
 		_ = output.Close()
 		_ = os.Remove(output.Name())
-		answer.give(fenced)
+		answer.giveModel(fenced, action.Model)
 		return
 	}
 	tool := l.currentTool()
@@ -2096,20 +2165,38 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 		l.wg.Add(-2)
 		_ = output.Close()
 		_ = os.Remove(output.Name())
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolNotInstalled})
+		answer.giveModel(&wire.LocalModelActionRefusal{Code: CodeToolNotInstalled}, action.Model)
 		return
 	}
 	cmd := tool.command(l.environment, action)
+	// The input is written before this function returns and clears it: with
+	// cmd.Stdin set to a reader, exec copies it from a goroutine after Start,
+	// which would race the clear and hand the tool zeroed bytes.
+	var stdin io.WriteCloser
+	if len(stdinBytes) > 0 {
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			l.wg.Add(-2)
+			_ = output.Close()
+			_ = os.Remove(output.Name())
+			answer.giveModel(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"}, action.Model)
+			return
+		}
+		stdin = pipe
+	}
 	cmd.Stdout, cmd.Stderr = output, output
 	// Its own process group, outside any job object: the job must outlive
 	// this Daemon.
 	process.Prepare(cmd)
 	if err := cmd.Start(); err != nil {
 		l.wg.Add(-2)
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		_ = output.Close()
 		_ = os.Remove(output.Name())
 		slog.Warn("local_models.job_start_failed", "action", action.Name, "error", err)
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"})
+		answer.giveModel(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"}, action.Model)
 		if (refreshOnRefusal || answer.missed()) && launchCtx.Err() == nil {
 			l.Refresh(launchCtx)
 			if refreshOnRefusal {
@@ -2127,13 +2214,24 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 	fencedByStop := l.stoppingCount > 0 || l.stopGen != gen
 	l.mu.Unlock()
 	if fencedByStop {
+		if stdin != nil {
+			_ = stdin.Close()
+		}
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_ = os.Remove(output.Name())
 		l.wg.Add(-2)
 		refusal := stoppingRefusal
-		answer.give(&refusal)
+		answer.giveModel(&refusal, action.Model)
 		return
+	}
+	if stdin != nil {
+		// A few hundred bytes fit the pipe buffer, so this does not block on
+		// the child; a short write makes the tool report invalid input.
+		if _, err := stdin.Write(stdinBytes); err != nil {
+			slog.Warn("local_models.job_stdin_failed", "action", action.Name, "error", err)
+		}
+		_ = stdin.Close()
 	}
 	slog.Info("local_models.job_started", "action", action.Name, "model", action.Model, "pid", cmd.Process.Pid)
 	exited := make(chan int, 1)
@@ -2221,31 +2319,48 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan int, answer *pendingAnswer, refreshOnRefusal bool) {
 	answered := false
 	accepted := false
+	jobModelID := action.Model
+	secretToken := ""
+	if action.CustomDownload != nil {
+		secretToken = action.CustomDownload.Token
+	}
 	reply := func(refusal *wire.LocalModelActionRefusal) {
 		if !answered {
+			if refusal != nil && secretToken != "" {
+				copied := *refusal
+				copied.Detail = clip(redact.TextWithSecrets(copied.Detail, secretToken), 4000)
+				refusal = &copied
+			}
 			answered, accepted = true, refusal == nil
 			// Registered before the answer: a caller that waits for the
 			// accepted job must find it running.
 			if accepted {
 				l.mu.Lock()
 				if action.Name == ActionLoad {
-					l.cancelProbeLocked(action.Model)
-					l.cancelPrefixWarmupLocked(action.Model)
+					l.cancelProbeLocked(jobModelID)
+					l.cancelPrefixWarmupLocked(jobModelID)
 					for _, unloadModel := range action.UnloadFirst {
 						l.cancelProbeLocked(unloadModel)
 						l.cancelPrefixWarmupLocked(unloadModel)
 					}
 				}
-				l.jobs[action.Model] = &job{action: action}
-				delete(l.causes, action.Model)
+				if jobModelID != "" {
+					l.jobs[jobModelID] = &job{action: action}
+					delete(l.causes, jobModelID)
+				}
 				l.mu.Unlock()
 			}
-			answer.give(refusal)
+			answer.giveModel(refusal, jobModelID)
 		}
 	}
 	var final *libraryEvent
 	phaseGroup := ""
 	for event := range events {
+		if jobModelID == "" {
+			if candidate := event.modelID(); ValidModelID(candidate) {
+				jobModelID = candidate
+			}
+		}
 		switch event.Event {
 		case "progress":
 			reply(nil)
@@ -2275,7 +2390,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		return
 	}
 	if !answered {
-		slog.Warn("local_models.job_without_events", "action", action.Name, "model", action.Model, "exit_code", exitCode)
+		slog.Warn("local_models.job_without_events", "action", action.Name, "model", jobModelID, "exit_code", exitCode)
 		reply(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "localmodels exited without a result"})
 	}
 	outcome := "failed"
@@ -2284,11 +2399,11 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	} else if final != nil {
 		outcome = final.Code
 	}
-	attrs := []any{"action", action.Name, "model", action.Model,
+	attrs := []any{"action", action.Name, "model", jobModelID,
 		"exit_code", exitCode, "outcome", outcome, "accepted", accepted}
 	if final != nil && final.Event == "error" && strings.TrimSpace(final.Detail) != "" {
 		// Local diagnostics only: redacted detail aids debugging gateway registration failures.
-		attrs = append(attrs, "detail", redact.Text(clip(strings.TrimSpace(final.Detail), 500)))
+		attrs = append(attrs, "detail", redact.TextWithSecrets(clip(strings.TrimSpace(final.Detail), 500), secretToken))
 	}
 	slog.Info("local_models.job_finished", attrs...)
 	if !accepted {
@@ -2303,14 +2418,16 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		return
 	}
 	l.mu.Lock()
-	delete(l.jobs, action.Model)
-	l.jobEnded[action.Model] = l.commits
-	if action.Name == ActionLoad && final != nil && final.Event == "result" {
-		l.touchActivityLocked(action.Model)
+	if jobModelID != "" {
+		delete(l.jobs, jobModelID)
+		l.jobEnded[jobModelID] = l.commits
+		if action.Name == ActionLoad && final != nil && final.Event == "result" {
+			l.touchActivityLocked(jobModelID)
+		}
 	}
 	if final != nil && final.Event == "error" {
-		if cause := final.cause(); cause != nil {
-			l.causes[action.Model] = cause
+		if cause := final.cause(); cause != nil && jobModelID != "" {
+			l.causes[jobModelID] = cause
 		}
 	}
 	l.mu.Unlock()
@@ -2455,8 +2572,8 @@ func libraryPhaseGroup(phase string) string {
 	}
 }
 
-// applyProgress moves the progress line's model into downloading or
-// loading. It reports whether the snapshot changed.
+// applyProgress moves the progress line's model into downloading, loading, or
+// running smoke_test verification. It reports whether the snapshot changed.
 func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool {
 	id := event.modelID()
 	for index := range snapshot.Models {
@@ -2480,6 +2597,23 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 				rate := bytesValue(event.BytesPerSecond)
 				incoming.BytesPerSecond = &rate
 			}
+			if event.ShardIndex != nil && *event.ShardIndex >= 1 {
+				idx := bytesValue(*event.ShardIndex)
+				incoming.ShardIndex = &idx
+			}
+			if event.ShardCount != nil && *event.ShardCount >= 1 {
+				cnt := bytesValue(*event.ShardCount)
+				incoming.ShardCount = &cnt
+			}
+			if event.EngineTotal != nil {
+				engine := bytesValue(*event.EngineTotal)
+				incoming.EngineTotalBytes = &engine
+				if event.EngineDone != nil {
+					done := bytesValue(*event.EngineDone)
+					incoming.EngineDoneBytes = &done
+				}
+				normalizeEngineBytes(incoming)
+			}
 			merged := mergeModelDownloadProgress(prevDownload, incoming)
 			if model.State == "downloading" &&
 				modelDownloadProgressEqual(model.Download, merged) &&
@@ -2490,6 +2624,17 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", merged, nil, nil, nil, nil
 		case "load", "warm":
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
+		case "smoke_test":
+			// Smoke test stays Standby-First: never reports loaded or loading.
+			verification := &wire.LocalModelVerification{Status: "running"}
+			if event.ContextTokens != nil && *event.ContextTokens >= 1 {
+				ctxTokens := bytesValue(*event.ContextTokens)
+				verification.ContextTokens = &ctxTokens
+			} else if model.Verification != nil && model.Verification.ContextTokens != nil {
+				ctxTokens := *model.Verification.ContextTokens
+				verification.ContextTokens = &ctxTokens
+			}
+			model.Verification = verification
 		default:
 			return false
 		}
@@ -2594,7 +2739,9 @@ func (l *Library) pollAdopted(retryFailedRead bool) {
 func (l *Library) adoptedJobIDsLocked(snapshot wire.LocalModelsSnapshot) []string {
 	var ids []string
 	for _, model := range snapshot.Models {
-		if model.State != "downloading" && model.State != "loading" {
+		inProgress := model.State == "downloading" || model.State == "loading" ||
+			(model.Verification != nil && model.Verification.Status == "running")
+		if !inProgress {
 			continue
 		}
 		if _, probing := l.probes[model.ID]; probing {
@@ -2726,18 +2873,7 @@ func (l *Library) needsRereadLocked(snapshot wire.LocalModelsSnapshot) bool {
 }
 
 func (l *Library) hasAdoptedJobLocked(snapshot wire.LocalModelsSnapshot) bool {
-	for _, model := range snapshot.Models {
-		if model.State != "downloading" && model.State != "loading" {
-			continue
-		}
-		if _, probing := l.probes[model.ID]; probing {
-			continue
-		}
-		if _, supervised := l.jobs[model.ID]; !supervised {
-			return true
-		}
-	}
-	return false
+	return len(l.adoptedJobIDsLocked(snapshot)) > 0
 }
 
 // LocalModelLoadError says why the model a Run names could not be made
@@ -3121,7 +3257,10 @@ func (l *Library) signalLocked() {
 
 // stoppedDownloadCodes mark a failed row as a download that stopped, not a
 // failed load; the Web client's downloadStopped applies the same rule.
-var stoppedDownloadCodes = []string{"DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"}
+var stoppedDownloadCodes = []string{
+	"DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT",
+	"HUB_AUTH_REQUIRED", "HUB_FORBIDDEN", "HUB_UNREACHABLE",
+}
 
 const (
 	// stateDownloadStopped is loadState's name for a stopped download.
@@ -3149,13 +3288,17 @@ func loadState(row wire.LocalModel) string {
 
 // InPiCatalog reports whether the row is a model on this Computer that a Pi
 // Run may name: it has a pi_model and is loaded, loading, or downloaded and
-// loadable.
+// loadable. Standby-First custom models are exposed only when loaded or
+// verified by smoke test.
 func InPiCatalog(row wire.LocalModel) bool {
 	if row.PiModel == "" {
 		return false
 	}
 	switch loadState(row) {
 	case "idle", "loading", "loaded", "failed":
+		if row.Origin == "custom" {
+			return row.State == "loaded" || (row.Verification != nil && row.Verification.Status == "verified")
+		}
 		return true
 	}
 	return false
