@@ -835,6 +835,19 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   input or result ends the count. `mcp__*` calls are not counted and start the
   count over, since a UI or browser call can move something and still read the
   same; calls made by a script (`parentToolCallId`) are ignored.
+  On every tool result that goes to the model, `pi-mcp.mjs` (`limitToolResult`)
+  keeps at most the share of the Run model's context window that Codex and
+  Claude Code get for one tool result (15% of `ctx.model.contextWindow`, between
+  4,000 and 25,000 tokens at four bytes a token). Pi's own limits are fixed
+  (50KB for its built-in tools, 20KB for MCP text), so this changes results only
+  for windows under about 83K tokens. A command keeps the end of its output, a
+  file read keeps its start and names the `offset` to continue from, and any
+  other result keeps both ends; the note names the file with the full text,
+  the one Pi saved when it cut the result itself or a new owner-only file in
+  the temp directory. A loop guard note counts toward the limit but is kept
+  apart from the output: it ends the result after the cut, and is not saved
+  with it. An unknown window, a result that fits, and a call made by a script
+  (`parentToolCallId`) are left as Pi returned them.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft

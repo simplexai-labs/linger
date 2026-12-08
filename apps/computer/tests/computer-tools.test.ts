@@ -17,7 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const run = promisify(execFile);
 
@@ -2577,6 +2577,441 @@ it("wires loop guard reset on before_agent_start and blocks before review in man
     }),
   ).toBeUndefined();
   expect(reviewCalls).toBe(6);
+});
+
+describe("Pi tool result limit", () => {
+  interface Block {
+    type: string;
+    text?: string;
+    data?: string;
+  }
+  type Patch = { content: Block[]; structuredContent?: unknown } | undefined;
+  const load = async () =>
+    (await import(new URL("../tools/pi-mcp.mjs", import.meta.url).href)) as {
+      default: (pi: Record<string, unknown>) => Promise<void>;
+      toolResultByteLimit: (contextWindow: unknown) => number | undefined;
+      limitToolResult: (
+        event: Record<string, unknown>,
+        contextWindow: unknown,
+        saveOutput?: (text: string) => Promise<string>,
+        note?: string,
+      ) => Promise<Patch>;
+      loopGuardNote: (
+        event: Record<string, unknown>,
+        guarded: unknown,
+      ) => string;
+    };
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  const lines = (count: number, width = 60) =>
+    Array.from(
+      { length: count },
+      (_, index) =>
+        `${String(index + 1).padStart(6, "0")} ${"x".repeat(width)}`,
+    ).join("\n");
+  const textOf = (patch: Patch) => patch?.content[0]?.text ?? "";
+
+  it("gives one result the share of the window Codex and Claude Code get", async () => {
+    const { toolResultByteLimit } = await load();
+    // 15% of the window, in bytes/4 tokens, between 4,000 and 25,000 tokens.
+    expect(toolResultByteLimit(16_384)).toBe(4_000 * 4);
+    expect(toolResultByteLimit(32_768)).toBe(4_915 * 4);
+    expect(toolResultByteLimit(65_536)).toBe(9_830 * 4);
+    expect(toolResultByteLimit(262_144)).toBe(25_000 * 4);
+    expect(toolResultByteLimit(0)).toBeUndefined();
+    expect(toolResultByteLimit(undefined)).toBeUndefined();
+  });
+
+  it("leaves a result that fits, an unknown window and a script's call alone", async () => {
+    const { limitToolResult } = await load();
+    const save = vi.fn(async () => "/tmp/never");
+    const big = [{ type: "text", text: lines(600) }];
+    expect(
+      await limitToolResult(
+        { toolName: "bash", content: [{ type: "text", text: lines(100) }] },
+        16_384,
+        save,
+      ),
+    ).toBeUndefined();
+    expect(
+      await limitToolResult(
+        { toolName: "bash", content: big },
+        undefined,
+        save,
+      ),
+    ).toBeUndefined();
+    // Under Pi's own 50KB limit, and within 15% of a large window.
+    expect(
+      await limitToolResult({ toolName: "bash", content: big }, 131_072, save),
+    ).toBeUndefined();
+    expect(
+      await limitToolResult(
+        { toolName: "bash", parentToolCallId: "call_1", content: big },
+        16_384,
+        save,
+      ),
+    ).toBeUndefined();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("keeps the end of a command's output and saves the whole of it", async () => {
+    const { limitToolResult, toolResultByteLimit } = await load();
+    const output = `${lines(600)}\n\nCommand exited with code 1`;
+    const saved: string[] = [];
+    const patch = await limitToolResult(
+      {
+        toolName: "bash",
+        content: [{ type: "text", text: output }],
+        structuredContent: { kept: true },
+      },
+      16_384,
+      async (text) => {
+        saved.push(text);
+        return "/tmp/linger-pi-tool-test.txt";
+      },
+    );
+    const text = textOf(patch);
+    expect(saved).toEqual([output]);
+    expect(bytes(text)).toBeLessThanOrEqual(toolResultByteLimit(16_384)!);
+    expect(text).not.toContain("000001 ");
+    expect(text).toContain("000600 ");
+    expect(text).toContain("Command exited with code 1");
+    expect(text.startsWith("000")).toBe(true);
+    expect(text).toMatch(
+      /\[Showing the last [\d.]+KB of [\d.]+KB of output \(15\.6KB limit for this model's context window\)\. Full output: \/tmp\/linger-pi-tool-test\.txt\]$/u,
+    );
+    expect(patch?.structuredContent).toEqual({ kept: true });
+  });
+
+  it("names the file Pi already saved instead of saving again", async () => {
+    const { limitToolResult } = await load();
+    const save = vi.fn(async () => "/tmp/never");
+    const shown = `${lines(700)}\n\n[Showing lines 301-1000 of 1000 (50.0KB limit). Full output: /tmp/pi-bash-1.log]`;
+    const text = textOf(
+      await limitToolResult(
+        {
+          toolName: "bash",
+          content: [{ type: "text", text: shown }],
+          details: { fullOutputPath: "/tmp/pi-bash-1.log" },
+        },
+        16_384,
+        save,
+      ),
+    );
+    expect(save).not.toHaveBeenCalled();
+    // Pi's own note named lines that are no longer the ones shown.
+    expect(text).not.toContain("Showing lines 301-1000");
+    expect(text).toContain("Full output: /tmp/pi-bash-1.log]");
+  });
+
+  it("takes out only Pi's own note, and counts what Pi had already cut", async () => {
+    const { limitToolResult } = await load();
+    // The command printed a line that reads like Pi's note, early and late.
+    const printed = "[Showing lines 1-2 of 9. Full output: /tmp/mine.log]";
+    const output = `${printed}\n\n${printed}\n${lines(700)}\n\n${printed}\n${lines(5)}`;
+    const piNote =
+      "[Showing lines 301-1000 of 1000 (50.0KB limit). Full output: /tmp/pi-bash-2.log]";
+    const guard = "[Linger loop guard] make build has failed 3 times in a row.";
+    const text = textOf(
+      await limitToolResult(
+        {
+          toolName: "bash",
+          content: [
+            {
+              type: "text",
+              text: `${output}\n\n${piNote}\n\nCommand exited with code 2`,
+            },
+          ],
+          details: {
+            fullOutputPath: "/tmp/pi-bash-2.log",
+            truncation: { totalBytes: 5 * 1024 * 1024 },
+          },
+        },
+        16_384,
+        undefined,
+        `\n\n${guard}`,
+      ),
+    );
+    expect(text).not.toContain(piNote);
+    expect(text).toContain(`\n\n${printed}\n${lines(5)}\n\nCommand exited`);
+    // Linger's note ends the result, after the note about the cut.
+    expect(text).toMatch(
+      /\[Showing the last [\d.]+KB of 5120\.0KB of output \(.*Full output: \/tmp\/pi-bash-2\.log\]\n\n\[Linger loop guard\] make build has failed 3 times in a row\.$/u,
+    );
+
+    // Output Pi did not cut keeps a line that only looks like its note.
+    const uncut = textOf(
+      await limitToolResult(
+        {
+          toolName: "bash",
+          content: [{ type: "text", text: `${lines(600)}\n\n${printed}` }],
+        },
+        16_384,
+        async () => "/tmp/linger-pi-tool-test.txt",
+      ),
+    );
+    expect(uncut).toContain(`\n\n${printed}\n\n[Showing the last `);
+  });
+
+  it("keeps replacement characters the text already had", async () => {
+    const { limitToolResult, toolResultByteLimit } = await load();
+    // Output decoded from bytes that were not UTF-8.
+    const mark = String.fromCharCode(0xfffd);
+    const text = textOf(
+      await limitToolResult(
+        {
+          toolName: "grep",
+          content: [{ type: "text", text: mark.repeat(20_000) }],
+        },
+        16_384,
+        async () => "/tmp/linger-pi-tool-test.txt",
+      ),
+    );
+    const kept = text.split(mark).length - 1;
+    expect(bytes(text)).toBeLessThanOrEqual(toolResultByteLimit(16_384)!);
+    expect(kept * 3).toBeGreaterThan(toolResultByteLimit(16_384)! - 700);
+  });
+
+  it("keeps the start of a file and continues by offset", async () => {
+    const { limitToolResult, toolResultByteLimit } = await load();
+    const save = vi.fn(async () => "/tmp/never");
+    const patch = await limitToolResult(
+      {
+        toolName: "read",
+        input: { path: "notes.txt", offset: 101 },
+        content: [
+          {
+            type: "text",
+            text: `${lines(600)}\n\n[400 more lines in file. Use offset=701 to continue.]`,
+          },
+        ],
+      },
+      16_384,
+      save,
+    );
+    const text = textOf(patch);
+    expect(save).not.toHaveBeenCalled();
+    expect(bytes(text)).toBeLessThanOrEqual(toolResultByteLimit(16_384)!);
+    expect(text.startsWith("000001 ")).toBe(true);
+    const shown = text.split("\n\n[")[0]!.split("\n").length;
+    expect(text).not.toContain("Use offset=701");
+    expect(
+      text.endsWith(
+        `[Showing lines 101-${100 + shown} (15.6KB limit for this model's context window). Use offset=${101 + shown} to continue.]`,
+      ),
+    ).toBe(true);
+    // The next read starts at the first line that was not shown.
+    expect(text).toContain(`${String(shown).padStart(6, "0")} `);
+    expect(text).not.toContain(`${String(shown + 1).padStart(6, "0")} `);
+  });
+
+  it("says when a file's long line is shown in part", async () => {
+    const { limitToolResult } = await load();
+    const text = textOf(
+      await limitToolResult(
+        {
+          toolName: "read",
+          input: { path: "one-line.json" },
+          content: [{ type: "text", text: "y".repeat(30_000) }],
+        },
+        16_384,
+      ),
+    );
+    expect(text).toContain("[Showing lines 1-1, line 1 in part (");
+  });
+
+  it("keeps both ends of any other result, whole characters only, and its images", async () => {
+    const { limitToolResult, toolResultByteLimit } = await load();
+    const image = { type: "image", data: "aGk=", mimeType: "image/png" };
+    const first = `start ${"\u00e9\u20ac".repeat(3_600)}`;
+    const second = `${"\u00e9\u20ac".repeat(3_600)} end`;
+    const patch = await limitToolResult(
+      {
+        toolName: "mcp__playwright__browser_snapshot",
+        content: [
+          { type: "text", text: first },
+          image,
+          { type: "text", text: second },
+        ],
+      },
+      16_384,
+      async () => "/tmp/linger-pi-tool-test.txt",
+    );
+    expect(patch?.content).toHaveLength(2);
+    expect(patch?.content[1]).toEqual(image);
+    const text = textOf(patch);
+    expect(bytes(text)).toBeLessThanOrEqual(toolResultByteLimit(16_384)!);
+    expect(text.startsWith("start \u00e9")).toBe(true);
+    expect(text.endsWith("\u20ac end")).toBe(true);
+    // Cut between characters, not inside one.
+    expect(text).toMatch(/^start [\u00e9\u20ac]+\n\n\[/u);
+    expect(text).toMatch(/\]\n\n[\u00e9\u20ac]+ end$/u);
+    expect(text).toMatch(
+      /\n\n\[\.\.\. [\d.]+KB of [\d.]+KB omitted here \(15\.6KB limit for this model's context window\)\. Full output: \/tmp\/linger-pi-tool-test\.txt\]\n\n/u,
+    );
+  });
+
+  it("still cuts a result it could not save", async () => {
+    const { limitToolResult, toolResultByteLimit } = await load();
+    const text = textOf(
+      await limitToolResult(
+        { toolName: "grep", content: [{ type: "text", text: lines(600) }] },
+        16_384,
+        async () => {
+          throw new Error("disk full");
+        },
+      ),
+    );
+    expect(bytes(text)).toBeLessThanOrEqual(toolResultByteLimit(16_384)!);
+    expect(text).toContain("Narrow the call to see the omitted part.]");
+  });
+
+  it("ends a cut result with Linger's note, whichever end of the output is kept", async () => {
+    const { limitToolResult, loopGuardNote } = await load();
+    const note =
+      "\n\n[Linger loop guard] This call has returned the same result 3 times in a row.";
+    const limit = 4_000 * 4;
+    const saved: string[] = [];
+    const save = async (text: string) => {
+      saved.push(text);
+      return "/tmp/linger-pi-tool-test.txt";
+    };
+    for (const toolName of ["read", "bash", "grep"]) {
+      const output = lines(600);
+      const text = textOf(
+        await limitToolResult(
+          {
+            toolName,
+            input: {},
+            content: [{ type: "text", text: output }],
+          },
+          16_384,
+          save,
+          note,
+        ),
+      );
+      expect(text.endsWith(note)).toBe(true);
+      expect(text.split("[Linger loop guard]")).toHaveLength(2);
+      // The limit named is the model's, not what the note left of it.
+      expect(text).toContain("(15.6KB limit for this model's context window)");
+      expect(bytes(text)).toBeLessThanOrEqual(limit);
+      // A file read still says where to continue, before the note.
+      if (toolName === "read") {
+        expect(text).toMatch(/Use offset=\d+ to continue\.\]\n\n\[Linger/u);
+      }
+    }
+    // Only what the tool returned is saved, and a file read saves nothing.
+    expect(saved).toEqual([lines(600), lines(600)]);
+
+    // The note counts toward the limit: output that fits on its own is cut
+    // when the note would take the result over it.
+    const fits = "z".repeat(limit - 10);
+    expect(
+      await limitToolResult(
+        { toolName: "grep", content: [{ type: "text", text: fits }] },
+        16_384,
+        save,
+      ),
+    ).toBeUndefined();
+    const over = textOf(
+      await limitToolResult(
+        { toolName: "grep", content: [{ type: "text", text: fits }] },
+        16_384,
+        save,
+        note,
+      ),
+    );
+    expect(over.endsWith(note)).toBe(true);
+    expect(bytes(over)).toBeLessThanOrEqual(limit);
+
+    // The note is what the loop guard put after the tool's own blocks.
+    const event = { content: [{ type: "text", text: "out" }] };
+    expect(loopGuardNote(event, undefined)).toBe("");
+    expect(
+      loopGuardNote(event, {
+        content: [...event.content, { type: "text", text: note }],
+      }),
+    ).toBe(note);
+  });
+
+  it("limits what Pi's tool_result hook returns by the Run's model, loop guard note included", async () => {
+    const { default: extension } = await load();
+    type Handler = (
+      event: Record<string, unknown>,
+      ctx?: Record<string, unknown>,
+    ) => unknown;
+    const handlers = new Map<string, Handler[]>();
+    const prevConfig = process.env.LINGER_PI_MANAGED_MCP_CONFIG;
+    delete process.env.LINGER_PI_MANAGED_MCP_CONFIG;
+    try {
+      await extension({
+        on: (event: string, handler: Handler) => {
+          handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+        },
+      });
+    } finally {
+      if (prevConfig !== undefined) {
+        process.env.LINGER_PI_MANAGED_MCP_CONFIG = prevConfig;
+      }
+    }
+    // Pi runs every tool_result handler in order and hands each one the
+    // result the earlier ones left. The limit is the last, so the handlers
+    // that read a whole result have seen it by then.
+    const hook = (handlers.get("tool_result") ?? []).at(-1);
+    expect(hook).toBeTypeOf("function");
+    const result = (index: number, text: string, isError: boolean) => ({
+      toolCallId: `call_${index}`,
+      toolName: "bash",
+      input: { command: `teamhub message send --content "${index}"` },
+      isError,
+      content: [{ type: "text", text }],
+    });
+    const small = { model: { contextWindow: 16_384 } };
+    const paths: string[] = [];
+    try {
+      // The same output passes untouched for a model with a large window.
+      expect(
+        await hook!(result(0, lines(600), false), {
+          model: { contextWindow: 131_072 },
+        }),
+      ).toBeUndefined();
+      let third: Patch;
+      for (let index = 1; index <= 3; index += 1) {
+        third = (await hook!(result(index, lines(600), true), small)) as Patch;
+        const file = /Full output: (\S+)\]/u.exec(textOf(third))?.[1];
+        if (file) paths.push(file);
+      }
+      expect(paths).toHaveLength(3);
+      // The saved file holds everything the command printed and nothing
+      // else, on the turn the loop guard warns too.
+      expect(await readFile(paths[0]!, "utf8")).toBe(lines(600));
+      expect(await readFile(paths[2]!, "utf8")).toBe(lines(600));
+      // The third failure's note is kept, after the note about the cut.
+      expect(third!.content).toHaveLength(1);
+      expect(textOf(third)).toMatch(
+        /\[Showing the last [^\n]*\]\n\n\[Linger loop guard\] teamhub message send has failed 3 times in a row\.[^\n]*$/u,
+      );
+
+      // A large file read over and over: the third result is cut from the
+      // start of the file and still ends with the repeat warning.
+      const read = (index: number) => ({
+        toolCallId: `read_${index}`,
+        toolName: "read",
+        input: { path: "/work/big.log" },
+        isError: false,
+        content: [{ type: "text", text: lines(600) }],
+      });
+      let thirdRead: Patch;
+      for (let index = 1; index <= 3; index += 1) {
+        thirdRead = (await hook!(read(index), small)) as Patch;
+      }
+      expect(textOf(thirdRead)).toMatch(/^000001 /u);
+      expect(textOf(thirdRead)).toMatch(
+        /Use offset=\d+ to continue\.\]\n\n\[Linger loop guard\] This read call has returned the same result 3 times in a row\.[^\n]*$/u,
+      );
+    } finally {
+      await Promise.all(paths.map((file) => rm(file, { force: true })));
+    }
+  });
 });
 
 it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", async () => {

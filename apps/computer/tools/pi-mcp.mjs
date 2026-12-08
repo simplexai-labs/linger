@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
-import { isAbsolute, win32 } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, win32 } from "node:path";
 import {
   buildUiObservationMaskStub,
   buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl,
@@ -919,8 +921,219 @@ class FailureLoopTracker {
   }
 }
 
+/**
+ * The text the loop guard added to a tool result: `guarded` is what
+ * `onToolResult` returned for `event`, the event's content with one text
+ * block after it, or undefined.
+ */
+export function loopGuardNote(event, guarded) {
+  const before = Array.isArray(event?.content) ? event.content.length : 0;
+  const added = Array.isArray(guarded?.content)
+    ? guarded.content.slice(before)
+    : [];
+  return added
+    .map((block) =>
+      block?.type === "text" && typeof block.text === "string"
+        ? block.text
+        : "",
+    )
+    .join("");
+}
+
 export function createFailureLoopTracker() {
   return new FailureLoopTracker();
+}
+
+// One tool result may take this share of the model's context window, within
+// these token bounds; the rest holds the instructions, the history and the
+// turn's other results. The numbers are the ones the Daemon gives Codex and
+// Claude Code (native/tool_output.go). Pi's own limits are fixed (50KB for
+// its built-in tools, 20KB for MCP text), which a window under about 83K
+// tokens cannot afford.
+const TOOL_RESULT_WINDOW_PERCENT = 15;
+const MIN_TOOL_RESULT_TOKENS = 4000;
+const MAX_TOOL_RESULT_TOKENS = 25000;
+// Tokens are estimated as bytes/4, as the Daemon's limit is.
+const TOOL_RESULT_BYTES_PER_TOKEN = 4;
+
+/** The most bytes of text one tool result may keep for a model with this
+ * context window, or undefined when the window is unknown and Pi's own
+ * limits stand. */
+export function toolResultByteLimit(contextWindow) {
+  const window = positiveInt(contextWindow);
+  if (window === undefined) return undefined;
+  const tokens = Math.min(
+    Math.max(
+      Math.floor((window * TOOL_RESULT_WINDOW_PERCENT) / 100),
+      MIN_TOOL_RESULT_TOKENS,
+    ),
+    MAX_TOOL_RESULT_TOKENS,
+  );
+  return tokens * TOOL_RESULT_BYTES_PER_TOKEN;
+}
+
+const utf8Bytes = (text) => Buffer.byteLength(text, "utf8");
+
+// The first maxBytes of text, ended at a line break when one lies in its
+// second half, and never inside a character.
+// A byte inside a character: the cut moves off it instead of decoding half a
+// character, so a replacement character the text already had is kept.
+const isUtf8Continuation = (byte) => (byte & 0xc0) === 0x80;
+
+function headBytes(text, maxBytes) {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return text;
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && isUtf8Continuation(buffer[end])) end -= 1;
+  const cut = buffer.subarray(0, end).toString("utf8");
+  const lineEnd = cut.lastIndexOf("\n");
+  return lineEnd >= cut.length / 2 ? cut.slice(0, lineEnd) : cut;
+}
+
+// The last maxBytes of text, started after a line break when one lies in its
+// first half, and never inside a character.
+function tailBytes(text, maxBytes) {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - Math.max(0, maxBytes);
+  while (start < buffer.length && isUtf8Continuation(buffer[start])) start += 1;
+  const cut = buffer.subarray(start).toString("utf8");
+  const lineEnd = cut.indexOf("\n");
+  return lineEnd >= 0 && lineEnd < cut.length / 2
+    ? cut.slice(lineEnd + 1)
+    : cut;
+}
+
+const kilobytes = (bytes) => `${(bytes / 1024).toFixed(1)}KB`;
+// Pi ends a cut result with one of these; the lines it names are no longer
+// the lines shown once the result is cut again.
+const PI_TRUNCATION_NOTICE =
+  /\n\n\[(?:Showing (?:lines|last) |\d+ more lines in file\.)[^\]\n]*\]$/u;
+// A command's note names the saved file, and may be followed by the
+// command's status line. Only that note is taken out, never a line the
+// command printed itself.
+const PI_SHELL_TRUNCATION_NOTICE =
+  /\n\n\[Showing (?:lines|last) [^\]\n]*Full output: [^\]\n]*\](?=(?:\n\n[^\n]+)?$)/u;
+const TOOL_RESULT_NOTICE_BYTES = 320;
+
+// As Pi saves the output it cuts: a new file in the temp directory that only
+// the user may read, never written through a link someone else placed there.
+async function saveToolResultText(text) {
+  const path = join(
+    tmpdir(),
+    `linger-pi-tool-${randomBytes(8).toString("hex")}.txt`,
+  );
+  await writeFile(path, text, { mode: 0o600, flag: "wx" });
+  return path;
+}
+
+// `noteBytes` of the limit are taken by Linger's own note, added afterwards.
+function cutToolResultText(event, text, limit, saved, noteBytes = 0) {
+  const total = utf8Bytes(text);
+  const room = Math.max(0, limit - noteBytes - TOOL_RESULT_NOTICE_BYTES);
+  const size = `${kilobytes(limit)} limit for this model's context window`;
+  if (event.toolName === "bash" || event.toolName === "powershell") {
+    // A command's end says how it went, so Pi keeps the end; so does this.
+    // Pi's note is there only when Pi cut the output and saved the whole.
+    const piCut = typeof event.details?.fullOutputPath === "string";
+    const body = tailBytes(
+      piCut ? text.replace(PI_SHELL_TRUNCATION_NOTICE, "") : text,
+      room,
+    );
+    // What Pi cut away before this is part of the output too.
+    const all = positiveInt(event.details?.truncation?.totalBytes) ?? total;
+    const rest = saved
+      ? `Full output: ${saved}`
+      : "Run it again with the output filtered to see the rest.";
+    return `${body}\n\n[Showing the last ${kilobytes(utf8Bytes(body))} of ${kilobytes(all)} of output (${size}). ${rest}]`;
+  }
+  if (event.toolName === "read") {
+    const whole = text.replace(PI_TRUNCATION_NOTICE, "");
+    const body = headBytes(whole, room);
+    const first = positiveInt(event.input?.offset) ?? 1;
+    const last = first + body.split("\n").length - 1;
+    // A line longer than the limit is shown in part; the offset cannot
+    // continue inside it.
+    const partial = whole[body.length] === "\n" ? "" : `, line ${last} in part`;
+    return `${body}\n\n[Showing lines ${first}-${last}${partial} (${size}). Use offset=${last + 1} to continue.]`;
+  }
+  const headRoom = Math.ceil(room * 0.6);
+  const head = headBytes(text, headRoom);
+  const tail = tailBytes(text, room - headRoom);
+  const rest = saved
+    ? `Full output: ${saved}`
+    : "Narrow the call to see the omitted part.";
+  return `${head}\n\n[... ${kilobytes(total - utf8Bytes(head) - utf8Bytes(tail))} of ${kilobytes(total)} omitted here (${size}). ${rest}]\n\n${tail}`;
+}
+
+/**
+ * Cuts a tool result's text to what the model's context window affords, and
+ * says in the result how to get the rest: the next lines of a file by
+ * offset, anything else from a file holding the full text (the one Pi saved
+ * when it cut the result itself, or one saved here). Returns a patch for
+ * Pi's `tool_result` event, or undefined when the result fits, the window is
+ * unknown, or the result goes to a script (a nested call) instead of the
+ * model. Images and other blocks are kept as they are.
+ *
+ * `note` is text of Linger's own to end the result with (the loop guard's
+ * warning). It counts toward the limit, but it is not the tool's output: it
+ * is never cut and never saved, whichever end of the output is kept.
+ */
+export async function limitToolResult(
+  event,
+  contextWindow,
+  saveOutput = saveToolResultText,
+  note = "",
+) {
+  const limit = toolResultByteLimit(contextWindow);
+  if (
+    limit === undefined ||
+    event?.parentToolCallId !== undefined ||
+    !Array.isArray(event?.content)
+  ) {
+    return undefined;
+  }
+  const isText = (block) =>
+    block?.type === "text" && typeof block.text === "string";
+  const total = event.content.reduce(
+    (sum, block) => sum + (isText(block) ? utf8Bytes(block.text) : 0),
+    0,
+  );
+  const noteBytes = utf8Bytes(note);
+  if (total + noteBytes <= limit) return undefined;
+  // The whole text is cut as one, so a result in many blocks keeps the same
+  // parts as the same text in one block.
+  const text = event.content
+    .filter(isText)
+    .map((block) => block.text)
+    .join("\n");
+  let saved =
+    typeof event.details?.fullOutputPath === "string"
+      ? event.details.fullOutputPath
+      : undefined;
+  if (saved === undefined && event.toolName !== "read") {
+    // A result that cannot be saved is still cut: the window cannot hold it.
+    saved = await saveOutput(text).catch(() => undefined);
+  }
+  let placed = false;
+  const content = [];
+  for (const block of event.content) {
+    if (!isText(block)) {
+      content.push(block);
+    } else if (!placed) {
+      placed = true;
+      content.push({
+        ...block,
+        text: cutToolResultText(event, text, limit, saved, noteBytes) + note,
+      });
+    }
+  }
+  return {
+    content,
+    ...(event.structuredContent !== undefined
+      ? { structuredContent: event.structuredContent }
+      : {}),
+  };
 }
 
 const managedMcpExtension = createMcpExtension({
@@ -3300,7 +3513,18 @@ export default async function managedExtension(pi) {
     enablePipefail(event);
     return undefined;
   });
-  pi.on("tool_result", (event) => failureLoop.onToolResult(event));
+  pi.on("tool_result", async (event, ctx) => {
+    // The loop guard's note is kept apart from the tool's output, so a cut
+    // never drops it and the saved file holds only what the tool returned.
+    const guarded = failureLoop.onToolResult(event);
+    const limited = await limitToolResult(
+      event,
+      ctx?.model?.contextWindow,
+      undefined,
+      loopGuardNote(event, guarded),
+    );
+    return limited ?? guarded;
+  });
   if (process.env.LINGER_PI_MANAGED_MCP_CONFIG) {
     if (
       typeof createToolSearchExtension === "function" &&
