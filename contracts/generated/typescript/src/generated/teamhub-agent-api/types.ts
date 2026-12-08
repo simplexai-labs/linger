@@ -1742,6 +1742,10 @@ export interface components {
       existing_message_id?: string;
       interaction_id?: string;
       ready_backends?: string[];
+      /** @description Ordered next actions the Agent or CLI may take after this failure. */
+      next?: ("browser_search" | "provider_open" | "browser_open")[];
+      /** @description True when TeamHub posted a non-blocking search_key tip card for this failure so the Agent does not ask for a key in prose. */
+      tip_posted?: boolean;
       retry_after_seconds?: number;
     };
     /** @description Safe error detail returned by the TeamHub Agent API. */
@@ -2703,7 +2707,7 @@ export interface components {
       message_id: components["schemas"]["Id"];
     };
     /**
-     * @description A backend that runs searches.
+     * @description A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchSearchBackend:
@@ -2733,6 +2737,8 @@ export interface components {
       published_at?: string;
     };
     WebSearchResponse: {
+      /** @description The backend that ran this search. */
+      backend?: components["schemas"]["WebSearchSearchBackend"];
       results: components["schemas"]["WebSearchResult"][];
     };
     WebOpenRequest: {
@@ -2756,7 +2762,7 @@ export interface components {
       truncated: boolean;
     };
     /**
-     * @description A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+     * @description A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchBackendId:
@@ -2769,6 +2775,11 @@ export interface components {
       | "direct";
     WebBackendsQuery: {
       backend?: components["schemas"]["WebSearchBackendId"];
+      /**
+       * @description When false, TeamHub lists backends and settings without calling any provider usage endpoint.
+       * @default true
+       */
+      include_quota: boolean;
     };
     /** @enum {string} */
     WebSearchCommand: "search" | "open";
@@ -2835,18 +2846,20 @@ export interface components {
       /** @description Left out when the caller asked for the list without quota. */
       quota?: components["schemas"]["WebSearchQuota"];
     };
-    /** @description Every backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) even when its key stopped working, else the first backend with a usable key in that order, else duckduckgo. */
+    /** @description Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved. */
     WebSearchBackendList: {
-      default_search: components["schemas"]["WebSearchSearchBackend"];
+      default_search?: components["schemas"]["WebSearchSearchBackend"];
       chosen_default_search?: components["schemas"]["WebSearchSearchBackend"];
       /** @constant */
       default_open: "direct";
       /** @description False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with. */
       can_save_keys: boolean;
+      /** @description When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to false. */
+      allow_provider_open?: boolean;
       backends: components["schemas"]["WebSearchBackend"][];
     };
     /**
-     * @description A backend that takes an API key saved in the product.
+     * @description A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchKeyBackend: "tavily" | "brave" | "firecrawl" | "exa" | "you";

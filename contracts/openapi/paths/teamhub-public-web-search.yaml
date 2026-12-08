@@ -126,3 +126,29 @@ default:
               $ref: "../components/web-search.yaml#/components/schemas/WebSearchDefault"
       "401":
         $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+settings:
+  put:
+    tags: [External Sources]
+    operationId: updateWebSearchSettings
+    summary: Update deployment-wide web search reading settings.
+    description: >-
+      Controls whether public web pages that cannot be read locally may be sent
+      to a connected provider (Firecrawl, Tavily, or Exa). Private and intranet
+      addresses are never sent. Any signed-in Human may update this setting.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/UpdateWebSearchSettingsRequest"
+    responses:
+      "200":
+        description: The updated settings.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSearchSettings"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"

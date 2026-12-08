@@ -161,6 +161,27 @@ func (e AgentApiErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for AgentApiErrorDetailsNext.
+const (
+	AgentApiErrorDetailsNextBrowserOpen   AgentApiErrorDetailsNext = "browser_open"
+	AgentApiErrorDetailsNextBrowserSearch AgentApiErrorDetailsNext = "browser_search"
+	AgentApiErrorDetailsNextProviderOpen  AgentApiErrorDetailsNext = "provider_open"
+)
+
+// Valid indicates whether the value is a known member of the AgentApiErrorDetailsNext enum.
+func (e AgentApiErrorDetailsNext) Valid() bool {
+	switch e {
+	case AgentApiErrorDetailsNextBrowserOpen:
+		return true
+	case AgentApiErrorDetailsNextBrowserSearch:
+		return true
+	case AgentApiErrorDetailsNextProviderOpen:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentApiErrorDetailsOrigin.
 const (
 	AgentApiErrorDetailsOriginRequested AgentApiErrorDetailsOrigin = "requested"
@@ -1674,13 +1695,22 @@ type AgentApiErrorDetails struct {
 	InteractionId     *string `json:"interaction_id,omitempty"`
 	MessageId         *string `json:"message_id,omitempty"`
 
+	// Next Ordered next actions the Agent or CLI may take after this failure.
+	Next *[]AgentApiErrorDetailsNext `json:"next,omitempty"`
+
 	// Origin requested when the command named the backend the card shows; suggested when it named none and TeamHub picked one.
 	Origin            *AgentApiErrorDetailsOrigin `json:"origin,omitempty"`
 	ReadyBackends     *[]string                   `json:"ready_backends,omitempty"`
 	Reason            *AgentApiErrorDetailsReason `json:"reason,omitempty"`
 	RetryAfterSeconds *int                        `json:"retry_after_seconds,omitempty"`
 	RoomId            *string                     `json:"room_id,omitempty"`
+
+	// TipPosted True when TeamHub posted a non-blocking search_key tip card for this failure so the Agent does not ask for a key in prose.
+	TipPosted *bool `json:"tip_posted,omitempty"`
 }
+
+// AgentApiErrorDetailsNext defines model for AgentApiErrorDetails.Next.
+type AgentApiErrorDetailsNext string
 
 // AgentApiErrorDetailsOrigin requested when the command named the backend the card shows; suggested when it named none and TeamHub picked one.
 type AgentApiErrorDetailsOrigin string
@@ -3425,13 +3455,16 @@ type TrackingItemVersion struct {
 
 // WebBackendsQuery defines model for WebBackendsQuery.
 type WebBackendsQuery struct {
-	// Backend A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+	// Backend A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Backend *WebSearchBackendId `json:"backend,omitempty"`
+
+	// IncludeQuota When false, TeamHub lists backends and settings without calling any provider usage endpoint.
+	IncludeQuota *bool `json:"include_quota,omitempty"`
 }
 
 // WebConnectRequest defines model for WebConnectRequest.
 type WebConnectRequest struct {
-	// Backend A backend that takes an API key saved in the product.
+	// Backend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 	Backend WebSearchKeyBackend `json:"backend"`
 }
 
@@ -3483,7 +3516,7 @@ type WebSearchBackend struct {
 	// FreeTier The provider's free allowance, for display.
 	FreeTier *string `json:"free_tier,omitempty"`
 
-	// Id A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+	// Id A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Id       WebSearchBackendId       `json:"id"`
 	KeyState WebSearchBackendKeyState `json:"key_state"`
 
@@ -3523,22 +3556,24 @@ type WebSearchBackendStatus string
 // WebSearchBackendTier How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: without a key, on a free service with limits that TeamHub does not count (DuckDuckGo, and You.com without a key); none: direct, which needs no account.
 type WebSearchBackendTier string
 
-// WebSearchBackendId A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+// WebSearchBackendId A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 type WebSearchBackendId string
 
-// WebSearchBackendList Every backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) even when its key stopped working, else the first backend with a usable key in that order, else duckduckgo.
+// WebSearchBackendList Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved.
 type WebSearchBackendList struct {
-	Backends []WebSearchBackend `json:"backends"`
+	// AllowProviderOpen When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to false.
+	AllowProviderOpen *bool              `json:"allow_provider_open,omitempty"`
+	Backends          []WebSearchBackend `json:"backends"`
 
 	// CanSaveKeys False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with.
 	CanSaveKeys bool `json:"can_save_keys"`
 
-	// ChosenDefaultSearch A backend that runs searches.
+	// ChosenDefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	ChosenDefaultSearch *WebSearchSearchBackend `json:"chosen_default_search,omitempty"`
 	DefaultOpen         string                  `json:"default_open"`
 
-	// DefaultSearch A backend that runs searches.
-	DefaultSearch WebSearchSearchBackend `json:"default_search"`
+	// DefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
+	DefaultSearch *WebSearchSearchBackend `json:"default_search,omitempty"`
 }
 
 // WebSearchCommand defines model for WebSearchCommand.
@@ -3547,7 +3582,7 @@ type WebSearchCommand string
 // WebSearchFilter defines model for WebSearchFilter.
 type WebSearchFilter string
 
-// WebSearchKeyBackend A backend that takes an API key saved in the product.
+// WebSearchKeyBackend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 type WebSearchKeyBackend string
 
 // WebSearchQuota What is left on the backend's account. from says where the numbers came from: provider is the provider's official usage endpoint read for this response; last_response is the rate-limit headers of the last call (Brave), as of observed_at; unavailable carries no numbers and reason says why.
@@ -3584,7 +3619,7 @@ type WebSearchRecency string
 
 // WebSearchRequest defines model for WebSearchRequest.
 type WebSearchRequest struct {
-	// Backend A backend that runs searches.
+	// Backend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Backend *WebSearchSearchBackend `json:"backend,omitempty"`
 
 	// Limit Defaults to 10.
@@ -3598,7 +3633,9 @@ type WebSearchRequest struct {
 
 // WebSearchResponse defines model for WebSearchResponse.
 type WebSearchResponse struct {
-	Results []WebSearchResult `json:"results"`
+	// Backend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
+	Backend *WebSearchSearchBackend `json:"backend,omitempty"`
+	Results []WebSearchResult       `json:"results"`
 }
 
 // WebSearchResult defines model for WebSearchResult.
@@ -3610,7 +3647,7 @@ type WebSearchResult struct {
 	Url         string  `json:"url"`
 }
 
-// WebSearchSearchBackend A backend that runs searches.
+// WebSearchSearchBackend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 type WebSearchSearchBackend string
 
 // CLIFileDocumentId defines model for CLIFileDocumentId.

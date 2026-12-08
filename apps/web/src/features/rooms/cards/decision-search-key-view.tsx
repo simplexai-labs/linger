@@ -133,7 +133,11 @@ export function SearchKeyDecision({
               {t(
                 view.reason === "rejected"
                   ? m.searchKeyNoLongerAccepted
-                  : m.freeSearchesUsedUp,
+                  : view.reason === "setup_tip"
+                    ? m.searchKeySetupTipDetail
+                    : view.reason === "quota_tip"
+                      ? m.searchKeyQuotaTipDetail
+                      : m.freeSearchesUsedUp,
                 { backend: target.name },
               )}
             </p>
@@ -260,6 +264,16 @@ function keyResult(
   if (card.answer?.decision === "configured") {
     const saved = card.answer.backend ?? shown;
     const backend = webSearchBackendName(saved);
+    if (
+      card.search_key?.reason === "setup_tip" ||
+      card.search_key?.reason === "quota_tip"
+    ) {
+      return {
+        icon: Tick02Icon,
+        text: t(m.searchKeyTipAdded, { backend }),
+        tone: "success",
+      };
+    }
     return {
       icon: Tick02Icon,
       text:

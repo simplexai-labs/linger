@@ -233,6 +233,8 @@ export function formatCommandError(
       "origin",
       "reason",
       "ready_backends",
+      "next",
+      "tip_posted",
       "retry_after_seconds",
       "group",
       "commands",

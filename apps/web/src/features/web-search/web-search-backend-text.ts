@@ -12,8 +12,6 @@ const descriptions: Partial<Record<BackendId, Message<string>>> = {
   brave: m.descriptionBrave,
   firecrawl: m.descriptionFirecrawl,
   exa: m.descriptionExa,
-  you: m.descriptionYou,
-  duckduckgo: m.descriptionDuckDuckGo,
   direct: m.descriptionDirect,
 };
 
@@ -22,13 +20,9 @@ const freeTiers: Partial<Record<BackendId, Message<string>>> = {
   brave: m.freeTierBrave,
   firecrawl: m.freeTierFirecrawl,
   exa: m.freeTierExa,
-  you: m.freeTierYou,
 };
 
-const freeUses: Partial<Record<BackendId, Message<string>>> = {
-  you: m.freeUseYou,
-  duckduckgo: m.freeUseDuckDuckGo,
-};
+const freeUses: Partial<Record<BackendId, Message<string>>> = {};
 
 function worded(
   table: Partial<Record<BackendId, Message<string>>>,

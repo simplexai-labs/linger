@@ -203,6 +203,10 @@ export const connectorMessages = defineMessages("connectors", {
   defaultNeedsKey: "Add a key to make {backend} the default.",
   clearDefault: "Clear default",
   makeDefault: "Make default",
+  allowProviderOpenLabel:
+    "Allow search providers to read unreadable public pages",
+  allowProviderOpenDescription:
+    "Off by default. When on, public pages your computer cannot read directly may be sent to a connected provider (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent.",
   usageAfterFirstSearch: "Usage shows after the first search",
   usageUnavailable: "Usage unavailable right now",
   // {amount} is a number or "remaining / limit", such as "40 / 1,000".

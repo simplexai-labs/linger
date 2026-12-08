@@ -9,6 +9,7 @@ import {
   connectableAppsRule,
   connectedAppsAtRunStart,
   mailCanvasRule,
+  webSearchProvidersLine,
 } from "./connected-apps.js";
 import {
   PERSONAL_CONTEXT_METHOD_STATIC,
@@ -35,6 +36,8 @@ export interface MetaInstructionsInput {
   readonly connectedAppKeys: readonly string[];
   /** Keys of every catalog app the Human can connect. */
   readonly connectableAppKeys: readonly string[];
+  /** IDs of web search backends with a usable saved API key. */
+  readonly webSearchKeyBackends?: readonly string[];
   /** Shell syntax dialect matching the connected Local Computer OS. */
   readonly shellDialect?: ShellDialect;
 }
@@ -344,7 +347,10 @@ This conversation is Room ${input.roomId}, ${input.roomKind === "direct" ? "a di
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, apps, sources].filter(Boolean).join("\n\n");
+  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
+  return [where, register, apps, sources, webSearch]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 /**

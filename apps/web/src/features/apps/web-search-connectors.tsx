@@ -86,16 +86,30 @@ export function WebSearchSection({
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {backends.map((backend) => (
-            <WebSearchBackendCard
-              backend={backend}
-              isDefault={list.data.default_search === backend.id}
-              key={backend.id}
-              onOpen={() => setOpenID(backend.id)}
-            />
-          ))}
-        </div>
+        <>
+          {backends.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {backends.map((backend) => (
+                <WebSearchBackendCard
+                  backend={backend}
+                  isDefault={list.data.default_search === backend.id}
+                  key={backend.id}
+                  onOpen={() => setOpenID(backend.id)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p
+              className="py-8 text-center text-sm text-muted-foreground"
+              role="status"
+            >
+              {t(m.noConnectedApps)}
+            </p>
+          )}
+          <ProviderOpenSetting
+            enabled={list.data.allow_provider_open === true}
+          />
+        </>
       )}
       {opened && list.data ? (
         <WebSearchBackendDialog
@@ -157,7 +171,9 @@ function WebSearchBackendCard({
                   "size-1.5 shrink-0 rounded-full",
                   state.tone === "danger"
                     ? "bg-[var(--app-status-danger-text)]"
-                    : "bg-[var(--app-status-success-text)]",
+                    : state.tone === "muted"
+                      ? "bg-muted-foreground/50"
+                      : "bg-[var(--app-status-success-text)]",
                 )}
               />
             ) : null}
@@ -344,6 +360,61 @@ function DefaultSection({
   );
 }
 
+function ProviderOpenSetting({ enabled }: { enabled: boolean }) {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const toggle = useMutation({
+    mutationFn: (allowProviderOpen: boolean) =>
+      teamHubData(
+        client.api.PUT("/v0/web-search/settings", {
+          body: { allow_provider_open: allowProviderOpen },
+        }),
+      ),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: webSearchQueryKey }),
+  });
+  return (
+    <div className="mt-4 flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">
+            {t(m.allowProviderOpenLabel)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t(m.allowProviderOpenDescription)}
+          </p>
+        </div>
+        <button
+          aria-checked={enabled}
+          aria-label={t(m.allowProviderOpenLabel)}
+          className={cn(
+            "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+            enabled ? "bg-foreground" : "bg-muted-foreground/30",
+          )}
+          disabled={toggle.isPending}
+          onClick={() => toggle.mutate(!enabled)}
+          role="switch"
+          type="button"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "inline-block size-4 rounded-full bg-background shadow-sm transition-transform duration-150",
+              enabled ? "translate-x-4.5" : "translate-x-0.5",
+            )}
+          />
+        </button>
+      </div>
+      {toggle.error ? (
+        <p className="text-xs text-app-danger" role="alert">
+          {toggle.error.message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function Fact({ children, label }: { children: string; label: string }) {
   return (
     <>
@@ -379,7 +450,7 @@ function BackendLogoTile({ backend }: { backend: TeamHubWebSearchBackend }) {
 function connectionState(
   backend: TeamHubWebSearchBackend,
   translation: Translation,
-): { label: string; tone: "danger" | "success" } | null {
+): { label: string; tone: "danger" | "muted" | "success" } | null {
   const { t } = translation;
   if (backend.key_state === "rejected" || backend.status === "key_rejected")
     return { label: t(m.searchKeyRejected), tone: "danger" };
@@ -391,7 +462,7 @@ function connectionState(
     };
   }
   if (backend.tier === "free")
-    return { label: t(m.freeLimited), tone: "success" };
+    return { label: t(m.freeLimited), tone: "muted" };
   return null;
 }
 

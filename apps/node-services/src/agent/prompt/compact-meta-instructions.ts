@@ -6,6 +6,7 @@ import {
   connectableAppsRule,
   connectedAppsAtRunStart,
   mailCanvasRule,
+  webSearchProvidersLine,
 } from "./connected-apps.js";
 import {
   isWindowsShellDialect,
@@ -239,7 +240,10 @@ This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat wit
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, apps, sources].filter(Boolean).join("\n\n");
+  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
+  return [where, register, apps, sources, webSearch]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 /** Compact Room Meta recipe split into static prefix and dynamic tail. */

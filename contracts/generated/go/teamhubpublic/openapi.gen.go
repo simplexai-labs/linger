@@ -982,18 +982,19 @@ func (e DecisionApprovalScope) Valid() bool {
 
 // Defines values for DecisionKind.
 const (
-	DecisionKindAgentChange         DecisionKind = "agent_change"
-	DecisionKindBrowserConnection   DecisionKind = "browser_connection"
-	DecisionKindComputerPermission  DecisionKind = "computer_permission"
-	DecisionKindConnectionAuth      DecisionKind = "connection_auth"
-	DecisionKindConnectorWrite      DecisionKind = "connector_write"
-	DecisionKindProfileSetupApps    DecisionKind = "profile_setup_apps"
-	DecisionKindProfileSetupSources DecisionKind = "profile_setup_sources"
-	DecisionKindProviderKey         DecisionKind = "provider_key"
-	DecisionKindQuestion            DecisionKind = "question"
-	DecisionKindRoomCreation        DecisionKind = "room_creation"
-	DecisionKindRuntimePermission   DecisionKind = "runtime_permission"
-	DecisionKindSearchKey           DecisionKind = "search_key"
+	DecisionKindAgentChange           DecisionKind = "agent_change"
+	DecisionKindBrowserConnection     DecisionKind = "browser_connection"
+	DecisionKindComputerPermission    DecisionKind = "computer_permission"
+	DecisionKindConnectionAuth        DecisionKind = "connection_auth"
+	DecisionKindConnectorWrite        DecisionKind = "connector_write"
+	DecisionKindProfileSetupApps      DecisionKind = "profile_setup_apps"
+	DecisionKindProfileSetupSources   DecisionKind = "profile_setup_sources"
+	DecisionKindProfileSetupWebSearch DecisionKind = "profile_setup_web_search"
+	DecisionKindProviderKey           DecisionKind = "provider_key"
+	DecisionKindQuestion              DecisionKind = "question"
+	DecisionKindRoomCreation          DecisionKind = "room_creation"
+	DecisionKindRuntimePermission     DecisionKind = "runtime_permission"
+	DecisionKindSearchKey             DecisionKind = "search_key"
 )
 
 // Valid indicates whether the value is a known member of the DecisionKind enum.
@@ -1012,6 +1013,8 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindProfileSetupApps:
 		return true
 	case DecisionKindProfileSetupSources:
+		return true
+	case DecisionKindProfileSetupWebSearch:
 		return true
 	case DecisionKindProviderKey:
 		return true
@@ -4839,7 +4842,9 @@ func (e SearchKeyDecisionViewOrigin) Valid() bool {
 const (
 	SearchKeyDecisionViewReasonFreeLimit SearchKeyDecisionViewReason = "free_limit"
 	SearchKeyDecisionViewReasonMissing   SearchKeyDecisionViewReason = "missing"
+	SearchKeyDecisionViewReasonQuotaTip  SearchKeyDecisionViewReason = "quota_tip"
 	SearchKeyDecisionViewReasonRejected  SearchKeyDecisionViewReason = "rejected"
+	SearchKeyDecisionViewReasonSetupTip  SearchKeyDecisionViewReason = "setup_tip"
 )
 
 // Valid indicates whether the value is a known member of the SearchKeyDecisionViewReason enum.
@@ -4849,7 +4854,11 @@ func (e SearchKeyDecisionViewReason) Valid() bool {
 		return true
 	case SearchKeyDecisionViewReasonMissing:
 		return true
+	case SearchKeyDecisionViewReasonQuotaTip:
+		return true
 	case SearchKeyDecisionViewReasonRejected:
+		return true
+	case SearchKeyDecisionViewReasonSetupTip:
 		return true
 	default:
 		return false
@@ -6941,7 +6950,7 @@ type DecisionAnswer struct {
 	// AttachmentUploadIds Message attachment uploads a profile_setup_sources "done" answer attaches to the Human's message; same rules as message creation.
 	AttachmentUploadIds *[]AttachmentUploadToken `json:"attachment_upload_ids,omitempty"`
 
-	// Backend A backend that takes an API key saved in the product.
+	// Backend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 	Backend *WebSearchKeyBackend `json:"backend,omitempty"`
 
 	// Comment The reason given with a denial, or a note with a question's answers.
@@ -6977,7 +6986,7 @@ type DecisionAnswerValue1 = []string
 // DecisionApprovalScope Scope of a runtime_permission approval: once (single retry), task (for the current Context lifetime), or always (persistent per-app grant on the Local Computer).
 type DecisionApprovalScope string
 
-// DecisionKind profile_setup_apps and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
+// DecisionKind profile_setup_apps, profile_setup_web_search, and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
 type DecisionKind string
 
 // DecisionQuestion defines model for DecisionQuestion.
@@ -7056,13 +7065,13 @@ type DecisionRequestedMessageCard struct {
 	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
 	Intent    string     `json:"intent"`
 
-	// Kind profile_setup_apps and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
+	// Kind profile_setup_apps, profile_setup_web_search, and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
 	Kind DecisionKind `json:"kind"`
 
 	// Outcome What the run returned or why it did not run, after it finished.
 	Outcome *string `json:"outcome,omitempty"`
 
-	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_sources card has no fields.
+	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 	ProfileSetup *ProfileSetupDecisionView `json:"profile_setup,omitempty"`
 
 	// ProviderKey The view of a provider_key decision: the deployment has no Composio API key, which every Connected App needs. app_key names the app the Agent wanted, when its command said. Saving a key answers it configured.
@@ -10450,13 +10459,16 @@ type PocketNoteUpdateRequest struct {
 	Text PocketNoteText `json:"text"`
 }
 
-// ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_sources card has no fields.
+// ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 type ProfileSetupDecisionView struct {
 	// Apps Connected App keys a profile_setup_apps card offers first.
 	Apps *[]string `json:"apps,omitempty"`
 
 	// MoreApps Connected App keys a profile_setup_apps card offers behind "more".
 	MoreApps *[]string `json:"more_apps,omitempty"`
+
+	// WebSearchBackends Recommended web search providers a profile_setup_web_search card offers.
+	WebSearchBackends *[]WebSearchKeyBackend `json:"web_search_backends,omitempty"`
 }
 
 // ProviderKeyDecisionView The view of a provider_key decision: the deployment has no Composio API key, which every Connected App needs. app_key names the app the Agent wanted, when its command said. Saving a key answers it configured.
@@ -11184,16 +11196,18 @@ type SaveWebSearchKeyRequest struct {
 
 // SearchKeyDecisionView The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing), the provider refused the saved one (rejected), or the keyless You.com searches are used up (free_limit). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend.
 type SearchKeyDecisionView struct {
-	// Backend A backend that takes an API key saved in the product.
+	// Backend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 	Backend WebSearchKeyBackend         `json:"backend"`
 	Origin  SearchKeyDecisionViewOrigin `json:"origin"`
-	Reason  SearchKeyDecisionViewReason `json:"reason"`
+
+	// Reason missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
+	Reason SearchKeyDecisionViewReason `json:"reason"`
 }
 
 // SearchKeyDecisionViewOrigin defines model for SearchKeyDecisionView.Origin.
 type SearchKeyDecisionViewOrigin string
 
-// SearchKeyDecisionViewReason defines model for SearchKeyDecisionView.Reason.
+// SearchKeyDecisionViewReason missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
 type SearchKeyDecisionViewReason string
 
 // SendMailCanvasRequest defines model for SendMailCanvasRequest.
@@ -11241,7 +11255,7 @@ type SetExternalConnectionAutoRemindersRequest struct {
 
 // SetWebSearchDefaultRequest defines model for SetWebSearchDefaultRequest.
 type SetWebSearchDefaultRequest struct {
-	// Backend A backend that runs searches.
+	// Backend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Backend WebSearchSearchBackend `json:"backend"`
 }
 
@@ -11783,6 +11797,12 @@ type UpdateVoiceSettingsRequest struct {
 	UseGpu            *bool            `json:"use_gpu,omitempty"`
 }
 
+// UpdateWebSearchSettingsRequest defines model for UpdateWebSearchSettingsRequest.
+type UpdateWebSearchSettingsRequest struct {
+	// AllowProviderOpen Whether public web pages that cannot be read locally may be handed to a connected search provider (Firecrawl, Tavily, or Exa).
+	AllowProviderOpen bool `json:"allow_provider_open"`
+}
+
 // UrlPreviewFraming defines model for UrlPreviewFraming.
 type UrlPreviewFraming struct {
 	// Framing refused: the final response forbids framing by another site (X-Frame-Options DENY or SAMEORIGIN, or a CSP frame-ancestors that allows no page of the Linger page's scheme), so the panel offers a new tab instead of a frame. allowed: it does not. unknown: TeamHub did not read the page, because it was unreachable, slow or redirected too often, TeamHub was busy with other probes, or it is on a non-public address or a port other than 80 and 443, which TeamHub never requests; the panel frames it and lets the browser decide.
@@ -12209,7 +12229,7 @@ type WebSearchBackend struct {
 	// FreeTier The provider's free allowance, for display.
 	FreeTier *string `json:"free_tier,omitempty"`
 
-	// Id A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+	// Id A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	Id       WebSearchBackendId       `json:"id"`
 	KeyState WebSearchBackendKeyState `json:"key_state"`
 
@@ -12249,22 +12269,24 @@ type WebSearchBackendStatus string
 // WebSearchBackendTier How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: without a key, on a free service with limits that TeamHub does not count (DuckDuckGo, and You.com without a key); none: direct, which needs no account.
 type WebSearchBackendTier string
 
-// WebSearchBackendId A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+// WebSearchBackendId A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 type WebSearchBackendId string
 
-// WebSearchBackendList Every backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) even when its key stopped working, else the first backend with a usable key in that order, else duckduckgo.
+// WebSearchBackendList Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved.
 type WebSearchBackendList struct {
-	Backends []WebSearchBackend `json:"backends"`
+	// AllowProviderOpen When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to false.
+	AllowProviderOpen *bool              `json:"allow_provider_open,omitempty"`
+	Backends          []WebSearchBackend `json:"backends"`
 
 	// CanSaveKeys False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with.
 	CanSaveKeys bool `json:"can_save_keys"`
 
-	// ChosenDefaultSearch A backend that runs searches.
+	// ChosenDefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	ChosenDefaultSearch *WebSearchSearchBackend `json:"chosen_default_search,omitempty"`
 	DefaultOpen         string                  `json:"default_open"`
 
-	// DefaultSearch A backend that runs searches.
-	DefaultSearch WebSearchSearchBackend `json:"default_search"`
+	// DefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
+	DefaultSearch *WebSearchSearchBackend `json:"default_search,omitempty"`
 }
 
 // WebSearchCommand defines model for WebSearchCommand.
@@ -12272,17 +12294,17 @@ type WebSearchCommand string
 
 // WebSearchDefault defines model for WebSearchDefault.
 type WebSearchDefault struct {
-	// ChosenDefaultSearch A backend that runs searches.
+	// ChosenDefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	ChosenDefaultSearch *WebSearchSearchBackend `json:"chosen_default_search,omitempty"`
 
-	// DefaultSearch A backend that runs searches.
-	DefaultSearch WebSearchSearchBackend `json:"default_search"`
+	// DefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
+	DefaultSearch *WebSearchSearchBackend `json:"default_search,omitempty"`
 }
 
 // WebSearchFilter defines model for WebSearchFilter.
 type WebSearchFilter string
 
-// WebSearchKeyBackend A backend that takes an API key saved in the product.
+// WebSearchKeyBackend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
 type WebSearchKeyBackend string
 
 // WebSearchQuota What is left on the backend's account. from says where the numbers came from: provider is the provider's official usage endpoint read for this response; last_response is the rate-limit headers of the last call (Brave), as of observed_at; unavailable carries no numbers and reason says why.
@@ -12314,8 +12336,13 @@ type WebSearchQuotaReason string
 // WebSearchQuotaUnit defines model for WebSearchQuota.Unit.
 type WebSearchQuotaUnit string
 
-// WebSearchSearchBackend A backend that runs searches.
+// WebSearchSearchBackend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 type WebSearchSearchBackend string
+
+// WebSearchSettings defines model for WebSearchSettings.
+type WebSearchSettings struct {
+	AllowProviderOpen bool `json:"allow_provider_open"`
+}
 
 // WorkItem defines model for WorkItem.
 type WorkItem struct {
@@ -13412,6 +13439,9 @@ type SaveWebSearchKeyJSONRequestBody = SaveWebSearchKeyRequest
 
 // SetWebSearchDefaultJSONRequestBody defines body for SetWebSearchDefault for application/json ContentType.
 type SetWebSearchDefaultJSONRequestBody = SetWebSearchDefaultRequest
+
+// UpdateWebSearchSettingsJSONRequestBody defines body for UpdateWebSearchSettings for application/json ContentType.
+type UpdateWebSearchSettingsJSONRequestBody = UpdateWebSearchSettingsRequest
 
 // UpdateWorkItemJSONRequestBody defines body for UpdateWorkItem for application/json ContentType.
 type UpdateWorkItemJSONRequestBody = WorkItemUpdateRequest
