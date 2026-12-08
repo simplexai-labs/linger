@@ -276,6 +276,11 @@ func readSavedPlanModelID(stateDir string) string {
 	return ""
 }
 
+func isCustomOriginModel(origin, modelID string) bool {
+	return strings.EqualFold(strings.TrimSpace(origin), "custom") ||
+		strings.HasPrefix(strings.TrimSpace(modelID), "custom.")
+}
+
 func matchFallbackRestoreModel(records []diskModelRecord, savedRuntimeModel, savedPlanModelID string) string {
 	for _, rec := range records {
 		if rec.State == "failed" && isNonRecoverableFailedErrorCode(rec.ErrorCode) {
@@ -283,11 +288,19 @@ func matchFallbackRestoreModel(records []diskModelRecord, savedRuntimeModel, sav
 		}
 		if savedRuntimeModel != "" && (sameLocalPiModel(rec.PiModel, savedRuntimeModel) ||
 			(rec.PiSpec != nil && sameLocalPiModel(rec.PiSpec.PiModel, savedRuntimeModel))) {
+			// Standby-First: if the selected runtime model is an installed custom
+			// model, do not fall through to auto-loading an older curated plan model.
+			if isCustomOriginModel(rec.Origin, rec.ID) {
+				return ""
+			}
 			return rec.ID
 		}
 	}
 	if savedPlanModelID != "" {
 		for _, rec := range records {
+			if isCustomOriginModel(rec.Origin, rec.ID) {
+				continue
+			}
 			if rec.State == "failed" && isNonRecoverableFailedErrorCode(rec.ErrorCode) {
 				continue
 			}
