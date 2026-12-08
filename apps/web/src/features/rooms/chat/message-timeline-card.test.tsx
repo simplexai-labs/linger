@@ -618,9 +618,15 @@ describe("Room Message timeline cards", () => {
         fireEvent.click(
           screen.getByRole("button", { name: "Preview photo.png" }),
         );
+        const viewer = screen.getByRole("dialog", { name: "Image photo.png" });
+        expect(viewer).toBeVisible();
         expect(
-          screen.getByRole("dialog", { name: "Image photo.png" }),
-        ).toBeVisible();
+          Boolean(
+            within(viewer).queryByRole("button", {
+              name: "Download photo.png",
+            }),
+          ),
+        ).toBe(authorKind === "agent");
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
         expect(onOpenArtifact).not.toHaveBeenCalled();
@@ -925,6 +931,197 @@ describe("Room Message timeline cards", () => {
     fireEvent.click(item);
     expect(onOpenMessageFile).toHaveBeenCalledWith(file);
   });
+
+  it.each([true, false])(
+    "opens a chat file and offers a download only when it came from another sender (own: %s)",
+    (own) => {
+      const runtime = createDocumentTestRuntime();
+      const message = ordinaryHumanMessage();
+      const onOpenMessageFile = vi.fn();
+      const file = {
+        content: "brief.md",
+        document_id: "document-brief",
+        document_version_id: "version-brief",
+        filename: "brief.md",
+        media_type: "text/markdown",
+        type: "file" as const,
+      };
+      render(
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {timelineElement(
+            {
+              ...message,
+              author: own
+                ? message.author
+                : { ...message.author, id: "human-2" },
+              segments: [file],
+            },
+            { onOpenMessageFile },
+          )}
+        </TeamHubRuntimeProvider>,
+      );
+
+      expect(
+        Boolean(screen.queryByRole("button", { name: "Download brief.md" })),
+      ).toBe(!own);
+      fireEvent.click(screen.getByRole("button", { name: "Preview brief.md" }));
+      expect(onOpenMessageFile).toHaveBeenCalledWith(file);
+    },
+  );
+
+  it.each(["message attachment", "historical version", "imported Markdown"])(
+    "reveals verified Agent files and keeps native Documents exportable (%s)",
+    async (metadataSource) => {
+      const runtime = createDocumentTestRuntime();
+      const locate = vi.fn(
+        async (_file: unknown, action: string) => action === "check",
+      );
+      const onOpenMessageFile = vi.fn();
+      const sha256 = "a".repeat(64);
+      const file = {
+        type: "file" as const,
+        content: "brief.md",
+        filename: "brief.md",
+        media_type: "text/markdown",
+        document_id: "document-brief",
+        document_version_id: "version-brief",
+      };
+      const imported = metadataSource === "imported Markdown";
+      const messageAttachment = metadataSource === "message attachment";
+      const version = {
+        id: file.document_version_id,
+        filename: file.filename,
+        media_type: file.media_type,
+        sha256,
+        size_bytes: 5,
+      };
+      const message = {
+        ...ordinaryAgentMessage(),
+        segments: imported
+          ? [
+              {
+                type: "document" as const,
+                presentation: "card" as const,
+                content: "brief.md",
+                document_id: file.document_id,
+              },
+            ]
+          : [file],
+        attachments: messageAttachment
+          ? [
+              {
+                id: "attachment-brief",
+                ...file,
+                source_room_id: "room-publication-origin",
+                sha256,
+                size_bytes: 5,
+                available: true,
+              },
+            ]
+          : [],
+      };
+      const starting = {
+        runtime: "starting",
+        bridge: "connecting",
+        activeOperations: 0,
+      };
+      let reportStatus: ((status: typeof starting) => void) | undefined;
+      vi.stubGlobal("lingerDesktop", {
+        publishedFiles: { locate },
+        computer: {
+          getStatus: async () => starting,
+          onStatus: (callback: typeof reportStatus) => {
+            reportStatus = callback;
+            return () => {
+              reportStatus = undefined;
+            };
+          },
+        },
+      });
+      try {
+        render(
+          <TeamHubRuntimeProvider runtime={runtime}>
+            {timelineElement(message, {
+              onOpenMessageFile,
+              fileAgentIdsByActor: new Map([
+                [message.author.id, "agent-management-brief"],
+              ]),
+              documentMetadata: messageAttachment
+                ? undefined
+                : {
+                    [file.document_id]: {
+                      title: file.filename,
+                      format: imported ? "blocknote" : "markdown",
+                      representation_format: "markdown",
+                      version,
+                    },
+                  },
+            })}
+          </TeamHubRuntimeProvider>,
+        );
+        await act(async () => {
+          await Promise.resolve();
+        });
+        const preview = screen.getByRole("button", {
+          name: imported ? "Open brief.md" : "Preview brief.md",
+        });
+        const slot = preview.parentElement!.querySelector<HTMLElement>(
+          "[data-message-file-action]",
+        );
+        if (imported) {
+          expect(
+            screen.getByRole("button", { name: "Download brief.md" }),
+          ).toBeVisible();
+          act(() => reportStatus?.({ ...starting, runtime: "ready" }));
+          expect(locate).not.toHaveBeenCalled();
+          expect(
+            screen.queryByRole("button", { name: "Show in folder" }),
+          ).not.toBeInTheDocument();
+          return;
+        }
+        expect(slot).toHaveAttribute("data-message-file-action", "pending");
+        expect(preview).toHaveClass("pr-14");
+        expect(locate).not.toHaveBeenCalled();
+        expect(
+          screen.queryByRole("button", { name: "Download brief.md" }),
+        ).not.toBeInTheDocument();
+        act(() => reportStatus?.({ ...starting, runtime: "ready" }));
+        const reveal = await screen.findByRole("button", {
+          name: "Show in folder",
+        });
+        expect(
+          screen.queryByRole("button", { name: "Download brief.md" }),
+        ).not.toBeInTheDocument();
+        expect(slot).toContainElement(reveal);
+        expect(slot).toHaveAttribute("data-message-file-action", "ready");
+        expect(preview).toHaveClass("pr-14");
+        fireEvent.click(preview);
+        expect(onOpenMessageFile).toHaveBeenCalledWith(message.segments[0]);
+        fireEvent.click(reveal);
+        expect(locate).toHaveBeenLastCalledWith(
+          {
+            tenant_id: "tenant-1",
+            room_id: messageAttachment
+              ? "room-publication-origin"
+              : message.room_id,
+            agent_id: "agent-management-brief",
+            filename: "brief.md",
+            sha256,
+            size_bytes: 5,
+          },
+          "reveal",
+        );
+        const download = await screen.findByRole("button", {
+          name: "Download brief.md",
+        });
+        expect(download).toBeVisible();
+        expect(slot).toContainElement(download);
+        expect(preview).toHaveClass("pr-14");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("shows a person's uploads after their text, on their side", () => {
     const message = ordinaryHumanMessage();
@@ -3616,6 +3813,7 @@ function renderTimeline(
       typeof MessageTimeline
     >["documentMetadata"];
     actorDisplayNames?: Readonly<Record<string, string>>;
+    fileAgentIdsByActor?: ReadonlyMap<string, string>;
     linkedSource?: ComponentProps<typeof MessageTimeline>["linkedSource"];
     memberActorIds?: ReadonlySet<string>;
     mentionableActorIds?: ReadonlySet<string>;

@@ -1,6 +1,7 @@
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { desktopPlatform, revealFileMessage } from "@/app/desktop-shell";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
@@ -34,22 +35,28 @@ import { filePreviewMessages } from "./file-preview.messages";
 import { fileItemDetail, MessageFileItem } from "./message-file-item";
 import { useFileDownload, type FileDownloadState } from "./use-file-download";
 import { chatMessages } from "../chat/chat.messages";
+import {
+  useLocalPublishedFile,
+  type LocalPublishedFile,
+} from "./use-local-published-file";
 import { FileVoiceMaterialButton } from "../chat/voice-mode/file-voice-material-button";
 
 /**
  * A Document-backed file in a Message. An image shows itself in the chat
  * and a video plays there; any other file, or media that cannot load, is a
  * MessageFileItem whose media type decides whether it previews or opens.
- * Every file that can open here can also be downloaded; an image opens in
- * a full-screen viewer.
+ * The caller controls the download shortcut independently of preview. An image
+ * opens in a full-screen viewer.
  */
 export function MessageFileAttachment({
   actionLabel,
   disabled = false,
   documentId,
+  downloadEnabled = true,
   downloadFilename,
   filename,
   iconKind,
+  localFile,
   mediaType,
   onOpen,
   previewEnabled = true,
@@ -57,16 +64,20 @@ export function MessageFileAttachment({
   sourceFilename = filename,
   typeLabel,
   versionId,
+  waitForLocalComputer = false,
 }: {
   /** Overrides the action the media type picks. */
   actionLabel?: "Open" | "Preview";
   disabled?: boolean;
   documentId?: string;
+  /** Whether the message offers a download shortcut for this attachment. */
+  downloadEnabled?: boolean;
   /** The saved file's name; defaults to the stored file name. */
   downloadFilename?: string;
   /** The name people see, such as a Document's current title. */
   filename: string;
   iconKind?: ArtifactFileKind;
+  localFile?: LocalPublishedFile;
   mediaType?: string;
   onOpen: () => void;
   previewEnabled?: boolean;
@@ -75,6 +86,8 @@ export function MessageFileAttachment({
   sourceFilename?: string;
   typeLabel?: string;
   versionId?: string;
+  /** Agent cards may receive version metadata after the local Computer starts. */
+  waitForLocalComputer?: boolean;
 }) {
   const t = useT();
   const renderer = selectArtifactRenderer({
@@ -83,24 +96,63 @@ export function MessageFileAttachment({
     sizeBytes: sizeBytes ?? 0,
   }).kind;
   const canOpen = previewEnabled && !disabled;
+  const { checking, container, reveal } = useLocalPublishedFile(
+    canOpen ? localFile : undefined,
+    canOpen && waitForLocalComputer,
+  );
   // Message rows also render outside a TeamHub runtime, where nothing can
   // be downloaded.
   const client = useOptionalTeamHubRuntime()?.client;
-  const activeDocumentId = canOpen ? documentId : undefined;
+  const downloadDocumentId =
+    canOpen && downloadEnabled ? documentId : undefined;
+  const publishedVersion =
+    localFile && versionId
+      ? { id: versionId, filename: localFile.filename }
+      : undefined;
   const download = useFileDownload({
     download:
-      activeDocumentId && client
-        ? async ({ onProgress, signal }) =>
-            (
-              await client.downloadLatestDocument(activeDocumentId, {
-                onProgress,
-                signal,
-              })
-            ).blob
+      downloadDocumentId && client
+        ? async (options) => {
+            const content = publishedVersion
+              ? await client.downloadDocumentVersion(
+                  publishedVersion.id,
+                  options,
+                )
+              : await client.downloadLatestDocument(
+                  downloadDocumentId,
+                  options,
+                );
+            return content.blob;
+          }
         : undefined,
-    filename: downloadFilename ?? sourceFilename,
-    resetKey: activeDocumentId,
+    filename: publishedVersion?.filename ?? downloadFilename ?? sourceFilename,
+    resetKey: downloadDocumentId,
   });
+  // A Computer restart can change the file action while a download is active.
+  const downloadInProgress =
+    download.state.status === "preparing" ||
+    download.state.status === "downloading" ||
+    download.state.justCompleted;
+  const onDownload =
+    (!checking && !reveal) || downloadInProgress ? download.start : undefined;
+  const revealLabel = t(revealFileMessage(desktopPlatform()));
+  const localAction = (tone: "ghost" | "surface") =>
+    reveal && !downloadInProgress ? (
+      <Button
+        aria-label={revealLabel}
+        className={
+          tone === "surface"
+            ? "bg-white/90! text-neutral-900! hover:bg-white!"
+            : undefined
+        }
+        onClick={reveal}
+        size="icon"
+        title={revealLabel}
+        tone={tone}
+      >
+        <Icon icon={FolderOpenIcon} />
+      </Button>
+    ) : undefined;
   const image =
     canOpen && documentId && versionId && renderer === "image"
       ? { documentId, versionId }
@@ -130,11 +182,13 @@ export function MessageFileAttachment({
         typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
         sizeBytes,
       )}
+      actionPending={checking}
       disabled={disabled}
       downloadState={download.state}
+      localAction={localAction("ghost")}
       name={filename}
       onCancelDownload={download.cancel}
-      onDownload={download.start}
+      onDownload={onDownload}
       onOpen={canOpen ? onOpen : undefined}
       visual={icon}
     />
@@ -142,7 +196,7 @@ export function MessageFileAttachment({
   return (
     // The hover group is as wide as what it shows, so Add to voice centres
     // under a file item and under a narrower image alike.
-    <div className="group/file relative w-fit max-w-full">
+    <div className="group/file relative w-fit max-w-full" ref={container}>
       {image ? (
         <MessageImage
           {...image}
@@ -150,14 +204,16 @@ export function MessageFileAttachment({
           fallback={item}
           filename={filename}
           key={`${image.documentId}:${image.versionId}`}
+          localAction={localAction("surface")}
           onCancelDownload={download.cancel}
-          onDownload={download.start}
+          onDownload={onDownload}
         />
       ) : video ? (
         <MessageVideo
           fallback={item}
           filename={filename}
           key={video}
+          localAction={localAction("surface")}
           versionId={video}
         />
       ) : (
@@ -181,10 +237,12 @@ export function MessageFileAttachment({
 function MessageVideo({
   fallback,
   filename,
+  localAction,
   versionId,
 }: {
   fallback: ReactNode;
   filename: string;
+  localAction?: ReactNode;
   versionId: string;
 }) {
   const { client } = useTeamHubRuntime();
@@ -215,7 +273,7 @@ function MessageVideo({
 
   if (failed) return fallback;
   return (
-    <div className="w-fit max-w-[28rem] overflow-hidden rounded-xl bg-black">
+    <div className="relative w-fit max-w-[28rem] overflow-hidden rounded-xl bg-black">
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user-provided media has no caption track to reference */}
       <video
         aria-label={filename}
@@ -226,6 +284,9 @@ function MessageVideo({
         preload="metadata"
         src={url}
       />
+      {localAction ? (
+        <div className="absolute top-2 right-2">{localAction}</div>
+      ) : null}
     </div>
   );
 }
@@ -239,6 +300,7 @@ function MessageImage({
   downloadState,
   fallback,
   filename,
+  localAction,
   onCancelDownload,
   onDownload,
   versionId,
@@ -247,6 +309,7 @@ function MessageImage({
   downloadState: FileDownloadState;
   fallback: ReactNode;
   filename: string;
+  localAction?: ReactNode;
   onCancelDownload?: () => void;
   onDownload?: () => void;
   versionId: string;
@@ -324,7 +387,7 @@ function MessageImage({
 
   return (
     // Only as wide as the image, so an own Message can align it right.
-    <div className="w-fit max-w-full" ref={container}>
+    <div className="relative w-fit max-w-full" ref={container}>
       {failed ? (
         fallback
       ) : local || objectUrl ? (
@@ -352,10 +415,14 @@ function MessageImage({
           {t(chatMessages.loadingImage)}
         </div>
       )}
+      {!failed && !viewing && (local || objectUrl) && localAction ? (
+        <div className="absolute top-2 right-2">{localAction}</div>
+      ) : null}
       {viewing && (local || objectUrl) ? (
         <MessageImageViewer
           downloadState={downloadState}
           filename={filename}
+          localAction={localAction}
           onCancelDownload={onCancelDownload}
           onClose={() => setViewing(false)}
           onDownload={onDownload}
@@ -370,6 +437,7 @@ function MessageImage({
 function MessageImageViewer({
   downloadState,
   filename,
+  localAction,
   onCancelDownload,
   onClose,
   onDownload,
@@ -377,6 +445,7 @@ function MessageImageViewer({
 }: {
   downloadState: FileDownloadState;
   filename: string;
+  localAction?: ReactNode;
   onCancelDownload?: () => void;
   onClose: () => void;
   onDownload?: () => void;
@@ -416,15 +485,16 @@ function MessageImageViewer({
             )}
           </span>
         ) : null}
-        {onDownload ? (
-          <FileDownloadActionButton
-            filename={filename}
-            onCancel={onCancelDownload}
-            onDownload={onDownload}
-            state={downloadState}
-            tone="subtle"
-          />
-        ) : null}
+        {localAction ??
+          (onDownload ? (
+            <FileDownloadActionButton
+              filename={filename}
+              onCancel={onCancelDownload}
+              onDownload={onDownload}
+              state={downloadState}
+              tone="subtle"
+            />
+          ) : null)}
         <Button
           aria-label={t(commonMessages.close)}
           data-voice-close

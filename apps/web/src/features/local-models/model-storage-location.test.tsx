@@ -7,12 +7,16 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { desktopPlatform, type DesktopPlatform } from "@/app/desktop-shell";
+import {
+  desktopPlatform,
+  revealFileMessage,
+  type DesktopPlatform,
+} from "@/app/desktop-shell";
+import { commonMessages } from "@/i18n/common.messages";
 
 import {
   desktopModelStorage,
   openFolderMessage,
-  revealFileMessage,
   type DesktopModelStorageApi,
 } from "./desktop-model-storage";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -52,10 +56,10 @@ describe("desktop-model-storage helpers", () => {
     expect(openFolderMessage("linux")).toBe(m.storageOpenFolder);
     expect(openFolderMessage(undefined)).toBe(m.storageOpenFolder);
 
-    expect(revealFileMessage("darwin")).toBe(m.storageShowInFinder);
-    expect(revealFileMessage("win32")).toBe(m.storageShowInFileExplorer);
-    expect(revealFileMessage("linux")).toBe(m.storageShowInFolder);
-    expect(revealFileMessage(undefined)).toBe(m.storageShowInFolder);
+    expect(revealFileMessage("darwin")).toBe(commonMessages.showInFinder);
+    expect(revealFileMessage("win32")).toBe(commonMessages.showInFileExplorer);
+    expect(revealFileMessage("linux")).toBe(commonMessages.showInFolder);
+    expect(revealFileMessage(undefined)).toBe(commonMessages.showInFolder);
   });
 
   it("reads the optional window.lingerDesktop.localModelsStorage bridge", () => {

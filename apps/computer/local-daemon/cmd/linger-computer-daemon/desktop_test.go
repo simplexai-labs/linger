@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 )
 
@@ -312,6 +313,31 @@ func TestDesktopChannelRoundTripsRequestsBesideStatusLines(t *testing.T) {
 	}
 	if refused == nil {
 		t.Fatal("the refusal did not reach its request")
+	}
+}
+
+func TestDesktopChannelRoundTripsPublishedFileLookups(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	received := make(chan lingercontext.PublishedFileLookup, 1)
+	desktop.channel.findPublishedFile = func(_ context.Context, lookup lingercontext.PublishedFileLookup) string {
+		received <- lookup
+		return "/playground/notes.txt"
+	}
+	desktop.send(t, `{"type":"published_file.lookup","id":"lookup-1","file":{"tenant_id":"tenant-1","agent_id":"agent-1","room_id":"room-1","filename":"notes.txt","size_bytes":5}}`)
+
+	select {
+	case response := <-desktop.lines:
+		if response["type"] != "published_file.result" || response["id"] != "lookup-1" || response["path"] != "/playground/notes.txt" {
+			t.Fatalf("response = %v", response)
+		}
+		file := <-received
+		if file.TenantID != "tenant-1" || file.AgentID != "agent-1" || file.RoomID != "room-1" || file.Filename != "notes.txt" || file.SizeBytes != 5 {
+			t.Fatalf("lookup = %+v", file)
+		}
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	case <-time.After(time.Second):
+		t.Fatal("no published file response")
 	}
 }
 

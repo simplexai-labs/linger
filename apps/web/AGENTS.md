@@ -539,6 +539,16 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   `--color-app-*` roles such as `text-app-ink`) instead of hex arbitrary values;
   when no token fits, add one to `src/app/visual-theme.css` and the
   `@theme inline` block in `src/app/globals.css`.
+- Room and Thread attachment cards and their image viewer offer the
+  download shortcut only for files sent by another actor. The sender can
+  still open or preview their attachment. Agent file cards offer Show in
+  file manager when Desktop verifies an exact local match for the displayed
+  Version, using the author's AgentManagement ID and the attachment's source
+  Room to scope the lookup. Editable native Documents keep their Download
+  action so it exports the current body. Visible cards wait for the local
+  Computer to finish starting before checking for originals. A placeholder
+  keeps the file card's trailing action space stable until the lookup offers
+  Show in file manager or download.
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.

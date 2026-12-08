@@ -125,6 +125,8 @@ interface MessageRowProps {
   isAuthorMember?: boolean;
   documentTitles: Readonly<Record<string, string>>;
   documentMetadata: Readonly<Record<string, DocumentCardMetadata>>;
+  fileAgentId?: string;
+  fileRoomId?: string;
   message: TeamHubMessage;
   messageFilePreview?: "enabled" | "disabled";
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
@@ -231,6 +233,8 @@ function ConversationMessageRow({
   showAuthor = true,
   documentTitles,
   documentMetadata,
+  fileAgentId,
+  fileRoomId,
   message,
   messageFilePreview = "enabled",
   onCardDecision,
@@ -417,15 +421,57 @@ function ConversationMessageRow({
   );
   // What a Document-backed file shows: its current Document metadata when
   // known, otherwise the name it was attached under.
-  const documentFile = (documentId: string, attachedName: string) => {
+  const documentFile = (
+    documentId: string,
+    attachedName: string,
+    versionId?: string,
+  ) => {
     const metadata = documentMetadata[documentId];
     const attachment = attachmentByDocument.get(documentId);
+    const shownVersionId =
+      versionId ??
+      metadata?.current_version?.id ??
+      attachment?.document.current_version?.id;
+    const isNativeDocument = metadata?.format === "blocknote";
+    // A live Document can change without creating a new file version.
+    const canFindOriginal =
+      isAgent &&
+      fileAgentId &&
+      !isNativeDocument &&
+      shownVersionId &&
+      (metadata || versionId);
+    const published = canFindOriginal
+      ? message.attachments?.find(
+          (entry) =>
+            entry.document_id === documentId &&
+            entry.document_version_id === shownVersionId &&
+            entry.available,
+        )
+      : undefined;
+    const version = metadata?.version;
+    const source = canFindOriginal
+      ? (published ?? (version?.id === shownVersionId ? version : undefined))
+      : undefined;
     return {
+      localFile:
+        fileAgentId && source?.sha256 && source.size_bytes !== undefined
+          ? {
+              tenant_id: tenantId,
+              room_id:
+                published?.source_room_id ?? fileRoomId ?? message.room_id,
+              agent_id: fileAgentId,
+              filename: source.filename,
+              sha256: source.sha256,
+              size_bytes: source.size_bytes,
+            }
+          : undefined,
       ...(metadata
         ? documentCardPresentation(metadata, t)
         : { filename: attachedName }),
       disabled: attachment ? !attachment.available : false,
       documentId,
+      // Editable Documents still need an export of their current contents.
+      downloadEnabled: !isOwn || isNativeDocument,
       // A live Document saves as its exported file; a stored file keeps the
       // name it was uploaded under.
       downloadFilename: !metadata
@@ -434,6 +480,8 @@ function ConversationMessageRow({
           ? documentFileName(metadata)
           : (metadata.version?.filename ?? attachedName),
       previewEnabled: messageFilePreview === "enabled",
+      versionId: shownVersionId,
+      waitForLocalComputer: isAgent && !isNativeDocument,
       sizeBytes: attachment?.sizeBytes ?? metadata?.version?.size_bytes,
     };
   };
@@ -501,10 +549,6 @@ function ConversationMessageRow({
             attachment?.filename ??
             `document.${metadata?.representation_format}`
           }
-          versionId={
-            metadata?.current_version?.id ??
-            attachment?.document.current_version?.id
-          }
         />
       );
       // A gmail canvas shows as the email itself; other canvases as files.
@@ -523,7 +567,11 @@ function ConversationMessageRow({
     const attachedName = block.segment.filename ?? block.segment.content;
     return (
       <MessageFileAttachment
-        {...documentFile(block.segment.document_id, attachedName)}
+        {...documentFile(
+          block.segment.document_id,
+          attachedName,
+          block.segment.document_version_id,
+        )}
         key={block.segment.document_version_id}
         mediaType={
           block.segment.media_type ??
@@ -531,21 +579,21 @@ function ConversationMessageRow({
         }
         onOpen={() => onOpenMessageFile(block.segment)}
         sourceFilename={attachedName}
-        versionId={block.segment.document_version_id}
       />
     );
   };
   const renderAttachment = (attachment: TeamHubPresentedAttachment) => (
     <MessageFileAttachment
-      {...documentFile(attachment.document.id, attachment.filename)}
+      {...documentFile(
+        attachment.document.id,
+        attachment.filename,
+        documentMetadata[attachment.document.id]?.current_version?.id ??
+          attachment.document.current_version?.id,
+      )}
       key={attachment.id}
       mediaType={attachment.mediaType}
       onOpen={() => onOpenArtifact(attachment.document)}
       sourceFilename={attachment.filename}
-      versionId={
-        documentMetadata[attachment.document.id]?.current_version?.id ??
-        attachment.document.current_version?.id
-      }
     />
   );
   const renderOutsideRun = (

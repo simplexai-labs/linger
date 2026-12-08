@@ -202,6 +202,16 @@ export interface VoiceWindowBoundsResult {
   };
 }
 
+/** Immutable attachment identity for a lookup on the paired Computer. */
+export interface PublishedFileLookup {
+  tenant_id: string;
+  room_id: string;
+  agent_id: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+}
+
 export interface LingerDesktopApi {
   readonly version: string;
   readonly platform: "darwin" | "win32" | "linux";
@@ -340,6 +350,13 @@ export interface LingerDesktopApi {
     ): Promise<DesktopDriverActionResult>;
     clearInstallState?(): Promise<void>;
   };
+  /** Available only in Desktop builds that can verify local Agent output. */
+  readonly publishedFiles?: {
+    locate(
+      file: PublishedFileLookup,
+      action: "check" | "reveal",
+    ): Promise<boolean>;
+  };
   // Local model storage folder opener and file revealer scoped strictly to the
   // main-process-resolved models directory. Older desktop apps lack it, so the
   // page falls back to copy-only path display.
@@ -393,6 +410,7 @@ export const IPC = {
   driverUpdateInstallStateEvent: "driver-update.install-state.event",
   driverUpdateStartInstall: "driver-update.start-install",
   driverUpdateClearState: "driver-update.clear-state",
+  publishedFileLocate: "published-file.locate",
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
   piRuntimePrewarm: "pi-runtime.prewarm",

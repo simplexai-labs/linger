@@ -28,16 +28,20 @@ import {
  */
 export function MessageFileItem({
   actionLabel = "Open",
+  actionPending = false,
   detail,
   disabled = false,
   downloadState = IDLE_FILE_DOWNLOAD_STATE,
   name,
   onCancelDownload,
   onDownload,
+  localAction,
   onOpen,
   visual,
 }: {
   actionLabel?: "Open" | "Preview";
+  /** Reserve space while Desktop checks which file action to offer. */
+  actionPending?: boolean;
   detail: string;
   disabled?: boolean;
   downloadState?: FileDownloadState;
@@ -45,6 +49,8 @@ export function MessageFileItem({
   onCancelDownload?: () => void;
   /** Absent when the file cannot be downloaded here. */
   onDownload?: () => void;
+  /** A verified local action takes the place of download. */
+  localAction?: ReactNode;
   /** Absent when the file has nothing to open here. */
   onOpen?: () => void;
   /** The icon or thumbnail shown beside the name. */
@@ -52,10 +58,21 @@ export function MessageFileItem({
 }) {
   const t = useT();
   const download = onDownload && !disabled;
+  const action =
+    localAction ??
+    (download ? (
+      <FileDownloadActionButton
+        filename={name}
+        onCancel={onCancelDownload}
+        onDownload={onDownload}
+        state={downloadState}
+      />
+    ) : null);
+  const hasActionSlot = actionPending || Boolean(action);
   const isFailed = downloadState.status === "error";
   const row = cn(
     "flex w-full min-w-0 items-center gap-3 rounded-xl p-4 text-left",
-    download && "pr-14",
+    hasActionSlot && "pr-14",
   );
 
   const detailLine = renderDetailLine({
@@ -119,14 +136,16 @@ export function MessageFileItem({
           {content}
         </div>
       )}
-      {download ? (
-        <span className="absolute top-1/2 right-3 flex -translate-y-1/2">
-          <FileDownloadActionButton
-            filename={name}
-            onCancel={onCancelDownload}
-            onDownload={onDownload}
-            state={downloadState}
-          />
+      {hasActionSlot ? (
+        <span
+          aria-hidden={action ? undefined : true}
+          className={cn(
+            "absolute top-1/2 right-3 flex size-8 -translate-y-1/2 items-center justify-center",
+            !action && "pointer-events-none",
+          )}
+          data-message-file-action={action ? "ready" : "pending"}
+        >
+          {action || <span className="size-4 rounded-sm bg-muted" />}
         </span>
       ) : null}
       {download ? (

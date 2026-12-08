@@ -37,18 +37,17 @@ export function useDocumentCardMetadata(
   >,
   options: { documentsPending?: boolean } = {},
 ): Record<string, DocumentCardMetadata> {
-  const referencedIds = new Set(
-    messages.flatMap((message) => [
-      ...(message.attachments ?? []).map(
-        (attachment) => attachment.document_id,
-      ),
-      ...message.segments.flatMap((segment) =>
-        segment.type === "document" || segment.type === "file"
-          ? [segment.document_id]
-          : [],
-      ),
-    ]),
-  );
+  const referencedIds = new Set<string>();
+  for (const message of messages) {
+    for (const attachment of message.attachments ?? []) {
+      referencedIds.add(attachment.document_id);
+    }
+    for (const segment of message.segments) {
+      if (segment.type === "document" || segment.type === "file") {
+        referencedIds.add(segment.document_id);
+      }
+    }
+  }
   const knownIds = new Set(documents.map((document) => document.id));
   const missingIds = [...referencedIds].filter((id) => !knownIds.has(id));
   const missingDocuments = useQueries({

@@ -898,6 +898,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     tray,
     new DesktopIpcModule({
       defaultDisplayName,
+      showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
       shellVersion,
       ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
       driverUpdater,

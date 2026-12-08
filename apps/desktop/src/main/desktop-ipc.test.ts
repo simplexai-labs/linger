@@ -47,6 +47,7 @@ const fixture = async (
     shellVersion?: string;
   } = {},
 ) => {
+  const showItemInFolder = vi.fn();
   const permissionCalls: string[] = [];
   const permissions = {
     permissions: {
@@ -118,6 +119,9 @@ const fixture = async (
     connection: () => "online",
     state: () => "ready",
     running: () => 0,
+    findPublishedFile: vi.fn(
+      async (): Promise<string | undefined> => undefined,
+    ),
   };
   const driverUpdater = {
     capabilities: vi.fn(() => ({
@@ -169,6 +173,7 @@ const fixture = async (
       local as never,
       new DesktopIpcModule({
         defaultDisplayName: "Desk",
+        showItemInFolder,
         ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
         permissions,
         driverUpdater,
@@ -219,6 +224,7 @@ const fixture = async (
     bus,
     diagnostics,
     driverUpdater,
+    daemon,
     localModelsStorage,
     piPrewarmer,
     permissionCalls,
@@ -233,6 +239,7 @@ const fixture = async (
     setUpdate,
     setBundleUpdate,
     setOrchestrator,
+    showItemInFolder,
     invoke,
     invokeSubframe,
     windows,
@@ -734,6 +741,51 @@ describe("DesktopIpcModule driverUpdate", () => {
       }),
     ).toThrow();
     expect(f.driverUpdater.startInstall).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule published files", () => {
+  it("reveals only a native match from the configured tenant and main frame", async () => {
+    const f = await fixture({}, { config: { tenantId: "tenant-1" } });
+    const file = {
+      tenant_id: "tenant-1",
+      room_id: "room-1",
+      agent_id: "agent-1",
+      filename: "report.pdf",
+      sha256: "a".repeat(64),
+      size_bytes: 4,
+    };
+    const match = "/workspace/report.pdf";
+    f.daemon.findPublishedFile
+      .mockResolvedValueOnce(match)
+      .mockResolvedValueOnce(match);
+
+    expect(() =>
+      f.invokeSubframe(IPC.publishedFileLocate, SERVER, file, "reveal"),
+    ).toThrow();
+    expect(
+      await f.invoke(
+        IPC.publishedFileLocate,
+        SERVER,
+        { ...file, tenant_id: "other" },
+        "reveal",
+      ),
+    ).toBe(false);
+    expect(await f.invoke(IPC.publishedFileLocate, SERVER, file, "open")).toBe(
+      false,
+    );
+    expect(await f.invoke(IPC.publishedFileLocate, SERVER, file, "check")).toBe(
+      true,
+    );
+    expect(f.showItemInFolder).not.toHaveBeenCalled();
+    expect(
+      await f.invoke(IPC.publishedFileLocate, SERVER, file, "reveal"),
+    ).toBe(true);
+    expect(f.showItemInFolder).toHaveBeenCalledExactlyOnceWith(match);
+    expect(
+      await f.invoke(IPC.publishedFileLocate, SERVER, file, "reveal"),
+    ).toBe(false);
     await f.host.stop("quit");
   });
 });

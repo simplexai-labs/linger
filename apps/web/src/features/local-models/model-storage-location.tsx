@@ -7,7 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { desktopPlatform } from "@/app/desktop-shell";
+import { desktopPlatform, revealFileMessage } from "@/app/desktop-shell";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { commonMessages } from "@/i18n/common.messages";
@@ -21,7 +21,6 @@ import {
   type DesktopModelStorageErrorCode,
   desktopModelStorage,
   openFolderMessage,
-  revealFileMessage,
 } from "./desktop-model-storage";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {

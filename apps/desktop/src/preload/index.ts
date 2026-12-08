@@ -153,6 +153,10 @@ const api: LingerDesktopApi = {
       ipcRenderer.invoke(IPC.driverUpdateStartInstall, request),
     clearInstallState: () => ipcRenderer.invoke(IPC.driverUpdateClearState),
   },
+  publishedFiles: {
+    locate: (file, action) =>
+      ipcRenderer.invoke(IPC.publishedFileLocate, file, action),
+  },
   localModelsStorage: {
     openFolder: () => ipcRenderer.invoke(IPC.localModelsStorageOpenFolder),
     revealPath: (targetPath) =>

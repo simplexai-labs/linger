@@ -69,6 +69,7 @@ import {
 } from "./use-room-conversation";
 import { useRoomTimelineScroll } from "./use-room-timeline-scroll";
 import { useDocumentCardMetadata } from "../files/use-document-card-metadata";
+import { LocalPublishedFileLookupProvider } from "../files/local-published-file-lookup-provider";
 import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
 import {
   roomMembersQueryOptions,
@@ -305,6 +306,8 @@ function ThreadPanelContent({
           documentTitles={documentTitles}
           isAuthorMember={rowContext.memberIds.has(message.author.id)}
           message={message}
+          fileAgentId={rowContext.fileAgentIdsByActor.get(message.author.id)}
+          fileRoomId={parentRoomId}
           onCardDecision={decideCard}
           onMentionAuthor={
             participating
@@ -328,7 +331,7 @@ function ThreadPanelContent({
     );
   }
 
-  return (
+  const thread = (
     <aside
       aria-label={t(chatMessages.messageThread)}
       className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col app-work-surface"
@@ -423,6 +426,11 @@ function ThreadPanelContent({
         />
       </ThreadReplyDock>
     </aside>
+  );
+  return (
+    <LocalPublishedFileLookupProvider>
+      {thread}
+    </LocalPublishedFileLookupProvider>
   );
 }
 
@@ -611,6 +619,9 @@ function useThreadRowContext(
         (actors ?? []).map((actor) => [actor.id, actor.kind]),
       ),
       memberIds: new Set((members ?? []).map((member) => member.actor.id)),
+      fileAgentIdsByActor: new Map(
+        agents?.map((agent) => [agent.actor.id, agent.agent_management_id]),
+      ),
       mentionableIds: new Set(mentionOptions.map((actor) => actor.id)),
       presentationActors: mergePresentationActors(
         (members ?? []).map((member) => member.actor),

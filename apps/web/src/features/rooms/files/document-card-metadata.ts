@@ -17,7 +17,7 @@ export type DocumentCardMetadata = Pick<
 > &
   Partial<Pick<TeamHubDocument, "current_version">> & {
     version?: Pick<TeamHubDocumentVersion, "filename" | "media_type"> &
-      Partial<Pick<TeamHubDocumentVersion, "size_bytes">>;
+      Partial<Pick<TeamHubDocumentVersion, "id" | "sha256" | "size_bytes">>;
   };
 
 export function documentCardPresentation(

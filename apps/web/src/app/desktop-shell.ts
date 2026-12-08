@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { commonMessages } from "@/i18n/common.messages";
+
 export type DesktopPlatform = "darwin" | "win32" | "linux";
 
 /**
@@ -21,6 +23,18 @@ export function desktopPlatform(): DesktopPlatform | undefined {
   return platform === "darwin" || platform === "win32" || platform === "linux"
     ? platform
     : undefined;
+}
+
+/** Message for locating a file in the platform's file manager. */
+export function revealFileMessage(platform: DesktopPlatform | undefined) {
+  switch (platform) {
+    case "darwin":
+      return commonMessages.showInFinder;
+    case "win32":
+      return commonMessages.showInFileExplorer;
+    default:
+      return commonMessages.showInFolder;
+  }
 }
 
 /**

@@ -514,6 +514,50 @@ describe("ComputerDaemonModule", () => {
     expect(modelActivity).toEqual([3, 0]);
   });
 
+  it.each(["exit", "stop"])(
+    "completes all published-file lookups immediately on daemon %s",
+    async (end) => {
+      vi.useFakeTimers();
+      const { daemon, ctx, children } = setup();
+      await daemon.start(ctx);
+      const child = children[0]!;
+      const file = {
+        tenant_id: "tenant-1",
+        agent_id: "agent-1",
+        room_id: "room-1",
+        filename: "notes.txt",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+      };
+      const matched = daemon.findPublishedFile(file);
+      const request = child.written.at(-1) as { id: string };
+      expect(request).toEqual({
+        type: "published_file.lookup",
+        id: expect.any(String),
+        file,
+      });
+      const original = path.join(os.tmpdir(), file.filename);
+      child.send({
+        type: "published_file.result",
+        id: request.id,
+        path: original,
+      });
+      await expect(matched).resolves.toBe(original);
+
+      const pending = Array.from({ length: 32 }, () =>
+        daemon.findPublishedFile(file),
+      );
+      const completed = vi.fn();
+      void Promise.all(pending).then(completed);
+      if (end === "exit") child.exit(1);
+      else await daemon.stop();
+      // A zero-time flush observes promise completion without firing lookup timers.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(completed).toHaveBeenCalledWith(Array.from({ length: 32 }));
+      await daemon.stop();
+    },
+  );
+
   it("resets background model activity when the daemon exits or stops", async () => {
     const { daemon, ctx, bus, children } = setup();
     const modelActivity: number[] = [];

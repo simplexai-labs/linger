@@ -61,6 +61,10 @@ Gateway and runs Agents. The daemon exits with the app.
 
 ## Structure
 
+- Agent file cards can ask the same-origin main frame bridge to verify a
+  published Version on the paired Computer. Desktop rechecks on click and
+  reveals the verified path, which stays in the main process. Pending lookups
+  fall back immediately when the child exits or is replaced.
 - Connector OAuth opens in the system browser. The desktop prepares an
   expiring, one-time IPv4 loopback callback before TeamHub creates the link.
   The callback restores the originating window and forwards the return to its
