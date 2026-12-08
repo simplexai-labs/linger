@@ -17,11 +17,56 @@ import {
   formatDocumentToken,
   formatSkillToken,
 } from "./message-composer-references";
+import type { ComposerTextInput } from "./composer-text-input";
+import { RichComposerEditor } from "./rich-composer-editor";
 import { TEAMHUB_MESSAGE_MAX_LENGTH } from "./use-composer-draft";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { createTeamHubMessageContent } from "@/features/teamhub/teamhub-message-content";
 
 describe("MessageComposer", () => {
+  it.each([
+    { source: "**Hi** foo_bar", from: 11, to: 11 },
+    { source: "<https://example.com>", from: 5, to: 5 },
+    {
+      source: "| Person | Notes |\n| --- | --- |\n| @A | Bob |",
+      from: 35,
+      to: 37,
+    },
+  ])(
+    "round-trips rich source selections in $source",
+    ({ source, from, to }) => {
+      const editor = createRef<ComposerTextInput>();
+      render(
+        <RichComposerEditor
+          attributes={{}}
+          onChange={vi.fn()}
+          onClick={vi.fn()}
+          onKeyDown={vi.fn()}
+          onPaste={vi.fn()}
+          readOnly={false}
+          ref={editor}
+          referenceTokens={[]}
+          value={source}
+        />,
+      );
+      act(() => editor.current?.setSelectionRange(from, to));
+      expect(editor.current?.selectionStart).toBe(from);
+      expect(editor.current?.selectionEnd).toBe(to);
+      if (from !== to) {
+        let body: string | undefined;
+        act(() => {
+          body = editor.current?.replaceReference?.(
+            from,
+            to,
+            "@Alice",
+            "@Alice",
+          ).body;
+        });
+        expect(body).toBe(source.replace("@A", "@Alice"));
+      }
+    },
+  );
+
   it("renders Markdown from normal-weight clipboard HTML and restores the textarea after sending", async () => {
     const onSend = vi.fn();
     render(<MessageComposer onSend={onSend} richPasteEnabled />);
@@ -1634,6 +1679,58 @@ describe("MessageComposer", () => {
       }),
     );
   });
+
+  it.each(["**", "*", "~~"])(
+    "keeps an inserted Room Document inside %s and sends its structured reference",
+    async (mark) => {
+      const onSend = vi.fn();
+      const composer = createRef<MessageComposerHandle>();
+      render(
+        <MessageComposer
+          ref={composer}
+          richPasteEnabled
+          documentOptionsReady
+          documentOptions={[
+            {
+              documentId: "document-plan",
+              name: "Launch plan",
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          initialValue={mark + "Hello" + mark}
+          onSend={onSend}
+        />,
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("textbox", { name: "Message Room" }).tagName,
+        ).toBe("DIV"),
+      );
+      composer.current?.focus();
+      const rich = screen.getByRole("textbox", { name: "Message Room" });
+      fireEvent.paste(rich, {
+        clipboardData: {
+          getData: (type: string) =>
+            type === "text/plain"
+              ? window.location.origin + "/t/tenant-1/documents/document-plan"
+              : "",
+        },
+      });
+      const tag = mark === "**" ? "strong" : mark === "*" ? "em" : "del";
+      expect(rich.querySelector(tag)).toHaveTextContent("Hello @Launch_plan");
+      expect(rich.textContent).toBe("Hello @Launch_plan ");
+      fireEvent.keyDown(rich, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: mark + "Hello @Launch_plan" + mark,
+          documentReferences: [
+            { documentId: "document-plan", token: "@Launch_plan" },
+          ],
+        }),
+      );
+    },
+  );
 
   it("keeps a mention and its separator at the end of a bold draft", async () => {
     const actor = {

@@ -5,6 +5,7 @@ import {
   Fragment,
   Slice,
   type Node as ProseMirrorNode,
+  type ResolvedPos,
 } from "@tiptap/pm/model";
 import { splitListItem } from "@tiptap/pm/schema-list";
 import {
@@ -115,10 +116,11 @@ type SerializeDraft = (doc: ProseMirrorNode, referenceToken?: string) => string;
 
 function draftMarker(source: string) {
   let length = 1;
-  for (const [run] of source.matchAll(/\uE000+/g)) {
-    length = Math.max(length, run.length + 1);
+  // A letter keeps word-internal punctuation such as foo_bar intact.
+  for (const [run] of source.matchAll(/\u{10400}+/gu)) {
+    length = Math.max(length, run.length / 2 + 1);
   }
-  return "\uE000".repeat(length);
+  return "\u{10400}".repeat(length);
 }
 
 function markdownOffset(
@@ -137,20 +139,50 @@ function markdownOffset(
   // A probe inserted with the surrounding marks stays inside the syntax that
   // encloses the caret, including closing table pipes and emphasis delimiters.
   const marker = draftMarker(markdown);
-  const marked = doc.replace(
-    position,
-    position,
-    new Slice(
-      Fragment.from(doc.type.schema.text(marker, $position.marks())),
-      0,
-      0,
-    ),
-  );
-  const serialized = serializeDraft(marked);
+  const probe = insertOffsetMarker($position, marker);
+  const serialized = serializeDraft(probe.doc);
   const end = serialized.indexOf(marker);
   let offset = 0;
   while (offset < end && serialized[offset] === markdown[offset]) offset++;
-  return offset;
+  return offset + probe.insideAutolink;
+}
+
+function insertOffsetMarker(position: ResolvedPos, marker: string) {
+  const { doc, parent, pos, textOffset } = position;
+  const marks = position.marks();
+  const link = marks.find(
+    (mark) => mark.type === composerMarkdownSchema.marks.link,
+  );
+  const index =
+    position.index() -
+    Number(!textOffset && !!link?.isInSet(position.nodeBefore?.marks ?? []));
+  const text = parent.maybeChild(index);
+  if (
+    link &&
+    text?.text &&
+    text.text === link.attrs.href &&
+    !link.attrs.title &&
+    /^\w+:/.test(text.text) &&
+    link === text.marks.at(-1) &&
+    !link.isInSet(parent.maybeChild(index - 1)?.marks ?? []) &&
+    !link.isInSet(parent.maybeChild(index + 1)?.marks ?? [])
+  ) {
+    // Probe before <url> so the link text and href still match.
+    const offset =
+      textOffset || (index < position.index() ? text.text.length : 0);
+    const beforeLink = doc.type.schema.text(marker, link.removeFromSet(marks));
+    const slice = new Slice(Fragment.from(beforeLink), 0, 0);
+    return {
+      doc: doc.replace(pos - offset, pos - offset, slice),
+      insideAutolink: 1 + offset,
+    };
+  }
+  const slice = new Slice(
+    Fragment.from(doc.type.schema.text(marker, marks)),
+    0,
+    0,
+  );
+  return { doc: doc.replace(pos, pos, slice), insideAutolink: 0 };
 }
 
 function positionInSource(
@@ -184,15 +216,37 @@ function positionAtOffset(
   serializeDraft: SerializeDraft,
 ) {
   if (offset >= markdown.length) return Selection.atEnd(doc).head;
-  let start = 1;
-  let end = Math.max(start, doc.content.size - 1);
+  const ranges: { start: number; end: number }[] = [];
+  doc.descendants((node, position) => {
+    if (!node.inlineContent) return;
+    ranges.push({ start: position + 1, end: position + 1 + node.content.size });
+    return false;
+  });
+
+  // Serialization of a partial structural node can close an entire table.
+  // Search the ordered text blocks, then only actual caret positions in one.
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (
+      markdownOffset(doc, ranges[middle]!.end, markdown, serializeDraft) <
+      offset
+    )
+      low = middle + 1;
+    else high = middle;
+  }
+  const range = ranges[low];
+  if (!range) return Selection.atEnd(doc).head;
+  let { start, end } = range;
   while (start < end) {
     const middle = Math.floor((start + end) / 2);
     if (markdownOffset(doc, middle, markdown, serializeDraft) < offset)
       start = middle + 1;
     else end = middle;
   }
-  const character = doc.textBetween(start - 1, start);
+  const character =
+    start > range.start ? doc.textBetween(start - 1, start) : "";
   const rightOffset = markdownOffset(doc, start, markdown, serializeDraft);
   // Syntax before this character belongs to its left edge, not after the text.
   if (
@@ -315,12 +369,40 @@ function editorInput(
         serializeDraft(doc),
         serializeDraft,
       );
-      const inserted = tr.setSelection(selection).insertText(text);
-      // A separator typed inside a mark is emitted outside its closing syntax.
+      const needsSpace = text.endsWith(" ");
+      const inserted = tr
+        .setSelection(selection)
+        .insertText(needsSpace ? text.slice(0, -1) : text);
+      const { $head } = inserted.selection;
+      const cell =
+        $head.parent.type === composerMarkdownSchema.nodes.table_cell ||
+        $head.parent.type === composerMarkdownSchema.nodes.table_header;
+      if (needsSpace || (cell && !$head.nodeAfter)) {
+        const marks = $head
+          .marks()
+          .filter(
+            (mark) =>
+              !["strong", "em", "strike"].includes(mark.type.name) ||
+              !!mark.isInSet($head.nodeAfter?.marks ?? []),
+          );
+        // Keep the separator editable outside closing emphasis markup.
+        if ($head.nodeAfter?.text?.startsWith(" ")) {
+          inserted.setSelection(
+            TextSelection.create(inserted.doc, $head.pos + 1),
+          );
+        } else {
+          inserted.replaceSelectionWith(
+            doc.type.schema.text(" ", marks),
+            false,
+          );
+        }
+      }
       // Include the new token before React has committed its reference metadata.
       const serializeWithToken = (value: ProseMirrorNode) =>
         serializeDraft(value, token);
       const body = serializeWithToken(inserted.doc);
+      // Keep the live selection and text rather than re-parsing cell padding.
+      editor.dispatch(inserted.setMeta("composerValue", true));
       return {
         body,
         cursor: markdownOffset(

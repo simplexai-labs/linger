@@ -130,7 +130,20 @@ export function replaceComposerToken(
 export function activeDocumentReferences<
   T extends TeamHubMessageDocumentReference,
 >(body: string, references: T[]) {
-  return activeTokenReferences(body, references);
+  const byToken = new Map(
+    references.map((reference) => [reference.token, reference]),
+  );
+  const ordered: T[] = [];
+  for (const { token } of findTeamHubMessageTokenMatches(
+    body,
+    byToken.keys(),
+  )) {
+    const reference = byToken.get(token);
+    if (!reference) continue;
+    ordered.push(reference);
+    byToken.delete(token);
+  }
+  return ordered;
 }
 
 export function activeSkillReferences(
@@ -173,24 +186,6 @@ export function activeSkillReferences(
   return activeReferences;
 }
 
-function activeTokenReferences<T extends { token: string }>(
-  body: string,
-  references: T[],
-) {
-  const byToken = new Map(
-    references.map((reference) => [reference.token, reference]),
-  );
-  const ordered: T[] = [];
-  for (const match of body.matchAll(/\S+/gu)) {
-    const token = trimTokenPunctuation(match[0]);
-    const reference = byToken.get(token);
-    if (!reference) continue;
-    ordered.push(reference);
-    byToken.delete(token);
-  }
-  return ordered;
-}
-
 function findNearestMentionedAgent(body: string, mentions: TeamHubActorRef[]) {
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
@@ -210,10 +205,6 @@ function findNearestMentionedAgent(body: string, mentions: TeamHubActorRef[]) {
 
 function skillReferenceKey(target: string, token: string) {
   return `${target}\u0000${token}`;
-}
-
-function trimTokenPunctuation(token: string) {
-  return token.replace(/[.,!?;:()[\]{}]+$/, "");
 }
 
 function normalizeTokenLabel(

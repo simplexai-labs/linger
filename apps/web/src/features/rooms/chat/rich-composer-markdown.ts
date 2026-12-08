@@ -400,7 +400,11 @@ const markdownSerializer = new MarkdownSerializer(
           cells.push(content.replace(/\n/g, " ").replace(/(?<!\\)\|/g, "\\|"));
           separators.push(columnSeparators[cell.attrs.align] ?? "---");
         });
-        state.write("| " + cells.join(" | ") + " |");
+        // Reuse the last editable space as the separator's padding.
+        const padded = cells.map((cell) =>
+          cell.endsWith(" ") ? cell : cell + " ",
+        );
+        state.write("| " + padded.join("| ") + "|");
         if (index === 0) {
           state.ensureNewLine();
           state.write("| " + separators.join(" | ") + " |");
@@ -412,7 +416,12 @@ const markdownSerializer = new MarkdownSerializer(
   },
   {
     ...defaultMarkdownSerializer.marks,
-    strike: { open: "~~", close: "~~", mixable: true },
+    strike: {
+      open: "~~",
+      close: "~~",
+      mixable: true,
+      expelEnclosingWhitespace: true,
+    },
   },
 );
 
