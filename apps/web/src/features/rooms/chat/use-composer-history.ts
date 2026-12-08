@@ -6,6 +6,7 @@ import {
   type RoomComposerHistoryEntry,
   type RoomDraftScope,
 } from "../room-drafts";
+import type { ComposerTextInput } from "./composer-text-input";
 import type { ComposerDraft } from "./use-composer-draft";
 
 export interface ComposerHistoryInput {
@@ -53,10 +54,15 @@ export function useComposerHistory({ draft, scope }: ComposerHistoryInput) {
    * first or last line; returns whether it did, so the key keeps its default
    * caret movement otherwise.
    */
-  function step(direction: -1 | 1, textarea: HTMLTextAreaElement) {
+  function step(direction: -1 | 1, textarea: ComposerTextInput) {
     if (!scope || (!active && draft.body)) return false;
     const { selectionEnd, selectionStart, value } = textarea;
-    if (selectionStart !== selectionEnd) return false;
+    if (
+      selectionStart === null ||
+      selectionEnd === null ||
+      selectionStart !== selectionEnd
+    )
+      return false;
     const offLine =
       direction < 0
         ? value.slice(0, selectionStart).includes("\n")

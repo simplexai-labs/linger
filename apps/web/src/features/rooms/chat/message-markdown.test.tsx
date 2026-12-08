@@ -820,6 +820,34 @@ describe("Message Markdown", () => {
     }
   });
 
+  it.each([" ", "\u3002"])(
+    "makes a Human bare URL clickable before prose separated by %j",
+    (separator) => {
+      const url = "https://example.com/repository";
+      const sentence = "\u8fd9\u662f\u6e90\u7801\u5730\u5740\u5417\uff1f";
+      const literal = "https://example.com/in-code";
+      const onOpenUrl = vi.fn();
+      const { container } = render(
+        <MessageMarkdown
+          authorKind="human"
+          body={
+            url + separator + sentence + "\n~~literal~~ \x60" + literal + "\x60"
+          }
+          onOpenUrl={onOpenUrl}
+        />,
+      );
+
+      const link = screen.getByRole("link", { name: url });
+      expect(link).toHaveAttribute("href", url);
+      fireEvent.click(link);
+      expect(onOpenUrl).toHaveBeenCalledWith(url);
+      expect(container.textContent).toContain(url + separator + sentence);
+      expect(container).toHaveTextContent("~~literal~~");
+      expect(screen.getByText(literal).tagName).toBe("CODE");
+      expect(screen.getAllByRole("link")).toHaveLength(1);
+    },
+  );
+
   it("ends a bare autolink at a fullwidth comma and keeps the text", () => {
     const body = "ひらいて http://localhost:3100，ブラウザがたちあがります";
     const { container } = render(

@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
 } from "react";
 
+import type { ComposerTextInput } from "./composer-text-input";
 import type { MessageComposerHandle } from "./message-composer";
 import type { ComposerAttachments } from "./use-composer-attachments";
 import type { ComposerDraft } from "./use-composer-draft";
@@ -30,6 +31,7 @@ export function useComposerTextarea({
     body,
     highlightContentRef,
     pendingCaretRef,
+    richInputRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,
@@ -57,10 +59,10 @@ export function useComposerTextarea({
       selectedSkillsRef.current = [];
     },
     focus: (options) => {
-      const textarea = textareaRef.current;
-      textarea?.focus(options);
+      const input = richInputRef.current ?? textareaRef.current;
+      input?.focus(options);
       // Continue an existing draft rather than typing ahead of it.
-      textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
+      input?.setSelectionRange(input.value.length, input.value.length);
     },
     insertMention: insertMentionAtCursor,
   }));
@@ -73,6 +75,7 @@ export function useComposerTextarea({
   useComposerTextareaLayout(
     body,
     textareaRef,
+    richInputRef,
     pendingCaretRef,
     highlightContentRef,
     voiceModeEntered,
@@ -92,6 +95,7 @@ export function syncComposerHighlightScroll(
 function useComposerTextareaLayout(
   body: string,
   textareaRef: RefObject<HTMLTextAreaElement | null>,
+  richInputRef: RefObject<ComposerTextInput | null>,
   pendingCaretRef: RefObject<number | null>,
   highlightContentRef: RefObject<HTMLDivElement | null>,
   voiceModeActive = false,
@@ -118,17 +122,19 @@ function useComposerTextareaLayout(
       highlightContentRef.current,
     );
     if (pendingCaretRef.current !== null) {
-      textareaRef.current?.setSelectionRange(
+      const input = richInputRef.current ?? textareaRef.current;
+      input?.setSelectionRange(
         pendingCaretRef.current,
         pendingCaretRef.current,
       );
-      textareaRef.current?.focus();
+      input?.focus();
       pendingCaretRef.current = null;
     }
   }, [
     body,
     highlightContentRef,
     pendingCaretRef,
+    richInputRef,
     textareaRef,
     voiceModeActive,
   ]);

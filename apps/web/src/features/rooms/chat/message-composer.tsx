@@ -66,6 +66,8 @@ import type {
   VoiceDocumentSelection,
 } from "../room-drafts";
 import type { ComposerAttachment } from "./composer-attachment-drafts";
+import { findComposerBareLinks } from "./composer-bare-links";
+import { looksLikeComposerMarkdown } from "./composer-markdown-clipboard";
 import { composerMessages } from "./composer.messages";
 import { VoiceMaterialsPreview } from "./voice-mode/voice-materials-preview";
 import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
@@ -197,6 +199,7 @@ export interface MessageComposerProps {
   autoFocus?: boolean;
   disabled?: boolean;
   documentMentionsEnabled?: boolean;
+  richPasteEnabled?: boolean;
   documentOptions?: MessageDocumentOption[];
   documentOptionsReady?: boolean;
   /** Where sent messages are kept for ArrowUp and ArrowDown to bring back. */
@@ -321,6 +324,7 @@ function useMessageComposer(
     onStageAttachment,
     placeholder,
     resolveDocumentLink,
+    richPasteEnabled = false,
     selectedContextMessages = [],
     skillOptions = [],
     submitLabel,
@@ -434,6 +438,7 @@ function useMessageComposer(
     atPickerItems: picker.atPickerItems,
     autoFocus,
     body,
+    bodyRef: draft.bodyRef,
     closePicker: picker.closePicker,
     disabled,
     documentOptions: draft.documentOptions,
@@ -460,8 +465,12 @@ function useMessageComposer(
     onCancel,
     onOpenProfile,
     onRemoveContextMessage,
+    pendingCaretRef: draft.pendingCaretRef,
     placeholder: placeholder ?? t(composerMessages.messageThisRoom),
     resolvingDocumentLinks: draft.resolvingDocumentLinks,
+    richInputRef: draft.richInputRef,
+    richPasteEnabled,
+    richPastePendingRef: draft.richPastePendingRef,
     removeAttachment: attachments.removeAttachment,
     retryAttachment: attachments.retryAttachment,
     selectedContextMessages,
@@ -688,6 +697,7 @@ function ComposerEditor({
     ariaLabel,
     autoFocus,
     body,
+    bodyRef,
     chatComposer,
     closePicker,
     disabled,
@@ -704,7 +714,11 @@ function ComposerEditor({
     messageError,
     onOpenDocument,
     onOpenProfile,
+    pendingCaretRef,
     placeholder,
+    richInputRef,
+    richPasteEnabled,
+    richPastePendingRef,
     skillOptions,
     skillQuery,
     skillReferences,
@@ -729,6 +743,112 @@ function ComposerEditor({
   // keyboards do when the caret backs into a word, so the composed range is
   // read from the caret after each input, never from where composition began.
   const composedLength = useRef(0);
+  const [RichEditor, setRichEditor] = useState<
+    typeof import("./rich-composer-editor").RichComposerEditor | null
+  >(null);
+  const [focusRichEditor, setFocusRichEditor] = useState(false);
+  const [initialRichState, setInitialRichState] =
+    useState<
+      ReturnType<typeof import("./rich-composer-editor").insertFormattedPaste>
+    >(null);
+  const [restoreFormattedDraft] = useState(
+    () => richPasteEnabled && looksLikeComposerMarkdown(body),
+  );
+
+  useEffect(() => {
+    if (!restoreFormattedDraft) return;
+    let disposed = false;
+    void import("./rich-composer-editor")
+      .then(({ RichComposerEditor }) => {
+        if (disposed) return;
+        setFocusRichEditor(document.activeElement === textareaRef.current);
+        setRichEditor(() => RichComposerEditor);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, [restoreFormattedDraft, textareaRef]);
+
+  if (RichEditor && !voiceMode.entered) {
+    const error =
+      messageError || body.length >= TEAMHUB_MESSAGE_MAX_LENGTH * 0.9;
+    return (
+      <div className="message-composer-editor relative">
+        <RichEditor
+          attributes={{
+            role: "textbox",
+            "aria-label": ariaLabel,
+            "aria-multiline": "true",
+            "aria-autocomplete": "list",
+            "data-placeholder": placeholder,
+            ...(chatComposer ? { "data-chat-composer": "" } : {}),
+            ...(error ? { "aria-describedby": lengthStatusId } : {}),
+            ...(activePickerLength
+              ? {
+                  "aria-activedescendant": `${mentionListId}-${activeMentionIndex}`,
+                }
+              : {}),
+            ...(mentionQuery || skillQuery
+              ? { "aria-controls": mentionListId }
+              : {}),
+          }}
+          initialState={initialRichState?.state}
+          onChange={(value, caret) => {
+            peek.typed(value.length);
+            updateBody(value);
+            updateMentionQuery(value, caret);
+          }}
+          onClick={closePicker}
+          onFocus={focusRichEditor || autoFocus}
+          onKeyDown={handleKeyDown}
+          onPaste={(event, input) => {
+            peek.pasted();
+            handlePaste(event, input);
+          }}
+          readOnly={disabled || submitting}
+          ref={richInputRef}
+          value={visibleBody}
+        />
+      </div>
+    );
+  }
+
+  async function pasteFormatted(
+    input: HTMLTextAreaElement,
+    html: string,
+    text: string,
+  ) {
+    const canPaste = () =>
+      input.isConnected && !input.readOnly && !input.disabled;
+    if (!canPaste()) return;
+    const original = bodyRef.current;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    richPastePendingRef.current = true;
+    try {
+      const module = await import("./rich-composer-editor").catch(() => null);
+      // The Room or input can change while the editor chunk is loading.
+      if (!canPaste()) return;
+      const value = bodyRef.current;
+      const from = value === original ? start : input.selectionStart;
+      const to = value === original ? end : input.selectionEnd;
+      const paste = module?.insertFormattedPaste(value, from, to, html, text);
+      pendingCaretRef.current = paste?.caret ?? from + text.length;
+      updateBody(
+        paste?.body ?? `${value.slice(0, from)}${text}${value.slice(to)}`,
+      );
+      closePicker();
+      if (module && paste) {
+        setFocusRichEditor(document.activeElement === input);
+        setInitialRichState(paste);
+        setRichEditor(() => module.RichComposerEditor);
+      }
+    } finally {
+      richPastePendingRef.current = false;
+    }
+  }
+
   return (
     <div className="message-composer-editor relative">
       <textarea
@@ -784,10 +904,30 @@ function ComposerEditor({
             end,
           });
         }}
-        onKeyDown={handleKeyDown}
+        onKeyDown={(event) => handleKeyDown(event, event.currentTarget)}
         onPaste={(event) => {
           peek.pasted();
-          handlePaste(event);
+          const input = event.currentTarget;
+          handlePaste(event, input);
+          if (
+            !richPasteEnabled ||
+            voiceMode.entered ||
+            event.defaultPrevented ||
+            richPastePendingRef.current ||
+            input.readOnly ||
+            event.clipboardData.files?.length
+          )
+            return;
+          const { clipboardData } = event;
+          const html = clipboardData.getData("text/html");
+          const text = clipboardData.getData("text/plain");
+          const richHtml =
+            /<(?:a|b|blockquote|code|del|em|h[1-6]|hr|i|ol|pre|s|strike|strong|table|ul)(?:\s|\/?>)|font-weight\s*:/i.test(
+              html,
+            );
+          if (!richHtml && !looksLikeComposerMarkdown(text)) return;
+          event.preventDefault();
+          void pasteFormatted(input, richHtml ? html : "", text);
         }}
         onClick={closePicker}
         onScroll={(event) =>
@@ -1043,31 +1183,39 @@ function ComposerHighlight({
   );
   const content = [];
   let cursor = 0;
-  const pushText = (start: number, end: number) => {
-    const marked =
-      composition && composition.end > composition.start
-        ? {
-            start: Math.max(start, composition.start),
-            end: Math.min(end, composition.end),
-          }
-        : null;
-    if (!marked || marked.start >= marked.end) {
-      content.push(
-        <span aria-hidden="true" key={`text-${start}`}>
-          {body.slice(start, end)}
-        </span>,
-      );
-      return;
-    }
+  const pushRun = (start: number, end: number, link = false) => {
+    if (start >= end) return;
+    const markedStart = Math.max(start, composition?.start ?? end);
+    const markedEnd = Math.min(end, composition?.end ?? end);
     content.push(
-      <span aria-hidden="true" key={`text-${start}`}>
-        {body.slice(start, marked.start)}
-        <span className="message-composer-composition">
-          {body.slice(marked.start, marked.end)}
-        </span>
-        {body.slice(marked.end, end)}
+      <span
+        aria-hidden="true"
+        className={link ? "message-composer-bare-link" : undefined}
+        key={`text-${start}`}
+      >
+        {markedStart < markedEnd ? (
+          <>
+            {body.slice(start, markedStart)}
+            <span className="message-composer-composition">
+              {body.slice(markedStart, markedEnd)}
+            </span>
+            {body.slice(markedEnd, end)}
+          </>
+        ) : (
+          body.slice(start, end)
+        )}
       </span>,
     );
+  };
+  const pushText = (start: number, end: number) => {
+    // Keep structured references in their own spans and leave the textarea value intact.
+    let offset = start;
+    for (const link of findComposerBareLinks(body.slice(start, end))) {
+      pushRun(offset, start + link.start);
+      pushRun(start + link.start, start + link.end, true);
+      offset = start + link.end;
+    }
+    pushRun(offset, end);
   };
 
   for (const reference of references) {

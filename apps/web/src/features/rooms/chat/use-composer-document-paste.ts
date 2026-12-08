@@ -2,6 +2,7 @@ import type { ClipboardEvent } from "react";
 
 import { readDocumentClipboardLink } from "@/features/rooms/files/document-clipboard-link";
 import { translate } from "@/i18n/language";
+import type { ComposerTextInput } from "./composer-text-input";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
@@ -15,6 +16,10 @@ import {
 } from "./use-composer-attachments";
 import type { ComposerDraft } from "./use-composer-draft";
 import type { ComposerPicker } from "./use-composer-picker";
+
+interface ComposerPasteEvent extends Pick<ClipboardEvent, "preventDefault"> {
+  clipboardData: DataTransfer | null;
+}
 
 export interface ComposerDocumentPasteInput {
   attachments: ComposerAttachments;
@@ -51,17 +56,19 @@ export function useComposerDocumentPaste({
   resolveDocumentLink,
 }: ComposerDocumentPasteInput) {
   function pasteUnresolvedDocumentLink(
-    event: ClipboardEvent<HTMLTextAreaElement>,
+    event: ComposerPasteEvent,
+    clipboardData: DataTransfer,
+    input: ComposerTextInput,
     link: NonNullable<ReturnType<typeof parseInternalDocumentLink>>,
     pasted: string,
     resolve: NonNullable<MessageComposerProps["resolveDocumentLink"]>,
   ) {
     event.preventDefault();
-    const start = event.currentTarget.selectionStart ?? body.length;
-    const end = event.currentTarget.selectionEnd ?? start;
+    const start = input.selectionStart ?? body.length;
+    const end = input.selectionEnd ?? start;
     const bodyBeforePaste = body;
     const clipboardLink = readDocumentClipboardLink(
-      event.clipboardData,
+      clipboardData,
       window.location.origin,
     );
     const provisional: MessageDocumentOption = {
@@ -163,15 +170,16 @@ export function useComposerDocumentPaste({
       });
   }
 
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (disabled || submitting) return;
-    const clipboardFiles = filesFromClipboard(event.clipboardData);
+  function handlePaste(event: ComposerPasteEvent, input: ComposerTextInput) {
+    const { clipboardData } = event;
+    if (disabled || submitting || !clipboardData) return;
+    const clipboardFiles = filesFromClipboard(clipboardData);
     if (clipboardFiles.length > 0) {
       if (addFiles(clipboardFiles)) event.preventDefault();
       return;
     }
     if (!documentOptionsReady) return;
-    const pasted = event.clipboardData.getData("text/plain");
+    const pasted = clipboardData.getData("text/plain");
     const link = parseInternalDocumentLink(pasted, window.location.origin);
     if (!link) return;
     const document = documentOptions.find(
@@ -181,13 +189,20 @@ export function useComposerDocumentPaste({
     );
     if (!document || document.requiresRoomBinding) {
       if (!resolveDocumentLink) return;
-      pasteUnresolvedDocumentLink(event, link, pasted, resolveDocumentLink);
+      pasteUnresolvedDocumentLink(
+        event,
+        clipboardData,
+        input,
+        link,
+        pasted,
+        resolveDocumentLink,
+      );
       return;
     }
 
     event.preventDefault();
-    const start = event.currentTarget.selectionStart ?? body.length;
-    const end = event.currentTarget.selectionEnd ?? start;
+    const start = input.selectionStart ?? body.length;
+    const end = input.selectionEnd ?? start;
     const token = formatDocumentToken(document, documentOptions);
     const before = body.slice(0, start);
     const after = body.slice(end);

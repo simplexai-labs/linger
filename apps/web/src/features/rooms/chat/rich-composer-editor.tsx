@@ -1,0 +1,365 @@
+import { baseKeymap, chainCommands } from "@tiptap/pm/commands";
+import { history, redo, undo } from "@tiptap/pm/history";
+import { keymap } from "@tiptap/pm/keymap";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { splitListItem } from "@tiptap/pm/schema-list";
+import {
+  EditorState,
+  Plugin,
+  Selection,
+  TextSelection,
+} from "@tiptap/pm/state";
+import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
+import {
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  type Ref,
+} from "react";
+
+import { cn } from "@/lib/cn";
+import { isImeComposition } from "@/lib/ime";
+
+import { findComposerBareLinks } from "./composer-bare-links";
+import type { ComposerTextInput } from "./composer-text-input";
+import {
+  composerClipboardSlice,
+  composerMarkdownSchema,
+  parseComposerMarkdown as documentFromMarkdown,
+  safeComposerClipboardHtml,
+  serializeComposerMarkdown as serialize,
+} from "./rich-composer-markdown";
+import { TEAMHUB_MESSAGE_MAX_LENGTH } from "./use-composer-draft";
+
+const {
+  hard_break: hardBreak,
+  list_item: listItem,
+  paragraph,
+} = composerMarkdownSchema.nodes;
+
+const insertComposerLineBreak = chainCommands(
+  splitListItem(listItem!),
+  (state, dispatch) => {
+    const { $from, $to } = state.selection;
+    if (
+      $from.depth !== 1 ||
+      $from.parent.type !== paragraph ||
+      !$from.sameParent($to)
+    ) {
+      return false;
+    }
+    // An inline break contributes one newline and ends any link at the caret.
+    dispatch?.(
+      state.tr
+        .replaceSelectionWith(hardBreak!.create(), false)
+        .scrollIntoView(),
+    );
+    return true;
+  },
+  baseKeymap.Enter!,
+);
+
+function editorState(doc: ProseMirrorNode, selection = Selection.atEnd(doc)) {
+  return EditorState.create({
+    doc,
+    selection,
+    plugins: [
+      keymap({
+        "Mod-z": undo,
+        "Mod-Shift-z": redo,
+        "Mod-y": redo,
+        "Shift-Enter": insertComposerLineBreak,
+        ...baseKeymap,
+      }),
+      history(),
+      new Plugin({
+        props: {
+          decorations({ doc }) {
+            const links: Decoration[] = [];
+            doc.descendants((node, position) => {
+              if (node.type.spec.code) return false;
+              if (
+                !node.text ||
+                node.marks.some(
+                  (mark) => mark.type.name === "link" || mark.type.spec.code,
+                )
+              )
+                return;
+
+              // Decorations preserve the exact Markdown and make bare links editable text.
+              for (const { start, end } of findComposerBareLinks(node.text)) {
+                links.push(
+                  Decoration.inline(position + start, position + end, {
+                    class: "message-composer-bare-link",
+                  }),
+                );
+              }
+            });
+            return DecorationSet.create(doc, links);
+          },
+        },
+      }),
+    ],
+  });
+}
+
+function markdownOffset(
+  doc: ProseMirrorNode,
+  position: number,
+  markdown: string,
+) {
+  if (!doc.content.size || position >= Selection.atEnd(doc).head) {
+    return markdown.length;
+  }
+  const prefix = serialize(doc.cut(0, position));
+  // A cut closes any enclosing marks. Count only its shared source prefix.
+  let offset = 0;
+  while (offset < prefix.length && prefix[offset] === markdown[offset])
+    offset++;
+  return offset;
+}
+
+function positionAtOffset(
+  doc: ProseMirrorNode,
+  offset: number,
+  markdown: string,
+) {
+  if (offset >= markdown.length) return Selection.atEnd(doc).head;
+  let start = 1;
+  let end = Math.max(start, doc.content.size - 1);
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (markdownOffset(doc, middle, markdown) < offset) start = middle + 1;
+    else end = middle;
+  }
+  return Selection.near(doc.resolve(start), 1).head;
+}
+
+function sourceSelection(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  value: string,
+) {
+  return TextSelection.between(
+    doc.resolve(positionAtOffset(doc, from, value)),
+    doc.resolve(positionAtOffset(doc, to, value)),
+  );
+}
+
+/** Imports one clipboard slice at the selected Markdown offsets. */
+export function insertFormattedPaste(
+  value: string,
+  from: number,
+  to: number,
+  html: string,
+  text: string,
+) {
+  const slice = composerClipboardSlice(html, text);
+  if (!slice?.size) return null;
+  const doc = documentFromMarkdown(value);
+  const state = editorState(
+    doc,
+    sourceSelection(doc, from, to, serialize(doc)),
+  );
+  const transaction = state.tr.replaceSelection(slice);
+  const body = serialize(transaction.doc);
+  return {
+    body,
+    caret: markdownOffset(transaction.doc, transaction.selection.head, body),
+    state: state.apply(transaction),
+  };
+}
+
+interface RichComposerEditorProps {
+  attributes: Record<string, string>;
+  initialState?: EditorState;
+  onChange: (value: string, caret: number) => void;
+  onClick: () => void;
+  onFocus?: boolean;
+  onKeyDown: (event: KeyboardEvent, input: ComposerTextInput) => void;
+  onPaste: (event: ClipboardEvent, input: ComposerTextInput) => void;
+  readOnly: boolean;
+  ref: Ref<ComposerTextInput>;
+  value: string;
+}
+
+function editorInput(editor: EditorView): ComposerTextInput {
+  return {
+    get readOnly() {
+      return !editor.editable;
+    },
+    get value() {
+      return serialize(editor.state.doc);
+    },
+    get selectionStart() {
+      const { doc, selection } = editor.state;
+      return markdownOffset(doc, selection.from, serialize(doc));
+    },
+    get selectionEnd() {
+      const { doc, selection } = editor.state;
+      return markdownOffset(doc, selection.to, serialize(doc));
+    },
+    focus: () => editor.focus(),
+    setSelectionRange(start, end) {
+      const { doc, tr } = editor.state;
+      editor.dispatch(
+        tr.setSelection(sourceSelection(doc, start, end, serialize(doc))),
+      );
+    },
+  };
+}
+
+/** Edits formatted drafts while the composer continues to store Markdown. */
+export function RichComposerEditor({
+  attributes,
+  initialState,
+  onChange,
+  onClick,
+  onFocus,
+  onKeyDown,
+  onPaste,
+  readOnly,
+  ref,
+  value,
+}: RichComposerEditorProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const initial = useRef({ value, state: initialState });
+  const changed = useEffectEvent(onChange);
+  const clicked = useEffectEvent(onClick);
+  const keyDown = useEffectEvent(onKeyDown);
+  const paste = useEffectEvent(onPaste);
+  const getAttributes = useEffectEvent(() => attributes);
+  const isEditable = useEffectEvent(() => !readOnly);
+  const focusOnMount = useEffectEvent(() => onFocus);
+
+  useLayoutEffect(() => {
+    const { state, value } = initial.current;
+    const editor = new EditorView(host.current, {
+      state: state ?? editorState(documentFromMarkdown(value)),
+      attributes: getAttributes(),
+      editable: () => isEditable(),
+      transformPastedHTML: safeComposerClipboardHtml,
+      handlePaste(editor, event) {
+        const transfer = event.clipboardData;
+        if (
+          !transfer ||
+          transfer.getData("text/html") ||
+          editor.state.selection.$from.parent.type.spec.code
+        )
+          return false;
+        const slice = composerClipboardSlice(
+          "",
+          transfer.getData("text/plain"),
+        );
+        if (!slice?.size) return false;
+        editor.dispatch(
+          editor.state.tr.replaceSelection(slice).setMeta("paste", true),
+        );
+        return true;
+      },
+      handleDOMEvents: {
+        keydown(editor, event) {
+          if (editor.composing || isImeComposition(event)) return false;
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLAnchorElement
+          ) {
+            event.preventDefault();
+            if (event.shiftKey && editor.editable) {
+              // Tab focuses the link without moving the text caret.
+              const link = event.target;
+              const end = editor.posAtDOM(link, link.childNodes.length);
+              const { doc, tr } = editor.state;
+              editor.dispatch(
+                tr.setSelection(TextSelection.near(doc.resolve(end))),
+              );
+              editor.focus();
+              insertComposerLineBreak(editor.state, editor.dispatch, editor);
+            }
+            return true;
+          }
+          keyDown(event, editorInput(editor));
+          return event.defaultPrevented;
+        },
+        paste(editor, event) {
+          paste(event, editorInput(editor));
+          return event.defaultPrevented;
+        },
+        click(_editor, event) {
+          clicked();
+          // A link is editable text inside a draft.
+          if (event.target instanceof Element && event.target.closest("a")) {
+            event.preventDefault();
+            return true;
+          }
+          return false;
+        },
+      },
+      dispatchTransaction(transaction) {
+        const next = editor.state.apply(transaction);
+        const body = serialize(next.doc);
+        if (
+          transaction.docChanged &&
+          body.length > TEAMHUB_MESSAGE_MAX_LENGTH &&
+          body.length > serialize(editor.state.doc).length
+        )
+          return;
+        editor.updateState(next);
+        if (transaction.docChanged && !transaction.getMeta("composerValue")) {
+          changed(body, markdownOffset(next.doc, next.selection.head, body));
+        }
+      },
+    });
+    view.current = editor;
+    if (focusOnMount()) editor.focus();
+    return () => {
+      view.current = null;
+      editor.destroy();
+    };
+  }, []);
+
+  useImperativeHandle(ref, () => editorInput(view.current!), []);
+
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor || serialize(editor.state.doc) === value) return;
+    const doc = documentFromMarkdown(value);
+    if (doc.eq(editor.state.doc)) return;
+    editor.dispatch(
+      editor.state.tr
+        .replaceWith(0, editor.state.doc.content.size, doc.content)
+        .setMeta("addToHistory", false)
+        .setMeta("composerValue", true),
+    );
+  }, [value]);
+
+  useLayoutEffect(() => {
+    view.current?.setProps({ attributes, editable: () => !readOnly });
+  }, [attributes, readOnly]);
+
+  return (
+    <div
+      className={cn(
+        "message-composer-rich max-h-[400px] overflow-y-auto [&_.ProseMirror]:min-h-10 [&_.ProseMirror]:px-2 [&_.ProseMirror]:py-1.5",
+        "[&_.ProseMirror]:whitespace-pre-wrap [&_.ProseMirror]:[overflow-wrap:anywhere] [&_.ProseMirror]:outline-none",
+        "[&_.ProseMirror>*+*]:mt-2",
+        "[&_ol]:list-decimal [&_ol]:ps-6 [&_ul]:list-disc [&_ul]:ps-6",
+        "[&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold",
+        "[&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-3 [&_blockquote]:text-muted-foreground",
+        "[&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_:not(pre)>code]:rounded-sm [&_:not(pre)>code]:bg-muted",
+        "[&_table]:border-collapse [&_:is(td,th)]:border [&_:is(td,th)]:border-border [&_:is(td,th)]:px-2",
+        "[&_hr]:my-2 [&_hr]:border-border",
+        "[&_[data-composer-footnote-ref]]:text-app-link [&_[data-composer-footnote-definition]]:border-t [&_[data-composer-footnote-definition]]:border-border [&_[data-composer-footnote-definition]]:pt-1 [&_[data-composer-footnote-definition]]:text-sm",
+        "[&_[data-placeholder]:has(>p:only-child>br:only-child)]:before:pointer-events-none",
+        "[&_[data-placeholder]:has(>p:only-child>br:only-child)]:before:float-left",
+        "[&_[data-placeholder]:has(>p:only-child>br:only-child)]:before:h-0",
+        "[&_[data-placeholder]:has(>p:only-child>br:only-child)]:before:text-app-placeholder",
+        "[&_[data-placeholder]:has(>p:only-child>br:only-child)]:before:content-[attr(data-placeholder)]",
+      )}
+      ref={host}
+    />
+  );
+}

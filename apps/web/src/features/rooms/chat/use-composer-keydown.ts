@@ -1,4 +1,8 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+
+import { isImeComposition } from "@/lib/ime";
+
+import type { ComposerTextInput } from "./composer-text-input";
 
 import type { ComposerDraft } from "./use-composer-draft";
 import type { ComposerHistory } from "./use-composer-history";
@@ -43,8 +47,11 @@ export function useComposerKeyDown({
   },
   sending: { send },
 }: ComposerKeyDownInput) {
-  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isComposing.current || event.nativeEvent.isComposing) {
+  function handleKeyDown(
+    event: ReactKeyboardEvent<HTMLTextAreaElement> | KeyboardEvent,
+    input: ComposerTextInput,
+  ) {
+    if (isComposing.current || isImeComposition(event)) {
       return;
     }
 
@@ -134,8 +141,8 @@ export function useComposerKeyDown({
       !event.metaKey &&
       !event.shiftKey &&
       // Read-only while sending or in Voice Mode.
-      !event.currentTarget.readOnly &&
-      step(event.key === "ArrowUp" ? -1 : 1, event.currentTarget)
+      !input.readOnly &&
+      step(event.key === "ArrowUp" ? -1 : 1, input)
     ) {
       event.preventDefault();
       return;

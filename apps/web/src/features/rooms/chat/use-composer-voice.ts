@@ -88,6 +88,7 @@ export function useComposerVoiceTurn({
     documentContexts,
     resolveReferences,
     resolvingDocumentLinks,
+    richInputRef,
     textareaRef,
     updateBody,
   },
@@ -210,7 +211,7 @@ export function useComposerVoiceTurn({
     // active, the timeline's live draft bubble is its single visible copy.
     updateBody(nextBody);
     if (!next.entered && next.expectedText === undefined)
-      textareaRef.current?.focus();
+      (richInputRef.current ?? textareaRef.current)?.focus();
   }
 
   const voiceBinding = useRef({ prepareVoiceTurn, updateVoiceMode });

@@ -542,8 +542,21 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.
-- Chat Markdown ends bare URLs at CJK prose punctuation without changing
-  explicit links, email autolinks, or code spans.
+- Message Markdown and the rich composer use a dedicated link color, a dotted
+  underline on hover or keyboard focus, and a focus outline. Own Message
+  bubbles use a link color tuned for their dark surface. Bare URLs in Human
+  and Agent messages end at CJK prose punctuation.
+- Room and Thread composers render Markdown source and formatted clipboard text
+  with headings, emphasis, lists, links, tables, and code. The rich editor loads
+  on demand and edits the same
+  Markdown stored in drafts and sent in messages. Clipboard files and standalone
+  Room Document links keep their attachment and reference workflows.
+  Both composer editors highlight bare web URLs in the shared chat link color
+  without changing the draft text.
+  The draft keeps intentional blank lines and Markdown footnotes when pasted.
+  In rich draft paragraphs, Shift+Enter inserts one newline, including when
+  the link has keyboard focus. Newlines after the last paragraph survive
+  restoring the draft.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out

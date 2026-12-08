@@ -29,6 +29,7 @@ export function useComposerReferenceInsertion({
     documentOptions,
     pendingCaretRef,
     resolvingDocumentLinksRef,
+    richInputRef,
     selectedDocumentsRef,
     selectedMentionsRef,
     selectedSkillsRef,
@@ -173,10 +174,10 @@ export function useComposerReferenceInsertion({
   }
 
   function insertMentionAtCursor(actor: TeamHubActorRef) {
-    const textarea = textareaRef.current;
-    const cursor = textarea?.selectionStart ?? body.length;
+    const editor = richInputRef.current ?? textareaRef.current;
+    const cursor = editor?.selectionStart ?? body.length;
     const before = body.slice(0, cursor);
-    const after = body.slice(textarea?.selectionEnd ?? cursor);
+    const after = body.slice(editor?.selectionEnd ?? cursor);
     const prefix = before.length > 0 && !/\s$/.test(before) ? " " : "";
     const suffix = after.length === 0 || !/^\s/.test(after) ? " " : "";
     const token = formatMentionToken(actor);
