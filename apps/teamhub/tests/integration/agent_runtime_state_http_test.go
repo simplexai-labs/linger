@@ -502,6 +502,47 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run6-room-reply", run6, "Room reply")
 	assertReplied(run6, true, "room:"+roomID, "task:"+taskID, "thread:"+threadID)
 	finishRun(run6)
+
+	// Run 7: a --continuing handoff message counts once the Run delegates a
+	// background Task from this Room; delegating silently without any message
+	// still does not count.
+	run7 := startRun("reply-run-7")
+	const delegatedTaskID = "http-reply-status-delegated"
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin delegated Task seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), `
+		INSERT INTO work_items(id,tenant_id,number,kind,title,created_by_actor_id,updated_by_actor_id,state,task_execution_generation,task_execution_status,task_execution_revision,task_desired_control,task_control_revision,task_control_settled_revision,task_execution_updated_at,task_next_reconcile_at,task_lease_generation)
+		VALUES($1,'tenant_acme',98767,'task','delegated task','actor_acme_official','actor_acme_official','in_progress',1,'running',1,'run',0,0,now(),now(),0)`, delegatedTaskID); err != nil {
+		t.Fatalf("seed delegated Task: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		INSERT INTO task_execution_generations(task_id,tenant_id,generation,result_agent_actor_id,spec,spec_hash)
+		VALUES($1,'tenant_acme',1,'actor_acme_official','{}',decode(repeat('00',32),'hex'))`, delegatedTaskID); err != nil {
+		t.Fatalf("seed delegated Task generation: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		INSERT INTO task_execution_participants(task_id,tenant_id,generation,actor_id,agent_management_id,execution_context_ref)
+		VALUES($1,'tenant_acme',1,'actor_acme_official',$2,jsonb_build_object('kind','alter_ego','agentId',$2::text,'taskId',$1::text))`, delegatedTaskID, testRuntimeAgentID); err != nil {
+		t.Fatalf("seed delegated Task participant: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		INSERT INTO work_item_room_links(work_item_id,tenant_id,link_type,room_id,linked_by_actor_id,created_at)
+		VALUES($1,'tenant_acme','origin',$2,'actor_acme_official',clock_timestamp())`, delegatedTaskID, roomID); err != nil {
+		t.Fatalf("seed delegated Task origin link: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit delegated Task seed tx: %v", err)
+	}
+	assertReplied(run7, false)
+	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run7-handoff", run7, "Started researching in the background")
+	if _, err := pool.Exec(t.Context(), `UPDATE messages SET continues=true WHERE id='msg-run7-handoff'`); err != nil {
+		t.Fatalf("mark delegated continuing message: %v", err)
+	}
+	assertReplied(run7, true, "room:"+roomID, "task:"+taskID)
+	finishRun(run7)
 }
 
 func agentRuntimeStateRequest(
