@@ -262,12 +262,13 @@ type BackendView struct {
 
 // List is every active backend as the contract's WebSearchBackendList.
 type List struct {
-	DefaultSearch     Backend       `json:"default_search,omitempty"`
-	ChosenDefault     Backend       `json:"chosen_default_search,omitempty"`
-	DefaultOpen       Backend       `json:"default_open"`
-	CanSaveKeys       bool          `json:"can_save_keys"`
-	AllowProviderOpen bool          `json:"allow_provider_open"`
-	Backends          []BackendView `json:"backends"`
+	DefaultSearch     Backend            `json:"default_search,omitempty"`
+	ChosenDefault     Backend            `json:"chosen_default_search,omitempty"`
+	DefaultOpen       Backend            `json:"default_open"`
+	CanSaveKeys       bool               `json:"can_save_keys"`
+	AllowProviderOpen bool               `json:"allow_provider_open"`
+	LocalSearch       *LocalSearchConfig `json:"local_search,omitempty"`
+	Backends          []BackendView      `json:"backends"`
 }
 
 // Default is the contract's WebSearchDefault.
@@ -415,7 +416,7 @@ func (s *Service) warnUnreadable(b Backend, sealed []byte) {
 func (s *Service) settings(ctx context.Context) (chosen Backend, allowProviderOpen bool, err error) {
 	row, err := s.store.GetWebSearchSettings(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", true, nil
 	}
 	if err != nil {
 		return "", false, err

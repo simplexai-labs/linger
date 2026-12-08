@@ -113,7 +113,7 @@ func TestWebSearchAsksForAKeyAndReplaysTheSearchWithIt(t *testing.T) {
 	code, _, listed := env.request(alice, http.MethodGet, "/v0/web-search/backends", nil, "")
 	var list websearch.List
 	decode(t, listed, &list)
-	if code != http.StatusOK || list.DefaultSearch != "" || !list.CanSaveKeys || list.AllowProviderOpen || len(list.Backends) != 5 {
+	if code != http.StatusOK || list.DefaultSearch != "" || !list.CanSaveKeys || !list.AllowProviderOpen || len(list.Backends) != 5 {
 		t.Fatalf("backends: %d %s", code, listed)
 	}
 	code, _, listed = env.request(alice, http.MethodGet, "/v0/web-search/backends?include_quota=false", nil, "")
@@ -342,14 +342,22 @@ WHERE kind = 'search_key' AND view->>'reason' = 'quota_tip' AND status = 'pendin
 		t.Fatalf("settling quota_tip must not wake Agent, got %d handoff messages", got)
 	}
 
-	// 8. allow_provider_open defaults false and updates via PUT /v0/web-search/settings.
-	code, _, settingsBody := env.request(alice, http.MethodPut, "/v0/web-search/settings", map[string]any{"allow_provider_open": true}, "")
+	// 8. allow_provider_open defaults true and updates via PUT /v0/web-search/settings.
+	code, _, settingsBody := env.request(alice, http.MethodPut, "/v0/web-search/settings", map[string]any{"allow_provider_open": false}, "")
+	if code != http.StatusOK || !strings.Contains(string(settingsBody), `"allow_provider_open":false`) {
+		t.Fatalf("disable allow_provider_open: %d %s", code, settingsBody)
+	}
+	status, agentListBody := postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
+	if status != http.StatusOK || !strings.Contains(string(agentListBody), `"allow_provider_open":false`) {
+		t.Fatalf("agent backends query allow_provider_open false: %d %s", status, agentListBody)
+	}
+	code, _, settingsBody = env.request(alice, http.MethodPut, "/v0/web-search/settings", map[string]any{"allow_provider_open": true}, "")
 	if code != http.StatusOK || !strings.Contains(string(settingsBody), `"allow_provider_open":true`) {
 		t.Fatalf("enable allow_provider_open: %d %s", code, settingsBody)
 	}
-	status, agentListBody := postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
+	status, agentListBody = postAgentInRoom(t, env, issued.AccessToken, roomID, "/api/agent/v1/web/backends/query", map[string]any{"include_quota": false})
 	if status != http.StatusOK || !strings.Contains(string(agentListBody), `"allow_provider_open":true`) {
-		t.Fatalf("agent backends query allow_provider_open: %d %s", status, agentListBody)
+		t.Fatalf("agent backends query allow_provider_open true: %d %s", status, agentListBody)
 	}
 }
 

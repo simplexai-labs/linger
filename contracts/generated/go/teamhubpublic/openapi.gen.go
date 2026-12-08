@@ -5504,6 +5504,57 @@ func (e VoiceTtsEngine) Valid() bool {
 	}
 }
 
+// Defines values for WebFreeSearchSource.
+const (
+	WebFreeSearchSourceDuckDuckGo WebFreeSearchSource = "duckduckgo"
+	WebFreeSearchSourceYou        WebFreeSearchSource = "you"
+)
+
+// Valid indicates whether the value is a known member of the WebFreeSearchSource enum.
+func (e WebFreeSearchSource) Valid() bool {
+	switch e {
+	case WebFreeSearchSourceDuckDuckGo:
+		return true
+	case WebFreeSearchSourceYou:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebLocalSearchEngine.
+const (
+	WebLocalSearchEngineBaidu    WebLocalSearchEngine = "baidu"
+	WebLocalSearchEngineBing     WebLocalSearchEngine = "bing"
+	WebLocalSearchEngineBraveWeb WebLocalSearchEngine = "brave_web"
+	WebLocalSearchEngineGoogle   WebLocalSearchEngine = "google"
+	WebLocalSearchEngineSogou    WebLocalSearchEngine = "sogou"
+	WebLocalSearchEngineYahoo    WebLocalSearchEngine = "yahoo"
+	WebLocalSearchEngineYandex   WebLocalSearchEngine = "yandex"
+)
+
+// Valid indicates whether the value is a known member of the WebLocalSearchEngine enum.
+func (e WebLocalSearchEngine) Valid() bool {
+	switch e {
+	case WebLocalSearchEngineBaidu:
+		return true
+	case WebLocalSearchEngineBing:
+		return true
+	case WebLocalSearchEngineBraveWeb:
+		return true
+	case WebLocalSearchEngineGoogle:
+		return true
+	case WebLocalSearchEngineSogou:
+		return true
+	case WebLocalSearchEngineYahoo:
+		return true
+	case WebLocalSearchEngineYandex:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebSearchBackendKeyState.
 const (
 	WebSearchBackendKeyStateNone       WebSearchBackendKeyState = "none"
@@ -5759,6 +5810,24 @@ func (e WebSearchSearchBackend) Valid() bool {
 	case WebSearchSearchBackendTavily:
 		return true
 	case WebSearchSearchBackendYou:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebSearchTipNoticeReason.
+const (
+	WebSearchTipNoticeReasonQuotaTip WebSearchTipNoticeReason = "quota_tip"
+	WebSearchTipNoticeReasonSetupTip WebSearchTipNoticeReason = "setup_tip"
+)
+
+// Valid indicates whether the value is a known member of the WebSearchTipNoticeReason enum.
+func (e WebSearchTipNoticeReason) Valid() bool {
+	switch e {
+	case WebSearchTipNoticeReasonQuotaTip:
+		return true
+	case WebSearchTipNoticeReasonSetupTip:
 		return true
 	default:
 		return false
@@ -11740,6 +11809,14 @@ type UpdateVoiceSettingsRequest struct {
 	UseGpu            *bool            `json:"use_gpu,omitempty"`
 }
 
+// UpdateWebLocalSearchConfigRequest defines model for UpdateWebLocalSearchConfigRequest.
+type UpdateWebLocalSearchConfigRequest struct {
+	Enabled     *bool                   `json:"enabled,omitempty"`
+	FreeSources *[]WebFreeSearchSource  `json:"free_sources,omitempty"`
+	Limit       *int                    `json:"limit,omitempty"`
+	Sources     *[]WebLocalSearchEngine `json:"sources,omitempty"`
+}
+
 // UpdateWebSearchSettingsRequest defines model for UpdateWebSearchSettingsRequest.
 type UpdateWebSearchSettingsRequest struct {
 	// AllowProviderOpen Whether public web pages that cannot be read locally may be handed to a connected search provider (Firecrawl, Tavily, or Exa).
@@ -12159,6 +12236,45 @@ type VoiceTtsCoexistPolicy string
 // VoiceTtsEngine defines model for VoiceTtsEngine.
 type VoiceTtsEngine string
 
+// WebFreeSearchSource Built-in keyless free search source run locally in parallel.
+type WebFreeSearchSource string
+
+// WebLocalSearchConfig defines model for WebLocalSearchConfig.
+type WebLocalSearchConfig struct {
+	// AvailableEngines All local browser search engines supported by the product.
+	AvailableEngines []WebLocalSearchEngine `json:"available_engines"`
+
+	// AvailableFreeSources All built-in keyless parallel free search sources supported by the product.
+	AvailableFreeSources []WebFreeSearchSource `json:"available_free_sources"`
+
+	// Enabled Whether local and built-in free search fallback is enabled for this Human.
+	Enabled bool `json:"enabled"`
+
+	// FreeSources Built-in keyless free sources run concurrently with local browser engines.
+	FreeSources []WebFreeSearchSource `json:"free_sources"`
+
+	// Limit Default total merged results returned per search (1-20).
+	Limit int `json:"limit"`
+
+	// MaxEngines Maximum number of local browser engines allowed at once.
+	MaxEngines int `json:"max_engines"`
+
+	// Sources Selected local browser engines (at least 1).
+	Sources []WebLocalSearchEngine `json:"sources"`
+}
+
+// WebLocalSearchEngine Local anonymous headless browser search engine identifier.
+type WebLocalSearchEngine string
+
+// WebLocalSearchUpdatedNotice Lightweight non-waking Room notice confirming that the Agent updated the Human's local search configuration on their behalf.
+type WebLocalSearchUpdatedNotice struct {
+	Enabled     bool     `json:"enabled"`
+	FreeSources []string `json:"free_sources"`
+	Limit       int      `json:"limit"`
+	Sources     []string `json:"sources"`
+	Type        string   `json:"type"`
+}
+
 // WebSearchBackend One backend with the static text a client shows for it and its live state. status is ready when a call would run now: DuckDuckGo and direct always, You.com also without a key, the others with a key that is not rejected.
 type WebSearchBackend struct {
 	Commands []WebSearchCommand `json:"commands"`
@@ -12217,7 +12333,7 @@ type WebSearchBackendId string
 
 // WebSearchBackendList Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved.
 type WebSearchBackendList struct {
-	// AllowProviderOpen When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to false.
+	// AllowProviderOpen When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to true.
 	AllowProviderOpen *bool              `json:"allow_provider_open,omitempty"`
 	Backends          []WebSearchBackend `json:"backends"`
 
@@ -12230,6 +12346,7 @@ type WebSearchBackendList struct {
 
 	// DefaultSearch A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
 	DefaultSearch *WebSearchSearchBackend `json:"default_search,omitempty"`
+	LocalSearch   *WebLocalSearchConfig   `json:"local_search,omitempty"`
 }
 
 // WebSearchCommand defines model for WebSearchCommand.
@@ -12286,6 +12403,17 @@ type WebSearchSearchBackend string
 type WebSearchSettings struct {
 	AllowProviderOpen bool `json:"allow_provider_open"`
 }
+
+// WebSearchTipNotice Lightweight non-waking Room notice posted after local/free search fallback succeeds (throttled to at most once per 24 hours per Human).
+type WebSearchTipNotice struct {
+	Backend     *string                  `json:"backend,omitempty"`
+	EnginesUsed *[]string                `json:"engines_used,omitempty"`
+	Reason      WebSearchTipNoticeReason `json:"reason"`
+	Type        string                   `json:"type"`
+}
+
+// WebSearchTipNoticeReason defines model for WebSearchTipNotice.Reason.
+type WebSearchTipNoticeReason string
 
 // WebSiteAccessNotice Receipt summarizing that the Message author (an Agent) read one or more pages on a site using the Human's authorized signed-in local browser.
 type WebSiteAccessNotice struct {
@@ -13059,6 +13187,15 @@ type ListVoiceTranscriptEventsParams struct {
 type ListWebSearchBackendsParams struct {
 	// IncludeQuota Read each backend's live quota from its provider.
 	IncludeQuota *bool `form:"include_quota,omitempty" json:"include_quota,omitempty"`
+
+	// TenantId Optional tenant ID used to resolve the Human's per-tenant local search preferences.
+	TenantId *Id `form:"tenant_id,omitempty" json:"tenant_id,omitempty"`
+}
+
+// UpdateWebLocalSearchConfigParams defines parameters for UpdateWebLocalSearchConfig.
+type UpdateWebLocalSearchConfigParams struct {
+	// TenantId Optional tenant ID scoping the Human's preference row.
+	TenantId *Id `form:"tenant_id,omitempty" json:"tenant_id,omitempty"`
 }
 
 // UpdateWorkItemParams defines parameters for UpdateWorkItem.
@@ -13423,6 +13560,9 @@ type SaveWebSearchKeyJSONRequestBody = SaveWebSearchKeyRequest
 
 // SetWebSearchDefaultJSONRequestBody defines body for SetWebSearchDefault for application/json ContentType.
 type SetWebSearchDefaultJSONRequestBody = SetWebSearchDefaultRequest
+
+// UpdateWebLocalSearchConfigJSONRequestBody defines body for UpdateWebLocalSearchConfig for application/json ContentType.
+type UpdateWebLocalSearchConfigJSONRequestBody = UpdateWebLocalSearchConfigRequest
 
 // UpdateWebSearchSettingsJSONRequestBody defines body for UpdateWebSearchSettings for application/json ContentType.
 type UpdateWebSearchSettingsJSONRequestBody = UpdateWebSearchSettingsRequest
@@ -14341,6 +14481,62 @@ func (t *MessageNotice) MergeWebSiteAccessNotice(v WebSiteAccessNotice) error {
 	return err
 }
 
+// AsWebSearchTipNotice returns the union data inside the MessageNotice as a WebSearchTipNotice
+func (t MessageNotice) AsWebSearchTipNotice() (WebSearchTipNotice, error) {
+	var body WebSearchTipNotice
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWebSearchTipNotice overwrites any union data inside the MessageNotice as the provided WebSearchTipNotice
+func (t *MessageNotice) FromWebSearchTipNotice(v WebSearchTipNotice) error {
+	v.Type = "web_search_tip"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWebSearchTipNotice performs a merge with any union data inside the MessageNotice, using the provided WebSearchTipNotice
+func (t *MessageNotice) MergeWebSearchTipNotice(v WebSearchTipNotice) error {
+	v.Type = "web_search_tip"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWebLocalSearchUpdatedNotice returns the union data inside the MessageNotice as a WebLocalSearchUpdatedNotice
+func (t MessageNotice) AsWebLocalSearchUpdatedNotice() (WebLocalSearchUpdatedNotice, error) {
+	var body WebLocalSearchUpdatedNotice
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWebLocalSearchUpdatedNotice overwrites any union data inside the MessageNotice as the provided WebLocalSearchUpdatedNotice
+func (t *MessageNotice) FromWebLocalSearchUpdatedNotice(v WebLocalSearchUpdatedNotice) error {
+	v.Type = "web_local_search_updated"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWebLocalSearchUpdatedNotice performs a merge with any union data inside the MessageNotice, using the provided WebLocalSearchUpdatedNotice
+func (t *MessageNotice) MergeWebLocalSearchUpdatedNotice(v WebLocalSearchUpdatedNotice) error {
+	v.Type = "web_local_search_updated"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t MessageNotice) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -14361,6 +14557,10 @@ func (t MessageNotice) ValueByDiscriminator() (interface{}, error) {
 		return t.AsAgentProfileChangedNotice()
 	case "member_added":
 		return t.AsMemberAddedNotice()
+	case "web_local_search_updated":
+		return t.AsWebLocalSearchUpdatedNotice()
+	case "web_search_tip":
+		return t.AsWebSearchTipNotice()
 	case "web_site_access":
 		return t.AsWebSiteAccessNotice()
 	default:

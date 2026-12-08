@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -27,7 +33,7 @@ describe("Web search connectors", () => {
       "Firecrawl",
       "Exa",
     ]);
-    expect(card(section, "Tavily")).toHaveTextContent(
+    expect(card(section, "Tavily")).not.toHaveTextContent(
       "The real-time search engine for AI agents.",
     );
     expect(
@@ -261,80 +267,27 @@ describe("Web search connectors", () => {
     );
     const section = screen.getByRole("region", { name: "Web search" });
     expect(within(section).getByText("No connected apps yet.")).toBeVisible();
+    const localSearchToggle = within(section).getByRole("button", {
+      name: "Local search",
+    });
+    expect(localSearchToggle).toHaveAttribute("aria-expanded", "false");
     expect(
-      within(section).getByRole("switch", {
-        name: "Allow search providers to read unreadable public pages",
+      within(section).queryByRole("group", { name: "Local browser engines" }),
+    ).toBeNull();
+    fireEvent.click(localSearchToggle);
+    expect(localSearchToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(section).getByRole("group", { name: "Local browser engines" }),
+    ).toBeVisible();
+    expect(
+      within(section).getByRole("group", {
+        name: "Parallel built-in free sources",
       }),
     ).toBeVisible();
-  });
-
-  it("toggles allowing search providers to read unreadable public pages", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const bodies: unknown[] = [];
-    runtime.server.on("PUT", "/v0/web-search/settings", ({ body }) => {
-      bodies.push(body);
-      const next = (body as { allow_provider_open: boolean })
-        .allow_provider_open;
-      runtime.seed.webSearch = {
-        ...runtime.seed.webSearch,
-        allow_provider_open: next,
-      };
-      return { allow_provider_open: next };
-    });
-    renderPage(runtime);
-
-    const section = await screen.findByRole("region", { name: "Web search" });
-    const toggle = within(section).getByRole("switch", {
-      name: "Allow search providers to read unreadable public pages",
-    });
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-
-    fireEvent.click(toggle);
-    await vi.waitFor(() =>
-      expect(toggle).toHaveAttribute("aria-checked", "true"),
-    );
-    expect(bodies).toEqual([{ allow_provider_open: true }]);
-  });
-
-  it("lists and revokes authorized signed-in websites", async () => {
-    const runtime = createTestTeamHubRuntime();
-    let grants = [
-      {
-        agent_actor_id: "agent_1",
-        agent_display_name: "Researcher",
-        created_at: "2026-12-07T00:00:00Z",
-        id: "web_site_auth_1",
-        scope: "always" as const,
-        site_domain: "github.com",
-      },
-    ];
-    const revoked: string[] = [];
-    runtime.server
-      .on("GET", "/v0/web-search/site-authorizations", () => ({
-        items: grants,
-      }))
-      .on(
-        "DELETE",
-        "/v0/web-search/site-authorizations/{grantId}",
-        ({ params }) => {
-          revoked.push(params.grantId!);
-          grants = grants.filter((item) => item.id !== params.grantId);
-          return { status: 204 };
-        },
-      );
-    renderPage(runtime);
-
-    const section = await screen.findByRole("region", { name: "Web search" });
-    await within(section).findByText("github.com");
-    expect(within(section).getByText("Researcher · Always")).toBeVisible();
-
-    fireEvent.click(
-      within(section).getByRole("button", {
-        name: "Revoke github.com for Researcher",
-      }),
-    );
-    await within(section).findByText("No signed-in sites authorized yet.");
-    expect(revoked).toEqual(["web_site_auth_1"]);
+    expect(within(section).queryByRole("switch")).toBeNull();
+    expect(
+      within(section).queryByText("Authorized signed-in sites"),
+    ).toBeNull();
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {
@@ -350,6 +303,88 @@ describe("Web search connectors", () => {
     const dialog = await screen.findByRole("dialog", { name: "Tavily" });
     expect(dialog).toHaveTextContent("TEAMHUB_SECRET_ENCRYPTION_KEY");
     expect(within(dialog).queryByLabelText("Tavily API key")).toBeNull();
+  });
+
+  it("activates Web search from ?category=web-search and configures Local search", async () => {
+    const runtime = createTestTeamHubRuntime();
+    renderPage(runtime, "/apps?category=web-search");
+
+    const section = await screen.findByRole("region", { name: "Web search" });
+    expect(screen.getByRole("button", { name: "Web search" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Local search starts collapsed; expand to reveal engine and free-source groups.
+    const localSearchHeader = within(section).getByRole("button", {
+      name: "Local search",
+    });
+    expect(localSearchHeader).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(localSearchHeader);
+
+    // Default 3 local engines (Google, Bing, Baidu) and 2 parallel free sources are active.
+    const enginesGroup = within(section).getByRole("group", {
+      name: "Local browser engines",
+    });
+    expect(
+      within(enginesGroup).getByRole("button", { name: "Google" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(enginesGroup).getByRole("button", { name: "Bing" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(enginesGroup).getByRole("button", { name: "Baidu" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(enginesGroup).getByRole("button", { name: "Yahoo" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(enginesGroup).queryByRole("button", { name: "360" }),
+    ).toBeNull();
+
+    // Selecting more than 4 engines is allowed without locking unselected chips.
+    fireEvent.click(
+      within(enginesGroup).getByRole("button", { name: "Brave (Web)" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(enginesGroup).getByRole("button", { name: "Brave (Web)" }),
+      ).toHaveAttribute("aria-pressed", "true"),
+    );
+    const yahooButton = within(enginesGroup).getByRole("button", {
+      name: "Yahoo",
+    });
+    expect(yahooButton).not.toBeDisabled();
+    fireEvent.click(yahooButton);
+    await waitFor(() =>
+      expect(yahooButton).toHaveAttribute("aria-pressed", "true"),
+    );
+
+    // Only the two local search control groups are rendered (no results-per-search
+    // selector, no provider-open card, no authorized-sites card).
+    expect(
+      within(section).queryByRole("group", { name: "Results per search" }),
+    ).toBeNull();
+    expect(
+      within(section).queryByText("Authorized signed-in sites"),
+    ).toBeNull();
+
+    // Toggle You.com free source off.
+    const freeGroup = within(section).getByRole("group", {
+      name: "Parallel built-in free sources",
+    });
+    fireEvent.click(within(freeGroup).getByRole("button", { name: "You.com" }));
+    await waitFor(() =>
+      expect(
+        within(freeGroup).getByRole("button", { name: "You.com" }),
+      ).toHaveAttribute("aria-pressed", "false"),
+    );
+    expect(runtime.seed.webSearch.local_search).toMatchObject({
+      enabled: true,
+      free_sources: ["duckduckgo"],
+      limit: 10,
+      sources: ["google", "bing", "baidu", "brave_web", "yahoo"],
+    });
   });
 });
 
@@ -386,9 +421,9 @@ function card(region: HTMLElement, name: string) {
   return within(region).getByRole("button", { name }).closest("article")!;
 }
 
-function renderPage(runtime: TestTeamHubRuntime) {
+function renderPage(runtime: TestTeamHubRuntime, initialEntry = "/apps") {
   return render(
-    <MemoryRouter initialEntries={["/apps"]}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider
         client={
           new QueryClient({ defaultOptions: { queries: { retry: false } } })

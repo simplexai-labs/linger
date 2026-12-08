@@ -498,7 +498,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Web search: `internal/websearch` runs Agent searches and page reads through
   Tavily, Brave, Firecrawl and Exa with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
-  call) and settings (`default_backend`, `allow_provider_open` default false) in
+  call) and settings (`default_backend`, `allow_provider_open` default true) in
   `web_search_settings`. Retired backends (`duckduckgo`, `you`) are removed from
   active lists and answer `400 invalid_input` with `details.next`; persisted
   retired defaults are treated as unset and cleaned up by migration `00919`.

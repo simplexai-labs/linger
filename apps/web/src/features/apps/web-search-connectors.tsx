@@ -1,11 +1,10 @@
-import { Globe02Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
 import {
   type UseQueryResult,
   useMutation,
-  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -13,10 +12,13 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
+  TeamHubUpdateWebLocalSearchConfigRequest,
+  TeamHubWebFreeSearchSource,
+  TeamHubWebLocalSearchConfig,
+  TeamHubWebLocalSearchEngine,
   TeamHubWebSearchBackend,
   TeamHubWebSearchBackendList,
   TeamHubWebSearchKeyBackend,
-  TeamHubWebSiteAuthorization,
 } from "@/features/teamhub/teamhub-types";
 import {
   isWebSearchKeyBackend,
@@ -28,11 +30,11 @@ import { WebSearchKeysUnavailable } from "@/features/web-search/web-search-keys-
 import { webSearchBackendLogo } from "@/features/web-search/web-search-logos";
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale, type Translation } from "@/i18n/language";
+import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { formatUpdatedAt } from "@/lib/date-format";
 import { cn } from "@/lib/cn";
 import {
-  webSearchBackendDescription,
   webSearchBackendFreeTier,
   webSearchBackendFreeUse,
 } from "@/features/web-search/web-search-backend-text";
@@ -51,12 +53,14 @@ export function WebSearchSection({
   className,
   heading,
   list,
+  tenantId,
 }: {
   /** The backends to show, narrowed by Connected only. */
   backends: readonly ShownWebSearchBackend[];
   className?: string;
   heading: boolean;
   list: UseQueryResult<TeamHubWebSearchBackendList>;
+  tenantId?: string;
 }) {
   const t = useT();
   const [openID, setOpenID] = useState<string | null>(null);
@@ -108,10 +112,10 @@ export function WebSearchSection({
               {t(m.noConnectedApps)}
             </p>
           )}
-          <ProviderOpenSetting
-            enabled={list.data.allow_provider_open === true}
+          <LocalSearchSettingsSection
+            config={list.data.local_search}
+            tenantId={tenantId}
           />
-          <AuthorizedSitesSection />
         </>
       )}
       {opened && list.data ? (
@@ -142,7 +146,6 @@ function WebSearchBackendCard({
   const translation = useTranslation();
   const { t } = translation;
   const state = connectionState(backend, translation);
-  const line = state?.label ?? webSearchBackendDescription(backend, t);
   const canConnect =
     isWebSearchKeyBackend(backend) &&
     (backend.key_state === "none" || state?.tone === "danger");
@@ -166,8 +169,8 @@ function WebSearchBackendCard({
               </span>
             ) : null}
           </span>
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {state ? (
+          {state ? (
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span
                 aria-hidden
                 className={cn(
@@ -179,11 +182,11 @@ function WebSearchBackendCard({
                       : "bg-[var(--app-status-success-text)]",
                 )}
               />
-            ) : null}
-            <span className="truncate" title={line}>
-              {line}
+              <span className="truncate" title={state.label}>
+                {state.label}
+              </span>
             </span>
-          </span>
+          ) : null}
         </span>
       </button>
       {canConnect ? (
@@ -363,151 +366,218 @@ function DefaultSection({
   );
 }
 
-function ProviderOpenSetting({ enabled }: { enabled: boolean }) {
+const LOCAL_ENGINE_LABELS: Record<TeamHubWebLocalSearchEngine, Message> = {
+  google: m.localSearchEngineGoogle,
+  bing: m.localSearchEngineBing,
+  baidu: m.localSearchEngineBaidu,
+  brave_web: m.localSearchEngineBraveWeb,
+  sogou: m.localSearchEngineSogou,
+  yahoo: m.localSearchEngineYahoo,
+  yandex: m.localSearchEngineYandex,
+};
+
+const FREE_SOURCE_LABELS: Record<TeamHubWebFreeSearchSource, Message> = {
+  duckduckgo: m.localSearchFreeDuckDuckGo,
+  you: m.localSearchFreeYou,
+};
+
+const DEFAULT_LOCAL_SEARCH_CONFIG: TeamHubWebLocalSearchConfig = {
+  enabled: true,
+  sources: ["google", "bing", "baidu"],
+  free_sources: ["duckduckgo", "you"],
+  limit: 10,
+  available_engines: [
+    "google",
+    "bing",
+    "baidu",
+    "brave_web",
+    "sogou",
+    "yahoo",
+    "yandex",
+  ],
+  available_free_sources: ["duckduckgo", "you"],
+  max_engines: 7,
+};
+
+function LocalSearchSettingsSection({
+  config,
+  tenantId,
+}: {
+  config?: TeamHubWebLocalSearchConfig;
+  tenantId?: string;
+}) {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const toggle = useMutation({
-    mutationFn: (allowProviderOpen: boolean) =>
+  const [expanded, setExpanded] = useState(false);
+  const mutationSeqRef = useRef(0);
+  const current = config ?? DEFAULT_LOCAL_SEARCH_CONFIG;
+
+  const update = useMutation({
+    mutationFn: (body: TeamHubUpdateWebLocalSearchConfigRequest) =>
       teamHubData(
-        client.api.PUT("/v0/web-search/settings", {
-          body: { allow_provider_open: allowProviderOpen },
+        client.api.PUT("/v0/web-search/local-search", {
+          body,
+          ...(tenantId ? { params: { query: { tenant_id: tenantId } } } : {}),
         }),
       ),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: webSearchQueryKey }),
+    onMutate: async (body) => {
+      const seq = ++mutationSeqRef.current;
+      await queryClient.cancelQueries({ queryKey: webSearchQueryKey });
+      const previous = queryClient.getQueriesData<TeamHubWebSearchBackendList>({
+        queryKey: webSearchQueryKey,
+      });
+      queryClient.setQueriesData<TeamHubWebSearchBackendList>(
+        { queryKey: webSearchQueryKey },
+        (old) => {
+          if (!old) return old;
+          const base = old.local_search ?? DEFAULT_LOCAL_SEARCH_CONFIG;
+          return {
+            ...old,
+            local_search: {
+              ...base,
+              ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+              ...(body.sources !== undefined ? { sources: body.sources } : {}),
+              ...(body.free_sources !== undefined
+                ? { free_sources: body.free_sources }
+                : {}),
+              ...(body.limit !== undefined ? { limit: body.limit } : {}),
+            },
+          };
+        },
+      );
+      return { previous, seq };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (!ctx || ctx.seq !== mutationSeqRef.current) return;
+      for (const [key, data] of ctx.previous) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+    onSuccess: (updated, _vars, ctx) => {
+      if (!ctx || ctx.seq !== mutationSeqRef.current) return;
+      queryClient.setQueriesData<TeamHubWebSearchBackendList>(
+        { queryKey: webSearchQueryKey },
+        (old) => (old ? { ...old, local_search: updated } : old),
+      );
+    },
   });
+
+  function toggleEngine(engine: TeamHubWebLocalSearchEngine) {
+    const selected = current.sources.includes(engine);
+    if (selected) {
+      if (current.sources.length <= 1) return;
+      update.mutate({
+        enabled: true,
+        sources: current.sources.filter((item) => item !== engine),
+      });
+      return;
+    }
+    update.mutate({ enabled: true, sources: [...current.sources, engine] });
+  }
+
+  function toggleFreeSource(source: TeamHubWebFreeSearchSource) {
+    const selected = current.free_sources.includes(source);
+    const next = selected
+      ? current.free_sources.filter((item) => item !== source)
+      : [...current.free_sources, source];
+    update.mutate({ enabled: true, free_sources: next });
+  }
+
   return (
-    <div className="mt-4 flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">
-            {t(m.allowProviderOpenLabel)}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(m.allowProviderOpenDescription)}
-          </p>
-        </div>
-        <button
-          aria-checked={enabled}
-          aria-label={t(m.allowProviderOpenLabel)}
+    <div className="mt-4 flex flex-col rounded-xl border border-border/70 bg-muted/20">
+      <button
+        aria-expanded={expanded}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => setExpanded((open) => !open)}
+        type="button"
+      >
+        <span className="text-sm font-medium text-foreground">
+          {t(m.localSearchHeading)}
+        </span>
+        <Icon
+          aria-hidden="true"
           className={cn(
-            "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-            enabled ? "bg-foreground" : "bg-muted-foreground/30",
+            "shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+            expanded && "rotate-90",
           )}
-          disabled={toggle.isPending}
-          onClick={() => toggle.mutate(!enabled)}
-          role="switch"
-          type="button"
-        >
-          <span
-            aria-hidden
-            className={cn(
-              "inline-block size-4 rounded-full bg-background shadow-sm transition-transform duration-150",
-              enabled ? "translate-x-4.5" : "translate-x-0.5",
-            )}
-          />
-        </button>
-      </div>
-      {toggle.error ? (
-        <p className="text-xs text-app-danger" role="alert">
-          {toggle.error.message}
-        </p>
-      ) : null}
-    </div>
-  );
-}
+          icon={ArrowRight01Icon}
+          size={16}
+        />
+      </button>
 
-const webSiteAuthorizationsQueryKey = [
-  "teamhub",
-  "web-site-authorizations",
-] as const;
-
-function AuthorizedSitesSection() {
-  const t = useT();
-  const { client } = useTeamHubRuntime();
-  const queryClient = useQueryClient();
-  const query = useQuery({
-    queryFn: () =>
-      teamHubData(client.api.GET("/v0/web-search/site-authorizations")),
-    queryKey: webSiteAuthorizationsQueryKey,
-  });
-  const revoke = useMutation({
-    mutationFn: (grantId: string) =>
-      teamHubDone(
-        client.api.DELETE("/v0/web-search/site-authorizations/{grantId}", {
-          params: { path: { grantId } },
-        }),
-      ),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: webSiteAuthorizationsQueryKey,
-      }),
-  });
-  const items: readonly TeamHubWebSiteAuthorization[] = query.data?.items ?? [];
-
-  return (
-    <div className="mt-3 flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
-      <div>
-        <p className="text-sm font-medium text-foreground">
-          {t(m.authorizedSitesHeading)}
-        </p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {t(m.authorizedSitesDescription)}
-        </p>
-      </div>
-      {query.isPending ? null : query.error ? (
-        <p className="text-xs text-app-danger" role="alert">
-          {query.error.message}
-        </p>
-      ) : items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {t(m.authorizedSitesEmpty)}
-        </p>
-      ) : (
-        <ul className="divide-y divide-border/50">
-          {items.map((grant) => {
-            const agentLabel = grant.agent_display_name || grant.agent_actor_id;
-            return (
-              <li
-                className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0"
-                key={grant.id}
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {grant.site_domain}
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {agentLabel} ·{" "}
-                    {t(
-                      grant.scope === "always"
-                        ? m.authorizedSiteScopeAlways
-                        : m.authorizedSiteScopeOnce,
+      {expanded ? (
+        <div className="flex flex-col gap-3 border-t border-border/50 px-4 pt-3 pb-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">
+              {t(m.localSearchEnginesLabel)}
+            </p>
+            <div
+              aria-label={t(m.localSearchEnginesLabel)}
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+            >
+              {current.available_engines.map((engine) => {
+                const selected = current.sources.includes(engine);
+                const atMin = selected && current.sources.length <= 1;
+                return (
+                  <button
+                    aria-pressed={selected}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45",
+                      selected
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground",
                     )}
-                  </p>
-                </div>
-                <Button
-                  aria-label={t(m.revokeSiteAuthorizationFor, {
-                    agent: agentLabel,
-                    site: grant.site_domain,
-                  })}
-                  data-voice-risk="confirm"
-                  disabled={revoke.isPending}
-                  onClick={() => revoke.mutate(grant.id)}
-                  size="compact"
-                  tone="subtle"
-                >
-                  {t(m.revokeSiteAuthorization)}
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {revoke.error ? (
-        <p className="text-xs text-app-danger" role="alert">
-          {revoke.error.message}
-        </p>
+                    disabled={atMin}
+                    key={engine}
+                    onClick={() => toggleEngine(engine)}
+                    type="button"
+                  >
+                    {t(LOCAL_ENGINE_LABELS[engine])}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">
+              {t(m.localSearchFreeSourcesLabel)}
+            </p>
+            <div
+              aria-label={t(m.localSearchFreeSourcesLabel)}
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+            >
+              {current.available_free_sources.map((source) => {
+                const selected = current.free_sources.includes(source);
+                return (
+                  <button
+                    aria-pressed={selected}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      selected
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                    )}
+                    key={source}
+                    onClick={() => toggleFreeSource(source)}
+                    type="button"
+                  >
+                    {t(FREE_SOURCE_LABELS[source])}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {update.error ? (
+            <p className="text-xs text-app-danger" role="alert">
+              {update.error.message}
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

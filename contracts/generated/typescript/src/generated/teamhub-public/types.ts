@@ -3044,6 +3044,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/web-search/local-search": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Update the signed-in Human's local and built-in free search preferences.
+     * @description Saves the Human's enabled flag, selected local browser engines (1-4), parallel built-in free sources (DuckDuckGo, You.com), and default result limit (1-20) scoped to the Human in the specified tenant.
+     */
+    put: operations["updateWebLocalSearchConfig"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/web-search/site-authorizations": {
     parameters: {
       query?: never;
@@ -7148,12 +7168,38 @@ export interface components {
       site_domain: string;
       page_count: number;
     };
+    /** @description Lightweight non-waking Room notice posted after local/free search fallback succeeds (throttled to at most once per 24 hours per Human). */
+    WebSearchTipNotice: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: "web_search_tip";
+      /** @enum {string} */
+      reason: "setup_tip" | "quota_tip";
+      backend?: string;
+      engines_used?: string[];
+    };
+    /** @description Lightweight non-waking Room notice confirming that the Agent updated the Human's local search configuration on their behalf. */
+    WebLocalSearchUpdatedNotice: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: "web_local_search_updated";
+      enabled: boolean;
+      sources: string[];
+      free_sources: string[];
+      limit: number;
+    };
     /** @description Structured Room notice. Actor display names are snapshots taken when the notice was written; raw_message carries the same line as plain text. */
     MessageNotice:
       | components["schemas"]["AgentCreatedNotice"]
       | components["schemas"]["MemberAddedNotice"]
       | components["schemas"]["AgentProfileChangedNotice"]
-      | components["schemas"]["WebSiteAccessNotice"];
+      | components["schemas"]["WebSiteAccessNotice"]
+      | components["schemas"]["WebSearchTipNotice"]
+      | components["schemas"]["WebLocalSearchUpdatedNotice"];
     MessageThreadSummary: {
       room_id: components["schemas"]["Id"];
       /** Format: int64 */
@@ -8959,6 +9005,39 @@ export interface components {
       | "you"
       | "duckduckgo";
     /**
+     * @description Local anonymous headless browser search engine identifier.
+     * @enum {string}
+     */
+    WebLocalSearchEngine:
+      | "google"
+      | "bing"
+      | "baidu"
+      | "brave_web"
+      | "sogou"
+      | "yahoo"
+      | "yandex";
+    /**
+     * @description Built-in keyless free search source run locally in parallel.
+     * @enum {string}
+     */
+    WebFreeSearchSource: "duckduckgo" | "you";
+    WebLocalSearchConfig: {
+      /** @description Whether local and built-in free search fallback is enabled for this Human. */
+      enabled: boolean;
+      /** @description Selected local browser engines (at least 1). */
+      sources: components["schemas"]["WebLocalSearchEngine"][];
+      /** @description Built-in keyless free sources run concurrently with local browser engines. */
+      free_sources: components["schemas"]["WebFreeSearchSource"][];
+      /** @description Default total merged results returned per search (1-20). */
+      limit: number;
+      /** @description All local browser search engines supported by the product. */
+      available_engines: components["schemas"]["WebLocalSearchEngine"][];
+      /** @description All built-in keyless parallel free search sources supported by the product. */
+      available_free_sources: components["schemas"]["WebFreeSearchSource"][];
+      /** @description Maximum number of local browser engines allowed at once. */
+      max_engines: number;
+    };
+    /**
      * @description A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
@@ -9043,8 +9122,9 @@ export interface components {
       default_open: "direct";
       /** @description False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with. */
       can_save_keys: boolean;
-      /** @description When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to false. */
+      /** @description When true, public web pages that cannot be read locally may be sent to a connected provider extractor (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Defaults to true. */
       allow_provider_open?: boolean;
+      local_search?: components["schemas"]["WebLocalSearchConfig"];
       backends: components["schemas"]["WebSearchBackend"][];
     };
     SaveWebSearchKeyRequest: {
@@ -9065,6 +9145,12 @@ export interface components {
     };
     WebSearchSettings: {
       allow_provider_open: boolean;
+    };
+    UpdateWebLocalSearchConfigRequest: {
+      enabled?: boolean;
+      sources?: components["schemas"]["WebLocalSearchEngine"][];
+      free_sources?: components["schemas"]["WebFreeSearchSource"][];
+      limit?: number;
     };
     /**
      * @description once grants signed-in local browser reads for 1 hour; always grants persistent access until revoked by the Human.
@@ -15091,6 +15177,8 @@ export interface operations {
       query?: {
         /** @description Read each backend's live quota from its provider. */
         include_quota?: boolean;
+        /** @description Optional tenant ID used to resolve the Human's per-tenant local search preferences. */
+        tenant_id?: components["schemas"]["Id"];
       };
       header?: never;
       path?: never;
@@ -15231,6 +15319,35 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["WebSearchSettings"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  updateWebLocalSearchConfig: {
+    parameters: {
+      query?: {
+        /** @description Optional tenant ID scoping the Human's preference row. */
+        tenant_id?: components["schemas"]["Id"];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateWebLocalSearchConfigRequest"];
+      };
+    };
+    responses: {
+      /** @description The updated local search preferences. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebLocalSearchConfig"];
         };
       };
       400: components["responses"]["BadRequest"];
