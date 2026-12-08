@@ -284,15 +284,23 @@ describe("canary-r2-publish", () => {
         if (args[0] === "s3api" && args[1] === "list-objects-v2") {
           return { status: 0, stdout: JSON.stringify({ Contents: [] }) };
         }
+        if (
+          args[0] === "s3" &&
+          args[1] === "cp" &&
+          args[3] === "-" &&
+          args[2]?.endsWith("/latest/download/manifest.json")
+        ) {
+          return { status: 1, stderr: "Not Found (404)" };
+        }
         return { status: 0 };
       },
     });
-    expect(invoked).toHaveLength(plan.length + 1);
+    expect(invoked).toHaveLength(plan.length + 2);
     expect(invoked[0]?.args).toContain("--no-paginate");
     expect(invoked[0]?.args).toContain("--output");
-    expect(invoked[1]?.env.AWS_PAGER).toBe("");
-    expect(invoked[1]?.env.AWS_DEFAULT_REGION).toBe("auto");
-    expect(invoked[1]?.env.AWS_REQUEST_CHECKSUM_CALCULATION).toBe(
+    expect(invoked[2]?.env.AWS_PAGER).toBe("");
+    expect(invoked[2]?.env.AWS_DEFAULT_REGION).toBe("auto");
+    expect(invoked[2]?.env.AWS_REQUEST_CHECKSUM_CALCULATION).toBe(
       "when_required",
     );
 
@@ -317,10 +325,18 @@ describe("canary-r2-publish", () => {
             }),
           };
         }
+        if (
+          args[0] === "s3" &&
+          args[1] === "cp" &&
+          args[3] === "-" &&
+          args[2]?.endsWith("/latest/download/manifest.json")
+        ) {
+          return { status: 1, stderr: "Not Found (404)" };
+        }
         return { status: 0 };
       },
     });
-    expect(partialRetryInvoked).toHaveLength(plan.length + 1);
+    expect(partialRetryInvoked).toHaveLength(plan.length + 2);
 
     // Committed R2 version prefix (manifest.json present) with differing SHA256SUMS.txt MUST fail closed.
     expect(() =>
@@ -348,15 +364,82 @@ describe("canary-r2-publish", () => {
       }),
     ).toThrow(/Refusing to overwrite immutable Canary version/);
 
-    // Exact-digest retry (matching SHA256SUMS.txt) is allowed to resume pointers.
-    const localSums = readFileSync(
-      path.join(stageDir, "download", `desktop-v${version}`, "SHA256SUMS.txt"),
+    // Exact-digest retry across fresh write-changelog + checksums + stage runs
+    // (using persisted --published-at and leading-dash `--notes "- ..."`) succeeds,
+    // while live downgrade attempts fail closed.
+    const retryVersion = "0.2.4-canary.3";
+    const fixedPublishedAt = "2026-12-08T14:00:00Z";
+    const baseRetryAssets = createAssetsFixture(retryVersion);
+    const baseSums = readFileSync(
+      path.join(baseRetryAssets, "SHA256SUMS.txt"),
       "utf8",
     );
+    const buildRetryStage = async () => {
+      const retryAssets = folder();
+      for (const name of [
+        `Linger-Canary-${retryVersion}-macos-arm64.dmg`,
+        `Linger-Canary-${retryVersion}-macos-arm64.app.tar.gz`,
+        `Linger-Canary-${retryVersion}-windows-x64-setup.exe`,
+        `Linger-Canary-${retryVersion}-windows-x64-portable.zip`,
+        `Linger-Canary-${retryVersion}-linux-x64.tar.gz`,
+        "manifest.json",
+        "manifest.json.sig",
+      ]) {
+        copyFileSync(
+          path.join(baseRetryAssets, name),
+          path.join(retryAssets, name),
+        );
+      }
+      await runCli([
+        "write-changelog",
+        `--version=${retryVersion}`,
+        `--published-at=${fixedPublishedAt}`,
+        `--out=${path.join(retryAssets, "changelog.json")}`,
+        "--commit=12345678abcdef00",
+        "--notes",
+        "- retry determinism check",
+      ]);
+      const clSha = createHash("sha256")
+        .update(readFileSync(path.join(retryAssets, "changelog.json")))
+        .digest("hex");
+      writeFileSync(
+        path.join(retryAssets, "SHA256SUMS.txt"),
+        `${baseSums}${clSha}  changelog.json\n`,
+      );
+      const retryStage = path.join(folder(), "retry-stage");
+      await runCli([
+        "stage",
+        `--assets=${retryAssets}`,
+        `--version=${retryVersion}`,
+        `--published-at=${fixedPublishedAt}`,
+        `--out=${retryStage}`,
+        "--commit=12345678abcdef00",
+        "--notes",
+        "- retry determinism check",
+      ]);
+      return retryStage;
+    };
+    const firstRetryStage = await buildRetryStage();
+    const committedSums = readFileSync(
+      path.join(
+        firstRetryStage,
+        "download",
+        `desktop-v${retryVersion}`,
+        "SHA256SUMS.txt",
+      ),
+      "utf8",
+    );
+    const secondRetryStage = await buildRetryStage();
+    const retryPlan = buildR2UploadPlan({
+      stageDir: secondRetryStage,
+      version: retryVersion,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+    });
     const retryInvoked: string[][] = [];
     uploadCanaryR2Stage({
-      stageDir,
-      version,
+      stageDir: secondRetryStage,
+      version: retryVersion,
       bucket: "linger-canary",
       endpoint: "https://account.r2.cloudflarestorage.com",
       exec: (_cmd, args) => {
@@ -365,17 +448,63 @@ describe("canary-r2-publish", () => {
           return {
             status: 0,
             stdout: JSON.stringify({
-              Contents: [{ Key: `download/desktop-v${version}/manifest.json` }],
+              Contents: [
+                { Key: `download/desktop-v${retryVersion}/manifest.json` },
+              ],
             }),
           };
         }
         if (args[0] === "s3" && args[1] === "cp" && args[3] === "-") {
-          return { status: 0, stdout: localSums };
+          if (args[2]?.endsWith("/SHA256SUMS.txt")) {
+            return { status: 0, stdout: committedSums };
+          }
+          if (args[2]?.endsWith("/latest/download/manifest.json")) {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ version: retryVersion }),
+            };
+          }
         }
         return { status: 0 };
       },
     });
-    expect(retryInvoked).toHaveLength(plan.length + 2);
+    expect(retryInvoked).toHaveLength(retryPlan.length + 3);
+
+    // Re-running an older job (`0.2.4-canary.3`) after `0.2.4-canary.4` went live
+    // must refuse to downgrade at both stage and upload write boundaries.
+    await expect(
+      stageCanaryR2Release({
+        assetsDir: createAssetsFixture("0.2.4-canary.3"),
+        version: "0.2.4-canary.3",
+        outDir: path.join(folder(), "downgrade-stage"),
+        previousLatestVersion: "0.2.4-canary.4",
+      }),
+    ).rejects.toThrow(/Refusing to stage older Canary version/);
+
+    expect(() =>
+      uploadCanaryR2Stage({
+        stageDir: secondRetryStage,
+        version: retryVersion,
+        bucket: "linger-canary",
+        endpoint: "https://account.r2.cloudflarestorage.com",
+        exec: (_cmd, args) => {
+          if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+            return { status: 0, stdout: JSON.stringify({ Contents: [] }) };
+          }
+          if (
+            args[0] === "s3" &&
+            args[1] === "cp" &&
+            args[2]?.endsWith("/latest/download/manifest.json")
+          ) {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ version: "0.2.4-canary.4" }),
+            };
+          }
+          return { status: 0 };
+        },
+      }),
+    ).toThrow(/Refusing to downgrade live Canary release 0\.2\.4-canary\.4/);
   });
 
   it("fails closed when fetching published releases.json fails or a version already exists", async () => {
@@ -503,17 +632,26 @@ describe("canary-r2-publish", () => {
       expectedPublicPem,
     );
 
-    const fakeManifest = path.join(folder(), "update-manifest.ts");
+    const fakeDesktop = folder();
+    mkdirSync(path.join(fakeDesktop, "src/main"), { recursive: true });
     writeFileSync(
-      fakeManifest,
+      path.join(fakeDesktop, "src/main/update-manifest.ts"),
       `export const UPDATE_PUBLIC_KEY = \`${expectedPublicPem}\`;\n`,
     );
     expect(() =>
       deriveCanaryPublicKey({
         privateKeyPem: privatePem,
-        updateManifestPath: fakeManifest,
+        desktopDir: fakeDesktop,
       }),
     ).toThrow(/cannot match the stable UPDATE_PUBLIC_KEY/);
+
+    // Fails closed if update-manifest.ts or UPDATE_PUBLIC_KEY cannot be read.
+    expect(() =>
+      deriveCanaryPublicKey({
+        privateKeyPem: privatePem,
+        desktopDir: folder(),
+      }),
+    ).toThrow();
   });
 
   it("enforces migration history against base and previous Canary commits", () => {
@@ -585,7 +723,7 @@ describe("canary-r2-publish", () => {
         candidateRef: "HEAD",
         previousRef: prevCanarySha,
       }),
-    ).toThrow(/missing previously published Canary migration .*00901_exp\.sql/);
+    ).toThrow(/missing target migration: .*00901_exp\.sql/);
     const resetToMainAllowed = checkCanaryMigrations({
       repoDir: repo,
       baseRef: mainSha,
@@ -612,7 +750,7 @@ describe("canary-r2-publish", () => {
         candidateRef: "HEAD",
         previousRef: prevCanarySha,
       }),
-    ).toThrow(/missing previously published Canary migration .*00901_exp\.sql/);
+    ).toThrow(/missing target migration: .*00901_exp\.sql/);
 
     // 4. Unreachable previousRef (e.g. force-pushed away) must fail closed
     // unless allowPreviousReset=true.

@@ -19,29 +19,22 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { readStableUpdatePublicKey } from "../../apps/desktop/scripts/flavor.mjs";
 import { buildChangelogFeed, compareSemver } from "./changelog.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
-const defaultUpdateManifestPath = path.join(
-  repoRoot,
-  "apps/desktop/src/main/update-manifest.ts",
-);
+const defaultDesktopDir = path.join(repoRoot, "apps/desktop");
 const defaultChangelogSource = path.join(
   repoRoot,
   "docs/changelog/releases.json",
 );
 
 export const CANARY_VERSION_RE = /^\d+\.\d+\.\d+-canary\.(?:0|[1-9]\d*)$/;
-const PUBLIC_KEY_PEM_RE =
-  /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/;
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const DOWNLOAD_VERSION_PREFIX_RE =
   /^download\/desktop-v(\d+\.\d+\.\d+-canary\.(?:0|[1-9]\d*))\/$/;
 const DEFAULT_R2_KEEP_VERSIONS = 4;
-const MIGRATION_DIR = "apps/teamhub/migrations";
-const MIGRATION_BASELINE_FILE = `${MIGRATION_DIR}/00852_baseline.sql`;
-const MIGRATION_RETIRED_MAX = 852;
 
 const REQUIRED_INSTALLER_SUFFIXES = [
   "macos-arm64.dmg",
@@ -95,9 +88,23 @@ export function parseSha256Sums(content) {
   return entries;
 }
 
+function normalizePublishedAt(publishedAt) {
+  if (publishedAt === undefined || publishedAt === "") {
+    return new Date().toISOString();
+  }
+  const trimmed = String(publishedAt).trim();
+  const epochMs = Date.parse(trimmed);
+  if (!trimmed || !Number.isFinite(epochMs)) {
+    throw new Error(
+      `Invalid ISO-8601 publishedAt timestamp: "${String(publishedAt)}"`,
+    );
+  }
+  return new Date(epochMs).toISOString();
+}
+
 export function deriveCanaryPublicKey({
   privateKeyPem,
-  updateManifestPath = defaultUpdateManifestPath,
+  desktopDir = defaultDesktopDir,
 }) {
   if (!privateKeyPem?.trim()) {
     throw new Error("Canary update private key PEM is required");
@@ -112,33 +119,24 @@ export function deriveCanaryPublicKey({
     .export({ type: "spki", format: "pem" })
     .toString()
     .trim();
-  if (existsSync(updateManifestPath)) {
-    const match = PUBLIC_KEY_PEM_RE.exec(
-      readFileSync(updateManifestPath, "utf8"),
+  const stablePem = readStableUpdatePublicKey(desktopDir);
+  if (derivedPem === stablePem) {
+    throw new Error(
+      "Canary update signing key cannot match the stable UPDATE_PUBLIC_KEY",
     );
-    if (match) {
-      const stablePem = createPublicKey(match[0])
-        .export({ type: "spki", format: "pem" })
-        .toString()
-        .trim();
-      if (derivedPem === stablePem) {
-        throw new Error(
-          "Canary update signing key cannot match the stable UPDATE_PUBLIC_KEY",
-        );
-      }
-    }
   }
   return derivedPem;
 }
 
 export function buildCanaryChangelog({
   version,
-  publishedAt = new Date().toISOString(),
+  publishedAt,
   commit = "",
   notes = "",
   commits = [],
   baseChangelogPath = defaultChangelogSource,
 }) {
+  const resolvedPublishedAt = normalizePublishedAt(publishedAt);
   if (!CANARY_VERSION_RE.test(version)) {
     throw new Error(
       `Canary version must match X.Y.Z-canary.<N> (got "${version}")`,
@@ -181,11 +179,11 @@ export function buildCanaryChangelog({
   }
   return {
     schema: 1,
-    generatedAt: publishedAt,
+    generatedAt: resolvedPublishedAt,
     releases: [
       {
         version,
-        publishedAt: publishedAt.slice(0, 10),
+        publishedAt: resolvedPublishedAt.slice(0, 10),
         en: localeBlock,
         zh: localeBlock,
       },
@@ -346,12 +344,23 @@ export async function stageCanaryR2Release({
   baseChangelogPath = defaultChangelogSource,
   feedUrl = "https://canary.heylinger.com",
   artifactPrefix = "Linger-Canary",
-  publishedAt = new Date().toISOString(),
+  publishedAt,
   previousPublishedVersions = [],
+  previousLatestVersion = null,
 }) {
+  const resolvedPublishedAt = normalizePublishedAt(publishedAt);
   if (!CANARY_VERSION_RE.test(version)) {
     throw new Error(
       `Canary version must match X.Y.Z-canary.<N> (got "${version}")`,
+    );
+  }
+  if (
+    previousLatestVersion &&
+    CANARY_VERSION_RE.test(previousLatestVersion) &&
+    compareSemver(version, previousLatestVersion) < 0
+  ) {
+    throw new Error(
+      `Refusing to stage older Canary version ${version} behind published ${previousLatestVersion}.`,
     );
   }
   const sumsPath = path.join(assetsDir, "SHA256SUMS.txt");
@@ -421,7 +430,7 @@ export async function stageCanaryR2Release({
     : `${JSON.stringify(
         buildCanaryChangelog({
           version,
-          publishedAt,
+          publishedAt: resolvedPublishedAt,
           commit,
           notes,
           commits,
@@ -484,7 +493,7 @@ export async function stageCanaryR2Release({
     flavor: "canary",
     version,
     publishedVersions,
-    publishedAt,
+    publishedAt: resolvedPublishedAt,
     commit,
     branch,
     notes: notes.trim(),
@@ -956,7 +965,13 @@ export function listR2CanaryVersions({
   return Array.from(new Set(versions));
 }
 
-function fetchLiveR2LatestVersion({ bucket, endpoint, exec, env }) {
+function fetchLiveR2LatestVersion({
+  bucket,
+  endpoint,
+  exec,
+  env,
+  action = "pruning",
+}) {
   const res = exec(
     "aws",
     [
@@ -974,15 +989,28 @@ function fetchLiveR2LatestVersion({ bucket, endpoint, exec, env }) {
     const stderr = `${res.stderr || ""}\n${res.stdout || ""}`;
     if (/404|NoSuchKey|does not exist/i.test(stderr)) return null;
     throw new Error(
-      `Failed to inspect live latest/download/manifest.json before pruning (exit ${res.status}): ${stderr.trim()}`,
+      `Failed to inspect live latest/download/manifest.json before ${action} (exit ${res.status}): ${stderr.trim()}`,
     );
   }
   const raw = (res.stdout || "").trim();
   if (!raw) return null;
-  const parsed = JSON.parse(raw);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON in live s3://${bucket}/latest/download/manifest.json`,
+      { cause: error },
+    );
+  }
   const version =
     typeof parsed?.version === "string" ? parsed.version.trim() : "";
-  return CANARY_VERSION_RE.test(version) ? version : null;
+  if (!CANARY_VERSION_RE.test(version)) {
+    throw new Error(
+      `Invalid Canary version "${version}" in live s3://${bucket}/latest/download/manifest.json`,
+    );
+  }
+  return version;
 }
 
 export function pruneOldCanaryR2Versions({
@@ -1043,7 +1071,7 @@ export function uploadCanaryR2Stage({
   const plan = buildR2UploadPlan({ stageDir, version, bucket, endpoint });
   const uploadEnv = r2AwsEnv(env);
   if (!dryRun) {
-    verifyR2VersionImmutability({
+    const immutability = verifyR2VersionImmutability({
       stageDir,
       version,
       bucket,
@@ -1051,6 +1079,26 @@ export function uploadCanaryR2Stage({
       exec,
       env: uploadEnv,
     });
+    const liveLatest = fetchLiveR2LatestVersion({
+      bucket,
+      endpoint,
+      exec,
+      env: uploadEnv,
+      action: "uploading",
+    });
+    if (liveLatest !== null) {
+      const cmp = compareSemver(version, liveLatest);
+      if (cmp < 0) {
+        throw new Error(
+          `Refusing to downgrade live Canary release ${liveLatest} to older version ${version}.`,
+        );
+      }
+      if (cmp === 0 && !immutability.identicalRetry) {
+        throw new Error(
+          `Canary version ${version} is already live on R2 without a matching committed SHA256SUMS.txt; refusing to overwrite.`,
+        );
+      }
+    }
   }
   for (const step of plan) {
     if (dryRun) {
@@ -1068,44 +1116,11 @@ export function uploadCanaryR2Stage({
   return plan;
 }
 
-function listTreeMigrationPaths({ repoDir, ref, exec }) {
-  const res = exec(
-    "git",
-    [
-      "-C",
-      repoDir,
-      "ls-tree",
-      "-r",
-      "-z",
-      "--name-only",
-      "--full-tree",
-      `${ref}^{tree}`,
-      "--",
-      MIGRATION_DIR,
-    ],
-    { encoding: "utf8" },
-  );
-  if (res.error || res.status !== 0) {
-    throw new Error(`Cannot list SQL migrations for ${ref}`);
-  }
-  return new Set(
-    res.stdout
-      .split("\0")
-      .filter(
-        (file) =>
-          file &&
-          path.posix.dirname(file) === MIGRATION_DIR &&
-          file.endsWith(".sql"),
-      ),
-  );
-}
-
 function verifyMigrationsAgainstRef({
   repoDir,
   priorRef,
   candidateRef,
   requireAllFiles,
-  label,
   exec,
 }) {
   const scriptPath = path.join(
@@ -1115,10 +1130,19 @@ function verifyMigrationsAgainstRef({
   if (!existsSync(scriptPath)) {
     throw new Error(`Missing migration history checker: ${scriptPath}`);
   }
-  const check = exec("bash", [scriptPath, priorRef, candidateRef], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
+  const check = exec(
+    "bash",
+    [
+      scriptPath,
+      ...(requireAllFiles ? ["--require-target-files"] : []),
+      priorRef,
+      candidateRef,
+    ],
+    {
+      cwd: repoDir,
+      encoding: "utf8",
+    },
+  );
   if (check.error) throw check.error;
   if (check.status !== 0) {
     const detail = [check.stderr, check.stdout]
@@ -1126,25 +1150,6 @@ function verifyMigrationsAgainstRef({
       .join("\n")
       .trim();
     return { ok: false, detail: detail || "non-zero exit" };
-  }
-  if (!requireAllFiles) return { ok: true, detail: "" };
-
-  const priorFiles = listTreeMigrationPaths({ repoDir, ref: priorRef, exec });
-  const candidateFiles = listTreeMigrationPaths({
-    repoDir,
-    ref: candidateRef,
-    exec,
-  });
-  const hasBaseline = candidateFiles.has(MIGRATION_BASELINE_FILE);
-  for (const filename of priorFiles) {
-    if (candidateFiles.has(filename)) continue;
-    const versionMatch = /^([0-9]+)_/.exec(path.posix.basename(filename));
-    const num = versionMatch ? Number.parseInt(versionMatch[1], 10) : Infinity;
-    if (hasBaseline && num <= MIGRATION_RETIRED_MAX) continue;
-    return {
-      ok: false,
-      detail: `missing ${label} migration ${filename} (was present in ${priorRef})`,
-    };
   }
   return { ok: true, detail: "" };
 }
@@ -1168,7 +1173,6 @@ export function checkCanaryMigrations({
     priorRef: trimmedBase,
     candidateRef: candidate,
     requireAllFiles: requireFullBase,
-    label: trimmedBase,
     exec,
   });
   if (!baseCheck.ok) {
@@ -1219,7 +1223,6 @@ export function checkCanaryMigrations({
     priorRef: trimmedPrev,
     candidateRef: candidate,
     requireAllFiles: true,
-    label: "previously published Canary",
     exec,
   });
   if (!prevCheck.ok) {
@@ -1257,8 +1260,22 @@ async function resolveNotesAndCommits(values) {
   return { notes, commits };
 }
 
+function normalizeCliArgs(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--notes" && i + 1 < args.length) {
+      out.push(`--notes=${args[i + 1]}`);
+      i += 1;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return out;
+}
+
 export async function runCli(argv) {
-  const [command, ...rest] = argv;
+  const [command, ...rawRest] = argv;
+  const rest = normalizeCliArgs(rawRest);
   if (command === "check-migrations") {
     const { values } = parseArgs({
       args: rest,
@@ -1321,6 +1338,7 @@ export async function runCli(argv) {
         version: { type: "string" },
         out: { type: "string" },
         commit: { type: "string", default: "" },
+        "published-at": { type: "string", default: "" },
         notes: { type: "string", default: "" },
         "notes-file": { type: "string" },
         "commits-file": { type: "string" },
@@ -1333,6 +1351,7 @@ export async function runCli(argv) {
     const { notes, commits } = await resolveNotesAndCommits(values);
     const changelog = buildCanaryChangelog({
       version: values.version,
+      publishedAt: values["published-at"] || undefined,
       commit: values.commit ?? "",
       notes,
       commits,
@@ -1353,6 +1372,7 @@ export async function runCli(argv) {
         out: { type: "string" },
         commit: { type: "string", default: "" },
         branch: { type: "string", default: "" },
+        "published-at": { type: "string", default: "" },
         notes: { type: "string", default: "" },
         "notes-file": { type: "string" },
         "commits-file": { type: "string" },
@@ -1365,13 +1385,14 @@ export async function runCli(argv) {
     if (!values.assets || !values.version || !values.out) {
       throw new Error("stage requires --assets, --version, and --out");
     }
-    const previousPublishedVersions = values["previous-releases-from-feed"]
-      ? ((
-          await fetchPublishedCanaryState({
-            feedUrl: values["previous-releases-from-feed"],
-          })
-        ).latest?.publishedVersions ?? [])
-      : [];
+    const publishedState = values["previous-releases-from-feed"]
+      ? await fetchPublishedCanaryState({
+          feedUrl: values["previous-releases-from-feed"],
+        })
+      : null;
+    const previousPublishedVersions =
+      publishedState?.latest?.publishedVersions ?? [];
+    const previousLatestVersion = publishedState?.latest?.version ?? null;
     const { notes, commits } = await resolveNotesAndCommits(values);
     const metadata = await stageCanaryR2Release({
       assetsDir: path.resolve(values.assets),
@@ -1379,12 +1400,14 @@ export async function runCli(argv) {
       outDir: path.resolve(values.out),
       commit: values.commit ?? "",
       branch: values.branch ?? "",
+      publishedAt: values["published-at"] || undefined,
       notes,
       commits,
       baseChangelogPath: values["base-changelog"] ?? defaultChangelogSource,
       feedUrl: values["feed-url"] ?? "https://canary.heylinger.com",
       artifactPrefix: values["artifact-prefix"] ?? "Linger-Canary",
       previousPublishedVersions,
+      previousLatestVersion,
     });
     const files = await readdir(
       path.join(

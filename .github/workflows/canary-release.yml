@@ -52,6 +52,7 @@ jobs:
     outputs:
       version: ${{ steps.validate.outputs.version }}
       publish: ${{ steps.validate.outputs.publish }}
+      published_at: ${{ steps.validate.outputs.published_at }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,6 +78,7 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >>"$GITHUB_OUTPUT"
+          echo "published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >>"$GITHUB_OUTPUT"
       - name: Guard SQL migration history and version immutability
         shell: bash
         env:
@@ -446,9 +448,10 @@ jobs:
           notes_file="$RUNNER_TEMP/canary-notes.txt"
           commits_file="$RUNNER_TEMP/recent-commits.txt"
           printf '%s' "$CANARY_NOTES" >"$notes_file"
-          git log -n 20 --pretty=format:'%h %s' >"$commits_file" || true
+          git log -n 20 --abbrev=8 --pretty=format:'%h %s' >"$commits_file" || true
           node scripts/ci/canary-r2-publish.mjs write-changelog \
             --version="${{ needs.prepare.outputs.version }}" \
+            --published-at="${{ needs.prepare.outputs.published_at }}" \
             --out="release/changelog.json" \
             --commit="$GITHUB_SHA" \
             --notes-file="$notes_file" \
@@ -470,6 +473,7 @@ jobs:
           node scripts/ci/canary-r2-publish.mjs stage \
             --assets="release" \
             --version="${{ needs.prepare.outputs.version }}" \
+            --published-at="${{ needs.prepare.outputs.published_at }}" \
             --out="$RUNNER_TEMP/r2-stage" \
             --commit="$GITHUB_SHA" \
             --branch="$GITHUB_REF_NAME" \
