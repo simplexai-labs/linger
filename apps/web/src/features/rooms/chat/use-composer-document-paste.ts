@@ -2,7 +2,10 @@ import type { ClipboardEvent } from "react";
 
 import { readDocumentClipboardLink } from "@/features/rooms/files/document-clipboard-link";
 import { translate } from "@/i18n/language";
-import type { ComposerTextInput } from "./composer-text-input";
+import {
+  composerReferenceReplacement,
+  type ComposerTextInput,
+} from "./composer-text-input";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
@@ -89,9 +92,17 @@ export function useComposerDocumentPaste({
     const prefix = before && !/\s$/.test(before) ? " " : "";
     const suffix = !after || !/^\s/.test(after) ? " " : "";
     const tokenStart = before.length + prefix.length;
-    const provisionalBody = `${before}${prefix}${provisionalToken}${suffix}${after}`;
-    pendingCaretRef.current =
-      tokenStart + provisionalToken.length + suffix.length;
+    const next = composerReferenceReplacement(
+      input,
+      bodyBeforePaste,
+      { start, end },
+      {
+        body: `${before}${prefix}${provisionalToken}${suffix}${after}`,
+        cursor: tokenStart + provisionalToken.length + suffix.length,
+      },
+      provisionalToken,
+    );
+    pendingCaretRef.current = next.cursor;
     setResolvedDocumentOptions((current) => [
       ...current.filter(
         (option) => option.documentId !== provisional.documentId,
@@ -104,7 +115,7 @@ export function useComposerDocumentPaste({
       ),
       { documentId: provisional.documentId, token: provisionalToken },
     ];
-    updateBody(provisionalBody, documentContexts, provisionalOptions);
+    updateBody(next.body, documentContexts, provisionalOptions);
     closePicker();
     resolvingDocumentLinksRef.current += 1;
     setResolvingDocumentLinks(resolvingDocumentLinksRef.current);
@@ -208,9 +219,17 @@ export function useComposerDocumentPaste({
     const after = body.slice(end);
     const prefix = before && !/\s$/.test(before) ? " " : "";
     const suffix = !after || !/^\s/.test(after) ? " " : "";
-    const nextBody = `${before}${prefix}${token}${suffix}${after}`;
-    pendingCaretRef.current =
-      before.length + prefix.length + token.length + suffix.length;
+    const next = composerReferenceReplacement(
+      input,
+      body,
+      { start, end },
+      {
+        body: `${before}${prefix}${token}${suffix}${after}`,
+        cursor: before.length + prefix.length + token.length + suffix.length,
+      },
+      token,
+    );
+    pendingCaretRef.current = next.cursor;
     selectedDocumentsRef.current = [
       ...selectedDocumentsRef.current.filter((item) => item.token !== token),
       {
@@ -218,7 +237,7 @@ export function useComposerDocumentPaste({
         token,
       },
     ];
-    updateBody(nextBody);
+    updateBody(next.body);
     closePicker();
   }
 

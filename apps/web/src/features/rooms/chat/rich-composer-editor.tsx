@@ -1,9 +1,14 @@
 import { baseKeymap, chainCommands } from "@tiptap/pm/commands";
 import { history, redo, undo } from "@tiptap/pm/history";
 import { keymap } from "@tiptap/pm/keymap";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+} from "@tiptap/pm/model";
 import { splitListItem } from "@tiptap/pm/schema-list";
 import {
+  AllSelection,
   EditorState,
   Plugin,
   Selection,
@@ -106,7 +111,15 @@ function editorState(doc: ProseMirrorNode, selection = Selection.atEnd(doc)) {
   });
 }
 
-type SerializeDraft = (doc: ProseMirrorNode) => string;
+type SerializeDraft = (doc: ProseMirrorNode, referenceToken?: string) => string;
+
+function draftMarker(source: string) {
+  let length = 1;
+  for (const [run] of source.matchAll(/\uE000+/g)) {
+    length = Math.max(length, run.length + 1);
+  }
+  return "\uE000".repeat(length);
+}
 
 function markdownOffset(
   doc: ProseMirrorNode,
@@ -114,15 +127,54 @@ function markdownOffset(
   markdown: string,
   serializeDraft: SerializeDraft,
 ) {
-  if (!doc.content.size || position >= Selection.atEnd(doc).head) {
-    return markdown.length;
+  const $position = doc.resolve(position);
+  if (!$position.parent.inlineContent) {
+    return Math.min(
+      markdown.length,
+      serializeDraft(doc.cut(0, position)).length,
+    );
   }
-  const prefix = serializeDraft(doc.cut(0, position));
-  // A cut closes any enclosing marks. Count only its shared source prefix.
+  // A probe inserted with the surrounding marks stays inside the syntax that
+  // encloses the caret, including closing table pipes and emphasis delimiters.
+  const marker = draftMarker(markdown);
+  const marked = doc.replace(
+    position,
+    position,
+    new Slice(
+      Fragment.from(doc.type.schema.text(marker, $position.marks())),
+      0,
+      0,
+    ),
+  );
+  const serialized = serializeDraft(marked);
+  const end = serialized.indexOf(marker);
   let offset = 0;
-  while (offset < prefix.length && prefix[offset] === markdown[offset])
-    offset++;
+  while (offset < end && serialized[offset] === markdown[offset]) offset++;
   return offset;
+}
+
+function positionInSource(
+  doc: ProseMirrorNode,
+  source: string,
+  offset: number,
+  marker: string,
+): number | undefined {
+  if (offset === 0) return Selection.atStart(doc).from;
+  if (offset === source.length) return Selection.atEnd(doc).to;
+  const marked = documentFromMarkdown(
+    source.slice(0, offset) + marker + source.slice(offset),
+  );
+  let position: number | undefined;
+  marked.descendants((node, start) => {
+    const index = node.text?.indexOf(marker) ?? -1;
+    if (index >= 0) position = start + index;
+  });
+  if (position === undefined) return undefined;
+  // If adding a probe to the raw source changes its Markdown structure, keep
+  // the native paste path rather than guessing which text to replace.
+  return marked.replace(position, position + marker.length, Slice.empty).eq(doc)
+    ? position
+    : undefined;
 }
 
 function positionAtOffset(
@@ -185,10 +237,17 @@ export function insertFormattedPaste(
   const slice = composerClipboardSlice(html, text, true);
   if (!slice?.size) return null;
   const doc = documentFromMarkdown(value);
-  const state = editorState(
-    doc,
-    sourceSelection(doc, from, to, serializeDraft(doc), serializeDraft),
-  );
+  let selection: Selection;
+  if (from === 0 && to === value.length) {
+    selection = new AllSelection(doc);
+  } else {
+    const marker = draftMarker(value);
+    const start = positionInSource(doc, value, from, marker);
+    const end = from === to ? start : positionInSource(doc, value, to, marker);
+    if (start === undefined || end === undefined) return null;
+    selection = TextSelection.between(doc.resolve(start), doc.resolve(end));
+  }
+  const state = editorState(doc, selection);
   const transaction = state.tr.replaceSelection(slice);
   const body = serializeDraft(transaction.doc);
   return {
@@ -247,6 +306,31 @@ function editorInput(
       );
     },
     focus: () => editor.focus(),
+    replaceReference(start, end, text, token) {
+      const { doc, tr } = editor.state;
+      const selection = sourceSelection(
+        doc,
+        start,
+        end,
+        serializeDraft(doc),
+        serializeDraft,
+      );
+      const inserted = tr.setSelection(selection).insertText(text);
+      // A separator typed inside a mark is emitted outside its closing syntax.
+      // Include the new token before React has committed its reference metadata.
+      const serializeWithToken = (value: ProseMirrorNode) =>
+        serializeDraft(value, token);
+      const body = serializeWithToken(inserted.doc);
+      return {
+        body,
+        cursor: markdownOffset(
+          inserted.doc,
+          inserted.selection.head,
+          body,
+          serializeWithToken,
+        ),
+      };
+    },
     setSelectionRange(start, end) {
       const { doc, tr } = editor.state;
       editor.dispatch(
@@ -288,7 +372,13 @@ export function RichComposerEditor({
     referenceTokensRef.current = referenceTokens;
   }, [referenceTokens]);
   const serializeDraft = useCallback(
-    (doc: ProseMirrorNode) => serialize(doc, referenceTokensRef.current),
+    (doc: ProseMirrorNode, referenceToken?: string) =>
+      serialize(
+        doc,
+        referenceToken
+          ? [...referenceTokensRef.current, referenceToken]
+          : referenceTokensRef.current,
+      ),
     [],
   );
 

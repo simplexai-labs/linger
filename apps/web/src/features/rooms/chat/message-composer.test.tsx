@@ -1591,6 +1591,92 @@ describe("MessageComposer", () => {
     });
   });
 
+  it("keeps a Room Document pasted at the caret in the final table cell", async () => {
+    const onSend = vi.fn();
+    const composer = createRef<MessageComposerHandle>();
+    render(
+      <MessageComposer
+        ref={composer}
+        richPasteEnabled
+        documentOptions={[
+          {
+            documentId: "document-plan",
+            name: "Launch plan",
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        initialValue={"| Person |\n| --- |\n| Bob |"}
+        onSend={onSend}
+      />,
+    );
+    await screen.findByRole("cell", { name: "Bob" });
+    composer.current?.focus();
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(editor, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? window.location.origin + "/t/tenant-1/documents/document-plan"
+            : "",
+      },
+    });
+
+    await screen.findByRole("cell", { name: "Bob @Launch_plan" });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "| Person |\n| --- |\n| Bob @Launch_plan |",
+        documentReferences: [
+          { documentId: "document-plan", token: "@Launch_plan" },
+        ],
+      }),
+    );
+  });
+
+  it("keeps a mention and its separator at the end of a bold draft", async () => {
+    const actor = {
+      display_name: "Alice",
+      id: "actor-alice",
+      kind: "human" as const,
+      tenant_id: "tenant-1",
+    };
+    const onSend = vi.fn();
+    const composer = createRef<MessageComposerHandle>();
+    render(
+      <MessageComposer
+        ref={composer}
+        richPasteEnabled
+        mentionOptions={[actor]}
+        initialValue="**Hello**"
+        onSend={onSend}
+      />,
+    );
+    const editor = screen.getByRole("textbox", { name: "Message Room" });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("textbox", { name: "Message Room" })
+          .querySelector("strong"),
+      ).toHaveTextContent("Hello");
+    });
+    act(() => {
+      composer.current?.focus();
+      composer.current?.insertMention(actor);
+    });
+    const rich = screen.getByRole("textbox", { name: "Message Room" });
+    expect(rich).not.toBe(editor);
+    expect(rich.querySelector("strong")).toHaveTextContent("Hello @Alice");
+    fireEvent.keyDown(rich, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "**Hello @Alice**",
+        mentions: expect.any(Array),
+      }),
+    );
+  });
+
   it("turns a pasted internal Document link into a structured token at the selection", () => {
     const onSend = vi.fn();
     render(

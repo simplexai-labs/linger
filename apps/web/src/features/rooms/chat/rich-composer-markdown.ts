@@ -267,7 +267,28 @@ interface ComposerSerializationOptions {
   referenceTokens?: readonly string[];
 }
 
-function writeComposerText(state: MarkdownSerializerState, text: string) {
+function writeComposerText(
+  state: MarkdownSerializerState,
+  text: string,
+  afterHardBreak: boolean,
+) {
+  function writeLeadingText(value: string) {
+    if (afterHardBreak) {
+      // renderInline only treats the first child as a line start.
+      state.write(
+        value.replace(
+          /^( {0,3})(.*)$/,
+          (_, indent: string, rest: string) =>
+            indent +
+            state
+              .esc(rest, true)
+              .replace(/^(=+[ \t]*)$/, "\\$1")
+              .replace(/^(\d{1,9})\)(?=[ \t])/, "$1\\)"),
+        ),
+      );
+    } else state.text(value);
+  }
+
   const { referenceTokens } = state.options as ComposerSerializationOptions;
   const literalRanges = [
     ...findComposerBareLinks(text),
@@ -284,12 +305,12 @@ function writeComposerText(state: MarkdownSerializerState, text: string) {
   let offset = 0;
   for (const { start, end } of literalRanges) {
     if (end <= offset) continue;
-    if (offset === 0) state.text(text.slice(0, start));
+    if (offset === 0) writeLeadingText(text.slice(0, start));
     else if (start > offset) state.write(state.esc(text.slice(offset, start)));
     state.text(text.slice(Math.max(offset, start), end), false);
     offset = end;
   }
-  if (offset === 0) state.text(text);
+  if (offset === 0) writeLeadingText(text);
   else if (offset < text.length) state.write(state.esc(text.slice(offset)));
 }
 
@@ -313,7 +334,14 @@ const markdownSerializer = new MarkdownSerializer(
         )
       )
         defaultMarkdownSerializer.nodes.text!(state, node, parent, index);
-      else writeComposerText(state, node.text ?? "");
+      else
+        writeComposerText(
+          state,
+          node.text ?? "",
+          index > 0 &&
+            parent.child(index - 1).type ===
+              composerMarkdownSchema.nodes.hard_break,
+        );
     },
     heading(state, node, parent, index) {
       // Setext syntax keeps heading text that spans more than one line.

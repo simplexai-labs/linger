@@ -88,6 +88,76 @@ describe("rich composer Markdown", () => {
     );
   });
 
+  it.each(["See [1] ", "C:\\Users\\me ", "Read * now "])(
+    "pastes formatting at the raw draft caret (%s)",
+    (draft) => {
+      const paste = insertFormattedPaste(
+        draft,
+        draft.length,
+        draft.length,
+        "<strong>New</strong>",
+        "New",
+      );
+      expect(paste?.state.doc.textContent).toBe(draft + "New");
+      expect(paste?.state.doc.lastChild?.lastChild?.marks[0]?.type.name).toBe(
+        "strong",
+      );
+    },
+  );
+
+  it("replaces a raw selection after unescaped characters", () => {
+    const draft = "See [1] and [2] tail";
+    const from = draft.indexOf("[2]");
+    const paste = insertFormattedPaste(
+      draft,
+      from,
+      from + 3,
+      "<strong>X</strong>",
+      "X",
+    );
+    expect(paste?.state.doc.textContent).toBe("See [1] and X tail");
+  });
+
+  it.each(["See [1] ", "path\\to\\file", "1. hello"])(
+    "replaces the whole draft when all source is selected (%s)",
+    (draft) => {
+      const paste = insertFormattedPaste(
+        draft,
+        0,
+        draft.length,
+        "<strong>New</strong>",
+        "New",
+      );
+      expect(paste?.body).toBe("**New**");
+    },
+  );
+
+  it.each([
+    "<p><strong>Hello @Ali</strong></p>",
+    "<p><em>Hello @Ali</em></p>",
+    "<table><tr><th>Person</th></tr><tr><td>@Ali</td></tr></table>",
+  ])("keeps the caret within the marked text or table cell (%s)", (html) => {
+    const paste = insertFormattedPaste("", 0, 0, html, "");
+    expect(paste?.body.slice(0, paste.caret)).toMatch(/@Ali$/);
+  });
+
+  it.each(["---", "# tag", "- item", "> quote", "1. item", "1) item", "==="])(
+    "keeps a line after a pasted hard break literal (%s)",
+    (line) => {
+      const paste = insertFormattedPaste(
+        "",
+        0,
+        0,
+        "<p><strong>Hello</strong><br>" + line + "</p>",
+        "",
+      );
+      const doc = parseComposerMarkdown(paste!.body);
+      expect(doc.childCount).toBe(1);
+      expect(doc.firstChild?.type.name).toBe("paragraph");
+      expect(doc.firstChild?.lastChild?.text).toBe(line);
+    },
+  );
+
   it("maps text offsets inside opening marks to the selected text", () => {
     expect(
       insertFormattedPaste("**bold**", 2, 6, "<em>ital</em>", "ital")?.body,
