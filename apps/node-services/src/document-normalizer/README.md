@@ -21,3 +21,13 @@ so CommonMark readers do not display them as literal text.
 The response announces this behavior as normalizer version 3. A version header
 change does not enqueue existing Document Versions for normalization; their
 stored Markdown remains until a text sync runs again.
+
+## ZIP filenames
+
+ZIP inspection uses a checksum-validated Info-ZIP Unicode Path field when the
+entry uses a legacy filename encoding. The effective name is checked against
+the existing path and duplicate-entry rules before extraction, so Unicode
+filenames resolve to the same entries as the ZIP reader.
+Names used by raw ZIP readers receive the same path checks. Unicode metadata
+cannot hide a raw file as a directory or an ignored system-metadata entry, so
+Office and spreadsheet preflight retain their extraction limits.

@@ -1,4 +1,4 @@
-import { gunzipSync } from "node:zlib";
+import { crc32, gunzipSync } from "node:zlib";
 
 import JSZip from "jszip";
 
@@ -167,16 +167,33 @@ function inspectZipEntries(source: Uint8Array): InspectedZipEntry[] {
     ) {
       throw new DocumentNormalizationError("DOCUMENT_SOURCE_INVALID");
     }
-    const name = decoder.decode(
-      source.subarray(cursor + 46, cursor + 46 + filenameLength),
+    const rawFilename = source.subarray(
+      cursor + 46,
+      cursor + 46 + filenameLength,
+    );
+    const rawName = decoder.decode(rawFilename);
+    const name = decodeZipFilename(
+      rawFilename,
+      source.subarray(
+        cursor + 46 + filenameLength,
+        cursor + 46 + filenameLength + extraLength,
+      ),
+      flags,
+      decoder,
     );
     cursor = entryEnd;
+    // Raw-name Office readers must not bypass checks through Unicode metadata.
+    if (
+      isUnsafeZipPath(rawName) ||
+      isUnsafeZipPath(name) ||
+      rawName.endsWith("/") !== name.endsWith("/") ||
+      (shouldSkipArchivePath(name) && !shouldSkipArchivePath(rawName))
+    ) {
+      throw new DocumentNormalizationError("DOCUMENT_SOURCE_INVALID");
+    }
     if (name.endsWith("/")) continue;
     if (shouldSkipArchivePath(name)) continue;
     if ((flags & 0x1) !== 0) continue;
-    if (isUnsafeZipPath(name)) {
-      throw new DocumentNormalizationError("DOCUMENT_SOURCE_INVALID");
-    }
     if (compressionMethod !== 0 && compressionMethod !== 8) {
       throw new DocumentNormalizationError("DOCUMENT_SOURCE_INVALID");
     }
@@ -214,6 +231,36 @@ function inspectZipEntries(source: Uint8Array): InspectedZipEntry[] {
   return entries.sort((left, right) =>
     left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
   );
+}
+
+function decodeZipFilename(
+  filename: Uint8Array,
+  extra: Uint8Array,
+  flags: number,
+  decoder: TextDecoder,
+): string {
+  if ((flags & 0x800) !== 0) return decoder.decode(filename);
+  // The extra fields were bounds-checked by containsZip64Extra. Match JSZip's
+  // Unicode path selection so the inspected name is also the extracted name.
+  const view = new DataView(extra.buffer, extra.byteOffset, extra.byteLength);
+  let unicodePath: Uint8Array | undefined;
+  for (let offset = 0; offset < extra.byteLength; ) {
+    const length = view.getUint16(offset + 2, true);
+    if (view.getUint16(offset, true) === 0x7075) {
+      unicodePath = extra.subarray(offset + 4, offset + 4 + length);
+    }
+    offset += 4 + length;
+  }
+  if (unicodePath && unicodePath.byteLength >= 5 && unicodePath[0] === 1) {
+    const checksum = new DataView(
+      unicodePath.buffer,
+      unicodePath.byteOffset,
+      unicodePath.byteLength,
+    ).getUint32(1, true);
+    if (checksum === crc32(filename))
+      return decoder.decode(unicodePath.subarray(5));
+  }
+  return decoder.decode(filename);
 }
 
 function inspectLocalZipEntry(
