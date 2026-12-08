@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 
 import iconPng from "../../resources/icon.png";
+import canaryIconPng from "../../resources/flavors/canary/icon.png";
 // The Linger logo with its wordmark, for the page header.
 import logoPng from "../../resources/logo-horizontal.png";
 import claudeSvg from "../../resources/harnesses/claude.svg";
@@ -47,6 +48,7 @@ import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
+import { DESKTOP_FLAVOR } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalServerModule } from "./local-server.js";
 import { MODEL_LOGOS } from "./model-logos.js";
@@ -243,9 +245,14 @@ export class SetupWindowModule implements Module {
       maximizable: false,
       fullscreenable: false,
       show: false,
-      title: this.#t(dialogMessages.setupTitle),
+      title:
+        DESKTOP_FLAVOR.id === "stable"
+          ? this.#t(dialogMessages.setupTitle)
+          : DESKTOP_FLAVOR.displayName,
       backgroundColor: "#fbfbf9",
-      icon: nativeImage.createFromBuffer(Buffer.from(iconPng)),
+      icon: nativeImage.createFromBuffer(
+        Buffer.from(DESKTOP_FLAVOR.id === "canary" ? canaryIconPng : iconPng),
+      ),
       ...(process.platform === "darwin"
         ? {
             titleBarStyle: "hiddenInset" as const,
@@ -262,6 +269,9 @@ export class SetupWindowModule implements Module {
       },
     });
     const contents = window.webContents;
+    contents.on("page-title-updated", (event) => {
+      if (DESKTOP_FLAVOR.id !== "stable") event.preventDefault();
+    });
     contents.on("will-navigate", (event) => event.preventDefault());
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-attach-webview", (event) => event.preventDefault());
