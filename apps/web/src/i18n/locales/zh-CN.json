@@ -11,6 +11,9 @@
     "cancel": "取消",
     "retry": "重试",
     "open": "打开",
+    "showInFinder": "在访达中显示",
+    "showInFileExplorer": "在文件资源管理器中显示",
+    "showInFolder": "在文件夹中显示",
     "copy": "复制",
     "copied": "已复制",
     "search": "搜索",
@@ -1431,9 +1434,6 @@
     "storageOpenInFinder": "在访达中打开",
     "storageOpenInFileExplorer": "在文件资源管理器中打开",
     "storageOpenFolder": "打开文件夹",
-    "storageShowInFinder": "在访达中显示",
-    "storageShowInFileExplorer": "在文件资源管理器中显示",
-    "storageShowInFolder": "在文件夹中显示",
     "storageFilesCount": {
       "other": "{count} 个文件"
     },
@@ -3607,7 +3607,6 @@
     "cursor": "{name} 的光标"
   },
   "filePreview": {
-    "showInFileManager": "在文件夹中显示",
     "noPublishedVersion": "这个文件还没有发布的版本。",
     "previewLoadFailed": "无法加载文件预览。",
     "downloadFailed": "文件下载失败。",

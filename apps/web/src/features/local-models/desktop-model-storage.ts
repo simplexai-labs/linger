@@ -50,15 +50,3 @@ export function openFolderMessage(platform: DesktopPlatform | undefined) {
       return m.storageOpenFolder;
   }
 }
-
-/** Message descriptor for revealing a specific model file or subfolder. */
-export function revealFileMessage(platform: DesktopPlatform | undefined) {
-  switch (platform) {
-    case "darwin":
-      return m.storageShowInFinder;
-    case "win32":
-      return m.storageShowInFileExplorer;
-    default:
-      return m.storageShowInFolder;
-  }
-}

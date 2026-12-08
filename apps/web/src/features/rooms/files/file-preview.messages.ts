@@ -11,7 +11,6 @@ export const filePreviewMessages = defineMessages("filePreview", {
   openDocument: "Open document",
   downloadFile: "Download {name}",
   download: "Download",
-  showInFileManager: "Show in file manager",
   downloading: "Downloading...",
   preparingDownload: "Preparing download...",
   downloadingLoaded: "Downloading · {loaded}",

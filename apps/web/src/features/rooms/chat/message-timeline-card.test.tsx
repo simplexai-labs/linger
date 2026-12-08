@@ -1075,7 +1075,7 @@ describe("Room Message timeline cards", () => {
           act(() => reportStatus?.({ ...starting, runtime: "ready" }));
           expect(locate).not.toHaveBeenCalled();
           expect(
-            screen.queryByRole("button", { name: "Show in file manager" }),
+            screen.queryByRole("button", { name: "Show in folder" }),
           ).not.toBeInTheDocument();
           return;
         }
@@ -1087,7 +1087,7 @@ describe("Room Message timeline cards", () => {
         ).not.toBeInTheDocument();
         act(() => reportStatus?.({ ...starting, runtime: "ready" }));
         const reveal = await screen.findByRole("button", {
-          name: "Show in file manager",
+          name: "Show in folder",
         });
         expect(
           screen.queryByRole("button", { name: "Download brief.md" }),
