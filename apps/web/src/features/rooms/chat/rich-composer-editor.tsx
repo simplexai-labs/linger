@@ -11,6 +11,7 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
 import {
+  useCallback,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -104,15 +105,18 @@ function editorState(doc: ProseMirrorNode, selection = Selection.atEnd(doc)) {
   });
 }
 
+type SerializeDraft = (doc: ProseMirrorNode) => string;
+
 function markdownOffset(
   doc: ProseMirrorNode,
   position: number,
   markdown: string,
+  serializeDraft: SerializeDraft,
 ) {
   if (!doc.content.size || position >= Selection.atEnd(doc).head) {
     return markdown.length;
   }
-  const prefix = serialize(doc.cut(0, position));
+  const prefix = serializeDraft(doc.cut(0, position));
   // A cut closes any enclosing marks. Count only its shared source prefix.
   let offset = 0;
   while (offset < prefix.length && prefix[offset] === markdown[offset])
@@ -124,13 +128,15 @@ function positionAtOffset(
   doc: ProseMirrorNode,
   offset: number,
   markdown: string,
+  serializeDraft: SerializeDraft,
 ) {
   if (offset >= markdown.length) return Selection.atEnd(doc).head;
   let start = 1;
   let end = Math.max(start, doc.content.size - 1);
   while (start < end) {
     const middle = Math.floor((start + end) / 2);
-    if (markdownOffset(doc, middle, markdown) < offset) start = middle + 1;
+    if (markdownOffset(doc, middle, markdown, serializeDraft) < offset)
+      start = middle + 1;
     else end = middle;
   }
   return Selection.near(doc.resolve(start), 1).head;
@@ -141,10 +147,24 @@ function sourceSelection(
   from: number,
   to: number,
   value: string,
+  serializeDraft: SerializeDraft,
 ) {
   return TextSelection.between(
-    doc.resolve(positionAtOffset(doc, from, value)),
-    doc.resolve(positionAtOffset(doc, to, value)),
+    doc.resolve(positionAtOffset(doc, from, value, serializeDraft)),
+    doc.resolve(positionAtOffset(doc, to, value, serializeDraft)),
+  );
+}
+
+/** A draft with only plain text can keep using the native textarea. */
+export function hasFormattedComposerDraft(value: string) {
+  return documentFromMarkdown(value).content.content.some(
+    (block) =>
+      block.type !== paragraph ||
+      block.content.content.some(
+        (inline) =>
+          inline.marks.length > 0 ||
+          (!inline.isText && inline.type !== hardBreak),
+      ),
   );
 }
 
@@ -155,19 +175,27 @@ export function insertFormattedPaste(
   to: number,
   html: string,
   text: string,
+  referenceTokens: readonly string[] = [],
 ) {
+  const serializeDraft = (doc: ProseMirrorNode) =>
+    serialize(doc, referenceTokens);
   const slice = composerClipboardSlice(html, text);
   if (!slice?.size) return null;
   const doc = documentFromMarkdown(value);
   const state = editorState(
     doc,
-    sourceSelection(doc, from, to, serialize(doc)),
+    sourceSelection(doc, from, to, serializeDraft(doc), serializeDraft),
   );
   const transaction = state.tr.replaceSelection(slice);
-  const body = serialize(transaction.doc);
+  const body = serializeDraft(transaction.doc);
   return {
     body,
-    caret: markdownOffset(transaction.doc, transaction.selection.head, body),
+    caret: markdownOffset(
+      transaction.doc,
+      transaction.selection.head,
+      body,
+      serializeDraft,
+    ),
     state: state.apply(transaction),
   };
 }
@@ -181,31 +209,47 @@ interface RichComposerEditorProps {
   onKeyDown: (event: KeyboardEvent, input: ComposerTextInput) => void;
   onPaste: (event: ClipboardEvent, input: ComposerTextInput) => void;
   readOnly: boolean;
+  referenceTokens: readonly string[];
   ref: Ref<ComposerTextInput>;
   value: string;
 }
 
-function editorInput(editor: EditorView): ComposerTextInput {
+function editorInput(
+  editor: EditorView,
+  serializeDraft: SerializeDraft,
+): ComposerTextInput {
   return {
     get readOnly() {
       return !editor.editable;
     },
     get value() {
-      return serialize(editor.state.doc);
+      return serializeDraft(editor.state.doc);
     },
     get selectionStart() {
       const { doc, selection } = editor.state;
-      return markdownOffset(doc, selection.from, serialize(doc));
+      return markdownOffset(
+        doc,
+        selection.from,
+        serializeDraft(doc),
+        serializeDraft,
+      );
     },
     get selectionEnd() {
       const { doc, selection } = editor.state;
-      return markdownOffset(doc, selection.to, serialize(doc));
+      return markdownOffset(
+        doc,
+        selection.to,
+        serializeDraft(doc),
+        serializeDraft,
+      );
     },
     focus: () => editor.focus(),
     setSelectionRange(start, end) {
       const { doc, tr } = editor.state;
       editor.dispatch(
-        tr.setSelection(sourceSelection(doc, start, end, serialize(doc))),
+        tr.setSelection(
+          sourceSelection(doc, start, end, serializeDraft(doc), serializeDraft),
+        ),
       );
     },
   };
@@ -221,6 +265,7 @@ export function RichComposerEditor({
   onKeyDown,
   onPaste,
   readOnly,
+  referenceTokens,
   ref,
   value,
 }: RichComposerEditorProps) {
@@ -234,6 +279,15 @@ export function RichComposerEditor({
   const getAttributes = useEffectEvent(() => attributes);
   const isEditable = useEffectEvent(() => !readOnly);
   const focusOnMount = useEffectEvent(() => onFocus);
+  // Imperative editor reads use the reference metadata from the latest commit.
+  const referenceTokensRef = useRef(referenceTokens);
+  useLayoutEffect(() => {
+    referenceTokensRef.current = referenceTokens;
+  }, [referenceTokens]);
+  const serializeDraft = useCallback(
+    (doc: ProseMirrorNode) => serialize(doc, referenceTokensRef.current),
+    [],
+  );
 
   useLayoutEffect(() => {
     const { state, value } = initial.current;
@@ -281,11 +335,11 @@ export function RichComposerEditor({
             }
             return true;
           }
-          keyDown(event, editorInput(editor));
+          keyDown(event, editorInput(editor, serializeDraft));
           return event.defaultPrevented;
         },
         paste(editor, event) {
-          paste(event, editorInput(editor));
+          paste(event, editorInput(editor, serializeDraft));
           return event.defaultPrevented;
         },
         click(_editor, event) {
@@ -300,16 +354,21 @@ export function RichComposerEditor({
       },
       dispatchTransaction(transaction) {
         const next = editor.state.apply(transaction);
-        const body = serialize(next.doc);
+        const body = serializeDraft(next.doc);
         if (
           transaction.docChanged &&
           body.length > TEAMHUB_MESSAGE_MAX_LENGTH &&
-          body.length > serialize(editor.state.doc).length
+          body.length > serializeDraft(editor.state.doc).length
         )
           return;
         editor.updateState(next);
         if (transaction.docChanged && !transaction.getMeta("composerValue")) {
-          changed(body, markdownOffset(next.doc, next.selection.head, body));
+          changed(
+            body,
+            markdownOffset(next.doc, next.selection.head, body, (doc) =>
+              serializeDraft(doc),
+            ),
+          );
         }
       },
     });
@@ -319,13 +378,15 @@ export function RichComposerEditor({
       view.current = null;
       editor.destroy();
     };
-  }, []);
+  }, [serializeDraft]);
 
-  useImperativeHandle(ref, () => editorInput(view.current!), []);
+  useImperativeHandle(ref, () => editorInput(view.current!, serializeDraft), [
+    serializeDraft,
+  ]);
 
   useLayoutEffect(() => {
     const editor = view.current;
-    if (!editor || serialize(editor.state.doc) === value) return;
+    if (!editor || serializeDraft(editor.state.doc) === value) return;
     const doc = documentFromMarkdown(value);
     if (doc.eq(editor.state.doc)) return;
     editor.dispatch(
@@ -334,7 +395,7 @@ export function RichComposerEditor({
         .setMeta("addToHistory", false)
         .setMeta("composerValue", true),
     );
-  }, [value]);
+  }, [serializeDraft, value]);
 
   useLayoutEffect(() => {
     view.current?.setProps({ attributes, editable: () => !readOnly });

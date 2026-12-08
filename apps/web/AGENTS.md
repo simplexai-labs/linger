@@ -554,6 +554,7 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   Both composer editors highlight bare web URLs in the shared chat link color
   without changing the draft text.
   The draft keeps intentional blank lines and Markdown footnotes when pasted.
+  Unsent rich drafts stay out of Live Voice page text and selections.
   In rich draft paragraphs, Shift+Enter inserts one newline, including when
   the link has keyboard focus. Newlines after the last paragraph survive
   restoring the draft.

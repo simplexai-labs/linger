@@ -522,6 +522,7 @@ function MessageComposerView({
     onRemoveContextMessage,
     removeAttachment,
     retryAttachment,
+    richInputRef,
     selectedContextMessages,
     selectedFiles,
     setDocumentContexts,
@@ -563,7 +564,9 @@ function MessageComposerView({
         agents={peekAgents}
         blink={peek.blink}
         onDismiss={peek.dismiss}
-        onReturnFocus={() => textareaRef.current?.focus()}
+        onReturnFocus={() =>
+          (richInputRef.current ?? textareaRef.current)?.focus()
+        }
         visible={peek.visible}
       />
       <ComposerPickerMenus controller={controller} />
@@ -743,6 +746,7 @@ function ComposerEditor({
   // keyboards do when the caret backs into a word, so the composed range is
   // read from the caret after each input, never from where composition began.
   const composedLength = useRef(0);
+  const richWasFocused = useRef(false);
   const [RichEditor, setRichEditor] = useState<
     typeof import("./rich-composer-editor").RichComposerEditor | null
   >(null);
@@ -759,8 +763,13 @@ function ComposerEditor({
     if (!restoreFormattedDraft) return;
     let disposed = false;
     void import("./rich-composer-editor")
-      .then(({ RichComposerEditor }) => {
-        if (disposed) return;
+      .then(({ RichComposerEditor, hasFormattedComposerDraft }) => {
+        if (
+          disposed ||
+          richPastePendingRef.current ||
+          !hasFormattedComposerDraft(bodyRef.current)
+        )
+          return;
         setFocusRichEditor(document.activeElement === textareaRef.current);
         setRichEditor(() => RichComposerEditor);
       })
@@ -768,13 +777,41 @@ function ComposerEditor({
     return () => {
       disposed = true;
     };
-  }, [restoreFormattedDraft, textareaRef]);
+  }, [bodyRef, restoreFormattedDraft, richPastePendingRef, textareaRef]);
 
-  if (RichEditor && !voiceMode.entered) {
+  // The next message starts in the normal composer after this draft is cleared.
+  if (!body && RichEditor) {
+    setRichEditor(null);
+    setInitialRichState(null);
+  }
+
+  useLayoutEffect(() => {
+    if (!RichEditor && richWasFocused.current) {
+      richWasFocused.current = false;
+      textareaRef.current?.focus();
+    }
+  }, [RichEditor, textareaRef]);
+
+  const referenceTokens = [
+    ...mentions.flatMap(teamHubMentionTokenAliases),
+    ...documentReferences.map(({ token }) => token),
+    ...skillReferences.map(({ token }) => token),
+  ];
+
+  if (RichEditor && body && !voiceMode.entered) {
     const error =
       messageError || body.length >= TEAMHUB_MESSAGE_MAX_LENGTH * 0.9;
     return (
-      <div className="message-composer-editor relative">
+      <div
+        className="message-composer-editor relative"
+        onFocusCapture={() => {
+          richWasFocused.current = true;
+        }}
+        onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            richWasFocused.current = false;
+        }}
+      >
         <RichEditor
           attributes={{
             role: "textbox",
@@ -782,6 +819,7 @@ function ComposerEditor({
             "aria-multiline": "true",
             "aria-autocomplete": "list",
             "data-placeholder": placeholder,
+            "data-private-draft": "",
             ...(chatComposer ? { "data-chat-composer": "" } : {}),
             ...(error ? { "aria-describedby": lengthStatusId } : {}),
             ...(activePickerLength
@@ -793,8 +831,13 @@ function ComposerEditor({
               ? { "aria-controls": mentionListId }
               : {}),
           }}
-          initialState={initialRichState?.state}
+          initialState={
+            initialRichState?.body === visibleBody
+              ? initialRichState.state
+              : undefined
+          }
           onChange={(value, caret) => {
+            if (initialRichState) setInitialRichState(null);
             peek.typed(value.length);
             updateBody(value);
             updateMentionQuery(value, caret);
@@ -808,6 +851,7 @@ function ComposerEditor({
           }}
           readOnly={disabled || submitting}
           ref={richInputRef}
+          referenceTokens={referenceTokens}
           value={visibleBody}
         />
       </div>
@@ -833,7 +877,14 @@ function ComposerEditor({
       const value = bodyRef.current;
       const from = value === original ? start : input.selectionStart;
       const to = value === original ? end : input.selectionEnd;
-      const paste = module?.insertFormattedPaste(value, from, to, html, text);
+      const paste = module?.insertFormattedPaste(
+        value,
+        from,
+        to,
+        html,
+        text,
+        referenceTokens,
+      );
       pendingCaretRef.current = paste?.caret ?? from + text.length;
       updateBody(
         paste?.body ?? `${value.slice(0, from)}${text}${value.slice(to)}`,
@@ -922,7 +973,7 @@ function ComposerEditor({
           const html = clipboardData.getData("text/html");
           const text = clipboardData.getData("text/plain");
           const richHtml =
-            /<(?:a|b|blockquote|code|del|em|h[1-6]|hr|i|ol|pre|s|strike|strong|table|ul)(?:\s|\/?>)|font-weight\s*:/i.test(
+            /<(?:a|b|blockquote|code|del|em|h[1-6]|hr|i|ol|pre|s|strike|strong|table|ul)(?:\s|\/?>)|font-weight\s*:\s*(?:bold|bolder|[6-9]\d{2})(?![\w.])/i.test(
               html,
             );
           if (!richHtml && !looksLikeComposerMarkdown(text)) return;

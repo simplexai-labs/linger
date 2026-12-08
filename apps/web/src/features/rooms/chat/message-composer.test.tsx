@@ -22,6 +22,34 @@ import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { createTeamHubMessageContent } from "@/features/teamhub/teamhub-message-content";
 
 describe("MessageComposer", () => {
+  it("renders Markdown from normal-weight clipboard HTML and restores the textarea after sending", async () => {
+    const onSend = vi.fn();
+    render(<MessageComposer onSend={onSend} richPasteEnabled />);
+    const input = screen.getByRole("textbox", { name: "Message Room" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<span style="font-weight: 400">**Hello**</span>'
+            : "**Hello**",
+      },
+    });
+    const rich = await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.querySelector("strong")).toHaveTextContent("Hello");
+      return editor;
+    });
+    fireEvent.keyDown(rich, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({ body: "**Hello**" }),
+    );
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      expect(editor.tagName).toBe("TEXTAREA");
+      expect(editor).toHaveValue("");
+    });
+  });
+
   it("highlights a long bare URL while leaving its fragment and newlines intact", () => {
     const onSend = vi.fn();
     const { container } = render(
@@ -326,8 +354,12 @@ describe("MessageComposer", () => {
     expect(onSend).toHaveBeenCalledWith(
       expect.objectContaining({ body: markdown }),
     );
-    await waitFor(() => expect(editor).not.toHaveTextContent("Selected reply"));
-    expect(editor).toHaveFocus();
+    await waitFor(() => {
+      const textarea = screen.getByRole("textbox", { name: "Message Room" });
+      expect(textarea.tagName).toBe("TEXTAREA");
+      expect(textarea).toHaveValue("");
+      expect(textarea).toHaveFocus();
+    });
   });
 
   it("replaces the selected text and leaves unsafe external links as text", async () => {

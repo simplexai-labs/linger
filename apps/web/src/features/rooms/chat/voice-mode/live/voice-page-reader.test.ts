@@ -72,6 +72,22 @@ describe("voice page reader", () => {
     expect(voicePageState().key).not.toBe(state.key);
   });
 
+  it("excludes rich drafts from page text and selections that cross the draft", () => {
+    document.body.innerHTML = `
+      <main><p>Shared message</p>
+      <div contenteditable="true" data-private-draft><h1>Unsent heading</h1><p>Unsent draft</p></div></main>`;
+    const draft = document.querySelector("[data-private-draft]")!;
+    const range = document.createRange();
+    range.selectNodeContents(draft);
+    window.getSelection()!.addRange(range);
+    expect(voicePageState().text).not.toContain("Unsent");
+    expect(readVoicePage()).not.toContain("Unsent");
+    window.getSelection()!.removeAllRanges();
+    range.selectNodeContents(document.querySelector("main")!);
+    window.getSelection()!.addRange(range);
+    expect(voicePageState().text).not.toContain("Unsent");
+  });
+
   it("reads a chat message with its author and time, once", () => {
     document.body.innerHTML = `
       <main>

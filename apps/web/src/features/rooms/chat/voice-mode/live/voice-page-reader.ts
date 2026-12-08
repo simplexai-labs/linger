@@ -8,7 +8,7 @@ import { voiceWindowSelector as voiceWindow } from "../voice-window-selector";
 
 const outsideContent = `${voiceWindow}, [data-voice-area], aside[aria-label$=" sidebar"], [aria-hidden="true"], [inert]`;
 // The Human's unsent draft and secrets are never read.
-const privateInput = `input, textarea, select, [data-chat-composer]`;
+const privateInput = `input, textarea, select, [data-chat-composer], [data-private-draft]`;
 // A chat message row is one block, read with its author and time.
 const messageRow = "article[data-message-author]";
 const blocks = `${messageRow}, h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, dt, dd, figcaption, [role="article"], [role="listitem"], [role="row"]`;
@@ -58,13 +58,26 @@ function selectedText() {
   const selection = window.getSelection();
   const anchor = selection?.anchorNode?.parentElement;
   if (!selection || selection.isCollapsed || !anchor) return "";
-  if (anchor.closest(`${voiceWindow}, ${privateInput}`)) return "";
+  const privateContent = `${voiceWindow}, ${privateInput}`;
+  if (anchor.closest(privateContent) || selection.rangeCount === 0) return "";
+  // A selection can start outside a draft and still include its text.
+  const range = selection.getRangeAt(0);
+  if (
+    [...document.querySelectorAll(privateContent)].some((input) =>
+      range.intersectsNode(input),
+    )
+  )
+    return "";
   return clean(selection.toString()).slice(0, selectionChars);
 }
 
 function heading(root: ParentNode) {
   for (const element of root.querySelectorAll<HTMLElement>("h1, h2")) {
-    if (element.closest(outsideContent) || !onScreen(element)) continue;
+    if (
+      element.closest(`${outsideContent}, ${privateInput}`) ||
+      !onScreen(element)
+    )
+      continue;
     const text = clean(element.innerText || element.textContent || "");
     if (text) return text.slice(0, 120);
   }

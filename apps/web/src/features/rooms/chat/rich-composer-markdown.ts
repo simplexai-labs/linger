@@ -7,15 +7,19 @@ import {
   type NodeSpec,
 } from "@tiptap/pm/model";
 import DOMPurify from "dompurify";
+
+import { findTeamHubMessageTokenMatches } from "@/features/teamhub/teamhub-message-content";
 import {
   defaultMarkdownParser,
   defaultMarkdownSerializer,
   MarkdownParser,
   MarkdownSerializer,
   schema as commonMarkSchema,
+  type MarkdownSerializerState,
   type ParseSpec,
 } from "prosemirror-markdown";
 
+import { findComposerBareLinks } from "./composer-bare-links";
 import { looksLikeComposerMarkdown } from "./composer-markdown-clipboard";
 
 function alignment(style: string | null) {
@@ -48,6 +52,10 @@ function tableCell(tag: "td" | "th"): NodeSpec {
 
 export const composerMarkdownSchema = new Schema({
   nodes: commonMarkSchema.spec.nodes
+    .update("heading", {
+      ...commonMarkSchema.nodes.heading.spec,
+      content: "inline*",
+    })
     .update("image", {
       ...commonMarkSchema.nodes.image.spec,
       // Chat uploads media through its attachment workflow.
@@ -249,9 +257,56 @@ const columnSeparators: Record<string, string> = {
   right: "---:",
 };
 
+interface ComposerSerializationOptions {
+  tightLists: boolean;
+  referenceTokens?: readonly string[];
+}
+
+function writeComposerText(state: MarkdownSerializerState, text: string) {
+  const options: ComposerSerializationOptions = {
+    tightLists: true,
+    ...state.options,
+  };
+  const literalRanges = [
+    ...findComposerBareLinks(text),
+    ...findTeamHubMessageTokenMatches(text, options.referenceTokens ?? []).map(
+      ({ index, token }) => ({ start: index, end: index + token.length }),
+    ),
+    ...Array.from(
+      text.matchAll(/(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}])/gu),
+      ({ index }) => ({ start: index, end: index + 1 }),
+    ),
+  ].sort((left, right) => left.start - right.start);
+
+  // URLs and structured references must round-trip as their original source.
+  let offset = 0;
+  for (const { start, end } of literalRanges) {
+    if (end <= offset) continue;
+    state.text(text.slice(offset, start));
+    state.text(text.slice(Math.max(offset, start), end), false);
+    offset = end;
+  }
+  state.text(text.slice(offset));
+}
+
 const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
+    text: (state, node) => writeComposerText(state, node.text ?? ""),
+    heading(state, node, parent, index) {
+      // Setext syntax keeps heading text that spans more than one line.
+      if (
+        node.attrs.level <= 2 &&
+        node.content.content.some((child) => child.type.name === "hard_break")
+      ) {
+        state.renderInline(node);
+        state.ensureNewLine();
+        state.write(node.attrs.level === 1 ? "===" : "---");
+        state.closeBlock(node);
+      } else {
+        defaultMarkdownSerializer.nodes.heading!(state, node, parent, index);
+      }
+    },
     paragraph(state, node, parent, index) {
       const emptyLine =
         node.childCount === 0 ||
@@ -309,24 +364,34 @@ const markdownSerializer = new MarkdownSerializer(
 );
 
 export function parseComposerMarkdown(value: string) {
-  const doc = markdownParser.parse(value);
-  const trailingLines = value.match(/\n+$/)?.[0];
+  const normalized = value.replace(/\r\n?/g, "\n");
+  const doc = markdownParser.parse(normalized);
+  const trailing = normalized.match(/[ \t\n]+$/)?.[0];
   const last = doc.lastChild;
   const { paragraph, hard_break: hardBreak } = composerMarkdownSchema.nodes;
-  if (!trailingLines || !last || last.type !== paragraph) return doc;
+  if (!trailing || !last || last.type !== paragraph) return doc;
 
-  // The block parser discards trailing line feeds, which still belong to a draft.
-  const lineBreaks = Array.from(trailingLines, () => hardBreak!.create());
+  // The Markdown parser trims whitespace the Human can still edit in a draft.
+  const suffix = [...trailing.matchAll(/\n|[ \t]+/g)].map(([part]) =>
+    part === "\n" ? hardBreak!.create() : composerMarkdownSchema.text(part),
+  );
   return doc.copy(
     doc.content.replaceChild(
       doc.childCount - 1,
-      last.copy(last.content.append(Fragment.fromArray(lineBreaks))),
+      last.copy(last.content.append(Fragment.fromArray(suffix))),
     ),
   );
 }
 
-export function serializeComposerMarkdown(doc: ProseMirrorNode) {
-  return markdownSerializer.serialize(doc, { tightLists: true });
+export function serializeComposerMarkdown(
+  doc: ProseMirrorNode,
+  referenceTokens: readonly string[] = [],
+) {
+  const options: ComposerSerializationOptions = {
+    tightLists: true,
+    referenceTokens,
+  };
+  return markdownSerializer.serialize(doc, options);
 }
 
 function restoreClipboardFootnotes(fragment: DocumentFragment) {
