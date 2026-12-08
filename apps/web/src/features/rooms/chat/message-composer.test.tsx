@@ -33,6 +33,12 @@ describe("MessageComposer", () => {
     { source: "[foo_bar](https://example.com)", from: 5, to: 5 },
     { source: "**Read** https://[::1]", from: 22, to: 22 },
     { source: "**Read** https://[::1]:8080", from: 27, to: 27 },
+    { source: "**Hi**\n\\===", from: 11, to: 11 },
+    { source: "**Hi**\n\\#", from: 9, to: 9 },
+    { source: "1\\. item **Hi**", from: 3, to: 3 },
+    { source: "\\#\n\n**Hi**", from: 2, to: 2 },
+    { source: "**Hi**\n1\\) item", from: 10, to: 10 },
+    { source: "**Hi**\n\\+ item", from: 9, to: 9 },
     { source: "<https://example.com>", from: 5, to: 5 },
     {
       source: "| Person | Notes |\n| --- | --- |\n| @A | Bob |",

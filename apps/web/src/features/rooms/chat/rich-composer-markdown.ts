@@ -268,30 +268,69 @@ interface ComposerSerializationOptions {
   probeMarker?: string;
 }
 
+function escapeProbedText(
+  text: string,
+  marker: string | undefined,
+  escape: (value: string) => string,
+) {
+  const markerIndex = marker ? text.indexOf(marker) : -1;
+  if (markerIndex < 0 || !marker) return escape(text);
+
+  const source =
+    text.slice(0, markerIndex) + text.slice(markerIndex + marker.length);
+  const escaped = escape(source);
+  let offset = 0;
+  // Escaping can insert backslashes before the probe's original position.
+  for (let index = 0; index < markerIndex; index++, offset++) {
+    if (escaped[offset] === "\\" && escaped[offset + 1] === source[index])
+      offset++;
+  }
+  return escaped.slice(0, offset) + marker + escaped.slice(offset);
+}
+
 function writeComposerText(
   state: MarkdownSerializerState,
   text: string,
   afterHardBreak: boolean,
 ) {
+  const { referenceTokens, probeMarker } =
+    state.options as ComposerSerializationOptions;
+
   function writeLeadingText(value: string) {
     if (afterHardBreak) {
       // renderInline only treats the first child as a line start.
       state.write(
-        value.replace(
-          /^( {0,3})(.*)$/,
-          (_, indent: string, rest: string) =>
-            indent +
-            state
-              .esc(rest, true)
-              .replace(/^(=+[ \t]*)$/, "\\$1")
-              .replace(/^(\d{1,9})\)(?=[ \t])/, "$1\\)"),
+        escapeProbedText(value, probeMarker, (source) =>
+          source.replace(
+            /^( {0,3})(.*)$/,
+            (_, indent: string, rest: string) =>
+              indent +
+              state
+                .esc(rest, true)
+                .replace(/^(=+[ \t]*)$/, "\\$1")
+                .replace(/^(\d{1,9})\)(?=[ \t])/, "$1\\)"),
+          ),
+        ),
+      );
+    } else if (probeMarker && value.includes(probeMarker)) {
+      // The serializer already accounts for the opening syntax of active marks.
+      const { atBlockStart } = state as MarkdownSerializerState & {
+        atBlockStart: boolean;
+      };
+      state.write(
+        escapeProbedText(value, probeMarker, (source) =>
+          state.esc(source, atBlockStart),
         ),
       );
     } else state.text(value);
   }
 
-  const { referenceTokens, probeMarker } =
-    state.options as ComposerSerializationOptions;
+  function writeRemainingText(value: string) {
+    state.write(
+      escapeProbedText(value, probeMarker, (source) => state.esc(source)),
+    );
+  }
+
   const markerIndex = probeMarker ? text.indexOf(probeMarker) : -1;
   const markerLength = probeMarker?.length ?? 0;
   // Recognize literals before projecting their ranges into the probed text.
@@ -326,12 +365,12 @@ function writeComposerText(
   for (const { start, end } of literalRanges) {
     if (end <= offset) continue;
     if (offset === 0) writeLeadingText(text.slice(0, start));
-    else if (start > offset) state.write(state.esc(text.slice(offset, start)));
+    else if (start > offset) writeRemainingText(text.slice(offset, start));
     state.text(text.slice(Math.max(offset, start), end), false);
     offset = end;
   }
   if (offset === 0) writeLeadingText(text);
-  else if (offset < text.length) state.write(state.esc(text.slice(offset)));
+  else if (offset < text.length) writeRemainingText(text.slice(offset));
 }
 
 function isEmptyComposerParagraph(node: ProseMirrorNode) {
@@ -355,22 +394,12 @@ const markdownSerializer = new MarkdownSerializer(
         // The editor probes before an autolink, but inside an editable link label.
         const { probeMarker } = state.options as ComposerSerializationOptions;
         const text = node.text ?? "";
-        const markerIndex = probeMarker ? text.indexOf(probeMarker) : -1;
-        if (markerIndex < 0 || !probeMarker) {
+        if (!probeMarker || !text.includes(probeMarker)) {
           defaultMarkdownSerializer.nodes.text!(state, node, parent, index);
           return;
         }
-        const source =
-          text.slice(0, markerIndex) +
-          text.slice(markerIndex + probeMarker.length);
-        const escaped = state.esc(source);
-        let offset = 0;
-        for (let index = 0; index < markerIndex; index++, offset++) {
-          if (escaped[offset] === "\\" && escaped[offset + 1] === source[index])
-            offset++;
-        }
         state.text(
-          escaped.slice(0, offset) + probeMarker + escaped.slice(offset),
+          escapeProbedText(text, probeMarker, (source) => state.esc(source)),
           false,
         );
       } else
