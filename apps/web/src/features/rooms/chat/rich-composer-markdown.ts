@@ -265,6 +265,7 @@ const columnSeparators: Record<string, string> = {
 interface ComposerSerializationOptions {
   tightLists: boolean;
   referenceTokens?: readonly string[];
+  probeMarker?: string;
 }
 
 function writeComposerText(
@@ -289,17 +290,36 @@ function writeComposerText(
     } else state.text(value);
   }
 
-  const { referenceTokens } = state.options as ComposerSerializationOptions;
+  const { referenceTokens, probeMarker } =
+    state.options as ComposerSerializationOptions;
+  const markerIndex = probeMarker ? text.indexOf(probeMarker) : -1;
+  const markerLength = probeMarker?.length ?? 0;
+  // Recognize literals before projecting their ranges into the probed text.
+  // Treat a marker on the boundary as outside the literal.
+  const source =
+    markerIndex < 0
+      ? text
+      : text.slice(0, markerIndex) + text.slice(markerIndex + markerLength);
   const literalRanges = [
-    ...findComposerBareLinks(text),
-    ...findTeamHubMessageTokenMatches(text, referenceTokens ?? []).map(
+    ...findComposerBareLinks(source),
+    ...findTeamHubMessageTokenMatches(source, referenceTokens ?? []).map(
       ({ index, token }) => ({ start: index, end: index + token.length }),
     ),
     ...Array.from(
-      text.matchAll(/(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}])/gu),
-      ({ index }) => ({ start: index, end: index + 1 }),
+      source.matchAll(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu),
+      ({ 0: underscores, index }) => ({
+        start: index,
+        end: index + underscores.length,
+      }),
     ),
   ].sort((left, right) => left.start - right.start);
+
+  if (markerIndex >= 0) {
+    for (const range of literalRanges) {
+      if (range.start >= markerIndex) range.start += markerLength;
+      if (range.end > markerIndex) range.end += markerLength;
+    }
+  }
 
   // URLs and structured references must round-trip as their original source.
   let offset = 0;
@@ -327,14 +347,33 @@ const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
     text(state, node, parent, index) {
-      // The standard serializer keeps the href literal inside <...> autolinks.
       if (
         node.marks.some(
           (mark) => mark.type === composerMarkdownSchema.marks.link,
         )
-      )
-        defaultMarkdownSerializer.nodes.text!(state, node, parent, index);
-      else
+      ) {
+        // The editor probes before an autolink, but inside an editable link label.
+        const { probeMarker } = state.options as ComposerSerializationOptions;
+        const text = node.text ?? "";
+        const markerIndex = probeMarker ? text.indexOf(probeMarker) : -1;
+        if (markerIndex < 0 || !probeMarker) {
+          defaultMarkdownSerializer.nodes.text!(state, node, parent, index);
+          return;
+        }
+        const source =
+          text.slice(0, markerIndex) +
+          text.slice(markerIndex + probeMarker.length);
+        const escaped = state.esc(source);
+        let offset = 0;
+        for (let index = 0; index < markerIndex; index++, offset++) {
+          if (escaped[offset] === "\\" && escaped[offset + 1] === source[index])
+            offset++;
+        }
+        state.text(
+          escaped.slice(0, offset) + probeMarker + escaped.slice(offset),
+          false,
+        );
+      } else
         writeComposerText(
           state,
           node.text ?? "",
@@ -385,7 +424,8 @@ const markdownSerializer = new MarkdownSerializer(
     },
     table(state, table) {
       const { paragraph } = composerMarkdownSchema.nodes;
-      const { referenceTokens } = state.options as ComposerSerializationOptions;
+      const { referenceTokens, probeMarker } =
+        state.options as ComposerSerializationOptions;
       table.forEach((row, _offset, index) => {
         const cells: string[] = [];
         const separators: string[] = [];
@@ -396,6 +436,7 @@ const markdownSerializer = new MarkdownSerializer(
               paragraph!.create(null, cell.content),
             ),
             referenceTokens,
+            probeMarker,
           );
           cells.push(content.replace(/\n/g, " ").replace(/(?<!\\)\|/g, "\\|"));
           separators.push(columnSeparators[cell.attrs.align] ?? "---");
@@ -481,10 +522,12 @@ export function parseComposerMarkdown(value: string) {
 export function serializeComposerMarkdown(
   doc: ProseMirrorNode,
   referenceTokens: readonly string[] = [],
+  probeMarker?: string,
 ) {
   const options: ComposerSerializationOptions = {
     tightLists: true,
     referenceTokens,
+    probeMarker,
   };
   return serializeWithBoundaryLines(doc, options);
 }

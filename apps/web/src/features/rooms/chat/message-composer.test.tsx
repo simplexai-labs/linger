@@ -26,6 +26,13 @@ import { createTeamHubMessageContent } from "@/features/teamhub/teamhub-message-
 describe("MessageComposer", () => {
   it.each([
     { source: "**Hi** foo_bar", from: 11, to: 11 },
+    { source: "foo\\_<https://example.com>", from: 10, to: 10 },
+    { source: "**Hi** foo\\_", from: 12, to: 12 },
+    { source: "**Hi** foo\uE000", from: 11, to: 11 },
+    { source: "**Hi** foo__bar", from: 11, to: 11 },
+    { source: "[foo_bar](https://example.com)", from: 5, to: 5 },
+    { source: "**Read** https://[::1]", from: 22, to: 22 },
+    { source: "**Read** https://[::1]:8080", from: 27, to: 27 },
     { source: "<https://example.com>", from: 5, to: 5 },
     {
       source: "| Person | Notes |\n| --- | --- |\n| @A | Bob |",
@@ -52,6 +59,13 @@ describe("MessageComposer", () => {
       act(() => editor.current?.setSelectionRange(from, to));
       expect(editor.current?.selectionStart).toBe(from);
       expect(editor.current?.selectionEnd).toBe(to);
+      if (source === "foo\\_<https://example.com>") {
+        let body: string | undefined;
+        act(() => {
+          body = editor.current?.replaceReference?.(from, to, "X", "").body;
+        });
+        expect(body).toBe("foo\\_[httpXs://example.com](https://example.com)");
+      }
       if (from !== to) {
         let body: string | undefined;
         act(() => {
@@ -64,6 +78,81 @@ describe("MessageComposer", () => {
         });
         expect(body).toBe(source.replace("@A", "@Alice"));
       }
+    },
+  );
+
+  it.each([
+    { existing: "Reviewer [one]", document: false },
+    { existing: "Ops~1", document: false },
+    { existing: "Reviewer [one]", document: true },
+    { existing: "Ops~1", document: true },
+  ])(
+    "does not split an already selected reference to $existing (Document paste=$document)",
+    async ({ existing, document }) => {
+      const previous = {
+        display_name: existing,
+        id: "previous",
+        kind: "human" as const,
+        tenant_id: "tenant-1",
+      };
+      const alice = {
+        display_name: "Alice",
+        id: "alice",
+        kind: "human" as const,
+        tenant_id: "tenant-1",
+      };
+      const onSend = vi.fn();
+      const composer = createRef<MessageComposerHandle>();
+      render(
+        <MessageComposer
+          ref={composer}
+          richPasteEnabled
+          initialValue={"**Hi** @" + existing}
+          initialMentions={[previous]}
+          mentionOptions={[previous, alice]}
+          documentOptionsReady
+          documentOptions={[
+            {
+              documentId: "document-plan",
+              name: "Launch plan",
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          onSend={onSend}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole("textbox", { name: "Message Room" })
+            .querySelector("strong"),
+        ).toHaveTextContent("Hi");
+      });
+      act(() => composer.current?.focus());
+      const editor = screen.getByRole("textbox", { name: "Message Room" });
+      if (document) {
+        fireEvent.paste(editor, {
+          clipboardData: {
+            getData: (kind: string) =>
+              kind === "text/plain"
+                ? window.location.origin + "/t/tenant-1/documents/document-plan"
+                : "",
+          },
+        });
+      } else {
+        act(() => composer.current?.insertMention(alice));
+      }
+      fireEvent.keyDown(editor, { key: "Enter" });
+      const sent = onSend.mock.calls[0]?.[0];
+      expect(sent?.body).toBe(
+        "**Hi** @" + existing + (document ? " @Launch_plan" : " @Alice"),
+      );
+      expect(JSON.stringify(sent?.mentions)).toContain('"previous"');
+      if (document)
+        expect(sent?.documentReferences).toEqual([
+          { documentId: "document-plan", token: "@Launch_plan" },
+        ]);
     },
   );
 

@@ -112,15 +112,18 @@ function editorState(doc: ProseMirrorNode, selection = Selection.atEnd(doc)) {
   });
 }
 
-type SerializeDraft = (doc: ProseMirrorNode, referenceToken?: string) => string;
+type SerializeDraft = (
+  doc: ProseMirrorNode,
+  options?: { referenceToken?: string; probeMarker?: string },
+) => string;
 
 function draftMarker(source: string) {
   let length = 1;
-  // A letter keeps word-internal punctuation such as foo_bar intact.
-  for (const [run] of source.matchAll(/\u{10400}+/gu)) {
-    length = Math.max(length, run.length / 2 + 1);
+  for (const [run] of source.matchAll(/\uE001+/g)) {
+    length = Math.max(length, run.length + 1);
   }
-  return "\u{10400}".repeat(length);
+  // Distinct delimiters keep the probe identifiable beside user text.
+  return "\uE000" + "\uE001".repeat(length) + "\uE002";
 }
 
 function markdownOffset(
@@ -140,7 +143,7 @@ function markdownOffset(
   // encloses the caret, including closing table pipes and emphasis delimiters.
   const marker = draftMarker(markdown);
   const probe = insertOffsetMarker($position, marker);
-  const serialized = serializeDraft(probe.doc);
+  const serialized = serializeDraft(probe.doc, { probeMarker: marker });
   const end = serialized.indexOf(marker);
   let offset = 0;
   while (offset < end && serialized[offset] === markdown[offset]) offset++;
@@ -286,8 +289,8 @@ export function insertFormattedPaste(
   text: string,
   referenceTokens: readonly string[] = [],
 ) {
-  const serializeDraft = (doc: ProseMirrorNode) =>
-    serialize(doc, referenceTokens);
+  const serializeDraft: SerializeDraft = (doc, options) =>
+    serialize(doc, referenceTokens, options?.probeMarker);
   const slice = composerClipboardSlice(html, text, true);
   if (!slice?.size) return null;
   const doc = documentFromMarkdown(value);
@@ -398,8 +401,8 @@ function editorInput(
         }
       }
       // Include the new token before React has committed its reference metadata.
-      const serializeWithToken = (value: ProseMirrorNode) =>
-        serializeDraft(value, token);
+      const serializeWithToken: SerializeDraft = (value, options) =>
+        serializeDraft(value, { ...options, referenceToken: token });
       const body = serializeWithToken(inserted.doc);
       // Keep the live selection and text rather than re-parsing cell padding.
       editor.dispatch(inserted.setMeta("composerValue", true));
@@ -453,13 +456,14 @@ export function RichComposerEditor({
   useLayoutEffect(() => {
     referenceTokensRef.current = referenceTokens;
   }, [referenceTokens]);
-  const serializeDraft = useCallback(
-    (doc: ProseMirrorNode, referenceToken?: string) =>
+  const serializeDraft = useCallback<SerializeDraft>(
+    (doc, options) =>
       serialize(
         doc,
-        referenceToken
-          ? [...referenceTokensRef.current, referenceToken]
+        options?.referenceToken
+          ? [...referenceTokensRef.current, options.referenceToken]
           : referenceTokensRef.current,
+        options?.probeMarker,
       ),
     [],
   );
@@ -540,9 +544,7 @@ export function RichComposerEditor({
         if (transaction.docChanged && !transaction.getMeta("composerValue")) {
           changed(
             body,
-            markdownOffset(next.doc, next.selection.head, body, (doc) =>
-              serializeDraft(doc),
-            ),
+            markdownOffset(next.doc, next.selection.head, body, serializeDraft),
           );
         }
       },
