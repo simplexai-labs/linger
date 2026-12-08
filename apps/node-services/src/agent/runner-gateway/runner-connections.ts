@@ -31,6 +31,7 @@ import {
   FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION,
   FIRST_PI_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
+  FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
@@ -59,6 +60,7 @@ import type {
 } from "./runner-gateway-context.js";
 import {
   assertRunnerHelloScope,
+  assertRunnerInventoryScope,
   validateRunnerGatewayPrincipal,
   type RunnerGatewayPrincipal,
 } from "./runner-gateway-principal.js";
@@ -315,7 +317,9 @@ export class RunnerConnections {
         "A Local Computer has exactly one owner",
       );
     const registrations = runtimeRegistrationSnapshot(owner, hello);
-    this.owners.operations().validateReconciliationInventory(hello);
+    this.owners
+      .operations()
+      .validateReconciliationInventory(hello.active_operations);
     const previous = this.#connections.get(hello.runner_id);
     const connectResult = await this.context.computerRegistry?.connect({
       computerId: hello.runner_id,
@@ -358,12 +362,20 @@ export class RunnerConnections {
         registrations,
       });
       this.armHeartbeat(connection);
-      await connection.agentRunnerReconciliation.start(
-        this.owners
-          .lifecycle()
-          .connectionPlacements(connection.runnerId, placements),
-        hello.agent_runners,
-      );
+      const resolvedPlacements = this.owners
+        .lifecycle()
+        .connectionPlacements(connection.runnerId, placements);
+      if (
+        !isComputerVersionAtLeast(
+          hello.daemon_version,
+          FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+        )
+      ) {
+        await connection.agentRunnerReconciliation.start(
+          resolvedPlacements,
+          hello.agent_runners,
+        );
+      }
       return this.#connectionHandle(connection);
     } catch (error) {
       this.disconnect(connection);
@@ -393,6 +405,127 @@ export class RunnerConnections {
         this.#computerMutationTails.delete(computerId);
       }
     }
+  }
+
+  async #applyRuntimeDiagnostics(
+    connection: ConnectedRunner,
+    envelope: Extract<
+      DaemonToAgentEnvelope,
+      {
+        type: "runner.runtime_diagnostics" | "runner.extended_runtime_snapshot";
+      }
+    >,
+  ): Promise<void> {
+    if (envelope.revision <= connection.runtimeDiagnosticsRevision) {
+      throw new RunnerGatewayProtocolError(
+        "Runner Runtime diagnostic revision is stale",
+      );
+    }
+    assertRuntimeModelCatalogCapability({
+      ...connection.hello,
+      runtime_diagnostics: envelope.runtime_diagnostics,
+    });
+    connection.runtimeDiagnosticsRevision = envelope.revision;
+    if (envelope.windows_git_bash !== undefined) {
+      connection.windowsGitBash = envelope.windows_git_bash;
+      this.#lastWindowsGitBash.set(connection.runnerId, {
+        platform: connection.hello.platform,
+        daemonVersion: connection.hello.daemon_version,
+        enabled: envelope.windows_git_bash,
+      });
+    }
+    connection.hello.runtime_diagnostics = envelope.runtime_diagnostics;
+    const previousRuntimes = connection.hello.runtimes;
+    connection.hello.runtimes = compatibleRuntimeTypes(
+      envelope.runtime_diagnostics,
+    );
+    if (!sameRuntimeTypes(previousRuntimes, connection.hello.runtimes)) {
+      this.notifyLocalComputerReady(connection.runnerId);
+    }
+    await this.context.computerRegistry?.touch(connection.runnerId, {
+      status: connection.operationReconciled ? "online" : "offline",
+      // The Gateway's clock, as for heartbeats: TeamHub ignores a write
+      // that is not newer than the last one, so a Computer clock behind
+      // the Gateway's would drop this change for good, and one ahead would
+      // put the Computer's last-seen time in the future.
+      seenAt: new Date().toISOString(),
+      runtimes: connection.hello.runtimes,
+      runtimeDiagnostics: envelope.runtime_diagnostics,
+    });
+    for (const diagnostic of envelope.runtime_diagnostics) {
+      this.owners.queue().refreshEndpoint({
+        computerId: connection.runnerId,
+        runtimeType: diagnostic.type,
+      });
+    }
+    type Observation = RunnerHello["runtime_registrations"][number];
+    const observe = (
+      base: Pick<Observation, "tenant_id" | "owner_actor_id">,
+      diagnostic: RunnerHello["runtime_diagnostics"][number],
+      previousRevision = 0,
+    ): Observation => {
+      const available = connection.hello.runtimes.includes(diagnostic.type);
+      return {
+        ...base,
+        provider_type: diagnostic.type,
+        status: available ? ("online" as const) : ("unavailable" as const),
+        // Keep each registration observation's revision strictly ahead of
+        // its previous value even when the Daemon's diagnostics counter is
+        // lower than the clock-seeded revision sent in runner.hello.
+        revision: Math.max(envelope.revision, previousRevision + 1),
+        capabilities: available ? ["turn"] : [],
+        runtime_diagnostics: structuredClone(
+          diagnostic,
+        ) as unknown as Observation["runtime_diagnostics"],
+      };
+    };
+    const registrations = connection.hello.runtime_registrations;
+    const updated = registrations.map((observation) => {
+      const diagnostic = envelope.runtime_diagnostics.find(
+        ({ type }) => type === observation.provider_type,
+      );
+      return diagnostic
+        ? {
+            ...observation,
+            ...observe(observation, diagnostic, observation.revision),
+          }
+        : observation;
+    });
+    // A Computer leaves a Runtime that is not installed out of its hello,
+    // so a Runtime that becomes available later gets the registration the
+    // hello would have given it.
+    const { tenantId, ownerActorId } = owner(connection);
+    for (const diagnostic of envelope.runtime_diagnostics) {
+      if (
+        connection.hello.runtimes.includes(diagnostic.type) &&
+        !registrations.some(
+          ({ provider_type }) => provider_type === diagnostic.type,
+        )
+      )
+        updated.push(
+          observe(
+            { tenant_id: tenantId, owner_actor_id: ownerActorId },
+            diagnostic,
+          ),
+        );
+    }
+    connection.hello.runtime_registrations = updated;
+    const commandId = `registration-snapshot-${this.context.createId()}`;
+    (connection.pendingRegistrationSnapshots ??= new Set()).add(commandId);
+    await this.send(connection, {
+      type: "runtime.registration.snapshot",
+      protocol_version: connection.hello.protocol_version,
+      command_id: commandId,
+      runner_id: connection.runnerId,
+      connection_epoch: connection.connectionEpoch,
+      registrations: runtimeRegistrationSnapshot(
+        {
+          tenantId: owner(connection).tenantId,
+          ownerActorId: owner(connection).ownerActorId,
+        },
+        connection.hello,
+      ),
+    });
   }
 
   #parseHello(authenticatedRunnerId: string, value: RunnerHello): RunnerHello {
@@ -440,6 +573,7 @@ export class RunnerConnections {
         send: (command) => this.send(connection, command),
         onReady: () =>
           this.owners.operations().completeOperationReconciliation(connection),
+        startTimeoutMs: this.context.localComputerReconnectWaitMs,
       });
     const priorGitBash = this.#lastWindowsGitBash.get(hello.runner_id);
     const windowsGitBash =
@@ -464,6 +598,7 @@ export class RunnerConnections {
       pendingOperations,
       reportedActiveOperations: hello.active_operations,
       agentRunnerReconciliation,
+      extendedRuntimeSnapshotReceived: false,
       connected: true,
       retiredOperationPreparations: new Map(),
       phase: "reconciling",
@@ -484,6 +619,7 @@ export class RunnerConnections {
       this.owners.localTts().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
+      previous.agentRunnerReconciliation.fail(new LocalComputerOfflineError());
       previous.peer.close(1012, "Runner connection replaced");
       this.owners.operations().expireInputReceipts(previous.runnerId);
     }
@@ -578,6 +714,7 @@ export class RunnerConnections {
               "runtime_failure_detail",
               "operation_background_wait",
               "dynamic_reasoning_efforts",
+              "extended_local_runtimes",
               "antigravity_history",
               "antigravity_usage_provider",
               "pi_usage_provider",
@@ -701,6 +838,41 @@ export class RunnerConnections {
       return;
     }
     if (envelope.type === "runner.runtime_diagnostics") {
+      await this.#applyRuntimeDiagnostics(connection, envelope);
+      this.assertCurrentConnection(connection);
+      await this.owners
+        .lifecycle()
+        .refreshComputerPlacements(connection.runnerId);
+      return;
+    }
+    if (envelope.type === "runner.extended_runtime_snapshot") {
+      if (
+        envelope.runner_id !== connection.runnerId ||
+        envelope.connection_epoch !== connection.connectionEpoch
+      ) {
+        throw new RunnerGatewayProtocolError(
+          "Extended Runtime snapshot connection identity mismatch",
+        );
+      }
+      if (
+        !isComputerVersionAtLeast(
+          connection.hello.daemon_version,
+          FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+        ) ||
+        connection.extendedRuntimeSnapshotReceived
+      ) {
+        throw new RunnerGatewayProtocolError(
+          "Extended Runtime snapshot is not valid for this connection",
+        );
+      }
+      assertRunnerInventoryScope(
+        connection.tenantOwners.keys(),
+        envelope.agent_runners,
+        envelope.active_operations,
+      );
+      this.owners
+        .operations()
+        .validateReconciliationInventory(envelope.active_operations);
       if (envelope.revision <= connection.runtimeDiagnosticsRevision) {
         throw new RunnerGatewayProtocolError(
           "Runner Runtime diagnostic revision is stale",
@@ -710,110 +882,19 @@ export class RunnerConnections {
         ...connection.hello,
         runtime_diagnostics: envelope.runtime_diagnostics,
       });
-      connection.runtimeDiagnosticsRevision = envelope.revision;
-      if (envelope.windows_git_bash !== undefined) {
-        connection.windowsGitBash = envelope.windows_git_bash;
-        this.#lastWindowsGitBash.set(connection.runnerId, {
-          platform: connection.hello.platform,
-          daemonVersion: connection.hello.daemon_version,
-          enabled: envelope.windows_git_bash,
-        });
-      }
-      connection.hello.runtime_diagnostics = envelope.runtime_diagnostics;
-      const previousRuntimes = connection.hello.runtimes;
-      connection.hello.runtimes = compatibleRuntimeTypes(
-        envelope.runtime_diagnostics,
-      );
-      if (!sameRuntimeTypes(previousRuntimes, connection.hello.runtimes)) {
-        this.notifyLocalComputerReady(connection.runnerId);
-      }
-      await this.context.computerRegistry?.touch(connection.runnerId, {
-        status: "online",
-        // The Gateway's clock, as for heartbeats: TeamHub ignores a write
-        // that is not newer than the last one, so a Computer clock behind
-        // the Gateway's would drop this change for good, and one ahead would
-        // put the Computer's last-seen time in the future.
-        seenAt: new Date().toISOString(),
-        runtimes: connection.hello.runtimes,
-        runtimeDiagnostics: envelope.runtime_diagnostics,
-      });
-      for (const diagnostic of envelope.runtime_diagnostics) {
-        this.owners.queue().refreshEndpoint({
-          computerId: connection.runnerId,
-          runtimeType: diagnostic.type,
-        });
-      }
-      type Observation = RunnerHello["runtime_registrations"][number];
-      const observe = (
-        base: Pick<Observation, "tenant_id" | "owner_actor_id">,
-        diagnostic: RunnerHello["runtime_diagnostics"][number],
-        previousRevision = 0,
-      ): Observation => {
-        const available = connection.hello.runtimes.includes(diagnostic.type);
-        return {
-          ...base,
-          provider_type: diagnostic.type,
-          status: available ? ("online" as const) : ("unavailable" as const),
-          // Keep each registration observation's revision strictly ahead of
-          // its previous value even when the Daemon's diagnostics counter is
-          // lower than the clock-seeded revision sent in runner.hello.
-          revision: Math.max(envelope.revision, previousRevision + 1),
-          capabilities: available ? ["turn"] : [],
-          runtime_diagnostics: structuredClone(
-            diagnostic,
-          ) as unknown as Observation["runtime_diagnostics"],
-        };
-      };
-      const registrations = connection.hello.runtime_registrations;
-      const updated = registrations.map((observation) => {
-        const diagnostic = envelope.runtime_diagnostics.find(
-          ({ type }) => type === observation.provider_type,
-        );
-        return diagnostic
-          ? {
-              ...observation,
-              ...observe(observation, diagnostic, observation.revision),
-            }
-          : observation;
-      });
-      // A Computer leaves a Runtime that is not installed out of its hello,
-      // so a Runtime that becomes available later gets the registration the
-      // hello would have given it.
-      const { tenantId, ownerActorId } = owner(connection);
-      for (const diagnostic of envelope.runtime_diagnostics) {
-        if (
-          connection.hello.runtimes.includes(diagnostic.type) &&
-          !registrations.some(
-            ({ provider_type }) => provider_type === diagnostic.type,
-          )
-        )
-          updated.push(
-            observe(
-              { tenant_id: tenantId, owner_actor_id: ownerActorId },
-              diagnostic,
-            ),
-          );
-      }
-      connection.hello.runtime_registrations = updated;
-      const commandId = `registration-snapshot-${this.context.createId()}`;
-      (connection.pendingRegistrationSnapshots ??= new Set()).add(commandId);
-      await this.send(connection, {
-        type: "runtime.registration.snapshot",
-        protocol_version: connection.hello.protocol_version,
-        command_id: commandId,
-        runner_id: connection.runnerId,
-        connection_epoch: connection.connectionEpoch,
-        registrations: runtimeRegistrationSnapshot(
-          {
-            tenantId: owner(connection).tenantId,
-            ownerActorId: owner(connection).ownerActorId,
-          },
-          connection.hello,
-        ),
-      });
-      await this.owners
+      connection.extendedRuntimeSnapshotReceived = true;
+      connection.hello.agent_runners = envelope.agent_runners;
+      connection.hello.active_operations = envelope.active_operations;
+      connection.reportedActiveOperations = envelope.active_operations;
+      await this.#applyRuntimeDiagnostics(connection, envelope);
+      this.assertCurrentConnection(connection);
+      const currentPlacements = this.owners
         .lifecycle()
-        .refreshComputerPlacements(connection.runnerId);
+        .currentConnectionPlacements(connection.runnerId);
+      await connection.agentRunnerReconciliation.start(
+        currentPlacements,
+        envelope.agent_runners,
+      );
       return;
     }
     if (envelope.type === "runtime.registration.observed") {
@@ -1269,6 +1350,7 @@ export class RunnerConnections {
     this.owners.localTts().disconnected(connection);
     this.#clearHeartbeat(connection);
     connection.connected = false;
+    connection.agentRunnerReconciliation.fail(new LocalComputerOfflineError());
     this.owners.operations().wakeCapacityWaiters();
     // A replaced connection's inputs were expired at its replacement; the
     // current one may carry receipts still to come.

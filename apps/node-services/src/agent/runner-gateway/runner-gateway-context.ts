@@ -266,12 +266,14 @@ export interface ConnectedRunner {
   readonly capabilities: ReadonlySet<RunnerCapability>;
   readonly connectionEpoch: number;
   readonly pendingOperations: readonly RunnerOperationState[];
-  readonly reportedActiveOperations: RunnerHello["active_operations"];
+  reportedActiveOperations: RunnerHello["active_operations"];
   readonly retiredOperationPreparations: Map<
     string,
     RetiredOperationPreparation
   >;
   readonly agentRunnerReconciliation: AgentRunnerConnectionReconciliation;
+  /** The single post-welcome extended Runtime snapshot has been accepted. */
+  extendedRuntimeSnapshotReceived: boolean;
   heartbeatTimer?: ReturnType<typeof setTimeout>;
   lastActivityAtMs?: number;
   lastSeenWrittenAtMs?: number;

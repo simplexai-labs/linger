@@ -599,8 +599,8 @@ describe("RunnerGateway", () => {
       sent_at: "2026-07-29T00:00:15.000Z",
       revision: 2,
       runtime_diagnostics: [
-        greeting.runtime_diagnostics[0],
-        greeting.runtime_diagnostics[1],
+        greeting.runtime_diagnostics[0]!,
+        greeting.runtime_diagnostics[1]!,
         {
           type: "pi",
           status: "ready",
@@ -1360,7 +1360,7 @@ describe("RunnerGateway", () => {
               ],
             }
           : diagnostic,
-    ) as unknown as RunnerHello["runtime_diagnostics"];
+    );
     const connection = await gateway.acceptConnection(
       authenticatedPrincipal(),
       {
@@ -1740,7 +1740,7 @@ describe("RunnerGateway", () => {
                 ],
               }
             : { ...entry, models: [] },
-        ) as unknown as RunnerHello["runtime_diagnostics"],
+        ),
       },
       DEFAULT_LOCAL_RUNTIME_MODELS,
     );
@@ -1817,7 +1817,7 @@ describe("RunnerGateway", () => {
           }
           return entry;
         },
-      ) as unknown as RunnerHello["runtime_diagnostics"],
+      ),
     });
 
     const loadedDegraded = runtimeModelCatalogForComputer(
@@ -1864,7 +1864,7 @@ describe("RunnerGateway", () => {
                 ],
               }
             : entry,
-        ) as unknown as RunnerHello["runtime_diagnostics"],
+        ),
       },
       DEFAULT_LOCAL_RUNTIME_MODELS,
       {

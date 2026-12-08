@@ -168,6 +168,10 @@ export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
 // the connection on an action or field it cannot decode.
 export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 
+// The first release that sends the post-welcome extended Runtime snapshot.
+// Older Computers keep the legacy hello-only reconciliation path.
+export const FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION = "0.77.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

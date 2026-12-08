@@ -21,35 +21,36 @@ const (
 
 // Message types.
 const (
-	TypeRunnerWelcome               = "runner.welcome"
-	TypeRunnerReconciled            = "runner.reconciled"
-	TypeRuntimeRegistrationSnapshot = "runtime.registration.snapshot"
-	TypeAgentRunnerEnsure           = "agent_runner.ensure"
-	TypeAgentRunnerRemove           = "agent_runner.remove"
-	TypeExecute                     = "execute"
-	TypePrepare                     = "prepare"
-	TypeOperationStart              = "operation.start"
-	TypeOperationInput              = "operation.input"
-	TypeCancel                      = "cancel"
-	TypeOperationAck                = "operation.ack"
-	TypeRunnerHello                 = "runner.hello"
-	TypeRunnerHeartbeat             = "runner.heartbeat"
-	TypeRunnerRuntimeDiagnostics    = "runner.runtime_diagnostics"
-	TypeRunnerLocalModels           = "runner.local_models"
-	TypeRunnerLocalModelsKit        = "runner.local_models_kit"
-	TypeRunnerLocalSpeech           = "runner.local_speech"
-	TypeRunnerLocalTts              = "runner.local_tts"
-	TypeRuntimeRegistrationObserved = "runtime.registration.observed"
-	TypeAgentRunnerState            = "agent_runner.state"
-	TypeExecuted                    = "executed"
-	TypeLocalTtsStreamChunk         = "local_tts.stream_chunk"
-	TypePrepared                    = "prepared"
-	TypeOperationAccepted           = "operation.accepted"
-	TypeOperationEvent              = "operation.event"
-	TypeOperationInputResult        = "operation.input_result"
-	TypeOperationCompleted          = "operation.completed"
-	TypeOperationFailed             = "operation.failed"
-	TypeOperationCancelled          = "operation.cancelled"
+	TypeRunnerWelcome                 = "runner.welcome"
+	TypeRunnerReconciled              = "runner.reconciled"
+	TypeRuntimeRegistrationSnapshot   = "runtime.registration.snapshot"
+	TypeAgentRunnerEnsure             = "agent_runner.ensure"
+	TypeAgentRunnerRemove             = "agent_runner.remove"
+	TypeExecute                       = "execute"
+	TypePrepare                       = "prepare"
+	TypeOperationStart                = "operation.start"
+	TypeOperationInput                = "operation.input"
+	TypeCancel                        = "cancel"
+	TypeOperationAck                  = "operation.ack"
+	TypeRunnerHello                   = "runner.hello"
+	TypeRunnerHeartbeat               = "runner.heartbeat"
+	TypeRunnerRuntimeDiagnostics      = "runner.runtime_diagnostics"
+	TypeRunnerExtendedRuntimeSnapshot = "runner.extended_runtime_snapshot"
+	TypeRunnerLocalModels             = "runner.local_models"
+	TypeRunnerLocalModelsKit          = "runner.local_models_kit"
+	TypeRunnerLocalSpeech             = "runner.local_speech"
+	TypeRunnerLocalTts                = "runner.local_tts"
+	TypeRuntimeRegistrationObserved   = "runtime.registration.observed"
+	TypeAgentRunnerState              = "agent_runner.state"
+	TypeExecuted                      = "executed"
+	TypeLocalTtsStreamChunk           = "local_tts.stream_chunk"
+	TypePrepared                      = "prepared"
+	TypeOperationAccepted             = "operation.accepted"
+	TypeOperationEvent                = "operation.event"
+	TypeOperationInputResult          = "operation.input_result"
+	TypeOperationCompleted            = "operation.completed"
+	TypeOperationFailed               = "operation.failed"
+	TypeOperationCancelled            = "operation.cancelled"
 )
 
 // Message discriminators within one type.
@@ -133,6 +134,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "RunnerHello", Type: "runner.hello", Match: nil},
 	{Name: "RunnerHeartbeat", Type: "runner.heartbeat", Match: nil},
 	{Name: "RunnerRuntimeDiagnostics", Type: "runner.runtime_diagnostics", Match: nil},
+	{Name: "RunnerExtendedRuntimeSnapshot", Type: "runner.extended_runtime_snapshot", Match: nil},
 	{Name: "RunnerLocalModels", Type: "runner.local_models", Match: nil},
 	{Name: "RunnerLocalModelsKit", Type: "runner.local_models_kit", Match: nil},
 	{Name: "RunnerLocalSpeech", Type: "runner.local_speech", Match: nil},
@@ -2930,6 +2932,30 @@ func (RunnerRuntimeDiagnostics) FixedFields() map[string]string {
 // RequiredFields lists the keys a RunnerRuntimeDiagnostics must carry.
 func (RunnerRuntimeDiagnostics) RequiredFields() []string {
 	return []string{"type", "protocol_version", "runner_id", "sent_at", "revision", "runtime_diagnostics"}
+}
+
+// RunnerExtendedRuntimeSnapshot mirrors the RunnerExtendedRuntimeSnapshot schema shape.
+type RunnerExtendedRuntimeSnapshot struct {
+	Type               string              `json:"type"`
+	ProtocolVersion    string              `json:"protocol_version"`
+	RunnerID           string              `json:"runner_id"`
+	ConnectionEpoch    uint64              `json:"connection_epoch"`
+	SentAt             string              `json:"sent_at"`
+	Revision           uint64              `json:"revision"`
+	RuntimeDiagnostics []RuntimeDiagnostic `json:"runtime_diagnostics"`
+	AgentRunners       []json.RawMessage   `json:"agent_runners"`
+	ActiveOperations   []ActiveOperation   `json:"active_operations"`
+	WindowsGitBash     *bool               `json:"windows_git_bash,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunnerExtendedRuntimeSnapshot.
+func (RunnerExtendedRuntimeSnapshot) FixedFields() map[string]string {
+	return map[string]string{"type": "runner.extended_runtime_snapshot", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a RunnerExtendedRuntimeSnapshot must carry.
+func (RunnerExtendedRuntimeSnapshot) RequiredFields() []string {
+	return []string{"type", "protocol_version", "runner_id", "connection_epoch", "sent_at", "revision", "runtime_diagnostics", "agent_runners", "active_operations"}
 }
 
 // RunnerReconciled mirrors the RunnerReconciled schema shape.

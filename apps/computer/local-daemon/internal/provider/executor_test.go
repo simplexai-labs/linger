@@ -283,6 +283,32 @@ func TestNormalizeMessagePreservesProviderMessageIdentity(t *testing.T) {
 	}
 }
 
+func TestNormalizeMessageMapsOpaqueToolCallIDs(t *testing.T) {
+	for _, nativeID := range []string{"01JXYZ@foo", "tool/call", "call_9307780c378a637f|85eb342cecfce14a", strings.Repeat("x", 129), "call with spaces"} {
+		t.Run(fmt.Sprintf("length-%d", len(nativeID)), func(t *testing.T) {
+			called := normalizeMessage(native.Event{
+				Kind: native.EventToolCall, InvocationID: nativeID, ToolName: "pwsh", Input: map[string]any{"command": "Get-Date"},
+			}, "operation-1")
+			returned := normalizeMessage(native.Event{
+				Kind: native.EventToolOutput, InvocationID: nativeID, ToolName: "pwsh", Output: "done", Status: "completed",
+			}, "operation-1")
+			callID, ok := called.(map[string]any)["call_id"].(string)
+			if !ok || !validRunnerID(callID) {
+				t.Fatalf("call_id %q is not a valid Runner id", callID)
+			}
+			if returned.(map[string]any)["call_id"] != callID {
+				t.Fatalf("call and return ids differ: %v / %v", called, returned)
+			}
+			if strings.Contains(callID, nativeID) && !validRunnerID(nativeID) {
+				t.Fatalf("opaque native id leaked into call_id: %q", callID)
+			}
+		})
+	}
+	if got := runnerCallID("operation-1", native.Event{InvocationID: "call-1"}); got != "call-1" {
+		t.Fatalf("valid native id changed: %q", got)
+	}
+}
+
 func TestExecutorRequiresLingerEventEmitter(t *testing.T) {
 	_, err := (Executor{}).Start(context.Background(), OperationSpec{
 		Provider:       "codex",

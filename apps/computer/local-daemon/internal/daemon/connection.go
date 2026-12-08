@@ -431,6 +431,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
 	d.windowsGitBashFeature.Store(slices.Contains(command.ServiceFeatures, serviceFeatureWindowsGitBash))
+	d.extendedLocalRuntimes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureExtendedLocalRuntimes))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
 	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
@@ -442,7 +443,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
-	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
+	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev, command.ConnectionEpoch); err != nil {
 		return err
 	}
 	// Publish contentURL only after welcome service_features and post-welcome
@@ -519,6 +520,9 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	}
 	if !d.dynamicReasoningEfforts.Load() {
 		payload, _ = filterLegacyReasoningEffortsJSON(payload)
+	}
+	if emptyRuntimeDiagnostics(payload) {
+		return nil
 	}
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
@@ -629,6 +633,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
 		d.windowsGitBashFeature.Store(false)
+		d.extendedLocalRuntimes.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
 		d.piUsageProvider.Store(false)
@@ -803,8 +808,10 @@ func (d *Daemon) setLocalTtsStream(stream transport.Stream, enabled bool) {
 // latest runtime diagnostics when inventory advanced after runner.hello, when
 // the Agent Service advertises dynamic_reasoning_efforts and runner.hello
 // filtered out non-legacy efforts, or when a Windows Computer reports
-// negotiated windows_git_bash availability.
-func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.Stream, operationIDs []string, localModels bool, helloRev uint64) error {
+// negotiated windows_git_bash availability. An Agent Service that advertises
+// extended_local_runtimes receives one extended Runtime snapshot, carrying the
+// same windows_git_bash report, instead.
+func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.Stream, operationIDs []string, localModels bool, helloRev, connectionEpoch uint64) error {
 	d.connectionMu.Lock()
 	defer d.connectionMu.Unlock()
 	d.diagnosticsStream = stream
@@ -819,14 +826,56 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	}
 	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
+	allowExtendedRuntimes := d.extendedLocalRuntimes.Load()
+	if allowExtendedRuntimes {
+		d.inventoryMu.Lock()
+		if d.diagnosticsRevision == 0 {
+			d.diagnosticsRevision = 1
+		}
+		latestRev := d.diagnosticsRevision
+		latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
+		if len(latestDiag) == 0 {
+			latestDiag = json.RawMessage(`[]`)
+		}
+		d.inventoryMu.Unlock()
+		assignedRunners, err := d.assignments.List(ctx)
+		if err != nil {
+			return fmt.Errorf("load Agent Runner snapshots: %w", err)
+		}
+		if assignedRunners == nil {
+			assignedRunners = []assignment.Record{}
+		}
+		activeOperations, err := d.ledger.Active(ctx)
+		if err != nil {
+			return fmt.Errorf("load active Operation snapshots: %w", err)
+		}
+		if len(activeOperations) == 0 {
+			activeOperations = json.RawMessage(`[]`)
+		}
+		payload := mustJSON(struct {
+			RuntimeDiagnostics json.RawMessage     `json:"runtime_diagnostics"`
+			AgentRunners       []assignment.Record `json:"agent_runners"`
+			ActiveOperations   json.RawMessage     `json:"active_operations"`
+		}{latestDiag, assignedRunners, activeOperations})
+		if err := stream.Send(ctx, protocol.Event{
+			Type: protocol.EventExtendedRuntimeSnapshot, ProtocolVersion: d.protocolVersion,
+			RunnerID: d.computerID, ConnectionEpoch: connectionEpoch, Revision: latestRev, SentAt: time.Now().UTC(),
+			WindowsGitBash: reportWindowsGitBash,
+			Payload:        payload,
+		}); err != nil {
+			return err
+		}
+		d.sentDiagnosticsRevision = max(d.sentDiagnosticsRevision, latestRev)
+		return nil
+	}
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	_, filtered := filterLegacyReasoningEffortsJSON(d.runtimeDiagnostics)
+	_, effortsFiltered := filterLegacyReasoningEffortsJSON(latestDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
-			(allowDynamicEfforts && filtered) ||
+			(allowDynamicEfforts && effortsFiltered) ||
 			reportWindowsGitBash != nil)
 	if needPublish && latestRev <= d.sentDiagnosticsRevision {
 		d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
@@ -836,6 +885,9 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	if needPublish {
 		if !allowDynamicEfforts {
 			latestDiag, _ = filterLegacyReasoningEffortsJSON(latestDiag)
+		}
+		if emptyRuntimeDiagnostics(latestDiag) {
+			return nil
 		}
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
@@ -881,6 +933,14 @@ func filterLegacyAgentRunnerEfforts(records []assignment.Record) []assignment.Re
 		}
 	}
 	return result
+}
+
+func emptyRuntimeDiagnostics(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var diagnostics []provider.RuntimeDiagnostic
+	return json.Unmarshal(raw, &diagnostics) == nil && len(diagnostics) == 0
 }
 
 func filterLegacyReasoningEffortsJSON(raw json.RawMessage) (json.RawMessage, bool) {

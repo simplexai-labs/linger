@@ -234,6 +234,9 @@ type Daemon struct {
 	// windowsGitBashFeature holds whether the current Agent Service declared
 	// serviceFeatureWindowsGitBash in its welcome.
 	windowsGitBashFeature atomic.Bool
+	// extendedLocalRuntimes holds whether the current Agent Service declared
+	// serviceFeatureExtendedLocalRuntimes in its welcome.
+	extendedLocalRuntimes atomic.Bool
 	// antigravityHistory holds whether the current Agent Service declared
 	// serviceFeatureAntigravityHistory in its welcome.
 	antigravityHistory atomic.Bool

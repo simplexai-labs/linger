@@ -173,6 +173,39 @@ func TestAntigravitySourceHomeCaseInsensitiveLookup(t *testing.T) {
 	}
 }
 
+func TestIsolatedRuntimeHomeIsStableAndExclusivelyClaimed(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	identity := RuntimeHomeIdentity{
+		TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1",
+		ScopeID: "room-1", ProviderType: "codex",
+	}
+	expected, err := RuntimeHomePath(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home.Path != expected {
+		t.Fatalf("home.Path = %q, want %q", home.Path, expected)
+	}
+	if _, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity); !errors.Is(err, ErrRuntimeHomeInUse) {
+		t.Fatalf("concurrent claim err = %v, want ErrRuntimeHomeInUse", err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := PrepareIsolatedRuntimeHome(context.Background(), root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Path != expected {
+		t.Fatalf("reopened.Path = %q, want %q", reopened.Path, expected)
+	}
+}
+
 func TestAntigravityRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "runtime-homes")
 	userHome := t.TempDir()

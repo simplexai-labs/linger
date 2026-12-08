@@ -108,6 +108,18 @@ func PrepareClaudeRuntimeHome(ctx context.Context, root string, identity Runtime
 	return home, nil
 }
 
+// PrepareIsolatedRuntimeHome claims an owner-scoped home for a Runtime whose
+// state lives entirely inside that home.
+func PrepareIsolatedRuntimeHome(ctx context.Context, root string, identity RuntimeHomeIdentity) (*RuntimeHome, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateRuntimeHomeIdentity(root, identity); err != nil {
+		return nil, err
+	}
+	return claimRuntimeHome(root, identity)
+}
+
 func claimRuntimeHome(root string, identity RuntimeHomeIdentity) (*RuntimeHome, error) {
 	if err := validateRuntimeHomeIdentity(root, identity); err != nil {
 		return nil, err

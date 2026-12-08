@@ -1644,9 +1644,10 @@ func toolReview(runtime, tool string, isCommand bool, input map[string]any, work
 	command := ""
 	if isCommand {
 		command, _ = input["command"].(string)
-		if tool == "powershell" {
+		switch strings.ToLower(tool) {
+		case "powershell", "pwsh":
 			tool = "PowerShell"
-		} else {
+		default:
 			tool = "Bash"
 		}
 	}

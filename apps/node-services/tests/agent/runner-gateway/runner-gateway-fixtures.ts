@@ -11,6 +11,7 @@ import type {
   OperationPrepared,
   OperationStart,
   RunnerHello,
+  RunnerExtendedRuntimeSnapshot,
   RuntimeRegistrationSnapshot,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -26,6 +27,10 @@ import {
   testRegistryOf,
 } from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
+import {
+  FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+  isComputerVersionAtLeast,
+} from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { readyContextScope } from "../test-support/ready-context-view.js";
 import {
   CURRENT_RUNNER_CAPABILITIES,
@@ -39,7 +44,7 @@ export const hello = (
   type: "runner.hello",
   platform: "darwin",
   protocol_version: "2",
-  daemon_version: "dev",
+  daemon_version: "0.76.0",
   ...currentRunnerIdentity(),
   capabilities: [...CURRENT_RUNNER_CAPABILITIES],
   runner_id: "runner-local",
@@ -241,6 +246,32 @@ export const acknowledgeEnsuredAgent = async (
   }
 };
 
+export const acknowledgeRemovedAgent = async (
+  connection: RunnerGatewayConnection,
+  peer: RecordingPeer,
+): Promise<void> => {
+  const commandIndex = peer.sent
+    .map(({ type }) => type)
+    .lastIndexOf("agent_runner.remove");
+  const command = peer.sent[commandIndex];
+  if (command?.type !== "agent_runner.remove") {
+    throw new Error("Expected agent_runner.remove");
+  }
+  await connection.receive({
+    type: "agent_runner.state",
+    state: "removed",
+    protocol_version: command.protocol_version,
+    command_id: command.command_id,
+    runner_id: command.runner_id,
+    tenant_id: command.tenant_id,
+    registration_id: command.registration_id,
+    assignment_revision: command.assignment_revision,
+    agent_id: command.agent_id,
+    connection_epoch: command.connection_epoch,
+    runner_revision: command.runner_revision,
+  });
+};
+
 /** TeamHub places the Agent on its Computer, as its registration row would. */
 export const placeAgent = (
   gateway: RunnerGateway,
@@ -260,6 +291,48 @@ export const placeAgent = (
   });
 };
 
+export const sendExtendedRuntimeSnapshot = async (
+  connection: RunnerGatewayConnection,
+  peer: Pick<RecordingPeer, "sent">,
+  value: RunnerHello,
+  report: Pick<RunnerExtendedRuntimeSnapshot, "windows_git_bash"> = {},
+): Promise<void> => {
+  const welcome = [...peer.sent]
+    .reverse()
+    .find((envelope) => envelope.type === "runner.welcome");
+  if (!welcome || welcome.type !== "runner.welcome") {
+    throw new Error("Expected runner.welcome before extended snapshot");
+  }
+  await connection.receive({
+    type: "runner.extended_runtime_snapshot",
+    protocol_version: "2",
+    runner_id: value.runner_id,
+    connection_epoch: welcome.connection_epoch,
+    sent_at: "2026-12-05T00:00:00.000Z",
+    revision: 1,
+    runtime_diagnostics:
+      value.runtime_diagnostics as RunnerExtendedRuntimeSnapshot["runtime_diagnostics"],
+    agent_runners: value.agent_runners,
+    active_operations: value.active_operations,
+    ...report,
+  });
+};
+
+export const completeExtendedRuntimeSnapshot = async (
+  connection: RunnerGatewayConnection,
+  sent: AgentToDaemonEnvelope[],
+  value: RunnerHello,
+): Promise<void> => {
+  if (
+    isComputerVersionAtLeast(
+      value.daemon_version,
+      FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+    )
+  ) {
+    await sendExtendedRuntimeSnapshot(connection, { sent }, value);
+  }
+};
+
 export const acceptReadyConnection = async (
   gateway: RunnerGateway,
   peer: RecordingPeer,
@@ -272,6 +345,14 @@ export const acceptReadyConnection = async (
     value,
     peer,
   );
+  if (
+    isComputerVersionAtLeast(
+      value.daemon_version,
+      FIRST_EXTENDED_LOCAL_RUNTIMES_COMPUTER_VERSION,
+    )
+  ) {
+    await sendExtendedRuntimeSnapshot(connection, peer, value);
+  }
   await acknowledgeEnsuredAgent(connection, peer, true);
   return connection;
 };

@@ -218,7 +218,11 @@ const assertSemanticInvariants = (value: unknown, name: string): void => {
   if (typeof value !== "object" || value === null || !("type" in value)) {
     return;
   }
-  if (value.type === "runner.hello" && "active_operations" in value) {
+  if (
+    (value.type === "runner.hello" ||
+      value.type === "runner.extended_runtime_snapshot") &&
+    "active_operations" in value
+  ) {
     if ("runtime_registrations" in value) {
       const registrations = value.runtime_registrations as Array<{
         tenant_id: string;
@@ -261,7 +265,7 @@ const assertSemanticInvariants = (value: unknown, name: string): void => {
       )
     ) {
       throw new RunnerGatewayEnvelopeError(
-        name + ": active operation runner_id does not match runner.hello",
+          name + ": active operation runner_id does not match " + value.type,
       );
     }
     if ("agent_runners" in value) {
@@ -277,7 +281,7 @@ const assertSemanticInvariants = (value: unknown, name: string): void => {
         )
       ) {
         throw new RunnerGatewayEnvelopeError(
-          name + ": Agent Runner snapshot runner_id does not match runner.hello",
+          name + ": Agent Runner snapshot runner_id does not match " + value.type,
         );
       }
       const keys = agentRunners.map(
@@ -319,8 +323,13 @@ const validatorSource = createValidatorSource({
 });
 
 await mkdir(outputDirectory, { recursive: true });
+const typesSchema = structuredClone(schema);
+// The validator enforces the diagnostic count. Keep the TypeScript surface an
+// array so callers can assemble diagnostics incrementally.
+delete typesSchema.$defs.RuntimeDiagnostics.minItems;
+delete typesSchema.$defs.RuntimeDiagnostics.maxItems;
 const types = (
-  await compile(schema, "RunnerGatewayEnvelope", {
+  await compile(typesSchema, "RunnerGatewayEnvelope", {
     bannerComment:
       "/** Generated from contracts/runner-gateway/envelope.schema.json. Do not edit. */",
     additionalProperties: false,

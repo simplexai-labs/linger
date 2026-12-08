@@ -11,6 +11,7 @@ import { AgentRunnerConnectionReconciliation } from "./agent-runner-reconciliati
 import {
   findRuntimeModel,
   LocalAgentRunnerReadinessError,
+  LocalComputerOfflineError,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
   type LocalRuntimeModelCatalog,
@@ -97,6 +98,11 @@ export class AgentRunnerLifecycle {
   ): Promise<number> {
     options.signal?.throwIfAborted();
     return this.runAgentMutation(options.agentId, async () => {
+      const connection = this.owners
+        .connections()
+        .getConnection(options.placement.computerId);
+      if (!connection?.connected) throw new LocalComputerOfflineError();
+      await connection.agentRunnerReconciliation.awaitStarted(options.signal);
       this.owners
         .connections()
         .requireLocalPlacement(
@@ -190,7 +196,14 @@ export class AgentRunnerLifecycle {
         new Map(placements.map((placement) => [placement.agentId, placement])),
       );
     }
-    return placements.flatMap((placement) => {
+    return this.currentConnectionPlacements(computerId);
+  }
+
+  /** Resolves the live placement map without replacing it with a stale snapshot. */
+  currentConnectionPlacements(computerId: string): AgentRunnerPlacement[] {
+    const placements = this.#rawPlacements.get(computerId);
+    if (!placements) return [];
+    return [...placements.values()].flatMap((placement) => {
       const resolved = this.#tryResolveRawPlacement(computerId, placement);
       return resolved ? [resolved] : [];
     });

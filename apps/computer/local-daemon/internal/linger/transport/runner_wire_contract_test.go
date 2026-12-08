@@ -205,6 +205,11 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventDaemonHello, nil)
 	appendEvent(protocol.EventRuntimeObserved, map[string]any{"count": 0})
 	appendEvent(protocol.EventRuntimeDiagnostics, runnerWireRuntimeDiagnostics())
+	appendEvent(protocol.EventExtendedRuntimeSnapshot, map[string]any{
+		"runtime_diagnostics": runnerWireRuntimeDiagnostics(),
+		"agent_runners":       []any{},
+		"active_operations":   []any{},
+	})
 	appendEvent(protocol.EventRunnerHeartbeat, map[string]any{"active_operation_ids": []string{}})
 	credential := map[string]any{"sha256": strings.Repeat("a", 64), "assignment_revision": 1, "profile": map[string]any{"url": "https://teamhub.example", "tenant_id": "tenant-1", "agent_id": "agent-1"}}
 	appendEvent(protocol.EventAgentRunnerReady, map[string]any{"cli_credential": credential})

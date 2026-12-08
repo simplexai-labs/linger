@@ -57,26 +57,38 @@ export const validateRunnerGatewayPrincipal = (
   };
 };
 
-export const assertRunnerHelloScope = (
-  principal: RunnerGatewayPrincipal,
-  hello: RunnerHello,
+export const assertRunnerInventoryScope = (
+  tenantIds: Iterable<string>,
+  agentRunners: RunnerHello["agent_runners"],
+  activeOperations: RunnerHello["active_operations"],
+  workspaceGrants: RunnerHello["workspace_grants"] = [],
 ): void => {
-  const tenantIds = new Set(
-    principal.tenantOwners.map(({ tenantId }) => tenantId),
-  );
+  const allowedTenantIds = new Set(tenantIds);
   if (
-    hello.workspace_grants.some(
-      ({ tenant_id: tenantId }) => !tenantIds.has(tenantId),
+    workspaceGrants.some(
+      ({ tenant_id: tenantId }) => !allowedTenantIds.has(tenantId),
     ) ||
-    hello.agent_runners.some(
-      ({ tenant_id: tenantId }) => !tenantIds.has(tenantId),
+    agentRunners.some(
+      ({ tenant_id: tenantId }) => !allowedTenantIds.has(tenantId),
     ) ||
-    hello.active_operations.some(
-      ({ tenant_id: tenantId }) => !tenantIds.has(tenantId),
+    activeOperations.some(
+      ({ tenant_id: tenantId }) => !allowedTenantIds.has(tenantId),
     )
   ) {
     throw new RunnerGatewayProtocolError(
       "Runner inventory exceeds authenticated Tenant scope",
     );
   }
+};
+
+export const assertRunnerHelloScope = (
+  principal: RunnerGatewayPrincipal,
+  hello: RunnerHello,
+): void => {
+  assertRunnerInventoryScope(
+    principal.tenantOwners.map(({ tenantId }) => tenantId),
+    hello.agent_runners,
+    hello.active_operations,
+    hello.workspace_grants,
+  );
 };

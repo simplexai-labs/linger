@@ -143,6 +143,14 @@ info:
     runner.welcome whose service_features names dynamic_reasoning_efforts;
     runner.hello always filters to legacy efforts so older Agent Services can
     accept the connection.
+    A supporting Daemon sends one runner.extended_runtime_snapshot after a
+    runner.welcome whose service_features names extended_local_runtimes. The
+    snapshot contains the full diagnostics, retained Agent Runner snapshots,
+    and active operations before Agent Runner and Operation reconciliation
+    starts. It carries windows_git_bash in place of the post-welcome
+    runner.runtime_diagnostics frame, so an Agent Service that names both
+    extended_local_runtimes and windows_git_bash reads the Git Bash report from
+    runner.extended_runtime_snapshot instead.
     Antigravity RunUsage entries report provider "antigravity" (instead of
     "unknown") only after a runner.welcome whose service_features names
     antigravity_usage_provider, and Pi RunUsage entries report provider "pi"

@@ -626,9 +626,11 @@ export class RunnerOperations {
     this.#leases.delete(operationId);
   }
 
-  /** A hello must report this process's Operations with their own identity. */
-  validateReconciliationInventory(hello: RunnerHello): void {
-    for (const active of hello.active_operations)
+  /** Reported Operations must keep this process's original identity. */
+  validateReconciliationInventory(
+    activeOperations: RunnerHello["active_operations"],
+  ): void {
+    for (const active of activeOperations)
       this.#operations.get(active.operation_id)?.assertIdentity(active);
   }
 

@@ -622,7 +622,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		// hooks, but only a Context with Room questions posts Codex's native
 		// questions.
 		var questions *native.HumanInteractionBridge
-		if spec.HumanInteractions {
+		if spec.PostsRoomQuestions() {
 			questions = bridge
 		}
 		var reviewer *permission.Reviewer
@@ -901,10 +901,7 @@ func normalizeMessage(message native.Event, operationID string) any {
 	if messageID == "" {
 		messageID = stableEventID("message", operationID)
 	}
-	callID := message.InvocationID
-	if callID == "" {
-		callID = stableEventID("call", operationID+"\x00"+message.ToolName+"\x00"+message.Body)
-	}
+	callID := runnerCallID(operationID, message)
 	// The Runner Gateway caps a tool name at 200 characters and fails the
 	// Operation on a longer one; a Runtime may name a tool by its arguments.
 	toolName := clip(message.ToolName, 200)
@@ -958,6 +955,36 @@ func normalizeMessage(message native.Event, operationID string) any {
 		}
 		return event
 	}
+}
+
+func runnerCallID(operationID string, message native.Event) string {
+	if validRunnerID(message.InvocationID) {
+		return message.InvocationID
+	}
+	identity := message.InvocationID
+	if identity == "" {
+		identity = message.ToolName + "\x00" + message.Body
+	}
+	return stableEventID("call", operationID+"\x00"+identity)
+}
+
+// validRunnerID matches the Runner Gateway Id grammar. Native ACP tool ids are
+// opaque and may contain characters or lengths the Gateway cannot carry.
+func validRunnerID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		char := value[index]
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if index == 0 && !alphanumeric {
+			return false
+		}
+		if !alphanumeric && char != '.' && char != '_' && char != ':' && char != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func stableEventID(prefix, value string) string {
@@ -1051,4 +1078,11 @@ func (spec OperationSpec) ReviewsPermissions() bool {
 // Runtime finishes its turn.
 func (spec OperationSpec) UsesStopHook() bool {
 	return spec.StopHook && spec.OperationKind == "run.start"
+}
+
+// PostsRoomQuestions reports whether this Operation may post the Runtime's
+// own question to its Room. TeamHub's question card speaks Codex's native
+// question format only; the other Runtimes decline their questions.
+func (spec OperationSpec) PostsRoomQuestions() bool {
+	return spec.HumanInteractions && spec.OperationKind == "run.start" && spec.Provider == "codex"
 }

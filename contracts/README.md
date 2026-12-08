@@ -145,7 +145,8 @@ Progress and outcomes travel back only as snapshots:
    one that knows `session_compact_usage` sends optional `model`, `usage`,
    and `usage_entries` on `SessionCompacted`, and one that knows
    `windows_git_bash` reports `windows_git_bash` (`true` or `false` on Windows)
-   on post-welcome `runner.runtime_diagnostics` frames (never in
+   on post-welcome `runner.runtime_diagnostics` frames and on
+   `runner.extended_runtime_snapshot` (never in
    `runner.hello.capabilities`) and `?windows_git_bash=1`/`0` on
    `/static-prefixes/v1`, enabling dual `bash` + `powershell` tools and guides
    on Windows Pi when a usable non-WSL Git Bash runtime is present and falling

@@ -2,6 +2,7 @@ import type {
   AgentToDaemonEnvelope,
   CapabilityLocalModelsKitExecute,
   LocalModelsKitUpdateStatus,
+  RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { parseDaemonToAgentEnvelope } from "@linger/wire-contracts/runner-gateway/validator";
 import { Hono } from "hono";
@@ -29,6 +30,7 @@ import {
 } from "../test-support/runner-capabilities.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
+import { completeExtendedRuntimeSnapshot } from "./runner-gateway-fixtures.js";
 
 const connections: RunnerGatewayConnection[] = [];
 afterEach(() => {
@@ -66,6 +68,24 @@ async function connect(
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();
+  const hello: RunnerHello = {
+    type: "runner.hello",
+    platform: "darwin",
+    protocol_version: "2",
+    daemon_version: daemonVersion,
+    ...currentRunnerIdentity(),
+    runner_id: target.computerId,
+    display_name: "Test Mac",
+    connection_nonce: "nonce-kit",
+    sent_at: new Date().toISOString(),
+    runtimes: ["codex"],
+    runtime_diagnostics: runtimeDiagnostics(),
+    workspace_grants: [],
+    capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+    runtime_registrations: [],
+    agent_runners: [],
+    active_operations: [],
+  };
   const connection = await gateway.acceptConnection(
     {
       runnerId: target.computerId,
@@ -74,24 +94,7 @@ async function connect(
         { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
       ],
     },
-    {
-      type: "runner.hello",
-      platform: "darwin",
-      protocol_version: "2",
-      daemon_version: daemonVersion,
-      ...currentRunnerIdentity(),
-      runner_id: target.computerId,
-      display_name: "Test Mac",
-      connection_nonce: "nonce-kit",
-      sent_at: new Date().toISOString(),
-      runtimes: ["codex"],
-      runtime_diagnostics: runtimeDiagnostics(),
-      workspace_grants: [],
-      capabilities: [...CURRENT_RUNNER_CAPABILITIES],
-      runtime_registrations: [],
-      agent_runners: [],
-      active_operations: [],
-    },
+    hello,
     {
       send: async (envelope) => {
         sent.push(envelope);
@@ -100,6 +103,9 @@ async function connect(
     },
   );
   connections.push(connection);
+  // A Computer 0.77.0+ serves nothing until its extended Runtime snapshot
+  // has been reconciled, as after a real welcome.
+  await completeExtendedRuntimeSnapshot(connection, sent, hello);
   return { gateway, connection, sent, close, computerRegistry };
 }
 

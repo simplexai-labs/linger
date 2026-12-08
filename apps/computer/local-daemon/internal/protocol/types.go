@@ -153,6 +153,7 @@ const (
 	EventRunnerHeartbeat                       = wire.TypeRunnerHeartbeat
 	EventRuntimeObserved                       = wire.TypeRuntimeRegistrationObserved
 	EventRuntimeDiagnostics                    = wire.TypeRunnerRuntimeDiagnostics
+	EventExtendedRuntimeSnapshot               = wire.TypeRunnerExtendedRuntimeSnapshot
 	EventLocalModels                           = wire.TypeRunnerLocalModels
 	EventLocalModelsKit                        = wire.TypeRunnerLocalModelsKit
 	EventLocalSpeech                           = wire.TypeRunnerLocalSpeech

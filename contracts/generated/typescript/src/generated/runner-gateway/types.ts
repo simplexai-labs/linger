@@ -54,6 +54,7 @@ export type ServiceFeature =
   | "runtime_failure_detail"
   | "operation_background_wait"
   | "dynamic_reasoning_efforts"
+  | "extended_local_runtimes"
   | "antigravity_history"
   | "antigravity_usage_provider"
   | "pi_usage_provider"
@@ -389,6 +390,7 @@ export type DaemonToAgentEnvelope =
   | RunnerHello
   | RunnerHeartbeat
   | RunnerRuntimeDiagnostics
+  | RunnerExtendedRuntimeSnapshot
   | RunnerLocalModels
   | RunnerLocalModelsKit
   | RunnerLocalSpeech
@@ -439,23 +441,10 @@ export type DaemonToAgentEnvelope =
   | OperationCancelled
   | ComputerToolResult;
 /**
- * @minItems 1
- * @maxItems 4
- */
-export type RuntimeDiagnostics =
-  | [RuntimeDiagnostic]
-  | [RuntimeDiagnostic, RuntimeDiagnostic]
-  | [RuntimeDiagnostic, RuntimeDiagnostic, RuntimeDiagnostic]
-  | [
-      RuntimeDiagnostic,
-      RuntimeDiagnostic,
-      RuntimeDiagnostic,
-      RuntimeDiagnostic,
-    ];
-/**
  * @maxItems 100
  */
 export type ManagedServices = ManagedService[];
+export type RuntimeDiagnostics = RuntimeDiagnostic[];
 /**
  * A host feature the Computer has. Every other v2 behavior is part of protocol 2 itself.
  */
@@ -1894,6 +1883,34 @@ export interface RunnerRuntimeDiagnostics {
   runtime_diagnostics: RuntimeDiagnostics;
   /**
    * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.
+   */
+  windows_git_bash?: boolean;
+}
+export interface RunnerExtendedRuntimeSnapshot {
+  type: "runner.extended_runtime_snapshot";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  /**
+   * @maxItems 4
+   */
+  runtime_diagnostics:
+    | []
+    | [RuntimeDiagnostic]
+    | [RuntimeDiagnostic, RuntimeDiagnostic]
+    | [RuntimeDiagnostic, RuntimeDiagnostic, RuntimeDiagnostic]
+    | [
+        RuntimeDiagnostic,
+        RuntimeDiagnostic,
+        RuntimeDiagnostic,
+        RuntimeDiagnostic,
+      ];
+  agent_runners: AgentRunnerSnapshot[];
+  active_operations: ActiveOperation[];
+  /**
+   * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash, in place of the post-welcome runner.runtime_diagnostics frame.
    */
   windows_git_bash?: boolean;
 }

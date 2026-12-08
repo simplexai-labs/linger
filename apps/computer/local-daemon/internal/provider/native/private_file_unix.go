@@ -5,10 +5,12 @@ package native
 import (
 	"io/fs"
 	"os"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-// Unix directories are created 0700, so protection is the mode itself.
-func protectPrivateDir(string) error { return nil }
+// Unix private directories are created 0700 and checked without following links.
+func protectPrivateDir(path string) error { return privatefs.EnsureDir(path) }
 
 // privateModeMatches requires the permission bits to equal want exactly.
 func privateModeMatches(info fs.FileInfo, want fs.FileMode) bool {

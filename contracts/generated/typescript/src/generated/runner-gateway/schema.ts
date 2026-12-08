@@ -119,6 +119,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/RunnerRuntimeDiagnostics",
         },
         {
+          $ref: "#/$defs/RunnerExtendedRuntimeSnapshot",
+        },
+        {
           $ref: "#/$defs/RunnerLocalModels",
         },
         {
@@ -296,6 +299,7 @@ export const runnerGatewayEnvelopeSchema = {
         "runtime_failure_detail",
         "operation_background_wait",
         "dynamic_reasoning_efforts",
+        "extended_local_runtimes",
         "antigravity_history",
         "antigravity_usage_provider",
         "pi_usage_provider",
@@ -6098,6 +6102,65 @@ export const runnerGatewayEnvelopeSchema = {
         windows_git_bash: {
           description:
             "Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.",
+          type: "boolean",
+        },
+      },
+    },
+    RunnerExtendedRuntimeSnapshot: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "sent_at",
+        "revision",
+        "runtime_diagnostics",
+        "agent_runners",
+        "active_operations",
+      ],
+      properties: {
+        type: {
+          const: "runner.extended_runtime_snapshot",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        sent_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        revision: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        runtime_diagnostics: {
+          type: "array",
+          maxItems: 4,
+          items: {
+            $ref: "#/$defs/RuntimeDiagnostic",
+          },
+        },
+        agent_runners: {
+          type: "array",
+          items: {
+            $ref: "#/$defs/AgentRunnerSnapshot",
+          },
+        },
+        active_operations: {
+          type: "array",
+          items: {
+            $ref: "#/$defs/ActiveOperation",
+          },
+        },
+        windows_git_bash: {
+          description:
+            "Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash, in place of the post-welcome runner.runtime_diagnostics frame.",
           type: "boolean",
         },
       },
