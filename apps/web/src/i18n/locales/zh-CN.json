@@ -4085,7 +4085,6 @@
     "statusAuthExpired": "登录已过期",
     "statusDisconnected": "已暂停",
     "statusError": "连接异常",
-    "statusNotConnected": "未连接",
     "errorCooldown": "微信已暂停该会话 1 小时，冷却结束后会自动恢复。",
     "errorConflict": "有其他客户端正在使用此微信连接，请停止其他实例或重新连接。",
     "errorNoAnotherMe": "请先设置 Another Me，再通过微信对话。",

@@ -51,11 +51,7 @@
   attachments, resolves WeChat quoted replies (`ref_msg` inline text/media,
   `svr_id` via a bounded `quote_cache` in `adapter_state`, and `partial_text`
   selections) into native TeamHub Room `context_message_ids` (matching recent
-  Room history via `quoted_text` when an ID mapping is absent), sends the
-  shared post-pairing confirmation greeting (`formatChannelPairedGreeting`)
-  once when a newly confirmed binding carries `paired_greeting_pending: true`
-  in `adapter_state` (skipping `wechat`, whose iLink protocol drops outbound
-  messages before the user's first inbound `context_token`), filters
+  Room history via `quoted_text` when an ID mapping is absent), filters
   outbound WeChat Markdown via `filterWeChatMarkdown` (preserving links, bold,
   code blocks, inline code, tables, and H1-H4 while stripping inline images,
   H5/H6 hashes, and CJK italic markers), and delivers outbound attachments and

@@ -543,6 +543,26 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 	}
 	assertReplied(run7, true, "room:"+roomID, "task:"+taskID)
 	finishRun(run7)
+
+	// Run 8: creating a non-Task work item (kind = 'issue') with an origin link
+	// does not qualify a --continuing message as a delivered reply.
+	run8 := startRun("reply-run-8")
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO work_items(id,tenant_id,number,kind,title,created_by_actor_id,updated_by_actor_id)
+		VALUES('http-reply-status-issue','tenant_acme',98768,'issue','origin issue','actor_acme_official','actor_acme_official')`); err != nil {
+		t.Fatalf("seed origin Issue: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO work_item_room_links(work_item_id,tenant_id,link_type,room_id,linked_by_actor_id,created_at)
+		VALUES('http-reply-status-issue','tenant_acme','origin',$1,'actor_acme_official',clock_timestamp())`, roomID); err != nil {
+		t.Fatalf("seed origin Issue link: %v", err)
+	}
+	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run8-issue-continuing", run8, "Filed an issue, still working")
+	if _, err := pool.Exec(t.Context(), `UPDATE messages SET continues=true WHERE id='msg-run8-issue-continuing'`); err != nil {
+		t.Fatalf("mark issue continuing message: %v", err)
+	}
+	assertReplied(run8, false)
+	finishRun(run8)
 }
 
 func agentRuntimeStateRequest(

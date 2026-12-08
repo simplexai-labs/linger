@@ -78,8 +78,10 @@ const WECHAT_MD_LINK = /(\[[^\]]*\]\(\s*<?[^)\s>]+>?(?:\s+"[^"]*")?\s*\))/g;
 const WECHAT_MD_CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
 const WECHAT_MD_BOLD_ITALIC_STAR = /\*\*\*([^*\n]+?)\*\*\*/g;
 const WECHAT_MD_BOLD_ITALIC_UNDER = /___([^_\n]+?)___/g;
-const WECHAT_MD_ITALIC_STAR = /(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g;
-const WECHAT_MD_ITALIC_UNDER = /(?<![\w_])_(?!_)([^_\n]+?)(?<!_)_(?![\w_])/g;
+const WECHAT_MD_ITALIC_STAR =
+  /(?<!\*)\*(?!\*)(?=\S)([^*\n]+?)(?<=\S)(?<!\*)\*(?!\*)/g;
+const WECHAT_MD_ITALIC_UNDER =
+  /(?<![\w_])_(?!_)(?=\S)([^_\n]+?)(?<=\S)(?<!_)_(?![\w_])/g;
 
 function stripWeChatUnsupportedEmphasis(text: string): string {
   return text

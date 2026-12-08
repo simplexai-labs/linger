@@ -5,7 +5,14 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useSearchParams } from "react-router";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -19,6 +26,7 @@ import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
 import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
 import { ChannelBrandIcon } from "@/features/rooms/channel-icon";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -155,6 +163,11 @@ function WeChatPairingSessionBody({
     };
   }, [client.api, force]);
 
+  const onConnectedRef = useRef(onConnected);
+  useEffect(() => {
+    onConnectedRef.current = onConnected;
+  }, [onConnected]);
+
   const pairingId = session?.pairing_id;
   const pairingStatus = session?.status;
   const shouldPoll =
@@ -179,14 +192,27 @@ function WeChatPairingSessionBody({
           next.status === "confirmed" ||
           next.status === "already_connected"
         ) {
-          onConnected();
+          onConnectedRef.current();
           return;
         }
         if (next.status === "waiting_scan" || next.status === "scanned") {
           timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS);
         }
-      } catch {
+      } catch (pollError) {
         if (!active) return;
+        const isTerminalClientError =
+          pollError instanceof TeamHubError &&
+          pollError.status >= 400 &&
+          pollError.status < 500 &&
+          pollError.status !== 408 &&
+          pollError.status !== 429;
+        if (isTerminalClientError) {
+          setError(true);
+          setSession((current) =>
+            current ? { ...current, status: "failed" } : current,
+          );
+          return;
+        }
         timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS * 2);
       }
     };
@@ -196,7 +222,7 @@ function WeChatPairingSessionBody({
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [client.api, onConnected, pairingId, shouldPoll]);
+  }, [client.api, pairingId, shouldPoll]);
 
   async function handleSubmitVerifyCode(event: FormEvent) {
     event.preventDefault();
@@ -418,9 +444,13 @@ function WeChatChannelCard({
 }) {
   const t = useT();
   const bodyId = useId();
-  const [open, setOpen] = useState(
-    defaultOpen || Boolean(statusError || actionError),
-  );
+  const hasError = Boolean(statusError || actionError);
+  const [open, setOpen] = useState(defaultOpen || hasError);
+  const [hadError, setHadError] = useState(hasError);
+  if (hadError !== hasError) {
+    setHadError(hasError);
+    if (hasError) setOpen(true);
+  }
   const [copiedId, setCopiedId] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
 
@@ -686,6 +716,10 @@ export function ChannelsSettingsPage() {
     onError: () => setActionError(true),
   });
 
+  const handleWeChatConnected = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY });
+  }, [queryClient]);
+
   const data = channelsQuery.data;
   const wechatBinding = data?.bindings.find(
     (binding) => binding.provider === "wechat",
@@ -754,11 +788,7 @@ export function ChannelsSettingsPage() {
       {pairingOpen ? (
         <WeChatPairingDialog
           onClose={() => setPairingOpen(false)}
-          onConnected={() => {
-            void queryClient.invalidateQueries({
-              queryKey: CHANNELS_QUERY_KEY,
-            });
-          }}
+          onConnected={handleWeChatConnected}
         />
       ) : null}
     </main>

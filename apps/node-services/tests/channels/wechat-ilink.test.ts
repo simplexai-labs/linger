@@ -741,4 +741,16 @@ describe("filterWeChatMarkdown", () => {
       ].join("\n"),
     );
   });
+
+  it("does not strip bullet markers or multiplication asterisks around CJK text", () => {
+    expect(filterWeChatMarkdown("* \u4e2d\u6587 *note*")).toBe(
+      "* \u4e2d\u6587 *note*",
+    );
+    expect(filterWeChatMarkdown("3 * 5 = 15 \u4e2d\u6587 * 2 = 30")).toBe(
+      "3 * 5 = 15 \u4e2d\u6587 * 2 = 30",
+    );
+    expect(filterWeChatMarkdown("_\u4e2d\u6587\u659c\u4f53_")).toBe(
+      "\u4e2d\u6587\u659c\u4f53",
+    );
+  });
 });

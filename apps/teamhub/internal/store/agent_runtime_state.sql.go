@@ -779,6 +779,10 @@ delegated_task AS (
          AND link.link_type='origin'
          AND link.room_id=target_run.room_id
          AND link.linked_by_actor_id=target_run.agent_actor_id
+        JOIN work_items item
+          ON item.id=link.work_item_id
+         AND item.tenant_id=link.tenant_id
+         AND item.kind='task'
         WHERE target_run.started_at IS NOT NULL
           AND target_run.room_id IS NOT NULL
           AND link.created_at>=target_run.started_at
@@ -2307,6 +2311,10 @@ delegated_task AS (
          AND link.link_type='origin'
          AND link.room_id=target_run.room_id
          AND link.linked_by_actor_id=target_run.agent_actor_id
+        JOIN work_items item
+          ON item.id=link.work_item_id
+         AND item.tenant_id=link.tenant_id
+         AND item.kind='task'
         WHERE target_run.started_at IS NOT NULL
           AND link.created_at>=target_run.started_at
           AND (target_run.finished_at IS NULL OR link.created_at<=target_run.finished_at)
