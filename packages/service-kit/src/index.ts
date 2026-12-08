@@ -33,6 +33,21 @@ export const displayText = (value: unknown): string => {
   return String(value);
 };
 
+/** Clips `text` to at most `max` UTF-16 code units without splitting a
+ * surrogate pair: a cut between the pair's halves backs off one unit, so a
+ * clipped title or note keeps whole characters instead of ending in a lone
+ * surrogate that renders as garbage and serializes unpaired. */
+export const clipText = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  let end = max;
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    // A high surrogate at the cut lost its low half; drop the pair.
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+};
+
 /** Resolves after `ms`; rejects with `signal.reason` when aborted. */
 export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {

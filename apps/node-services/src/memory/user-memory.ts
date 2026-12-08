@@ -3,7 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type postgres from "postgres";
-import { isRecord } from "@linger/service-kit";
+import { clipText, isRecord } from "@linger/service-kit";
 import { ModelCallError } from "../runtime-model-call.js";
 import { requestMemoryStructuredOutput } from "./llm.js";
 import { promptRoot } from "./paths.js";
@@ -471,7 +471,7 @@ export async function updateUserMemory(
       sections,
       edits: applied,
       dropped: proposal.edits.length - applied.length,
-      changeNote: (proposal.change_note ?? "").slice(0, 1000),
+      changeNote: clipText(proposal.change_note ?? "", 1000),
     };
   } catch (error) {
     throw new Error(
@@ -568,7 +568,7 @@ export async function maintainUserMemory(
         sections,
         baseProfileRevisionId,
         source: input.cadence,
-        changeNote: notes.join(" ").slice(0, 1000),
+        changeNote: clipText(notes.join(" "), 1000),
         evidence: [
           { edits },
           ...input.parts
