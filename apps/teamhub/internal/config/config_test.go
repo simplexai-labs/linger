@@ -37,6 +37,7 @@ var teamhubEnvironment = []string{
 	"LIVEKIT_API_URL",
 	"LIVEKIT_API_KEY",
 	"LIVEKIT_API_SECRET",
+	"RUSTXNG_URL",
 }
 
 func TestLoadMigrationDefaults(t *testing.T) {

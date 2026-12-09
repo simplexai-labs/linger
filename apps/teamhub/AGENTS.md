@@ -505,13 +505,24 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   TeamHub calls only the providers' fixed API hosts; the CLI reads `direct`
   pages itself. Without a named backend, search picks the chosen default when
   usable else the first usable key (`tavily` → `brave` → `firecrawl` → `exa`).
-  Default searches never return `409 search_key_requested`: no usable key makes
-  no external call, posts at most one non-waking `setup_tip` card per Human
-  every 24 hours, and returns `503 dependency_unavailable` with
-  `details.next: ["browser_search"]`; quota exhaustion posts a non-waking
-  `quota_tip` card and returns `402 search_quota_exhausted` with
-  `details.next: ["browser_search"]`; rate limits and unavailability post no
-  card and return their failure code with `details.next: ["browser_search"]`.
+  Default searches never return `409 search_key_requested`: when no usable
+  provider key succeeds and the sponsor Human's `local_search.enabled` is true,
+  TeamHub first tries the managed RustXNG metasearch sidecar when `RUSTXNG_URL`
+  is configured (L1 SWR cache 3m/15m + detached `singleflight`, circuit breaker
+  opening for 30s after 3 consecutive failures with a single half-open probe,
+  Unicode script language routing, URL canonicalization + `plainText`/`webURL`
+  sanitization + weighted RRF + per-host diversity cap bypassed on `--site`,
+  honoring `local_search.limit` when `--limit` is omitted, and a quality gate).
+  When `RUSTXNG_URL` is unset or RustXNG misses the quality gate/fails, no
+  usable key posts at most one non-waking `setup_tip` card per Human every 24
+  hours (for legacy CLIs without `client_fallback_receipt`) and returns
+  `503 dependency_unavailable` with `details.next: ["browser_search"]`; quota
+  exhaustion posts a non-waking `quota_tip` card and returns
+  `402 search_quota_exhausted` with `details.next: ["browser_search"]`; rate
+  limits and unavailability post no card and return their failure code with
+  `details.next: ["browser_search"]`. When `local_search.enabled` is false,
+  TeamHub skips both RustXNG and `browser_search` and answers
+  `503 local_search_disabled`.
   Non-waking tip cards never overwrite pending blocking cards and never wake
   any Agent when dismissed, expired, or settled by a key save. Named
   `--backend` and `web connect` keep blocking `search_key` cards (`409
