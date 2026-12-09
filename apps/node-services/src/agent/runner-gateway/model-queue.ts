@@ -164,8 +164,9 @@ interface Waiter {
   readonly batchKey?: string;
   readonly priority: () => number;
   readonly seq: number;
-  readonly signal: AbortSignal;
+  readonly signal?: AbortSignal;
   readonly chain?: AbortSignal;
+  readonly resumeLeaseId?: symbol;
   readonly onQueuePosition?: (queueAhead: number) => void;
   lastQueueAhead: number;
   readonly admit: (leaseId: symbol) => void;
@@ -408,6 +409,7 @@ export class ModelQueue {
   ): Promise<ModelLease> {
     signal.throwIfAborted();
     const queuedAt = Date.now();
+    const seq = this.#seq++;
     const state = this.#state(endpoint);
     const { priority } = work;
     // A raise keeps the arrival order within the new priority.
@@ -415,8 +417,7 @@ export class ModelQueue {
       priority instanceof RunPriority
         ? priority.onRaise(() => this.#drain(state))
         : undefined;
-    const value = () =>
-      priority instanceof RunPriority ? priority.value : priority;
+    const value = () => priorityOf(work);
     let stall: ReturnType<typeof setTimeout> | undefined;
     const watchStall = () => {
       stall = setTimeout(() => {
@@ -442,36 +443,23 @@ export class ModelQueue {
     try {
       leaseId = await new Promise<symbol>((resolve, reject) => {
         const onAbort = () => {
-          const index = state.waiting.indexOf(waiter);
-          if (index >= 0) {
-            state.waiting.splice(index, 1);
+          if (this.#removeWaiter(state, waiter)) {
             this.#notifyQueuePositions(state);
           }
-          // The step a place was kept for past its time is gone.
-          const kept = state.kept;
-          if (
-            kept?.timedOut &&
-            !state.waiting.some(
-              (other) => !isWaiterAborted(other) && other.chain === kept.chain,
-            )
-          ) {
-            kept.release();
-            this.#drain(state);
-          }
-          this.#prune(state);
+          if (state.kept?.timedOut) this.#drain(state);
+          else this.#prune(state);
           reject(signal.reason);
         };
         const waiter: Waiter = {
           kind: work.kind,
           ...(work.batchKey ? { batchKey: work.batchKey } : {}),
           priority: value,
-          seq: this.#seq++,
+          seq,
           signal,
           ...(work.chain ? { chain: work.chain } : {}),
           ...(onQueueWait ? { onQueuePosition: onQueueWait } : {}),
           lastQueueAhead: -1,
           admit: (id) => {
-            signal.removeEventListener("abort", onAbort);
             if (waiter.lastQueueAhead > 0) {
               waiter.lastQueueAhead = 0;
               waiter.onQueuePosition?.(0);
@@ -489,7 +477,7 @@ export class ModelQueue {
       clearTimeout(stall);
       unsubscribe?.();
     }
-    return this.#lease(state, work, queuedAt, leaseId);
+    return this.#lease(state, work, queuedAt, seq, leaseId);
   }
 
   /** Waiting work first in line and blocked asks lower work holding places to
@@ -535,7 +523,7 @@ export class ModelQueue {
     for (const state of [...this.#endpoints.values()]) {
       if (state.endpoint.computerId !== computerId) continue;
       for (const waiter of state.waiting.splice(0)) {
-        waiter.signal.removeEventListener("abort", waiter.onAbort);
+        waiter.signal?.removeEventListener("abort", waiter.onAbort);
         waiter.reject(error);
       }
       state.kept?.release();
@@ -592,6 +580,7 @@ export class ModelQueue {
     state: EndpointState,
     work: ModelWork,
     queuedAt: number,
+    seq: number,
     leaseId: symbol,
   ): ModelLease {
     const startedAt = Date.now();
@@ -599,6 +588,9 @@ export class ModelQueue {
     let result: ModelLeaseResult | undefined;
     let borrowers = 0;
     let suspended = false;
+    let pendingResume:
+      | { promise: Promise<void>; cancel: () => void }
+      | undefined;
     const finish = () => {
       if (!result || borrowers > 0) return;
       if (suspended) {
@@ -636,6 +628,9 @@ export class ModelQueue {
       this.#drain(state);
     };
     return {
+      get suspended() {
+        return suspended;
+      },
       borrow() {
         if (result) throw new Error("The model lease was released");
         borrowers++;
@@ -650,7 +645,14 @@ export class ModelQueue {
         };
       },
       suspend: () => {
-        if (result || suspended) return;
+        if (result) return;
+        if (suspended) {
+          if (pendingResume) {
+            pendingResume.cancel();
+            this.#drain(state);
+          }
+          return;
+        }
         suspended = true;
         state.active -= 1;
         state.activeLeases.delete(leaseId);
@@ -670,26 +672,75 @@ export class ModelQueue {
         state.occupancy.record(this.now(), state.active);
         this.#drain(state);
       },
-      resume: () => {
-        if (result || !suspended) return;
-        suspended = false;
-        state.suspended -= 1;
-        state.active += 1;
-        state.activeLeases.add(leaseId);
-        if (nonBackground) {
-          state.activeNonBackground += 1;
-          const limit = this.#limits.get(state.key);
-          if (limit && state.batchCohort) {
-            this.#abortBatchCohort(state, limit);
-          } else if (limit?.probing !== undefined) {
-            this.#abortProbe(state, limit);
+      resume: (signal) => {
+        if (result || !suspended) return Promise.resolve();
+        if (pendingResume) return pendingResume.promise;
+        const waitSignal =
+          work.chain && signal
+            ? AbortSignal.any([work.chain, signal])
+            : (signal ?? work.chain);
+        if (waitSignal?.aborted) return Promise.reject(waitSignal.reason);
+
+        let waiter!: Waiter & { cancel: () => void };
+        const promise = new Promise<void>((resolve, reject) => {
+          const unsubscribe =
+            work.priority instanceof RunPriority
+              ? work.priority.onRaise(() => this.#drain(state))
+              : undefined;
+          const clear = () => {
+            unsubscribe?.();
+            pendingResume = undefined;
+          };
+          waiter = {
+            kind: work.kind,
+            priority: () => priorityOf(work),
+            seq,
+            signal: waitSignal,
+            chain: work.chain,
+            resumeLeaseId: leaseId,
+            lastQueueAhead: -1,
+            admit: () => {
+              suspended = false;
+              state.suspended -= 1;
+              clear();
+              resolve();
+            },
+            reject: (error) => {
+              clear();
+              reject(error);
+            },
+            onAbort: () => {
+              this.#removeWaiter(state, waiter);
+              waiter.reject(waitSignal?.reason);
+              this.#drain(state);
+            },
+            cancel: () => {
+              this.#removeWaiter(state, waiter);
+              clear();
+              resolve();
+            },
+          };
+          state.waiting.push(waiter);
+          waitSignal?.addEventListener("abort", waiter.onAbort, { once: true });
+        });
+        pendingResume = { promise, cancel: waiter.cancel };
+        try {
+          this.#drain(state);
+        } catch (error) {
+          if (pendingResume?.promise === promise) {
+            this.#removeWaiter(state, waiter);
+            waiter.reject(error);
           }
         }
-        state.occupancy.record(this.now(), state.active);
+        return promise;
       },
-      release(outcome) {
+      release: (outcome) => {
         if (result) return;
         result = outcome;
+        if (pendingResume) {
+          pendingResume.cancel();
+          if (borrowers > 0) this.#drain(state);
+        }
         finish();
       },
     };
@@ -963,8 +1014,16 @@ export class ModelQueue {
     }
   }
 
+  #removeWaiter(state: EndpointState, waiter: Waiter): boolean {
+    waiter.signal?.removeEventListener("abort", waiter.onAbort);
+    const index = state.waiting.indexOf(waiter);
+    if (index < 0) return false;
+    state.waiting.splice(index, 1);
+    return true;
+  }
+
   #admitWaiter(state: EndpointState, next: Waiter, now: number): symbol {
-    const leaseId = Symbol();
+    const leaseId = next.resumeLeaseId ?? Symbol();
     state.active += 1;
     state.activeLeases.add(leaseId);
     if (isBackgroundModelCall(next.kind) && next.batchKey) {
@@ -976,8 +1035,7 @@ export class ModelQueue {
       state.activeNonBackground += 1;
     }
     state.occupancy.record(now, state.active);
-    const index = state.waiting.indexOf(next);
-    if (index >= 0) state.waiting.splice(index, 1);
+    this.#removeWaiter(state, next);
     if (next.chain && next.chain === state.kept?.chain) state.kept.release();
     next.admit(leaseId);
     return leaseId;
@@ -985,6 +1043,15 @@ export class ModelQueue {
 
   #drain(state: EndpointState): void {
     state.waiting.sort((a, b) => a.priority() - b.priority() || a.seq - b.seq);
+    const kept = state.kept;
+    if (
+      kept?.timedOut &&
+      !state.waiting.some(
+        (waiter) => !isWaiterAborted(waiter) && waiter.chain === kept.chain,
+      )
+    ) {
+      kept.release();
+    }
     const limit = this.#limit(state.key, state.endpoint);
     const now = this.now();
     const gate = isByokManagedRange(limit.range)
@@ -1027,9 +1094,14 @@ export class ModelQueue {
     const eligibleWaiting = state.waiting.filter(
       (waiter) => !isWaiterAborted(waiter),
     );
+    // A resumed lease uses confirmed capacity and stays out of probe samples.
     const backgroundOnly =
       state.activeNonBackground === 0 &&
-      !eligibleWaiting.some((waiter) => !isBackgroundModelCall(waiter.kind)) &&
+      !eligibleWaiting.some(
+        (waiter) =>
+          waiter.resumeLeaseId !== undefined ||
+          !isBackgroundModelCall(waiter.kind),
+      ) &&
       this.canYieldBackground(state.endpoint);
     if (limit.range.strategy === "batch_tps") {
       if (!backgroundOnly && state.batchCohort) {
@@ -1254,7 +1326,7 @@ export class ModelQueue {
  * its own signal, which aborts a moment after the chain's signal does, so a
  * step of an ended chain counts as gone at once. */
 function isWaiterAborted(waiter: Waiter): boolean {
-  return waiter.signal.aborted || Boolean(waiter.chain?.aborted);
+  return Boolean(waiter.signal?.aborted || waiter.chain?.aborted);
 }
 
 function priorityOf(work: ModelWork): number {
