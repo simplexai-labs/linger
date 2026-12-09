@@ -212,11 +212,51 @@ export type ArtifactFolderActionCode =
   | "OPEN_FAILED";
 
 export type ArtifactFolderActionResult =
-  | { readonly ok: true; readonly path: string }
+  | {
+      readonly ok: true;
+      readonly path: string;
+      readonly redownloaded?: boolean;
+    }
   | {
       readonly ok: false;
       readonly code: ArtifactFolderActionCode;
       readonly message?: string;
+    };
+
+export type ArtifactFileActionCode =
+  | "INVALID_REQUEST"
+  | "NOT_AVAILABLE"
+  | "NOT_FOUND"
+  | "DOWNLOAD_FAILED"
+  | "FILE_TOO_LARGE"
+  | "EXECUTABLE_BLOCKED"
+  | "CANCELLED"
+  | "OPEN_FAILED";
+
+export interface ArtifactFileRequest {
+  readonly documentId: string;
+  readonly versionId?: string;
+  readonly filename: string;
+  readonly mediaType?: string;
+}
+
+export interface DownloadArtifactFileRequest extends ArtifactFileRequest {
+  readonly saveCopy?: boolean;
+}
+
+export type ArtifactFileActionResult =
+  | {
+      readonly ok: true;
+      readonly path: string;
+      readonly cached?: boolean;
+      readonly redownloaded?: boolean;
+      readonly sizeBytes?: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: ArtifactFileActionCode;
+      readonly message?: string;
+      readonly path?: string;
     };
 
 export interface LingerDesktopApi {
@@ -373,6 +413,30 @@ export interface LingerDesktopApi {
       readonly rootPath: string;
       readonly roomId?: string;
     }): Promise<ArtifactFolderActionResult>;
+    downloadZip?(request: {
+      readonly publicationGroupId: string;
+      readonly rootPath: string;
+      readonly roomId?: string;
+    }): Promise<ArtifactFolderActionResult>;
+    revealZip?(request: {
+      readonly publicationGroupId: string;
+      readonly rootPath: string;
+      readonly roomId?: string;
+    }): Promise<ArtifactFolderActionResult>;
+  };
+  // Opens individual output files in the OS default application (excluding
+  // executable scripts/installers), downloads them to the user's Downloads
+  // folder, and reveals downloaded files in Finder / Explorer.
+  readonly artifactFiles?: {
+    openWithDefaultApp(
+      request: ArtifactFileRequest,
+    ): Promise<ArtifactFileActionResult>;
+    downloadFile(
+      request: DownloadArtifactFileRequest,
+    ): Promise<ArtifactFileActionResult>;
+    revealInFolder(
+      request: ArtifactFileRequest,
+    ): Promise<ArtifactFileActionResult>;
   };
   // Silently prewarms the bundled Pi CLI once when the user opens a Pi-backed
   // Settings › Models tab for this computer. Older desktop apps lack it, so
@@ -423,6 +487,11 @@ export const IPC = {
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
   artifactFoldersOpen: "artifact-folders.open",
+  artifactFoldersDownloadZip: "artifact-folders.download-zip",
+  artifactFoldersRevealZip: "artifact-folders.reveal-zip",
+  artifactFilesOpenDefault: "artifact-files.open-default",
+  artifactFilesDownload: "artifact-files.download",
+  artifactFilesReveal: "artifact-files.reveal",
   piRuntimePrewarm: "pi-runtime.prewarm",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
