@@ -328,9 +328,17 @@ over gives more entries content, items first. A `scope` search gives its one lis
 
 - When entries, content or facts were left out, or more entries exist, the result carries the gap
   `results_trimmed`; `nextPage` names the page that continues the same search, laid out again from the
-  first page so it starts exactly after the last shown entry. Status follows the gaps: entries with no gap are
-  `grounded`, entries with any gap (this one included) are `partial`, and no entries is `empty`. `grounded`
+  first page so it starts exactly after the last shown entry or fact. Facts continue even after both Raw
+  lists finish, including when the last Raw page used all the space for those lists. A fact continuation is
+  offered only when the next ranked fact fits an empty page and the current page made progress. A fact that
+  cannot fit the budget reports `results_trimmed` without advertising an empty continuation.
+  Status follows the gaps: entries or facts with no gap are `grounded`, evidence with any gap (this one
+  included) is `partial`, and no evidence is `empty`. `grounded`
   still means only that the search matched, not that the evidence answers the question.
+
+Upgrade deployed `teamhub-cli` binaries before rolling out these fact-only statuses in Memory. Older CLI
+validators reject `grounded` and `partial` responses without Raw entries. The updated CLI also accepts
+fact-only `empty` responses from older Memory servers during a rolling upgrade.
 
 Raw query candidates, MCP read input and output, and Memory HTTP reads use one Evidence ID protocol: `raw_` followed
 by the first 16 characters of the source ID, an underscore and the first 16 characters of the content hash, naming

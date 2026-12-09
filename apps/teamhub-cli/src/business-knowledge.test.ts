@@ -1,5 +1,46 @@
 import { expect, it } from "vitest";
 import { formatKnowledgeCliOutput } from "./domains/knowledge/format-output.js";
+import { runCli } from "./cli.js";
+
+it("prints a fact-only search result through the public CLI command", async () => {
+  const response = {
+    schemaVersion: 2,
+    status: "grounded",
+    indexedAt: null,
+    gaps: [],
+    items: [],
+    summaries: [],
+    facts: [
+      {
+        text: "The project deadline is Friday.",
+        factType: "world",
+        mentionedAt: "2026-09-15T01:00:00.000Z",
+        evidenceId: "raw_0123456789abcdef_0123456789abcdef",
+        sectionId: "schedule",
+      },
+    ],
+    page: 1,
+  };
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const exit = await runCli(["knowledge", "search", "project", "--json"], {
+    cwd: "/work",
+    env: {
+      TEAMHUB_URL: "https://teamhub.example",
+      TEAMHUB_TOKEN: "th_agent_fixture",
+    },
+    fetch: async () => Response.json(response),
+    stdout: (text) => {
+      stdout.push(text);
+    },
+    stderr: (text) => {
+      stderr.push(text);
+    },
+  });
+  expect(stderr).toEqual([]);
+  expect(exit).toBe(0);
+  expect(JSON.parse(stdout.join(""))).toEqual(response);
+});
 
 it("retains both lists, their kinds, bodies and section handles without clipping", () => {
   const entry = (prefix: string, index: number, kind: string) => ({

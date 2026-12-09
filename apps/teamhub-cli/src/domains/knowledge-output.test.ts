@@ -67,6 +67,54 @@ describe("Knowledge output parsing", () => {
     ).toEqual([sessionFact.text]);
   });
 
+  it.each([
+    {
+      name: "a grounded fact-only result",
+      status: "grounded",
+      gaps: [],
+      facts: [sessionFact],
+    },
+    {
+      name: "a fact-only continuation",
+      status: "partial",
+      gaps: [{ code: "results_trimmed" }],
+      facts: [sessionFact],
+      nextPage: 2,
+    },
+    {
+      name: "a fact that cannot fit the output budget",
+      status: "partial",
+      gaps: [{ code: "results_trimmed" }],
+    },
+    {
+      name: "an unavailable Raw search",
+      status: "partial",
+      gaps: [{ code: "raw_chunk_search_unavailable" }],
+    },
+    {
+      name: "a fact-only result from an older Memory server",
+      status: "empty",
+      gaps: [{ code: "no_relevant_evidence" }],
+      facts: [sessionFact],
+    },
+  ])("accepts $name without Raw entries", async ({ name: _name, ...body }) => {
+    const response = { ...grounded([]), indexedAt: null, ...body };
+    await expect(query({ query: "shoes" }, response)).resolves.toEqual(
+      response,
+    );
+  });
+
+  it("still rejects grounded results without valid evidence and partial results without gaps", async () => {
+    for (const response of [
+      grounded([]),
+      { ...grounded([]), facts: [{ ...sessionFact, text: "" }] },
+      { ...grounded([]), facts: [sessionFact], status: "partial" },
+    ])
+      await expect(query({ query: "shoes" }, response)).rejects.toMatchObject({
+        code: "invalid_response",
+      });
+  });
+
   it("rejects undeclared fields in an evidence response", async () => {
     const returned = {
       ...evidenceResponse(),

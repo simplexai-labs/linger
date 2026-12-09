@@ -79,9 +79,9 @@ function parseSearchResponse(value: unknown): PersonalKnowledgeQueryResponse {
         (entry) => entry && entry.citeAs.slice(1) !== "1",
       )) ||
     (result.status === "grounded" &&
-      (entries.length === 0 || result.gaps.length !== 0)) ||
-    (result.status === "partial" &&
-      (entries.length === 0 || result.gaps.length === 0)) ||
+      ((entries.length === 0 && !result.facts?.length) ||
+        result.gaps.length !== 0)) ||
+    (result.status === "partial" && result.gaps.length === 0) ||
     (result.status === "empty" &&
       (entries.length !== 0 || result.gaps.length === 0))
   ) {

@@ -173,6 +173,23 @@ export async function queryPersonalKnowledge(
     (result) => "unavailable" in result && result.unavailable,
   );
   const limited = itemResult.limited || summaryResult.limited;
+  // Reserve the largest fields around a page's evidence so every response fits.
+  const envelope = (
+    body: Pick<PersonalKnowledgeQueryResponse, "items" | "summaries" | "facts">,
+  ): PersonalKnowledgeQueryResponse => ({
+    schemaVersion: 2,
+    status: "partial",
+    gaps: [
+      { code: "raw_chunk_search_unavailable" },
+      { code: "source_search_limited" },
+      { code: "results_trimmed" },
+    ],
+    indexedAt: new Date(0).toISOString(),
+    ...(input.scope ? { scope: input.scope } : {}),
+    page: MAX_PAGE,
+    nextPage: MAX_PAGE + 1,
+    ...body,
+  });
   const layout = (
     candidates: Record<ListName, ListEntry[]>,
     remainingFacts: readonly SessionFact[],
@@ -182,22 +199,7 @@ export async function queryPersonalKnowledge(
       budget,
       terms,
       single: lists.length === 1,
-      // The largest the fields around the lists can be, so the final
-      // response always fits.
-      envelope: (body) => ({
-        schemaVersion: 2,
-        status: "partial",
-        gaps: [
-          { code: "raw_chunk_search_unavailable" },
-          { code: "source_search_limited" },
-          { code: "results_trimmed" },
-        ],
-        indexedAt: new Date(0).toISOString(),
-        ...(input.scope ? { scope: input.scope } : {}),
-        page: MAX_PAGE,
-        nextPage: MAX_PAGE + 1,
-        ...body,
-      }),
+      envelope,
     });
   // Earlier pages are laid out again and their entries skipped, so a page
   // continues exactly where the previous one stopped.
@@ -221,28 +223,38 @@ export async function queryPersonalKnowledge(
     };
     result = layout(remaining, remainingFacts, offsets);
   }
+  const nextFact = remainingFacts[result.shown.facts];
+  const madeProgress =
+    result.shown.items > 0 ||
+    result.shown.summaries > 0 ||
+    result.shown.facts > 0;
   const more =
     page < MAX_PAGE &&
+    madeProgress &&
     (remaining.items.length > result.shown.items ||
-      remaining.summaries.length > result.shown.summaries);
+      remaining.summaries.length > result.shown.summaries ||
+      (nextFact !== undefined &&
+        outputChars([nextFact]) <= budget / 4 &&
+        outputChars(
+          envelope({ items: [], summaries: [], facts: [nextFact] }),
+        ) <= budget));
   const shown = [...result.body.items, ...result.body.summaries];
+  const hasEvidence = shown.length > 0 || remainingFacts.length > 0;
   const dates = shown
     .map(({ timeHint }) => Date.parse(timeHint ?? ""))
     .filter(Number.isFinite);
   const gaps = [
     ...(unavailable ? [{ code: "raw_chunk_search_unavailable" }] : []),
     ...(limited ? [{ code: "source_search_limited" }] : []),
-    ...(!shown.length && !unavailable
-      ? [{ code: "no_relevant_evidence" }]
-      : []),
-    ...(shown.length && (result.trimmed || more)
+    ...(!hasEvidence && !unavailable ? [{ code: "no_relevant_evidence" }] : []),
+    ...(hasEvidence && (result.trimmed || more)
       ? [{ code: "results_trimmed" }]
       : []),
   ];
   return {
     schemaVersion: 2,
     // Entries with any gap are partial, so status and gaps never disagree.
-    status: !shown.length
+    status: !hasEvidence
       ? unavailable
         ? "partial"
         : "empty"

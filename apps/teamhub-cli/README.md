@@ -32,6 +32,12 @@ Messages go to the configured Room or Task by default; `--thread <thread-id>` pi
 
 `room collaborate` publishes the Room's `team.md` and `room protocol` reads the current one. A Room where none has been published yet, the normal state of a new Room, is not an error: `room protocol` prints that no protocol has been published, and `--json` returns `published: false` with `revision: 0`.
 
+## Knowledge search
+
+`teamhub knowledge search` preserves fact-only `grounded` and `partial` results. A partial page can also contain only gap details when evidence cannot fit the output budget or a source is unavailable. Follow `nextPage` when present to continue the remaining entries or facts.
+
+Upgrade deployed CLI binaries before deploying Memory's fact-only status and pagination update: older CLI validators reject `grounded` or `partial` pages without Raw entries. The updated CLI continues to accept fact-only `empty` responses from older Memory servers during a rolling upgrade.
+
 ## Errors
 
 A failure goes to stderr as `teamhub: <code>: <message>`, followed by `Command:` and `Target:` or `Context:` lines and one `Issue: <path>: <issue-code>: <message>` line per problem. `--json` prints the same content as `{"error": {"code", "message", "command", "target", "details"}}`, with the problems in `details.issues`. An input failure lists every problem at once (up to 10, then a count of the rest), each naming where it is (a flag, a field path inside a JSON flag such as `due_text`, or a file), what is wrong, and what is expected, so one corrected run is enough. `--help` lists the fields of a JSON flag such as `--item`: whether each is required or may be null, its type or values, and its limits.

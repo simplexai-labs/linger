@@ -68,7 +68,7 @@ export const personalKnowledgeQueryInputSchema = z
       .max(10)
       .optional()
       .describe(
-        "Result page of the same search; a result with nextPage has more entries on that page.",
+        "Result page of the same search; nextPage continues the remaining entries or facts.",
       ),
   })
   .strict()
@@ -249,7 +249,7 @@ export const personalKnowledgeQueryOutputSchema = z
     status: z
       .enum(["grounded", "partial", "empty"])
       .describe(
-        "grounded has entries and no gaps, partial has entries and a gap, empty has no entries.",
+        "grounded has entries or facts and no gaps; partial has gaps even when no evidence fits or a source is unavailable; empty has no Raw entries (older servers may still include facts).",
       ),
     items: z
       .array(searchEntrySchema)
@@ -267,7 +267,7 @@ export const personalKnowledgeQueryOutputSchema = z
       .array(evidenceGapSchema)
       .max(20)
       .describe(
-        "results_trimmed means more entries exist: use nextPage, --scope or a read.",
+        "results_trimmed means evidence was omitted: follow nextPage when provided, narrow the scope, or read a named source.",
       ),
     indexedAt: z
       .union([
@@ -296,7 +296,9 @@ export const personalKnowledgeQueryOutputSchema = z
       .min(2)
       .max(11)
       .optional()
-      .describe("Pass as page to see more entries of the same search."),
+      .describe(
+        "Pass as page to see more entries or facts of the same search.",
+      ),
     requestId: z
       .string()
       .min(1)
