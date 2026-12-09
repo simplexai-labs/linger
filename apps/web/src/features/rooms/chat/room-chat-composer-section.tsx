@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ComponentProps } from "react";
+import { lazy, Suspense, useMemo, useState, type ComponentProps } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -132,6 +132,18 @@ export function RoomChatComposerSection({
     shareableDocuments.isError &&
     dismissedDocsErrorKey !== shareableDocuments.errorUpdatedAt;
 
+  const roomDocumentItems = roomDocuments.data?.items;
+  const composerDocumentOptions = useMemo(() => {
+    if (documentOptions.length === 0) return EMPTY_DOCUMENT_OPTIONS;
+    const roomDocumentIds = new Set(
+      (roomDocumentItems ?? []).map((document) => document.id),
+    );
+    return documentOptions.map((option) => ({
+      ...option,
+      requiresRoomBinding: !roomDocumentIds.has(option.documentId),
+    }));
+  }, [documentOptions, roomDocumentItems]);
+
   return room.participation === "left" ? null : (
     <RoomComposerDock
       onRetry={() => void agentDirectory.refetch()}
@@ -195,16 +207,7 @@ export function RoomChatComposerSection({
         attachmentEnabled
         // eslint-disable-next-line jsx-a11y/no-autofocus -- the field is focused on purpose because the user just opened this dialog or inline editor
         autoFocus={focusComposerOnEntry}
-        documentOptions={
-          documentOptions.length > 0
-            ? documentOptions.map((option) => ({
-                ...option,
-                requiresRoomBinding: !roomDocuments.data?.items.some(
-                  (document) => document.id === option.documentId,
-                ),
-              }))
-            : EMPTY_DOCUMENT_OPTIONS
-        }
+        documentOptions={composerDocumentOptions}
         documentOptionsReady={roomDocuments.isSuccess && !documentsPending}
         hasAgentMembers={hasAgentMembers}
         historyScope={draftScope}
