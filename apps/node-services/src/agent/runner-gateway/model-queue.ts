@@ -29,6 +29,13 @@ import type {
 export interface ModelEndpoint {
   readonly computerId: string;
   readonly runtimeType: LocalRuntimeType;
+  /** Optional target model ID when a Runtime (e.g. Pi) serves both local and BYOK models. */
+  readonly model?: string;
+}
+
+/** Whether two endpoints map to the same model-queue lane. */
+export function sameModelEndpoint(a: ModelEndpoint, b: ModelEndpoint): boolean {
+  return endpointKey(a) === endpointKey(b);
 }
 
 export interface ModelWork {
@@ -124,6 +131,7 @@ export function endpointConcurrency(
       })[]
     | undefined,
   localModels?: LocalModelsSnapshot,
+  targetModel?: string,
 ): ConcurrencyRange {
   if (models?.length && models.every(({ link }) => link === "subscription")) {
     return SUBSCRIPTION_CONCURRENCY;
@@ -134,11 +142,18 @@ export function endpointConcurrency(
         ? models[0]
         : undefined))
     : undefined;
-  if (defaultModel && isByokModelId(defaultModel.id)) {
-    if (isValidConcurrency(defaultModel.concurrency)) {
+  const targetIsLocal =
+    targetModel !== undefined && managedPiModelSource(targetModel) === "local";
+  const targetIsByok = isByokModelId(targetModel);
+  if (targetIsByok || (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))) {
+    const byokModel = targetIsByok
+      ? (models?.find((model) => model.id === targetModel) ??
+        (defaultModel && isByokModelId(defaultModel.id) ? defaultModel : undefined))
+      : defaultModel;
+    if (isValidConcurrency(byokModel?.concurrency)) {
       return {
-        initial: defaultModel.concurrency,
-        max: defaultModel.concurrency,
+        initial: byokModel.concurrency,
+        max: byokModel.concurrency,
         fixed: true,
       };
     }
@@ -150,6 +165,22 @@ export function endpointConcurrency(
       !isByokModelId(model.id) &&
       (!model.concurrencyFixed || managedPiModelSource(model.id) === "local"),
   );
+  if (targetIsLocal) {
+    const matchedLocal = localCatalog?.find((model) =>
+      sameLocalPiModel(model.id, targetModel),
+    );
+    if (isValidConcurrency(matchedLocal?.concurrency)) {
+      return pinnedLocalConcurrency(matchedLocal.concurrency);
+    }
+    const libraryRows = localModels?.available ? localModels.models : undefined;
+    const matchedRow = libraryRows?.find(
+      (row) =>
+        row.state === "loaded" && sameLocalPiModel(row.pi_model, targetModel),
+    );
+    if (isValidConcurrency(matchedRow?.concurrency)) {
+      return pinnedLocalConcurrency(matchedRow.concurrency);
+    }
+  }
   const explicitConcurrencies =
     localCatalog
       ?.map((model) => model.concurrency)
@@ -187,9 +218,15 @@ export function endpointForegroundQuietWindowMs(
       })[]
     | undefined,
   localModels?: LocalModelsSnapshot,
+  targetModel?: string,
 ): number {
-  const model = models?.find(({ isDefault }) => isDefault) ?? models?.[0];
-  const modelId = model?.id;
+  const model = targetModel
+    ? models?.find(
+        (entry) =>
+          entry.id === targetModel || sameLocalPiModel(entry.id, targetModel),
+      )
+    : (models?.find(({ isDefault }) => isDefault) ?? models?.[0]);
+  const modelId = model?.id ?? targetModel;
   if (
     !localModels?.available ||
     model?.link === "subscription" ||
@@ -324,6 +361,8 @@ export class ModelQueue {
   readonly #endpoints = new Map<string, EndpointState>();
   /** Outlives idle endpoints, so what was learned is kept. */
   readonly #limits = new Map<string, AdaptiveLimit>();
+  /** Endpoint descriptor for each cached limit key so runtime-wide refreshes re-evaluate every lane. */
+  readonly #limitEndpoints = new Map<string, ModelEndpoint>();
   /** Shared BYOK overload cooldown gate per endpoint. */
   readonly #gates = new Map<string, EndpointCooldownGate>();
   /** A quiet window survives pruning an idle endpoint with no waiters. */
@@ -589,21 +628,41 @@ export class ModelQueue {
 
   /** Re-evaluates the endpoint limit after models or local-model probe state change and wakes waiters. */
   refreshEndpoint(endpoint: ModelEndpoint): void {
-    const key = endpointKey(endpoint);
-    const quietUntil = this.#foregroundQuietUntil.get(key);
-    if (
-      quietUntil !== undefined &&
-      (quietUntil <= this.now() || this.foregroundQuietWindowMs(endpoint) <= 0)
-    ) {
-      this.#clearForegroundQuietWindow(key);
+    const keys = new Map<string, ModelEndpoint>();
+    if (endpoint.model !== undefined) {
+      keys.set(endpointKey(endpoint), endpoint);
+    } else {
+      const base = endpointKey(endpoint);
+      const prefix = `${base}\n`;
+      const matches = (key: string): boolean =>
+        key === base || key.startsWith(prefix);
+      for (const [key, state] of this.#endpoints) {
+        if (matches(key)) keys.set(key, state.endpoint);
+      }
+      for (const [key, cachedEndpoint] of this.#limitEndpoints) {
+        if (matches(key) && !keys.has(key)) keys.set(key, cachedEndpoint);
+      }
+      for (const key of this.#foregroundQuietUntil.keys()) {
+        if (matches(key) && !keys.has(key)) keys.set(key, endpoint);
+      }
+      if (keys.size === 0) keys.set(base, endpoint);
     }
-    const state = this.#endpoints.get(key);
-    if (state) {
-      this.#drain(state);
-      return;
-    }
-    if (this.#limits.has(key)) {
-      this.#limit(key, endpoint);
+    for (const [key, target] of keys) {
+      const quietUntil = this.#foregroundQuietUntil.get(key);
+      if (
+        quietUntil !== undefined &&
+        (quietUntil <= this.now() || this.foregroundQuietWindowMs(target) <= 0)
+      ) {
+        this.#clearForegroundQuietWindow(key);
+      }
+      const state = this.#endpoints.get(key);
+      if (state) {
+        this.#drain(state);
+        continue;
+      }
+      if (this.#limits.has(key)) {
+        this.#limit(key, target);
+      }
     }
   }
 
@@ -653,6 +712,7 @@ export class ModelQueue {
 
   /** The endpoint's limit; it starts over when its models change link. */
   #limit(key: string, endpoint: ModelEndpoint): AdaptiveLimit {
+    this.#limitEndpoints.set(key, endpoint);
     const range = this.concurrency(endpoint);
     let limit = this.#limits.get(key);
     if (
@@ -1488,6 +1548,18 @@ function priorityOf(work: ModelWork): number {
     : work.priority;
 }
 
+function endpointModelLane(endpoint: ModelEndpoint): string | undefined {
+  if (endpoint.runtimeType !== "pi" || !endpoint.model) return undefined;
+  if (isByokModelId(endpoint.model)) return "byok";
+  if (managedPiModelSource(endpoint.model) === "local") {
+    return `local:${normalizeLocalPiModel(endpoint.model)}`;
+  }
+  return undefined;
+}
+
 function endpointKey(endpoint: ModelEndpoint): string {
-  return `${endpoint.computerId}\n${endpoint.runtimeType}`;
+  const lane = endpointModelLane(endpoint);
+  return lane
+    ? `${endpoint.computerId}\n${endpoint.runtimeType}\n${lane}`
+    : `${endpoint.computerId}\n${endpoint.runtimeType}`;
 }

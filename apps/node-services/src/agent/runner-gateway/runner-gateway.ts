@@ -225,6 +225,7 @@ export class RunnerGateway
             )
             ? connection.localModelsSnapshot
             : undefined,
+          endpoint.model,
         );
       },
       options.now ?? Date.now,
@@ -251,7 +252,7 @@ export class RunnerGateway
           )
         );
       },
-      ({ computerId, runtimeType }) => {
+      ({ computerId, runtimeType, model }) => {
         if (runtimeType !== "pi") return 0;
         const connection = this.#connections.getConnection(computerId);
         if (
@@ -262,6 +263,7 @@ export class RunnerGateway
         return endpointForegroundQuietWindowMs(
           this.runtimeModels(computerId, runtimeType),
           connection.localModelsSnapshot,
+          model,
         );
       },
     );

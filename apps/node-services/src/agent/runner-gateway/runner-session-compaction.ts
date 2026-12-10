@@ -75,7 +75,11 @@ export class RunnerSessionCompaction {
     let lease: ModelLease;
     try {
       lease = await this.owners.queue().acquire(
-        { computerId: target.runnerId, runtimeType: options.runtimeType },
+        {
+          computerId: target.runnerId,
+          runtimeType: options.runtimeType,
+          ...(options.fallbackModel ? { model: options.fallbackModel } : {}),
+        },
         {
           priority: COMPACTION_PRIORITY,
           kind: "compaction",
