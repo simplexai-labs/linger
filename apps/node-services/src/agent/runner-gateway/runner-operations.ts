@@ -10,15 +10,17 @@ import { isDeepStrictEqual } from "node:util";
 import { runPriorities, RunPriority } from "../../model-tasks.js";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
-  findRuntimeModel,
   FIRST_PREVIOUS_SESSION_COMPUTER_VERSION,
   FIRST_STOP_HOOK_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalComputerOfflineError,
   resolveOperationModel,
-  type LocalRuntimeType,
 } from "./local-computer-management.js";
-import { sameModelEndpoint, type ModelEndpoint } from "./model-queue.js";
+import {
+  resolveQueueEndpoint,
+  sameModelEndpoint,
+  type ModelEndpoint,
+} from "./model-queue.js";
 import { isServingConnection } from "./runner-connections.js";
 import type {
   CapacitySignal,
@@ -207,10 +209,11 @@ export class RunnerOperations {
       ));
     try {
       // Holding this Context excludes a second Operation in the same session.
-      const endpoint = this.#queueEndpoint(
+      const endpoint = resolveQueueEndpoint(
         target.runnerId,
         target.request.runtime.type,
         target.request.runtime.model,
+        this.owners.preparation().runtimeModelsForComputer(target.runnerId),
       );
       const lease = await this.owners.queue().acquire(
         endpoint,
@@ -255,17 +258,12 @@ export class RunnerOperations {
     }
   }
 
-  /** The running Operations on a Computer, or one of its Runtimes, and why
-   * each cannot yield, for the log of a stalled interactive wait. */
-  describeHolders(
-    computerId: string,
-    runtimeType?: string,
-  ): Record<string, unknown>[] {
-    return this.activeOperations(computerId)
-      .filter(
-        (operation) =>
-          runtimeType === undefined ||
-          operation.start.runtime_type === runtimeType,
+  /** The running Operations on an endpoint, and why each cannot yield, for
+   * the log of a stalled interactive wait. */
+  describeHolders(endpoint: ModelEndpoint): Record<string, unknown>[] {
+    return this.activeOperations(endpoint.computerId)
+      .filter((operation) =>
+        sameModelEndpoint(this.#operationEndpoint(operation), endpoint),
       )
       .map((operation) => ({
         operation_id: operation.start.operation_id,
@@ -291,9 +289,7 @@ export class RunnerOperations {
     yieldLowerRun(
       this.activeOperations(endpoint.computerId).filter(
         (operation) =>
-          (endpoint.model !== undefined
-            ? sameModelEndpoint(this.#operationEndpoint(operation), endpoint)
-            : operation.start.runtime_type === endpoint.runtimeType) &&
+          sameModelEndpoint(this.#operationEndpoint(operation), endpoint) &&
           !this.#leases.get(operation.start.operation_id)?.suspended,
       ),
       priority,
@@ -304,13 +300,11 @@ export class RunnerOperations {
   borrowModelPlace(operationId: string | undefined, endpoint: ModelEndpoint) {
     if (!operationId) return undefined;
     const operation = this.#operations.get(operationId);
-    if (!operation) return undefined;
-    const matchesEndpoint =
-      endpoint.model !== undefined
-        ? sameModelEndpoint(this.#operationEndpoint(operation), endpoint)
-        : operation.start.runner_id === endpoint.computerId &&
-          operation.start.runtime_type === endpoint.runtimeType;
-    if (matchesEndpoint) return this.#leases.get(operationId)?.borrow();
+    if (
+      operation &&
+      sameModelEndpoint(this.#operationEndpoint(operation), endpoint)
+    )
+      return this.#leases.get(operationId)?.borrow();
     return undefined;
   }
 
@@ -787,25 +781,6 @@ export class RunnerOperations {
       ),
       workTokens: response.usage.input,
     });
-  }
-
-  #queueEndpoint(
-    computerId: string,
-    runtimeType: LocalRuntimeType,
-    requestedModel: string | undefined,
-  ): ModelEndpoint {
-    const resolvedModel = requestedModel
-      ? (findRuntimeModel(
-          this.owners.preparation().runtimeModelsForComputer(computerId),
-          runtimeType,
-          requestedModel,
-        )?.id ?? requestedModel)
-      : undefined;
-    return {
-      computerId,
-      runtimeType,
-      ...(resolvedModel ? { model: resolvedModel } : {}),
-    };
   }
 
   #operationEndpoint(operation: RunnerOperationState): ModelEndpoint {

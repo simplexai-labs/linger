@@ -8,6 +8,8 @@ import {
   endpointForegroundQuietWindowMs,
   INTERACTIVE_STALL_MS,
   ModelQueue,
+  resolveQueueEndpoint,
+  sameModelEndpoint,
   type ModelEndpoint,
 } from "../../../src/agent/runner-gateway/model-queue.js";
 import { modelSignal } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
@@ -3474,5 +3476,133 @@ describe("ModelQueue BYOK scheduling", () => {
     local1.value!.release(done);
     local2.value!.release(done);
     byok1.value!.release(done);
+  });
+
+  it("does not inherit another loaded local model's pin for an unmeasured local model and preserves configured BYOK concurrency under a local default", () => {
+    const modelA = "localmodels-lib-model-a/model-a";
+    const modelB = "localmodels-lib-model-b/model-b";
+    const byokPrimary = "localmodels-byok/grok-4";
+    const byokStale = "localmodels-byok/grok-3-old";
+
+    const models = [
+      { id: modelA, isDefault: true, concurrency: 4, concurrencyFixed: true },
+      { id: modelB },
+      { id: byokPrimary, concurrency: 3, concurrencyFixed: true },
+    ];
+    const snapshot = localModelsSnapshot([
+      baseModel({
+        id: "model-a:Q4",
+        pi_model: modelA,
+        state: "loaded",
+        concurrency: 4,
+      }),
+      baseModel({
+        id: "model-b:Q4",
+        pi_model: modelB,
+        state: "loading",
+        concurrency_probing: true,
+      }),
+    ]);
+
+    // Loaded Model A stays pinned to its own 4 slots.
+    expect(endpointConcurrency(models, snapshot, modelA)).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // Unmeasured Model B must not inherit Model A's 4-slot pin (would disable adaptive backoff).
+    expect(endpointConcurrency(models, snapshot, modelB)).toEqual({
+      initial: 1,
+      max: 8,
+    });
+    // Legacy generic local sentinel still falls back to the loaded local summary.
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-agent"),
+    ).toEqual({
+      initial: 4,
+      max: 4,
+      pinned: true,
+    });
+    // BYOK lookup still finds configured concurrency when defaultModel is local and targetModel is legacy or stale.
+    expect(endpointConcurrency(models, snapshot, byokPrimary)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(endpointConcurrency(models, snapshot, byokStale)).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+    expect(
+      endpointConcurrency(models, snapshot, "localmodels/localmodels-byok"),
+    ).toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
+
+    // resolveQueueEndpoint maps pi-default and legacy local/BYOK aliases onto concrete lanes.
+    const catalog = {
+      codex: [],
+      claude: [],
+      antigravity: [],
+      pi: [
+        {
+          id: modelA,
+          label: "Model A",
+          runtimeModel: modelA,
+          allowedReasoningEffort: [],
+          isDefault: true,
+        },
+        {
+          id: byokPrimary,
+          label: "Grok",
+          runtimeModel: byokPrimary,
+          allowedReasoningEffort: [],
+          isDefault: false,
+        },
+      ],
+    };
+    const concreteLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      modelA,
+      catalog,
+    );
+    const defaultLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "pi-default",
+      catalog,
+    );
+    const legacyLocal = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-agent",
+      catalog,
+    );
+    const legacyByok = resolveQueueEndpoint(
+      "runner-1",
+      "pi",
+      "localmodels/localmodels-byok",
+      catalog,
+    );
+    const unmodeledPi: ModelEndpoint = {
+      computerId: "runner-1",
+      runtimeType: "pi",
+    };
+
+    expect(sameModelEndpoint(concreteLocal, defaultLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyLocal)).toBe(true);
+    expect(sameModelEndpoint(concreteLocal, legacyByok)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, concreteLocal)).toBe(false);
+    expect(sameModelEndpoint(unmodeledPi, legacyByok)).toBe(false);
+    expect(
+      sameModelEndpoint(
+        { computerId: "runner-1", runtimeType: "codex", model: "gpt-5" },
+        { computerId: "runner-1", runtimeType: "codex" },
+      ),
+    ).toBe(true);
   });
 });

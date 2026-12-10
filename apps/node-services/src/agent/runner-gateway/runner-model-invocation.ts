@@ -16,6 +16,7 @@ import {
 } from "./local-computer-management.js";
 import type { ModelSignal } from "./adaptive-limit.js";
 import {
+  resolveQueueEndpoint,
   sameModelEndpoint,
   type ModelEndpoint,
   type ModelWork,
@@ -140,7 +141,7 @@ export class RunnerModelInvocation {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "operations" | "queue"
+      "connections" | "operations" | "preparation" | "queue"
     >,
   ) {}
 
@@ -178,11 +179,12 @@ export class RunnerModelInvocation {
         };
       }
     }
-    const endpoint: ModelEndpoint = {
+    const endpoint = resolveQueueEndpoint(
       computerId,
-      runtimeType: request.runtimeType,
-      ...(request.model ? { model: request.model } : {}),
-    };
+      request.runtimeType,
+      request.model,
+      this.owners.preparation().runtimeModelsForComputer(computerId),
+    );
     const { queue } = request;
     const batchKey = isBackgroundModelCall(queue.kind)
       ? (queue.batchKey ??
@@ -307,10 +309,7 @@ export class RunnerModelInvocation {
    */
   yieldCall(endpoint: ModelEndpoint, priority: number, count = 1): number {
     const calls = [...this.#inFlight].filter(([, call]) =>
-      endpoint.model !== undefined
-        ? sameModelEndpoint(call.endpoint, endpoint)
-        : call.runnerId === endpoint.computerId &&
-          call.runtimeType === endpoint.runtimeType,
+      sameModelEndpoint(call.endpoint, endpoint),
     );
     const alreadyYielding = calls.filter(([, call]) => call.yielding).length;
     if (alreadyYielding >= count) return alreadyYielding;

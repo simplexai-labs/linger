@@ -20,9 +20,11 @@ import {
   type ModelSignal,
 } from "./adaptive-limit.js";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
-import type {
-  LocalComputerModel,
-  LocalRuntimeType,
+import {
+  findRuntimeModel,
+  type LocalComputerModel,
+  type LocalRuntimeModelCatalog,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 
 /** One Runtime on one Computer, which model work queues for. */
@@ -36,6 +38,28 @@ export interface ModelEndpoint {
 /** Whether two endpoints map to the same model-queue lane. */
 export function sameModelEndpoint(a: ModelEndpoint, b: ModelEndpoint): boolean {
   return endpointKey(a) === endpointKey(b);
+}
+
+/**
+ * Resolves a caller-supplied model selector (including `"pi-default"` and
+ * legacy local/BYOK Pi aliases) against the Computer's Runtime catalog so
+ * operations, model invocations, and session compactions share one lane.
+ */
+export function resolveQueueEndpoint(
+  computerId: string,
+  runtimeType: LocalRuntimeType,
+  requestedModel: string | undefined,
+  catalog: LocalRuntimeModelCatalog,
+): ModelEndpoint {
+  const resolvedModel = requestedModel
+    ? (findRuntimeModel(catalog, runtimeType, requestedModel)?.id ??
+      requestedModel)
+    : undefined;
+  return {
+    computerId,
+    runtimeType,
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+  };
 }
 
 export interface ModelWork {
@@ -145,10 +169,16 @@ export function endpointConcurrency(
   const targetIsLocal =
     targetModel !== undefined && managedPiModelSource(targetModel) === "local";
   const targetIsByok = isByokModelId(targetModel);
-  if (targetIsByok || (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))) {
+  if (
+    targetIsByok ||
+    (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))
+  ) {
     const byokModel = targetIsByok
       ? (models?.find((model) => model.id === targetModel) ??
-        (defaultModel && isByokModelId(defaultModel.id) ? defaultModel : undefined))
+        (defaultModel && isByokModelId(defaultModel.id)
+          ? defaultModel
+          : undefined) ??
+        models?.find((model) => isByokModelId(model.id)))
       : defaultModel;
     if (isValidConcurrency(byokModel?.concurrency)) {
       return {
@@ -179,6 +209,14 @@ export function endpointConcurrency(
     );
     if (isValidConcurrency(matchedRow?.concurrency)) {
       return pinnedLocalConcurrency(matchedRow.concurrency);
+    }
+    // A specific local model without measured concurrency must not inherit
+    // another loaded local model's slot pin; only the legacy generic local
+    // sentinel falls through to the catalog/snapshot summary below.
+    if (
+      normalizeLocalPiModel(targetModel) !== "localmodels/localmodels-agent"
+    ) {
+      return API_CONCURRENCY;
     }
   }
   const explicitConcurrencies =
