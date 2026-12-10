@@ -329,15 +329,6 @@ export function endpointLocality(
   };
 }
 
-/** Quiet time for a Pi endpoint serving models from the local library. */
-export function endpointForegroundQuietWindowMs(
-  models: readonly LocalityModel[] | undefined,
-  localModels?: LocalModelsSnapshot,
-  targetModel?: string,
-): number {
-  return endpointLocality(models, localModels, targetModel).foregroundHoldMs;
-}
-
 interface Waiter {
   readonly affinity?: string;
   readonly enqueuedAt: number;
@@ -619,7 +610,7 @@ export class ModelQueue {
         const waiter: Waiter = {
           kind: work.kind,
           affinity: work.affinity,
-          ...this.#waiterLocality(state, endpoint, queuedAt),
+          ...this.#waiterLocality(endpoint, queuedAt),
           ...(work.batchKey ? { batchKey: work.batchKey } : {}),
           priority: value,
           seq,
@@ -724,11 +715,7 @@ export class ModelQueue {
       : locality;
   }
 
-  #waiterLocality(
-    _state: EndpointState,
-    endpoint: ModelEndpoint,
-    enqueuedAt: number,
-  ) {
+  #waiterLocality(endpoint: ModelEndpoint, enqueuedAt: number) {
     return {
       model: normalizeLocalPiModel(endpoint.model),
       enqueuedAt,
@@ -903,7 +890,7 @@ export class ModelQueue {
             kind: work.kind,
             affinity: work.affinity,
             batchKey: work.batchKey,
-            ...this.#waiterLocality(state, endpoint, this.now()),
+            ...this.#waiterLocality(endpoint, this.now()),
             priority: () => priorityOf(work),
             seq,
             signal: waitSignal,
@@ -968,8 +955,14 @@ export class ModelQueue {
       (outcome !== "completed" && outcome !== "operation.completed")
     )
       return 0;
-    if (isBackgroundModelCall(work.kind))
+    if (isBackgroundModelCall(work.kind)) {
+      if (
+        state.batchCohort !== undefined ||
+        this.#limits.get(state.key)?.probing !== undefined
+      )
+        return 0;
       return work.chain ? CHAIN_NEXT_STEP_MS : 0;
+    }
     if (
       priorityOf(work) > INTERACTIVE_PRIORITY ||
       (isModelCallKind(work.kind) && !work.affinity)
@@ -995,7 +988,6 @@ export class ModelQueue {
         Math.max(limit.value, cap),
         this.#waiterLocalityDeadlineAt(state, waiter),
         now,
-        waiter.model !== state.model,
       );
       if (place !== undefined) return { waiter, place };
     }
@@ -1221,7 +1213,6 @@ export class ModelQueue {
     const leaseId = next.resumeLeaseId ?? Symbol();
     if (halfOpenGate) halfOpenGate.halfOpenLeaseId = leaseId;
     if (state.model !== next.model) {
-      state.places.invalidate();
       state.model = next.model;
       state.locality = this.#locality({ ...state.endpoint, model: next.model });
     }

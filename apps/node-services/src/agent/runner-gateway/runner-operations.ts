@@ -227,7 +227,6 @@ export class RunnerOperations {
             target.agentId,
             target.executionContextKey,
             target.request.session.sessionId ?? target.request.session.threadId,
-            target.request.session.sessionGeneration,
           ]),
         },
         waitSignal,

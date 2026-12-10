@@ -5,7 +5,6 @@ import {
   CHAIN_NEXT_STEP_MS,
   CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
   endpointConcurrency,
-  endpointForegroundQuietWindowMs,
   endpointLocality,
   INTERACTIVE_STALL_MS,
   ModelQueue,
@@ -3046,7 +3045,7 @@ const gpuPool = (totalGiB: number, index = 0) => ({
   holders: [],
 });
 
-describe("endpointForegroundQuietWindowMs", () => {
+describe("endpointLocality.foregroundHoldMs", () => {
   const gib = 1024 ** 3;
   const modelId = "localmodels-lib-qwen3-4b/Qwen3-4B";
   const models = [{ id: modelId, link: "api" }] as const;
@@ -3066,26 +3065,26 @@ describe("endpointForegroundQuietWindowMs", () => {
   ])(
     "returns the configured window for a loaded model in a %d GiB pool",
     (totalGiB, expected) => {
-      expect(endpointForegroundQuietWindowMs(models, snapshot(totalGiB))).toBe(
-        expected,
-      );
+      expect(
+        endpointLocality(models, snapshot(totalGiB)).foregroundHoldMs,
+      ).toBe(expected);
     },
   );
 
   it("uses the loaded model's own pool over smaller GPUs elsewhere on the host", () => {
     const library = snapshot(24);
     library.pools.unshift(gpuPool(8, 1));
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
     library.pools[1] = { ...gpuPool(16), id: "unified", kind: "unified" };
     library.models[0] = { ...library.models[0]!, pool: "unified" };
     library.pools[0] = gpuPool(24, 1);
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
   });
 
   it("falls back to GPU pool or host GPU capacity when placement data is missing", () => {
     const library = snapshot(8);
     delete library.models[0]!.pool;
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
 
     library.pools = [];
     library.host = {
@@ -3101,9 +3100,9 @@ describe("endpointForegroundQuietWindowMs", () => {
       ],
     };
     library.models[0]!.pool = "gpu:1";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
     library.models[0]!.pool = "gpu:0";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
   });
 
   it("enables the quiet window from host GPU capacity when the pool reports zero", () => {
@@ -3117,7 +3116,7 @@ describe("endpointForegroundQuietWindowMs", () => {
       disk_free_bytes: 0,
       gpus: [{ index: 0, name: "GPU 0", total_bytes: 16 * gib, free_bytes: 0 }],
     };
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(
       CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
     );
   });
@@ -3130,29 +3129,30 @@ describe("endpointForegroundQuietWindowMs", () => {
     "ignores a loaded local model when the default endpoint is $id ($link)",
     (model) => {
       expect(
-        endpointForegroundQuietWindowMs(
+        endpointLocality(
           [...models, { ...model, isDefault: true }],
           snapshot(8),
-        ),
+        ).foregroundHoldMs,
       ).toBe(0);
     },
   );
 
   it("requires an available snapshot and a loaded model", () => {
     const library = snapshot(8);
-    expect(endpointForegroundQuietWindowMs(models)).toBe(0);
+    expect(endpointLocality(models).foregroundHoldMs).toBe(0);
     expect(
-      endpointForegroundQuietWindowMs(models, { ...library, available: false }),
+      endpointLocality(models, { ...library, available: false })
+        .foregroundHoldMs,
     ).toBe(0);
     library.models[0]!.state = "loading";
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(0);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(0);
   });
 
   it("finds another loaded local model when the default library model is unloaded", () => {
     const library = snapshot(8);
     library.models[0]!.state = "idle";
     library.models.push(baseModel({ id: "other", pool: "gpu:0" }));
-    expect(endpointForegroundQuietWindowMs(models, library)).toBe(20_000);
+    expect(endpointLocality(models, library).foregroundHoldMs).toBe(20_000);
   });
 });
 
@@ -3735,8 +3735,8 @@ describe("ModelQueue BYOK scheduling", () => {
     });
 
     // Foreground quiet window follows targetModel as well.
-    expect(endpointForegroundQuietWindowMs(models, snapshot, byokId)).toBe(0);
-    expect(endpointForegroundQuietWindowMs(models, snapshot, localId)).toBe(
+    expect(endpointLocality(models, snapshot, byokId).foregroundHoldMs).toBe(0);
+    expect(endpointLocality(models, snapshot, localId).foregroundHoldMs).toBe(
       CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
     );
 
@@ -3908,5 +3908,192 @@ describe("ModelQueue BYOK scheduling", () => {
         { computerId: "runner-1", runtimeType: "codex" },
       ),
     ).toBe(true);
+  });
+});
+
+describe("WHI-1455 review regressions", () => {
+  it("does not warm a background chain place during a batch_tps baseline cohort", async () => {
+    vi.useFakeTimers();
+    const signal = new AbortController().signal;
+    const byok: ModelEndpoint = {
+      computerId: "runner-byok",
+      runtimeType: "pi",
+      model: "localmodels-byok/test",
+    };
+    const queue = new ModelQueue(() => ({
+      initial: 1,
+      max: 8,
+      strategy: "batch_tps",
+    }));
+    const chainA = new AbortController().signal;
+    const chainB = new AbortController().signal;
+
+    const first = track(
+      queue.acquire(
+        byok,
+        { ...call("wiki", "b1"), chain: chainA, batchKey: "wiki:1" },
+        signal,
+      ),
+    );
+    const second = track(
+      queue.acquire(
+        byok,
+        { ...call("wiki", "b2"), chain: chainB, batchKey: "wiki:1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(first.value).toBeDefined();
+    expect(second.value).toBeUndefined();
+
+    // Completing the first chained call in a baseline cohort must admit the peer immediately (0ms warm wait).
+    first.value!.release(done);
+    await flush();
+    expect(second.value).toBeDefined();
+    second.value!.release(done);
+  });
+
+  it("keeps warm protection against lower-priority cross-model calls on shared lanes and preserves warm places across concurrent models", async () => {
+    vi.useFakeTimers();
+    const signal = new AbortController().signal;
+    const modelA: ModelEndpoint = {
+      computerId: "runner-shared",
+      runtimeType: "codex",
+      model: "model-a",
+    };
+    const modelB: ModelEndpoint = {
+      computerId: "runner-shared",
+      runtimeType: "codex",
+      model: "model-b",
+    };
+
+    // 1-slot shared lane: lower-priority cross-model wiki must not bypass memory chain's warm place.
+    const singleQueue = new ModelQueue(() => ({ initial: 1, max: 1 }));
+    const chainA = new AbortController().signal;
+    const mem = track(
+      singleQueue.acquire(
+        modelA,
+        { ...call("memory", "m1"), chain: chainA },
+        signal,
+      ),
+    );
+    await flush();
+    expect(mem.value).toBeDefined();
+    mem.value!.release(done);
+
+    const wikiB = track(
+      singleQueue.acquire(modelB, { ...call("wiki"), key: "w1" }, signal),
+    );
+    await flush();
+    expect(wikiB.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS - 1);
+    expect(wikiB.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wikiB.value).toBeDefined();
+    wikiB.value!.release(done);
+
+    // Multi-slot shared lane: admitting modelB into a free slot must not invalidate modelA's warm place.
+    const multiQueue = new ModelQueue(
+      () => ({ initial: 2, max: 2, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+    const chatA = track(
+      multiQueue.acquire(
+        modelA,
+        { ...run("chat-a"), affinity: "room-a" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(chatA.value).toBeDefined();
+    chatA.value!.release(done);
+
+    const chatB = track(
+      multiQueue.acquire(
+        modelB,
+        { ...run("chat-b"), affinity: "room-b" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(chatB.value).toBeDefined();
+
+    // With pinned=true (task cap=2), taskB is blocked solely because modelA's warm slot 1 stayed warm.
+    const taskB = track(
+      multiQueue.acquire(
+        modelB,
+        { priority: runPriorities.task, kind: "task", key: "task-b" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(taskB.value).toBeUndefined();
+
+    // Same-affinity follow-up for modelA hits its preserved warm slot 1 immediately!
+    const followA = track(
+      multiQueue.acquire(
+        modelA,
+        { ...run("chat-a-2"), affinity: "room-a" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(followA.value).toBeDefined();
+    chatB.value!.release(done);
+    followA.value!.release(done);
+    await vi.advanceTimersByTimeAsync(CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS);
+    taskB.value?.release(done);
+  });
+
+  it("drops free places before live warm places when capacity shrinks", async () => {
+    vi.useFakeTimers();
+    const signal = new AbortController().signal;
+    let slots = 2;
+    const ep: ModelEndpoint = {
+      computerId: "runner-shrink",
+      runtimeType: "pi",
+      model: "localmodels-lib-test/test",
+    };
+    const queue = new ModelQueue(
+      () => ({ initial: slots, max: slots, pinned: true }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    );
+
+    // Warm slot 1 while slot 2 remains free.
+    const chat1 = track(
+      queue.acquire(ep, { ...run("chat-1"), affinity: "room-1" }, signal),
+    );
+    await flush();
+    chat1.value!.release(done);
+
+    // Shrink capacity 2 -> 1: free slot 2 is dropped, warm slot 1 stays protected!
+    slots = 1;
+    queue.refreshEndpoint(ep);
+
+    const task = track(
+      queue.acquire(
+        ep,
+        { priority: runPriorities.task, kind: "task", key: "t1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(task.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1,
+    );
+    expect(task.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(task.value).toBeDefined();
+    task.value!.release(done);
   });
 });

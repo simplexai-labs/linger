@@ -5,6 +5,7 @@ const FREE = { kind: "free" } as const;
 interface PlaceOwner {
   readonly affinity?: string;
   readonly chain?: AbortSignal;
+  readonly model?: string;
   readonly priority: () => number;
 }
 
@@ -18,6 +19,7 @@ interface Active {
 interface Warm {
   readonly kind: "warm";
   readonly affinity?: string | AbortSignal;
+  readonly model?: string;
   readonly ownerRank: number;
   readonly until: number;
   readonly clear: () => void;
@@ -50,7 +52,6 @@ export class ModelPlaces {
     capacity: number,
     localityDeadlineAt: number,
     now: number,
-    switchingModel: boolean,
   ): ModelPlace | undefined {
     const affinity = owner.affinity ?? owner.chain;
     const rank = owner.priority();
@@ -63,14 +64,13 @@ export class ModelPlaces {
         free ??= place;
       } else if (state.kind === "warm") {
         if (
-          !switchingModel &&
+          state.model === owner.model &&
           affinity !== undefined &&
           state.affinity === affinity
         )
           return place;
         if (
-          (switchingModel ||
-            rank <= INTERACTIVE_PRIORITY ||
+          (rank <= INTERACTIVE_PRIORITY ||
             rank < state.ownerRank ||
             now >= localityDeadlineAt) &&
           state.until < earliest
@@ -94,13 +94,13 @@ export class ModelPlaces {
   occupy(
     place: ModelPlace,
     leaseId: symbol,
-    { affinity, chain, priority }: PlaceOwner,
+    { affinity, chain, model, priority }: PlaceOwner,
   ): void {
     if (place.state.kind === "warm") place.state.clear();
     place.state = {
       kind: "active",
       leaseId,
-      owner: { affinity, chain, priority },
+      owner: { affinity, chain, model, priority },
     };
     this.#active.set(leaseId, place);
   }
@@ -124,6 +124,7 @@ export class ModelPlaces {
     place.state = {
       kind: "warm",
       affinity: owner.affinity ?? owner.chain,
+      model: owner.model,
       ownerRank: owner.priority(),
       until,
       clear,
@@ -133,19 +134,26 @@ export class ModelPlaces {
 
   reconcile(capacity: number, now: number): void {
     for (const place of this.#places) {
-      const { state } = place;
-      if (state.kind === "warm") {
-        if (this.#places.size > capacity) {
-          state.clear();
-          this.#places.delete(place);
-        } else if (state.until <= now) {
-          state.clear();
-        }
+      if (place.state.kind === "warm" && place.state.until <= now) {
+        place.state.clear();
       }
     }
     for (const place of this.#places) {
       if (this.#places.size <= capacity) break;
       if (place.state.kind === "free") this.#places.delete(place);
+    }
+    if (this.#places.size > capacity) {
+      const warmPlaces = [...this.#places]
+        .filter(
+          (place): place is ModelPlace & { state: Warm } =>
+            place.state.kind === "warm",
+        )
+        .sort((a, b) => a.state.until - b.state.until);
+      for (const place of warmPlaces) {
+        if (this.#places.size <= capacity) break;
+        place.state.clear();
+        this.#places.delete(place);
+      }
     }
     while (this.#places.size < capacity) this.#addFree();
   }

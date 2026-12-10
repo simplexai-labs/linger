@@ -112,7 +112,7 @@ Each confirmed place is free, active or warm. Only active leases count toward
 capacity and probe measurements. When a conversation turn completes cleanly
 on a local GPU with at most 16 GiB, its place stays warm for 20 seconds. The
 queue identifies a conversation by tenant, Agent and Context, including the
-native session ID and generation when available. Compaction rewrites the prefix and has no chat
+native session ID when available. Compaction rewrites the prefix and has no chat
 affinity. Cloud and BYOK conversation turns have zero foreground hold time.
 
 A waiter first takes a warm place with matching affinity, then a free place.
