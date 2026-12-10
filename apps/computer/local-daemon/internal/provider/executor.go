@@ -737,6 +737,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 		}
 		emittedResponseText := false
+		roomSends := newRoomDelivery(environment)
 		nativeRunStarted := spec.OperationKind == "run.start" && (spec.Provider == "codex" || spec.Provider == "claude" || spec.Provider == "pi" || spec.Provider == "antigravity")
 		projection := eventProjection{
 			operationID:            spec.TaskID,
@@ -814,6 +815,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				if message.Kind == native.EventText && (message.Body != "" || message.Output != "") {
 					emittedResponseText = true
 				}
+				roomSends.observe(message)
 				emitProjected(projection.project(message))
 				if executionFailure == "" && projection.hasPendingReasoning() {
 					armFlushTimer()
@@ -876,6 +878,16 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
 					logger.Warn("runtime.operation.retry_close_emit_failed", "operation_id", spec.TaskID, "error", emitErr)
 				}
+			}
+		}
+		if spec.Provider == "pi" && spec.OperationKind == "run.start" && providerResult.Status == "completed" &&
+			!roomSends.delivered && strings.TrimSpace(providerResult.Output) != "" {
+			if deliverErr := deliverFinalReply(ctx, logger, spec, environment, providerResult.Output); deliverErr != nil {
+				finish(Result{Status: "failed", Error: fmt.Sprintf("deliver final reply: %v", deliverErr),
+					SessionID: providerResult.SessionID, Usage: providerResult.Usage, LastUsage: providerResult.LastUsage,
+					NativeResume: providerResult.NativeResume, TurnID: providerResult.TurnID,
+					CleanupConfirmed: providerResult.ExitConfirmed, CleanupUnconfirmed: providerResult.ExitUnconfirmed})
+				return
 			}
 		}
 		result := Result{
