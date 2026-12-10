@@ -3911,9 +3911,16 @@ describe("ModelQueue BYOK scheduling", () => {
   });
 });
 
-describe("WHI-1455 review regressions", () => {
-  it("does not warm a background chain place during a batch_tps baseline cohort", async () => {
+describe("ModelQueue per-place warm slots and shared lanes", () => {
+  beforeEach(() => {
     vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not warm a background chain place during a batch_tps baseline cohort", async () => {
     const signal = new AbortController().signal;
     const byok: ModelEndpoint = {
       computerId: "runner-byok",
@@ -3954,7 +3961,6 @@ describe("WHI-1455 review regressions", () => {
   });
 
   it("keeps warm protection against lower-priority cross-model calls on shared lanes and preserves warm places across concurrent models", async () => {
-    vi.useFakeTimers();
     const signal = new AbortController().signal;
     const modelA: ModelEndpoint = {
       computerId: "runner-shared",
@@ -4050,7 +4056,6 @@ describe("WHI-1455 review regressions", () => {
   });
 
   it("drops free places before live warm places when capacity shrinks", async () => {
-    vi.useFakeTimers();
     const signal = new AbortController().signal;
     let slots = 2;
     const ep: ModelEndpoint = {
