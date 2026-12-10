@@ -652,6 +652,7 @@ func run(args []string) (resultErr error) {
 		bundledLocalModelsTool,
 		localModelsStateDir,
 		resolveLingerAppVersion(environment),
+		resolveKitFeedURL(environment),
 		baseProviderEnvironment,
 		localModels,
 		localSpeech,
@@ -989,6 +990,7 @@ func buildDaemonKitUpdater(
 	bundledTool *localmodels.Tool,
 	localModelsStateDir string,
 	lingerVersion string,
+	feedBaseURL string,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1001,6 +1003,7 @@ func buildDaemonKitUpdater(
 		bundledTool,
 		localModelsStateDir,
 		lingerVersion,
+		feedBaseURL,
 		environment,
 		library,
 		speech,
@@ -1015,6 +1018,7 @@ func buildDaemonKitUpdaterOptions(
 	bundledTool *localmodels.Tool,
 	localModelsStateDir string,
 	lingerVersion string,
+	feedBaseURL string,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1058,8 +1062,13 @@ func buildDaemonKitUpdaterOptions(
 		Speech:               speech,
 		Tts:                  tts,
 		UpdateComputerConfig: updateConfig,
+		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
 		Logger:               slog.Default(),
 	}
+}
+
+func resolveKitFeedURL(environment map[string]string) string {
+	return strings.TrimSpace(environment["LINGER_LOCALMODELS_KIT_FEED_URL"])
 }
 
 func resolveLingerAppVersion(environment map[string]string) string {
