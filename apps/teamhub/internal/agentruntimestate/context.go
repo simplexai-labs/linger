@@ -258,6 +258,29 @@ func LockRoomMembershipContexts(ctx context.Context, queries *store.Queries, age
 	})
 }
 
+// ResetRoomContextForHistoryClear forgets the Direct Room conversation without
+// deleting the Agent, membership, or meta Context row.
+func ResetRoomContextForHistoryClear(ctx context.Context, queries *store.Queries, agentManagementID, roomID string) error {
+	contextKey, err := EncodeContextRef(ContextRef{Kind: "meta", AgentID: agentManagementID, RoomID: roomID})
+	if err != nil {
+		return err
+	}
+	if _, err := queries.SettleAgentContextInputsForContextDeletion(ctx, contextKey); err != nil {
+		return err
+	}
+	if _, err := queries.DeleteRoomContextInboxCursors(ctx, contextKey); err != nil {
+		return err
+	}
+	changed, err := queries.ResetPerRoomMetaContextForHistoryClear(ctx, contextKey)
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 // SuspendRoomContextsForMembershipRevocation closes Runtime authority in the
 // same transaction that deletes the membership.
 func SuspendRoomContextsForMembershipRevocation(
@@ -783,6 +806,7 @@ func contextFromRowWithTaskMetadata(row contextRecord, taskMetadata map[taskCont
 		Ref: ref, ContextKey: row.ContextKey, TenantID: row.TenantID,
 		AgentActorID: row.AgentActorID, TargetResidency: row.TargetResidency,
 		StateRevision: row.StateRevision, NextInputSequence: row.NextInputSequence,
+		ResetGeneration: row.ResetGeneration,
 		SharedTaskScope: sharedTaskScope(row.TenantID, ref, task.coordinatorContextKey),
 	}
 	if ref.Kind == "alter_ego" {

@@ -40,6 +40,24 @@ describe("TeamHub event transport", () => {
     await vi.waitFor(() => expect(sources[0]!.close).toHaveBeenCalledOnce());
   });
 
+  it("accepts a history clear barrier after skipped pre-clear events", async () => {
+    const { signals, sources, transport } = setup();
+    transport.subscribeSignals((signal) => signals.push(signal));
+    const room = roomSubscriber("room-1", 5);
+    transport.subscribeRoom(room.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(1));
+
+    sources[0]!.dispatch("room.event", {
+      ...roomEvent("room-1", 9),
+      event_type: "room.history.cleared",
+      payload: { kind: "room.history.cleared" },
+    });
+
+    await vi.waitFor(() => expect(room.applied).toEqual([9]));
+    expect(room.errors).toEqual([]);
+    expect(sources).toHaveLength(1);
+  });
+
   it("keeps the old stream until a Room switch replays, without a resync", async () => {
     const { signals, sources, transport } = setup();
     transport.subscribeSignals((signal) => signals.push(signal));

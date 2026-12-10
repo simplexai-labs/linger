@@ -48,6 +48,7 @@ type Context struct {
 	TaskSkills         []TaskSkill `json:"task_skills,omitempty"`
 	TaskThinkingEffort string      `json:"task_thinking_effort,omitempty"`
 	MembershipEpochID  string      `json:"membership_epoch_id,omitempty"`
+	ResetGeneration    int64       `json:"reset_generation"`
 	TargetResidency    string      `json:"target_residency"`
 	StateRevision      int64       `json:"state_revision"`
 	NextInputSequence  int64       `json:"next_input_sequence"`
@@ -195,6 +196,9 @@ type ClaimLocalRunInput struct {
 	// ClaimID names one claim, so a claim repeated after a lost response
 	// receives the same Run.
 	ClaimID string `json:"claim_id"`
+	// ExpectedResetGeneration fences claims from a Runtime prepared before a
+	// history clear. Nil keeps older Agent Services compatible.
+	ExpectedResetGeneration *int64 `json:"expected_reset_generation,omitempty"`
 }
 
 type ClaimedLocalRun struct {

@@ -102,6 +102,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/local/session", nil, a.createLocalSession),
 		route(http.MethodGet, "/v0/me", nil, session, a.getCurrentIdentity),
 		route(http.MethodDelete, "/v0/rooms/:roomId", nil, session, a.deleteRoom),
+		route(http.MethodPost, "/v0/rooms/:roomId/history-clear", httpapi.ClearRoomHistoryParams{}, session, idempotencyKeyRequired, a.clearRoomHistory),
 		route(http.MethodGet, "/v0/rooms/:roomId", nil, session, a.getRoom),
 		route(http.MethodPatch, "/v0/rooms/:roomId", nil, session, a.updateRoom),
 		route(http.MethodGet, "/v0/rooms/:roomId/active-voice-capture", nil, session, a.getActiveVoiceCapture),

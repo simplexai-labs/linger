@@ -51,6 +51,7 @@ WITH page AS (
     AND r.deletion_started_at IS NULL
     AND m.message_kind='conversation'
     AND m.card_context_message_id IS NULL
+    AND m.room_seq > coalesce(r.history_cleared_through_room_seq, 0)
     AND (departure.room_id IS NULL OR EXISTS (
       SELECT 1 FROM room_events saved
       WHERE saved.tenant_id=r.tenant_id AND saved.room_id=r.id AND saved.resource_id=m.id

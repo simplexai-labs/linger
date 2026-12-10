@@ -226,6 +226,7 @@ export interface ExecutionContextRecord {
   readonly taskSkills?: readonly TaskSkill[];
   readonly taskThinkingEffort?: TaskThinkingEffort;
   readonly sharedTaskScope?: SharedTaskScope;
+  readonly resetGeneration?: number;
   readonly targetResidency: ContextTargetResidency;
   readonly terminalReason?: "room_deleted" | "context_deleted";
   readonly compactionState?: ContextCompactionState;

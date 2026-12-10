@@ -21,18 +21,22 @@ import { createRoomProjection } from "./room-projection";
 const STATUS_GRACE_MS = 1_500;
 
 export function RoomRealtimeSync({
+  clearedThroughRoomSeq,
   currentActorId,
   initialRoomSeq = 0,
   onAppliedRoomSeq,
+  onHistoryCleared,
   onMessageCreated,
   onStatusChange,
   onTeamMdPublished,
   roomId,
   tenantId,
 }: {
+  clearedThroughRoomSeq?: number;
   currentActorId?: string;
   initialRoomSeq?: number;
   onAppliedRoomSeq?: (roomSeq: number) => void;
+  onHistoryCleared?: (roomSeq: number) => void;
   onMessageCreated?: (message: TeamHubMessage) => void;
   onStatusChange?: (status: RoomRealtimeStatus) => void;
   onTeamMdPublished?: () => void;
@@ -55,11 +59,13 @@ export function RoomRealtimeSync({
   const t = useT();
   // UI callbacks; read through refs so they never recreate the subscription.
   const onMessageCreatedRef = useRef(onMessageCreated);
+  const onHistoryClearedRef = useRef(onHistoryCleared);
   const onTeamMdPublishedRef = useRef(onTeamMdPublished);
   useEffect(() => {
     onMessageCreatedRef.current = onMessageCreated;
+    onHistoryClearedRef.current = onHistoryCleared;
     onTeamMdPublishedRef.current = onTeamMdPublished;
-  }, [onMessageCreated, onTeamMdPublished]);
+  }, [onHistoryCleared, onMessageCreated, onTeamMdPublished]);
   const leaveUnavailableRoom = useCallback(() => {
     queryClient.removeQueries({
       queryKey: roomQueryKey(tenantId, roomId),
@@ -117,11 +123,21 @@ export function RoomRealtimeSync({
     ],
   );
 
+  useEffect(() => {
+    if (clearedThroughRoomSeq === undefined) return;
+    projection.advanceTo(clearedThroughRoomSeq);
+    // oxlint-disable-next-line react-doctor/no-pass-data-to-parent -- The clear response and SSE stream share one authoritative Room cursor.
+    onAppliedRoomSeq?.(projection.getLastAppliedRoomSeq());
+  }, [clearedThroughRoomSeq, onAppliedRoomSeq, projection]);
+
   useEffect(
     () =>
       events.subscribeRoom({
         applyEvent: async (event) => {
           await projection.applyEvent(event);
+          if (event.event_type === "room.history.cleared") {
+            onHistoryClearedRef.current?.(event.room_seq);
+          }
           onAppliedRoomSeq?.(projection.getLastAppliedRoomSeq());
         },
         getLastAppliedRoomSeq: projection.getLastAppliedRoomSeq,

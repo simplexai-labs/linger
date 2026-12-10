@@ -33,7 +33,8 @@ SELECT id,tenant_id,name,description,created_by_actor_id,
        direct_human_actor_id,direct_agent_actor_id,parent_room_id,root_message_id,
        team_md_raw_markdown,team_md_collaborate_pattern,team_md_document,
        team_md_revision,team_md_updated_at,team_md_updated_by_actor_id,
-       channel_kind,channel_human_actor_id,channel_agent_actor_id
+       channel_kind,channel_human_actor_id,channel_agent_actor_id,
+       history_cleared_through_room_seq
 FROM rooms
 WHERE tenant_id=sqlc.arg(tenant_id)::text
   AND direct_human_actor_id=sqlc.arg(human_actor_id)::text
@@ -125,7 +126,8 @@ SELECT id,tenant_id,name,description,created_by_actor_id,
        direct_human_actor_id,direct_agent_actor_id,parent_room_id,root_message_id,
        team_md_raw_markdown,team_md_collaborate_pattern,team_md_document,
        team_md_revision,team_md_updated_at,team_md_updated_by_actor_id,
-       channel_kind,channel_human_actor_id,channel_agent_actor_id
+       channel_kind,channel_human_actor_id,channel_agent_actor_id,
+       history_cleared_through_room_seq
 FROM rooms
 WHERE tenant_id=sqlc.arg(tenant_id)::text
   AND channel_human_actor_id=sqlc.arg(human_actor_id)::text
@@ -148,3 +150,17 @@ SET channel_kind=sqlc.arg(channel_kind)::text,
     channel_agent_actor_id=sqlc.arg(agent_actor_id)::text
 WHERE id=sqlc.arg(room_id)::text AND tenant_id=sqlc.arg(tenant_id)::text
 RETURNING id;
+
+-- name: GetDirectRoomClearAgent :one
+SELECT registration.actor_id,registration.tenant_id,registration.agent_management_id,
+       membership.membership_epoch_id
+FROM rooms direct
+JOIN active_room_members membership
+  ON membership.room_id=direct.id
+ AND membership.actor_id=direct.direct_agent_actor_id
+JOIN agent_registrations registration
+  ON registration.actor_id=membership.actor_id
+   AND registration.tenant_id=membership.tenant_id
+WHERE direct.id=sqlc.arg(room_id)::text
+  AND direct.direct_agent_actor_id IS NOT NULL
+  AND registration.status='active';

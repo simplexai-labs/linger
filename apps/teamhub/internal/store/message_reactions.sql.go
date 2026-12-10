@@ -56,8 +56,11 @@ JOIN room_members membership
  AND membership.actor_id=$1::text
 JOIN rooms room
   ON room.id=membership.room_id AND room.tenant_id=membership.tenant_id AND room.deletion_started_at IS NULL
+JOIN rooms message_room
+  ON message_room.id=message.room_id AND message_room.tenant_id=message.tenant_id
 WHERE message.id=$2::text
   AND message.tenant_id=$3::text
+  AND message.room_seq>message_room.history_cleared_through_room_seq
 FOR KEY SHARE OF message,membership
 `
 
@@ -89,7 +92,9 @@ func (q *Queries) GetAgentMessageReactionAuthority(ctx context.Context, arg GetA
 }
 
 const getHumanMessageReactionAuthority = `-- name: GetHumanMessageReactionAuthority :one
-SELECT message.id AS message_id,message.tenant_id,message.room_id,caller.id AS actor_id,
+SELECT message.id AS message_id,message.tenant_id,message.room_id,
+       collaboration_membership_room_id(message.room_id) AS membership_room_id,
+       caller.id AS actor_id,
        (message.message_kind='conversation'
         AND message.card_context_message_id IS NULL
         AND room.channel_kind IS NULL
@@ -106,8 +111,11 @@ JOIN room_members membership
  AND membership.actor_id=caller.id
 JOIN rooms room
   ON room.id=membership.room_id AND room.tenant_id=membership.tenant_id AND room.deletion_started_at IS NULL
+JOIN rooms message_room
+  ON message_room.id=message.room_id AND message_room.tenant_id=message.tenant_id
 WHERE message.id=$2::text
   AND message.room_id=$3::text
+  AND message.room_seq>message_room.history_cleared_through_room_seq
 FOR KEY SHARE OF message,membership
 `
 
@@ -118,11 +126,12 @@ type GetHumanMessageReactionAuthorityParams struct {
 }
 
 type GetHumanMessageReactionAuthorityRow struct {
-	MessageID string `json:"message_id"`
-	TenantID  string `json:"tenant_id"`
-	RoomID    string `json:"room_id"`
-	ActorID   string `json:"actor_id"`
-	Supported bool   `json:"supported"`
+	MessageID        string `json:"message_id"`
+	TenantID         string `json:"tenant_id"`
+	RoomID           string `json:"room_id"`
+	MembershipRoomID string `json:"membership_room_id"`
+	ActorID          string `json:"actor_id"`
+	Supported        bool   `json:"supported"`
 }
 
 func (q *Queries) GetHumanMessageReactionAuthority(ctx context.Context, arg GetHumanMessageReactionAuthorityParams) (GetHumanMessageReactionAuthorityRow, error) {
@@ -132,6 +141,7 @@ func (q *Queries) GetHumanMessageReactionAuthority(ctx context.Context, arg GetH
 		&i.MessageID,
 		&i.TenantID,
 		&i.RoomID,
+		&i.MembershipRoomID,
 		&i.ActorID,
 		&i.Supported,
 	)

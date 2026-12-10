@@ -118,6 +118,16 @@ func (s *Service) CreateMessage(ctx context.Context, accountID, roomID string, r
 	}); err != nil {
 		return idempotency.Result{}, err
 	}
+	// A cleared Thread is retired; do not let a late writer resurrect it.
+	if room.ParentRoomID.Valid {
+		state, err := queries.GetRoomHistoryClearState(ctx, room.ID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if state.HistoryClearedThroughRoomSeq > 0 {
+			return idempotency.Result{}, pgx.ErrNoRows
+		}
+	}
 	existingDocumentIDs, err := messageDocumentIDs(content)
 	if err != nil {
 		return idempotency.Result{}, ErrInvalidDocumentReference

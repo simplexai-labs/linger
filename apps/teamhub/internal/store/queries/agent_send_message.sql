@@ -8,10 +8,10 @@ SELECT thread_room.id AS room_id,
        actor.account_id AS agent_account_id,
        actor.handle AS agent_handle,
        actor.created_at AS agent_created_at
-FROM rooms thread_room
-JOIN room_members membership
-  ON membership.room_id=thread_room.parent_room_id
- AND membership.tenant_id=thread_room.tenant_id
+FROM room_members membership
+JOIN rooms thread_room
+  ON thread_room.parent_room_id=membership.room_id
+ AND thread_room.tenant_id=membership.tenant_id
 JOIN actors actor
   ON actor.id=membership.actor_id
  AND actor.tenant_id=thread_room.tenant_id
@@ -20,6 +20,7 @@ WHERE thread_room.id=sqlc.arg(thread_id)::text
   AND thread_room.parent_room_id IS NOT NULL
   AND thread_room.deletion_started_at IS NULL
   AND thread_room.deleted_at IS NULL
+  AND thread_room.history_cleared_through_room_seq=0
   AND membership.actor_id=sqlc.arg(agent_actor_id)::text
   AND actor.kind='agent'
   AND (
@@ -38,7 +39,7 @@ WHERE thread_room.id=sqlc.arg(thread_id)::text
             AND listed.tenant_id=thread_room.tenant_id
       )
   )
-FOR SHARE OF thread_room,membership;
+FOR KEY SHARE OF membership,thread_room;
 
 -- name: GetAgentSendMessageReplayMessage :one
 SELECT message.id

@@ -8,13 +8,14 @@ import type {
 import type { MessageComposerHandle } from "./message-composer";
 
 export function useRoomMessageInteractions(input: {
+  clearedThroughRoomSeq?: number;
   currentActorId?: string;
   mentionOptions: TeamHubActorRef[];
   roomId: string;
   tenantId: string;
 }) {
   const composerRef = useRef<MessageComposerHandle>(null);
-  const scopeKey = `${input.tenantId}\u0000${input.roomId}`;
+  const scopeKey = `${input.tenantId}\u0000${input.roomId}\u0000${input.clearedThroughRoomSeq ?? 0}`;
   const [contextSelection, setContextSelection] = useState<{
     messages: TeamHubMessage[];
     scopeKey: string;

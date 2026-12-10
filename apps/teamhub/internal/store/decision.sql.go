@@ -107,6 +107,18 @@ func (q *Queries) GetDecisionAuthority(ctx context.Context, arg GetDecisionAutho
 	return i, err
 }
 
+const getDecisionCollaborationRoomID = `-- name: GetDecisionCollaborationRoomID :one
+SELECT collaboration_membership_room_id(room_id)::text AS room_id
+FROM decisions WHERE id=$1::text
+`
+
+func (q *Queries) GetDecisionCollaborationRoomID(ctx context.Context, decisionID string) (string, error) {
+	row := q.db.QueryRow(ctx, getDecisionCollaborationRoomID, decisionID)
+	var room_id string
+	err := row.Scan(&room_id)
+	return room_id, err
+}
+
 const getHumanRoomMemberActor = `-- name: GetHumanRoomMemberActor :one
 SELECT actor.id, actor.tenant_id, actor.kind, actor.display_name, actor.account_id, actor.handle, actor.created_at
 FROM actors actor

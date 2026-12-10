@@ -79,6 +79,13 @@ WHERE e.room_id=$1
       AND room_actor_participating(r.id,caller.id)
   )
   AND e.room_seq > $3 AND e.room_seq <= $4
+  AND (
+    e.room_seq > coalesce(r.history_cleared_through_room_seq, 0)
+    OR (
+      e.event_type='room.history.cleared'
+      AND e.room_seq=coalesce(r.history_cleared_through_room_seq, 0)
+    )
+  )
 ORDER BY e.room_seq
 LIMIT $5;
 

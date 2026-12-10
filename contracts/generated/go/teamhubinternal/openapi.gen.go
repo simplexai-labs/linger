@@ -3189,6 +3189,9 @@ type AgentExecutionContext struct {
 	NextInputSequence AgentRuntimeInt64      `json:"next_input_sequence"`
 	Ref               AgentRuntimeContextRef `json:"ref"`
 
+	// ResetGeneration Durable history-reset epoch. A change forces the Agent Service to unbind and rebuild the resident Runtime even when the Room membership itself is unchanged.
+	ResetGeneration *int64 `json:"reset_generation,omitempty"`
+
 	// RoomChannel External messaging channel bridged to this Room.
 	RoomChannel *RoomChannel `json:"room_channel,omitempty"`
 
@@ -4014,6 +4017,9 @@ type ClaimAgentLocalRunRequest struct {
 
 	// Epoch The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED.
 	Epoch AgentServiceEpoch `json:"epoch"`
+
+	// ExpectedResetGeneration Optional history-clear fence. When present, TeamHub claims the Run only if the Context reset generation still matches the Runtime that prepared it; omission preserves compatibility with older Runtimes.
+	ExpectedResetGeneration *int `json:"expected_reset_generation,omitempty"`
 }
 
 // ClaimAgentLocalRunResult defines model for ClaimAgentLocalRunResult.

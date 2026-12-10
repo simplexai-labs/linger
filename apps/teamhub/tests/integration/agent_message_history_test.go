@@ -409,7 +409,10 @@ func insertHistoryFixture(t *testing.T, env *testEnv, roomID, id, kind, body str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = queries.CreateRoomEvent(t.Context(), store.CreateRoomEventParams{EventID: "event_" + id, TenantID: acmeTenant, RoomID: roomID, RoomSeq: sequence, EventType: "message.created", ActorID: "actor_acme_alice", ResourceID: id, Payload: json.RawMessage(`{}`)}); err != nil {
+	if _, err = queries.CreateMessageCreatedRoomEvent(t.Context(), store.CreateMessageCreatedRoomEventParams{
+		EventID: "event_" + id, TenantID: acmeTenant, RoomID: roomID, RoomSeq: sequence,
+		ActorID: "actor_acme_alice", MessageID: id, Payload: json.RawMessage(`{}`), MentionedActorIds: []string{},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(t.Context()); err != nil {

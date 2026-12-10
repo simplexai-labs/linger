@@ -915,6 +915,25 @@ func handOffDecisionInTx(ctx context.Context, tx pgx.Tx, decisionID string) (Dec
 		return DecisionNotice{}, err
 	}
 	queries := store.New(tx)
+	collaborationRoomID, err := queries.GetDecisionCollaborationRoomID(ctx, decisionID)
+	if err != nil {
+		return DecisionNotice{}, err
+	}
+	// Background settlement can finish after a history clear. Take the shared
+	// Room mutation fence before re-reading the card so a clear that committed
+	// while this worker waited suppresses all Room-side effects.
+	if _, err := queries.LockActiveRoomForMutation(ctx, collaborationRoomID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notice, nil
+		}
+		return DecisionNotice{}, err
+	}
+	if _, err := queries.GetMessageInRoom(ctx, store.GetMessageInRoomParams{ID: decision.MessageID, RoomID: decision.RoomID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notice, nil
+		}
+		return DecisionNotice{}, err
+	}
 	if err := messagecreation.AdvanceCards(ctx, queries, decision.TenantID, decision.DeciderActorID, []string{decision.MessageID}); err != nil {
 		return DecisionNotice{}, err
 	}

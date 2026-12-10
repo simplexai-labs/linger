@@ -50,6 +50,7 @@ export function useRoomChatData() {
   );
   const navigation = useRoomChatNavigation(client, tenantId, roomId);
   const {
+    clearedThroughRoomSeq,
     lastAppliedRoomSeq,
     messagePresentations: roomMessagePresentations,
     openPanelTab,
@@ -142,6 +143,7 @@ export function useRoomChatData() {
   const actorItems = tenantActors?.items ?? EMPTY_TENANT_ACTORS;
   return {
     actorItems,
+    clearedThroughRoomSeq,
     client,
     composerDocuments,
     composition,

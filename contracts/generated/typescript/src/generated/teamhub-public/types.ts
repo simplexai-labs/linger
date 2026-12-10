@@ -1388,6 +1388,25 @@ export interface paths {
     patch: operations["updateRoom"];
     trace?: never;
   };
+  "/v0/rooms/{roomId}/history-clear": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Clear a Direct Room's visible history while preserving the Agent. */
+    post: operations["clearRoomHistory"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/rooms/{roomId}/routines": {
     parameters: {
       query?: never;
@@ -4589,6 +4608,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    RoomHistoryClearResponse: {
+      room_id: components["schemas"]["Id"];
+      /** Format: int64 */
+      cleared_through_room_seq: number;
+    };
     /** @description Reliable LiveKit data packet on topic linger.voice.live sent by the VoiceSession publisher to Voice Runtime. tool_result answers one tool_request; context silently tells the live model where the Human is, such as the page they opened; audio_stats reports how the browser received the reply audio and sent the microphone since its previous report, only for Voice Runtime to log. These packets only steer the conversation and never authorize writes. */
     VoiceLiveClientEvent: {
       /** @enum {string} */
@@ -7776,6 +7800,7 @@ export interface components {
       | "room.updated"
       | "room.participation.changed"
       | "room.deleted"
+      | "room.history.cleared"
       | "room.history.compacted"
       | "message.created"
       | "message.hidden"
@@ -7817,6 +7842,14 @@ export interface components {
       kind: "RoomDeletedPayload";
       room_id: components["schemas"]["Id"];
       deleted_at: components["schemas"]["Timestamp"];
+    };
+    /** @description Barrier event whose room_seq is the cutoff before which Messages and activity are no longer visible in this Room. */
+    RoomHistoryClearedPayload: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "RoomHistoryClearedPayload";
     };
     /** @description Compatibility marker that preserves an existing room_seq after an obsolete event model is removed. Clients advance their cursor without projecting product state from this event. */
     RoomHistoryCompactedPayload: {
@@ -8020,6 +8053,7 @@ export interface components {
       | components["schemas"]["RoomParticipationChangedPayload"]
       | components["schemas"]["RoomSnapshotPayload"]
       | components["schemas"]["RoomDeletedPayload"]
+      | components["schemas"]["RoomHistoryClearedPayload"]
       | components["schemas"]["RoomHistoryCompactedPayload"]
       | components["schemas"]["MessageSnapshotPayload"]
       | components["schemas"]["MessageHiddenPayload"]
@@ -12829,6 +12863,35 @@ export interface operations {
         };
       };
       400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  clearRoomHistory: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current history cutoff after the idempotent clear. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RoomHistoryClearResponse"];
+        };
+      };
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];

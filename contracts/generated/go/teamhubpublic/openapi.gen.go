@@ -4509,6 +4509,7 @@ const (
 	RoomEventTypeMessageThreadSummaryUpdated RoomEventType = "message.thread_summary.updated"
 	RoomEventTypeRoomCreated                 RoomEventType = "room.created"
 	RoomEventTypeRoomDeleted                 RoomEventType = "room.deleted"
+	RoomEventTypeRoomHistoryCleared          RoomEventType = "room.history.cleared"
 	RoomEventTypeRoomHistoryCompacted        RoomEventType = "room.history.compacted"
 	RoomEventTypeRoomMemberAdded             RoomEventType = "room.member.added"
 	RoomEventTypeRoomMemberRemoved           RoomEventType = "room.member.removed"
@@ -4544,6 +4545,8 @@ func (e RoomEventType) Valid() bool {
 	case RoomEventTypeRoomCreated:
 		return true
 	case RoomEventTypeRoomDeleted:
+		return true
+	case RoomEventTypeRoomHistoryCleared:
 		return true
 	case RoomEventTypeRoomHistoryCompacted:
 		return true
@@ -10877,6 +10880,19 @@ type RoomEventPayload struct {
 // RoomEventType defines model for RoomEventType.
 type RoomEventType string
 
+// RoomHistoryClearResponse defines model for RoomHistoryClearResponse.
+type RoomHistoryClearResponse struct {
+	ClearedThroughRoomSeq int64 `json:"cleared_through_room_seq"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id `json:"room_id"`
+}
+
+// RoomHistoryClearedPayload Barrier event whose room_seq is the cutoff before which Messages and activity are no longer visible in this Room.
+type RoomHistoryClearedPayload struct {
+	Kind interface{} `json:"kind"`
+}
+
 // RoomHistoryCompactedPayload Compatibility marker that preserves an existing room_seq after an obsolete event model is removed. Clients advance their cursor without projecting product state from this event.
 type RoomHistoryCompactedPayload struct {
 	Kind interface{} `json:"kind"`
@@ -13081,6 +13097,12 @@ type ListRoomEventsParams struct {
 	Limit *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// ClearRoomHistoryParams defines parameters for ClearRoomHistory.
+type ClearRoomHistoryParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // ListRoomMembersParams defines parameters for ListRoomMembers.
 type ListRoomMembersParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14956,6 +14978,34 @@ func (t *RoomEventPayload) MergeRoomDeletedPayload(v RoomDeletedPayload) error {
 	return err
 }
 
+// AsRoomHistoryClearedPayload returns the union data inside the RoomEventPayload as a RoomHistoryClearedPayload
+func (t RoomEventPayload) AsRoomHistoryClearedPayload() (RoomHistoryClearedPayload, error) {
+	var body RoomHistoryClearedPayload
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRoomHistoryClearedPayload overwrites any union data inside the RoomEventPayload as the provided RoomHistoryClearedPayload
+func (t *RoomEventPayload) FromRoomHistoryClearedPayload(v RoomHistoryClearedPayload) error {
+	v.Kind = "RoomHistoryClearedPayload"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRoomHistoryClearedPayload performs a merge with any union data inside the RoomEventPayload, using the provided RoomHistoryClearedPayload
+func (t *RoomEventPayload) MergeRoomHistoryClearedPayload(v RoomHistoryClearedPayload) error {
+	v.Kind = "RoomHistoryClearedPayload"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsRoomHistoryCompactedPayload returns the union data inside the RoomEventPayload as a RoomHistoryCompactedPayload
 func (t RoomEventPayload) AsRoomHistoryCompactedPayload() (RoomHistoryCompactedPayload, error) {
 	var body RoomHistoryCompactedPayload
@@ -15382,6 +15432,8 @@ func (t RoomEventPayload) ValueByDiscriminator() (interface{}, error) {
 		return t.AsRoomDeletedPayload()
 	case "RoomDocumentChangedPayload":
 		return t.AsRoomDocumentChangedPayload()
+	case "RoomHistoryClearedPayload":
+		return t.AsRoomHistoryClearedPayload()
 	case "RoomHistoryCompactedPayload":
 		return t.AsRoomHistoryCompactedPayload()
 	case "RoomMemberSnapshotPayload":

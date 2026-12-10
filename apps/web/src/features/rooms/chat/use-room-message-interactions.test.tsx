@@ -96,6 +96,27 @@ describe("Room Message interactions", () => {
     rerender({ roomId: message.room_id });
     expect(result.current.selectedContextMessages).toEqual([]);
   });
+
+  it("clears selected context when the Room history cutoff advances", () => {
+    const message = fixtureAgentMessage();
+
+    const { rerender, result } = renderHook(
+      ({ clearedThroughRoomSeq }) =>
+        useRoomMessageInteractions({
+          clearedThroughRoomSeq,
+          mentionOptions: [],
+          roomId: message.room_id,
+          tenantId: message.tenant_id,
+        }),
+      { initialProps: { clearedThroughRoomSeq: 0 } },
+    );
+
+    act(() => result.current.replyToMessage(message));
+    expect(result.current.selectedContextMessages).toEqual([message]);
+
+    rerender({ clearedThroughRoomSeq: 9 });
+    expect(result.current.selectedContextMessages).toEqual([]);
+  });
 });
 
 function fixtureAgentMessage() {

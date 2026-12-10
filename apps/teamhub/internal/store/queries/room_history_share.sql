@@ -22,24 +22,41 @@ UPDATE room_history_shares SET message_count=sqlc.arg(message_count)::int
 WHERE id=sqlc.arg(id)::text;
 
 -- name: ListRoomHistoryShares :many
-SELECT id, room_name, created_at, message_count, snapshot_room_seq,
-       (revoked_at IS NOT NULL)::boolean AS revoked
-FROM room_history_shares
-WHERE room_id=sqlc.arg(room_id)::text
-ORDER BY created_at DESC, id DESC;
+SELECT share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq,
+       (share.revoked_at IS NOT NULL)::boolean AS revoked
+FROM room_history_shares share
+JOIN rooms room ON room.id=share.room_id
+WHERE share.room_id=sqlc.arg(room_id)::text
+ORDER BY share.created_at DESC, share.id DESC;
 
 -- name: RevokeRoomHistoryShare :execrows
 UPDATE room_history_shares SET revoked_at=coalesce(revoked_at, now())
 WHERE room_id=sqlc.arg(room_id)::text AND id=sqlc.arg(id)::text;
 
 -- name: RotateRoomHistoryShareToken :one
-UPDATE room_history_shares
+UPDATE room_history_shares AS share
 SET token_hash=sqlc.arg(token_hash)::bytea
-WHERE id=sqlc.arg(id)::text AND room_id=sqlc.arg(room_id)::text AND revoked_at IS NULL
-RETURNING id, room_name, created_at, message_count, snapshot_room_seq;
+WHERE share.id=sqlc.arg(id)::text AND share.room_id=sqlc.arg(room_id)::text AND share.revoked_at IS NULL
+RETURNING share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        JOIN rooms room ON room.id=message.room_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq;
 
 -- name: GetAuthorizedRoomHistoryShare :one
-SELECT share.id, share.room_name, share.created_at, share.message_count, share.snapshot_room_seq
+SELECT share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq
 FROM room_history_shares share
 JOIN rooms room ON room.id=share.room_id
 JOIN active_room_members member
@@ -53,9 +70,13 @@ SELECT media_type, content FROM room_history_share_assets
 WHERE share_id=sqlc.arg(share_id)::text AND id=sqlc.arg(id)::text;
 
 -- name: ListRoomHistoryShareMessages :many
-SELECT presentation FROM room_history_share_messages
-WHERE share_id=sqlc.arg(share_id)::text AND position>sqlc.arg(after_position)::bigint
-ORDER BY position
+SELECT shared.presentation FROM room_history_share_messages shared
+JOIN messages message ON message.id=shared.message_id
+JOIN rooms room ON room.id=message.room_id
+WHERE shared.share_id=sqlc.arg(share_id)::text
+  AND shared.position>sqlc.arg(after_position)::bigint
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
+ORDER BY shared.position
 LIMIT 50;
 
 -- name: GetDocumentVersionContentObjectID :one

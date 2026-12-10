@@ -21,6 +21,10 @@ RETURNING expires_at;
 -- name: LocateDecision :one
 SELECT tenant_id,room_id FROM decisions WHERE id=$1;
 
+-- name: GetDecisionCollaborationRoomID :one
+SELECT collaboration_membership_room_id(room_id)::text AS room_id
+FROM decisions WHERE id=sqlc.arg(decision_id)::text;
+
 -- name: GetDecisionAuthority :one
 -- Any member of the card's Room sees the decision; the caller row names the
 -- member deciding it. requester_visibility_scope is the requesting Agent's.

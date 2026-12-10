@@ -145,7 +145,10 @@ export function createTeamHubEventTransport(
     for (const entry of [...(rooms.get(event.room_id) ?? [])]) {
       const cursor = entry.input.getLastAppliedRoomSeq();
       if (event.room_seq <= cursor) continue;
-      if (event.room_seq !== cursor + 1) {
+      if (
+        event.room_seq !== cursor + 1 &&
+        event.event_type !== "room.history.cleared"
+      ) {
         // The reconnect replays from the subscriber's own cursor.
         throw new Error(
           `Room Event sequence gap: expected ${cursor + 1}, received ${event.room_seq}.`,

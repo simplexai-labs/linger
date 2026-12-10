@@ -291,8 +291,14 @@ func (a *App) claimAgentLocalRun(c *gin.Context) {
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
 		return
 	}
+	var expectedResetGeneration *int64
+	if request.ExpectedResetGeneration != nil {
+		value := int64(*request.ExpectedResetGeneration)
+		expectedResetGeneration = &value
+	}
 	result, err := a.agentRuntimeState.ClaimLocalRun(c.Request.Context(), agentruntimestate.ClaimLocalRunInput{
 		ContextKey: request.ContextKey, Epoch: request.Epoch, ClaimID: request.ClaimId,
+		ExpectedResetGeneration: expectedResetGeneration,
 	})
 	if a.writeAgentRuntimeStateError(c, "claim Local Run", err) {
 		return
@@ -867,6 +873,8 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 	if value.MembershipEpochID != "" {
 		result.MembershipEpochId = &value.MembershipEpochID
 	}
+	resetGeneration := value.ResetGeneration
+	result.ResetGeneration = &resetGeneration
 	if value.TerminalReason != "" {
 		reason := teamhubinternal.AgentExecutionContextTerminalReason(value.TerminalReason)
 		result.TerminalReason = &reason

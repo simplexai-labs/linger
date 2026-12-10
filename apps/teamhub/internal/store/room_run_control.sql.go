@@ -29,10 +29,12 @@ SELECT run.run_id,run.status,run.context_room_id,run.agent_management_id,run.age
            ORDER BY message.id
        )::text[] AS message_ids
 FROM room_agent_runs run
+JOIN rooms room ON room.id=run.room_id AND room.tenant_id=run.tenant_id
 WHERE run.room_id=$1::text
   AND run.context_room_id=collaboration_membership_room_id($1::text)
   AND run.tenant_id=$2::text
   AND run.run_id=$3::text
+  AND run.history_cleared_at IS NULL
 `
 
 type GetRoomRunForControlParams struct {
@@ -78,6 +80,7 @@ FROM (
     WHERE run.created_at > clock_timestamp() - interval '7 days'
       AND run.tenant_id=$2::text
       AND room.deleted_at IS NULL AND room.deletion_started_at IS NULL
+      AND run.history_cleared_at IS NULL
     ORDER BY room.id, run.created_at DESC, run.run_id DESC
 ) latest
 WHERE latest.status='failed'
@@ -151,6 +154,7 @@ WHERE context.context_kind='meta'
     )
   )
   AND run.status_room_id IS NOT NULL
+  AND run.history_cleared_at IS NULL
   AND NOT agent_local_run_replied(run.run_id)
   AND status_room.deleted_at IS NULL
   AND status_room.deletion_started_at IS NULL

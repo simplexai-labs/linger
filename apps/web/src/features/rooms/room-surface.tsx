@@ -4,7 +4,11 @@ import {
   useSuspenseInfiniteQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Delete02Icon, SidebarRightIcon } from "@hugeicons/core-free-icons";
+import {
+  Delete02Icon,
+  Eraser01Icon,
+  SidebarRightIcon,
+} from "@hugeicons/core-free-icons";
 import {
   lazy,
   Suspense,
@@ -71,6 +75,7 @@ import {
   tenantRoomsQueryKey,
 } from "./room-queries";
 import { selectAutoOpenMessageFile } from "./auto-open-message-file";
+import { RoomHistoryClearDialog } from "./room-history-clear-dialog";
 import { useRoomPanelSidebar } from "./use-room-panel-sidebar";
 import { useRoomPresence } from "./use-room-presence";
 import { readPanelTabState } from "./task-sidebar/panel-tab-store";
@@ -315,6 +320,7 @@ function RoomSurfaceContent({
   const availabilityItems =
     tenantAgentAvailability?.items ?? EMPTY_AVAILABILITY;
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [historyClearOpen, setHistoryClearOpen] = useState(false);
   const [panelLoadingRevealed, setPanelLoadingRevealed] = useState(false);
   const revealPanelLoading = useCallback(
     () => setPanelLoadingRevealed(true),
@@ -330,6 +336,14 @@ function RoomSurfaceContent({
       0,
   );
   const [lastAppliedRoomSeq, setLastAppliedRoomSeq] = useState(initialRoomSeq);
+  const [historyClearedThroughRoomSeq, setHistoryClearedThroughRoomSeq] =
+    useState<number>();
+  const handleHistoryCleared = useCallback((roomSeq: number) => {
+    setLastAppliedRoomSeq((current) => Math.max(current, roomSeq));
+    setHistoryClearedThroughRoomSeq((current) =>
+      Math.max(current ?? 0, roomSeq),
+    );
+  }, []);
   const { messagePresentations, recordMessagePresentation } =
     useRoomMessagePresentations();
   const roomSurfaceRef = useRef<HTMLElement>(null);
@@ -367,6 +381,8 @@ function RoomSurfaceContent({
   );
   const canDeleteDeletedAgentRoom =
     isDirectRoom && room.direct_peer_active === false && currentActorIsOwner;
+  const canClearDirectRoomHistory =
+    isDirectRoom && room.direct_peer_active !== false && currentActorIsOwner;
 
   const scope = useMemo(
     () => ({
@@ -436,10 +452,12 @@ function RoomSurfaceContent({
   });
 
   const roomOutletContext: RoomOutletContext = {
+    clearedThroughRoomSeq: historyClearedThroughRoomSeq ?? 0,
     prefetchPanel: prefetchRoomTaskSidebar,
     focusPanelMessageId: focusMessageId,
     lastAppliedRoomSeq,
     messagePresentations,
+    onHistoryCleared: handleHistoryCleared,
     openProfile,
     openPanelTab: openPanelTabFromRoom,
     recordMessagePresentation,
@@ -497,10 +515,12 @@ function RoomSurfaceContent({
                 isChatView={isChatView}
                 members={members.items}
                 onAppliedRoomSeq={setLastAppliedRoomSeq}
+                onHistoryCleared={handleHistoryCleared}
                 onMessageCreated={openDeliveredMessageFile}
                 onTeamMdPublished={openCollaboration}
                 onOpenAgent={openProfile}
                 onOpenDelete={() => setDeleteOpen(true)}
+                onOpenHistoryClear={() => setHistoryClearOpen(true)}
                 onOpenSettings={() =>
                   openPanelTab({
                     kind: "roomSettings",
@@ -509,7 +529,9 @@ function RoomSurfaceContent({
                 }
                 onTogglePanel={togglePanel}
                 onStatusChange={setRealtimeStatus}
+                canClearDirectRoomHistory={canClearDirectRoomHistory}
                 canDeleteDeletedAgentRoom={canDeleteDeletedAgentRoom}
+                clearedThroughRoomSeq={historyClearedThroughRoomSeq}
                 panelOpen={panelOpen}
                 room={presentationRoom}
                 roomId={roomId}
@@ -588,6 +610,14 @@ function RoomSurfaceContent({
                   tenantId={tenantId}
                 />
               </Suspense>
+            ) : null}
+            {historyClearOpen ? (
+              <RoomHistoryClearDialog
+                onCleared={handleHistoryCleared}
+                onClose={() => setHistoryClearOpen(false)}
+                room={presentationRoom}
+                tenantId={tenantId}
+              />
             ) : null}
           </div>
         </div>
@@ -753,7 +783,9 @@ function RoomPanelSidebarFallback({
 }
 
 function RoomHeader({
+  canClearDirectRoomHistory,
   canDeleteDeletedAgentRoom,
+  clearedThroughRoomSeq,
   currentActorId,
   directAgent,
   directAgentAvailability,
@@ -762,10 +794,12 @@ function RoomHeader({
   isChatView,
   members,
   onAppliedRoomSeq,
+  onHistoryCleared,
   onMessageCreated,
   onTeamMdPublished,
   onOpenAgent,
   onOpenDelete,
+  onOpenHistoryClear,
   onOpenSettings,
   onTogglePanel,
   onStatusChange,
@@ -774,7 +808,9 @@ function RoomHeader({
   roomId,
   tenantId,
 }: {
+  canClearDirectRoomHistory: boolean;
   canDeleteDeletedAgentRoom: boolean;
+  clearedThroughRoomSeq?: number;
   currentActorId?: string;
   directAgent?: TeamHubTenantAgent;
   directAgentAvailability?: TeamHubTenantAgentAvailabilitySnapshot["availability"];
@@ -783,10 +819,12 @@ function RoomHeader({
   isChatView: boolean;
   members: TeamHubRoomMember[];
   onAppliedRoomSeq: (roomSeq: number) => void;
+  onHistoryCleared: (roomSeq: number) => void;
   onMessageCreated: (message: TeamHubMessage) => void;
   onTeamMdPublished: () => void;
   onOpenAgent: (actorId: string) => void;
   onOpenDelete: () => void;
+  onOpenHistoryClear: () => void;
   onOpenSettings: () => void;
   onTogglePanel: () => void;
   onStatusChange: (status: RoomRealtimeStatus) => void;
@@ -871,9 +909,11 @@ function RoomHeader({
             {(ready: { initialRoomSeq: number }) =>
               room.participation !== "left" ? (
                 <RoomRealtimeSync
+                  clearedThroughRoomSeq={clearedThroughRoomSeq}
                   currentActorId={currentActorId}
                   initialRoomSeq={ready.initialRoomSeq}
                   onAppliedRoomSeq={onAppliedRoomSeq}
+                  onHistoryCleared={onHistoryCleared}
                   onMessageCreated={onMessageCreated}
                   onStatusChange={onStatusChange}
                   onTeamMdPublished={onTeamMdPublished}
@@ -893,6 +933,19 @@ function RoomHeader({
               tenantId={tenantId}
             />
           </Suspense>
+        ) : null}
+        {canClearDirectRoomHistory ? (
+          <Button
+            data-voice-risk="never"
+            aria-label={t(roomSurfaceMessages.clearHistory)}
+            className="!rounded-lg border-0 text-app-muted"
+            onClick={onOpenHistoryClear}
+            size="compactIcon"
+            title={t(roomSurfaceMessages.clearHistory)}
+            tone="ghost"
+          >
+            <Icon icon={Eraser01Icon} size={16} />
+          </Button>
         ) : null}
         {canDeleteDeletedAgentRoom ? (
           <Button

@@ -31,7 +31,11 @@ WITH requested_inboxes AS MATERIALIZED (
  FROM requested_inboxes
  WHERE actor_can_read_inbox(sqlc.arg(tenant_id)::text,sqlc.arg(actor_id)::text,inbox_id)
 ), room_scopes AS MATERIALIZED (
- SELECT room_id,max(visible_through) AS visible_through FROM authorized_scopes WHERE room_id IS NOT NULL AND (sqlc.arg(inbox_id)::text='' OR room_id=agent_inbox_resource_room(sqlc.arg(tenant_id)::text,sqlc.arg(inbox_id)::text)) GROUP BY room_id
+ SELECT scope.room_id,max(scope.visible_through) AS visible_through,
+        coalesce(max(room.history_cleared_through_room_seq),0) AS cleared_through
+ FROM authorized_scopes scope
+ JOIN rooms room ON room.id=scope.room_id
+ WHERE scope.room_id IS NOT NULL AND (sqlc.arg(inbox_id)::text='' OR scope.room_id=agent_inbox_resource_room(sqlc.arg(tenant_id)::text,sqlc.arg(inbox_id)::text)) GROUP BY scope.room_id
 ), private_scopes AS MATERIALIZED (
  SELECT inbox_id,max(visible_through) AS visible_through FROM authorized_scopes WHERE room_id IS NULL AND (sqlc.arg(inbox_id)::text='' OR inbox_id=sqlc.arg(inbox_id)::text) GROUP BY inbox_id
 ), authorized AS (
@@ -51,6 +55,7 @@ WITH requested_inboxes AS MATERIALIZED (
    WHERE event.tenant_id=candidate.tenant_id AND event.room_id=candidate.room_id
      AND event.resource_id=candidate.id AND event.event_type='message.created'
      AND event.room_seq<=scope.visible_through
+     AND event.room_seq>scope.cleared_through
    -- Keep messages in ordering-index order; a flattened join can scan and
    -- sort every retained creation event before applying the page limit.
    OFFSET 0
@@ -76,6 +81,7 @@ WITH requested_inboxes AS MATERIALIZED (
    WHERE event.tenant_id=candidate.tenant_id AND event.room_id=candidate.room_id
      AND event.resource_id=candidate.id AND event.event_type='message.created'
      AND event.room_seq<=scope.visible_through
+     AND event.room_seq>scope.cleared_through
    OFFSET 0
   ) event
   WHERE candidate.tenant_id=sqlc.arg(tenant_id)::text AND candidate.room_id=scope.room_id
@@ -120,16 +126,18 @@ LIMIT sqlc.arg(page_limit)::int;
 -- Global get/search authorize every canonical Inbox in the current snapshot.
 -- Keep this tenant-wide plan out of explicit-resource paging statements.
 SELECT message_id,inbox_id::text AS inbox_id,author_actor_id,author,author_kind,body,segments,
-       message_kind,created_at,context_message_ids,resource_references
+       message_kind,message.created_at,context_message_ids,resource_references
 FROM agent_history_messages message
+LEFT JOIN rooms source_room ON source_room.id=message.source_room_id
 WHERE message.tenant_id=sqlc.arg(tenant_id)::text
   AND actor_can_read_inbox(sqlc.arg(tenant_id)::text,sqlc.arg(actor_id)::text,message.inbox_id)
   AND message.source_sequence<=actor_inbox_visible_through(sqlc.arg(tenant_id)::text,sqlc.arg(actor_id)::text,message.inbox_id)
+  AND (message.source_room_id IS NULL OR message.source_sequence>coalesce(source_room.history_cleared_through_room_seq,0))
   AND (sqlc.arg(message_id)::text='' OR message_id=sqlc.arg(message_id)::text)
   AND (cardinality(sqlc.arg(message_ids)::text[])=0 OR message_id=ANY(sqlc.arg(message_ids)::text[]))
   AND (sqlc.arg(query)::text='' OR strpos(lower(body),lower(sqlc.arg(query)::text))>0)
-  AND (sqlc.arg(cursor_id)::text='' OR (created_at,message_id)<(sqlc.arg(cursor_time)::timestamptz,sqlc.arg(cursor_id)::text))
-ORDER BY created_at DESC,message_id DESC
+  AND (sqlc.arg(cursor_id)::text='' OR (message.created_at,message.message_id)<(sqlc.arg(cursor_time)::timestamptz,sqlc.arg(cursor_id)::text))
+ORDER BY message.created_at DESC,message.message_id DESC
 LIMIT sqlc.arg(page_limit)::int;
 
 -- name: FindAgentHistoryThread :one
@@ -141,9 +149,11 @@ WHERE thread.tenant_id=sqlc.arg(tenant_id)::text AND thread.parent_room_id IS NO
 -- name: IsAgentReplySourceMessage :one
 SELECT EXISTS(
   SELECT 1 FROM messages message
+  JOIN rooms room ON room.id=message.room_id
   WHERE message.tenant_id=sqlc.arg(tenant_id)::text
     AND message.room_id=sqlc.arg(room_id)::text
     AND message.id=sqlc.arg(message_id)::text
+    AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
     AND (message.message_kind='conversation'
       OR (message.message_kind='agent_runtime'
         AND sqlc.arg(agent_actor_id)::text=ANY(message.mentioned_actor_ids))));

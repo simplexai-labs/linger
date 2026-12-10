@@ -249,6 +249,17 @@ func (s *Service) MutateMessageReaction(ctx context.Context, accountID, roomID, 
 	if err != nil {
 		return err
 	}
+	// Recheck under the shared Room mutation fence so a concurrent history clear
+	// cannot commit between authority and the Reaction event.
+	if _, err := queries.LockActiveRoomForMutation(ctx, authority.MembershipRoomID); err != nil {
+		return err
+	}
+	authority, err = queries.GetHumanMessageReactionAuthority(ctx, store.GetHumanMessageReactionAuthorityParams{
+		AccountID: accountID, MessageID: messageID, RoomID: roomID,
+	})
+	if err != nil {
+		return err
+	}
 	if !authority.Supported {
 		return ErrMessageReactionUnsupported
 	}

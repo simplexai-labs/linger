@@ -31,8 +31,15 @@ func (q *Queries) AdvanceConversationWindowProgress(ctx context.Context, arg Adv
 }
 
 const countRoomConversationMessages = `-- name: CountRoomConversationMessages :one
-SELECT count(*)::bigint FROM messages
-WHERE room_id=$1::text AND message_kind='conversation'
+SELECT count(*)::bigint
+FROM messages m
+JOIN rooms room ON room.id=m.room_id
+WHERE m.room_id=$1::text
+  AND m.message_kind='conversation'
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR m.room_seq > room.history_cleared_through_room_seq
+  )
 `
 
 func (q *Queries) CountRoomConversationMessages(ctx context.Context, roomID string) (int64, error) {
@@ -288,7 +295,13 @@ const listRoomConversationWindow = `-- name: ListRoomConversationWindow :many
 SELECT m.id, m.body, m.created_at, author.kind AS author_kind
 FROM messages m
 JOIN actors author ON author.id=m.author_actor_id
-WHERE m.room_id=$1::text AND m.message_kind='conversation'
+JOIN rooms room ON room.id=m.room_id
+WHERE m.room_id=$1::text
+  AND m.message_kind='conversation'
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR m.room_seq > room.history_cleared_through_room_seq
+  )
 ORDER BY m.created_at, m.id
 OFFSET $2::bigint LIMIT $3::bigint
 `

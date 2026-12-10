@@ -155,7 +155,8 @@ RETURNING id, tenant_id, name, description, created_by_actor_id,
           direct_human_actor_id, direct_agent_actor_id, parent_room_id, root_message_id,
           team_md_raw_markdown, team_md_collaborate_pattern, team_md_document,
           team_md_revision, team_md_updated_at, team_md_updated_by_actor_id,
-          channel_kind, channel_human_actor_id, channel_agent_actor_id
+          channel_kind, channel_human_actor_id, channel_agent_actor_id,
+          history_cleared_through_room_seq
 `
 
 type CreateRoomParams struct {
@@ -201,6 +202,7 @@ func (q *Queries) CreateRoom(ctx context.Context, arg CreateRoomParams) (Room, e
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
 	)
 	return i, err
 }
@@ -351,6 +353,7 @@ JOIN actors author ON author.id=m.author_actor_id AND author.tenant_id=m.tenant_
 LEFT JOIN message_cards card ON card.message_id=m.id
 WHERE m.id=$1 AND m.room_id=$2
   AND m.message_kind NOT IN ('agent_runtime','task_terminal_notice')
+  AND m.room_seq > coalesce(r.history_cleared_through_room_seq, 0)
   AND EXISTS (
       SELECT 1 FROM actors caller
       JOIN active_room_members membership
@@ -459,7 +462,8 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
        r.direct_human_actor_id, r.direct_agent_actor_id, r.parent_room_id, r.root_message_id,
        r.team_md_raw_markdown, r.team_md_collaborate_pattern, r.team_md_document,
        r.team_md_revision, r.team_md_updated_at, r.team_md_updated_by_actor_id,
-       r.channel_kind, r.channel_human_actor_id, r.channel_agent_actor_id
+       r.channel_kind, r.channel_human_actor_id, r.channel_agent_actor_id,
+       r.history_cleared_through_room_seq
 FROM rooms r
 JOIN actors caller ON caller.tenant_id=r.tenant_id AND caller.account_id=$2 AND caller.kind='human'
 JOIN rooms access_room
@@ -505,6 +509,7 @@ func (q *Queries) GetRoomForAccount(ctx context.Context, arg GetRoomForAccountPa
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
 	)
 	return i, err
 }
@@ -715,6 +720,7 @@ WITH message_page AS (
   JOIN rooms r ON r.id=m.room_id
   WHERE m.room_id=$1::text
     AND m.message_kind NOT IN ('agent_runtime','task_terminal_notice')
+    AND m.room_seq > coalesce(r.history_cleared_through_room_seq, 0)
     AND EXISTS (
         SELECT 1 FROM actors caller
         JOIN active_room_members membership
@@ -981,6 +987,13 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
          SELECT max(visible_event.room_seq)
          FROM room_events visible_event
          WHERE visible_event.room_id=r.id
+           AND (
+             visible_event.room_seq>coalesce(r.history_cleared_through_room_seq,0)
+             OR (
+               visible_event.event_type='room.history.cleared'
+               AND visible_event.room_seq=coalesce(r.history_cleared_through_room_seq,0)
+             )
+           )
            AND (participation.left_at IS NULL OR visible_event.room_seq<=participation.left_room_seq)
            AND NOT (
              visible_event.event_type='message.created' AND EXISTS (
@@ -1002,15 +1015,18 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
         WHERE message_event.room_id=r.id AND message_event.event_type='message.created' AND participation.left_at IS NULL
           AND unread_message.message_kind='conversation'
           AND message_event.room_seq>coalesce(state.read_through_room_seq,0)
+          AND message_event.room_seq>coalesce(r.history_cleared_through_room_seq,0)
           AND message_event.actor_id<>caller.id)::bigint AS unread_message_count,
        ((SELECT count(*) FROM messages mentioning
         WHERE mentioning.room_id=r.id AND mentioning.mentioned_actor_ids<>'{}'
           AND caller.id=ANY(mentioning.mentioned_actor_ids) AND participation.left_at IS NULL
-          AND mentioning.room_seq>coalesce(state.read_through_room_seq,0)) +
+          AND mentioning.room_seq>coalesce(state.read_through_room_seq,0)
+          AND mentioning.room_seq>coalesce(r.history_cleared_through_room_seq,0)) +
         (SELECT count(*) FROM room_events comment_event
          WHERE comment_event.room_id=r.id AND comment_event.event_type='document.comment.changed'
            AND participation.left_at IS NULL
            AND comment_event.room_seq>coalesce(state.read_through_room_seq,0)
+           AND comment_event.room_seq>coalesce(r.history_cleared_through_room_seq,0)
            AND comment_event.payload->'attention_actor_ids' @> jsonb_build_array(caller.id)))::bigint AS unread_mention_count,
        (latest.message_id IS NOT NULL)::boolean AS latest_message_present,
        coalesce(latest.message_id,'')::text AS latest_message_id,
@@ -1054,6 +1070,7 @@ LEFT JOIN LATERAL (
     JOIN messages message ON message.id=event.resource_id AND message.room_id=event.room_id
     JOIN actors author ON author.id=message.author_actor_id AND author.tenant_id=message.tenant_id
     WHERE event.room_id=r.id AND event.event_type='message.created'
+      AND event.room_seq>coalesce(r.history_cleared_through_room_seq,0)
       AND (participation.left_at IS NULL OR event.room_seq<=participation.left_room_seq)
       AND message.message_kind='conversation'
       AND message.card_context_message_id IS NULL
@@ -1076,10 +1093,14 @@ LEFT JOIN LATERAL (
 ) preview ON true
 WHERE r.tenant_id=$2::text
   AND r.deleted_at IS NULL
-  AND (r.parent_room_id IS NULL OR (participation.left_at IS NULL AND EXISTS (
+  AND (r.parent_room_id IS NULL OR (
+    participation.left_at IS NULL
+    AND EXISTS (
       SELECT 1 FROM thread_room_list_actors listed
       WHERE listed.thread_room_id=r.id AND listed.actor_id=caller.id
-  )))
+    )
+    AND r.history_cleared_through_room_seq=0
+  ))
   AND NOT EXISTS (
     SELECT 1 FROM work_item_room_links work_room
     WHERE work_room.tenant_id=r.tenant_id
@@ -1356,7 +1377,8 @@ RETURNING id,tenant_id,name,description,created_by_actor_id,next_room_seq,create
           direct_human_actor_id,direct_agent_actor_id,parent_room_id,root_message_id,
           team_md_raw_markdown,team_md_collaborate_pattern,team_md_document,
           team_md_revision,team_md_updated_at,team_md_updated_by_actor_id,
-          channel_kind,channel_human_actor_id,channel_agent_actor_id
+          channel_kind,channel_human_actor_id,channel_agent_actor_id,
+          history_cleared_through_room_seq
 `
 
 type UpdateRoomParams struct {
@@ -1394,6 +1416,7 @@ func (q *Queries) UpdateRoom(ctx context.Context, arg UpdateRoomParams) (Room, e
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
 	)
 	return i, err
 }

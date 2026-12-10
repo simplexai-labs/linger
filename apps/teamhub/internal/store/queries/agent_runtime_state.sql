@@ -205,7 +205,7 @@ SELECT EXISTS (
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE context_key=sqlc.arg(context_key)::text;
 
@@ -230,7 +230,7 @@ ORDER BY context.context_key FOR NO KEY UPDATE;
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE context_key=sqlc.arg(context_key)::text
 FOR NO KEY UPDATE;
@@ -239,7 +239,7 @@ FOR NO KEY UPDATE;
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE agent_management_id=sqlc.arg(agent_management_id)::text
 ORDER BY context_key;
@@ -251,7 +251,7 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.reset_generation
 FROM agent_execution_contexts context
 WHERE NOT EXISTS (
     SELECT 1
@@ -271,7 +271,7 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.reset_generation
 FROM agent_execution_contexts context
 WHERE context.agent_management_id=sqlc.arg(agent_management_id)::text
 ORDER BY context.context_key;
@@ -1691,6 +1691,7 @@ JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context
 WHERE room.id=sqlc.arg(room_id)::text
   AND room.deleted_at IS NULL
   AND room.deletion_started_at IS NULL
+  AND run.history_cleared_at IS NULL
   AND (context.context_kind <> 'meta' OR EXISTS (
     SELECT 1 FROM active_room_members agent_member
     WHERE agent_member.room_id=context.room_id
@@ -1728,7 +1729,8 @@ JOIN active_room_members membership
 JOIN agent_local_runs run ON run.status_room_id=room.id
 JOIN agent_execution_contexts context ON context.context_key=run.context_key AND context.tenant_id=room.tenant_id
 JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context.tenant_id
-WHERE room.id=sqlc.arg(room_id)::text AND run.run_id=sqlc.arg(run_id)::text;
+WHERE room.id=sqlc.arg(room_id)::text AND run.run_id=sqlc.arg(run_id)::text
+  AND run.history_cleared_at IS NULL;
 
 -- name: ListRuntimePresentationRunsForAccountByRoom :many
 -- At most 100 Runs shown in the Room: unfinished ones first, then finished
@@ -1751,6 +1753,7 @@ WITH latest AS (
   JOIN agent_execution_contexts context ON context.context_key=run.context_key AND context.tenant_id=room.tenant_id
   WHERE room.id=sqlc.arg(room_id)::text
     AND (sqlc.arg(run_id)::text='' OR run.run_id=sqlc.arg(run_id)::text)
+    AND run.history_cleared_at IS NULL
     AND (
       sqlc.arg(run_id)::text<>''
       OR run.status IN ('queued','running')
@@ -1763,6 +1766,7 @@ WITH latest AS (
               OR (input.source_kind='inbox' AND (input.payload->'invocationMessageIds') ? source.id))
          AND source.room_id=room.id
          AND source.tenant_id=room.tenant_id
+         AND source.room_seq>coalesce(room.history_cleared_through_room_seq,0)
         WHERE relation.run_id=run.run_id
           AND source.id=ANY(sqlc.arg(message_ids)::text[])
       )
@@ -1773,6 +1777,7 @@ WITH latest AS (
           AND message.tenant_id=room.tenant_id
           AND message.room_id=room.id
           AND message.author_actor_id=context.agent_actor_id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
           AND message.id=ANY(sqlc.arg(message_ids)::text[])
       )
     )
@@ -1898,3 +1903,27 @@ WHERE registration.tenant_id=sqlc.arg(tenant_id)::text
     )
   )
 ORDER BY agent.display_name,registration.agent_management_id;
+
+-- name: DeleteRoomContextInboxCursors :execrows
+DELETE FROM agent_context_inbox_cursors
+WHERE context_key=sqlc.arg(context_key)::text;
+
+-- name: ResetPerRoomMetaContextForHistoryClear :execrows
+UPDATE agent_execution_contexts
+SET session=NULL,
+    session_provider_kind=NULL,
+    session_schema_version=NULL,
+    session_thread_id=NULL,
+    session_configuration_revision=NULL,
+    session_profile_revision=NULL,
+    session_revision=0,
+    session_updated_at=NULL,
+    compaction_state=NULL,
+    next_input_sequence=0,
+    target_residency='suspended',
+    reset_generation=reset_generation+1,
+    state_revision=state_revision+1,
+    updated_at=clock_timestamp()
+WHERE context_key=sqlc.arg(context_key)::text
+  AND context_kind='meta'
+  AND terminal_reason IS NULL;

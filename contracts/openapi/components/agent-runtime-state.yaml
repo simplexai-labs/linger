@@ -381,6 +381,14 @@ components:
             The Room membership a Room-bound Meta Context is bound to. A new
             membership rebinds the Context; the Agent Service restarts what it
             prepared under the previous one.
+        reset_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Durable history-reset epoch. A change forces the Agent Service to
+            unbind and rebuild the resident Runtime even when the Room
+            membership itself is unchanged.
         shared_task_scope:
           $ref: "#/components/schemas/AgentRuntimeSharedTaskScope"
         compaction_state:
@@ -801,6 +809,13 @@ components:
           minLength: 1
           maxLength: 256
           description: Names this claim; a claim repeated after a lost response receives the same Run.
+        expected_reset_generation:
+          type: integer
+          minimum: 0
+          description: >-
+            Optional history-clear fence. When present, TeamHub claims the Run
+            only if the Context reset generation still matches the Runtime that
+            prepared it; omission preserves compatibility with older Runtimes.
     ClaimedAgentLocalRun:
       type: object
       additionalProperties: false

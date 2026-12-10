@@ -12,6 +12,7 @@ export const roomSurfaceMessages = defineMessages("chat", {
   openSettingsFromAvatar: "Open {name} settings from avatar",
   roomDeleted: "Deleted",
   deleteRoom: "Delete Room",
+  clearHistory: "Clear chat history",
   sidebar: "Sidebar",
   showSidebar: "Show sidebar",
   hideSidebar: "Hide sidebar",

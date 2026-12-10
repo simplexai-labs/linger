@@ -120,6 +120,17 @@ func (s *PresentationSequenceService) CreateAuthorizedInTx(ctx context.Context, 
 	if authority.TenantID != input.TenantID || authority.AgentID != input.AgentActorID {
 		return PresentationSequenceResult{}, ErrPresentationSequenceNotFound
 	}
+	// Sequence admission shares the Room mutation fence with history clear.
+	// Acquire it after the authority row locks, matching history clear and
+	// deletion's row-lock -> advisory-lock order so concurrent admission cannot
+	// deadlock. A clear either commits before this sequence exists or observes
+	// the pending sequence and rejects as busy.
+	if _, err := q.LockActiveRoomForMutation(ctx, input.RoomID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PresentationSequenceResult{}, ErrPresentationSequenceNotFound
+		}
+		return PresentationSequenceResult{}, err
+	}
 	return s.createWithAuthority(ctx, tx, input.RoomID, input.TenantID, input.AgentActorID, input.IdempotencyKey, input.SourceMessageID, input.Items)
 }
 

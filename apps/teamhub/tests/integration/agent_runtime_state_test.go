@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -696,6 +697,43 @@ func TestAgentRuntimeClaimsOnlyOneRunningRun(t *testing.T) {
 		t.Fatalf("conflicting terminal error=%v", err)
 	}
 
+}
+
+func TestAgentRuntimeClaimRejectsStaleResetGeneration(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Inputs: []agentruntimestate.RuntimeInput{runtimeInput("reset-fenced-input", "trusted_turn", "", "work")},
+	})
+	if err != nil || !submitted.Created {
+		t.Fatalf("submit reset-fenced turn: %+v err=%v", submitted, err)
+	}
+	if _, err := store.New(env.pool).ResetPerRoomMetaContextForHistoryClear(t.Context(), env.contextKey); err != nil {
+		t.Fatal(err)
+	}
+	stale := int64(0)
+	if _, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, ClaimID: "claim-stale-reset",
+		ExpectedResetGeneration: &stale,
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("stale reset claim err=%v want=%v", err, agentruntimestate.ErrConflict)
+	}
+	var status string
+	if err := env.pool.QueryRow(t.Context(), "select status from agent_local_runs where run_id=$1", submitted.RunID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "queued" {
+		t.Fatalf("stale reset claim changed Run status=%s", status)
+	}
+	current := int64(1)
+	claimed, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, ClaimID: "claim-current-reset",
+		ExpectedResetGeneration: &current,
+	})
+	if err != nil || claimed.Run == nil || claimed.Run.RunID != submitted.RunID {
+		t.Fatalf("current reset claim=%+v err=%v", claimed, err)
+	}
 }
 
 // A holder that finishes a Run TeamHub canceled for a reason, such as a Task
@@ -1840,46 +1878,20 @@ func TestAgentRuntimeStatusResolvesPersistedProvenance(t *testing.T) {
 	for value := 1; value <= 100; value++ {
 		visibleMessageIDs = append(visibleMessageIDs, fmt.Sprintf("message-history-limit-%d", value))
 	}
-	seeds := []struct {
-		args  []any
-		label string
-		query string
-	}{
-		{
-			label: "terminal Runs",
-			query: `
-				INSERT INTO agent_local_runs(run_id,context_key,status,terminal,finished_at,created_at,status_room_id)
-				SELECT 'run-history-limit-' || value,$1,'failed','{"type":"failed","error":"test terminal history"}'::jsonb,
-				       clock_timestamp(),clock_timestamp() + value * interval '1 second',$2
-				FROM generate_series(1,100) value`,
-			args: []any{env.contextKey, roomID},
-		},
-		{
-			// Every Message has exactly one writing Run; an output event cannot
-			// attach one Message to all of the historical Runs.
-			label: "terminal outputs",
-			query: `
-				INSERT INTO messages(
-					id,tenant_id,room_id,author_actor_id,body,segments,local_run_id
-				)
-				SELECT 'message-history-limit-' || value,'tenant_acme',$1,'actor_acme_official',
-				       'history reply','[{"type":"text","content":"history reply"}]'::jsonb,
-				       'run-history-limit-' || value
-				FROM generate_series(1,100) value`,
-			args: []any{roomID},
-		},
-		{
-			label: "active Run",
-			query: `
-				INSERT INTO agent_local_runs(run_id,context_key,status,created_at,status_room_id)
-				VALUES('run-active-priority',$1,'queued',clock_timestamp() - interval '1 day',$2)`,
-			args: []any{env.contextKey, roomID},
-		},
+	if _, err := env.pool.Exec(t.Context(), `
+		INSERT INTO agent_local_runs(run_id,context_key,status,terminal,finished_at,created_at,status_room_id)
+		SELECT 'run-history-limit-' || value,$1,'failed','{"type":"failed","error":"test terminal history"}'::jsonb,
+		       clock_timestamp(),clock_timestamp() + value * interval '1 second',$2
+		FROM generate_series(1,100) value`, env.contextKey, roomID); err != nil {
+		t.Fatalf("seed bounded Runtime presentation terminal Runs: %v", err)
 	}
-	for _, seed := range seeds {
-		if _, err := env.pool.Exec(t.Context(), seed.query, seed.args...); err != nil {
-			t.Fatalf("seed bounded Runtime presentation %s: %v", seed.label, err)
-		}
+	for value := 1; value <= 100; value++ {
+		insertRuntimeRunMessageFixture(t, env.pool, roomID, fmt.Sprintf("message-history-limit-%d", value), fmt.Sprintf("run-history-limit-%d", value), "history reply")
+	}
+	if _, err := env.pool.Exec(t.Context(), `
+		INSERT INTO agent_local_runs(run_id,context_key,status,created_at,status_room_id)
+		VALUES('run-active-priority',$1,'queued',clock_timestamp() - interval '1 day',$2)`, env.contextKey, roomID); err != nil {
+		t.Fatalf("seed bounded Runtime presentation active Run: %v", err)
 	}
 	prioritizedRuns, err := store.New(env.pool).ListRuntimePresentationRunsForAccountByRoom(
 		t.Context(),
@@ -1985,14 +1997,34 @@ func queueRuntimeInboxMessage(t *testing.T, env runtimeStateTestEnv, messageID, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.pool.Exec(t.Context(), `
-		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments)
-		VALUES($1,'tenant_acme',$2,'actor_acme_alice',$3,$4::jsonb)`, messageID, testRuntimeInboxRoom, body, segments); err != nil {
+	tx, err := env.pool.Begin(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.pool.Exec(t.Context(), `SELECT queue_agent_inbox_notification($1,$2,'tenant_acme',$3,$4::bigint,$5)`,
-		env.contextKey, "room:"+testRuntimeInboxRoom, messageID, sequence, mentioned); err != nil {
-		t.Fatalf("queue Inbox Message %s: %v", messageID, err)
+	defer tx.Rollback(t.Context())
+	queries := store.New(tx)
+	if _, err = queries.CreateMessage(t.Context(), store.CreateMessageParams{
+		ID: messageID, TenantID: acmeTenant, RoomID: testRuntimeInboxRoom, AuthorActorID: "actor_acme_alice",
+		Body: body, Segments: segments, MessageKind: "conversation",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roomSeq, err := queries.AllocateRoomSeq(t.Context(), testRuntimeInboxRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mentionedActorIDs := []string{}
+	if mentioned {
+		mentionedActorIDs = append(mentionedActorIDs, "actor_acme_official")
+	}
+	if _, err = queries.CreateMessageCreatedRoomEvent(t.Context(), store.CreateMessageCreatedRoomEventParams{
+		EventID: "event_" + messageID, TenantID: acmeTenant, RoomID: testRuntimeInboxRoom, RoomSeq: roomSeq,
+		ActorID: "actor_acme_alice", MessageID: messageID, Payload: json.RawMessage(`{}`), MentionedActorIds: mentionedActorIDs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	return queuedRuntimeInbox(t, env.pool, env.contextKey, messageID)
 }
@@ -2061,18 +2093,31 @@ func insertRuntimeStatusFixture(t *testing.T, env runtimeStateTestEnv, runID str
 func insertRuntimeStatusAuthorityFixture(t *testing.T, pool *pgxpool.Pool, roomID, messageID string) {
 	t.Helper()
 	insertRuntimeRoomMembership(t, pool, roomID)
-	if _, err := pool.Exec(t.Context(), `
-		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments)
-		VALUES($1,'tenant_acme',$2,'actor_acme_alice','status target',
-		       '[{"type":"text","content":"status target"}]'::jsonb)`, messageID, roomID); err != nil {
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	queries := store.New(tx)
+	if _, err = queries.CreateMessage(t.Context(), store.CreateMessageParams{
+		ID: messageID, TenantID: acmeTenant, RoomID: roomID, AuthorActorID: "actor_acme_alice",
+		Body: "status target", Segments: []byte(`[{"type":"text","content":"status target"}]`), MessageKind: "conversation",
+	}); err != nil {
 		t.Fatalf("insert Runtime status reply target: %v", err)
 	}
+	sequence, err := queries.AllocateRoomSeq(t.Context(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// A per-Room Meta Context accepts a Room message only at its message.created coordinate.
-	if _, err := pool.Exec(t.Context(), `
-		WITH seq AS (UPDATE rooms SET next_room_seq=next_room_seq+1 WHERE id=$2 RETURNING next_room_seq)
-		INSERT INTO room_events(event_id,tenant_id,room_id,room_seq,event_type,actor_id,resource_id,payload)
-		SELECT $1||'-event','tenant_acme',$2,seq.next_room_seq,'message.created','actor_acme_alice',$1,'{}' FROM seq`, messageID, roomID); err != nil {
+	if _, err = queries.CreateMessageCreatedRoomEvent(t.Context(), store.CreateMessageCreatedRoomEventParams{
+		EventID: messageID + "-event", TenantID: acmeTenant, RoomID: roomID, RoomSeq: sequence,
+		ActorID: "actor_acme_alice", MessageID: messageID, Payload: json.RawMessage(`{}`), MentionedActorIds: []string{},
+	}); err != nil {
 		t.Fatalf("insert Runtime status reply target event: %v", err)
+	}
+	if err = tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -2119,10 +2164,30 @@ func insertRuntimeRunMessageFixture(
 	if err != nil {
 		t.Fatalf("encode bound Runtime Message segments: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `
-		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,local_run_id)
-		VALUES($1,'tenant_acme',$2,'actor_acme_official',$3,$4::jsonb,NULLIF($5,''))`, messageID, roomID, body, segments, runID); err != nil {
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	queries := store.New(tx)
+	if _, err = queries.CreateMessage(t.Context(), store.CreateMessageParams{
+		ID: messageID, TenantID: acmeTenant, RoomID: roomID, AuthorActorID: "actor_acme_official",
+		Body: body, Segments: segments, LocalRunID: pgtype.Text{String: runID, Valid: runID != ""}, MessageKind: "conversation",
+	}); err != nil {
 		t.Fatalf("insert bound Runtime Message: %v", err)
+	}
+	sequence, err := queries.AllocateRoomSeq(t.Context(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = queries.CreateMessageCreatedRoomEvent(t.Context(), store.CreateMessageCreatedRoomEventParams{
+		EventID: "event_" + messageID, TenantID: acmeTenant, RoomID: roomID, RoomSeq: sequence,
+		ActorID: "actor_acme_official", MessageID: messageID, Payload: json.RawMessage(`{}`), MentionedActorIds: []string{},
+	}); err != nil {
+		t.Fatalf("insert bound Runtime Message event: %v", err)
+	}
+	if err = tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 

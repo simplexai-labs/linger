@@ -146,6 +146,7 @@ type AgentExecutionContext struct {
 	SessionRevision              int64              `json:"session_revision"`
 	SessionUpdatedAt             pgtype.Timestamptz `json:"session_updated_at"`
 	CompactionState              []byte             `json:"compaction_state"`
+	ResetGeneration              int64              `json:"reset_generation"`
 }
 
 type AgentHistoryMessage struct {
@@ -193,6 +194,7 @@ type AgentLocalRun struct {
 	VisibilityKind             pgtype.Text        `json:"visibility_kind"`
 	QueueAhead                 pgtype.Int4        `json:"queue_ahead"`
 	VisibilityTitle            pgtype.Text        `json:"visibility_title"`
+	HistoryClearedAt           pgtype.Timestamptz `json:"history_cleared_at"`
 }
 
 type AgentLocalRunInput struct {
@@ -1508,31 +1510,32 @@ type RiverQueue struct {
 }
 
 type Room struct {
-	ID                       string             `json:"id"`
-	TenantID                 string             `json:"tenant_id"`
-	Name                     string             `json:"name"`
-	Description              pgtype.Text        `json:"description"`
-	CreatedByActorID         string             `json:"created_by_actor_id"`
-	NextRoomSeq              int64              `json:"next_room_seq"`
-	CreatedAt                pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
-	DeletionStartedAt        pgtype.Timestamptz `json:"deletion_started_at"`
-	DeletionStartedByActorID pgtype.Text        `json:"deletion_started_by_actor_id"`
-	DeletedAt                pgtype.Timestamptz `json:"deleted_at"`
-	DeletedByActorID         pgtype.Text        `json:"deleted_by_actor_id"`
-	DirectHumanActorID       pgtype.Text        `json:"direct_human_actor_id"`
-	DirectAgentActorID       pgtype.Text        `json:"direct_agent_actor_id"`
-	ParentRoomID             pgtype.Text        `json:"parent_room_id"`
-	RootMessageID            pgtype.Text        `json:"root_message_id"`
-	TeamMdRawMarkdown        pgtype.Text        `json:"team_md_raw_markdown"`
-	TeamMdCollaboratePattern pgtype.Text        `json:"team_md_collaborate_pattern"`
-	TeamMdDocument           []byte             `json:"team_md_document"`
-	TeamMdRevision           pgtype.Int8        `json:"team_md_revision"`
-	TeamMdUpdatedAt          pgtype.Timestamptz `json:"team_md_updated_at"`
-	TeamMdUpdatedByActorID   pgtype.Text        `json:"team_md_updated_by_actor_id"`
-	ChannelKind              pgtype.Text        `json:"channel_kind"`
-	ChannelHumanActorID      pgtype.Text        `json:"channel_human_actor_id"`
-	ChannelAgentActorID      pgtype.Text        `json:"channel_agent_actor_id"`
+	ID                           string             `json:"id"`
+	TenantID                     string             `json:"tenant_id"`
+	Name                         string             `json:"name"`
+	Description                  pgtype.Text        `json:"description"`
+	CreatedByActorID             string             `json:"created_by_actor_id"`
+	NextRoomSeq                  int64              `json:"next_room_seq"`
+	CreatedAt                    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamptz `json:"updated_at"`
+	DeletionStartedAt            pgtype.Timestamptz `json:"deletion_started_at"`
+	DeletionStartedByActorID     pgtype.Text        `json:"deletion_started_by_actor_id"`
+	DeletedAt                    pgtype.Timestamptz `json:"deleted_at"`
+	DeletedByActorID             pgtype.Text        `json:"deleted_by_actor_id"`
+	DirectHumanActorID           pgtype.Text        `json:"direct_human_actor_id"`
+	DirectAgentActorID           pgtype.Text        `json:"direct_agent_actor_id"`
+	ParentRoomID                 pgtype.Text        `json:"parent_room_id"`
+	RootMessageID                pgtype.Text        `json:"root_message_id"`
+	TeamMdRawMarkdown            pgtype.Text        `json:"team_md_raw_markdown"`
+	TeamMdCollaboratePattern     pgtype.Text        `json:"team_md_collaborate_pattern"`
+	TeamMdDocument               []byte             `json:"team_md_document"`
+	TeamMdRevision               pgtype.Int8        `json:"team_md_revision"`
+	TeamMdUpdatedAt              pgtype.Timestamptz `json:"team_md_updated_at"`
+	TeamMdUpdatedByActorID       pgtype.Text        `json:"team_md_updated_by_actor_id"`
+	ChannelKind                  pgtype.Text        `json:"channel_kind"`
+	ChannelHumanActorID          pgtype.Text        `json:"channel_human_actor_id"`
+	ChannelAgentActorID          pgtype.Text        `json:"channel_agent_actor_id"`
+	HistoryClearedThroughRoomSeq int64              `json:"history_cleared_through_room_seq"`
 }
 
 type RoomAgentMessageCancellation struct {
@@ -1553,6 +1556,7 @@ type RoomAgentRun struct {
 	ContextRoomID     pgtype.Text        `json:"context_room_id"`
 	AgentManagementID string             `json:"agent_management_id"`
 	AgentActorID      string             `json:"agent_actor_id"`
+	HistoryClearedAt  pgtype.Timestamptz `json:"history_cleared_at"`
 }
 
 type RoomDocumentComment struct {
@@ -2091,6 +2095,7 @@ type VoiceSession struct {
 	SpeechConfig               []byte             `json:"speech_config"`
 	Client                     string             `json:"client"`
 	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
+	HistoryClearedAt           pgtype.Timestamptz `json:"history_cleared_at"`
 }
 
 type VoiceSetting struct {

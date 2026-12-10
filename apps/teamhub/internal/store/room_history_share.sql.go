@@ -95,7 +95,12 @@ func (q *Queries) CreateRoomHistoryShareMessage(ctx context.Context, arg CreateR
 }
 
 const getAuthorizedRoomHistoryShare = `-- name: GetAuthorizedRoomHistoryShare :one
-SELECT share.id, share.room_name, share.created_at, share.message_count, share.snapshot_room_seq
+SELECT share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq
 FROM room_history_shares share
 JOIN rooms room ON room.id=share.room_id
 JOIN active_room_members member
@@ -206,9 +211,13 @@ func (q *Queries) GetRoomHistoryShareAsset(ctx context.Context, arg GetRoomHisto
 }
 
 const listRoomHistoryShareMessages = `-- name: ListRoomHistoryShareMessages :many
-SELECT presentation FROM room_history_share_messages
-WHERE share_id=$1::text AND position>$2::bigint
-ORDER BY position
+SELECT shared.presentation FROM room_history_share_messages shared
+JOIN messages message ON message.id=shared.message_id
+JOIN rooms room ON room.id=message.room_id
+WHERE shared.share_id=$1::text
+  AND shared.position>$2::bigint
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
+ORDER BY shared.position
 LIMIT 50
 `
 
@@ -238,11 +247,17 @@ func (q *Queries) ListRoomHistoryShareMessages(ctx context.Context, arg ListRoom
 }
 
 const listRoomHistoryShares = `-- name: ListRoomHistoryShares :many
-SELECT id, room_name, created_at, message_count, snapshot_room_seq,
-       (revoked_at IS NOT NULL)::boolean AS revoked
-FROM room_history_shares
-WHERE room_id=$1::text
-ORDER BY created_at DESC, id DESC
+SELECT share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq,
+       (share.revoked_at IS NOT NULL)::boolean AS revoked
+FROM room_history_shares share
+JOIN rooms room ON room.id=share.room_id
+WHERE share.room_id=$1::text
+ORDER BY share.created_at DESC, share.id DESC
 `
 
 type ListRoomHistorySharesRow struct {
@@ -300,10 +315,16 @@ func (q *Queries) RevokeRoomHistoryShare(ctx context.Context, arg RevokeRoomHist
 }
 
 const rotateRoomHistoryShareToken = `-- name: RotateRoomHistoryShareToken :one
-UPDATE room_history_shares
+UPDATE room_history_shares AS share
 SET token_hash=$1::bytea
-WHERE id=$2::text AND room_id=$3::text AND revoked_at IS NULL
-RETURNING id, room_name, created_at, message_count, snapshot_room_seq
+WHERE share.id=$2::text AND share.room_id=$3::text AND share.revoked_at IS NULL
+RETURNING share.id, share.room_name, share.created_at,
+       (SELECT count(*) FROM room_history_share_messages shared
+        JOIN messages message ON message.id=shared.message_id
+        JOIN rooms room ON room.id=message.room_id
+        WHERE shared.share_id=share.id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0))::int AS message_count,
+       share.snapshot_room_seq
 `
 
 type RotateRoomHistoryShareTokenParams struct {

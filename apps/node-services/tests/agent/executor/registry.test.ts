@@ -6036,6 +6036,7 @@ describe("Execution Context AgentManager", () => {
     const current = harness.fakes.get(key);
     expect(current).not.toBe(firstFake);
     expect(current?.calls).toContain("create");
+    expect(firstFake.calls).not.toContain("queued:queued");
     expect(redeliverWake).toHaveBeenCalledExactlyOnceWith(key, "queued");
   });
 

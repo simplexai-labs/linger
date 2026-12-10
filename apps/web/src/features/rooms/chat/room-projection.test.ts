@@ -12,13 +12,18 @@ import type { TeamHubWorkItem } from "@/features/teamhub/teamhub-types";
 import { captureQuickNotesQueryKey } from "./message-meeting-notes";
 
 import {
+  roomDocumentsQueryKey,
   roomDocumentCommentThreadsQueryKey,
   roomMembersQueryKey,
   roomMessagesQueryKey,
+  roomRunStatusesQueryKey,
   roomTeamMdQueryKey,
+  teamHubQueryRoot,
   tenantActorsQueryKey,
   tenantAgentAvailabilityQueryKey,
   tenantAgentsQueryKey,
+  tenantRoomActivityQueryKey,
+  tenantRoomsQueryKey,
 } from "../room-queries";
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
 import {
@@ -574,6 +579,128 @@ describe("Room projection", () => {
     expect(projection.getLastAppliedRoomSeq()).toBe(1);
   });
 
+  it("clears only the Room's history caches when the realtime barrier arrives", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const historyKeys = [
+      roomMessagesQueryKey("tenant-1", "room-1"),
+      [...roomMessagesQueryKey("tenant-1", "room-1"), "message-1"],
+      roomRunStatusesQueryKey("tenant-1", "room-1"),
+      tenantRoomActivityQueryKey("tenant-1"),
+      [...teamHubQueryRoot, "tenant-1", "message-search"],
+    ];
+    const retainedKeys = [
+      roomMessagesQueryKey("tenant-1", "room-2"),
+      roomDocumentsQueryKey("tenant-1", "room-1"),
+      roomMembersQueryKey("tenant-1", "room-1"),
+    ];
+    for (const queryKey of [...historyKeys, ...retainedKeys]) {
+      queryClient.setQueryData(queryKey, { items: ["cached"] });
+    }
+    const projection = createRoomProjection({
+      initialRoomSeq: 8,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await projection.applyEvent(historyClearedEvent(9));
+
+    for (const queryKey of historyKeys) {
+      expect(queryClient.getQueriesData({ queryKey })).toEqual([]);
+    }
+    for (const queryKey of retainedKeys) {
+      expect(queryClient.getQueryData(queryKey)).toEqual({ items: ["cached"] });
+    }
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: tenantRoomsQueryKey("tenant-1"),
+    });
+    expect(projection.getLastAppliedRoomSeq()).toBe(9);
+  });
+
+  it("accepts a history clear barrier after a skipped event range", async () => {
+    const queryClient = new QueryClient();
+    const projection = createRoomProjection({
+      initialRoomSeq: 5,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await projection.applyEvent(historyClearedEvent(9));
+
+    expect(projection.getLastAppliedRoomSeq()).toBe(9);
+  });
+
+  it("does not reset caches twice after the clear response advances the cursor", async () => {
+    const queryClient = new QueryClient();
+    const messagesQueryKey = roomMessagesQueryKey("tenant-1", "room-1");
+    const projection = createRoomProjection({
+      initialRoomSeq: 5,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    projection.advanceTo(9);
+    queryClient.setQueryData(messagesQueryKey, {
+      pageParams: [undefined],
+      pages: [{ items: [], page: { has_more: false } }],
+    });
+
+    await projection.applyEvent(historyClearedEvent(9));
+
+    expect(queryClient.getQueryData(messagesQueryKey)).toBeDefined();
+    expect(projection.getLastAppliedRoomSeq()).toBe(9);
+  });
+
+  it("catches up from a pre-clear cursor and accepts the next Message", async () => {
+    const queryClient = new QueryClient();
+    const messagesQueryKey = roomMessagesQueryKey("tenant-1", "room-1");
+    queryClient.setQueryData(messagesQueryKey, {
+      pageParams: [undefined],
+      pages: [
+        {
+          items: [{ id: "old-message", raw_message: "Old history" }],
+          page: { has_more: false },
+        },
+      ],
+    });
+    const projection = createRoomProjection({
+      initialRoomSeq: 8,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await projection.applyEvent(historyClearedEvent(9));
+    expect(queryClient.getQueryData(messagesQueryKey)).toBeUndefined();
+
+    queryClient.setQueryData(messagesQueryKey, {
+      pageParams: [undefined],
+      pages: [{ items: [], page: { has_more: false } }],
+    });
+    const nextMessage = {
+      ...messageCreatedEvent(),
+      event_id: "event-after-clear",
+      room_seq: 10,
+    };
+    nextMessage.payload.message.id = "message-after-clear";
+    nextMessage.payload.message.raw_message = "New history";
+    await projection.applyEvent(nextMessage);
+
+    expect(
+      queryClient.getQueryData<{
+        pages: { items: Array<{ id: string; raw_message: string }> }[];
+      }>(messagesQueryKey)?.pages[0]?.items,
+    ).toEqual([
+      expect.objectContaining({
+        id: "message-after-clear",
+        raw_message: "New history",
+      }),
+    ]);
+    expect(projection.getLastAppliedRoomSeq()).toBe(10);
+  });
+
   it("refreshes the Actor directory when a notice names a new Agent", async () => {
     const queryClient = new QueryClient();
     const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
@@ -841,6 +968,18 @@ function memberAddedEvent(kind: "agent" | "human"): TeamHubRoomEvent {
     },
     room_id: "room-1",
     room_seq: 1,
+    tenant_id: "tenant-1",
+  };
+}
+
+function historyClearedEvent(roomSeq: number): TeamHubRoomEvent {
+  return {
+    event_id: `event-history-clear-${roomSeq}`,
+    event_type: "room.history.cleared",
+    occurred_at: "2026-12-08T10:00:00Z",
+    payload: { kind: "room.history.cleared" },
+    room_id: "room-1",
+    room_seq: roomSeq,
     tenant_id: "tenant-1",
   };
 }

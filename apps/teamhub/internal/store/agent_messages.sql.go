@@ -55,9 +55,11 @@ func (q *Queries) FindAgentHistoryThread(ctx context.Context, arg FindAgentHisto
 const isAgentReplySourceMessage = `-- name: IsAgentReplySourceMessage :one
 SELECT EXISTS(
   SELECT 1 FROM messages message
+  JOIN rooms room ON room.id=message.room_id
   WHERE message.tenant_id=$1::text
     AND message.room_id=$2::text
     AND message.id=$3::text
+    AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
     AND (message.message_kind='conversation'
       OR (message.message_kind='agent_runtime'
         AND $4::text=ANY(message.mentioned_actor_ids))))
@@ -142,7 +144,11 @@ WITH requested_inboxes AS MATERIALIZED (
  FROM requested_inboxes
  WHERE actor_can_read_inbox($9::text,$10::text,inbox_id)
 ), room_scopes AS MATERIALIZED (
- SELECT room_id,max(visible_through) AS visible_through FROM authorized_scopes WHERE room_id IS NOT NULL AND ($8::text='' OR room_id=agent_inbox_resource_room($9::text,$8::text)) GROUP BY room_id
+ SELECT scope.room_id,max(scope.visible_through) AS visible_through,
+        coalesce(max(room.history_cleared_through_room_seq),0) AS cleared_through
+ FROM authorized_scopes scope
+ JOIN rooms room ON room.id=scope.room_id
+ WHERE scope.room_id IS NOT NULL AND ($8::text='' OR scope.room_id=agent_inbox_resource_room($9::text,$8::text)) GROUP BY scope.room_id
 ), private_scopes AS MATERIALIZED (
  SELECT inbox_id,max(visible_through) AS visible_through FROM authorized_scopes WHERE room_id IS NULL AND ($8::text='' OR inbox_id=$8::text) GROUP BY inbox_id
 ), authorized AS (
@@ -162,6 +168,7 @@ WITH requested_inboxes AS MATERIALIZED (
    WHERE event.tenant_id=candidate.tenant_id AND event.room_id=candidate.room_id
      AND event.resource_id=candidate.id AND event.event_type='message.created'
      AND event.room_seq<=scope.visible_through
+     AND event.room_seq>scope.cleared_through
    -- Keep messages in ordering-index order; a flattened join can scan and
    -- sort every retained creation event before applying the page limit.
    OFFSET 0
@@ -187,6 +194,7 @@ WITH requested_inboxes AS MATERIALIZED (
    WHERE event.tenant_id=candidate.tenant_id AND event.room_id=candidate.room_id
      AND event.resource_id=candidate.id AND event.event_type='message.created'
      AND event.room_seq<=scope.visible_through
+     AND event.room_seq>scope.cleared_through
    OFFSET 0
   ) event
   WHERE candidate.tenant_id=$9::text AND candidate.room_id=scope.room_id
@@ -302,16 +310,18 @@ func (q *Queries) ReadAgentHistoryMessages(ctx context.Context, arg ReadAgentHis
 
 const readUnscopedAgentHistoryMessages = `-- name: ReadUnscopedAgentHistoryMessages :many
 SELECT message_id,inbox_id::text AS inbox_id,author_actor_id,author,author_kind,body,segments,
-       message_kind,created_at,context_message_ids,resource_references
+       message_kind,message.created_at,context_message_ids,resource_references
 FROM agent_history_messages message
+LEFT JOIN rooms source_room ON source_room.id=message.source_room_id
 WHERE message.tenant_id=$1::text
   AND actor_can_read_inbox($1::text,$2::text,message.inbox_id)
   AND message.source_sequence<=actor_inbox_visible_through($1::text,$2::text,message.inbox_id)
+  AND (message.source_room_id IS NULL OR message.source_sequence>coalesce(source_room.history_cleared_through_room_seq,0))
   AND ($3::text='' OR message_id=$3::text)
   AND (cardinality($4::text[])=0 OR message_id=ANY($4::text[]))
   AND ($5::text='' OR strpos(lower(body),lower($5::text))>0)
-  AND ($6::text='' OR (created_at,message_id)<($7::timestamptz,$6::text))
-ORDER BY created_at DESC,message_id DESC
+  AND ($6::text='' OR (message.created_at,message.message_id)<($7::timestamptz,$6::text))
+ORDER BY message.created_at DESC,message.message_id DESC
 LIMIT $8::int
 `
 

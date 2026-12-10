@@ -47,6 +47,10 @@ WHERE registration.agent_type = 'anotherme'
             AND message.message_kind = 'conversation'
             AND message.card_context_message_id IS NULL
             AND room.deleted_at IS NULL
+            AND (
+              COALESCE(room.history_cleared_through_room_seq, 0) = 0
+              OR message.room_seq > room.history_cleared_through_room_seq
+            )
             AND octet_length(btrim(message.body)) >= sqlc.arg(style_min_message_bytes)::integer
             AND message.created_at > coalesce(
                   state.synced_style_at,
@@ -202,6 +206,10 @@ WHERE message.tenant_id = sqlc.arg(tenant_id)
   AND message.message_kind = 'conversation'
   AND message.card_context_message_id IS NULL
   AND room.deleted_at IS NULL
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR message.room_seq > room.history_cleared_through_room_seq
+  )
   AND octet_length(btrim(message.body)) >= sqlc.arg(min_message_bytes)::integer
   AND message.created_at > sqlc.arg(since_at)::timestamptz;
 
@@ -219,6 +227,10 @@ WHERE message.tenant_id = sqlc.arg(tenant_id)
   AND message.message_kind = 'conversation'
   AND message.card_context_message_id IS NULL
   AND room.deleted_at IS NULL
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR message.room_seq > room.history_cleared_through_room_seq
+  )
   AND octet_length(btrim(message.body)) >= sqlc.arg(min_message_bytes)::integer
   AND message.created_at > sqlc.arg(since_at)::timestamptz
   AND message.created_at <= sqlc.arg(until_at)::timestamptz

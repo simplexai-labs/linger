@@ -1,5 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,7 +15,12 @@ import {
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
-import { roomQueryKey, tenantRoomsQueryKey } from "../room-queries";
+import {
+  roomMessagesInfiniteQueryOptions,
+  roomMessagesQueryKey,
+  roomQueryKey,
+  tenantRoomsQueryKey,
+} from "../room-queries";
 import { RoomRealtimeSync } from "./room-realtime-sync";
 
 describe("Room realtime sync", () => {
@@ -67,6 +76,187 @@ describe("Room realtime sync", () => {
     );
 
     await waitFor(() => expect(onAppliedRoomSeq).toHaveBeenCalledWith(1));
+  });
+
+  it("resets mounted history on the barrier and catches up from an old cursor", async () => {
+    const fixture = createTestTeamHubRuntime();
+    let applyEvent:
+      | Parameters<typeof fixture.events.subscribeRoom>[0]["applyEvent"]
+      | undefined;
+    const runtime = {
+      ...fixture,
+      events: {
+        ...fixture.events,
+        subscribeRoom(
+          input: Parameters<typeof fixture.events.subscribeRoom>[0],
+        ) {
+          applyEvent = input.applyEvent;
+          return () => undefined;
+        },
+      },
+    };
+    const listMessages = vi.fn<TestRouteHandler>(() => ({
+      items: [],
+      page: { has_more: false },
+    }));
+    fixture.server.on("GET", "/v0/rooms/{roomId}/messages", listMessages);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const messagesQueryKey = roomMessagesQueryKey("tenant-1", "room-1");
+    queryClient.setQueryData(messagesQueryKey, {
+      pageParams: [undefined],
+      pages: [
+        {
+          items: [{ id: "old-message", raw_message: "Old history" }],
+          page: { has_more: false },
+        },
+      ],
+    });
+    const onAppliedRoomSeq = vi.fn();
+    const onHistoryCleared = vi.fn();
+
+    function MountedMessages() {
+      const query = useInfiniteQuery(
+        roomMessagesInfiniteQueryOptions(runtime.client, "tenant-1", "room-1"),
+      );
+      return (
+        <>
+          {query.data?.pages
+            .flatMap((page) => page.items)
+            .map((message) => (
+              <p key={message.id}>{message.raw_message}</p>
+            ))}
+        </>
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomRealtimeSync
+              initialRoomSeq={8}
+              onAppliedRoomSeq={onAppliedRoomSeq}
+              onHistoryCleared={onHistoryCleared}
+              roomId="room-1"
+              tenantId="tenant-1"
+            />
+            <MountedMessages />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("Old history")).toBeVisible();
+    expect(listMessages).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await applyEvent!(historyClearedEvent(9));
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByText("Old history")).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(listMessages).toHaveBeenCalledOnce());
+    expect(onAppliedRoomSeq).toHaveBeenLastCalledWith(9);
+    expect(onHistoryCleared).toHaveBeenCalledExactlyOnceWith(9);
+
+    await act(async () => {
+      await applyEvent!({
+        event_id: "event-after-clear",
+        event_type: "message.created",
+        occurred_at: "2026-12-08T10:01:00Z",
+        payload: {
+          kind: "message.created",
+          message: {
+            author: {
+              display_name: "Alice",
+              id: "human-1",
+              kind: "human",
+              tenant_id: "tenant-1",
+            },
+            attachments: [],
+            created_at: "2026-12-08T10:01:00Z",
+            id: "message-after-clear",
+            message_kind: "conversation",
+            raw_message: "New history",
+            room_id: "room-1",
+            segments: [{ content: "New history", type: "text" }],
+            tenant_id: "tenant-1",
+          },
+        },
+        room_id: "room-1",
+        room_seq: 10,
+        tenant_id: "tenant-1",
+      });
+    });
+
+    expect(onAppliedRoomSeq).toHaveBeenLastCalledWith(10);
+    expect(queryClient.getQueryData(messagesQueryKey)).toMatchObject({
+      pages: [
+        {
+          items: [
+            expect.objectContaining({
+              id: "message-after-clear",
+              raw_message: "New history",
+            }),
+          ],
+        },
+      ],
+    });
+    expect(await screen.findByText("New history")).toBeVisible();
+    expect(screen.queryByText("Old history")).not.toBeInTheDocument();
+  });
+
+  it("advances the projection cursor from the clear response before SSE replay", async () => {
+    const fixture = createTestTeamHubRuntime();
+    let applyEvent:
+      | Parameters<typeof fixture.events.subscribeRoom>[0]["applyEvent"]
+      | undefined;
+    const runtime = {
+      ...fixture,
+      events: {
+        ...fixture.events,
+        subscribeRoom(
+          input: Parameters<typeof fixture.events.subscribeRoom>[0],
+        ) {
+          applyEvent = input.applyEvent;
+          return () => undefined;
+        },
+      },
+    };
+    const queryClient = new QueryClient();
+    const messagesQueryKey = roomMessagesQueryKey("tenant-1", "room-1");
+    const onAppliedRoomSeq = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomRealtimeSync
+              clearedThroughRoomSeq={9}
+              initialRoomSeq={5}
+              onAppliedRoomSeq={onAppliedRoomSeq}
+              roomId="room-1"
+              tenantId="tenant-1"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(onAppliedRoomSeq).toHaveBeenCalledWith(9));
+    queryClient.setQueryData(messagesQueryKey, {
+      pageParams: [undefined],
+      pages: [{ items: [], page: { has_more: false } }],
+    });
+    await act(async () => {
+      await applyEvent!(historyClearedEvent(9));
+    });
+
+    expect(queryClient.getQueryData(messagesQueryKey)).toBeDefined();
+    expect(onAppliedRoomSeq).toHaveBeenLastCalledWith(9);
   });
 
   it("leaves a Room whose invalidation reread finds it inaccessible", async () => {
@@ -348,6 +538,18 @@ function renderCurrentMemberRemoval(getRoom: TestRouteHandler) {
     </QueryClientProvider>,
   );
   return { onAppliedRoomSeq, queryClient, router };
+}
+
+function historyClearedEvent(roomSeq: number) {
+  return {
+    event_id: `event-history-clear-${roomSeq}`,
+    event_type: "room.history.cleared" as const,
+    occurred_at: "2026-12-08T10:00:00Z",
+    payload: { kind: "room.history.cleared" as const },
+    room_id: "room-1",
+    room_seq: roomSeq,
+    tenant_id: "tenant-1",
+  };
 }
 
 function currentMemberRemovedEvent() {

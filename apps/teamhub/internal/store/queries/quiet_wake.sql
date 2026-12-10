@@ -80,15 +80,28 @@ WHERE registration.agent_management_id=sqlc.arg(agent_management_id)::text AND d
   AND registration.agent_type='anotherme' AND registration.status='active';
 
 -- name: CountRoomConversationMessages :one
-SELECT count(*)::bigint FROM messages
-WHERE room_id=sqlc.arg(room_id)::text AND message_kind='conversation';
+SELECT count(*)::bigint
+FROM messages m
+JOIN rooms room ON room.id=m.room_id
+WHERE m.room_id=sqlc.arg(room_id)::text
+  AND m.message_kind='conversation'
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR m.room_seq > room.history_cleared_through_room_seq
+  );
 
 -- name: ListRoomConversationWindow :many
 -- One window of ordinary conversation, oldest first, after the judged ones.
 SELECT m.id, m.body, m.created_at, author.kind AS author_kind
 FROM messages m
 JOIN actors author ON author.id=m.author_actor_id
-WHERE m.room_id=sqlc.arg(room_id)::text AND m.message_kind='conversation'
+JOIN rooms room ON room.id=m.room_id
+WHERE m.room_id=sqlc.arg(room_id)::text
+  AND m.message_kind='conversation'
+  AND (
+    COALESCE(room.history_cleared_through_room_seq, 0) = 0
+    OR m.room_seq > room.history_cleared_through_room_seq
+  )
 ORDER BY m.created_at, m.id
 OFFSET sqlc.arg(skip)::bigint LIMIT sqlc.arg(take)::bigint;
 

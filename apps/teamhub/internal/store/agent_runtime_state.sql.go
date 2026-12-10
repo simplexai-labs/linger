@@ -303,7 +303,7 @@ WHERE run_id=$4::text
   AND context_key=$5::text
   AND status='queued'
   AND agent_document_run_claimable(agent_local_runs.run_id,agent_local_runs.context_key)
-RETURNING run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title
+RETURNING run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title, history_cleared_at
 `
 
 type ClaimAgentLocalRunParams struct {
@@ -344,6 +344,7 @@ func (q *Queries) ClaimAgentLocalRun(ctx context.Context, arg ClaimAgentLocalRun
 		&i.VisibilityKind,
 		&i.QueueAhead,
 		&i.VisibilityTitle,
+		&i.HistoryClearedAt,
 	)
 	return i, err
 }
@@ -435,7 +436,7 @@ func (q *Queries) CountAgentRunStatusSegments(ctx context.Context, localRunID st
 const createAgentLocalRun = `-- name: CreateAgentLocalRun :one
 INSERT INTO agent_local_runs(run_id,context_key,status)
 VALUES($1::text,$2::text,'queued')
-RETURNING run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title
+RETURNING run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title, history_cleared_at
 `
 
 type CreateAgentLocalRunParams struct {
@@ -467,6 +468,7 @@ func (q *Queries) CreateAgentLocalRun(ctx context.Context, arg CreateAgentLocalR
 		&i.VisibilityKind,
 		&i.QueueAhead,
 		&i.VisibilityTitle,
+		&i.HistoryClearedAt,
 	)
 	return i, err
 }
@@ -625,6 +627,19 @@ func (q *Queries) DeletePendingAgentRuntimeLocalComputerEnrollments(ctx context.
 	return err
 }
 
+const deleteRoomContextInboxCursors = `-- name: DeleteRoomContextInboxCursors :execrows
+DELETE FROM agent_context_inbox_cursors
+WHERE context_key=$1::text
+`
+
+func (q *Queries) DeleteRoomContextInboxCursors(ctx context.Context, contextKey string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRoomContextInboxCursors, contextKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const expireRunNativeQuestions = `-- name: ExpireRunNativeQuestions :many
 UPDATE decisions SET status='expired',finished_at=clock_timestamp()
 WHERE request->'runtime'->>'execution_run_ref'=$1::text
@@ -657,7 +672,7 @@ const getAgentExecutionContext = `-- name: GetAgentExecutionContext :one
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE context_key=$1::text
 `
@@ -680,6 +695,7 @@ type GetAgentExecutionContextRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	ResetGeneration      int64              `json:"reset_generation"`
 }
 
 func (q *Queries) GetAgentExecutionContext(ctx context.Context, contextKey string) (GetAgentExecutionContextRow, error) {
@@ -703,6 +719,7 @@ func (q *Queries) GetAgentExecutionContext(ctx context.Context, contextKey strin
 		&i.RoomKind,
 		&i.TaskArchiveSuspended,
 		&i.CompactionState,
+		&i.ResetGeneration,
 	)
 	return i, err
 }
@@ -722,7 +739,7 @@ func (q *Queries) GetAgentExecutionContextRuntimeEventCount(ctx context.Context,
 }
 
 const getAgentLocalRun = `-- name: GetAgentLocalRun :one
-SELECT run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title
+SELECT run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title, history_cleared_at
 FROM agent_local_runs
 WHERE context_key=$1::text
   AND run_id=$2::text
@@ -757,6 +774,7 @@ func (q *Queries) GetAgentLocalRun(ctx context.Context, arg GetAgentLocalRunPara
 		&i.VisibilityKind,
 		&i.QueueAhead,
 		&i.VisibilityTitle,
+		&i.HistoryClearedAt,
 	)
 	return i, err
 }
@@ -1556,6 +1574,7 @@ JOIN agent_local_runs run ON run.status_room_id=room.id
 JOIN agent_execution_contexts context ON context.context_key=run.context_key AND context.tenant_id=room.tenant_id
 JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context.tenant_id
 WHERE room.id=$2::text AND run.run_id=$3::text
+  AND run.history_cleared_at IS NULL
 `
 
 type GetRoomRunStatusForAccountParams struct {
@@ -1608,7 +1627,7 @@ func (q *Queries) GetRoomRunStatusForAccount(ctx context.Context, arg GetRoomRun
 }
 
 const getRunningAgentLocalRun = `-- name: GetRunningAgentLocalRun :one
-SELECT run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title FROM agent_local_runs
+SELECT run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title, history_cleared_at FROM agent_local_runs
 WHERE context_key=$1::text AND status='running'
 LIMIT 1
 `
@@ -1637,6 +1656,7 @@ func (q *Queries) GetRunningAgentLocalRun(ctx context.Context, contextKey string
 		&i.VisibilityKind,
 		&i.QueueAhead,
 		&i.VisibilityTitle,
+		&i.HistoryClearedAt,
 	)
 	return i, err
 }
@@ -2226,7 +2246,7 @@ const listAgentExecutionContextsByManagementID = `-- name: ListAgentExecutionCon
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE agent_management_id=$1::text
 ORDER BY context_key
@@ -2250,6 +2270,7 @@ type ListAgentExecutionContextsByManagementIDRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	ResetGeneration      int64              `json:"reset_generation"`
 }
 
 func (q *Queries) ListAgentExecutionContextsByManagementID(ctx context.Context, agentManagementID string) ([]ListAgentExecutionContextsByManagementIDRow, error) {
@@ -2279,6 +2300,7 @@ func (q *Queries) ListAgentExecutionContextsByManagementID(ctx context.Context, 
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.ResetGeneration,
 		); err != nil {
 			return nil, err
 		}
@@ -3167,7 +3189,7 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.reset_generation
 FROM agent_execution_contexts context
 WHERE NOT EXISTS (
     SELECT 1
@@ -3197,6 +3219,7 @@ type ListRuntimeAgentExecutionContextsRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	ResetGeneration      int64              `json:"reset_generation"`
 }
 
 func (q *Queries) ListRuntimeAgentExecutionContexts(ctx context.Context) ([]ListRuntimeAgentExecutionContextsRow, error) {
@@ -3226,6 +3249,7 @@ func (q *Queries) ListRuntimeAgentExecutionContexts(ctx context.Context) ([]List
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.ResetGeneration,
 		); err != nil {
 			return nil, err
 		}
@@ -3244,7 +3268,7 @@ SELECT context.context_key, context.tenant_id, context.agent_actor_id,
     context.state_revision, context.room_id,
     context.membership_epoch_id, context.terminal_reason, context.terminated_at,
     context.document_id, context.room_kind, context.task_archive_suspended,
-    context.compaction_state
+    context.compaction_state, context.reset_generation
 FROM agent_execution_contexts context
 WHERE context.agent_management_id=$1::text
 ORDER BY context.context_key
@@ -3268,6 +3292,7 @@ type ListRuntimeAgentExecutionContextsByManagementIDRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	ResetGeneration      int64              `json:"reset_generation"`
 }
 
 // A revoked Agent's Contexts stay listed: Agent Service enumerates them to
@@ -3299,6 +3324,7 @@ func (q *Queries) ListRuntimeAgentExecutionContextsByManagementID(ctx context.Co
 			&i.RoomKind,
 			&i.TaskArchiveSuspended,
 			&i.CompactionState,
+			&i.ResetGeneration,
 		); err != nil {
 			return nil, err
 		}
@@ -3328,6 +3354,7 @@ WITH latest AS (
   JOIN agent_execution_contexts context ON context.context_key=run.context_key AND context.tenant_id=room.tenant_id
   WHERE room.id=$2::text
     AND ($3::text='' OR run.run_id=$3::text)
+    AND run.history_cleared_at IS NULL
     AND (
       $3::text<>''
       OR run.status IN ('queued','running')
@@ -3340,6 +3367,7 @@ WITH latest AS (
               OR (input.source_kind='inbox' AND (input.payload->'invocationMessageIds') ? source.id))
          AND source.room_id=room.id
          AND source.tenant_id=room.tenant_id
+         AND source.room_seq>coalesce(room.history_cleared_through_room_seq,0)
         WHERE relation.run_id=run.run_id
           AND source.id=ANY($4::text[])
       )
@@ -3350,6 +3378,7 @@ WITH latest AS (
           AND message.tenant_id=room.tenant_id
           AND message.room_id=room.id
           AND message.author_actor_id=context.agent_actor_id
+          AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
           AND message.id=ANY($4::text[])
       )
     )
@@ -3550,6 +3579,7 @@ JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context
 WHERE room.id=$2::text
   AND room.deleted_at IS NULL
   AND room.deletion_started_at IS NULL
+  AND run.history_cleared_at IS NULL
   AND (context.context_kind <> 'meta' OR EXISTS (
     SELECT 1 FROM active_room_members agent_member
     WHERE agent_member.room_id=context.room_id
@@ -3666,7 +3696,7 @@ const lockAgentExecutionContext = `-- name: LockAgentExecutionContext :one
 SELECT context_key, tenant_id, agent_actor_id, agent_management_id, context_kind,
     task_id, target_residency, next_input_sequence,
     state_revision, room_id, membership_epoch_id, terminal_reason, terminated_at,
-    document_id, room_kind, task_archive_suspended, compaction_state
+    document_id, room_kind, task_archive_suspended, compaction_state, reset_generation
 FROM agent_execution_contexts
 WHERE context_key=$1::text
 FOR NO KEY UPDATE
@@ -3690,6 +3720,7 @@ type LockAgentExecutionContextRow struct {
 	RoomKind             pgtype.Text        `json:"room_kind"`
 	TaskArchiveSuspended bool               `json:"task_archive_suspended"`
 	CompactionState      []byte             `json:"compaction_state"`
+	ResetGeneration      int64              `json:"reset_generation"`
 }
 
 // Context identity never changes. NO KEY UPDATE serializes state commands
@@ -3715,6 +3746,7 @@ func (q *Queries) LockAgentExecutionContext(ctx context.Context, contextKey stri
 		&i.RoomKind,
 		&i.TaskArchiveSuspended,
 		&i.CompactionState,
+		&i.ResetGeneration,
 	)
 	return i, err
 }
@@ -3950,7 +3982,7 @@ func (q *Queries) LockMetaContextsForRoomMemberships(ctx context.Context, arg Lo
 }
 
 const lockNextQueuedAgentLocalRun = `-- name: LockNextQueuedAgentLocalRun :one
-SELECT run.run_id, run.context_key, run.status, run.terminal, run.created_at, run.updated_at, run.started_at, run.finished_at, run.attempt_count, run.cancellation_requested, run.epoch, run.claim_id, run.claim_configuration_revision, run.usage, run.status_room_id, run.claim_profile_revision, run.turn_ids, run.visibility_kind, run.queue_ahead, run.visibility_title
+SELECT run.run_id, run.context_key, run.status, run.terminal, run.created_at, run.updated_at, run.started_at, run.finished_at, run.attempt_count, run.cancellation_requested, run.epoch, run.claim_id, run.claim_configuration_revision, run.usage, run.status_room_id, run.claim_profile_revision, run.turn_ids, run.visibility_kind, run.queue_ahead, run.visibility_title, run.history_cleared_at
 FROM agent_local_runs run
 WHERE run.context_key=$1::text AND run.status='queued'
   AND agent_document_run_claimable(run.run_id,run.context_key)
@@ -3984,6 +4016,7 @@ func (q *Queries) LockNextQueuedAgentLocalRun(ctx context.Context, contextKey st
 		&i.VisibilityKind,
 		&i.QueueAhead,
 		&i.VisibilityTitle,
+		&i.HistoryClearedAt,
 	)
 	return i, err
 }
@@ -4363,6 +4396,35 @@ type RequeueAgentLocalRunParams struct {
 
 func (q *Queries) RequeueAgentLocalRun(ctx context.Context, arg RequeueAgentLocalRunParams) (int64, error) {
 	result, err := q.db.Exec(ctx, requeueAgentLocalRun, arg.RunID, arg.ContextKey, arg.Epoch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetPerRoomMetaContextForHistoryClear = `-- name: ResetPerRoomMetaContextForHistoryClear :execrows
+UPDATE agent_execution_contexts
+SET session=NULL,
+    session_provider_kind=NULL,
+    session_schema_version=NULL,
+    session_thread_id=NULL,
+    session_configuration_revision=NULL,
+    session_profile_revision=NULL,
+    session_revision=0,
+    session_updated_at=NULL,
+    compaction_state=NULL,
+    next_input_sequence=0,
+    target_residency='suspended',
+    reset_generation=reset_generation+1,
+    state_revision=state_revision+1,
+    updated_at=clock_timestamp()
+WHERE context_key=$1::text
+  AND context_kind='meta'
+  AND terminal_reason IS NULL
+`
+
+func (q *Queries) ResetPerRoomMetaContextForHistoryClear(ctx context.Context, contextKey string) (int64, error) {
+	result, err := q.db.Exec(ctx, resetPerRoomMetaContextForHistoryClear, contextKey)
 	if err != nil {
 		return 0, err
 	}

@@ -2035,6 +2035,30 @@ paths:
           $ref: '../components/common.yaml#/components/responses/NotFound'
         '409':
           $ref: '../components/common.yaml#/components/responses/Conflict'
+  /v0/rooms/{roomId}/history-clear:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    post:
+      tags: [Rooms]
+      operationId: clearRoomHistory
+      summary: Clear a Direct Room's visible history while preserving the Agent.
+      parameters:
+        - $ref: '../components/common.yaml#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Current history cutoff after the idempotent clear.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomHistoryClearResponse'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
   /v0/rooms/{roomId}/routines:
     parameters:
       - $ref: '#/components/parameters/RoomId'
@@ -5835,6 +5859,17 @@ paths:
         '503': { $ref: '../components/common.yaml#/components/responses/ServiceUnavailable' }
 components:
   schemas:
+    RoomHistoryClearResponse:
+      type: object
+      additionalProperties: false
+      required: [room_id, cleared_through_room_seq]
+      properties:
+        room_id:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+        cleared_through_room_seq:
+          type: integer
+          format: int64
+          minimum: 1
     VoiceLiveClientEvent:
       $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveClientEvent'
     VoiceLiveRuntimeEvent:

@@ -125,9 +125,11 @@ func (q *Queries) ListAgentRuntimeSteerInputsAuthorityHint(ctx context.Context, 
 const listRoomMessageDispositions = `-- name: ListRoomMessageDispositions :many
 SELECT message.id,decision.disposition::text AS disposition
 FROM messages message
+JOIN rooms room ON room.id=message.room_id AND room.tenant_id=message.tenant_id
 CROSS JOIN LATERAL agent_inbox_message_disposition(message.tenant_id,$1::text,$2::text,$3::text,message.id) decision
 WHERE message.tenant_id=$4::text AND message.room_id=$5::text
  AND message.id=ANY($6::text[])
+ AND message.room_seq>room.history_cleared_through_room_seq
  AND message.message_kind IN ('conversation','agent_runtime','task_terminal_notice')
  AND EXISTS(SELECT 1 FROM room_events event WHERE event.resource_id=message.id AND event.room_id=message.room_id
   AND event.tenant_id=message.tenant_id AND event.event_type='message.created')

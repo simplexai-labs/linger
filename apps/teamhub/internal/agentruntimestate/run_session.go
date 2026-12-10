@@ -39,6 +39,10 @@ func (s *Service) ClaimLocalRun(ctx context.Context, input ClaimLocalRunInput) (
 		if err != nil {
 			return ClaimLocalRunResult{}, err
 		}
+		if input.ExpectedResetGeneration != nil &&
+			owner.ResetGeneration != *input.ExpectedResetGeneration {
+			return ClaimLocalRunResult{}, ErrConflict
+		}
 		running, err := queries.GetRunningAgentLocalRun(ctx, input.ContextKey)
 		if err == nil {
 			// A repeated claim whose response was lost gets its Run again; any

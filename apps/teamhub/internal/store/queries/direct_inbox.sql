@@ -10,9 +10,11 @@ WHERE inbox.inbox_id=sqlc.arg(inbox_id)::text;
 -- The dispositions of named Room Messages, for a trusted turn that names them.
 SELECT message.id,decision.disposition::text AS disposition
 FROM messages message
+JOIN rooms room ON room.id=message.room_id AND room.tenant_id=message.tenant_id
 CROSS JOIN LATERAL agent_inbox_message_disposition(message.tenant_id,sqlc.arg(agent_actor_id)::text,sqlc.arg(context_key)::text,sqlc.arg(inbox_id)::text,message.id) decision
 WHERE message.tenant_id=sqlc.arg(tenant_id)::text AND message.room_id=sqlc.arg(room_id)::text
  AND message.id=ANY(sqlc.arg(message_ids)::text[])
+ AND message.room_seq>room.history_cleared_through_room_seq
  AND message.message_kind IN ('conversation','agent_runtime','task_terminal_notice')
  AND EXISTS(SELECT 1 FROM room_events event WHERE event.resource_id=message.id AND event.room_id=message.room_id
   AND event.tenant_id=message.tenant_id AND event.event_type='message.created')

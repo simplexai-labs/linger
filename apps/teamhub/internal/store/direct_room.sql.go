@@ -39,7 +39,8 @@ SELECT id,tenant_id,name,description,created_by_actor_id,
        direct_human_actor_id,direct_agent_actor_id,parent_room_id,root_message_id,
        team_md_raw_markdown,team_md_collaborate_pattern,team_md_document,
        team_md_revision,team_md_updated_at,team_md_updated_by_actor_id,
-       channel_kind,channel_human_actor_id,channel_agent_actor_id
+       channel_kind,channel_human_actor_id,channel_agent_actor_id,
+       history_cleared_through_room_seq
 FROM rooms
 WHERE tenant_id=$1::text
   AND channel_human_actor_id=$2::text
@@ -88,6 +89,7 @@ func (q *Queries) GetChannelRoomByPair(ctx context.Context, arg GetChannelRoomBy
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
 	)
 	return i, err
 }
@@ -154,7 +156,8 @@ SELECT id,tenant_id,name,description,created_by_actor_id,
        direct_human_actor_id,direct_agent_actor_id,parent_room_id,root_message_id,
        team_md_raw_markdown,team_md_collaborate_pattern,team_md_document,
        team_md_revision,team_md_updated_at,team_md_updated_by_actor_id,
-       channel_kind,channel_human_actor_id,channel_agent_actor_id
+       channel_kind,channel_human_actor_id,channel_agent_actor_id,
+       history_cleared_through_room_seq
 FROM rooms
 WHERE tenant_id=$1::text
   AND direct_human_actor_id=$2::text
@@ -198,6 +201,41 @@ func (q *Queries) GetDirectRoomByPair(ctx context.Context, arg GetDirectRoomByPa
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
+	)
+	return i, err
+}
+
+const getDirectRoomClearAgent = `-- name: GetDirectRoomClearAgent :one
+SELECT registration.actor_id,registration.tenant_id,registration.agent_management_id,
+       membership.membership_epoch_id
+FROM rooms direct
+JOIN active_room_members membership
+  ON membership.room_id=direct.id
+ AND membership.actor_id=direct.direct_agent_actor_id
+JOIN agent_registrations registration
+  ON registration.actor_id=membership.actor_id
+   AND registration.tenant_id=membership.tenant_id
+WHERE direct.id=$1::text
+  AND direct.direct_agent_actor_id IS NOT NULL
+  AND registration.status='active'
+`
+
+type GetDirectRoomClearAgentRow struct {
+	ActorID           string      `json:"actor_id"`
+	TenantID          string      `json:"tenant_id"`
+	AgentManagementID pgtype.Text `json:"agent_management_id"`
+	MembershipEpochID string      `json:"membership_epoch_id"`
+}
+
+func (q *Queries) GetDirectRoomClearAgent(ctx context.Context, roomID string) (GetDirectRoomClearAgentRow, error) {
+	row := q.db.QueryRow(ctx, getDirectRoomClearAgent, roomID)
+	var i GetDirectRoomClearAgentRow
+	err := row.Scan(
+		&i.ActorID,
+		&i.TenantID,
+		&i.AgentManagementID,
+		&i.MembershipEpochID,
 	)
 	return i, err
 }

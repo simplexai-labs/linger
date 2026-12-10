@@ -331,6 +331,7 @@ export interface TeamHubContextRuntimeStateOptions {
   readonly client: TeamHubRuntimeStateClient;
   readonly ref: ExecutionContextRef;
   readonly configurationRevision: string;
+  readonly resetGeneration?: number;
   readonly providerKind: string;
   /**
    * Native Runtime type recorded on `"local"` checkpoints that omit `provider`
@@ -344,6 +345,8 @@ export interface TeamHubContextRuntimeStateOptions {
    * without returning it; the result runs once that write committed.
    */
   readonly trackOwnRevisionAdvance?: () => () => void;
+  /** Refreshes the Context after a claim conflict so a stale Runtime unbinds. */
+  readonly onClaimConflict?: () => void | Promise<void>;
   /** Called after a native Runtime Session clear commits on TeamHub. */
   readonly onSessionCleared?: () => void;
   /** Called whenever TeamHub Session state initializes, advances, or clears. */
@@ -370,6 +373,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   readonly #client: TeamHubRuntimeStateClient;
   readonly #contextKey: string;
   readonly #configurationRevision: string;
+  readonly #resetGeneration: number | undefined;
   readonly #providerKind: string;
   readonly #nativeProviderType:
     | PreviousRuntimeSession["providerType"]
@@ -379,6 +383,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     | ((state: AcceptedContextState) => void)
     | undefined;
   readonly #trackOwnRevisionAdvance: (() => () => void) | undefined;
+  readonly #onClaimConflict: (() => void | Promise<void>) | undefined;
   readonly #onSessionCleared: (() => void) | undefined;
   readonly #onSessionRevisionChanged: ((revision: string) => void) | undefined;
   readonly #onClose: (() => void) | undefined;
@@ -410,6 +415,16 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       options.configurationRevision,
       "configurationRevision",
     );
+    if (
+      options.resetGeneration !== undefined &&
+      (!Number.isSafeInteger(options.resetGeneration) ||
+        options.resetGeneration < 0)
+    ) {
+      throw new TypeError(
+        "resetGeneration must be a non-negative safe integer",
+      );
+    }
+    this.#resetGeneration = options.resetGeneration;
     if (!options.providerKind.trim()) {
       throw new TypeError("providerKind must not be empty");
     }
@@ -418,6 +433,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#epoch = options.client.epoch;
     this.#onInputCommitted = options.onInputCommitted;
     this.#trackOwnRevisionAdvance = options.trackOwnRevisionAdvance;
+    this.#onClaimConflict = options.onClaimConflict;
     this.#onSessionCleared = options.onSessionCleared;
     this.#onSessionRevisionChanged = options.onSessionRevisionChanged;
     this.#onClose = options.onClose;
@@ -563,11 +579,25 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#assertOpen();
     this.#nextQueuedRun = null;
     const revisionAdvanced = this.#trackOwnRevisionAdvance?.();
-    const result = await this.#client.claimRun({
-      context_key: this.#contextKey,
-      epoch: this.#epoch,
-      claim_id: runtimeClaimId(),
-    });
+    let result: Awaited<ReturnType<TeamHubRuntimeStateClient["claimRun"]>>;
+    try {
+      result = await this.#client.claimRun({
+        context_key: this.#contextKey,
+        epoch: this.#epoch,
+        claim_id: runtimeClaimId(),
+        ...(this.#resetGeneration === undefined
+          ? {}
+          : { expected_reset_generation: this.#resetGeneration }),
+      });
+    } catch (error) {
+      if (
+        this.#resetGeneration !== undefined &&
+        isRuntimeStateConflict(error)
+      ) {
+        await this.#onClaimConflict?.();
+      }
+      throw error;
+    }
     if (!result.claimed || !result.run) {
       await this.#refreshWorkState();
       return null;

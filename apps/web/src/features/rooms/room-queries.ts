@@ -2,6 +2,7 @@ import { artifactPreviewCache } from "./files/artifact-preview-cache";
 import {
   type InfiniteData,
   infiniteQueryOptions,
+  type QueryClient,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -384,6 +385,37 @@ export function roomMembersQueryOptions(
 
 export function roomMessagesQueryKey(tenantId: string, roomId: string) {
   return [...teamHubQueryRoot, tenantId, "room", roomId, "messages"] as const;
+}
+
+export function resetRoomHistoryQueries(
+  queryClient: QueryClient,
+  tenantId: string,
+  roomId: string,
+) {
+  const messagesQueryKey = roomMessagesQueryKey(tenantId, roomId);
+  // Resetting first cancels pre-clear fetches and clears the data held by
+  // mounted observers; removing alone leaves those observers on stale state.
+  void queryClient.resetQueries({ queryKey: messagesQueryKey });
+  // Give realtime Messages an empty page to append to while the authoritative
+  // post-clear snapshot is being fetched again.
+  queryClient.setQueryData(messagesQueryKey, {
+    pageParams: [undefined],
+    pages: [{ items: [], page: { has_more: false } }],
+  });
+  queryClient.removeQueries({ queryKey: messagesQueryKey, type: "inactive" });
+
+  const historyQueryKeys = [
+    roomRunStatusesQueryKey(tenantId, roomId),
+    tenantRoomActivityQueryKey(tenantId),
+    [...teamHubQueryRoot, tenantId, "message-search"],
+  ] as const;
+  for (const queryKey of historyQueryKeys) {
+    void queryClient.resetQueries({ queryKey });
+    queryClient.removeQueries({ queryKey, type: "inactive" });
+  }
+  void queryClient.invalidateQueries({
+    queryKey: tenantRoomsQueryKey(tenantId),
+  });
 }
 
 export function roomMessageQueryKey(

@@ -433,6 +433,23 @@ func resolveTarget(
 		if !agentauth.AllowsRoomTarget(identity, row.ParentRoomID) {
 			return resolvedTarget{}, ErrForbidden
 		}
+		if _, err := queries.LockActiveRoomForMutation(ctx, row.ParentRoomID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return resolvedTarget{}, ErrInboxUnavailable
+			}
+			return resolvedTarget{}, err
+		}
+		// A history clear may have committed while this writer waited for the
+		// parent Room fence; never send into a Thread it has already cleared.
+		row, err = queries.GetAgentSendMessageThreadRoom(ctx, store.GetAgentSendMessageThreadRoomParams{
+			ThreadID: target.id, TenantID: identity.TenantID, AgentActorID: identity.AgentActorID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return resolvedTarget{}, ErrInboxUnavailable
+		}
+		if err != nil {
+			return resolvedTarget{}, err
+		}
 		return resolvedTarget{
 			inboxID: target.raw, roomID: row.RoomID, tenantID: row.TenantID,
 			collaborationRoomID: row.ParentRoomID,

@@ -186,6 +186,18 @@ func SaveReply(ctx context.Context, pool *pgxpool.Pool, sessionID, eventID, turn
 	if err != nil {
 		return ReplyResult{}, err
 	}
+	// The final spoken reply shares the history-clear fence. Re-read the session
+	// after waiting so a clear that won the race rejects this late reply.
+	if _, err := queries.LockActiveRoomForMutation(ctx, session.RoomID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ReplyResult{}, ErrNotFound
+		}
+		return ReplyResult{}, err
+	}
+	session, err = ReplySession(ctx, queries, sessionID)
+	if err != nil {
+		return ReplyResult{}, err
+	}
 	if _, err := queries.LockVoiceLiveTurn(ctx, store.LockVoiceLiveTurnParams{VoiceSessionID: session.ID, TurnID: turnID}); errors.Is(err, pgx.ErrNoRows) {
 		return ReplyResult{}, ErrTurnPending
 	} else if err != nil {

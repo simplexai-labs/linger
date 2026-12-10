@@ -29,6 +29,17 @@ func (s *Service) SendAgentEmoji(ctx context.Context, authorizer agentauth.Autho
 	if err != nil {
 		return "", err
 	}
+	// Recheck under the shared Room mutation fence so a concurrent history clear
+	// cannot commit between authority and the Reaction event.
+	if _, err := queries.LockActiveRoomForMutation(ctx, authority.MembershipRoomID); err != nil {
+		return "", err
+	}
+	authority, err = queries.GetAgentMessageReactionAuthority(ctx, store.GetAgentMessageReactionAuthorityParams{
+		AgentActorID: authorization.AgentActorID, MessageID: messageID, TenantID: authorization.TenantID,
+	})
+	if err != nil {
+		return "", err
+	}
 	if !agentauth.AllowsRoomTarget(authorization, authority.MembershipRoomID) {
 		return "", agentauth.ErrForbidden
 	}

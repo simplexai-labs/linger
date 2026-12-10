@@ -7,9 +7,12 @@ SELECT message.id AS context_message_id,message.body,message.segments,message.cr
 FROM messages message
 JOIN actors author
   ON author.id=message.author_actor_id AND author.tenant_id=message.tenant_id
+JOIN rooms room
+  ON room.id=message.room_id AND room.tenant_id=message.tenant_id
 WHERE message.room_id=sqlc.arg(room_id)::text
   AND message.id=ANY(sqlc.arg(context_message_ids)::text[])
   AND message.message_kind<>'room_notice'
+  AND message.room_seq>room.history_cleared_through_room_seq
 ORDER BY array_position(sqlc.arg(context_message_ids)::text[],message.id);
 
 -- name: ListMessageContextsForMessages :many
@@ -28,5 +31,8 @@ JOIN messages source
  AND source.room_id=message.room_id
 JOIN actors author
   ON author.id=source.author_actor_id AND author.tenant_id=source.tenant_id
+JOIN rooms room
+  ON room.id=message.room_id AND room.tenant_id=message.tenant_id
 WHERE message.id=ANY(sqlc.arg(message_ids)::text[])
+  AND source.room_seq>room.history_cleared_through_room_seq
 ORDER BY array_position(sqlc.arg(message_ids)::text[],message.id),context.ordinality;

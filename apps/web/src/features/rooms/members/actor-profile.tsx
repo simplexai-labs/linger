@@ -1,6 +1,7 @@
 import { dateTimeFormat } from "@/lib/date-format";
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -11,6 +12,7 @@ import {
   Cancel01Icon,
   CpuIcon,
   Delete02Icon,
+  Eraser01Icon,
   ServerStack01Icon,
 } from "@hugeicons/core-free-icons";
 import {
@@ -37,8 +39,11 @@ import type {
 import { formatLocale, translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
+import { useRoomOutletContext } from "../room-connectivity";
 import { invalidateAgentProfileQueries } from "../room-nav-actions";
 import {
+  roomMembersQueryOptions,
+  roomQueryOptions,
   teamHubIdentityQueryOptions,
   tenantAgentAvailabilityQueryOptions,
   tenantAgentsQueryOptions,
@@ -53,6 +58,7 @@ const EditAgentProfileDialog = lazy(async () => ({
   default: (await import("./edit-agent-profile-dialog")).EditAgentProfileDialog,
 }));
 import { roomDialogMessages } from "../room-dialogs.messages";
+import { RoomHistoryClearDialog } from "../room-history-clear-dialog";
 import { sidePanelMessages } from "../task-sidebar/side-panel.messages";
 import { agentInfoMessages } from "./agent-info.messages";
 import { PanelFooterAction, PanelFooterActions } from "./panel-footer-actions";
@@ -251,7 +257,9 @@ export function AgentProfileContent({
 }: AgentProfileContentProps) {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
+  const { onHistoryCleared } = useRoomOutletContext();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [historyClearOpen, setHistoryClearOpen] = useState(false);
   const [runtimeDialogOpen, setRuntimeDialogOpen] = useState<
     false | AgentRuntimeField
   >(false);
@@ -260,9 +268,26 @@ export function AgentProfileContent({
   >(false);
   const { identity, tenantAgents, tenantAgentAvailability } =
     useAgentProfileData(client, tenantId);
+  const { data: currentRoom } = useQuery({
+    ...roomQueryOptions(client, tenantId, roomId ?? ""),
+    enabled: Boolean(roomId),
+  });
+  const { data: currentMembers } = useQuery({
+    ...roomMembersQueryOptions(client, tenantId, roomId ?? ""),
+    enabled: Boolean(roomId),
+  });
   const currentActorId = identity.actors.find(
     (candidate) => candidate.tenant_id === tenantId,
   )?.id;
+  const canClearHistory = Boolean(
+    roomId &&
+    currentRoom?.kind === "direct" &&
+    currentRoom.direct_peer?.id === actor.id &&
+    currentRoom.direct_peer_active !== false &&
+    currentMembers?.items.some(
+      (member) => member.actor.id === currentActorId && member.role === "owner",
+    ),
+  );
   const agentRegistration = tenantAgents.items.find(
     (registration) => registration.actor.id === actor.id,
   );
@@ -315,64 +340,76 @@ export function AgentProfileContent({
   );
 
   return (
-    <AgentInfoContent
-      canEditIdentity={canEditAvatar}
-      canEditName={canEditName && !agentBusy}
-      nameBusy={updateAgent.isPending}
-      nameError={updateAgent.error?.message}
-      onSaveName={(name) => updateAgent.mutateAsync({ name })}
-      key={actor.id}
-      onEditIdentity={editProfile}
-      roomId={roomId}
-      tenantId={tenantId}
-      actor={actor}
-      availability={agentAvailability}
-      runtimeDetails={
-        <PanelAgentRuntimeDetails
-          localRuntime={agentSnapshot?.local_runtime_status}
-          placement={agentRegistration?.runtime.placement}
-          modelLabel={resolvedModelLabel}
-          reasoning={agentRegistration?.runtime.reasoning_effort}
-          canEdit={canEditRuntime}
-          busy={agentBusy}
-          onEdit={editRuntime}
-        />
-      }
-      details={
-        <PanelAgentInfoDetails
-          canEdit={canEditAgent}
-          instructions={agentRegistration?.instructions ?? ""}
-          onEditInstructions={editInstructions}
-        />
-      }
-      detailsActions={
-        canDeleteAgent ? (
-          <PanelAgentInfoActions
-            canDelete={canDeleteAgent}
-            onDelete={() => setDeleteDialogOpen(true)}
+    <>
+      <AgentInfoContent
+        canEditIdentity={canEditAvatar}
+        canEditName={canEditName && !agentBusy}
+        nameBusy={updateAgent.isPending}
+        nameError={updateAgent.error?.message}
+        onSaveName={(name) => updateAgent.mutateAsync({ name })}
+        key={actor.id}
+        onEditIdentity={editProfile}
+        roomId={roomId}
+        tenantId={tenantId}
+        actor={actor}
+        availability={agentAvailability}
+        runtimeDetails={
+          <PanelAgentRuntimeDetails
+            localRuntime={agentSnapshot?.local_runtime_status}
+            placement={agentRegistration?.runtime.placement}
+            modelLabel={resolvedModelLabel}
+            reasoning={agentRegistration?.runtime.reasoning_effort}
+            canEdit={canEditRuntime}
+            busy={agentBusy}
+            onEdit={editRuntime}
           />
-        ) : undefined
-      }
-      dialogs={
-        <AgentProfileDialogGroup
-          actor={actor}
-          agentAvailability={agentAvailability}
-          client={client}
-          agentRegistration={agentRegistration}
-          canEditAgent={canEditAgent}
-          canEditAvatar={canEditAvatar}
-          deleteAgent={deleteAgent}
-          deleteOpen={deleteDialogOpen}
-          profileOpen={profileDialogOpen}
-          runtimeOpen={runtimeDialogOpen}
-          setDeleteOpen={setDeleteDialogOpen}
-          setProfileOpen={setProfileDialogOpen}
-          setRuntimeOpen={setRuntimeDialogOpen}
+        }
+        details={
+          <PanelAgentInfoDetails
+            canEdit={canEditAgent}
+            instructions={agentRegistration?.instructions ?? ""}
+            onEditInstructions={editInstructions}
+          />
+        }
+        detailsActions={
+          canClearHistory || canDeleteAgent ? (
+            <PanelAgentInfoActions
+              canClear={canClearHistory}
+              canDelete={canDeleteAgent}
+              onClear={() => setHistoryClearOpen(true)}
+              onDelete={() => setDeleteDialogOpen(true)}
+            />
+          ) : undefined
+        }
+        dialogs={
+          <AgentProfileDialogGroup
+            actor={actor}
+            agentAvailability={agentAvailability}
+            client={client}
+            agentRegistration={agentRegistration}
+            canEditAgent={canEditAgent}
+            canEditAvatar={canEditAvatar}
+            deleteAgent={deleteAgent}
+            deleteOpen={deleteDialogOpen}
+            profileOpen={profileDialogOpen}
+            runtimeOpen={runtimeDialogOpen}
+            setDeleteOpen={setDeleteDialogOpen}
+            setProfileOpen={setProfileDialogOpen}
+            setRuntimeOpen={setRuntimeDialogOpen}
+            tenantId={tenantId}
+            updateAgent={updateAgent}
+          />
+        }
+      />
+      {historyClearOpen && currentRoom && roomId ? (
+        <RoomHistoryClearDialog
+          onCleared={onHistoryCleared}
+          onClose={() => setHistoryClearOpen(false)}
+          room={currentRoom}
           tenantId={tenantId}
-          updateAgent={updateAgent}
         />
-      }
-    />
+      ) : null}
+    </>
   );
 }
 
@@ -784,20 +821,32 @@ function PanelAgentInfoDetails({
 }
 
 function PanelAgentInfoActions({
+  canClear,
   canDelete,
+  onClear,
   onDelete,
 }: {
+  canClear: boolean;
   canDelete: boolean;
+  onClear: () => void;
   onDelete: () => void;
 }) {
   const t = useT();
-  if (!canDelete) return null;
+  if (!canClear && !canDelete) return null;
   return (
     <PanelFooterActions label={t(agentInfoMessages.agentActions)}>
-      <PanelFooterAction danger data-voice-risk="never" onClick={onDelete}>
-        <Icon icon={Delete02Icon} size={14} />
-        {t(roomDialogMessages.removeAgent)}
-      </PanelFooterAction>
+      {canClear ? (
+        <PanelFooterAction danger data-voice-risk="never" onClick={onClear}>
+          <Icon icon={Eraser01Icon} size={14} />
+          {t(roomDialogMessages.clearHistory)}
+        </PanelFooterAction>
+      ) : null}
+      {canDelete ? (
+        <PanelFooterAction danger data-voice-risk="never" onClick={onDelete}>
+          <Icon icon={Delete02Icon} size={14} />
+          {t(roomDialogMessages.removeAgent)}
+        </PanelFooterAction>
+      ) : null}
     </PanelFooterActions>
   );
 }

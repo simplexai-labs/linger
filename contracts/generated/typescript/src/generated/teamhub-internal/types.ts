@@ -2300,6 +2300,11 @@ export interface components {
       terminated_at?: string;
       /** @description The Room membership a Room-bound Meta Context is bound to. A new membership rebinds the Context; the Agent Service restarts what it prepared under the previous one. */
       membership_epoch_id?: string;
+      /**
+       * Format: int64
+       * @description Durable history-reset epoch. A change forces the Agent Service to unbind and rebuild the resident Runtime even when the Room membership itself is unchanged.
+       */
+      reset_generation?: number;
       shared_task_scope?: components["schemas"]["AgentRuntimeSharedTaskScope"];
       compaction_state?: components["schemas"]["AgentRuntimeCompactionState"];
     };
@@ -2439,6 +2444,8 @@ export interface components {
       epoch: components["schemas"]["AgentServiceEpoch"];
       /** @description Names this claim; a claim repeated after a lost response receives the same Run. */
       claim_id: string;
+      /** @description Optional history-clear fence. When present, TeamHub claims the Run only if the Context reset generation still matches the Runtime that prepared it; omission preserves compatibility with older Runtimes. */
+      expected_reset_generation?: number;
     };
     StoredAgentRuntimeInput: {
       input_id: string;

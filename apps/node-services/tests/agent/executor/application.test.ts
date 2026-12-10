@@ -2,8 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import {
   allowsPresencePreparation,
   createSessionRevisionTracker,
+  redeliverQueuedWakeAfterResetConflict,
   supportsRoomContextPreparation,
 } from "../../../src/agent/executor/application.js";
+import {
+  encodeExecutionContextRef,
+  type ExecutionContextRecord,
+  type ExecutionContextRef,
+} from "../../../src/agent/executor/context-ref.js";
 import type { LocalRuntimeSettings } from "../../../src/agent/runtime-settings.js";
 
 describe("Room preparation Runtime eligibility", () => {
@@ -120,5 +126,69 @@ describe("Room preparation Runtime eligibility", () => {
     third.update("3");
     tracker.clear();
     expect(tracker.read(meta)).toBeUndefined();
+  });
+});
+
+describe("reset-conflict wake redelivery", () => {
+  const ref: ExecutionContextRef = {
+    kind: "meta",
+    agentId: "agent-1",
+    roomId: "room-1",
+  };
+
+  it("redelivers queued input when the refreshed Context reset generation changed", async () => {
+    const refreshed: ExecutionContextRecord = {
+      ref,
+      resetGeneration: 2,
+      targetResidency: "suspended",
+    };
+    const get = vi.fn(async () => refreshed);
+    const wake = vi.fn();
+
+    await redeliverQueuedWakeAfterResetConflict(
+      { ref, resetGeneration: 1 },
+      { get },
+      { wake },
+    );
+
+    expect(get).toHaveBeenCalledWith(ref);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(
+      encodeExecutionContextRef(ref),
+      "queued",
+    );
+  });
+
+  it("does not redeliver when the reset generation still matches", async () => {
+    const refreshed: ExecutionContextRecord = {
+      ref,
+      resetGeneration: 1,
+      targetResidency: "active",
+    };
+    const wake = vi.fn();
+
+    await redeliverQueuedWakeAfterResetConflict(
+      { ref, resetGeneration: 1 },
+      { get: async () => refreshed },
+      { wake },
+    );
+
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("does not redeliver for older TeamHub records without a reset fence", async () => {
+    const refreshed: ExecutionContextRecord = {
+      ref,
+      resetGeneration: 2,
+      targetResidency: "suspended",
+    };
+    const wake = vi.fn();
+
+    await redeliverQueuedWakeAfterResetConflict(
+      { ref },
+      { get: async () => refreshed },
+      { wake },
+    );
+
+    expect(wake).not.toHaveBeenCalled();
   });
 });

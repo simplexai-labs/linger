@@ -1993,6 +1993,7 @@ export class ExecutorRegistry<
   async #isSuperseded(
     context: ContextExecutor<TRuntimeSettings>,
   ): Promise<boolean> {
+    if (this.#unboundContextKeys.has(context.key)) return true;
     // TeamHub commits an Agent update or move in its registration row, and
     // the registration change already refreshed the cached Ghost. A Runtime
     // created before a Runtime or placement change would run the queued

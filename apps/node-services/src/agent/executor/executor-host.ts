@@ -80,7 +80,7 @@ export interface ExecutorHost<TExecutor, TRuntimeSettings> {
   retryActivationLater(executor: TExecutor, error: unknown): Promise<void>;
   /** Whether a suspended Context may be activated now for maintenance. */
   canRunMaintenance(runtime: Readonly<TRuntimeSettings>): boolean;
-  /** The Agent's Runtime or placement changed after this executor was created. */
+  /** The Agent's Runtime or placement changed, or this executor was unbound. */
   isSuperseded(executor: TExecutor): Promise<boolean>;
   /**
    * Queued input that the executor cannot take up directly: activation and

@@ -8,9 +8,11 @@ import {
 } from "./room-connectivity";
 
 const chrome: RoomOutletContext = {
+  clearedThroughRoomSeq: 0,
   focusPanelMessageId: null,
   lastAppliedRoomSeq: 0,
   messagePresentations: {},
+  onHistoryCleared: vi.fn(),
   openPanelTab: vi.fn(),
   openProfile: () => undefined,
   recordMessagePresentation: () => undefined,
@@ -18,20 +20,25 @@ const chrome: RoomOutletContext = {
 };
 
 function Probe() {
-  const { openPanelTab } = useRoomOutletContext();
+  const { onHistoryCleared, openPanelTab } = useRoomOutletContext();
   return (
-    <button
-      onClick={() =>
-        openPanelTab({
-          documentId: "document-1",
-          kind: "file",
-          title: "thread-proof.txt",
-        })
-      }
-      type="button"
-    >
-      Open file
-    </button>
+    <>
+      <button onClick={() => onHistoryCleared?.(9)} type="button">
+        History cleared
+      </button>
+      <button
+        onClick={() =>
+          openPanelTab({
+            documentId: "document-1",
+            kind: "file",
+            title: "thread-proof.txt",
+          })
+        }
+        type="button"
+      >
+        Open file
+      </button>
+    </>
   );
 }
 
@@ -48,5 +55,15 @@ describe("Room chrome context", () => {
       kind: "file",
       title: "thread-proof.txt",
     });
+  });
+
+  it("advances the Room cursor when Agent Info clears history", () => {
+    render(
+      <RoomChromeProvider value={chrome}>
+        <Probe />
+      </RoomChromeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "History cleared" }));
+    expect(chrome.onHistoryCleared).toHaveBeenCalledWith(9);
   });
 });

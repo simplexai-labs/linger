@@ -7,6 +7,7 @@ components:
         - room.updated
         - room.participation.changed
         - room.deleted
+        - room.history.cleared
         - room.history.compacted
         - message.created
         - message.hidden
@@ -56,6 +57,16 @@ components:
           $ref: "./common.yaml#/components/schemas/Id"
         deleted_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
+    RoomHistoryClearedPayload:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          const: room.history.cleared
+      description: >-
+        Barrier event whose room_seq is the cutoff before which Messages and activity
+        are no longer visible in this Room.
     RoomHistoryCompactedPayload:
       type: object
       additionalProperties: false
@@ -243,6 +254,7 @@ components:
         - $ref: "#/components/schemas/RoomParticipationChangedPayload"
         - $ref: "#/components/schemas/RoomSnapshotPayload"
         - $ref: "#/components/schemas/RoomDeletedPayload"
+        - $ref: "#/components/schemas/RoomHistoryClearedPayload"
         - $ref: "#/components/schemas/RoomHistoryCompactedPayload"
         - $ref: "#/components/schemas/MessageSnapshotPayload"
         - $ref: "#/components/schemas/MessageHiddenPayload"

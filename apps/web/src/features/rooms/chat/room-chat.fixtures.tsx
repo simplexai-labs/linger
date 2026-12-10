@@ -87,6 +87,7 @@ export function repliedRunScenario() {
 export const openPanelTab = vi.fn<RoomOutletContext["openPanelTab"]>();
 
 const testRoomChrome: RoomOutletContext = {
+  clearedThroughRoomSeq: 0,
   focusPanelMessageId: null,
   lastAppliedRoomSeq: 0,
   messagePresentations: {},

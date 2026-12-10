@@ -1436,6 +1436,100 @@ describe("TeamHub Context Runtime state", () => {
     await state.close();
   });
 
+  it.each([0, 2])(
+    "sends the bound reset generation %i on Run claims",
+    async (resetGeneration) => {
+      const claimRun = vi
+        .fn<TeamHubRuntimeStateClient["claimRun"]>()
+        .mockResolvedValue({ claimed: false });
+      const client = createTeamHubRuntimeStateClientFake({
+        getContext: async () => context("active"),
+        getWorkState: async () => ({
+          has_pending_work: false,
+          has_queued_runs: false,
+        }),
+        getSession: async () => ({ available: false }),
+        claimRun,
+      });
+      const state = await createTeamHubContextRuntimeState({
+        client,
+        ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+        configurationRevision: "1",
+        resetGeneration,
+        providerKind: "codex",
+      });
+
+      await expect(state.claimLocalRun()).resolves.toBeNull();
+      expect(claimRun).toHaveBeenCalledWith(
+        expect.objectContaining({ expected_reset_generation: resetGeneration }),
+      );
+      await state.close();
+    },
+  );
+
+  it("omits the reset generation fence for older TeamHub records", async () => {
+    const claimRun = vi
+      .fn<TeamHubRuntimeStateClient["claimRun"]>()
+      .mockResolvedValue({ claimed: false });
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: false,
+        has_queued_runs: false,
+      }),
+      getSession: async () => ({ available: false }),
+      claimRun,
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      providerKind: "codex",
+    });
+
+    await expect(state.claimLocalRun()).resolves.toBeNull();
+    expect(claimRun.mock.calls[0]![0]).not.toHaveProperty(
+      "expected_reset_generation",
+    );
+    await state.close();
+  });
+
+  it("refreshes without advancing its revision when a reset-fenced claim conflicts", async () => {
+    const committed = vi.fn();
+    const trackOwnRevisionAdvance = vi.fn(() => committed);
+    const onClaimConflict = vi.fn(async () => undefined);
+    const conflict = new TeamHubRuntimeStateError(
+      409,
+      "history reset generation changed",
+      "AGENT_RUNTIME_CONFLICT",
+    );
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: false,
+        has_queued_runs: false,
+      }),
+      getSession: async () => ({ available: false }),
+      claimRun: async () => {
+        throw conflict;
+      },
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      resetGeneration: 0,
+      providerKind: "codex",
+      trackOwnRevisionAdvance,
+      onClaimConflict,
+    });
+
+    await expect(state.claimLocalRun()).rejects.toBe(conflict);
+    expect(onClaimConflict).toHaveBeenCalledOnce();
+    expect(committed).not.toHaveBeenCalled();
+    await state.close();
+  });
+
   it("requeues a claimed Local Run under its epoch", async () => {
     const requeueRun = vi.fn().mockResolvedValue({ success: true });
     const client = createTeamHubRuntimeStateClientFake({

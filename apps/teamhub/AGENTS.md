@@ -22,6 +22,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+- Direct Room history clearing is owner-only through
+  `POST /v0/rooms/{roomId}/history-clear` with a required `Idempotency-Key`.
+  `rooms.history_cleared_through_room_seq` is the server-authoritative cutoff;
+  the `room.history.cleared` event at that sequence is the realtime and audit
+  barrier. Every product read filters older Messages and activity while still
+  returning the latest barrier. The operation resets only the Direct Room
+  Agent meta Context and preserves the Agent, Room ID, memberships, files,
+  Documents, and shared Rooms. Active Runs, open card decisions, or active
+  Voice Live sessions return `409 ROOM_HISTORY_CLEAR_BUSY`; the cutoff is a soft
+  visibility boundary, not a physical purge. Child Thread Rooms receive the same
+  cutoff so pre-clear Thread history cannot reappear.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio.
   TeamHub verifies connection status independently under the signed-in Account.

@@ -27,6 +27,7 @@ import {
   roomMessageQueryKey,
   roomMessagesQueryKey,
   roomQueryKey,
+  resetRoomHistoryQueries,
   roomRoutinesQueryKey,
   roomTeamMdQueryKey,
   tenantActorsQueryKey,
@@ -67,12 +68,25 @@ export function createRoomProjection({
   let lastAppliedRoomSeq = initialRoomSeq;
 
   return {
+    advanceTo(roomSeq: number) {
+      if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) {
+        throw new TypeError(
+          "Initial Room Event sequence must be a non-negative integer.",
+        );
+      }
+      if (roomSeq > lastAppliedRoomSeq) {
+        lastAppliedRoomSeq = roomSeq;
+      }
+    },
     async applyEvent(event: TeamHubRoomEvent) {
       if (event.room_seq <= lastAppliedRoomSeq) {
         return;
       }
 
-      if (event.room_seq !== lastAppliedRoomSeq + 1) {
+      if (
+        event.room_seq !== lastAppliedRoomSeq + 1 &&
+        event.event_type !== "room.history.cleared"
+      ) {
         throw new Error(
           `Room Event sequence gap: expected ${lastAppliedRoomSeq + 1}, received ${event.room_seq}.`,
         );
@@ -293,6 +307,10 @@ async function projectEvent(
       return;
     // The Run status transport follows agent_run.status_changed itself.
     case "agent_run.status_changed":
+      return;
+    case "room.history.cleared":
+      resetRoomHistoryQueries(queryClient, tenantId, roomId);
+      return;
     case "room.history.compacted":
     case "message.hidden":
       return;

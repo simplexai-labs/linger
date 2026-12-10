@@ -92,6 +92,7 @@ import type {
 export type ContextRuntimeStateFactory<TRuntimeSettings> = (input: {
   readonly ref: ExecutionContextRef;
   readonly configurationRevision: string;
+  readonly resetGeneration?: number;
   readonly runtime: TRuntimeSettings;
 }) => Promise<ContextRuntimeStatePort>;
 
@@ -370,6 +371,9 @@ export class ContextExecutor<TRuntimeSettings> {
     this.#state = await this.#services.stateFactory({
       ref: this.ref,
       configurationRevision: this.configurationRevision,
+      ...(this.record.resetGeneration === undefined
+        ? {}
+        : { resetGeneration: this.record.resetGeneration }),
       runtime: this.runtime,
     });
     // Logging must not add a remote authorization read.

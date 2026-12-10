@@ -57,6 +57,7 @@ SELECT voice.id,$1::text,$2::text,$3::text,
  $4::text,$5::text
 FROM voice_sessions voice
 WHERE voice.id=$6::text AND voice.purpose='chat_live'
+ AND voice.history_cleared_at IS NULL
  AND voice.status IN ('provisioning','connected','reconnecting')
  AND voice.live_lease_until>clock_timestamp()
 ON CONFLICT DO NOTHING
@@ -363,7 +364,8 @@ SELECT voice.id,voice.room_id,voice.created_by_actor_id,voice.live_agent_actor_i
 FROM agent_execution_contexts context JOIN voice_sessions voice
  ON voice.tenant_id=context.tenant_id AND voice.live_agent_actor_id=context.agent_actor_id
 WHERE context.context_key=$1::text AND context.context_kind='meta'
- AND voice.purpose='chat_live' AND (voice.status IN ('closing','closed') OR voice.live_lease_until<=now())
+  AND voice.history_cleared_at IS NULL
+  AND voice.purpose='chat_live' AND (voice.status IN ('closing','closed') OR voice.live_lease_until<=now())
  AND (voice.room_id=context.room_id OR EXISTS(SELECT 1 FROM voice_live_tasks task
   WHERE task.room_id=voice.room_id AND task.owner_actor_id=voice.created_by_actor_id AND task.home_room_id=context.room_id))
  AND EXISTS(SELECT 1 FROM active_room_members member WHERE member.room_id=voice.room_id AND member.actor_id=context.agent_actor_id)
@@ -467,13 +469,14 @@ func (q *Queries) GetVoiceLiveReplyAgent(ctx context.Context, arg GetVoiceLiveRe
 }
 
 const getVoiceLiveReplySessionContext = `-- name: GetVoiceLiveReplySessionContext :one
-SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at,actor.account_id
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at, voice.history_cleared_at,actor.account_id
 FROM voice_sessions voice
 JOIN actors actor
   ON actor.id=voice.created_by_actor_id AND actor.tenant_id=voice.tenant_id AND actor.kind='human'
 JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=$1::text AND voice.purpose='chat_live'
+  AND voice.history_cleared_at IS NULL
   AND (voice.status IN ('provisioning','connected','reconnecting','closing')
     OR (voice.status='closed' AND voice.closed_at > now() - interval '60 seconds'))
 `
@@ -505,6 +508,7 @@ type GetVoiceLiveReplySessionContextRow struct {
 	SpeechConfig               []byte             `json:"speech_config"`
 	Client                     string             `json:"client"`
 	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
+	HistoryClearedAt           pgtype.Timestamptz `json:"history_cleared_at"`
 	AccountID                  pgtype.Text        `json:"account_id"`
 }
 
@@ -540,6 +544,7 @@ func (q *Queries) GetVoiceLiveReplySessionContext(ctx context.Context, voiceSess
 		&i.SpeechConfig,
 		&i.Client,
 		&i.StatusChangedAt,
+		&i.HistoryClearedAt,
 		&i.AccountID,
 	)
 	return i, err
@@ -568,6 +573,7 @@ WHERE voice.id=$1::text
   AND voice.created_by_actor_id=$2::text
   AND voice.room_id=$3::text
   AND voice.purpose='chat_live'
+  AND voice.history_cleared_at IS NULL
   AND voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp()
 `
 
@@ -777,8 +783,11 @@ SELECT message.id,message.author_actor_id,author.display_name AS author,author.k
  coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(message.segments) segment
   JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=message.tenant_id
   WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
-FROM messages message JOIN actors author ON author.id=message.author_actor_id
+FROM messages message
+JOIN actors author ON author.id=message.author_actor_id
+JOIN rooms room ON room.id=message.room_id
 WHERE message.room_id=$1::text AND message.message_kind='conversation'
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
 ORDER BY message.created_at DESC,message.id DESC LIMIT 20
 `
 
@@ -980,6 +989,9 @@ JOIN documents document ON document.id=segment.value->>'document_id' AND documen
 LEFT JOIN document_texts search ON search.document_id=document.id AND search.status='ready'
 WHERE message.room_id=$1::text
   AND message.tenant_id=$2::text
+  AND message.room_seq>coalesce((
+    SELECT history_cleared_through_room_seq FROM rooms WHERE id=message.room_id
+  ),0)
   AND segment.value->>'type' IN ('document','file')
 ORDER BY document.id,message.created_at DESC
 LIMIT 50
@@ -1036,6 +1048,7 @@ JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context
 WHERE context.tenant_id=$1::text
   AND context.room_id=$2::text
   AND context.context_kind='meta'
+  AND run.history_cleared_at IS NULL
   AND (run.created_at >= $3::timestamptz OR run.status IN ('queued','running'))
 ORDER BY run.created_at DESC,run.run_id DESC
 LIMIT 50
@@ -1174,6 +1187,7 @@ LEFT JOIN rooms direct ON direct.id=access_room.id
 LEFT JOIN actors direct_peer ON direct_peer.id=direct.direct_agent_actor_id AND direct_peer.tenant_id=direct.tenant_id
 WHERE message.tenant_id=$2::text
   AND message.created_at >= $3::timestamptz
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
   AND message.message_kind='conversation'
   AND btrim(message.body)<>''
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=access_room.id AND work.link_type='work')
@@ -1359,6 +1373,14 @@ WHERE c.tenant_id=$2::text
   AND r.deleted_at IS NULL AND r.deletion_started_at IS NULL
   AND c.hidden_at IS NULL AND c.status='finalized'
   AND c.room_id=$3::text
+  AND c.created_at>=coalesce((
+    SELECT clear_event.occurred_at
+    FROM room_events clear_event
+    WHERE clear_event.room_id=r.id
+      AND clear_event.event_type='room.history.cleared'
+    ORDER BY clear_event.room_seq DESC
+    LIMIT 1
+  ),'-infinity'::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM room_member_states departed
     WHERE departed.room_id=member.room_id AND departed.actor_id=member.actor_id
       AND departed.participation_epoch_id=member.membership_epoch_id AND departed.left_at IS NOT NULL)
@@ -1459,6 +1481,7 @@ WITH page AS (
     AND ($3::text='' OR m.room_id=$3::text)
     AND m.message_kind='conversation'
     AND m.card_context_message_id IS NULL
+    AND m.room_seq>coalesce(r.history_cleared_through_room_seq,0)
     AND (departure.room_id IS NULL OR EXISTS (
       SELECT 1 FROM room_events saved
       WHERE saved.tenant_id=r.tenant_id AND saved.room_id=r.id AND saved.resource_id=m.id

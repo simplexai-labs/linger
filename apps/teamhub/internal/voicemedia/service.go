@@ -171,8 +171,14 @@ func (s *Service) CreateVoiceSession(ctx context.Context, input CreateVoiceSessi
 	insertSession := func() (store.VoiceSession, error) {
 		var created store.VoiceSession
 		txErr := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			queries := s.queries.WithTx(tx)
+			// History clear takes the same fence before locking Meta Contexts;
+			// the Live insert trigger locks those Contexts while inserting.
+			if err := queries.AcquireAdvisoryTransactionLock(ctx, "room-voice-session|"+input.RoomID); err != nil {
+				return err
+			}
 			var createErr error
-			created, createErr = s.queries.WithTx(tx).CreateVoiceSession(ctx, store.CreateVoiceSessionParams{
+			created, createErr = queries.CreateVoiceSession(ctx, store.CreateVoiceSessionParams{
 				ID: id, AccountID: input.AccountID, RoomID: input.RoomID,
 				ProviderRoomName: "voice-" + id, ParticipantIdentity: "publisher-" + id,
 				Purpose:       input.Purpose,

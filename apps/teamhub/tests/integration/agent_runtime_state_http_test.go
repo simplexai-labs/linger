@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/app"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 )
 
@@ -173,8 +174,17 @@ func TestAgentRuntimeStateHTTPContractAndRecoveryChain(t *testing.T) {
 		t.Fatalf("repeated trusted turn status=%d body=%s first=%s", status, replayBody, body)
 	}
 
+	if _, err := store.New(pool).ResetPerRoomMetaContextForHistoryClear(t.Context(), contextKey); err != nil {
+		t.Fatal(err)
+	}
 	status, body = agentRuntimeStateRequest(t, handler, http.MethodPost, "/v0/agent-runtime/runs/claim", teamHubInternalToken, map[string]any{
-		"context_key": contextKey, "epoch": epoch, "claim_id": "http-claim-local-run",
+		"context_key": contextKey, "epoch": epoch, "claim_id": "http-claim-stale-reset", "expected_reset_generation": 0,
+	})
+	if status != http.StatusConflict {
+		t.Fatalf("stale reset claim status=%d body=%s", status, body)
+	}
+	status, body = agentRuntimeStateRequest(t, handler, http.MethodPost, "/v0/agent-runtime/runs/claim", teamHubInternalToken, map[string]any{
+		"context_key": contextKey, "epoch": epoch, "claim_id": "http-claim-local-run", "expected_reset_generation": 1,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("claim Local Run status=%d body=%s", status, body)

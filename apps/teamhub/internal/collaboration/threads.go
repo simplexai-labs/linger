@@ -37,6 +37,12 @@ func (s *Service) CreateOrGetMessageThread(ctx context.Context, accountID, paren
 	if err != nil {
 		return httpapi.ThreadRoom{}, false, err
 	}
+	// Serialize Thread creation and opening with history clear and Room deletion.
+	// GetRoomForAccount has already taken the membership lock, preserving the
+	// room_members -> room-mutation order used by the clear path.
+	if _, err := queries.LockActiveRoomForMutation(ctx, parent.ID); err != nil {
+		return httpapi.ThreadRoom{}, false, err
+	}
 	if parent.ChannelKind.Valid {
 		return httpapi.ThreadRoom{}, false, ErrThreadChannelRoom
 	}

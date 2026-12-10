@@ -12,10 +12,13 @@ import (
 )
 
 const getMessageInRoom = `-- name: GetMessageInRoom :one
-SELECT id, tenant_id, room_id, author_actor_id, body, segments, message_kind,
-       created_at
-FROM messages
-WHERE id = $1::text AND room_id = $2::text
+SELECT message.id, message.tenant_id, message.room_id, message.author_actor_id,
+       message.body, message.segments, message.message_kind, message.created_at
+FROM messages message
+JOIN rooms room ON room.id=message.room_id
+WHERE message.id = $1::text
+  AND message.room_id = $2::text
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
 `
 
 type GetMessageInRoomParams struct {
@@ -58,7 +61,8 @@ SELECT id, tenant_id, name, description, created_by_actor_id,
        direct_human_actor_id, direct_agent_actor_id, parent_room_id, root_message_id,
        team_md_raw_markdown, team_md_collaborate_pattern, team_md_document,
        team_md_revision, team_md_updated_at, team_md_updated_by_actor_id,
-       channel_kind, channel_human_actor_id, channel_agent_actor_id
+       channel_kind, channel_human_actor_id, channel_agent_actor_id,
+       history_cleared_through_room_seq
 FROM rooms
 WHERE id = $1::text AND deleted_at IS NULL
 `
@@ -92,6 +96,7 @@ func (q *Queries) GetRoomByID(ctx context.Context, id string) (Room, error) {
 		&i.ChannelKind,
 		&i.ChannelHumanActorID,
 		&i.ChannelAgentActorID,
+		&i.HistoryClearedThroughRoomSeq,
 	)
 	return i, err
 }
@@ -102,6 +107,7 @@ FROM messages message
 JOIN rooms thread ON thread.id=message.room_id AND thread.parent_room_id IS NOT NULL
 WHERE message.room_id = $1::text
   AND message.message_kind='conversation'
+  AND message.room_seq>coalesce(thread.history_cleared_through_room_seq,0)
 `
 
 type GetThreadReplyStatsRow struct {
@@ -219,6 +225,7 @@ WITH latest AS (
     JOIN rooms thread ON thread.id=reply.room_id AND thread.parent_room_id IS NOT NULL
     WHERE reply.room_id = $1::text
       AND reply.message_kind='conversation'
+      AND reply.room_seq>coalesce(thread.history_cleared_through_room_seq,0)
     ORDER BY reply.author_actor_id, reply.created_at DESC, reply.id DESC
 )
 SELECT author.id, author.tenant_id, author.kind, author.display_name,
@@ -268,6 +275,7 @@ CROSS JOIN LATERAL (
         FROM messages reply
         WHERE reply.room_id = thread.id
           AND reply.message_kind = 'conversation'
+          AND reply.room_seq>coalesce(thread.history_cleared_through_room_seq,0)
         ORDER BY reply.author_actor_id, reply.created_at DESC, reply.id DESC
     ) latest
     ORDER BY latest.created_at DESC, latest.id DESC

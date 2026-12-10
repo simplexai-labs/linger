@@ -249,6 +249,25 @@ export const allowsPresencePreparation = (
   target.ref.kind === "meta" &&
   isLocalRuntimeExecutionReady(target.runtime, gateway);
 
+/** Redeliver the wake a stale Runtime consumed before its reset-fenced claim failed. */
+export const redeliverQueuedWakeAfterResetConflict = async (
+  target: {
+    readonly ref: Readonly<ExecutionContextRef>;
+    readonly resetGeneration?: number;
+  },
+  contextStore: Pick<ExecutionContextStore, "get">,
+  runWakes?: Pick<RunWakeDispatcher, "wake">,
+): Promise<void> => {
+  const refreshed = await contextStore.get(target.ref);
+  if (
+    refreshed &&
+    target.resetGeneration !== undefined &&
+    refreshed.resetGeneration !== target.resetGeneration
+  ) {
+    runWakes?.wake(encodeExecutionContextRef(target.ref), "queued");
+  }
+};
+
 export type AgentManagerApplicationStateBackend =
   | {
       readonly kind: "teamhub";
@@ -503,6 +522,7 @@ export const createAgentManagerApplication = (
             client: stateBackend.client,
             ref: input.ref,
             configurationRevision: input.configurationRevision,
+            resetGeneration: input.resetGeneration,
             providerKind: input.runtime.type,
             nativeProviderType: input.runtime.placement.runtimeType,
             // The acceptance already returned the state it committed.
@@ -510,6 +530,12 @@ export const createAgentManagerApplication = (
               runtimeStateContextStore!.observeCommittedState(input.ref, state),
             trackOwnRevisionAdvance: () =>
               runtimeStateContextStore!.trackOwnRevisionAdvance(input.ref),
+            onClaimConflict: () =>
+              redeliverQueuedWakeAfterResetConflict(
+                input,
+                runtimeStateContextStore!,
+                runWakes,
+              ),
             onSessionCleared: () =>
               runtimeStateContextStore!.observeCompactionState(
                 input.ref,

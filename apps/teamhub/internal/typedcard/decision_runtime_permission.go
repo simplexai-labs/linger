@@ -142,26 +142,39 @@ func (s *Service) ConsumeRuntimePermission(ctx context.Context, contextKey, dige
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	var decisionID, tenantID, agentID, messageID string
-	err = tx.QueryRow(ctx, `UPDATE decisions SET status='consumed', finished_at=clock_timestamp()
- WHERE id=(SELECT id FROM decisions
-   WHERE kind='runtime_permission' AND request->>'context_key'=$1 AND request->>'action_digest'=$2
-     AND status='approved' AND coalesce(answer->>'approval_scope','') IN ('','once') AND expires_at>clock_timestamp()
-   ORDER BY decided_at LIMIT 1 FOR UPDATE SKIP LOCKED)
- RETURNING id, tenant_id, requested_by_actor_id, message_id`, contextKey, digest).Scan(&decisionID, &tenantID, &agentID, &messageID)
+	queries := store.New(tx)
+	candidate, err := queries.LockRuntimePermissionForConsumption(ctx, store.LockRuntimePermissionForConsumptionParams{
+		ContextKey: contextKey, ActionDigest: digest,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, agentID, []string{messageID}); err != nil {
+	cardVisible, err := runtimePermissionCardVisible(ctx, tx, candidate.ID, candidate.RoomID, candidate.MessageID)
+	if err != nil {
 		return "", err
+	}
+	if candidate.CutoffRequired && !cardVisible {
+		return "", nil
+	}
+	consumed, err := queries.ConsumeRuntimePermissionDecision(ctx, candidate.ID)
+	if err != nil {
+		return "", err
+	}
+	if consumed == 0 {
+		return "", nil
+	}
+	if cardVisible {
+		if err := messagecreation.AdvanceCards(ctx, queries, candidate.TenantID, candidate.RequestedByActorID, []string{candidate.MessageID}); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
-	return decisionID, nil
+	return candidate.ID, nil
 }
 
 // ClaimRuntimeComputerTaskApproval binds an approved, unexpired task-scoped
@@ -178,58 +191,31 @@ func (s *Service) ClaimRuntimeComputerTaskApproval(ctx context.Context, contextK
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	queries := store.New(tx)
 	findClaimed := func() (string, error) {
-		var id string
-		err := tx.QueryRow(ctx, `SELECT d.id FROM decisions d
- WHERE d.kind='runtime_permission'
-   AND d.request->>'context_key'=$1
-   AND lower(d.view->'computer_app'->>'bundle_id')=lower($2)
-   AND d.status='consumed'
-   AND d.answer->>'approval_scope'='task'
-   AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
-   AND (
-     d.result->>'claimed_run_id'=$3
-     OR (coalesce(d.result->>'claimed_run_id','')='' AND d.request->'runtime'->>'execution_run_ref'=$3)
-   )
-   AND NOT EXISTS (
-     SELECT 1 FROM decisions newer
-     WHERE newer.kind='runtime_permission'
-       AND newer.request->>'context_key'=$1
-       AND lower(newer.view->'computer_app'->>'bundle_id')=lower($2)
-       AND newer.status='denied'
-       AND newer.decided_at > d.decided_at
-   )
- ORDER BY d.decided_at DESC LIMIT 1`, contextKey, bundleID, runID).Scan(&id)
-		return id, err
+		candidate, err := queries.FindClaimedRuntimeComputerTaskApproval(ctx, store.FindClaimedRuntimeComputerTaskApprovalParams{
+			ContextKey: contextKey, BundleID: bundleID, RunID: runID,
+		})
+		if err != nil {
+			return "", err
+		}
+		cardVisible, err := runtimePermissionCardVisible(ctx, tx, candidate.ID, candidate.RoomID, candidate.MessageID)
+		if err != nil {
+			return "", err
+		}
+		if candidate.CutoffRequired && !cardVisible {
+			return "", nil
+		}
+		return candidate.ID, nil
 	}
 	if decisionID, err := findClaimed(); err == nil {
 		return decisionID, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	var decisionID, tenantID, agentID, messageID string
-	err = tx.QueryRow(ctx, `UPDATE decisions
- SET status='consumed',
-     finished_at=clock_timestamp(),
-     result=coalesce(result, '{}'::jsonb) || jsonb_build_object('claimed_run_id', $3::text)
- WHERE id=(SELECT d.id FROM decisions d
-   WHERE d.kind='runtime_permission'
-     AND d.request->>'context_key'=$1
-     AND lower(d.view->'computer_app'->>'bundle_id')=lower($2)
-     AND d.status='approved'
-     AND d.answer->>'approval_scope'='task'
-     AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
-     AND NOT EXISTS (
-       SELECT 1 FROM decisions newer
-       WHERE newer.kind='runtime_permission'
-         AND newer.request->>'context_key'=$1
-         AND lower(newer.view->'computer_app'->>'bundle_id')=lower($2)
-         AND newer.status='denied'
-         AND newer.decided_at > d.decided_at
-     )
-   ORDER BY d.decided_at DESC LIMIT 1 FOR UPDATE)
-   AND status='approved'
- RETURNING id, tenant_id, requested_by_actor_id, message_id`, contextKey, bundleID, runID).Scan(&decisionID, &tenantID, &agentID, &messageID)
+	candidate, err := queries.LockRuntimeComputerTaskApproval(ctx, store.LockRuntimeComputerTaskApprovalParams{
+		ContextKey: contextKey, BundleID: bundleID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Another concurrent tool call in the same Run may have just claimed it.
 		if claimedID, findErr := findClaimed(); findErr == nil {
@@ -242,13 +228,66 @@ func (s *Service) ClaimRuntimeComputerTaskApproval(ctx context.Context, contextK
 	if err != nil {
 		return "", err
 	}
-	if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, agentID, []string{messageID}); err != nil {
+	cardVisible, err := runtimePermissionCardVisible(ctx, tx, candidate.ID, candidate.RoomID, candidate.MessageID)
+	if err != nil {
 		return "", err
+	}
+	if candidate.CutoffRequired && !cardVisible {
+		return "", nil
+	}
+	claimed, err := queries.ClaimRuntimeComputerTaskApprovalDecision(ctx, store.ClaimRuntimeComputerTaskApprovalDecisionParams{
+		DecisionID: candidate.ID, RunID: runID,
+	})
+	if err != nil {
+		return "", err
+	}
+	if claimed == 0 {
+		if claimedID, findErr := findClaimed(); findErr == nil {
+			return claimedID, nil
+		} else if !errors.Is(findErr, pgx.ErrNoRows) {
+			return "", findErr
+		}
+		return "", nil
+	}
+	if cardVisible {
+		if err := messagecreation.AdvanceCards(ctx, queries, candidate.TenantID, candidate.RequestedByActorID, []string{candidate.MessageID}); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
-	return decisionID, nil
+	return candidate.ID, nil
+}
+
+// runtimePermissionCardVisible serializes permission consumption with history
+// clear and reports whether the card can still be refreshed. AlterEgo approvals
+// may remain consumable after cutoff or deletion, but their cards must not emit
+// post-clear events.
+func runtimePermissionCardVisible(ctx context.Context, tx pgx.Tx, decisionID, roomID, messageID string) (bool, error) {
+	queries := store.New(tx)
+	collaborationRoomID, err := queries.GetDecisionCollaborationRoomID(ctx, decisionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	roomActive := true
+	if _, err := queries.LockActiveRoomForMutation(ctx, collaborationRoomID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			roomActive = false
+		} else {
+			return false, err
+		}
+	}
+	cardVisible := false
+	if _, err := queries.GetMessageInRoom(ctx, store.GetMessageInRoomParams{ID: messageID, RoomID: roomID}); err == nil {
+		cardVisible = true
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	return roomActive && cardVisible, nil
 }
 
 // runtimeBinding ties a card to the Runtime request that asked for it.

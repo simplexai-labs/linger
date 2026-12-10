@@ -43,6 +43,7 @@ import {
   tenantActorsQueryOptions,
 } from "./room-queries";
 import { RoomSurface } from "./room-surface";
+import { useRoomOutletContext } from "./room-connectivity";
 import {
   openPanelTab,
   setActivePanelTab,
@@ -52,6 +53,8 @@ import { panelTabKey } from "./task-sidebar/panel-tab-types";
 const realtimeFixture = vi.hoisted(
   (): {
     status: RoomRealtimeStatus;
+    onAppliedRoomSeq?: (roomSeq: number) => void;
+    onHistoryCleared?: (roomSeq: number) => void;
     onMessageCreated?: (message: TeamHubMessage) => void;
     onTeamMdPublished?: () => void;
   } => ({
@@ -61,15 +64,25 @@ const realtimeFixture = vi.hoisted(
 
 vi.mock("./chat/room-realtime-sync", () => ({
   RoomRealtimeSync: ({
+    onAppliedRoomSeq,
+    onHistoryCleared,
     onMessageCreated,
     onStatusChange,
     onTeamMdPublished,
   }: {
+    onAppliedRoomSeq?: (roomSeq: number) => void;
+    onHistoryCleared?: (roomSeq: number) => void;
     onMessageCreated?: (message: TeamHubMessage) => void;
     onStatusChange?: (status: RoomRealtimeStatus) => void;
     onTeamMdPublished?: () => void;
   }) => {
     useEffect(() => onStatusChange?.(realtimeFixture.status), [onStatusChange]);
+    useEffect(() => {
+      realtimeFixture.onAppliedRoomSeq = onAppliedRoomSeq;
+    }, [onAppliedRoomSeq]);
+    useEffect(() => {
+      realtimeFixture.onHistoryCleared = onHistoryCleared;
+    }, [onHistoryCleared]);
     useEffect(() => {
       realtimeFixture.onMessageCreated = onMessageCreated;
     }, [onMessageCreated]);
@@ -85,6 +98,8 @@ vi.mock("./chat/room-realtime-sync", () => ({
 describe("RoomSurface command availability", () => {
   beforeEach(() => {
     realtimeFixture.status = "connected";
+    realtimeFixture.onAppliedRoomSeq = undefined;
+    realtimeFixture.onHistoryCleared = undefined;
     realtimeFixture.onMessageCreated = undefined;
     realtimeFixture.onTeamMdPublished = undefined;
     const store = new Map<string, string>();
@@ -290,6 +305,38 @@ describe("RoomSurface command availability", () => {
     expect(
       screen.queryByRole("button", { name: "Delete Room" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers history clearing for an active Direct Room owner", async () => {
+    const runtime = surfaceRuntime();
+
+    await renderRoomSurface("room-dm-codex", "", runtime);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Clear chat history" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Clear this chat's history?",
+    });
+    expect(dialog).toHaveTextContent(
+      "The Agent, Room, and files will be kept.",
+    );
+  });
+
+  it("does not regress the applied Room cursor when a stale clear arrives", async () => {
+    const runtime = surfaceRuntime();
+    function CursorProbe() {
+      const { lastAppliedRoomSeq } = useRoomOutletContext();
+      return <div data-testid="room-cursor">{lastAppliedRoomSeq}</div>;
+    }
+
+    await renderRoomSurface("room-dm-codex", "", runtime, <CursorProbe />);
+
+    act(() => realtimeFixture.onAppliedRoomSeq?.(12));
+    expect(screen.getByTestId("room-cursor")).toHaveTextContent("12");
+
+    act(() => realtimeFixture.onHistoryCleared?.(9));
+    expect(screen.getByTestId("room-cursor")).toHaveTextContent("12");
   });
 
   it("removes the Sponsor's direct Room together with its Agent", async () => {

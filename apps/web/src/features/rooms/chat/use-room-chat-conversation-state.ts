@@ -59,6 +59,7 @@ interface RetainedClosedLiveSession {
  * delivery, the voice live draft and timeline scrolling.
  */
 export function useRoomChatConversationState({
+  clearedThroughRoomSeq,
   client,
   composerDocuments,
   composition,
@@ -122,6 +123,7 @@ export function useRoomChatConversationState({
       tenantId,
     );
   const interactions = useRoomMessageInteractions({
+    clearedThroughRoomSeq,
     currentActorId,
     mentionOptions,
     roomId,

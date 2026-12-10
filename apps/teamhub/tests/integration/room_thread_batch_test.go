@@ -32,25 +32,47 @@ func TestRoomThreadBatchReplyAuthors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	insert := func(roomID, id, author, kind string, createdAt time.Time) {
+	insert := func(roomID, id, author, kind string) time.Time {
 		t.Helper()
-		_, err := env.pool.Exec(ctx, `INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,created_at)
-			VALUES ($1,$2,$3,$4,'reply','[{"type":"text","content":"reply"}]',$5,$6)`, id, acmeTenant, roomID, author, kind, createdAt)
+		tx, err := env.pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer tx.Rollback(ctx)
+		queries := store.New(tx)
+		message, err := queries.CreateMessage(ctx, store.CreateMessageParams{
+			ID: id, TenantID: acmeTenant, RoomID: roomID, AuthorActorID: author,
+			Body: "reply", Segments: []byte(`[{"type":"text","content":"reply"}]`), MessageKind: kind,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sequence, err := queries.AllocateRoomSeq(ctx, roomID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = queries.CreateMessageCreatedRoomEvent(ctx, store.CreateMessageCreatedRoomEventParams{
+			EventID: "event_" + id, TenantID: acmeTenant, RoomID: roomID, RoomSeq: sequence,
+			ActorID: author, MessageID: id, Payload: []byte(`{}`), MentionedActorIds: []string{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return message.CreatedAt.Time
 	}
+	latestReplyAt := map[int]time.Time{}
 	for _, i := range []int{0, 1, 3} {
 		for author := 0; author < 4; author++ {
-			insert(threads[i], fmt.Sprintf("reply-%d-%d", i, author), fmt.Sprintf("actor_batch_%d", author), "conversation", at)
+			insert(threads[i], fmt.Sprintf("reply-%d-%d", i, author), fmt.Sprintf("actor_batch_%d", author), "conversation")
 		}
 		// A duplicate author must move to the front without occupying two slots.
-		insert(threads[i], fmt.Sprintf("reply-%d-z", i), "actor_batch_0", "conversation", at.Add(time.Second))
+		latestReplyAt[i] = insert(threads[i], fmt.Sprintf("reply-%d-z", i), "actor_batch_0", "conversation")
 		// Hidden Runtime messages must not affect the author list or latest reply time.
-		insert(threads[i], fmt.Sprintf("status-%d", i), "actor_batch_1", "agent_runtime", at.Add(time.Hour))
+		insert(threads[i], fmt.Sprintf("status-%d", i), "actor_batch_1", "agent_runtime")
 	}
-	insert(parentID, "parent-not-thread", "actor_batch_1", "conversation", at.Add(time.Hour))
+	insert(parentID, "parent-not-thread", "actor_batch_1", "conversation")
 	queries := store.New(env.pool)
 	rows, err := queries.ListLatestThreadReplyAuthorsBatch(ctx, append(append([]string{}, threads[:3]...), threads[0], parentID, "missing"))
 	if err != nil {
@@ -103,7 +125,7 @@ func TestRoomThreadBatchReplyAuthors(t *testing.T) {
 			}
 			continue
 		}
-		if summary.ReplyCount != 5 || summary.LatestReplyAt == nil || !summary.LatestReplyAt.Equal(at.Add(time.Second)) || summary.LatestReplyAuthors == nil || len(*summary.LatestReplyAuthors) != 3 {
+		if summary.ReplyCount != 5 || summary.LatestReplyAt == nil || !summary.LatestReplyAt.Equal(latestReplyAt[i]) || summary.LatestReplyAuthors == nil || len(*summary.LatestReplyAuthors) != 3 {
 			t.Fatalf("wrong summary: %+v", summary)
 		}
 		for j, want := range []string{"actor_batch_0", "actor_batch_3", "actor_batch_2"} {

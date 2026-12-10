@@ -25,6 +25,7 @@ WHERE voice.id=sqlc.arg(voice_session_id)::text
   AND voice.created_by_actor_id=sqlc.arg(actor_id)::text
   AND voice.room_id=sqlc.arg(room_id)::text
   AND voice.purpose='chat_live'
+  AND voice.history_cleared_at IS NULL
   AND voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp();
 
 -- name: CreateVoiceLiveTurn :execrows
@@ -68,6 +69,7 @@ SELECT voice.id,sqlc.arg(call_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(name)::
  sqlc.arg(arguments)::text,sqlc.arg(request_hash)::text
 FROM voice_sessions voice
 WHERE voice.id=sqlc.arg(voice_session_id)::text AND voice.purpose='chat_live'
+ AND voice.history_cleared_at IS NULL
  AND voice.status IN ('provisioning','connected','reconnecting')
  AND voice.live_lease_until>clock_timestamp()
 ON CONFLICT DO NOTHING;
@@ -113,6 +115,7 @@ JOIN actors actor
 JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=sqlc.arg(voice_session_id)::text AND voice.purpose='chat_live'
+  AND voice.history_cleared_at IS NULL
   AND (voice.status IN ('provisioning','connected','reconnecting','closing')
     OR (voice.status='closed' AND voice.closed_at > now() - interval '60 seconds'));
 
@@ -125,6 +128,7 @@ JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context
 WHERE context.tenant_id=sqlc.arg(tenant_id)::text
   AND context.room_id=sqlc.arg(room_id)::text
   AND context.context_kind='meta'
+  AND run.history_cleared_at IS NULL
   AND (run.created_at >= sqlc.arg(since)::timestamptz OR run.status IN ('queued','running'))
 ORDER BY run.created_at DESC,run.run_id DESC
 LIMIT 50;
@@ -168,6 +172,7 @@ LEFT JOIN rooms direct ON direct.id=access_room.id
 LEFT JOIN actors direct_peer ON direct_peer.id=direct.direct_agent_actor_id AND direct_peer.tenant_id=direct.tenant_id
 WHERE message.tenant_id=sqlc.arg(tenant_id)::text
   AND message.created_at >= sqlc.arg(since)::timestamptz
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
   AND message.message_kind='conversation'
   AND btrim(message.body)<>''
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=access_room.id AND work.link_type='work')
@@ -231,6 +236,9 @@ JOIN documents document ON document.id=segment.value->>'document_id' AND documen
 LEFT JOIN document_texts search ON search.document_id=document.id AND search.status='ready'
 WHERE message.room_id=sqlc.arg(room_id)::text
   AND message.tenant_id=sqlc.arg(tenant_id)::text
+  AND message.room_seq>coalesce((
+    SELECT history_cleared_through_room_seq FROM rooms WHERE id=message.room_id
+  ),0)
   AND segment.value->>'type' IN ('document','file')
 ORDER BY document.id,message.created_at DESC
 LIMIT 50;
@@ -305,6 +313,7 @@ WITH page AS (
     AND (sqlc.arg(room_id)::text='' OR m.room_id=sqlc.arg(room_id)::text)
     AND m.message_kind='conversation'
     AND m.card_context_message_id IS NULL
+    AND m.room_seq>coalesce(r.history_cleared_through_room_seq,0)
     AND (departure.room_id IS NULL OR EXISTS (
       SELECT 1 FROM room_events saved
       WHERE saved.tenant_id=r.tenant_id AND saved.room_id=r.id AND saved.resource_id=m.id
@@ -361,7 +370,8 @@ SELECT voice.id,voice.room_id,voice.created_by_actor_id,voice.live_agent_actor_i
 FROM agent_execution_contexts context JOIN voice_sessions voice
  ON voice.tenant_id=context.tenant_id AND voice.live_agent_actor_id=context.agent_actor_id
 WHERE context.context_key=sqlc.arg(context_key)::text AND context.context_kind='meta'
- AND voice.purpose='chat_live' AND (voice.status IN ('closing','closed') OR voice.live_lease_until<=now())
+  AND voice.history_cleared_at IS NULL
+  AND voice.purpose='chat_live' AND (voice.status IN ('closing','closed') OR voice.live_lease_until<=now())
  AND (voice.room_id=context.room_id OR EXISTS(SELECT 1 FROM voice_live_tasks task
   WHERE task.room_id=voice.room_id AND task.owner_actor_id=voice.created_by_actor_id AND task.home_room_id=context.room_id))
  AND EXISTS(SELECT 1 FROM active_room_members member WHERE member.room_id=voice.room_id AND member.actor_id=context.agent_actor_id)
@@ -419,8 +429,11 @@ SELECT message.id,message.author_actor_id,author.display_name AS author,author.k
  coalesce((SELECT capture.quick_notes FROM jsonb_array_elements(message.segments) segment
   JOIN capture_sessions capture ON capture.id=segment->>'capture_id' AND capture.tenant_id=message.tenant_id
   WHERE segment->>'type'='meeting_notes' AND capture.quick_notes_state='ready' LIMIT 1),'null'::jsonb)::jsonb AS meeting_summary
-FROM messages message JOIN actors author ON author.id=message.author_actor_id
+FROM messages message
+JOIN actors author ON author.id=message.author_actor_id
+JOIN rooms room ON room.id=message.room_id
 WHERE message.room_id=sqlc.arg(room_id)::text AND message.message_kind='conversation'
+  AND message.room_seq>coalesce(room.history_cleared_through_room_seq,0)
 ORDER BY message.created_at DESC,message.id DESC LIMIT 20;
 
 -- name: ListVoiceLiveHandoverTasks :many
@@ -547,6 +560,14 @@ WHERE c.tenant_id=sqlc.arg(tenant_id)::text
   AND r.deleted_at IS NULL AND r.deletion_started_at IS NULL
   AND c.hidden_at IS NULL AND c.status='finalized'
   AND c.room_id=sqlc.arg(room_id)::text
+  AND c.created_at>=coalesce((
+    SELECT clear_event.occurred_at
+    FROM room_events clear_event
+    WHERE clear_event.room_id=r.id
+      AND clear_event.event_type='room.history.cleared'
+    ORDER BY clear_event.room_seq DESC
+    LIMIT 1
+  ),'-infinity'::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM room_member_states departed
     WHERE departed.room_id=member.room_id AND departed.actor_id=member.actor_id
       AND departed.participation_epoch_id=member.membership_epoch_id AND departed.left_at IS NOT NULL)

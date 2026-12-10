@@ -642,7 +642,9 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     const rebound =
       wasHeld &&
       remembered !== undefined &&
-      remembered.membership_epoch_id !== mergedContext.membership_epoch_id;
+      (remembered.membership_epoch_id !== mergedContext.membership_epoch_id ||
+        (remembered.reset_generation ?? 0) !==
+          (mergedContext.reset_generation ?? 0));
     this.#records.set(key, record);
     this.#contexts.set(key, mergedContext);
     const terminal = mergedContext.terminal_reason !== undefined;
@@ -787,6 +789,9 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
         }),
     ...(taskThinkingEffort === undefined ? {} : { taskThinkingEffort }),
     ...(sharedTaskScope === undefined ? {} : { sharedTaskScope }),
+    ...(context.reset_generation === undefined
+      ? {}
+      : { resetGeneration: context.reset_generation }),
     targetResidency: context.target_residency,
     ...(context.terminal_reason !== undefined
       ? { terminalReason: context.terminal_reason }

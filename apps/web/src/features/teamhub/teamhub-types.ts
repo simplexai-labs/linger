@@ -301,6 +301,10 @@ type TeamHubRoomDeletedPayload = Omit<
   components["schemas"]["RoomDeletedPayload"],
   "kind"
 > & { kind: "room.deleted" };
+type TeamHubRoomHistoryClearedPayload = Omit<
+  components["schemas"]["RoomHistoryClearedPayload"],
+  "kind"
+> & { kind: "room.history.cleared" };
 type TeamHubRoomHistoryCompactedPayload = Omit<
   components["schemas"]["RoomHistoryCompactedPayload"],
   "kind"
@@ -375,6 +379,7 @@ export type TeamHubRoomEvent = Omit<TeamHubGeneratedRoomEvent, "payload"> & {
     | TeamHubMessageHiddenPayload
     | TeamHubMessageThreadSummaryUpdatedPayload
     | TeamHubMessageReactionsChangedPayload
+    | TeamHubRoomHistoryClearedPayload
     | TeamHubRoomHistoryCompactedPayload
     | TeamHubRoomMemberSnapshotPayload
     | TeamHubRoomDeletedPayload

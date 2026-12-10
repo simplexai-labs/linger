@@ -60,7 +60,7 @@ func newRoomMembershipEnv(t *testing.T, appOptions ...appOption) *testEnv {
 	t.Cleanup(application.Close)
 	server := httptest.NewServer(application.Handler())
 	registerIntegrationServerCleanup(t, server)
-	env := &testEnv{t: t, databaseURL: databaseURL, pool: pool, server: server, artifactRoot: artifactRoot}
+	env := &testEnv{t: t, databaseURL: databaseURL, pool: pool, server: server, application: application, artifactRoot: artifactRoot}
 	return env
 }
 

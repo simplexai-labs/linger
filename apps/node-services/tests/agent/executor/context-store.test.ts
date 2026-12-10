@@ -219,6 +219,32 @@ describe("TeamHub Execution Context store", () => {
     }
   });
 
+  it("unbinds a held Context when TeamHub advances its history reset generation", async () => {
+    let context: RuntimeContext = {
+      ...runtimeContext("active"),
+      reset_generation: 1,
+    };
+    const store = await startedStore({ getContext: async () => context });
+    const events: string[] = [];
+    store.subscribeUnbind(() => events.push("unbind"));
+    store.subscribe(() => events.push("publish"));
+    try {
+      await store.claimByKey(context.context_key);
+      context = {
+        ...context,
+        reset_generation: 2,
+        state_revision: "4",
+      };
+      await store.claimByKey(context.context_key, true, "changed", "4");
+      expect(events).toEqual(["publish", "unbind", "publish"]);
+      expect(await store.list()).toEqual([
+        { ...record(), resetGeneration: 2, targetResidency: "active" },
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("publishes a terminal Context once and stops holding it", async () => {
     let context = runtimeContext("active");
     const store = await startedStore({ getContext: async () => context });

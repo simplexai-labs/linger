@@ -28,10 +28,12 @@ export interface OpenPanelTabInput {
 }
 
 export interface RoomOutletContext {
+  clearedThroughRoomSeq: number;
   prefetchPanel?: () => void;
   focusPanelMessageId: string | null;
   lastAppliedRoomSeq: number;
   messagePresentations: Readonly<Record<string, TeamHubMessagePresentation>>;
+  onHistoryCleared?: (roomSeq: number) => void;
   openProfile: (actorId: string) => void;
   openPanelTab: (input: OpenPanelTabInput) => void;
   recordMessagePresentation: (
@@ -45,6 +47,7 @@ export const noopOpenPanelTab: RoomOutletContext["openPanelTab"] = () =>
   undefined;
 
 const standaloneRoomOutletContext: RoomOutletContext = {
+  clearedThroughRoomSeq: 0,
   focusPanelMessageId: null,
   lastAppliedRoomSeq: 0,
   messagePresentations: {},

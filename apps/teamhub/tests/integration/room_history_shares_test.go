@@ -10,6 +10,35 @@ import (
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
+func TestRoomHistoryShareRotationFiltersClearedMessages(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newWorkItemAgentEnv(t)
+	roomID := createPrivateRoom(t, env, alice, "Cleared shared history", "cleared-shared-history")
+	env.createMessage(alice, roomID, "Before cutoff", "cleared-share-message")
+	path := "/v0/rooms/" + roomID
+	var share httpapi.RoomHistoryShare
+	status, _, body := env.request(alice, http.MethodPost, path+"/history-shares/create", map[string]any{"web_version": "integration-proof"}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create share status=%d body=%s", status, body)
+	}
+	decode(t, body, &share)
+	if share.MessageCount != 1 {
+		t.Fatalf("initial share count=%d want=1", share.MessageCount)
+	}
+	if _, err := env.pool.Exec(t.Context(), "update rooms set history_cleared_through_room_seq=next_room_seq where id=$1", roomID); err != nil {
+		t.Fatal(err)
+	}
+	var rotated httpapi.RoomHistoryShare
+	status, _, body = env.request(alice, http.MethodPost, path+"/history-shares/"+share.Id+"/link", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("rotate share status=%d body=%s", status, body)
+	}
+	decode(t, body, &rotated)
+	if rotated.MessageCount != 0 {
+		t.Fatalf("rotated share count=%d want=0", rotated.MessageCount)
+	}
+}
+
 func TestRoomHistorySharingSnapshotAndRevocation(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice := newWorkItemAgentEnv(t)
