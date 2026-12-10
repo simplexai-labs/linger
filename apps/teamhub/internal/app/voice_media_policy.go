@@ -8,6 +8,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
@@ -38,15 +39,15 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	}
 	available := a.voiceMedia != nil && a.voiceKeys.Enabled()
 	sonioxConfigured := soniox.Source != voicekey.SourceNone
-	speech, err := a.voice.ResolveSpeechState(
+	speech, err := a.voice.ResolveSpeechStateForPurpose(
 		c.Request.Context(), accountID, tenantID, policy.ActorID,
-		sonioxConfigured, a.voiceLocalSpeech, a.voiceLocalASRURL, time.Now(),
+		sonioxConfigured, a.voiceLocalSpeech, a.voiceLocalASRURL, a.customASRConfigured(), voicemedia.PurposeChatDictation, time.Now(),
 	)
 	if a.writeVoiceMediaError(c, "resolve local speech state", err) {
 		return
 	}
 	response := buildVoiceMediaPolicyResponse(
-		available, a.voiceLocalSpeech, speech, soniox, xai, openAI, policy.LivekitRoomID,
+		available, a.voiceLocalSpeech, speech, soniox, xai, openAI, policy.LivekitRoomID, a.customASRConfigured(),
 	)
 	c.JSON(http.StatusOK, response)
 }
@@ -56,6 +57,7 @@ func buildVoiceMediaPolicyResponse(
 	speech voice.SpeechResolution,
 	soniox, xai, openAI voicekey.Status,
 	activeRoomID string,
+	customASRConfigured bool,
 ) httpapi.VoiceMediaPolicy {
 	activeProvider := httpapi.VoiceMediaActiveSpeechProviderNone
 	if available {
@@ -64,6 +66,8 @@ func buildVoiceMediaPolicyResponse(
 			activeProvider = httpapi.VoiceMediaActiveSpeechProviderLocal
 		case "cloud":
 			activeProvider = httpapi.VoiceMediaActiveSpeechProviderCloud
+		case "custom":
+			activeProvider = httpapi.VoiceMediaActiveSpeechProviderCustom
 		}
 	}
 	transcription := available && activeProvider != httpapi.VoiceMediaActiveSpeechProviderNone
@@ -78,7 +82,8 @@ func buildVoiceMediaPolicyResponse(
 			(configuredSpeechProvider == voice.SpeechProviderAuto && activeProvider == httpapi.VoiceMediaActiveSpeechProviderLocal))
 	live := available && !usingLocalSource && (xai.Source != voicekey.SourceNone || openAI.Source != voicekey.SourceNone)
 	openAIStatus := voiceProviderKeyModel(openAI)
-	cascadedLive := transcription && speech.Dispatch != nil && voice.SupportsCascadedLiveTts(speech.Dispatch.Tts)
+	supportedCascadedASR := activeProvider == httpapi.VoiceMediaActiveSpeechProviderLocal || activeProvider == httpapi.VoiceMediaActiveSpeechProviderCloud
+	cascadedLive := transcription && supportedCascadedASR && speech.Dispatch != nil && voice.SupportsCascadedLiveTts(speech.Dispatch.Tts)
 	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
 	speechProvider := httpapi.VoiceSpeechProvider(configuredSpeechProvider)
 	response := httpapi.VoiceMediaPolicy{
@@ -98,6 +103,10 @@ func buildVoiceMediaPolicyResponse(
 	}
 	if activeRoomID != "" {
 		response.ActiveRoomId = &activeRoomID
+	}
+	if customASRConfigured {
+		customAvailable := true
+		response.CustomAsrAvailable = &customAvailable
 	}
 	return response
 }
