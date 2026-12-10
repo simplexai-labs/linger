@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 import type { AgentLiveActivity } from "./agent-live-activities";
 
 export interface AgentAvatarStatus {
@@ -7,7 +8,7 @@ export interface AgentAvatarStatus {
 }
 export const AgentAvatarStatusContext = createContext<{
   onOpenProfile: (actorId: string) => void;
-  onOpenActivityLog?: (actorId: string) => void;
+  onOpenActivityLog?: (actorId: string, message?: TeamHubMessage) => void;
   statuses: ReadonlyMap<string, AgentAvatarStatus>;
 }>({
   onOpenProfile: () => undefined,

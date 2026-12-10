@@ -62,7 +62,7 @@ export interface VoiceModeConnection {
   /** Silences reply audio playback only; the microphone keeps listening. */
   setSoundOff?(soundOff: boolean): void;
   /** Streams a Room Agent reply through the runtime's Local TTS track. */
-  speakReply?(request: VoiceModeReplySpeech): void;
+  speakReply?(request: VoiceModeReplySpeech): Promise<void> | void;
   /** Cancels any active or queued runtime TTS playback immediately. */
   cancelReplySpeech?(reason?: string): void;
 }

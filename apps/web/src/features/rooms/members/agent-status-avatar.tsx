@@ -1,5 +1,6 @@
 import { useContext } from "react";
 import { ActionMenu } from "@/components/ui/action-menu";
+import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { agentInfoMessages } from "./agent-info.messages";
@@ -13,23 +14,37 @@ import {
 export function AgentStatusAvatar({
   actorId,
   cheer,
+  message,
   name,
   size = "sm",
   status,
   onOpenProfile,
+  onViewActivity,
 }: {
   actorId: string;
   /** Each new value makes the character lean in and smile once. */
   cheer?: number;
+  /** The Message row this avatar belongs to, for exact Activity attribution. */
+  message?: TeamHubMessage;
   name: string;
   size?: "xs" | "sm" | "md";
   status?: AgentAvatarStatus;
   onOpenProfile?: (actorId: string) => void;
+  onViewActivity?: () => void;
 }) {
   const t = useT();
   const context = useContext(AgentAvatarStatusContext);
   const live = status ?? context.statuses.get(actorId);
   const openProfile = onOpenProfile ?? context.onOpenProfile;
+  // Spoken updates link to their sources below the bubble.
+  const viewActivity =
+    onViewActivity ??
+    (context.onOpenActivityLog && !message?.voice_live?.update
+      ? () =>
+          message
+            ? context.onOpenActivityLog?.(actorId, message)
+            : context.onOpenActivityLog?.(actorId)
+      : undefined);
   const avatar = (
     <ActorAvatar
       actorId={actorId}
@@ -76,16 +91,16 @@ export function AgentStatusAvatar({
           <AgentLiveActivities activities={live?.activities ?? []} />
         </div>
       }
-      items={[
-        ...(context.onOpenActivityLog
+      items={
+        viewActivity
           ? [
               {
                 label: t(agentInfoMessages.viewActivity),
-                onSelect: () => context.onOpenActivityLog?.(actorId),
+                onSelect: viewActivity,
               },
             ]
-          : []),
-      ]}
+          : []
+      }
       itemClassName="mt-1 flex min-h-8 w-full items-center rounded-2xl px-2 text-left text-xs text-app-muted hover:bg-app-hover focus-visible:bg-app-hover outline-none"
     />
   );

@@ -50,12 +50,14 @@ DELETE FROM voice_transcript_segments WHERE id IN (
   LIMIT sqlc.arg(row_limit)::int);
 
 -- name: DeleteExpiredVoiceSessions :execrows
--- A session without a recording goes after the segment rule emptied it. A
--- recording and everything it owns stay.
+-- A session without a recording or staged pending replies goes after the
+-- segment rule emptied it. A recording and everything it owns stay, and any
+-- session with unreconciled pending replies stays until they reconcile.
 DELETE FROM voice_sessions WHERE id IN (
   SELECT voice.id FROM voice_sessions voice
   WHERE voice.closed_at<now()-interval '7 days'
     AND NOT EXISTS (SELECT 1 FROM capture_sessions capture WHERE capture.voice_session_id=voice.id)
+    AND NOT EXISTS (SELECT 1 FROM voice_live_pending_replies pending WHERE pending.voice_session_id=voice.id)
   LIMIT sqlc.arg(row_limit)::int);
 
 -- name: DeleteSettledVoiceTranscriptUncertainties :execrows

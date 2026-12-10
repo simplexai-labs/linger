@@ -297,4 +297,157 @@ describe("watchDictationRoomReplies", () => {
 
     stop();
   });
+
+  it("plays batched Agent replies sequentially in FIFO order without dropping earlier arrivals", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<Partial<TeamHubVoiceSettings>>(
+      voiceSettingsQueryKey(tenantId),
+      {
+        tts_engine: "system",
+        tts_speed: 1,
+        tts_volume: 100,
+      },
+    );
+    setMessages(queryClient, []);
+
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const onReply = vi.fn((reply: { messageId: string }) => {
+      order.push(`start:${reply.messageId}`);
+      if (reply.messageId === "msg-first") {
+        return new Promise<void>((resolve) => {
+          releaseFirst = () => {
+            order.push("end:msg-first");
+            resolve();
+          };
+        });
+      }
+      order.push(`end:${reply.messageId}`);
+      return Promise.resolve();
+    });
+
+    const stop = watchDictationRoomReplies({
+      client: {} as TeamHubClient,
+      queryClient,
+      tenantId,
+      roomId,
+      startedAt: "2026-12-02T10:00:00Z",
+      isActive: () => true,
+      onReply,
+    });
+
+    setMessages(queryClient, [
+      makeMessage("msg-first", "agent", "First reply", "2026-12-02T10:00:05Z"),
+      makeMessage(
+        "msg-second",
+        "agent",
+        "Second reply",
+        "2026-12-02T10:00:06Z",
+      ),
+    ]);
+
+    await vi.waitFor(() => expect(order).toEqual(["start:msg-first"]));
+    releaseFirst();
+    await vi.waitFor(() =>
+      expect(order).toEqual([
+        "start:msg-first",
+        "end:msg-first",
+        "start:msg-second",
+        "end:msg-second",
+      ]),
+    );
+    stop();
+  });
+
+  it("enforces correlated_queue in multi-Agent rooms so unrelated Agents cannot hijack playback and skips voice_live replies", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<Partial<TeamHubVoiceSettings>>(
+      voiceSettingsQueryKey(tenantId),
+      {
+        tts_engine: "system",
+        tts_speed: 1,
+        tts_volume: 100,
+      },
+    );
+    setMessages(queryClient, []);
+
+    const spoken: string[] = [];
+    const onReply = vi.fn((reply: { messageId: string }) => {
+      spoken.push(reply.messageId);
+    });
+
+    const stop = watchDictationRoomReplies({
+      client: {} as TeamHubClient,
+      queryClient,
+      tenantId,
+      roomId,
+      startedAt: "2026-12-02T10:00:00Z",
+      isActive: () => true,
+      policy: "correlated_queue",
+      onReply,
+    });
+
+    // User sends a turn targeting agent-target (msg-human-1).
+    stop.noteUserTurn({
+      messageId: "msg-human-1",
+      mentionedActorIds: ["agent-target"],
+    });
+
+    const agentTarget = {
+      display_name: "Target",
+      id: "agent-target",
+      kind: "agent" as const,
+      tenant_id: tenantId,
+    };
+    const agentOther = {
+      display_name: "Other",
+      id: "agent-other",
+      kind: "agent" as const,
+      tenant_id: tenantId,
+    };
+
+    const unrelatedReply: TeamHubMessage = {
+      ...makeMessage(
+        "msg-unrelated",
+        "agent",
+        "Background chatter from another Agent",
+        "2026-12-02T10:00:04Z",
+      ),
+      author: agentOther,
+      reply_to_message_id: "msg-older-turn",
+    };
+    const liveReplyAlreadySpoken: TeamHubMessage = {
+      ...makeMessage(
+        "msg-live-spoken",
+        "agent",
+        "Already spoken live",
+        "2026-12-02T10:00:05Z",
+      ),
+      author: agentTarget,
+      voice_live: {
+        voice_session_id: "vs-1",
+        turn_id: "lt_1",
+        role: "reply",
+      },
+    };
+    const correlatedReply: TeamHubMessage = {
+      ...makeMessage(
+        "msg-correlated",
+        "agent",
+        "Answer to your question",
+        "2026-12-02T10:00:06Z",
+      ),
+      author: agentTarget,
+      reply_to_message_id: "msg-human-1",
+    };
+
+    setMessages(queryClient, [
+      unrelatedReply,
+      liveReplyAlreadySpoken,
+      correlatedReply,
+    ]);
+
+    await vi.waitFor(() => expect(spoken).toEqual(["msg-correlated"]));
+    stop();
+  });
 });
