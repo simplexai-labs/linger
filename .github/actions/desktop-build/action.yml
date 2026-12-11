@@ -70,33 +70,33 @@ runs:
           pnpm_cache_dir="$HOME/.cache/pnpm"
         fi
         echo "pnpm-verified=$pnpm_cache_dir/lockfile-verified.jsonl" >>"$GITHUB_OUTPUT"
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ runner.tool_cache }}/node/${{ steps.versions.outputs.node }}
         key: toolcache-node-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.node }}
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ runner.tool_cache }}/go/${{ steps.versions.outputs.go }}
         key: toolcache-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}
-    - uses: pnpm/action-setup@v6
-    - uses: actions/setup-node@v7
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version-file: .node-version
         cache: pnpm
     # Reuse main's shared GOMODCACHE (populated by CI's check action) and roll
     # the per-target Go build cache forward per commit SHA (pruning stale
     # entries before save so the cache never freezes on an unchanged go.sum).
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
         go-version-file: apps/teamhub/go.mod
         cache: false
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/go/pkg/mod
         key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
         restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
     - id: gobuild
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/go-build
         key: desktop-gobuild-${{ inputs.target }}-${{ steps.versions.outputs.go }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-${{ github.sha }}
@@ -110,7 +110,7 @@ runs:
         if [ -d ~/.cache/go-build ]; then
           find ~/.cache/go-build -type f -exec touch -m -d '2 hours ago' {} +
         fi
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.versions.outputs.pnpm-verified }}
         key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'package.json') }}
@@ -124,7 +124,7 @@ runs:
     # Pinned binary downloads reused across releases: Electron, PowerShell 7,
     # Cua driver, native PostgreSQL + voice tools, rcodesign, and the pinned
     # Node.js distribution.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/linger-desktop
@@ -235,7 +235,7 @@ runs:
         if [ -d ~/.cache/go-build ]; then
           find ~/.cache/go-build -type f -mmin +60 -delete
         fi
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: ${{ !cancelled() && steps.gobuild.outputs.cache-hit != 'true' }}
       with:
         path: ~/.cache/go-build
@@ -265,56 +265,56 @@ runs:
     # Upload every release file once without wrapping it in a second zip:
     # testers download the bare installer directly and downstream jobs
     # download the exact same artifact by filename.
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.dmg
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.app.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/macos-arm64.sha256
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'linux-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-linux-x64.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'linux-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/linux-x64.sha256
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-setup.exe
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-portable.zip
         archive: false
         if-no-files-found: error
         retention-days: 14
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/windows-setup.sha256

@@ -61,12 +61,12 @@ runs:
           pnpm_cache_dir="$HOME/.cache/pnpm"
         fi
         echo "pnpm-verified=$pnpm_cache_dir/lockfile-verified.jsonl" >>"$GITHUB_OUTPUT"
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.node == 'true'
       with:
         path: ${{ runner.tool_cache }}/node/${{ steps.versions.outputs.node }}
         key: toolcache-node-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.node }}
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.go == 'true'
       with:
         path: ${{ runner.tool_cache }}/go/${{ steps.versions.outputs.go }}
@@ -77,7 +77,7 @@ runs:
     # `packages` globs and must stay identical in the save step below, since
     # the cache version hashes them.
     - id: node-modules
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.install == 'true'
       with:
         path: |
@@ -92,15 +92,15 @@ runs:
     # while running full online verification whenever any lockfile or policy
     # input changes.
     - id: pnpm-verified
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.install == 'true'
       with:
         path: ${{ steps.versions.outputs.pnpm-verified }}
         key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'package.json') }}
     # Reads the version from packageManager in package.json.
-    - uses: pnpm/action-setup@v6
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       if: inputs.install == 'true'
-    - uses: actions/setup-node@v7
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       if: inputs.node == 'true'
       with:
         node-version-file: .node-version
@@ -109,7 +109,7 @@ runs:
     # The caller caches Go per job: setup-go's one shared entry is saved by
     # whichever job finishes first, often one that compiled no Go, and its key
     # never changes while go.sum stays the same.
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       if: inputs.go == 'true'
       with:
         go-version-file: apps/teamhub/go.mod
@@ -134,7 +134,7 @@ runs:
         fi
     # Saved before any check runs, so tool caches such as node_modules/.vite
     # never enter the entry.
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.install == 'true' && inputs.save-node-modules == 'true' && steps.node-modules.outputs.cache-hit != 'true'
       with:
         path: |
@@ -143,7 +143,7 @@ runs:
           packages/*/node_modules
           contracts/generated/typescript/node_modules
         key: ${{ steps.node-modules.outputs.cache-primary-key }}
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.install == 'true' && inputs.save-node-modules == 'true' && steps.pnpm-verified.outputs.cache-hit != 'true' && steps.pnpm-install.outputs.has-pnpm-verified == 'true'
       with:
         path: ${{ steps.versions.outputs.pnpm-verified }}

@@ -62,13 +62,13 @@ runs:
     # Cache GOMODCACHE once across all Go jobs and workflows, keyed only by
     # go.sum so main pushes do not duplicate ~350 MB of modules per app and SHA.
     - id: gomod
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: steps.plan.outputs.is_go == 'true'
       with:
         path: ~/go/pkg/mod
         key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.go_sum_hash }}
         restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: steps.plan.outputs.is_go == 'true'
       with:
         path: ~/.cache/go-build
@@ -89,21 +89,21 @@ runs:
     # Pinned golangci-lint and sqlc binaries; building them takes about 60 s
     # each. Their file names carry the tool and Go versions, and the key
     # hashes the files that pin both, so a version bump misses and rebuilds.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.app == 'teamhub'
       with:
         path: apps/teamhub/.tools/bin
         key: teamhub-tools-${{ runner.os }}-${{ hashFiles('apps/teamhub/Makefile', 'apps/teamhub/go.mod') }}
     # Verified pinned localmodels kit reused by localmodels-tool.test.ts so
     # fresh CI runners do not re-download the ~21 MB tarball on every run.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.app == 'packages'
       with:
         path: ~/.cache/linger-test-localmodels-kit
         key: localmodels-test-kit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/distribution/linux-x64.json') }}
     # A cold golangci-lint analysis cache costs about 115 s. Pull requests
     # restore main's latest entry; only pushes save, so they never write one.
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.app == 'teamhub'
       with:
         path: ~/.cache/golangci-lint
@@ -132,17 +132,17 @@ runs:
         set -euo pipefail
         (cd apps/computer/local-daemon && go mod download)
         (cd contracts/generated/go && go mod download)
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: success() && github.event_name == 'push' && inputs.app == 'teamhub' && steps.gomod.outputs.cache-hit != 'true'
       with:
         path: ~/go/pkg/mod
         key: ${{ steps.gomod.outputs.cache-primary-key }}
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: ${{ !cancelled() && github.event_name == 'push' && inputs.app == 'teamhub' }}
       with:
         path: ~/.cache/golangci-lint
         key: golangci-lint-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', '.golangci.yml') }}-${{ github.sha }}
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: ${{ !cancelled() && github.event_name == 'push' && steps.plan.outputs.is_go == 'true' }}
       with:
         path: ~/.cache/go-build

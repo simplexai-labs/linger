@@ -51,7 +51,7 @@ runs:
     # repository's other caches, pull requests only restore; pushes and
     # scheduled runs save.
     - id: cache
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/linger-native-runtimes
         key: native-runtimes-${{ runner.os }}-codex-${{ steps.resolve.outputs.codex }}-claude-${{ steps.resolve.outputs.claude }}
@@ -91,7 +91,7 @@ runs:
           echo "claude=$dir/claude" >>"$GITHUB_OUTPUT"
         fi
     - if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/linger-native-runtimes
         key: native-runtimes-${{ runner.os }}-codex-${{ steps.resolve.outputs.codex }}-claude-${{ steps.resolve.outputs.claude }}
