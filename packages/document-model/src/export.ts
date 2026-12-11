@@ -294,11 +294,53 @@ function markdownBlock(
       .filter((part) => part !== "")
       .join("\n\n");
   }
-  const markdown = normalizeMarkdown(editor.blocksToMarkdownLossy([block]));
+  let markdown = normalizeMarkdown(
+    editor.blocksToMarkdownLossy([{ ...block, children: [] }]),
+  );
   if (blockPlainText(block).trim() !== "" && markdown === "") {
-    return escapeMarkdownText(blockPlainText(block));
+    markdown = escapeMarkdownText(blockPlainText(block));
   }
-  return markdown;
+  let children = normalizeMarkdown(
+    block.children
+      .map((child) => markdownBlock(editor, child, assets))
+      .join("\n\n"),
+  );
+  if (children === "") return markdown;
+  const listMarker = [
+    "bulletListItem",
+    "numberedListItem",
+    "checkListItem",
+  ].includes(block.type)
+    ? /^([-*+]|\d+[.)])(?=\s|$)/u.exec(markdown)?.[1]
+    : undefined;
+  if (listMarker) {
+    const indent = " ".repeat(markdownListContentIndent(markdown, listMarker));
+    children = children
+      .split("\n")
+      .map((line) => (line === "" ? "" : indent + line))
+      .join("\n");
+  }
+  const separator = markdown.trim() === listMarker ? "\n" : "\n\n";
+  return markdown === "" ? children : markdown + separator + children;
+}
+
+function markdownListContentIndent(markdown: string, marker: string): number {
+  const lineEnd = markdown.indexOf("\n");
+  const end = lineEnd === -1 ? markdown.length : lineEnd;
+  let offset = marker.length;
+  let column = offset;
+  while (
+    offset < end &&
+    (markdown[offset] === " " || markdown[offset] === "\t")
+  ) {
+    column += markdown[offset] === "\t" ? 4 - (column % 4) : 1;
+    offset += 1;
+  }
+  const padding = column - marker.length;
+  // Empty first lines and padding of five or more columns use one marker space.
+  return offset === end || padding < 1 || padding > 4
+    ? marker.length + 1
+    : column;
 }
 
 function markdownMediaBlock(
