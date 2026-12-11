@@ -2860,6 +2860,11 @@ describe("outlook-calendar connector", () => {
           scheduleId: "alice@example.test",
           scheduleItems: [
             {
+              status: "workingElsewhere",
+              start: { dateTime: "2026-11-21T00:00:00", timeZone: "UTC" },
+              end: { dateTime: "2026-11-22T00:00:00", timeZone: "UTC" },
+            },
+            {
               status: "busy",
               start: { dateTime: "2026-11-21T10:00:00", timeZone: "UTC" },
               end: { dateTime: "2026-11-21T11:30:00", timeZone: "UTC" },
@@ -2877,6 +2882,13 @@ describe("outlook-calendar connector", () => {
       if (slug === "OUTLOOK_GET_CALENDAR_VIEW") {
         return {
           value: [
+            {
+              id: "evt_work_location",
+              isCancelled: false,
+              showAs: "workingElsewhere",
+              start: { dateTime: "2026-11-21T00:00:00", timeZone: "UTC" },
+              end: { dateTime: "2026-11-22T00:00:00", timeZone: "UTC" },
+            },
             {
               id: "evt_own",
               isCancelled: false,

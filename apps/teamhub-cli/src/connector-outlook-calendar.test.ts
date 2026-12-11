@@ -193,6 +193,52 @@ describe("connector-outlook-calendar helpers", () => {
     ).toThrow(/availability is unknown/);
   });
 
+  it.each(["calendar view", "schedule"])(
+    "keeps remote work available without ignoring other busy statuses in %s",
+    (source) => {
+      const start = Date.parse("2026-11-21T09:00:00Z");
+      const end = Date.parse("2026-11-21T12:00:00Z");
+      for (const status of ["tentative", "busy", "oof", "unknown", undefined]) {
+        const items = [
+          {
+            showAs: "workingElsewhere",
+            status: "WorkingElsewhere",
+            start: { dateTime: "2026-11-21T09:00:00", timeZone: "UTC" },
+            end: { dateTime: "2026-11-21T12:00:00", timeZone: "UTC" },
+          },
+          {
+            showAs: status,
+            status,
+            start: { dateTime: "2026-11-21T10:00:00", timeZone: "UTC" },
+            end: { dateTime: "2026-11-21T11:00:00", timeZone: "UTC" },
+          },
+        ];
+        const busy =
+          source === "calendar view"
+            ? outlookBusyFromEvents(items, start, end)
+            : outlookBusyFromSchedule(
+                {
+                  value: [
+                    {
+                      scheduleId: "alice@example.test",
+                      scheduleItems: items,
+                    },
+                  ],
+                },
+                ["alice@example.test"],
+                start,
+                end,
+              );
+        expect(busy).toEqual([
+          [
+            Date.parse("2026-11-21T10:00:00Z"),
+            Date.parse("2026-11-21T11:00:00Z"),
+          ],
+        ]);
+      }
+    },
+  );
+
   it("defines all 7 subcommands and exact bindings", () => {
     expect(
       outlookCalendarCommandDefinitions.map((d) => d.command.join(" ")),

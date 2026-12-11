@@ -812,7 +812,7 @@ export function outlookBusyFromSchedule(
           : unknown();
       const status =
         typeof slot.status === "string" ? slot.status.toLowerCase() : "";
-      if (status === "free") continue;
+      if (status === "free" || status === "workingelsewhere") continue;
       let a: number;
       let b: number;
       try {
@@ -831,7 +831,7 @@ export function outlookBusyFromSchedule(
 
 /**
  * Extracts busy intervals from calendarView event objects. Cancelled events and
- * events marked showAs="free" do not block availability.
+ * events marked showAs="free" or "workingElsewhere" do not block availability.
  */
 export function outlookBusyFromEvents(
   events: readonly unknown[],
@@ -844,7 +844,7 @@ export function outlookBusyFromEvents(
     if (event.isCancelled === true) continue;
     const showAs =
       typeof event.showAs === "string" ? event.showAs.toLowerCase() : "busy";
-    if (showAs === "free") continue;
+    if (showAs === "free" || showAs === "workingelsewhere") continue;
     const a = parseOutlookTimeInstant(event.start, "event start");
     const b = parseOutlookTimeInstant(event.end, "event end");
     if (b <= a)
