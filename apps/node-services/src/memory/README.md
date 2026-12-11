@@ -389,7 +389,9 @@ images, scanned PDFs, spreadsheets, data, log and code files, archives, and audi
 because the Wiki never records them.
 Memory does not normalize Documents: it reads My pages and imported mail as the Markdown TeamHub stored in
 `document_texts` (one River job per version), through `memory_source.personal_documents` and, for
-Documents whose indexed hash differs, `personal_document_markdown`. A My pages Document is dated by its Version; an
+Documents whose indexed hash differs, `personal_document_markdown`. The bytes must still match the inventory's hash
+before they are assigned that Version's source URI. A publication between the two reads defers that Document to the
+next sync and keeps its previous indexed version; other Documents continue indexing. A My pages Document is dated by its Version; an
 imported mail message by the send time in its `- Timestamp:` header and named by its `# subject` line, because TeamHub
 stores every message at the time of the import (the Version time and file name are used only when the header has no
 readable time or subject). The normalizer TeamHub's job calls is

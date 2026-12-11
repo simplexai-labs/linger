@@ -1,4 +1,5 @@
 import {
+  contentHash,
   listRawSourcesForAgent,
   storePocketNoteSource,
   storeSessionSource,
@@ -341,7 +342,13 @@ describe("My Pages texts and PostgreSQL-safe content", () => {
             scan_started_at: new Date(),
           },
         ];
-      if (query.includes("memory_source.personal_documents(")) return documents;
+      if (query.includes("memory_source.personal_documents("))
+        return documents.map((document) => ({
+          ...document,
+          markdown_sha256: contentHash(
+            document.document_id === good.document_id ? goodBody : "",
+          ),
+        }));
       if (query.includes("memory_source.personal_document_markdown("))
         return [
           { document_id: "document_good", markdown: goodBody },

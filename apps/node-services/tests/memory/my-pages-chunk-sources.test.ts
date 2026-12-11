@@ -132,6 +132,7 @@ describe("read-only Document chunk ingestion", () => {
           folder_path: "",
           title: "gmail-message-1.md",
           filename: "gmail-message-1.md",
+          markdown_sha256: contentHash(message),
         },
       ],
       message,
@@ -157,6 +158,7 @@ describe("read-only Document chunk ingestion", () => {
           origin_kind: "mail",
           folder_path: "",
           title: "gmail-message-2.md",
+          markdown_sha256: contentHash(message),
         },
       ],
       message,
@@ -173,7 +175,11 @@ describe("read-only Document chunk ingestion", () => {
 
   it("reads the mail header only from imported mail", async () => {
     const page = "# My notes\n\n- Timestamp: Thu, 2 Jul 2026 15:30:00 +0800\n";
-    const test = fixture(false, [document], page);
+    const test = fixture(
+      false,
+      [{ ...document, markdown_sha256: contentHash(page) }],
+      page,
+    );
     await syncMyPagesChunkSources(test.options);
     expect(test.ingest).toHaveBeenCalledWith(
       expect.objectContaining({ date: "2026-09-30", title: "Document" }),
@@ -190,6 +196,95 @@ describe("read-only Document chunk ingestion", () => {
       ),
     ).toBe(false);
     expect(test.ingest).toHaveBeenCalledWith(expect.anything(), markdown);
+  });
+
+  it("defers a Document published between its inventory and Markdown reads", async () => {
+    const replacement = "# Document\n\nA newly published revision.\n";
+    const racing = fixture(false, [document], replacement);
+    await expect(syncMyPagesChunkSources(racing.options)).resolves.toEqual({
+      identity,
+      indexed: 0,
+      retired: 0,
+      skipped: 1,
+    });
+    expect(racing.ingest).not.toHaveBeenCalled();
+
+    const settled = fixture(
+      false,
+      [
+        {
+          ...document,
+          text_source_id: "version_2",
+          markdown_sha256: contentHash(replacement),
+        },
+      ],
+      replacement,
+    );
+    await syncMyPagesChunkSources(settled.options);
+    expect(settled.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceVersion: "version_2",
+        sourceUri: "teamhub://documents/document_1/versions/version_2",
+        contentHash: contentHash(replacement),
+      }),
+      replacement,
+    );
+  });
+
+  it("does not relabel cached old text as the new Version when Markdown disappears", async () => {
+    const replacement = "# Document\n\nA newly published revision.\n";
+    const test = fixture(true, [
+      {
+        ...document,
+        text_source_id: "version_2",
+        markdown_sha256: contentHash(replacement),
+      },
+    ]);
+    const read = test.sql.getMockImplementation()!;
+    test.sql.mockImplementation(async (parts: TemplateStringsArray) =>
+      parts.join("").includes("memory_source.personal_document_markdown(")
+        ? []
+        : read(parts),
+    );
+
+    await expect(syncMyPagesChunkSources(test.options)).resolves.toMatchObject({
+      indexed: 0,
+      skipped: 1,
+    });
+    expect(test.ingest).not.toHaveBeenCalled();
+    expect(
+      queries(test).find((query) =>
+        query.includes("DELETE FROM memory_index.sources"),
+      ),
+    ).toContain("<> ALL(");
+  });
+
+  it("keeps indexing unchanged and independently stable Documents while one publication moves", async () => {
+    const moved = { ...document, document_id: "document_2" };
+    const test = fixture(true, [document, moved]);
+    const read = test.sql.getMockImplementation()!;
+    test.sql.mockImplementation(async (parts: TemplateStringsArray) =>
+      parts.join("").includes("memory_source.personal_document_markdown(")
+        ? [
+            {
+              document_id: moved.document_id,
+              markdown: "# Document\n\nChanged during the read.\n",
+            },
+          ]
+        : read(parts),
+    );
+
+    await expect(syncMyPagesChunkSources(test.options)).resolves.toMatchObject({
+      indexed: 1,
+      skipped: 1,
+    });
+    expect(test.ingest).toHaveBeenCalledTimes(1);
+    expect(test.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceUri: "teamhub://documents/document_1/versions/version_1",
+      }),
+      markdown,
+    );
   });
 
   it("names a native Document by its body without a Version", async () => {

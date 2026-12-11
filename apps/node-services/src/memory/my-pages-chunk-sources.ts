@@ -110,7 +110,11 @@ export async function syncMyPagesChunkSources(options: {
     const content =
       markdown.get(document.document_id) ??
       indexedContent.get(document.document_id);
-    if (content === undefined || !content.trim())
+    if (
+      content === undefined ||
+      !content.trim() ||
+      contentHash(content) !== document.markdown_sha256
+    )
       return { indexed: false, skipped: true };
     // Imported mail is stored when it is imported; its header carries when it
     // was sent and what it is about.
