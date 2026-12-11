@@ -71,6 +71,9 @@
   `src/process-lifecycle.ts`: the first signal aborts startup or starts
   ordered shutdown under the fixed 95-second `SHUTDOWN_TIMEOUT_MS`, later
   signals are ignored, and it is the only caller of `process.exit`.
+  Final diagnostic drains share at most one second of the remaining deadline;
+  the host enforces that budget and isolates both synchronous and asynchronous
+  drain failures from the application's shutdown result.
 - A role exports a `start*Service` function that receives the host's seams and
   returns `Promise<{ stop(): Promise<void> }>`. Roles must not register signal
   handlers, call `process.exit`, read `.env` files, or depend on

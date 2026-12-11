@@ -11,6 +11,12 @@ setAgentLogDirectory(process.env.FIXTURE_LOG_DIRECTORY);
 await runServiceProcess(async ({ signal, progress, onExit }) => {
   // The Agent role registers the same drain (src/agent/main.ts).
   onExit((budgetMs) => closeAgentLogs(budgetMs));
+  if (mode === "drain-hang")
+    onExit(() => new Promise((resolve) => setTimeout(resolve, 5_000)));
+  if (mode === "drain-throw")
+    onExit(() => {
+      throw new Error("fixture diagnostic drain failed");
+    });
   // Deliberately retain a handle: success and timeout must actually exit.
   setInterval(() => undefined, 1_000);
   if (mode === "success") {

@@ -423,7 +423,15 @@ const closeServer = async (server: Server): Promise<void> => {
 describe("Agent shutdown process supervisor", () => {
   it
     .skipIf(process.platform === "win32")
-    .each(["success", "slow-log", "failure", "hang", "startup"])(
+    .each([
+      "success",
+      "slow-log",
+      "failure",
+      "hang",
+      "startup",
+      "drain-hang",
+      "drain-throw",
+    ])(
     "bounds %s shutdown and reports its exit code",
     async (mode) => {
       const logRoot = await mkdtemp(
@@ -485,6 +493,10 @@ describe("Agent shutdown process supervisor", () => {
       expect(signal).toBeNull();
       expect(code).toBe(mode === "failure" || mode === "hang" ? 1 : 0);
       expect(performance.now() - started).toBeLessThan(3_000);
+      if (mode.startsWith("drain-")) {
+        expect(output).toContain('"event":"shutdown.complete","exitCode":0');
+        expect(errors).not.toContain("shutdown.timeout");
+      }
       if (mode === "slow-log") {
         expect(output).toContain('"state":"completed"');
         expect(errors).toContain('"reason":"drain_timeout"');

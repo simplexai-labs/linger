@@ -104,11 +104,24 @@ export const runServiceProcess = async (
       deadline === undefined
         ? 1_000
         : Math.max(0, deadline - performance.now());
-    await Promise.all(
-      drains.map((drain) =>
-        drain(Math.min(1_000, remaining)).catch(() => undefined),
-      ),
-    );
+    const budgetMs = Math.min(1_000, remaining);
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(
+          drains.map((drain) =>
+            new Promise((resolve) => {
+              resolve(drain(budgetMs));
+            }).catch(() => undefined),
+          ),
+        ),
+        new Promise<void>((resolve) => {
+          drainTimer = setTimeout(resolve, budgetMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(drainTimer);
+    }
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
