@@ -258,6 +258,38 @@ describe("model packages", () => {
     ).toThrow("Unsafe path in model package: package/../escape");
   });
 
+  it("installs concurrent requests into each requested model home", async () => {
+    const models = await load();
+    const homes = [environment, { AGENT_HOME: path.join(home, "other-home") }];
+    const names = ["@livekit/local-inference-darwin-arm64"];
+    const fetch = vi.fn(async () => new Response(new Uint8Array(turn)));
+    await Promise.all(
+      homes.map((env) => models.installModelPackages(names, env, { fetch })),
+    );
+    expect(
+      homes.map((env) => models.modelPackagesInstalled(names, env)),
+    ).toEqual([true, true]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reuse one model home's download failure for another home", async () => {
+    const models = await load();
+    const names = ["@livekit/local-inference-linux-x64-gnu"];
+    await expect(
+      models.installModelPackages(names, environment, {
+        fetch: async () => {
+          throw new Error("offline");
+        },
+      }),
+    ).rejects.toThrow("offline");
+    const other = { AGENT_HOME: path.join(home, "other-home") };
+    await models.installModelPackages(names, other, {
+      fetch: async () => new Response(new Uint8Array(vad)),
+    });
+    expect(models.modelPackagesInstalled(names, other)).toBe(true);
+    expect(models.modelPackagesInstalled(names, environment)).toBe(false);
+  });
+
   it("removes downloaded packages the runtime no longer lists", async () => {
     const models = await load();
     const packagesRoot = models.modelPackagesRoot(environment);

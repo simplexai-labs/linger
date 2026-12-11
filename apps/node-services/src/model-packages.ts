@@ -111,7 +111,7 @@ const failed = new Map<string, { at: number; error: unknown }>();
 /**
  * Downloads the listed packages in `names` that are not installed yet and
  * checks each tarball against its lockfile integrity. Concurrent callers in
- * one process share a download.
+ * one process share a download for the same installation directory.
  */
 export async function installModelPackages(
   names: string[],
@@ -120,21 +120,22 @@ export async function installModelPackages(
 ): Promise<void> {
   for (const name of names) {
     if (modelPackagesInstalled([name], environment)) continue;
-    const failure = failed.get(name);
+    const directory = path.join(modelPackagesRoot(environment), name);
+    const failure = failed.get(directory);
     if (failure && Date.now() - failure.at < RETRY_AFTER_MS)
       throw failure.error;
-    let pending = installing.get(name);
+    let pending = installing.get(directory);
     if (!pending) {
       pending = install(name, modelPackages()[name]!, environment, options);
-      installing.set(name, pending);
+      installing.set(directory, pending);
       void pending.then(
         () => {
-          installing.delete(name);
-          failed.delete(name);
+          installing.delete(directory);
+          failed.delete(directory);
         },
         (error: unknown) => {
-          installing.delete(name);
-          failed.set(name, { at: Date.now(), error });
+          installing.delete(directory);
+          failed.set(directory, { at: Date.now(), error });
         },
       );
     }
