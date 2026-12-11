@@ -322,23 +322,24 @@ export async function updateTrackingItems(
   const commands: Array<{
     create?: TrackingItemCreate;
     update?: S["TrackingItemUpdate"];
+    delete?: { id: string; expected_revision: number };
   }> = [
+    ...(input.retract ?? []).map((item) => ({
+      delete: { id: item.id, expected_revision: item.revision },
+    })),
     ...[...creates.values()].map((create) => ({ create })),
     ...[...updates.values()].map((update) => ({ update })),
   ];
   let deleted = 0;
   const changed = new Set<string>();
-  const retractions = (input.retract ?? []).map((item) => ({
-    id: item.id,
-    expected_revision: item.revision,
-  }));
+  // TeamHub bounds the combined mutation count, including retractions.
   // Even an empty day performs cleanup, after retaining done evidence above.
   for (let offset = 0; offset < Math.max(1, commands.length); offset += 200) {
     const batch = commands.slice(offset, offset + 200);
     const result = await store.apply(input.owner, {
       create: batch.flatMap((c) => (c.create ? [c.create] : [])),
       update: batch.flatMap((c) => (c.update ? [c.update] : [])),
-      delete: offset === 0 ? retractions : [],
+      delete: batch.flatMap((c) => (c.delete ? [c.delete] : [])),
       prune: (input.prune ?? true) && offset + 200 >= commands.length,
     });
     deleted += result.deleted.length;

@@ -678,10 +678,13 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   days plus the end dates of this week, next week and this month; a relative period always resolves to its last day.
   When the day's Sessions exceed 100,000 characters in total, they are read in parts (a very large single Session is
   split by lines), each part seeing the items left by the previous one, and only the net result is written in one
-  transaction at the end. An item with `due_at` is removed once past; an item without a time is kept three months
-  (deleting and recreating restarts the clock), and the list endpoint filters expired items too. If any check fails
-  (source numbers, deletion ownership, 200-character content, ISO times or the 100-items-per-person cap), nothing is
-  written; a failure of this step fails that person's Daily for the day, which retries as a calendar task, and the
+  set of mutation batches at the end. Each batch contains at most 200 creations, updates and deletions combined;
+  Pocket Note retractions share that budget, and nightly pruning runs only in the final batch.
+  An item with `due_at` is removed once past; an item without a time is kept three months
+  (deleting and recreating restarts the clock), and the list endpoint filters expired items too. Source references,
+  deletion ownership, 200-character content and ISO times are validated before mutation. Each request is atomic,
+  but a later batch failure can leave earlier batches committed. A failure of this step fails that person's Daily
+  for the day, which retries from the current item state as a calendar task, and the
   Daily output is rewritten unchanged. Each person runs independently: scheduling isolates people and retries only
   those who failed; a manual `daily` without a subject keeps going after one person fails and reports the errors at
   the end.
