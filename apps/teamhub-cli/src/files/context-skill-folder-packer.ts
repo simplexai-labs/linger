@@ -11,7 +11,10 @@ import {
   type CanonicalSkillPackageFile,
   computeSkillPackageSha256,
 } from "./skill-package.js";
-import { normalizeWorkspaceLogicalPath } from "./host-file-reader.js";
+import {
+  containsHostPath,
+  normalizeWorkspaceLogicalPath,
+} from "./host-file-reader.js";
 import { isExcludedPublicationEntry } from "./publication-filter.js";
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -1045,14 +1048,6 @@ const sameEncodedNameBuffers = (
 
 const compareUtf8 = (left: string, right: string): number =>
   Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
-
-const containsHostPath = (root: string, candidate: string): boolean => {
-  const relative = path.relative(root, candidate);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-};
 
 const displayPath = (value: string): string => value || ".";
 
