@@ -112,6 +112,8 @@ line breaks into its opening line.
   and registered workers).
   At process start, downloaded packages `models.json` no longer lists are
   deleted, so a retired feature's model data leaves the machine.
+  A rejected download response is cancelled before trying the next registry,
+  so a streaming error page cannot leave the previous transfer running.
 - Roles log through the `JsonLogger` the host passes to `start*Service`
   (`createJsonLogger` from `@linger/service-kit/node`); the `document` role
   creates its own inside its worker thread, and the `agent` role keeps its own

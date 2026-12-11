@@ -3,6 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -192,6 +193,61 @@ describe("model packages", () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       "https://registry.npmmirror.com/turn-0.2.7.tgz",
     ]);
+  });
+
+  it("closes rejected download bodies before continuing to a mirror", async () => {
+    let rejectedClosed = false;
+    const server = createServer((request, response) => {
+      if (request.url === "/rejected.tgz") {
+        response.writeHead(503);
+        response.write("registry unavailable");
+        response.once("close", () => {
+          rejectedClosed = true;
+        });
+      } else {
+        response.end(turn);
+      }
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No port");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    writeFileSync(
+      path.join(runtime.packageRoot, "models.json"),
+      JSON.stringify({
+        packages: {
+          "@livekit/local-inference-darwin-arm64": {
+            group: "voice",
+            version: "0.2.7",
+            integrity: integrity(turn),
+            tarballs: [`${baseUrl}/rejected.tgz`, `${baseUrl}/mirror.tgz`],
+          },
+        },
+      }),
+    );
+    try {
+      const models = await load();
+      await models.installModelPackages(
+        ["@livekit/local-inference-darwin-arm64"],
+        environment,
+      );
+      await vi.waitFor(() => expect(rejectedClosed).toBe(true), {
+        timeout: 500,
+      });
+      expect(
+        models.modelPackagesInstalled(
+          ["@livekit/local-inference-darwin-arm64"],
+          environment,
+        ),
+      ).toBe(true);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it("shares one download between callers and waits a minute after a failure", async () => {

@@ -229,7 +229,10 @@ async function download(
       const response = await (options.fetch ?? fetch)(url, {
         signal: AbortSignal.timeout(options.timeoutMs ?? 10 * 60_000),
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${response.status}`);
+      }
       const body = Buffer.from(await response.arrayBuffer());
       if (createHash("sha512").update(body).digest("base64") !== expected)
         throw new Error("integrity mismatch");
