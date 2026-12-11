@@ -492,11 +492,11 @@ function blockPlainText(block: DefaultBlock): string {
       .join("\n");
   }
   const props = block.props as Record<string, unknown>;
-  const label = [props.name, props.caption].find(
+  const labels = [props.name, props.caption].filter(
     (value): value is string => typeof value === "string" && value !== "",
   );
-  if (label !== undefined) {
-    return label;
+  if (labels.length > 0) {
+    return [...new Set(labels)].join("\n");
   }
   const assetId = parseRoomDocumentAssetReference(props.url);
   return assetId === undefined ? "" : `document-asset:${assetId}`;
