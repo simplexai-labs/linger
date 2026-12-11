@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { matchesMediaContent } from "./media.js";
 describe("file media content", () => {
+  it("checks only the supplied byte view for an embedded signature", () => {
+    const storage = new Uint8Array([
+      0, 0, 137, 80, 78, 71, 13, 10, 26, 10, 0, 0,
+    ]);
+    expect(matchesMediaContent(storage.subarray(2, 10), "image/png")).toBe(
+      true,
+    );
+    expect(matchesMediaContent(storage.subarray(2, 9), "image/png")).toBe(
+      false,
+    );
+    expect(matchesMediaContent(storage, "image/png")).toBe(false);
+  });
   it("rejects renamed PDFs regardless of declared image/video metadata", () => {
     for (const type of [
       "image/jpeg",

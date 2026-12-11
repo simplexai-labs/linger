@@ -3,7 +3,11 @@ export function matchesMediaContent(
   bytes: Uint8Array,
   mediaType: string,
 ): boolean {
-  const buffer = Buffer.from(bytes);
+  const buffer = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset,
+    Math.min(bytes.byteLength, 4096),
+  );
   const ascii = (start: number, end: number) =>
     buffer.subarray(start, end).toString("ascii");
   switch (mediaType) {

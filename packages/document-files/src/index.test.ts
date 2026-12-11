@@ -87,6 +87,45 @@ it("bundles the first nested local definition without reading a later duplicate"
   );
 });
 
+const embeddedPng = new Uint8Array([
+  222, 173, 137, 80, 78, 71, 13, 10, 26, 10, 190, 239,
+]);
+
+it("bundles an offset image view without encoding surrounding bytes", async () => {
+  const content = Buffer.from("![chart](chart.png)\n");
+  const bytes = embeddedPng.subarray(2, 10);
+  const bundled = await bundleDocumentImages(
+    { filePath: "report.md", content, sizeBytes: content.length, sha256: "" },
+    async (filePath) => ({
+      filePath,
+      content: bytes,
+      sizeBytes: bytes.length,
+      sha256: "",
+    }),
+    new AbortController().signal,
+  );
+  expect(Buffer.from(bundled.content).toString()).toBe(
+    "![chart](data:image/png;base64,iVBORw0KGgo=)\n",
+  );
+});
+
+it("rejects a truncated image view instead of reading its backing buffer", async () => {
+  const content = Buffer.from("![chart](chart.png)\n");
+  const bytes = embeddedPng.subarray(2, 9);
+  await expect(
+    bundleDocumentImages(
+      { filePath: "report.md", content, sizeBytes: content.length, sha256: "" },
+      async (filePath) => ({
+        filePath,
+        content: bytes,
+        sizeBytes: bytes.length,
+        sha256: "",
+      }),
+      new AbortController().signal,
+    ),
+  ).rejects.toBeInstanceOf(DocumentImageError);
+});
+
 it("extracts duplicate reference-style images once, preserves code, and restores image bytes", async () => {
   const encoded = "R0lGODlh";
   const snapshot = {
