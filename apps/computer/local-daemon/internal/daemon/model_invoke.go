@@ -217,7 +217,8 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 	if piDir != "" {
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
-	reasoningEffort := d.resolveModelInvokeThinkingLevel(command.RuntimeType, model, request.ReasoningEffort, request.StreamDeltas)
+	piNativeJSONSchema := d.piSupportsNativeJSONSchema(command.RuntimeType, model, request.StreamDeltas)
+	reasoningEffort := d.resolveModelInvokeThinkingLevel(command.RuntimeType, model, request.Mode, request.ReasoningEffort, request.StreamDeltas, piNativeJSONSchema)
 	timeout := time.Duration(request.TimeoutMS) * time.Millisecond
 	invokeCtx, cancelInvoke := context.WithTimeout(ctx, provider.ModelInvokeTimeout(timeout))
 	var (
@@ -266,18 +267,45 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 			}
 		}
 	}
-	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
+	invokeReq := provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: timeout,
 		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
-		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model, request.StreamDeltas),
+		PiNativeJSONSchema: piNativeJSONSchema,
 		LocalEngine:        d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:        envOverrides,
 		StreamDeltas:       request.StreamDeltas,
 		OnDelta:            onDelta,
-	})
-	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, result)
+	}
+	result := d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, d.modelInvoker.Invoke(ctx, invokeReq))
+	if piNativeJSONSchema &&
+		request.Mode == provider.ModelInvokeStructured &&
+		!request.StreamDeltas &&
+		result.Outcome == provider.ModelInvokeFailed &&
+		!result.SessionMismatch &&
+		ctx.Err() == nil &&
+		invokeCtx.Err() == nil {
+		// Some OpenAI-compatible proxies/servers reject complex or long
+		// response_format json_schema calls with HTTP 502 while handling the
+		// exact same prompt cleanly under prompt-level schema instructions.
+		fallbackReq := invokeReq
+		fallbackReq.PiNativeJSONSchema = false
+		if deadline, ok := invokeCtx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return result
+			}
+			fallbackReq.Timeout = remaining
+		}
+		slog.Warn("runner.model.invoke.native_schema_fallback",
+			"invoke_id", entry.id,
+			"model", model,
+			"reason", result.Reason,
+		)
+		result = d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, d.modelInvoker.Invoke(ctx, fallbackReq))
+	}
+	return result
 }
 
 func sliceUTF8Prefix(text string, maxBytes int) string {

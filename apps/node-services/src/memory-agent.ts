@@ -132,27 +132,33 @@ export function strictObject(
   };
 }
 
+function toolBranchSchema(tool: AgentTool): Record<string, unknown> {
+  return strictObject({
+    tool: { type: "string", enum: [tool.name] },
+    arguments: tool.argumentsSchema,
+  });
+}
+
+function objectBranchSchema(object: AgentObjectType): Record<string, unknown> {
+  return strictObject({
+    tool: { type: "string", enum: ["propose"] },
+    object: { type: "string", enum: [object.type] },
+    target: { type: "string", minLength: 1, maxLength: 300 },
+    payload: object.payloadSchema,
+  });
+}
+
+const FINISH_BRANCH_SCHEMA: Record<string, unknown> = strictObject({
+  tool: { type: "string", enum: ["finish"] },
+  summary: { type: "string", maxLength: 1_000 },
+});
+
 /** Up to `maxActions` actions of this task, as an array. */
 function agentActionsSchema(task: AgentTask): Record<string, unknown> {
   const branches = [
-    ...task.tools.map((tool) =>
-      strictObject({
-        tool: { type: "string", enum: [tool.name] },
-        arguments: tool.argumentsSchema,
-      }),
-    ),
-    ...task.objects.map((object) =>
-      strictObject({
-        tool: { type: "string", enum: ["propose"] },
-        object: { type: "string", enum: [object.type] },
-        target: { type: "string", minLength: 1, maxLength: 300 },
-        payload: object.payloadSchema,
-      }),
-    ),
-    strictObject({
-      tool: { type: "string", enum: ["finish"] },
-      summary: { type: "string", maxLength: 1_000 },
-    }),
+    ...task.tools.map(toolBranchSchema),
+    ...task.objects.map(objectBranchSchema),
+    FINISH_BRANCH_SCHEMA,
   ];
   return {
     type: "array",
@@ -198,9 +204,166 @@ ${task.objects.length ? "- `propose`: submit one write of an object above. `targ
 ## Step protocol
 
 - Each reply is one JSON object \`{"actions": [...]}\` with at most ${task.maxActions} actions. Reads run first and together, then proposals in order, then finish.
+- Exact action JSON shapes:${task.tools.length ? '\n  - Tool call: `{"tool": "<tool name>", "arguments": {...}}`' : ""}${task.objects.length ? '\n  - Proposal: `{"tool": "propose", "object": "<type>", "target": "<path>", "payload": {...}}` (top-level keys, not inside `arguments`)' : ""}
+  - Finish: \`{"tool": "finish", "summary": "<one-line summary>"}\` (top-level \`summary\`, not inside \`arguments\`)
 - The results of a step come back with the next step. You have at most ${task.maxSteps} steps; when they run out the task ends, keeping only accepted proposals. A finish waits while a proposal of its step was rejected or the task still owes work; the next step says what is left.
 - Do everything a step allows: read several things at once, submit several proposals at once, and finish in the same step as your last proposals.
 - Never repeat a read that an earlier step already returned.`;
+}
+
+/** Lossless envelope normalization for smaller/non-grammar models: unwraps
+ * harmless action-wrapper variants without altering semantic payload values. */
+export function normalizeStepOutput(
+  output: Readonly<Record<string, unknown>>,
+  task: AgentTask,
+): Record<string, unknown> {
+  let rawActions: unknown = output.actions;
+  let liftedBareAction = false;
+  if (rawActions === undefined && typeof output.tool === "string") {
+    rawActions = [output];
+    liftedBareAction = true;
+  } else if (typeof rawActions === "string") {
+    const parsed = actionList(rawActions);
+    if (parsed !== undefined) rawActions = parsed;
+  } else if (isRecord(rawActions)) {
+    rawActions = [rawActions];
+  }
+  if (!Array.isArray(rawActions)) return { ...output };
+  const toolNames = new Set(task.tools.map((tool) => tool.name));
+  const soleObjectType =
+    task.objects.length === 1 ? task.objects[0]!.type : undefined;
+  const normalized = rawActions.map((item) =>
+    normalizeActionEnvelope(item, toolNames, soleObjectType),
+  );
+  return liftedBareAction
+    ? { actions: normalized }
+    : { ...output, actions: normalized };
+}
+
+function normalizeActionEnvelope(
+  item: unknown,
+  toolNames: ReadonlySet<string>,
+  soleObjectType: string | undefined,
+): unknown {
+  if (!isRecord(item) || typeof item.tool !== "string") return item;
+  if (item.tool === "finish") {
+    const keys = Object.keys(item);
+    if (
+      keys.some(
+        (key) => key !== "tool" && key !== "summary" && key !== "arguments",
+      )
+    ) {
+      return item;
+    }
+    if (item.arguments === undefined) {
+      if (item.summary === undefined) return { tool: "finish", summary: "" };
+      return item;
+    }
+    if (!isRecord(item.arguments)) return item;
+    if (Object.keys(item.arguments).some((key) => key !== "summary")) {
+      return item;
+    }
+    if (item.summary !== undefined && typeof item.summary !== "string") {
+      return item;
+    }
+    const argSummary = item.arguments.summary;
+    if (argSummary !== undefined && typeof argSummary !== "string") {
+      return item;
+    }
+    const summary =
+      typeof item.summary === "string"
+        ? item.summary
+        : typeof argSummary === "string"
+          ? argSummary
+          : "";
+    return { tool: "finish", summary };
+  }
+  if (item.tool === "propose") {
+    let candidate: Record<string, unknown> = item;
+    if (isRecord(item.arguments) && item.payload === undefined) {
+      const { arguments: args, ...rest } = item;
+      candidate = { ...args, ...rest };
+    }
+    if (
+      candidate.object === undefined &&
+      soleObjectType !== undefined &&
+      candidate.payload !== undefined
+    ) {
+      candidate = { ...candidate, object: soleObjectType };
+    }
+    return candidate;
+  }
+  if (toolNames.has(item.tool) && item.arguments === undefined) {
+    const { tool, ...rest } = item;
+    return { tool, arguments: rest };
+  }
+  return item;
+}
+
+/** Branch-specific schema error formatter so retries never drown in `anyOf`
+ * noise or tell the model `data/actions must be string`. */
+export function diagnoseStepOutput(
+  output: Readonly<Record<string, unknown>>,
+  task: AgentTask,
+): string | undefined {
+  if (!Array.isArray(output.actions)) {
+    return typeof output.actions === "string"
+      ? undefined
+      : 'top-level "actions" must be a JSON array of action objects';
+  }
+  if (output.actions.length > task.maxActions) {
+    return `actions must have at most ${task.maxActions} items (got ${output.actions.length})`;
+  }
+  const toolSchemas = new Map(
+    task.tools.map((tool) => [tool.name, toolBranchSchema(tool)]),
+  );
+  const objectSchemas = new Map(
+    task.objects.map((object) => [object.type, objectBranchSchema(object)]),
+  );
+  const allowedTools = [
+    ...task.tools.map((tool) => tool.name),
+    ...(task.objects.length ? ["propose"] : []),
+    "finish",
+  ];
+  const problems: string[] = [];
+  for (const [index, item] of output.actions.entries()) {
+    if (!isRecord(item) || typeof item.tool !== "string") {
+      problems.push(
+        `actions[${index}] must be an object with "tool" set to one of: ${allowedTools.join(", ")}`,
+      );
+      continue;
+    }
+    if (item.tool === "finish") {
+      const issue = schemaProblem(FINISH_BRANCH_SCHEMA, item);
+      if (issue) problems.push(`actions[${index}] (finish): ${issue}`);
+      continue;
+    }
+    if (item.tool === "propose") {
+      const objectType = typeof item.object === "string" ? item.object : "";
+      const branch = objectSchemas.get(objectType);
+      if (!branch) {
+        const allowedObjects = task.objects.map((object) => object.type);
+        problems.push(
+          `actions[${index}] (propose): "object" must be one of ${allowedObjects.join(", ")} and top-level keys must be tool, object, target, payload`,
+        );
+        continue;
+      }
+      const issue = schemaProblem(branch, item);
+      if (issue)
+        problems.push(`actions[${index}] (propose ${objectType}): ${issue}`);
+      continue;
+    }
+    const toolBranch = toolSchemas.get(item.tool);
+    if (!toolBranch) {
+      problems.push(
+        `actions[${index}]: unknown tool ${JSON.stringify(item.tool)}; allowed tools: ${allowedTools.join(", ")}`,
+      );
+      continue;
+    }
+    const issue = schemaProblem(toolBranch, item);
+    if (issue) problems.push(`actions[${index}] (${item.tool}): ${issue}`);
+  }
+  return problems.length > 0 ? problems.slice(0, 5).join("; ") : undefined;
 }
 
 /** Runs one task to its end: finish, its step limit, or a model failure. */
@@ -226,8 +389,7 @@ export async function runAgentTask(request: {
 }): Promise<AgentRunResult> {
   const { task, environment } = request;
   const instructions = agentInstructions(task);
-  const actionsSchema = agentActionsSchema(task);
-  const schema = agentStepSchema(task, actionsSchema);
+  const schema = agentStepSchema(task);
   const signal = request.signal ?? new AbortController().signal;
   // Session keys of this run never meet a thread an earlier run left open.
   const session = randomUUID();
@@ -244,7 +406,6 @@ export async function runAgentTask(request: {
       session,
       instructions,
       schema,
-      actionsSchema,
       steps,
       index,
     ).catch((error: unknown) => {
@@ -355,7 +516,6 @@ async function callStep(
   session: string,
   instructions: string,
   schema: Record<string, unknown>,
-  actionsSchema: Record<string, unknown>,
   steps: readonly AgentStepRecord[],
   index: number,
 ): Promise<Record<string, unknown>> {
@@ -366,16 +526,12 @@ async function callStep(
     input: stepInput(request, instructions, steps, index),
     schemaName: STEP_SCHEMA_NAME,
     outputSchema: schema,
-    validate: (output) => {
-      if (typeof output.actions !== "string") return undefined;
-      const actions = actionList(output.actions);
-      if (actions === undefined)
-        return "`actions` is text that is not a JSON array; send `actions` as an array of action objects";
-      const problem = schemaProblem(actionsSchema, actions);
-      return problem
-        ? `\`actions\` text does not match the action schema: ${problem}; send \`actions\` as an array of action objects`
-        : undefined;
-    },
+    normalize: (raw) => normalizeStepOutput(raw, request.task),
+    formatSchemaError: (raw) => diagnoseStepOutput(raw, request.task),
+    validate: (output) =>
+      typeof output.actions === "string"
+        ? "`actions` is text that is not a JSON array; send `actions` as an array of action objects"
+        : undefined,
     timeoutMs: request.task.timeoutMs,
     ...(request.budget ? { budget: request.budget } : {}),
     ...(request.task.maxOutputChars === undefined

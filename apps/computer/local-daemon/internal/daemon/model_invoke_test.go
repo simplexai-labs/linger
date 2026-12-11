@@ -27,6 +27,7 @@ type fakeModelInvoker struct {
 	started         chan provider.ModelInvokeRequest
 	release         chan struct{}
 	requests        []provider.ModelInvokeRequest
+	results         []provider.ModelInvokeResult
 	deltas          []string
 	statefulSession bool
 }
@@ -48,6 +49,17 @@ func (f *fakeModelInvoker) Invoke(ctx context.Context, request provider.ModelInv
 			for _, chunk := range f.deltas {
 				request.OnDelta(chunk)
 			}
+		}
+		f.mu.Lock()
+		var scripted *provider.ModelInvokeResult
+		if len(f.results) > 0 {
+			next := f.results[0]
+			f.results = f.results[1:]
+			scripted = &next
+		}
+		f.mu.Unlock()
+		if scripted != nil {
+			return *scripted
 		}
 		return provider.ModelInvokeResult{
 			Outcome: provider.ModelInvokeCompleted, Text: `{"answer":"ok"}`, Model: "fixture-model", RuntimeVersion: "0.166.0",
@@ -1357,6 +1369,375 @@ func TestModelInvokePromotesByokReasoningEffortForStreamingCalls(t *testing.T) {
 		if got.ReasoningEffort != tc.wantEffort {
 			t.Fatalf("%s: ReasoningEffort = %q, want %q", tc.id, got.ReasoningEffort, tc.wantEffort)
 		}
+	}
+}
+
+func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	stream := &fakeStream{}
+	stateDir := t.TempDir()
+	saveState := func(protocol, thinkingControl, nativeSchema string) {
+		t.Helper()
+		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
+			Protocol:         protocol,
+			BaseURL:          "http://127.0.0.1:18100",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "qwen4-35b",
+			ContextWindow:    65536,
+			ThinkingControl:  thinkingControl,
+			NativeJSONSchema: nativeSchema,
+			KeySaved:         true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		StateDirectory: stateDir,
+		OneShot:        true,
+	})
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelSource:       modelSource,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	for _, tc := range []struct {
+		id              string
+		mode            string
+		thinkingControl string
+		nativeSchema    string
+		requestedEffort string
+		streamDeltas    bool
+		wantEffort      string
+	}{
+		{
+			id:              "llama-byok-structured-native-schema-disables-low",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "low",
+			streamDeltas:    false,
+			wantEffort:      "none",
+		},
+		{
+			id:              "llama-byok-structured-buffered-schema-disables-high",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_buffered",
+			requestedEffort: "high",
+			streamDeltas:    false,
+			wantEffort:      "none",
+		},
+		{
+			id:              "qwen-template-byok-structured-native-schema-disables-medium",
+			mode:            "structured",
+			thinkingControl: "qwen_chat_template",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "medium",
+			streamDeltas:    false,
+			wantEffort:      "none",
+		},
+		{
+			id:              "cloud-byok-non-llama-preserves-medium",
+			mode:            "structured",
+			thinkingControl: "none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "medium",
+			streamDeltas:    false,
+			wantEffort:      "medium",
+		},
+		{
+			id:              "llama-byok-without-native-schema-preserves-low",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "unsupported",
+			requestedEffort: "low",
+			streamDeltas:    false,
+			wantEffort:      "low",
+		},
+		{
+			id:              "llama-byok-text-mode-preserves-low",
+			mode:            "text",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "low",
+			streamDeltas:    false,
+			wantEffort:      "low",
+		},
+		{
+			id:              "llama-byok-streaming-structured-keeps-low",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "low",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+	} {
+		saveState("openai-chat", tc.thinkingControl, tc.nativeSchema)
+		payload := map[string]any{
+			"model":            "localmodels-byok/qwen4-35b",
+			"mode":             tc.mode,
+			"reasoning_effort": tc.requestedEffort,
+			"stream_deltas":    tc.streamDeltas,
+		}
+		if tc.mode == "text" {
+			payload["output_schema"] = nil
+		}
+		cmd := modelInvokeCommand(tc.id, payload)
+		cmd.RuntimeType = "pi"
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		got := <-invoker.started
+		waitForModelInvoked(t, stream, tc.id)
+		if got.ReasoningEffort != tc.wantEffort {
+			t.Fatalf("%s: ReasoningEffort = %q, want %q", tc.id, got.ReasoningEffort, tc.wantEffort)
+		}
+	}
+
+	// Managed local llama.cpp specs only disable thinking when their declared
+	// Efforts explicitly allow "none"/"off"; specs without "none" or with empty
+	// Efforts keep their resolved effort so Pi never clamps "off" back up to "low".
+	normalizedLocal := localmodels.NormalizeLocalPiModel(localRunModel)
+	library := &fakeLocalModels{
+		managedPiDir:     t.TempDir(),
+		nativeJSONSchema: map[string]bool{normalizedLocal: true},
+		engines:          map[string]string{normalizedLocal: "llama.cpp"},
+		piSpecs:          map[string]localmodels.DirectPiModelSpec{},
+	}
+	localDaemon, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		LocalModels:       library,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localDaemon.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(localDaemon.WaitForOperations)
+
+	for _, tc := range []struct {
+		id              string
+		thinkingControl string
+		efforts         []string
+		requestedEffort string
+		wantEffort      string
+	}{
+		{
+			id:              "managed-local-qwen-with-none-disables-medium",
+			thinkingControl: "qwen_chat_template",
+			efforts:         []string{"none", "low", "medium", "high"},
+			requestedEffort: "medium",
+			wantEffort:      "none",
+		},
+		{
+			id:              "managed-local-qwen-without-none-preserves-medium",
+			thinkingControl: "qwen_chat_template",
+			efforts:         []string{"low", "medium", "high"},
+			requestedEffort: "medium",
+			wantEffort:      "medium",
+		},
+		{
+			id:              "managed-local-reasoning-effort-with-none-disables-high",
+			thinkingControl: "reasoning_effort_none",
+			efforts:         []string{"none", "low", "medium", "high"},
+			requestedEffort: "high",
+			wantEffort:      "none",
+		},
+		{
+			id:              "managed-local-reasoning-effort-without-none-preserves-high",
+			thinkingControl: "reasoning_effort_none",
+			efforts:         []string{"low", "high", "xhigh"},
+			requestedEffort: "high",
+			wantEffort:      "high",
+		},
+		{
+			id:              "managed-local-empty-efforts-preserves-low",
+			thinkingControl: "reasoning_effort_none",
+			efforts:         nil,
+			requestedEffort: "low",
+			wantEffort:      "low",
+		},
+	} {
+		library.mu.Lock()
+		library.piSpecs[normalizedLocal] = localmodels.DirectPiModelSpec{
+			PiModel:         normalizedLocal,
+			Efforts:         tc.efforts,
+			ThinkingControl: tc.thinkingControl,
+		}
+		library.mu.Unlock()
+		cmd := modelInvokeCommand(tc.id, map[string]any{
+			"model":            localRunModel,
+			"mode":             "structured",
+			"reasoning_effort": tc.requestedEffort,
+			"stream_deltas":    false,
+		})
+		cmd.RuntimeType = "pi"
+		if err := localDaemon.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		got := <-invoker.started
+		waitForModelInvoked(t, stream, tc.id)
+		if got.ReasoningEffort != tc.wantEffort {
+			t.Fatalf("%s: ReasoningEffort = %q, want %q", tc.id, got.ReasoningEffort, tc.wantEffort)
+		}
+	}
+}
+
+func TestModelInvokeFallsBackFromPiNativeJSONSchemaOnFailure(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	stream := &fakeStream{}
+	stateDir := t.TempDir()
+	if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
+		Protocol:         "openai-chat",
+		BaseURL:          "http://127.0.0.1:18100",
+		Path:             "/v1",
+		Endpoint:         "/chat/completions",
+		APIKey:           "sk-local",
+		ModelID:          "qwen4-35b",
+		ContextWindow:    65536,
+		ThinkingControl:  "reasoning_effort_none",
+		NativeJSONSchema: "supported_streaming",
+		KeySaved:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		StateDirectory: stateDir,
+		OneShot:        true,
+	})
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelSource:       modelSource,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	// Non-streaming structured call: first native json_schema attempt fails,
+	// second attempt falls back to prompt-level schema (PiNativeJSONSchema=false).
+	invoker.results = []provider.ModelInvokeResult{
+		{Outcome: provider.ModelInvokeFailed, Reason: "Pi background call did not complete"},
+		{Outcome: provider.ModelInvokeCompleted, Text: `{"answer":"fallback-ok"}`, Model: "localmodels-byok/qwen4-35b"},
+	}
+	cmd := modelInvokeCommand("fallback-succeeds", map[string]any{
+		"model":            "localmodels-byok/qwen4-35b",
+		"mode":             "structured",
+		"reasoning_effort": "low",
+		"stream_deltas":    false,
+	})
+	cmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+		t.Fatal(err)
+	}
+	first := <-invoker.started
+	second := <-invoker.started
+	receipt := waitForModelInvoked(t, stream, "fallback-succeeds")
+	if !first.PiNativeJSONSchema || second.PiNativeJSONSchema {
+		t.Fatalf("PiNativeJSONSchema sequence = [%v, %v], want [true, false]", first.PiNativeJSONSchema, second.PiNativeJSONSchema)
+	}
+	if receipt["outcome"] != "completed" || receipt["text"] != `{"answer":"fallback-ok"}` {
+		t.Fatalf("unexpected receipt after fallback: %+v", receipt)
+	}
+
+	// Streaming structured calls never double-run on failure.
+	invoker.results = []provider.ModelInvokeResult{
+		{Outcome: provider.ModelInvokeFailed, Reason: "Pi background call did not complete"},
+	}
+	streamCmd := modelInvokeCommand("stream-no-fallback", map[string]any{
+		"model":            "localmodels-byok/qwen4-35b",
+		"mode":             "structured",
+		"reasoning_effort": "low",
+		"stream_deltas":    true,
+	})
+	streamCmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, streamCmd); err != nil {
+		t.Fatal(err)
+	}
+	<-invoker.started
+	streamReceipt := waitForModelInvoked(t, stream, "stream-no-fallback")
+	if streamReceipt["outcome"] != "failed" {
+		t.Fatalf("stream outcome = %v, want failed", streamReceipt["outcome"])
+	}
+	if gotCalls := invoker.calls(); gotCalls != 3 {
+		t.Fatalf("total invoker calls = %d, want 3 (no streaming fallback)", gotCalls)
+	}
+
+	// Offline host: networkUnavailableModelInvoke runs before fallback, so the
+	// call stops immediately as unavailable without spawning a second Pi process.
+	d.dialNetwork = func(context.Context, string, string) error { return fmt.Errorf("no route to host") }
+	invoker.results = []provider.ModelInvokeResult{
+		{Outcome: provider.ModelInvokeFailed, Reason: "dial tcp: no route to host"},
+	}
+	offlineCmd := modelInvokeCommand("offline-no-fallback", map[string]any{
+		"model":            "localmodels-byok/qwen4-35b",
+		"mode":             "structured",
+		"reasoning_effort": "low",
+		"stream_deltas":    false,
+	})
+	offlineCmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, offlineCmd); err != nil {
+		t.Fatal(err)
+	}
+	<-invoker.started
+	offlineReceipt := waitForModelInvoked(t, stream, "offline-no-fallback")
+	if offlineReceipt["outcome"] != "unavailable" {
+		t.Fatalf("offline outcome = %v, want unavailable", offlineReceipt["outcome"])
+	}
+	if gotCalls := invoker.calls(); gotCalls != 4 {
+		t.Fatalf("total invoker calls = %d, want 4 (no offline fallback)", gotCalls)
+	}
+
+	// Exhausted timeout budget: when the first attempt finishes after the
+	// command deadline, skip the fallback instead of reusing the original timeout.
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	delayedInvoker := newFakeModelInvoker()
+	delayedInvoker.results = []provider.ModelInvokeResult{
+		{Outcome: provider.ModelInvokeFailed, Reason: "Pi background call did not complete"},
+	}
+	d.modelInvoker = delayedInvoker
+	budgetCmd := modelInvokeCommand("budget-exhausted-no-fallback", map[string]any{
+		"model":            "localmodels-byok/qwen4-35b",
+		"mode":             "structured",
+		"reasoning_effort": "low",
+		"stream_deltas":    false,
+		"timeout_ms":       25,
+	})
+	budgetCmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, budgetCmd); err != nil {
+		t.Fatal(err)
+	}
+	<-delayedInvoker.started
+	time.Sleep(40 * time.Millisecond)
+	close(delayedInvoker.release)
+	budgetReceipt := waitForModelInvoked(t, stream, "budget-exhausted-no-fallback")
+	if budgetReceipt["outcome"] != "failed" {
+		t.Fatalf("budget-exhausted outcome = %v, want failed", budgetReceipt["outcome"])
+	}
+	if gotCalls := delayedInvoker.calls(); gotCalls != 1 {
+		t.Fatalf("delayed invoker calls = %d, want 1 (no fallback after budget expired)", gotCalls)
 	}
 }
 

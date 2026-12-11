@@ -360,10 +360,17 @@
   `response_format: json_schema` via `before_provider_request` for managed local
   `llama.cpp` models and probed `openai-chat` BYOK endpoints that enforce it
   — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
-  as `supported_streaming` so buffered servers keep low-TTFT token streaming, and
+  as `supported_streaming` so buffered servers keep low-TTFT token streaming,
   promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
   `openai-chat` BYOK endpoints verified as `reasoning_effort_none` so compact
-  reasoning stays out of visible content and preserves silent tool-chaining rules —
+  reasoning stays out of visible content and preserves silent tool-chaining rules,
+  and disabling thinking (`"none"`) on non-streaming `structured` calls where
+  native `json_schema` is active against probed llama.cpp thinking endpoints
+  (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being
+  permitted in `Efforts` for managed local models) while leaving cloud BYOK
+  endpoints untouched, and falling back once to prompt-level schema instructions
+  (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
+  fails —
   keeping prompt-level schema instructions for `PolyStrata` and non-schema or
   streaming-buffered BYOK calls, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and

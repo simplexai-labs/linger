@@ -107,6 +107,18 @@ export interface ModelOutputSpec {
   readonly schemaName: string;
   /** A strict JSON Schema for the single returned object. */
   readonly outputSchema: Readonly<Record<string, unknown>>;
+  /** Lossless envelope normalization applied after JSON parsing and before
+   * schema validation so harmless wrapper variants from smaller models do not
+   * discard valid payloads. */
+  readonly normalize?: (
+    output: Record<string, unknown>,
+  ) => Record<string, unknown>;
+  /** Replaces generic AJV `anyOf` noise with branch-specific guidance on
+   * schema mismatch retries. */
+  readonly formatSchemaError?: (
+    output: Record<string, unknown>,
+    defaultError: string,
+  ) => string | undefined;
   /** Checks what the schema cannot express. A returned reason rejects the
    * answer, and the next attempt corrects it like a schema mismatch. A
    * request that joins a running call shares that call's check. */
@@ -521,20 +533,19 @@ function resolveModelCallEffort(
     !interactive && requested === "high" && model?.link === "api"
       ? "medium"
       : requested;
-  const allowed = model?.allowedReasoningEffort;
-  if (!allowed?.length) return target;
-  const normalizedAllowed = new Set(
-    allowed.map((entry) => entry.trim().toLowerCase()),
+  if (!model?.allowedReasoningEffort?.length) return target;
+  const allowed = new Set(
+    model.allowedReasoningEffort.map((entry) => entry.trim().toLowerCase()),
   );
-  if (normalizedAllowed.has(target)) return target;
+  if (allowed.has(target)) return target;
   const targetIdx = modelCallEfforts.indexOf(target);
   for (let i = targetIdx - 1; i >= 0; i -= 1) {
     const lower = modelCallEfforts[i]!;
-    if (normalizedAllowed.has(lower)) return lower;
+    if (allowed.has(lower)) return lower;
   }
   for (let i = targetIdx + 1; i < modelCallEfforts.length; i += 1) {
     const higher = modelCallEfforts[i]!;
-    if (normalizedAllowed.has(higher)) return higher;
+    if (allowed.has(higher)) return higher;
   }
   return target;
 }
@@ -587,6 +598,8 @@ interface CallRequest {
   readonly maxOutputChars?: number;
   readonly schemaName?: string;
   readonly outputSchema?: Readonly<Record<string, unknown>>;
+  readonly normalize?: ModelOutputSpec["normalize"];
+  readonly formatSchemaError?: ModelOutputSpec["formatSchemaError"];
   readonly validate?: ModelOutputSpec["validate"];
   readonly files?: readonly ModelInvokeFile[];
   readonly sessionKey?: string;
@@ -1274,18 +1287,21 @@ async function rejection(
   call: Call,
   answer: string,
 ): Promise<{ readonly problem?: string; readonly output?: unknown }> {
-  let output: unknown;
-  try {
-    output = JSON.parse(answer);
-  } catch {
+  const parsed = parseStructuredJson(answer);
+  if (parsed === undefined) {
     return { problem: "it is not valid JSON" };
   }
-  if (!isRecord(output)) return { problem: "it must be one JSON object" };
+  if (!isRecord(parsed)) return { problem: "it must be one JSON object" };
+  const output = call.normalize ? call.normalize(parsed) : parsed;
   const schema = validatorFor(call.outputSchema!);
-  if (!schema(output))
+  if (!schema(output)) {
+    const defaultError = ajv.errorsText(schema.errors);
+    const detail =
+      call.formatSchemaError?.(output, defaultError) ?? defaultError;
     return {
-      problem: `it does not match the ${call.schemaName} schema: ${ajv.errorsText(schema.errors)}`,
+      problem: `it does not match the ${call.schemaName} schema: ${detail}`,
     };
+  }
   const reason = await call.validate?.(output);
   return reason ? { problem: reason.slice(0, MAX_PROBLEM_CHARS) } : { output };
 }
@@ -1526,6 +1542,8 @@ function callRequest(
   extra: {
     readonly schemaName?: string;
     readonly outputSchema?: Readonly<Record<string, unknown>>;
+    readonly normalize?: ModelOutputSpec["normalize"];
+    readonly formatSchemaError?: ModelOutputSpec["formatSchemaError"];
     readonly validate?: ModelOutputSpec["validate"];
     readonly files?: readonly WorkspaceFile[];
     readonly sessionKey?: string;
@@ -1549,6 +1567,10 @@ function callRequest(
       : { maxOutputChars: request.maxOutputChars }),
     ...(extra.schemaName ? { schemaName: extra.schemaName } : {}),
     ...(extra.outputSchema ? { outputSchema: extra.outputSchema } : {}),
+    ...(extra.normalize ? { normalize: extra.normalize } : {}),
+    ...(extra.formatSchemaError
+      ? { formatSchemaError: extra.formatSchemaError }
+      : {}),
     ...(extra.validate ? { validate: extra.validate } : {}),
     ...(extra.files ? { files: encodeFiles(extra.files) } : {}),
     ...(extra.sessionKey ? { sessionKey: extra.sessionKey } : {}),
@@ -1566,6 +1588,10 @@ function structuredCall(request: ModelCallRequest): CallRequest {
   return callRequest(request, request.key, "structured", {
     schemaName: request.schemaName,
     outputSchema: request.outputSchema,
+    ...(request.normalize ? { normalize: request.normalize } : {}),
+    ...(request.formatSchemaError
+      ? { formatSchemaError: request.formatSchemaError }
+      : {}),
     ...(request.validate ? { validate: request.validate } : {}),
     ...(request.sessionKey ? { sessionKey: request.sessionKey } : {}),
     ...(request.expectedSessionInstanceId
@@ -1813,6 +1839,80 @@ function logReason(message: string): string {
 function unfence(text: string): string {
   const fenced = /^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/iu.exec(text);
   return fenced?.[1] ?? text.trim();
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Extracts the first top-level balanced `{ ... }` JSON object from mixed text
+ * in linear time without descending into an unclosed outer object. */
+function extractBalancedJsonObject(text: string): unknown {
+  let start = text.indexOf("{");
+  while (start >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let closedAt = -1;
+    for (let index = start; index < text.length; index += 1) {
+      const ch = text[index]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          closedAt = index;
+          break;
+        }
+      }
+    }
+    // An unclosed `{` reached end-of-string (likely truncated JSON): stop
+    // rather than stepping into nested child objects inside it.
+    if (closedAt < 0) return undefined;
+    const parsed = tryParseJson(text.slice(start, closedAt + 1));
+    if (parsed !== undefined) return parsed;
+    start = text.indexOf("{", closedAt + 1);
+  }
+  return undefined;
+}
+
+/** Parses strict JSON first, then falls back to an embedded JSON code block or
+ * outermost JSON object after stripping closed `<think>` reasoning wrappers. */
+function parseStructuredJson(answer: string): unknown {
+  const direct = tryParseJson(answer);
+  if (direct !== undefined) return direct;
+  const cleaned = answer.replace(/<think>[\s\S]*?<\/think>/giu, "").trim();
+  // An unclosed `<think` block means the reply was cut off inside reasoning;
+  // never mine JSON snippets from unfinished chain-of-thought.
+  if (/<think\b/iu.test(cleaned)) return undefined;
+  if (cleaned !== answer) {
+    const afterThink = tryParseJson(unfence(cleaned));
+    if (afterThink !== undefined) return afterThink;
+  }
+  // A reply that already starts with `{` is a malformed or truncated top-level
+  // JSON object; fail so the caller retries instead of extracting child objects.
+  if (cleaned.startsWith("{")) return undefined;
+  for (const match of cleaned.matchAll(
+    /```(?:json)?\s*\n([\s\S]*?)\n\s*```/giu,
+  )) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    const parsed = tryParseJson(inner);
+    if (parsed !== undefined) return parsed;
+  }
+  return extractBalancedJsonObject(cleaned);
 }
 
 /** Active Another Me placements read from TeamHub. */

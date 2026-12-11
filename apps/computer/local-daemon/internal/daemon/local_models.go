@@ -304,6 +304,10 @@ type byokReasoningEffortProvider interface {
 	SupportsByokReasoningEffortControl(piModel string) bool
 }
 
+type byokThinkingDisableProvider interface {
+	SupportsByokThinkingDisable(piModel string) bool
+}
+
 type localModelEngineProvider interface {
 	EngineForModel(piModel string) string
 }
@@ -350,15 +354,50 @@ func (d *Daemon) byokSupportsReasoningEffortControl(model string) bool {
 	return false
 }
 
+func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
+	if model == "" {
+		if d.modelSource != nil && d.modelSource.GatewayMode("pi") == "byok" {
+			if byokProvider, ok := d.modelSource.(byokThinkingDisableProvider); ok {
+				return byokProvider.SupportsByokThinkingDisable("")
+			}
+		}
+		return false
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		if byokProvider, ok := d.modelSource.(byokThinkingDisableProvider); ok {
+			return byokProvider.SupportsByokThinkingDisable(normalized)
+		}
+		return false
+	}
+	if specProvider, ok := d.localModels.(localModelPiSpecProvider); ok {
+		if piSpec, found := specProvider.PiSpecForModel(normalized); found {
+			return localmodels.SpecSupportsThinkingDisable(piSpec)
+		}
+	}
+	return false
+}
+
 // resolveModelInvokeThinkingLevel resolves the effective thinking level for a
 // model_invoke call. For streaming voice calls (streamDeltas) targeting a Pi
 // openai-chat BYOK model whose template supports graduated reasoning_effort,
 // "none" is promoted to "low" so compact reasoning stays in reasoning_content
 // instead of leaking into content or violating silent tool-chaining rules.
-func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, requested string, streamDeltas bool) string {
+// For non-streaming structured calls where Pi injects native response_format
+// json_schema against a llama.cpp-compatible thinking endpoint (the exact
+// condition probeByokNativeJSONSchema probes with thinking off), thinking is
+// disabled so reasoning tokens do not collide with server-side grammar
+// enforcement, while leaving cloud BYOK endpoints untouched.
+func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, mode, requested string, streamDeltas, piNativeJSONSchema bool) string {
 	resolved := d.resolveLocalPiThinkingLevel(runtimeType, model, requested)
-	if streamDeltas && runtimeType == "pi" && resolved == "none" && d.byokSupportsReasoningEffortControl(model) {
+	if runtimeType != "pi" {
+		return resolved
+	}
+	if streamDeltas && resolved == "none" && d.byokSupportsReasoningEffortControl(model) {
 		return "low"
+	}
+	if !streamDeltas && mode == provider.ModelInvokeStructured && piNativeJSONSchema && resolved != "none" && resolved != "off" && d.piSupportsNativeJSONSchemaThinkingDisable(model) {
+		return "none"
 	}
 	return resolved
 }

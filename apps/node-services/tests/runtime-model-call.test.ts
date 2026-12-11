@@ -2519,4 +2519,169 @@ describe("Model call usage accounting", () => {
     await settled();
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+
+  it("extracts JSON from mixed reasoning replies, normalizes before validation, and formats retry diagnostics", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["actions"],
+      properties: {
+        actions: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["tool", "summary"],
+            properties: {
+              tool: { type: "string", enum: ["finish"] },
+              summary: { type: "string" },
+            },
+          },
+        },
+      },
+    };
+
+    const { modelCall: firstCall } = setup({
+      outcomes: [
+        completed(
+          '<think>checking fields</think>\nHere is the JSON:\n```json\n{"actions":[{"tool":"finish"}]}\n```',
+        ),
+      ],
+    });
+    const normalizedResult = await firstCall.call({
+      ...work,
+      owner: { tenantId: "tenant_1", ownerActorId: "alice" },
+      input: "finish",
+      schemaName: "step",
+      outputSchema: schema,
+      normalize: (raw) => ({
+        actions: Array.isArray(raw.actions)
+          ? raw.actions.map((item) =>
+              item &&
+              typeof item === "object" &&
+              (item as { tool?: unknown }).tool === "finish"
+                ? { tool: "finish", summary: "" }
+                : item,
+            )
+          : raw.actions,
+      }),
+    });
+    expect(normalizedResult.output).toEqual({
+      actions: [{ tool: "finish", summary: "" }],
+    });
+
+    const { modelCall: retryCall, invokeModel } = setup({
+      outcomes: [
+        completed('{"actions":[{"tool":"oops"}]}'),
+        completed('{"actions":[{"tool":"finish","summary":"fixed"}]}'),
+      ],
+    });
+    const retried = await retryCall.call({
+      ...work,
+      owner: { tenantId: "tenant_1", ownerActorId: "alice" },
+      input: "finish",
+      schemaName: "step",
+      outputSchema: schema,
+      formatSchemaError: () => "actions[0]: use tool finish with summary",
+    });
+    expect(retried.output).toEqual({
+      actions: [{ tool: "finish", summary: "fixed" }],
+    });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(invokeModel.mock.calls[1]![1].input).toContain(
+      "actions[0]: use tool finish with summary",
+    );
+  });
+
+  it("rejects truncated top-level JSON and unclosed think blocks instead of mining child objects", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["actions"],
+      properties: {
+        actions: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["tool", "summary"],
+            properties: {
+              tool: { type: "string", enum: ["finish"] },
+              summary: { type: "string" },
+            },
+          },
+        },
+      },
+    };
+    const liftBareAction = (raw: Readonly<Record<string, unknown>>) =>
+      raw.actions === undefined && typeof raw.tool === "string"
+        ? { actions: [raw] }
+        : { ...raw };
+
+    const truncated = setup({
+      outcomes: [
+        completed(
+          '{"actions":[{"tool":"finish","summary":"first"},{"tool":"finish","summary":"cut',
+        ),
+        completed('{"actions":[{"tool":"finish","summary":"complete"}]}'),
+      ],
+    });
+    const afterTruncated = await truncated.modelCall.call({
+      ...work,
+      owner: { tenantId: "tenant_1", ownerActorId: "alice" },
+      input: "finish",
+      schemaName: "step",
+      outputSchema: schema,
+      normalize: liftBareAction,
+    });
+    expect(afterTruncated.output).toEqual({
+      actions: [{ tool: "finish", summary: "complete" }],
+    });
+    expect(truncated.invokeModel).toHaveBeenCalledTimes(2);
+    expect(truncated.invokeModel.mock.calls[1]![1].input).toContain(
+      "it is not valid JSON",
+    );
+
+    const unclosedThink = setup({
+      outcomes: [
+        completed(
+          '<think>Could I return {"tool":"finish","summary":"premature"}? Still checking...',
+        ),
+        completed('{"actions":[{"tool":"finish","summary":"verified"}]}'),
+      ],
+    });
+    const afterUnclosedThink = await unclosedThink.modelCall.call({
+      ...work,
+      owner: { tenantId: "tenant_1", ownerActorId: "alice" },
+      input: "finish",
+      schemaName: "step",
+      outputSchema: schema,
+      normalize: liftBareAction,
+    });
+    expect(afterUnclosedThink.output).toEqual({
+      actions: [{ tool: "finish", summary: "verified" }],
+    });
+    expect(unclosedThink.invokeModel).toHaveBeenCalledTimes(2);
+    expect(unclosedThink.invokeModel.mock.calls[1]![1].input).toContain(
+      "it is not valid JSON",
+    );
+
+    const prosePrefixed = setup({
+      outcomes: [
+        completed(
+          'Note {not json} -> {"actions":[{"tool":"finish","summary":"extracted"}]}',
+        ),
+      ],
+    });
+    const afterProse = await prosePrefixed.modelCall.call({
+      ...work,
+      owner: { tenantId: "tenant_1", ownerActorId: "alice" },
+      input: "finish",
+      schemaName: "step",
+      outputSchema: schema,
+    });
+    expect(afterProse.output).toEqual({
+      actions: [{ tool: "finish", summary: "extracted" }],
+    });
+  });
 });

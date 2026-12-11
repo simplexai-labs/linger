@@ -283,6 +283,23 @@ func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) str
 	return native.NormalizeReasoningEffort(trimmed, allowed, defaultEffort)
 }
 
+// SpecSupportsThinkingDisable reports whether a managed local Pi model allows
+// "off" in its effort list and exposes an explicit llama.cpp thinking-off path
+// ("reasoning_effort": "none" or Qwen chat-template enable_thinking=false) so
+// native response_format json_schema calls can disable thinking cleanly without
+// forcing Pi to clamp "off" back up to "low".
+func SpecSupportsThinkingDisable(spec DirectPiModelSpec) bool {
+	if !specAllowsThinkingLevel(spec.Efforts, "off") {
+		return false
+	}
+	switch normalizePiThinkingControl(spec.ThinkingControl) {
+	case piThinkingControlQwenChatTemplate, piThinkingControlReasoningEffortNone:
+		return true
+	default:
+		return false
+	}
+}
+
 func piMaxTokens(contextWindow uint64) uint64 {
 	if contextWindow == 0 {
 		return unknownCtxPiMaxTokens

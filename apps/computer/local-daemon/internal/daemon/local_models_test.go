@@ -30,6 +30,7 @@ type fakeLocalModels struct {
 	managedPiDir     string
 	nativeJSONSchema map[string]bool
 	engines          map[string]string
+	piSpecs          map[string]localmodels.DirectPiModelSpec
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {
@@ -91,6 +92,13 @@ func (f *fakeLocalModels) AcquireUse(piModel string) func() {
 			f.mu.Unlock()
 		})
 	}
+}
+
+func (f *fakeLocalModels) PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	spec, ok := f.piSpecs[piModel]
+	return spec, ok
 }
 
 func TestLocalModelsCommandAnswersAcceptedOrRefused(t *testing.T) {
