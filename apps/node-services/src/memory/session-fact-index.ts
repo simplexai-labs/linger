@@ -353,16 +353,29 @@ export class SessionFactIndex {
         pending.set(owner, list);
       });
     }
-    const batches = [...pending.values()].flatMap((list) =>
-      Array.from(
-        { length: Math.ceil(list.length / FACT_BATCH_WINDOWS) },
-        (_, index) =>
-          list.slice(
-            index * FACT_BATCH_WINDOWS,
-            (index + 1) * FACT_BATCH_WINDOWS,
-          ),
-      ),
-    );
+    const batches: PendingWindow[][] = [];
+    for (const list of pending.values()) {
+      let batch: PendingWindow[] = [];
+      const contexts = new Map<string, string>();
+      for (const entry of list) {
+        const { window, eventDate, context } = entry.item;
+        const identity = JSON.stringify([eventDate?.getTime(), context]);
+        // Extraction returns one answer per text hash. Identical text from
+        // another date or origin must not inherit that answer's context.
+        if (
+          batch.length === FACT_BATCH_WINDOWS ||
+          (contexts.has(window.sha256) &&
+            contexts.get(window.sha256) !== identity)
+        ) {
+          batches.push(batch);
+          batch = [];
+          contexts.clear();
+        }
+        batch.push(entry);
+        contexts.set(window.sha256, identity);
+      }
+      if (batch.length) batches.push(batch);
+    }
     // An offline Computer fails every later batch too; they wait for the
     // next sync instead.
     let offline = false;

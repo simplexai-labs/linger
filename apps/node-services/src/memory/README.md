@@ -191,7 +191,9 @@ Core configuration:
   process time zone, so a message sent just after midnight belongs to the Human's own day rather than the UTC one.
   Consecutive Chunks form
   windows of at most 3,000 characters, extracted with `apps/node-services/prompts/memory/facts/fact-extraction.md`
-  (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
+  (the Hindsight concise prompt) at low reasoning effort. Identical window text with different Event Dates or
+  Context lines goes into separate batches, so relative dates and source attribution remain independent;
+  identical text with the same context still shares an extraction. Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
   step, retry or correction. An answer still invalid after them is split into two halves, and windows whose facts drift into another
