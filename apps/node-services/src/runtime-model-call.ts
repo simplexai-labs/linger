@@ -1,5 +1,6 @@
 import type { ModelLease } from "./model-tasks.js";
-import { Ajv, type ValidateFunction } from "ajv";
+import type { ValidateFunction } from "ajv";
+import { createSchemaValidator } from "./schema-validator.js";
 import { isRecord, sleep } from "@linger/service-kit";
 import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
 import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
@@ -470,16 +471,10 @@ const MAX_PROBLEM_CHARS = 16_000;
 const LOG_REASON_LIMIT = 300;
 
 // Strict output schemas only constrain shape; a format is a hint to the model.
-const ajv = new Ajv({ strict: false, validateFormats: false });
-const validators = new WeakMap<object, ValidateFunction>();
+const ajv = createSchemaValidator({ strict: false, validateFormats: false });
 
 function validatorFor(schema: object): ValidateFunction {
-  let validate = validators.get(schema);
-  if (!validate) {
-    validate = ajv.compile(schema);
-    validators.set(schema, validate);
-  }
-  return validate;
+  return ajv.compile(schema);
 }
 
 /** Why a value does not match a schema, or undefined when it does. */

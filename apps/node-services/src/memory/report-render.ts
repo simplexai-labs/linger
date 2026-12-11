@@ -2,11 +2,11 @@ import {
   EMPTY_SECTION_TEXT,
   REPORT_SOURCES_SECTION,
 } from "@linger/knowledge-format/sections";
-import { Ajv } from "ajv";
+import { createSchemaValidator } from "../schema-validator.js";
 import { stringify } from "yaml";
 import type { ReportSourceReference } from "./report-source-references.js";
 
-const ajv = new Ajv({ allErrors: true });
+const ajv = createSchemaValidator({ allErrors: true });
 
 /** A model string that must carry content. */
 export const reportTextSchema = {

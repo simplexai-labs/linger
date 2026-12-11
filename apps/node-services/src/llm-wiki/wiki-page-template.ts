@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { Ajv } from "ajv";
+import { createSchemaValidator } from "../schema-validator.js";
 import { parseOkfFrontmatter } from "@linger/knowledge-format";
 import {
   EMPTY_SECTION_TEXT,
@@ -43,7 +43,7 @@ function evidenceError(message: string): WikiPageAuthoringError {
   return new WikiPageAuthoringError("invalid_evidence_reference", message);
 }
 
-const ajv = new Ajv({ allErrors: true });
+const ajv = createSchemaValidator({ allErrors: true });
 const text = { type: "string", minLength: 1, pattern: "\\S" };
 const list = { type: "array", items: text, uniqueItems: true };
 const itemId = { type: "string", pattern: "^i[1-9]\\d*$" };

@@ -128,6 +128,13 @@ not make an empty message indexable.
 
 ## Structure
 
+Model output, Memory report and Wiki page validation use `schema-validator.ts`.
+It reuses validators by weak schema identity and replaces the Ajv compiler after
+64 new schemas, including failed compilations. Dynamic evidence catalogs must
+not accumulate in a process-wide Ajv instance; `removeSchema` alone leaves
+generated-code scope references alive. Validation options and diagnostics stay
+with each caller.
+
 - `tests/<role>/` mirrors `src/<role>/`; host-level tests such as
   `tests/main.test.ts` and `tests/http-host.test.ts` stay flat under `tests/`.
 - Role-specific rules live in `src/agent/AGENTS.md`, `src/llm-wiki/AGENTS.md`,
