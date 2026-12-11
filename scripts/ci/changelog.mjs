@@ -1,11 +1,13 @@
 // Validates docs/changelog/releases.json, emits the static client-consumable
-// changelog.json feed, and renders GitHub Release Markdown notes from the same
-// bilingual source of truth.
+// changelog.json feed, renders GitHub Release Markdown notes, and scaffolds
+// pre-release changelog entries from git history.
 //
 // Usage:
 //   node scripts/ci/changelog.mjs validate [--file docs/changelog/releases.json] [--require-version 0.2.1] [--allow-base-version]
 //   node scripts/ci/changelog.mjs build [--file docs/changelog/releases.json] --out <path> [--version 0.2.1] [--max-entries 20]
 //   node scripts/ci/changelog.mjs render-notes [--file docs/changelog/releases.json] --version 0.2.1 [--out <path>] [--prerelease] [--beta]
+//   node scripts/ci/changelog.mjs scaffold --version <X.Y.Z> [--since <tag>] [--ref <git-ref>] [--date YYYY-MM-DD] [--file docs/changelog/releases.json] [--write]
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +34,33 @@ export const CHANGELOG_ICONS = Object.freeze([
 const ICON_SET = new Set(CHANGELOG_ICONS);
 const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const IGNORED_TYPES = new Set(
+  "test ci refactor docs style chore build".split(" "),
+);
+const COMMIT_RE = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/;
+const FORBIDDEN_RE =
+  /(?:^|[\s(`'"])(?:\.?\.?\/)?(?:apps|packages|scripts|docs|contracts|skills|\.github|\.agents)\/[\w./-]+|(?:^|[\s(`'"])\/(?:Applications|Users|home|etc|var|tmp|opt|usr)\/[\w./-]+|\b(?:simplex-localmodels|llm-inference-lab)\b|\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\b|\b(?:quit\s*&\s*reopen|restart\s+(?:the\s+)?(?:app|linger|desktop|daemon|service))\b|\(#\d+\)|(?<!\w)#\d+\b|\b(?:WHI|LIN)-\d+\b/i;
+const FORBIDDEN_UPPER_RE =
+  /\b(?:(?:LINGER|TEAMHUB|SIMPLEX|NODE|VITE|POSTGRES|LIVEKIT|SONIOX|COMPOSIO|AGENT|RUNNER|ELECTRON|CI|GITHUB|DATABASE)_[A-Z0-9_]+|TODO|FIXME|TBD|XXX)\b/;
+const hasForbiddenContent = (s) =>
+  FORBIDDEN_RE.test(s) || FORBIDDEN_UPPER_RE.test(s);
+const SCOPE_ICONS = [
+  [/^(?:localmodels|models?|computer|daemon|runtime|inference|node)$/, "cpu"],
+  [
+    /^(?:voice|tts|asr|speech|chat|rooms?|channels|imessage|wechat|feishu|live)$/,
+    "message",
+  ],
+  [
+    /^(?:web|ui|ux|layout|settings|wiki|profile|activity|sidebar|meetings|library)$/,
+    "layout",
+  ],
+  [/^(?:perf|speed|startup)$/, "zap"],
+  [/^(?:security|auth|privacy|permissions|guard)$/, "shield"],
+  [
+    /^(?:installer|desktop|mobile|phones|integrations|connectors|mcp|cli)$/,
+    "plug",
+  ],
+];
 
 function isValidIsoDate(value) {
   if (typeof value !== "string" || !DATE_RE.test(value)) return false;
@@ -336,14 +365,300 @@ export function renderReleaseNotes(
   return lines.join("\n");
 }
 
+function defaultGitExec(args, opts = {}) {
+  try {
+    return execFileSync("git", args, {
+      cwd: opts.cwd ?? process.cwd(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 16 * 1024 * 1024,
+    }).trim();
+  } catch (error) {
+    if (opts.allowFailure) return "";
+    throw error;
+  }
+}
+
+const trimMax = (s, n) =>
+  s.length <= n ? s : `${s.slice(0, n - 3).trimEnd()}...`;
+const asSentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
+
+export function sanitizeCommitSubject(subject) {
+  if (typeof subject !== "string") return null;
+  const cleaned = subject
+    .replace(
+      /\s*\(\s*(?:#\d+|(?:WHI|LIN)-\d+)(?:[,\s]+(?:#\d+|(?:WHI|LIN)-\d+))*\s*\)/gi,
+      "",
+    )
+    .replace(/\s*\b(?:fixes|closes|refs|resolves)\s+#\d+\b/gi, "")
+    .replace(/(?<!\w)#\d+\b|\b(?:WHI|LIN)-\d+\b/gi, "")
+    .replace(/\(\s*[,;:/-]*\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;:/-]+|[\s,;:/-]+$/g, "")
+    .trim();
+  if (!cleaned || hasForbiddenContent(cleaned)) return null;
+  const keepCase = /^(?:macOS|iOS|iMessage|iPadOS|llama\.cpp|xAI)\b/;
+  return /^[a-z]/.test(cleaned) && !keepCase.test(cleaned)
+    ? cleaned[0].toUpperCase() + cleaned.slice(1)
+    : cleaned;
+}
+
+function iconForCommit(scope, type) {
+  if (type === "perf") return "zap";
+  for (const token of (scope ?? "").toLowerCase().split(/[^a-z0-9]+/)) {
+    const found = SCOPE_ICONS.find(([re]) => re.test(token));
+    if (found) return found[1];
+  }
+  return type === "fix" ? "wrench" : "sparkles";
+}
+
+function readLocalmodelsVersion(rawJson) {
+  try {
+    const tool = rawJson ? JSON.parse(rawJson)?.localmodelsTool : null;
+    return (
+      (typeof tool?.version === "string" && tool.version.trim()) ||
+      /\/cli\/localmodels\/([^/]+)\//.exec(tool?.url ?? "")?.[1] ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function detectLocalmodelsBump(git, since, ref) {
+  if (!since) return null;
+  const files = git([
+    "ls-tree",
+    "--name-only",
+    ref,
+    "apps/desktop/distribution/",
+  ])
+    .split("\n")
+    .filter((f) => f.endsWith(".json"));
+  for (const file of files) {
+    const to = readLocalmodelsVersion(git(["show", `${ref}:${file}`]));
+    const from = to
+      ? readLocalmodelsVersion(git(["show", `${since}:${file}`]))
+      : null;
+    if (to && to !== from) return { from, to };
+  }
+  return null;
+}
+
+function detectBaselineTag(git, version, ref) {
+  return (
+    git(["tag", "--merged", ref, "-l", "desktop-v*", "app-v*"])
+      .split("\n")
+      .map((t) => /^(?:desktop|app)-v(\d+\.\d+\.\d+)$/.exec(t.trim()))
+      .filter((m) => m && (!version || compareSemver(m[1], version) < 0))
+      .sort((a, b) => compareSemver(b[1], a[1]))[0]?.[0] ?? null
+  );
+}
+
+export function scaffoldChangelogEntry({
+  version,
+  publishedAt = new Date().toISOString().slice(0, 10),
+  commits = [],
+  localmodelsBump = null,
+}) {
+  if (typeof version !== "string" || !VERSION_RE.test(version)) {
+    throw new Error(`Invalid version: ${version}`);
+  }
+  if (!isValidIsoDate(publishedAt)) {
+    throw new Error(`Invalid date (expected YYYY-MM-DD): ${publishedAt}`);
+  }
+
+  const features = [];
+  const fixesRaw = [];
+  const seen = new Set();
+  for (const raw of commits) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) continue;
+    const m = COMMIT_RE.exec(trimmed);
+    const type = m ? m[1].toLowerCase() : "fix";
+    if (m && IGNORED_TYPES.has(type)) continue;
+    const clean = sanitizeCommitSubject(m ? m[4] : trimmed);
+    if (!clean || seen.has(clean.toLowerCase())) continue;
+    seen.add(clean.toLowerCase());
+    if (type === "feat" || type === "perf") {
+      features.push({
+        scope: (m?.[2] ?? "").toLowerCase(),
+        icon: iconForCommit(m?.[2], type),
+        text: clean,
+      });
+    } else fixesRaw.push(clean);
+  }
+
+  const highlights = [];
+  if (localmodelsBump?.to && !hasForbiddenContent(localmodelsBump.to)) {
+    const from =
+      localmodelsBump.from && !hasForbiddenContent(localmodelsBump.from)
+        ? ` from ${localmodelsBump.from}`
+        : "";
+    highlights.push({
+      icon: "cpu",
+      title: trimMax(
+        `Local models runtime updated to ${localmodelsBump.to}`,
+        120,
+      ),
+      summary: `Updates the bundled local models runtime${from} to ${localmodelsBump.to}.`,
+    });
+  }
+  const seenScopes = new Set();
+  const primary = [];
+  const secondary = [];
+  for (const f of features) {
+    if (f.scope && seenScopes.has(f.scope)) secondary.push(f);
+    else {
+      if (f.scope) seenScopes.add(f.scope);
+      primary.push(f);
+    }
+  }
+  for (const f of [...primary, ...secondary].slice(0, 3 - highlights.length)) {
+    highlights.push({
+      icon: f.icon,
+      title: trimMax(f.text, 120),
+      summary: asSentence(trimMax(f.text, 400)),
+    });
+  }
+  if (highlights.length === 0) {
+    highlights.push(
+      fixesRaw.length > 0
+        ? {
+            icon: "wrench",
+            title: "Reliability and bug fixes",
+            summary: asSentence(trimMax(fixesRaw.slice(0, 2).join("; "), 400)),
+          }
+        : {
+            icon: "sparkles",
+            title: `Linger ${version} updates`,
+            summary: `Includes stability and quality improvements for Linger ${version}.`,
+          },
+    );
+  }
+
+  const fixes = fixesRaw.slice(0, 8).map((item) => trimMax(item, 400));
+  const combined =
+    highlights.length >= 2
+      ? `${highlights[0].title} and ${highlights[1].title}`
+      : highlights[0].title;
+  const en = {
+    headline: trimMax(
+      combined.length <= 140 ? combined : highlights[0].title,
+      160,
+    ),
+    highlights,
+    fixes,
+  };
+  return { version, publishedAt, zh: structuredClone(en), en };
+}
+
+export function prependChangelogEntry(data, entry) {
+  const existing = validateChangelogData(data);
+  if (!existing.valid)
+    throw new Error(
+      `Invalid changelog source:\n- ${existing.errors.join("\n- ")}`,
+    );
+  if (typeof entry?.version !== "string" || !VERSION_RE.test(entry.version))
+    throw new Error(`Invalid version: ${entry?.version}`);
+  if (data.releases.some((item) => item.version === entry.version)) {
+    throw new Error(
+      `duplicate version entry: ${entry.version} already exists in docs/changelog/releases.json`,
+    );
+  }
+  const top = data.releases[0];
+  if (top && compareSemver(entry.version, top.version) <= 0) {
+    throw new Error(
+      `version ${entry.version} must be strictly newer than top entry ${top.version}`,
+    );
+  }
+  const next = { ...data, releases: [entry, ...data.releases] };
+  const checked = validateChangelogData(next, {
+    requireVersion: entry.version,
+  });
+  if (!checked.valid)
+    throw new Error(
+      `Scaffolded entry failed validation:\n- ${checked.errors.join("\n- ")}`,
+    );
+  return next;
+}
+
+export function scaffoldChangelogFromGit({
+  version,
+  since,
+  ref = "HEAD",
+  date = new Date().toISOString().slice(0, 10),
+  cwd = process.cwd(),
+  gitExec = defaultGitExec,
+}) {
+  if (typeof version !== "string" || !VERSION_RE.test(version))
+    throw new Error(
+      `scaffold requires a valid SemVer --version (got ${version})`,
+    );
+  if (!isValidIsoDate(date))
+    throw new Error(`Invalid --date "${date}". Expected YYYY-MM-DD.`);
+  const git = (args) => gitExec(args, { cwd, allowFailure: true });
+  if (!git(["rev-parse", "--verify", `${ref}^{commit}`]))
+    throw new Error(`Unknown git ref: ${ref}`);
+  const sinceTag = since ?? detectBaselineTag(git, version, ref);
+  if (since && !git(["rev-parse", "--verify", `${since}^{commit}`]))
+    throw new Error(`Unknown --since ref: ${since}`);
+  const logOut = git([
+    "log",
+    "--no-merges",
+    "--format=%s",
+    sinceTag ? `${sinceTag}..${ref}` : ref,
+  ]);
+  const commits = logOut ? logOut.split("\n").filter(Boolean) : [];
+  const localmodelsBump = detectLocalmodelsBump(git, sinceTag, ref);
+  const entry = scaffoldChangelogEntry({
+    version,
+    publishedAt: date,
+    commits,
+    localmodelsBump,
+  });
+  return { entry, sinceTag, ref, commitCount: commits.length, localmodelsBump };
+}
+
 async function runCli(argv) {
   const [command, ...rest] = argv;
   const flag = (name) => {
     const idx = rest.indexOf(name);
-    return idx >= 0 ? rest[idx + 1] : undefined;
+    if (idx < 0) return undefined;
+    const value = rest[idx + 1];
+    if (value === undefined || value.startsWith("--")) {
+      throw new Error(`Flag ${name} requires a value`);
+    }
+    return value;
   };
   const has = (name) => rest.includes(name);
   const filePath = path.resolve(flag("--file") ?? DEFAULT_CHANGELOG_SOURCE);
+
+  if (command === "scaffold") {
+    const version = flag("--version");
+    if (!version) throw new Error("scaffold requires --version <semver>");
+    const result = scaffoldChangelogFromGit({
+      version,
+      since: flag("--since"),
+      ref: flag("--ref") ?? "HEAD",
+      date: flag("--date") ?? new Date().toISOString().slice(0, 10),
+      cwd: process.cwd(),
+    });
+    if (has("--write")) {
+      const data = JSON.parse(await readFile(filePath, "utf8"));
+      const next = prependChangelogEntry(data, result.entry);
+      await writeFile(filePath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+      const rangeLabel = result.sinceTag
+        ? `${result.sinceTag}..${result.ref}`
+        : result.ref;
+      process.stdout.write(
+        `changelog: scaffolded ${version} into ${filePath} (${result.commitCount} commit(s) from ${rangeLabel})\n`,
+      );
+    } else {
+      process.stdout.write(`${JSON.stringify(result.entry, null, 2)}\n`);
+    }
+    return;
+  }
 
   const raw = await readFile(filePath, "utf8");
   const data = JSON.parse(raw);
@@ -407,7 +722,7 @@ async function runCli(argv) {
   }
 
   throw new Error(
-    `Unknown command: ${command ?? "(none)"}. Use validate, build, or render-notes.`,
+    `Unknown command: ${command ?? "(none)"}. Use validate, build, render-notes, or scaffold.`,
   );
 }
 
