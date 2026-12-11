@@ -285,8 +285,8 @@ export const computersMessages = defineMessages("computers", {
   // Why connecting the browser failed.
   browserComputerNotFound:
     "Can't find this Computer. It may have been removed.",
-  browserOutdated:
-    "Linger Computer on this Computer is out of date. Update it, then connect your browser.",
+  browserConnectUnsupported:
+    "Connecting your everyday browser isn't available on this Computer. Agents use a separate browser there, without your sign-ins.",
   browserTimeout:
     "Connection timed out. Make sure Chrome is open and the extension is enabled, then try again.",
   chromeNotInstalled:

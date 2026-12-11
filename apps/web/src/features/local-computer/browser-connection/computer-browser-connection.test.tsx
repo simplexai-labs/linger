@@ -253,7 +253,7 @@ describe("ComputerBrowserConnection", () => {
 
     expect(
       await screen.findByText(
-        /Linger Computer on this Computer is out of date/,
+        /Connecting your everyday browser isn't available on this Computer/,
       ),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
@@ -269,7 +269,7 @@ describe("ComputerBrowserConnection", () => {
     rejectRequest(requests, 1, unsupportedError());
     expect(
       await within(dialog).findByText(
-        /Linger Computer on this Computer is out of date/,
+        /Connecting your everyday browser isn't available on this Computer/,
       ),
     ).toBeVisible();
     await sleep(0);

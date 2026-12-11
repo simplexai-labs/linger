@@ -77,7 +77,7 @@ export function browserConnectionErrorMessage(
     case "LOCAL_COMPUTER_NOT_FOUND":
       return t(computersMessages.browserComputerNotFound);
     case "BROWSER_CONNECTION_UNSUPPORTED":
-      return t(computersMessages.browserOutdated);
+      return t(computersMessages.browserConnectUnsupported);
     case "BROWSER_CONNECTION_TIMEOUT":
       return t(computersMessages.browserTimeout);
     case "BROWSER_EXTENSION_UNAVAILABLE":
@@ -93,7 +93,7 @@ export function browserConnectionErrorMessage(
     case "BROWSER_PAIRING_EXPIRED":
       return t(computersMessages.browserPairingExpired);
     case "BROWSER_PAIRING_UNSUPPORTED":
-      return t(computersMessages.browserOutdated);
+      return t(computersMessages.browserConnectUnsupported);
     case "BROWSER_DISCONNECTED":
       return t(computersMessages.browserDisconnected);
     case "BROWSER_PROFILE_MISMATCH":

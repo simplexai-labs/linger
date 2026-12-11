@@ -214,7 +214,7 @@ describe("BrowserConnectionDialog", () => {
 
     expect(
       await screen.findByText(
-        /Linger Computer on this Computer is out of date/,
+        /Connecting your everyday browser isn't available on this Computer/,
       ),
     ).toBeVisible();
     expect(screen.queryByLabelText("Extension token")).toBeNull();
@@ -230,7 +230,7 @@ describe("BrowserConnectionDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
     expect(
       await screen.findByText(
-        /Linger Computer on this Computer is out of date/,
+        /Connecting your everyday browser isn't available on this Computer/,
       ),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

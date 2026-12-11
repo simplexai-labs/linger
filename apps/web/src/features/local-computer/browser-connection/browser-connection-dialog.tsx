@@ -279,7 +279,7 @@ export function BrowserConnectionDialog({
               {pairingUnavailable ? (
                 <div className="space-y-3">
                   <FormFeedback tone="info">
-                    {t(computersMessages.browserOutdated)}
+                    {t(computersMessages.browserConnectUnsupported)}
                   </FormFeedback>
                   {editing ? (
                     <div className="flex justify-end">
