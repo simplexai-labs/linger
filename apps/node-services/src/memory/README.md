@@ -817,7 +817,8 @@ matching; these added fields contain no source text or model output.
 
 `POST /internal/v1/health/failures:retry` accepts only `scheduler.task_keys` (all tasks when omitted);
 any other field returns 400. Calendar tasks and the dependents they stopped go back to pending with
-zero attempts and the request wakes the scheduler, which runs them within about a second; the
+zero attempts and a fresh offline wait window, so an earlier 24-hour timeout does not immediately
+exhaust a manually retried task. The request wakes the scheduler, which runs them within about a second; the
 request itself does not run them. The response holds only the requested parts and their counts.
 
 ```bash

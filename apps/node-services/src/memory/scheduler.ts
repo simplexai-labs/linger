@@ -329,9 +329,10 @@ export class MemoryScheduler {
       (left, right) => depth.get(left)! - depth.get(right)!,
     );
     for (const key of revived) {
-      // A revived task starts over without its previous terminal reason.
-      const { terminalReason, ...due } = this.#failed.get(key)!;
+      // A manual retry starts a new attempt and offline-wait window.
+      const { terminalReason, offlineSince, ...due } = this.#failed.get(key)!;
       void terminalReason;
+      void offlineSince;
       this.#failed.delete(key);
       this.#pending.set(key, { ...due, attempts: 0, nextAttemptAt: this.#now });
     }
