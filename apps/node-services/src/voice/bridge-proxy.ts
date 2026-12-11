@@ -8,6 +8,7 @@ import { hasBearerToken } from "../service-bearer-auth.js";
 export const VOICE_BRIDGE_PATH = "/v1/voice-bridge";
 /** The Bridge refuses larger messages; one phone audio message is 4.8 KB. */
 const MAX_MESSAGE_BYTES = 64 * 1024;
+const MAX_BUFFERED_BYTES = 1024 * 1024;
 const BRIDGE_CONNECT_TIMEOUT_MS = 5_000;
 
 /**
@@ -95,7 +96,20 @@ function relay(
   sockets.add(pair);
   const forward = (from: WebSocket, to: WebSocket) => {
     from.on("message", (data, isBinary) => {
-      if (to.readyState === WebSocket.OPEN) to.send(data, { binary: isBinary });
+      if (to.readyState !== WebSocket.OPEN) return;
+      to.send(data, { binary: isBinary }, (error) => {
+        if (error) {
+          pair.terminate();
+          return;
+        }
+        if (
+          from.readyState === WebSocket.OPEN &&
+          from.isPaused &&
+          to.bufferedAmount <= MAX_BUFFERED_BYTES
+        )
+          from.resume();
+      });
+      if (to.bufferedAmount > MAX_BUFFERED_BYTES) from.pause();
     });
     from.once("close", (code) => {
       sockets.delete(pair);

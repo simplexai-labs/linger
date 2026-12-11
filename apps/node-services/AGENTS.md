@@ -120,6 +120,10 @@ line breaks into its opening line.
   plain text. Shared guards and hashing (`isRecord`, `isNodeError`, `sleep`,
   `sha256Hex`) come from `@linger/service-kit`; do not redefine them.
 
+Voice Bridge relay senders pause when the receiving peer accumulates more than
+1 MiB of queued sends, then resume when those writes drain. Messages remain intact
+without unbounded buffering for slow peers.
+
 ## Document normalization
 
 MIME document normalization prefers extractable HTML, then the recorded
