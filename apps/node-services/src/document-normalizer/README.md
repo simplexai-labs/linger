@@ -25,3 +25,10 @@ stored Markdown remains until a text sync runs again.
 ZIP imports keep each extracted document's indentation and trailing spaces when
 adding its filename heading. Only the canonical final newline is removed before
 joining sections, so indented code blocks and Markdown hard breaks stay intact.
+
+PDF text extraction preserves PDF.js whitespace and end-of-line markers.
+When horizontal text items have no separator, their page-space positions recover
+word and line boundaries across Form XObjects and backward text placement.
+Adjacent font changes, kerning, and superscripts within a line remain part of the
+same word; vertical text retains PDF.js's layout markers. Text stays in the PDF's extraction
+order rather than being reordered into rows or columns.
