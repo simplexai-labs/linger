@@ -224,6 +224,108 @@ None observed.
       openItems: [],
     });
   });
+
+  it("reads v4.6.2 and v4.3.0 two-section Session pages from Meeting Notes and Action Items", () => {
+    expect(
+      experienceCard(`# Q3 release sync
+
+## Meeting Notes
+
+Shipped local ASR for macOS and Windows first; Linux stays deferred to 1.3. [R1]
+
+### Local ASR
+
+- **Scope**: macOS and Windows first [R1]
+
+### Pricing
+
+- **Status**: waiting on pilot customer interviews [R1]
+
+## Action Items
+
+- Action: Share launch checklist
+  - Evidence: Recording [R1]
+`),
+    ).toEqual({
+      situation:
+        "Shipped local ASR for macOS and Windows first; Linux stays deferred to 1.3.",
+      decisions: [],
+      completed: [],
+      openItems: ["Share launch checklist"],
+    });
+    expect(
+      experienceCard(`# Q3 release sync
+
+## Meeting Notes
+
+### Local ASR: ship macOS and Windows first
+
+- Prioritize macOS and Windows parity before Linux. [R1]
+
+## Action Items
+
+- Action: Share launch checklist
+  - Evidence: Recording [R1]
+- Action: Run local ASR latency benchmark
+  - Details: Cover macOS and Windows 30-min clips
+  - Owner: Alex
+  - Priority: high
+  - Evidence: Recording [R1]
+`),
+    ).toEqual({
+      situation:
+        "Local ASR: ship macOS and Windows first — Prioritize macOS and Windows parity before Linux.",
+      decisions: [],
+      completed: [],
+      openItems: ["Run local ASR latency benchmark", "Share launch checklist"],
+    });
+    expect(
+      experienceCard(`# Multi-topic review
+
+## Meeting Notes
+
+### Local ASR: ship macOS and Windows first
+
+- Prioritize macOS and Windows parity before Linux. [R1]
+
+### Pricing: hold off until pilot data arrives
+
+- Alex favors seats; Sam prefers usage tiers. [R1]
+
+### Q3 timeline: slip launch by one week
+
+- QA needs an extra week for offline soak tests. [R1]
+
+## Action Items
+
+None observed.
+`),
+    ).toEqual({
+      situation:
+        "Local ASR: ship macOS and Windows first; Pricing: hold off until pilot data arrives; Q3 timeline: slip launch by one week",
+      decisions: [],
+      completed: [],
+      openItems: [],
+    });
+    expect(
+      experienceCard(`# Mic check
+
+## Meeting Notes
+
+Brief mic test before the meeting; no substantive discussion. [R1]
+
+## Action Items
+
+None observed.
+`),
+    ).toEqual({
+      situation:
+        "Brief mic test before the meeting; no substantive discussion.",
+      decisions: [],
+      completed: [],
+      openItems: [],
+    });
+  });
 });
 
 describe("Daily items", () => {

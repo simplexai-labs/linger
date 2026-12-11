@@ -305,13 +305,7 @@ describe("inspectWikiCandidate", () => {
                 const format = personalWikiSectionFormat(definition, heading);
                 return [
                   heading,
-                  format === "list"
-                    ? [text]
-                    : format === "outcomes"
-                      ? [{ kind: "decision", text, evidence: text }]
-                      : format === "actions"
-                        ? [{ text, evidence: text }]
-                        : text,
+                  format === "actions" ? [{ text, evidence: text }] : text,
                 ];
               }),
             ),
@@ -323,22 +317,19 @@ describe("inspectWikiCandidate", () => {
             ["raw:S1", "teamhub://rooms/room_pattern/messages/message_1"],
           ]),
         );
-        const withoutSummary = current.replace(
-          /^## Meeting Summary[^\S\r\n]*\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/mu,
-          "",
+        const legacySevenSection = current.replace(
+          /^## Meeting Notes[^\S\r\n]*\r?\n([\s\S]*?)(?=^## Action Items)/mu,
+          "## Objective Summary\n\n$1## Keywords\n\n- review\n\n## Meeting Summary\n\n$1## Main Topics\n\n$1## Decisions And Outcomes\n\nNone observed.\n\n",
         );
         const legacy =
           shape === "eight-section"
-            ? withoutSummary.replace(
+            ? `${legacySevenSection.replace(
                 /## Decisions And Outcomes[\s\S]*?(?=## Action Items)/u,
                 "## Completed Or Resolved\n\nNone observed.\n\n## Decisions Made\n\nNone observed.\n\n## Goals And Intended Outcomes\n\nReview evidence. [R1]\n\n",
-              )
+              )}\n## Pattern\n\nNone observed.\n`
             : shape === "six-section"
-              ? withoutSummary
-              : withoutSummary.replace(
-                  /^## Pattern[^\S\r\n]*\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/mu,
-                  "",
-                );
+              ? `${legacySevenSection}\n## Pattern\n\nNone observed.\n`
+              : legacySevenSection;
         await writeFile(join(root, page), legacy);
         await normalizeWikiCandidate(root);
         const baseline = await checkpointTree(root);
@@ -352,7 +343,7 @@ describe("inspectWikiCandidate", () => {
           expect(inheritedContent).not.toMatch(/^## Pattern/m);
         else if (shape === "eight-section")
           expect(inheritedContent).toContain("## Goals And Intended Outcomes");
-        else expect(inheritedContent).not.toMatch(/^## Meeting Summary/m);
+        else expect(inheritedContent).toContain("## Meeting Summary");
         await writeFile(
           join(root, page),
           `${legacy}\nAdditional supported state changed.\n`,
@@ -366,7 +357,7 @@ describe("inspectWikiCandidate", () => {
             expect.objectContaining({
               code: "invalid_node_structure",
               page,
-              detail: expect.stringContaining("Meeting Summary"),
+              detail: expect.stringContaining("Meeting Notes"),
             }),
           ]),
         );
@@ -525,33 +516,13 @@ graph:
 
 # Session: Product planning
 
-## Objective Summary
+## Meeting Notes
 
-The team reviewed the product plan and agreed on supported next steps [R1].
+### Delivery plan reviewed
 
-## Keywords
-
-- product planning
-
-## Meeting Summary
-
-The team reviewed delivery and supported next steps [R1].
-
-## Main Topics
-
-### Delivery
-
-- Key Points: The delivery plan was reviewed [R1].
-
-## Decisions And Outcomes
-
-None observed.
+- The team reviewed delivery and supported next steps [R1].
 
 ## Action Items
-
-None observed.
-
-## Pattern
 
 None observed.
 `,

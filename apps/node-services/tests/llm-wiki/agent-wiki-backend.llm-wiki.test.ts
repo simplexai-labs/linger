@@ -148,22 +148,18 @@ function sessionPayload(ref: string) {
     description: "Weekly sync about the Acme pilot.",
     fields: { session_id: "rec1", date: "2026-11-03", source_kind: "meeting" },
     sections: {
-      "Objective Summary": `Reviewed the Acme pilot. [[source:${ref}]]`,
-      Keywords: ["Acme", "pilot"],
-      "Meeting Summary": `### Pilot\n\nAcme wants the report by Friday. [[source:${ref}]]`,
-      "Main Topics": `### Pilot report\n\nDue Friday. [[source:${ref}]]`,
-      "Decisions And Outcomes": [],
+      "Meeting Notes": `### Pilot report: due Friday\n\nAcme wants the report by Friday. [[source:${ref}]]`,
       "Action Items": [
         {
           owner: null,
           deadline: "Friday",
           resources: null,
           priority: null,
+          details: "Deliver the pilot report to Acme",
           text: "Send the pilot report",
           evidence: `Requested by Acme [[source:${ref}]]`,
         },
       ],
-      Pattern: [],
     },
     source_refs: [ref],
     relations: [],
@@ -678,7 +674,7 @@ describe("AgentWikiBackend long meetings", () => {
     expect(meetings[1]!.input).toContain(
       `This is part 2 of ${meetings.length}`,
     );
-    expect(meetings[1]!.input).toContain("Reviewed the Acme pilot.");
+    expect(meetings[1]!.input).toContain("Acme wants the report by Friday.");
     expect(meetings[1]!.input).not.toContain("This page does not exist yet.");
     // Every part holds a different slice of the transcript.
     expect(meetings.at(-1)!.input).toContain("point 40 about the Acme pilot");

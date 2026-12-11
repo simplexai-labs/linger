@@ -8,13 +8,13 @@ Do not compress the complete rules back into a one-sentence `instructions` in th
 
 ## Where to View and Change
 
-| Type    | Complete Prompt                   | Source of the original stable rules                                                                                                                                                          |
-| ------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Session | [session.md](personal/session.md) | Historical Sessionly session interpretation and evidence boundaries; the current seven sections follow `personal/session.md`                                                                 |
-| Client  | [client.md](personal/client.md)   | Cross-session merging, organization identification, evidence rules, and Client body sections from Memory `sync/client-memory/client-memory.md`; Sessionly CRM filtering rules                |
-| Contact | [contact.md](personal/contact.md) | Person identification, unknown-organization handling, cross-session history, and Contact body sections from the same Client Memory template; Sessionly CRM filtering rules                   |
-| Project | [project.md](personal/project.md) | Routing, grouping, continuity, project sections, and commitment rules from `sync/daily/daily.md`, referenced by Memory `sync/project/project.md` through `project-rules.ts`                  |
-| Topic   | [topic.md](personal/topic.md)     | Concept/project classification boundaries from the original node registry; the old Memory had no separate Topic template, so field and section descriptions follow the current page contract |
+| Type    | Complete Prompt                   | Source of the original stable rules                                                                                                                                                                                                                           |
+| ------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session | [session.md](personal/session.md) | Session extraction contract paired with [session-meeting-note.md](personal/session-meeting-note.md) (v4.6.2) and [session-evidence.md](personal/session-evidence.md); the current two sections (`Meeting Notes`, `Action Items`) follow `personal/session.md` |
+| Client  | [client.md](personal/client.md)   | Cross-session merging, organization identification, evidence rules, and Client body sections from Memory `sync/client-memory/client-memory.md`; Sessionly CRM filtering rules                                                                                 |
+| Contact | [contact.md](personal/contact.md) | Person identification, unknown-organization handling, cross-session history, and Contact body sections from the same Client Memory template; Sessionly CRM filtering rules                                                                                    |
+| Project | [project.md](personal/project.md) | Routing, grouping, continuity, project sections, and commitment rules from `sync/daily/daily.md`, referenced by Memory `sync/project/project.md` through `project-rules.ts`                                                                                   |
+| Topic   | [topic.md](personal/topic.md)     | Concept/project classification boundaries from the original node registry; the old Memory had no separate Topic template, so field and section descriptions follow the current page contract                                                                  |
 
 The original templates are in [`apps/node-services/prompts/memory/sync`](../memory/sync/). The historical templates are kept to trace migration semantics; the current Session and the separate Daily/Weekly use the Prompts of their owning services.
 At runtime, no role reads another role's source code or Prompts.
@@ -39,29 +39,15 @@ When rules change, update the registry, read compatibility, tests, and user-faci
   Old `Next Steps` go into `Open Items`; `Related People` and background such as owner, phase, and time go into
   `Project Summary`; `Routing Notes` go into `Change Log`; `Source Links` are adapted to current source citations.
   Do not sneak old frontmatter fields into the restricted JSON Schema.
-- Session uses seven sections: Objective Summary, Keywords, Meeting Summary, Main Topics, Decisions And Outcomes, Action Items, Pattern. The model writes each section as a structured JSON value (Keywords and Pattern as string arrays, Meeting Summary and Main Topics as Markdown strings, Decisions And Outcomes as `{kind, text, evidence}` objects, Action Items as `{text, evidence, owner?, deadline?, resources?, priority?}` objects) plus a top-level `source_readable` boolean; the app renders the `Decision:` / `Completed:` / `Action:` / `Evidence:` labels, omits absent optional attributes, and writes `None observed.` for an empty array or string. Useful information from the old Participants/Timeline/Runtime Evidence
-  goes into the evidence of `Main Topics`; explicit open questions go into topics, and commitments and follow-up work go into `Action Items`.
+- Session uses two sections: Meeting Notes and Action Items. The model writes each section as a structured JSON value (Meeting Notes as a Markdown string, Action Items as `{text, details?, owner?, deadline?, resources?, priority?, evidence}` objects) plus a top-level `source_readable` boolean; the app renders the `Action:` / `Details:` / `Owner:` / `Deadline:` / `Resources:` / `Priority:` / `Evidence:` labels, omits absent optional attributes, and writes `None observed.` for an empty array or string.
   Do not recreate hidden CRM/Workflow cache pages, and do not modify the stable private Profile.
-- Session directly loads the English translation of the seven text rule files of `test-meeting-note 1.0.23` (including examples and self-checks), stored in
-  `personal/session-meeting-note/`: the same rules, with output written in the user's language, and no separate summarized version in `session.md`.
-  The generation instructions actually embed the full text of these files, and a missing or empty file fails; the model is not just given the paths.
-  `session.md` only adds the Session contract, section mapping, and identity/evidence boundaries:
-  first organize the layered topic body of Main Topics, then generate the complete meeting summary of Meeting Summary from the same fact inventory; when displayed, the summary comes first and the body after.
-  Each of the two blocks is deduplicated on its own; do not delete independent facts from the summary to reduce overlap between them.
-  Objective Summary and Keywords serve as the leading overview; results, to-dos, and Pattern keep adapting to the existing Session read contract.
-  Main topics inside the two separate sections use H3, and only real sub-topics use H4; Main Topics shows open questions at the end only when there are explicit pending questions.
-  A paragraph is usually 1-3 sentences, with no limit on total length; keep number pairing, source attribution, conditions, and undecided status.
-  This integration covers the text body and source citations, not the Skill's PNG production or document publishing tools.
-  The seven-section Schema keeps non-empty Markdown strings with no body length limit; the field descriptions of Meeting Summary and Main Topics
-  also directly load the corresponding rule files, so the two fields are not left with a generic string definition.
-  A description is a generation hint, not a semantic validator; a valid structure does not prove the information is complete.
-  `personal/session-evidence.md` separately records the Session evidence adaptation: values are kept together with their object, unit, condition, and basis,
-  multiple observations are not turned into ranges, and each of the two bodies lists quantitative records line by line within the corresponding topic and checks back separately.
-  Every H3 main topic body must have a nearby source citation;
-  even with a single source, listing only source_refs is not enough. Writes and candidate page validation reject topics missing citations,
-  and the existing error feedback asks the model to repair them, without automatically pasting sources or filling in numbers. The seven Skill rule files are not summarized.
-  For explicit Markdown layout that is double-escaped as a whole, the Session renderer only decodes line breaks, keeping inline code and text;
-  ambiguous content with code fences or mixed line breaks is not processed automatically, so that format repair does not make the model re-summarize the body.
+- Session loads the English translation of the v4.6.2 meeting notes specification in `personal/session-meeting-note.md` alongside `personal/session-evidence.md`:
+  the generation instructions embed the full text of these files, and a missing or empty file fails.
+  `session.md` defines the Session contract, section mapping, and identity/evidence boundaries:
+  `Meeting Notes` holds the single complete working-notes body (a brief 1-2 sentence unheaded top overview paragraph for non-attendees, followed by mutually exclusive level-aligned flat `###` blocks broken out of speaking order, telegraphic single-line direct phrases with `**Label**: ...` level-1 coordinates and clean unbolded level-2 children, active voice free of filler and reporting shells, restrained ASR homophone correction, accurate certainty boundaries, paired numeric fidelity, and graceful degradation for noise or mic-check recordings).
+  `Action Items` implements v4.6.2 Section 3's restrained, high-signal next steps (`text` as the concise verb-led action title, optional `details` for delivery scope/purpose/preconditions, optional explicit `owner` / `deadline` / `resources` / `priority`, and `evidence`).
+  Both the opening overview paragraph and every `###` block in `Meeting Notes` (or the degraded body when no `###` heading is present) must include a nearby `[[source:<raw_ref>]]` citation; even with a single source, listing only `source_refs` is not enough. Writes and candidate page validation reject blocks missing citations, and the product reader strips rendered citations automatically so users see uncluttered working notes.
+  For explicit Markdown layout that is double-escaped as a whole, the Session renderer only decodes line breaks, keeping inline code and text; ambiguous content with code fences or mixed line breaks is not processed automatically, so that format repair does not make the model re-summarize the body.
 - Daily writes only the day's summary and Weekly only the week's activity; do not restore the old Daily's User/Project/Workflow write responsibilities,
   and do not restore the old Weekly's Workflow promotion. What was migrated is the content rules they owned, not the retired storage model.
 
@@ -100,24 +86,14 @@ These two also keep the old templates' detailed definition of each section. Dail
   The Docker runtime image copies this directory explicitly; copying only `dist/` is not enough to deploy the full generation capability.
 - These tests verify rule assembly and the structural contract; they do not replace quality regression on real model output.
 
-## Pattern: Session / Meeting → Daily → Weekly
+## Pattern: Daily → Weekly
 
-`Pattern` is a required section of Session and of the separate Daily/Weekly reports; with no qualifying observation the app renders
-`None observed.`. It is not an entity, a private profile, or an executable rule, and adds no separate storage.
+`Pattern` is a required section of the separate Daily and Weekly reports (which read raw daily conversations, transcripts, and Pocket Notes directly); with no qualifying observation the app renders `None observed.`. Session pages no longer carry a separate `Pattern` section.
 
-Keep only useful explicit work requirements, judgment criteria, preferences, or concrete working methods. Usually 1-3 short observations;
-no seven-category form to fill, no padding the count, and no hard truncation of important signals. Each one combines content, scope, status, and source;
-ordinary questions, confirmations, interests, and task progress stay in the body. A one-time request does not become a permanent preference, and a generic
-"view → compare → confirm" sequence does not automatically become a Pattern.
-
-- Session: extract only observations that can be confirmed to belong to the target user; when identity or attribution is unknown, do not infer from other people's remarks.
-- Daily: aggregate the day's valid observations; stay compatible with old Session's separate sections and old input lacking Pattern.
+- Daily: extract transferable user work principles directly from the day's raw conversations and recordings.
 - Weekly: summarize repetitions, changes, withdrawals, and conflicts supported by independent evidence, keeping the original dates and scope.
-- The same original remark is not counted repeatedly because of multiple summaries or snapshots; do not infer hidden psychology, and do not automatically update the private Profile.
+- Do not infer hidden psychology, and do not automatically update the private Profile.
 
-Newly generated Sessions must satisfy the seven-section Schema; safely published history inherited unchanged still follows the candidate validation's
-compatibility rules, and unrelated refreshes are not forced to rewrite history. When actually updating an old page, keep every fact that still holds in full,
-merge the old objective into Main Topics, merge the original decisions/completed results into a short index, and keep the complete Meeting Summary separately.
+Newly generated Sessions must satisfy the two-section Schema (`Meeting Notes`, `Action Items`); safely published legacy history (six-, seven-, or eight-section Session pages) inherited unchanged still follows candidate validation's compatibility rules, and unrelated refreshes are not forced to rewrite history. When actually updating an old page, keep every fact that still holds in full, merge legacy summary/discussion/decisions into `Meeting Notes` without duplication, and keep focused post-meeting deliverables in `Action Items`.
 
-Tests cover seven-section writes, inheritance and post-edit validation of old pages, old and new reads of recall cards, periodic Prompt assembly,
-and the source and non-empty Pattern constraints. Coverage, duplication, status accuracy, and latency of real models are compared separately on samples.
+Tests cover two-section writes, inheritance and post-edit validation of legacy Session pages, old and new reads of recall cards, and periodic Prompt assembly. Coverage, duplication, status accuracy, and latency of real models are compared separately on samples.
