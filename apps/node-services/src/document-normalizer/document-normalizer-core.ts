@@ -77,7 +77,7 @@ export async function normalizeDocumentContent(
       ).extractMailMarkdown(input.source);
       break;
     case "zip":
-      markdown = await extractZipMarkdown(input);
+      markdown = await extractZipMarkdown(input, maxOutputBytes);
       break;
     case "gzip":
       markdown = await extractGzipMarkdown(input);
@@ -144,10 +144,12 @@ export function canonicalizeMarkdown(
 
 async function extractZipMarkdown(
   input: DocumentNormalizationInput,
+  maxOutputBytes: number,
 ): Promise<string> {
   const nestedDepth = nextArchiveDepth(input.archiveDepth);
   const entries = await listSafeZipFiles(input.source);
   const sections: string[] = [];
+  let outputBytes = 1; // The canonical document ends with one newline.
   for (const entry of entries) {
     try {
       const markdown = await normalizeDocumentContent({
@@ -158,7 +160,16 @@ async function extractZipMarkdown(
       });
       const body = new TextDecoder().decode(markdown).replace(/\n$/u, "");
       if (!body) continue;
-      sections.push(`## ${archiveEntryHeading(entry.filename)}\n\n${body}`);
+      const heading = `## ${archiveEntryHeading(entry.filename)}\n\n`;
+      // Child Markdown is already canonical; only the filename can still need NFC.
+      outputBytes +=
+        Buffer.byteLength(heading.normalize("NFC")) +
+        Buffer.byteLength(body) +
+        (sections.length > 0 ? 2 : 0);
+      if (outputBytes > maxOutputBytes) {
+        throw new DocumentNormalizationError("DOCUMENT_MARKDOWN_TOO_LARGE");
+      }
+      sections.push(`${heading}${body}`);
     } catch (error) {
       if (!(error instanceof DocumentNormalizationError)) throw error;
       if (

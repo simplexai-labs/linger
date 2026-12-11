@@ -5,6 +5,11 @@ Markdown. Source selection uses a recognized MIME essence first, then the
 filename and representation format. Generic or unspecified media types retain
 those fallbacks.
 
+ZIP imports count the cumulative canonical UTF-8 Markdown bytes after each
+document, including entry headings, separators and the final newline. Once the
+output budget is exceeded, later documents are not converted. Archive preflight
+and decompression retain their existing bounds and run before conversion.
+
 Text sources accept MIME metadata such as CSV's `header=present` independently
 of the character encoding. Parameters use MIME quoted-string parsing, so
 `charset="UTF-8"` and semicolons inside quoted values are supported. An explicit
