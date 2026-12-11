@@ -2,9 +2,9 @@ import {
   EMPTY_SECTION_TEXT,
   ENTITY_EMPTY_HIDEABLE_SECTIONS,
   ENTITY_SECTIONS,
+  LEGACY_SESSION_SECTIONS,
   REPORT_SOURCES_SECTION,
   SESSION_ITEM_LABELS,
-  SESSION_SECTIONS,
 } from "@linger/knowledge-format/sections";
 
 export type ReadOnlyMarkdownPresentation = "default" | "knowledge";
@@ -619,7 +619,8 @@ function stripMainTopicTimes(lines: string[]): string[] {
     if (mainTopicsLevel !== null && level <= mainTopicsLevel)
       mainTopicsLevel = null;
     if (mainTopicsLevel === null) {
-      if (title.trim() === SESSION_SECTIONS.mainTopics) mainTopicsLevel = level;
+      if (title.trim() === LEGACY_SESSION_SECTIONS.mainTopics)
+        mainTopicsLevel = level;
       return line;
     }
     const topic = title.replace(mainTopicTime, "").trim();

@@ -3914,6 +3914,9 @@
   "meetingsExtras": {
     "meetingSummary": "会议摘要",
     "todoList": "待办事项",
+    "nextSteps": "下一步",
+    "nextStepMeta": "（{meta}）",
+    "nextStepMetaSeparator": "，",
     "noneObserved": "暂无。"
   },
   "mermaidPreview": {

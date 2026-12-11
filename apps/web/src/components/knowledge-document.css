@@ -105,6 +105,45 @@
   background: var(--app-ink);
 }
 
+/* Override BlockNote's higher-specificity nested `content: "◦"` / `"▪︎"` rules
+   so nested bullets render a single clean hollow circle (level 2) or muted
+   square (level 3) instead of a glyph overlapping the 4px dot. */
+[data-knowledge-presentation]
+  .bn-editor
+  [data-content-type="bulletListItem"]
+  ~ .bn-block-group
+  > .bn-block-outer:not([data-prev-type])
+  > .bn-block
+  > .bn-block-content[data-content-type="bulletListItem"]::before {
+  content: "";
+  top: calc(3px + 0.825em - 2.5px);
+  left: 2.5px;
+  width: 5px;
+  height: 5px;
+  border: 1.25px solid var(--app-muted);
+  border-radius: 9999px;
+  background: transparent;
+}
+
+[data-knowledge-presentation]
+  .bn-editor
+  [data-content-type="bulletListItem"]
+  ~ .bn-block-group
+  [data-content-type="bulletListItem"]
+  ~ .bn-block-group
+  > .bn-block-outer:not([data-prev-type])
+  > .bn-block
+  > .bn-block-content[data-content-type="bulletListItem"]::before {
+  content: "";
+  top: calc(3px + 0.825em - 2px);
+  left: 3px;
+  width: 4px;
+  height: 4px;
+  border: 0;
+  border-radius: 1px;
+  background: var(--app-muted);
+}
+
 [data-knowledge-presentation]
   .bn-editor
   .bn-block-outer:has(

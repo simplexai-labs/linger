@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { MeetingTopic } from "./meeting-overview";
 import {
   MeetingKeywords,
+  MeetingNextSteps,
   MeetingOutcomes,
   MeetingOverviewCard,
 } from "./meeting-overview-card";
@@ -121,5 +122,46 @@ describe("MeetingOverviewCard", () => {
     expect(
       screen.getByRole("region", { name: "To-do list" }),
     ).toHaveTextContent("To-do listNone observed.");
+  });
+
+  it("renders v4.6.2 Next steps with bold action titles, optional parenthetical owner/deadline, and indented details", () => {
+    render(
+      <MeetingNextSteps
+        steps={[
+          {
+            title: "Run latency benchmark",
+            owner: "Alex",
+            deadline: "Friday",
+            details: "Cover macOS and Windows; depends on QA clips",
+          },
+          {
+            title: "Confirm launch checklist",
+            owner: null,
+            deadline: "Monday",
+            details: null,
+          },
+          {
+            title: "Check MR-rate taxonomy",
+            owner: null,
+            deadline: null,
+            details: null,
+          },
+        ]}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Next steps" });
+    expect(
+      within(section).getByRole("heading", { level: 3, name: "Next steps" }),
+    ).toBeVisible();
+    expect(within(section).getByText("Run latency benchmark").tagName).toBe(
+      "STRONG",
+    );
+    expect(section).toHaveTextContent(
+      "Run latency benchmark (Alex, Friday)Cover macOS and Windows; depends on QA clips",
+    );
+    expect(section).toHaveTextContent("Confirm launch checklist (Monday)");
+    expect(section).toHaveTextContent("Check MR-rate taxonomy");
+    expect(section).not.toHaveTextContent("Owner unassigned");
+    expect(section).not.toHaveTextContent("Check MR-rate taxonomy (");
   });
 });
