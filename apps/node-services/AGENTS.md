@@ -112,6 +112,8 @@ line breaks into its opening line.
   and registered workers).
   At process start, downloaded packages `models.json` no longer lists are
   deleted, so a retired feature's model data leaves the machine.
+  Model extraction writes bounded views of the immutable decompressed tar
+  buffer, without allocating a second full copy of the package's model bytes.
 - Roles log through the `JsonLogger` the host passes to `start*Service`
   (`createJsonLogger` from `@linger/service-kit/node`); the `document` role
   creates its own inside its worker thread, and the `agent` role keeps its own

@@ -254,7 +254,8 @@ const field = (header: Buffer, start: number, length: number) =>
 /**
  * The regular files of an npm tarball (ustar, with pax path records), by path
  * inside its `package/` folder. Other entry types are skipped; a path that
- * leaves the folder rejects the tarball.
+ * leaves the folder rejects the tarball. Returned bytes are views of `tar`;
+ * callers must keep the archive immutable until they finish reading them.
  */
 export function unpackTarball(tar: Buffer): [string, Buffer][] {
   const files: [string, Buffer][] = [];
@@ -283,7 +284,7 @@ export function unpackTarball(tar: Buffer): [string, Buffer][] {
       name.includes("\\")
     )
       throw new Error(`Unsafe path in model package: ${name}`);
-    files.push([parts.join("/"), Buffer.from(body)]);
+    files.push([parts.join("/"), body]);
   }
   return files;
 }
