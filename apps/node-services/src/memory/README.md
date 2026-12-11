@@ -260,6 +260,9 @@ Memory files are never scanned as a fallback. No shared-source or root edges are
 Old Sessions are not dropped from the graph after a seven- or fourteen-day window; date filtering is stated
 explicitly by the query.
 The visualization is rendered per request; no HTML is written to disk.
+Flashback usage history is published by atomic rename under the workspace lock.
+Concurrent suggestions retain the previous cooldown history until the new record
+is complete, and a failed write leaves earlier usage intact.
 Raw takes the currently authorized version in PostgreSQL as the authority; the file system is only staging and
 projection. Raw is checked by Tenant, Human, Agent and content hash; publishing Raw does not change the graph, and
 original-text queries do not depend on the graph. `memory-state/raw/` is the current original-text storage path, not

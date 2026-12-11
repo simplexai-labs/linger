@@ -1,6 +1,10 @@
 import { loadWikiGraphSubjectsForActor } from "../collector.js";
 import { withDirectoryLock } from "../filesystem-lock.js";
-import { markMemoryChanged, readJsonFile, writeJsonFile } from "../fs-utils.js";
+import {
+  markMemoryChanged,
+  readJsonFile,
+  writeAtomicJsonFile,
+} from "../fs-utils.js";
 import { buildWikiGraph, type StoredWikiGraph } from "../graph/build.js";
 import { entityNamePatterns } from "../graph/inferred-edges.js";
 import { indexedWikiRevision, readIndexedWiki } from "../wiki-index.js";
@@ -137,7 +141,7 @@ export class FlashbackService implements Flashback {
         ).catch(() => []);
         const cutoff = now.getTime() - HISTORY_DAYS * 86_400_000;
         // The history sits in the Agent's memory directory.
-        await writeJsonFile(historyPath, [
+        await writeAtomicJsonFile(historyPath, [
           ...history.filter((record) => Date.parse(record.at) >= cutoff),
           {
             episode: request.episode,
