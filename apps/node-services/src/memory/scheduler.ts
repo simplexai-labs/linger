@@ -938,6 +938,9 @@ export class MemoryScheduler {
     runError: string,
     subjectFailures: readonly MemorySubjectFailure[],
   ): void {
+    // Live work can settle long after the last timer pass. A manually driven
+    // scheduler keeps the explicit clock supplied to runDueTasks instead.
+    const now = this.#started ? Date.now() : this.#now;
     // A model call that waited for an offline Computer is not an attempt:
     // the task waits for the Computer without moving along its backoff,
     // up to the wait limit.
@@ -947,14 +950,13 @@ export class MemoryScheduler {
         subjectFailures.every((failure) =>
           isComputerOffline(new Error(failure.error)),
         ));
-    if (offline) due.offlineSince ??= this.#now;
+    if (offline) due.offlineSince ??= now;
     else due.offlineSince = undefined;
     const offlineExpired =
-      offline &&
-      this.#now - due.offlineSince! >= COMPUTER_OFFLINE_WAIT_LIMIT_MS;
+      offline && now - due.offlineSince! >= COMPUTER_OFFLINE_WAIT_LIMIT_MS;
     if (offline && !offlineExpired) {
       due.attempts = Math.max(0, (due.attempts ?? 1) - 1);
-      due.nextAttemptAt = this.#now + COMPUTER_OFFLINE_RETRY_DELAY_MS;
+      due.nextAttemptAt = now + COMPUTER_OFFLINE_RETRY_DELAY_MS;
       this.#pending.set(taskKey(due), due);
     } else if (offlineExpired || (due.attempts ?? 0) >= MAX_CALENDAR_ATTEMPTS) {
       // Scoped retries otherwise report only that some subjects still failed.
@@ -978,8 +980,7 @@ export class MemoryScheduler {
       );
     } else {
       due.nextAttemptAt =
-        this.#now +
-        CALENDAR_RETRY_DELAYS_MS[Math.max(0, (due.attempts ?? 1) - 1)]!;
+        now + CALENDAR_RETRY_DELAYS_MS[Math.max(0, (due.attempts ?? 1) - 1)]!;
       this.#pending.set(taskKey(due), due);
     }
   }
