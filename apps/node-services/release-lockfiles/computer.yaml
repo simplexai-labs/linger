@@ -66,6 +66,9 @@ importers:
       ajv-formats:
         specifier: 3.0.1
         version: 3.0.1(ajv@8.17.1)
+      email-addresses:
+        specifier: 5.0.0
+        version: 5.0.0
       esbuild:
         specifier: 0.28.1
         version: 0.28.1
@@ -1214,6 +1217,9 @@ packages:
   ee-first@1.1.1:
     resolution:
       integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==
+  email-addresses@5.0.0:
+    resolution:
+      integrity: sha512-4OIPYlA6JXqtVn8zpHpGiI7vE6EQOAg16aGnDMIAlZVinnoZ8208tW1hAbjWydgN/4PLTT9q+O1K6AH/vALJGw==
   encodeurl@2.0.0:
     resolution:
       integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==
@@ -3179,6 +3185,7 @@ snapshots:
     dependencies:
       safe-buffer: 5.2.1
   ee-first@1.1.1: {}
+  email-addresses@5.0.0: {}
   encodeurl@2.0.0: {}
   entities@8.0.0: {}
   es-define-property@1.0.1: {}

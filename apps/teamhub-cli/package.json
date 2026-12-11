@@ -36,7 +36,8 @@
     "rehype-parse": "9.0.1",
     "rehype-remark": "10.0.1",
     "unified": "^11.0.5",
-    "tsx": "4.22.4"
+    "tsx": "4.22.4",
+    "email-addresses": "5.0.0"
   },
   "dependencies": {
     "@linger/wire-contracts": "workspace:*",

@@ -1,6 +1,7 @@
 import { sliceConnectorPage } from "./connector-pages.js";
 import path from "node:path";
 import { lstat } from "node:fs/promises";
+import emailAddresses from "email-addresses";
 import {
   assertNewOutput,
   connectorTransferURL,
@@ -1253,19 +1254,43 @@ function header(raw: Json, name: string): string | undefined {
   const h = headers.find((x) => String(x.name).toLowerCase() === name);
   return typeof h?.value === "string" ? h.value : undefined;
 }
+function mailboxPart(node: emailAddresses.ASTNode): string {
+  if (node.name === "cfws" || node.name === "dquote") return "";
+  if (node.name === "qcontent") return node.semantic;
+  // Keep significant whitespace that the parser's semantic value discards.
+  return node.children.length
+    ? node.children.map(mailboxPart).join("")
+    : node.tokens;
+}
 export function parseAddresses(raw: unknown): Json[] {
-  if (typeof raw !== "string") return [];
-  return (raw.match(/(?:[^,"]|"[^"]*")+/gu) ?? []).map((item) => {
-    const match = /^(.*?)<([^<>]+)>\s*$/u.exec(item.trim());
-    const email = (match?.[2] ?? item).trim();
-    if (!/^[^\s@<>]+@[^\s@<>]+$/u.test(email))
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  const addresses = emailAddresses.parseAddressList(raw);
+  if (!addresses)
+    throw new CliError(
+      "incomplete_response",
+      "An email address in the original message cannot be decoded safely.",
+    );
+  const mailboxes = addresses.flatMap((item) =>
+    item.type === "group" ? item.addresses : [item],
+  );
+  const dotAtom =
+    /^[^\s\p{Cc}()[\]<>@,;:\\".]+(?:\.[^\s\p{Cc}()[\]<>@,;:\\".]+)*$/u;
+  return mailboxes.map((item) => {
+    const local = mailboxPart(item.parts.local);
+    const domain = mailboxPart(item.parts.domain);
+    const email = `${local}@${domain}`;
+    if (
+      !dotAtom.test(local) ||
+      (!dotAtom.test(domain) &&
+        !/^\[[^\s\p{Cc}()[\]<>@,;\\"]+\]$/u.test(domain))
+    )
       throw new CliError(
         "incomplete_response",
         "An email address in the original message cannot be decoded safely.",
       );
     return optionalFields({
       email,
-      name: match?.[1]?.trim().replace(/^"|"$/gu, "") || undefined,
+      name: item.name || undefined,
     });
   });
 }
