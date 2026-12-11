@@ -52,12 +52,17 @@ export interface IMessagePairingHooks {
   code(): string | undefined;
   paired(handle: string, beforeRestart?: () => Promise<void>): boolean | void;
   failedAttempt?(): void;
+  // The code arrived from this Mac's own Apple ID, so it cannot pair.
+  sameAppleId?(): void;
 }
 
 // Long enough to scan the QR code and send; short enough that an unused code
 // expires promptly.
 export const IMESSAGE_PAIRING_TTL_MS = 5 * 60_000;
 export const IMESSAGE_PAIRING_MAX_FAILURES = 5;
+
+// Opens the Messages app; its iMessage settings have no deep link.
+const MESSAGES_URL = "messages://";
 
 const UNCHECKED: IMessageChecks = {
   fullDisk: "unknown",
@@ -89,7 +94,9 @@ export class IMessageModule implements Module {
   // What the next stop must forget: the reply target after new handles, or
   // everything after the switch was turned off.
   #forget: "none" | "target" | "all" = "none";
-  #pairing: { code: string; expiresAt: number; failures: number } | undefined;
+  #pairing:
+    | { code: string; expiresAt: number; failures: number; sameAppleId?: true }
+    | undefined;
   #pairingTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: IMessageModuleOptions) {
@@ -146,6 +153,7 @@ export class IMessageModule implements Module {
             pairing: {
               code: pairing.code,
               expiresAt: new Date(pairing.expiresAt).toISOString(),
+              ...(pairing.sameAppleId ? { sameAppleId: true } : {}),
             },
           }
         : {}),
@@ -224,6 +232,7 @@ export class IMessageModule implements Module {
           paired: (handle, beforeRestart) =>
             this.#paired(handle, beforeRestart),
           failedAttempt: () => this.#pairingFailedAttempt(),
+          sameAppleId: () => this.#pairingFromSameAppleId(),
         },
       });
       this.#bridge = bridge;
@@ -333,6 +342,9 @@ export class IMessageModule implements Module {
       case "open_automation_settings":
         await this.#options.openExternal(SETTINGS_URL.automation);
         return this.status();
+      case "open_messages":
+        await this.#options.openExternal(MESSAGES_URL);
+        return this.status();
       case "retry_install":
         this.#install();
         return this.status();
@@ -362,7 +374,9 @@ export class IMessageModule implements Module {
 
   #activePairing(
     publishOnExpire: boolean,
-  ): { code: string; expiresAt: number; failures: number } | undefined {
+  ):
+    | { code: string; expiresAt: number; failures: number; sameAppleId?: true }
+    | undefined {
     if (this.#pairing && Date.now() >= this.#pairing.expiresAt) {
       this.#endPairing();
       if (publishOnExpire) this.#publish();
@@ -381,6 +395,14 @@ export class IMessageModule implements Module {
       this.#endPairing();
       this.#publish();
     }
+  }
+
+  #pairingFromSameAppleId(): void {
+    const pairing = this.#activePairing(true);
+    if (!pairing || pairing.sameAppleId) return;
+    pairing.sameAppleId = true;
+    this.#ctx!.log.info("imessage.pairing_same_apple_id", {});
+    this.#publish();
   }
 
   #endPairing(): void {

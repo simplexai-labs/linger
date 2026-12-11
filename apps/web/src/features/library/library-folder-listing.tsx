@@ -1,13 +1,10 @@
+import type { ReactNode } from "react";
 import type { RoomDocumentMenuActions } from "@/features/rooms/documents/room-document-actions-menu";
 import { Select, SelectItem } from "@/components/ui/select";
 import type { TeamHubDocumentTreeSummary } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { documentFileName } from "./document-display-name";
-import {
-  documentFileTypes,
-  matchesDocumentFileType,
-} from "./document-file-types";
 import {
   LibraryDocumentResults,
   type LibraryRowDocument,
@@ -21,8 +18,31 @@ import type { PendingDocumentUpload } from "./library-upload-queue";
 import type { WorkspaceTab } from "./library-workspace-tabs";
 import { libraryMessages as m } from "./library.messages";
 
+/** How My pages and Shared with me order their rows; the page shows it beside the tabs. */
+export function LibrarySortSelect({
+  onChange,
+  value,
+}: {
+  onChange: (sortBy: string) => void;
+  value: string;
+}) {
+  const t = useT();
+  return (
+    <Select
+      align="right"
+      aria-label={t(m.sortDocuments)}
+      onValueChange={onChange}
+      value={value}
+      variant="pill"
+    >
+      <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
+      <SelectItem value="name">{t(m.sortByName)}</SelectItem>
+    </Select>
+  );
+}
+
 /**
- * One open folder level of My pages or Shared with me: type and sort filters,
+ * One open folder level of My pages or Shared with me, in the given order:
  * the breadcrumb, errors, queued uploads and the rows themselves.
  */
 export function LibraryFolderListing({
@@ -32,19 +52,18 @@ export function LibraryFolderListing({
   documentActions,
   documents,
   error,
-  fileType,
+  examples,
   folderId,
   folders,
   onCopy,
   onDismissError,
-  onFileTypeChange,
   onOpenFolder,
-  onSortByChange,
   pendingUploads,
   sortBy,
   tab,
   tenantId,
   trail,
+  trailing,
 }: {
   activeView: { empty: string; label: string };
   browsedError: Error | null;
@@ -54,14 +73,15 @@ export function LibraryFolderListing({
   ) => RoomDocumentMenuActions;
   documents: LibraryRowDocument[];
   error: string | null;
-  fileType: string;
+  /** Shown in place of the empty message when the level holds nothing. */
+  examples?: ReactNode;
+  /** Rows after the level's own, kept below every Document. */
+  trailing?: ReactNode;
   folderId: string | undefined;
   folders: LibraryFolder[];
   onCopy: (document: LibraryRowDocument) => void;
   onDismissError: () => void;
-  onFileTypeChange: (fileType: string) => void;
   onOpenFolder: (folderId?: string) => void;
-  onSortByChange: (sortBy: string) => void;
   pendingUploads: readonly PendingDocumentUpload[];
   sortBy: string;
   tab: Exclude<WorkspaceTab, "meetings">;
@@ -71,29 +91,6 @@ export function LibraryFolderListing({
   const t = useT();
   return (
     <>
-      <div className="workspace-file-filters">
-        <Select
-          aria-label={t(m.fileType)}
-          onValueChange={onFileTypeChange}
-          value={fileType}
-          variant="pill"
-        >
-          {documentFileTypes.map(({ value, label }) => (
-            <SelectItem key={value} value={value}>
-              {t(label)}
-            </SelectItem>
-          ))}
-        </Select>
-        <Select
-          aria-label={t(m.sortDocuments)}
-          onValueChange={onSortByChange}
-          value={sortBy}
-          variant="pill"
-        >
-          <SelectItem value="updated">{t(m.sortByModified)}</SelectItem>
-          <SelectItem value="name">{t(m.sortByName)}</SelectItem>
-        </Select>
-      </div>
       {folderId ? (
         <LibraryFolderBreadcrumb
           onOpen={onOpenFolder}
@@ -128,15 +125,15 @@ export function LibraryFolderListing({
               }
             : activeView
         }
-        documents={documents
-          .filter((document) => matchesDocumentFileType(document, fileType))
-          .sort((a, b) =>
-            sortBy === "name"
-              ? documentFileName(a).localeCompare(documentFileName(b))
-              : b.updated_at.localeCompare(a.updated_at),
-          )}
+        documents={documents.sort((a, b) =>
+          sortBy === "name"
+            ? documentFileName(a).localeCompare(documentFileName(b))
+            : b.updated_at.localeCompare(a.updated_at),
+        )}
         documentActions={documentActions}
         error={browsedError}
+        examples={examples}
+        trailing={trailing}
         folders={folders.sort((a, b) =>
           sortBy === "name"
             ? a.name.localeCompare(b.name)

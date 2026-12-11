@@ -1,15 +1,32 @@
 import {
-  keepPreviousData,
+  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
+import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
-import { useTaskActivities } from "@/features/work-items/use-task-activities";
+import {
+  taskExecutionLifecycle,
+  useTaskActivities,
+} from "@/features/work-items/use-task-activities";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubRunStatus } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubMessage,
+  TeamHubRunStatus,
+  TeamHubTaskExecution,
+} from "@/features/teamhub/teamhub-types";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { CancelTaskButton } from "../../chat/cancel-task-button";
@@ -20,27 +37,35 @@ import {
   RoomMessageCard,
 } from "../../cards/room-message-card";
 import { ActorAvatar } from "../../members/actor-avatar";
-import { teamHubIdentityQueryOptions } from "../../room-queries";
+import {
+  roomMessagesInfiniteQueryOptions,
+  teamHubIdentityQueryOptions,
+} from "../../room-queries";
 import { RuntimeActivityPath } from "../../runtime-status/runtime-activity-path-view";
 import {
   TaskActivityLinksProvider,
   TaskStatusPill,
 } from "../../runtime-status/task-activity-block";
 import { useTaskActivityEvents } from "../../runtime-status/use-task-activity-events";
+import { useOpenRoomMessage } from "../../use-open-room-message";
 import { PanelLoading } from "../panel-loading";
-import { RunningDots } from "../running-dots";
 import { sidePanelMessages } from "../side-panel.messages";
 import { activityPanelMessages as m } from "./activity-panel.messages";
-import { RuntimeTrajectoryView } from "./runtime-trajectory-view";
+import {
+  hasVisibleTrajectoryItems,
+  RuntimeTrajectoryView,
+} from "./runtime-trajectory-view";
 import { TaskInputBubble } from "./task-input-bubble";
 
 /** Lets the task blocks in an activity log open their Task's conversation. */
 export function TaskConversationProvider({
   children,
+  onSelectMessage,
   roomId,
   tenantId,
 }: {
   children: ReactNode;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   /** The Room whose Meta delegated these Tasks. */
   roomId: string;
   tenantId: string;
@@ -56,6 +81,7 @@ export function TaskConversationProvider({
       {task ? (
         <TaskConversationDialog
           onClose={() => setTask(undefined)}
+          onSelectMessage={onSelectMessage}
           originRoomId={roomId}
           taskId={task.id}
           tenantId={tenantId}
@@ -73,12 +99,14 @@ export function TaskConversationProvider({
  */
 export function TaskConversationDialog({
   onClose,
+  onSelectMessage,
   originRoomId,
   taskId,
   tenantId,
   title,
 }: {
   onClose: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   /** The Room whose Meta delegated the Task; its members can cancel it. */
   originRoomId: string;
   taskId: string;
@@ -87,6 +115,7 @@ export function TaskConversationDialog({
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const openMessage = useOpenRoomMessage(tenantId);
   const cancel = useCancelRoomBackgroundTask({
     client,
     roomId: originRoomId,
@@ -94,9 +123,14 @@ export function TaskConversationDialog({
   });
   const data = useTaskActivities({ enabled: true, taskId, tenantId });
   const execution = data.execution.data;
-  const live =
-    execution?.status === "running" ||
-    execution?.status === "waiting_for_approval";
+  const { active, paused } = taskExecutionLifecycle(execution);
+  const live = active || paused;
+  const messages = useInfiniteQuery({
+    ...roomMessagesInfiniteQueryOptions(client, tenantId, data.roomId ?? ""),
+    enabled: Boolean(data.roomId),
+    refetchInterval: live ? 2_000 : false,
+  });
+  const publicMessages = messages.data?.pages.flatMap((page) => page.items);
   const conversation = useQuery({
     queryKey: ["teamhub", tenantId, "task-conversation", taskId],
     queryFn: () =>
@@ -131,8 +165,14 @@ export function TaskConversationDialog({
       ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
     [conversation.data, data.runStatuses],
   );
-  const stopped =
-    execution?.status === "canceled" || execution?.status === "failed";
+
+  function selectMessage(messageId: string, messageRoomId?: string) {
+    if (!messageRoomId) return;
+    onClose();
+    if (onSelectMessage) onSelectMessage(messageId, messageRoomId);
+    else openMessage(messageId, messageRoomId);
+  }
+
   return (
     <ModalDialog
       closeOnBackdrop
@@ -183,11 +223,12 @@ export function TaskConversationDialog({
               )
             ) : entry.kind === "run" ? (
               <TaskConversationRun
-                key={entry.key}
-                paused={execution?.status === "waiting_for_approval"}
+                key={`${tenantId}:${entry.key}`}
+                messages={publicMessages}
+                execution={execution}
+                onSelectMessage={selectMessage}
                 roomId={data.roomId ?? ""}
                 runStatus={entry.runStatus}
-                stopped={stopped}
                 tenantId={tenantId}
               />
             ) : (
@@ -207,51 +248,84 @@ export function TaskConversationDialog({
 }
 
 /** One AlterEgo turn, step by step: its own history, or live progress. */
-function TaskConversationRun({
-  paused,
+export function TaskConversationRun({
+  messages,
+  execution,
+  onSelectMessage,
   roomId,
   runStatus,
-  stopped,
   tenantId,
 }: {
-  paused: boolean;
+  messages?: readonly TeamHubMessage[];
+  execution?: TeamHubTaskExecution | null;
+  onSelectMessage: (messageId: string, roomId?: string) => void;
   roomId: string;
   runStatus: TeamHubRunStatus;
-  stopped: boolean;
   tenantId: string;
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
-  const active = runStatus.status === "active" && !stopped;
-  // Native history is read from the Runtime's session file on the Computer,
-  // so it is read again only when the Run publishes a new step, which bumps
-  // its revision, never on a timer.
+  const { active, paused, lifecycle } = taskExecutionLifecycle(
+    execution,
+    runStatus,
+  );
+  const { id, run_id: runId, revision } = runStatus;
+  const requested = useRef({ runId, revision });
   const history = useQuery({
     enabled: Boolean(roomId),
-    placeholderData: keepPreviousData,
-    queryKey: [
-      "teamhub",
-      tenantId,
-      "rooms",
-      roomId,
-      "runs",
-      runStatus.id,
-      "activities",
-      runStatus.revision,
-    ],
-    queryFn: () =>
-      teamHubData(
+    queryKey: ["teamhub", tenantId, "rooms", roomId, "runs", id, "activities"],
+    queryFn: ({ signal }) => {
+      requested.current = { runId, revision };
+      return teamHubData(
         client.api.GET("/v0/rooms/{roomId}/runs/{runId}/activities", {
-          params: { path: { roomId, runId: runStatus.run_id } },
+          signal,
+          params: { path: { roomId, runId } },
         }),
-      ),
+      );
+    },
+    refetchInterval: active && roomId ? 3_000 : false,
     retry: false,
   });
+  const refresh = useEffectEvent((cancelRefetch = false) => {
+    void history.refetch({ cancelRefetch });
+  });
+  const isOpen = active || paused;
+  const lastOpen = useRef<{ roomId: string; id: string; runId: string }>(
+    undefined,
+  );
+  useEffect(() => {
+    const previous = lastOpen.current;
+    lastOpen.current = roomId && isOpen ? { roomId, id, runId } : undefined;
+    if (
+      isOpen ||
+      previous?.roomId !== roomId ||
+      previous.id !== id ||
+      previous.runId !== runId
+    )
+      return;
+
+    // The Computer can flush the last native result after TeamHub closes the Run.
+    refresh(true);
+    const timer = window.setTimeout(() => refresh(true), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [roomId, id, runId, isOpen]);
+  // A revision arriving during a read needs one follow-up with the newest revision.
+  useEffect(() => {
+    if (
+      roomId &&
+      !history.isFetching &&
+      (requested.current.revision !== revision ||
+        requested.current.runId !== runId)
+    )
+      refresh();
+  }, [roomId, runId, revision, history.isFetching]);
+
   // Native history links a turn by its tool calls, so a turn without one,
   // or a live turn the Runtime has not written yet, has none; its published
   // steps stand in.
   const native =
-    history.data?.status === "available" && history.data.records.length > 0
+    history.data?.status === "available" &&
+    hasVisibleTrajectoryItems(t, history.data.records, active)
       ? history.data.records
       : undefined;
   const events = useTaskActivityEvents({
@@ -261,10 +335,6 @@ function TaskConversationRun({
     revision: runStatus.revision,
     enabled: Boolean(roomId) && !native && !history.isPending,
   });
-  const interrupted =
-    (runStatus.status === "aborted" &&
-      runStatus.stop_reason !== "task_terminal") ||
-    (runStatus.status === "active" && stopped);
   return (
     <div className="flex gap-2 pr-12">
       <ActorAvatar
@@ -276,17 +346,16 @@ function TaskConversationRun({
       <div className="min-w-0 flex-1">
         <p className="mb-1 flex items-center gap-2 text-sm text-app-ink">
           {runStatus.agent.display_name}
-          {active && !paused ? (
-            <span className="flex items-center gap-1.5 text-xs text-app-muted">
+          {active ? (
+            <span
+              aria-label={t(m.agentWorking)}
+              className="activity-shimmer text-xs text-app-activity-muted"
+              role="img"
+            >
               {t(m.runWorking)}
-              <span
-                aria-label={t(m.agentWorking)}
-                className="flex h-3.5 items-center text-app-info"
-                role="img"
-              >
-                <RunningDots />
-              </span>
             </span>
+          ) : paused ? (
+            <span className="text-xs text-app-muted">{t(m.runPaused)}</span>
           ) : null}
         </p>
         {native ? (
@@ -295,18 +364,30 @@ function TaskConversationRun({
           <div className="[&_ol]:px-0 [&_ol]:py-1">
             <RuntimeActivityPath
               embedded
-              lifecycle={
-                active
-                  ? paused
-                    ? "paused"
-                    : "active"
-                  : interrupted
-                    ? "interrupted"
-                    : "ended"
-              }
-              messages={[]}
+              lifecycle={lifecycle}
+              messages={messages}
+              onSelectMessage={onSelectMessage}
               records={events.data.items}
+              roomId={roomId}
+              startedAt={runStatus.created_at}
+              updatedAt={runStatus.updated_at}
             />
+          </div>
+        ) : events.error ? (
+          <div
+            className="flex flex-wrap items-center gap-2 text-xs text-app-muted"
+            role="alert"
+          >
+            <p>{t(m.activityLoadFailed)}</p>
+            <Button
+              disabled={events.isFetching}
+              onClick={() => void events.refetch()}
+              size="compact"
+              tone="secondary"
+              type="button"
+            >
+              {t(commonMessages.retry)}
+            </Button>
           </div>
         ) : (
           <PanelLoading label={t(sidePanelMessages.loadingActivity)} />

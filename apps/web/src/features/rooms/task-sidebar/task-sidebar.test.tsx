@@ -29,11 +29,15 @@ import type {
   TeamHubActorRef,
   TeamHubDocument,
   TeamHubMessage,
+  TeamHubRunStatus,
 } from "@/features/teamhub/teamhub-types";
 
+import { roomRunStatusesQueryKey } from "../room-queries";
+import { openPanelTab, readPanelTabState } from "./panel-tab-store";
 import { panelTabKey, type PanelTab } from "./panel-tab-types";
 import type { PanelCreateChoice } from "./panel-tab-strip";
 import { readPanelSidebarWidth } from "./panel-width";
+import { RoomTaskSidebarImpl } from "./room-task-sidebar-impl";
 import { TaskSidebar } from "./task-sidebar";
 
 describe("TaskSidebar", () => {
@@ -246,9 +250,11 @@ describe("TaskSidebar", () => {
     expect(
       screen.queryByText("Generating response text"),
     ).not.toBeInTheDocument();
-    expect(screen.getAllByText("Searching for information")[0]!).toBeVisible();
-    fireEvent.click(screen.getAllByText("Searching for information")[0]!);
-    expect(screen.getAllByText("Searching for information")[1]).toBeVisible();
+    const searchToggle = screen.getByRole("button", { name: /Searched/ });
+    expect(searchToggle).toBeVisible();
+    expect(searchToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(searchToggle);
+    expect(searchToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByText("COMMAND")).not.toBeInTheDocument();
     expect(screen.queryByText("Current activity")).not.toBeInTheDocument();
     expect(
@@ -297,6 +303,121 @@ describe("TaskSidebar", () => {
         expect(onAgentInfoActivityChange).toHaveBeenCalledWith("actor-codex");
       else expect(onAgentInfoActivityChange).not.toHaveBeenCalled();
       expect(onCloseTab).toHaveBeenCalledWith(source.id);
+    },
+  );
+
+  it.each(["agentActivity", "agentInfo"] as const)(
+    "follows a new Thread Run when its %s tab becomes visible and keeps the source Message selected",
+    async (kind) => {
+      const runtime = createDocumentTestRuntime();
+      acceptRoomMessages(runtime);
+      const scope = {
+        accountId: "account-jenny",
+        roomId: "room-all",
+        tenantId: "tenant-northstar",
+      };
+      const { room: thread } = await teamHubData(
+        runtime.client.api.POST(
+          "/v0/rooms/{roomId}/messages/{messageId}/thread",
+          {
+            params: { path: { roomId: scope.roomId, messageId: "message-2" } },
+          },
+        ),
+      );
+      const first: TeamHubRunStatus = {
+        id: "first-status",
+        run_id: "first-run",
+        room_id: thread.id,
+        agent: {
+          id: codex.id,
+          kind: "agent",
+          display_name: codex.display_name,
+        },
+        status: "active",
+        replied: false,
+        revision: 1,
+        created_at: "2026-10-20T00:00:00Z",
+        updated_at: "2026-10-20T00:00:00Z",
+      };
+      const next = {
+        ...first,
+        id: "next-status",
+        run_id: "next-run",
+        created_at: "2026-10-20T00:01:00Z",
+      };
+      runtime.seed.runStatusesByRoom.set(thread.id, [first, next]);
+      runtime.seed.runtimePresentationEventsByRunStatusId.set(next.id, [
+        {
+          event_ordinal: "1",
+          segment_id: "segment-2",
+          event: {
+            type: "status.changed",
+            status: "thinking",
+            title: "Checking the revised file",
+          },
+        },
+      ]);
+      const { activeTabId } = openPanelTab(scope, {
+        kind,
+        actorId: first.agent.id,
+        activityRoomId: thread.id,
+        activityRunId: first.run_id,
+        activityRunStatusId: first.id,
+        anchorMessageId: "message-2",
+        title: "Codex",
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const threadRuns = roomRunStatusesQueryKey(scope.tenantId, thread.id);
+      queryClient.setQueryData(threadRuns, {
+        livePublishers: 1,
+        items: [first],
+      });
+      const onActiveMessageChange = vi.fn();
+      const sidebar = (visible: boolean) =>
+        wrapSidebar(
+          <RoomTaskSidebarImpl
+            {...scope}
+            onActiveMessageChange={onActiveMessageChange}
+            onCollapse={vi.fn()}
+            onOpenProfile={vi.fn()}
+            panelVisible={visible}
+            roomName="Product"
+          />,
+          runtime,
+          queryClient,
+        );
+      const { rerender } = render(sidebar(true));
+      const panel = await screen.findByTestId("agent-live-activity-panel");
+      expect(panel).toHaveAttribute("data-run-id", first.run_id);
+      rerender(sidebar(false));
+      expect(panel).toHaveAttribute("hidden");
+      act(() => {
+        queryClient.setQueryData(threadRuns, {
+          livePublishers: 1,
+          items: [{ ...first, status: "completed" }, next],
+        });
+      });
+      rerender(sidebar(false));
+      expect(readPanelTabState(scope).tabs[activeTabId!]?.activityRunId).toBe(
+        first.run_id,
+      );
+
+      rerender(sidebar(true));
+      await waitFor(() =>
+        expect(panel).toHaveAttribute("data-run-id", next.run_id),
+      );
+      expect(
+        await within(panel).findByText("Checking the revised file"),
+      ).toBeVisible();
+      expect(readPanelTabState(scope).tabs[activeTabId!]).toMatchObject({
+        activityRoomId: thread.id,
+        activityRunId: next.run_id,
+        activityRunStatusId: next.id,
+        anchorMessageId: "message-2",
+      });
+      expect(onActiveMessageChange).not.toHaveBeenCalled();
     },
   );
 
@@ -612,6 +733,57 @@ describe("TaskSidebar", () => {
       expect(
         await within(activity).findByText(publishedReply.raw_message),
       ).toBeVisible();
+    },
+  );
+
+  it.each([
+    ["agentActivity", "message", "Prepared a reply", undefined],
+    ["agentInfo", "card", "Sent a card", "thread-room"],
+  ] as const)(
+    "selects an unloaded %s output with its message Room",
+    async (kind, outputKind, label, messageRoomId) => {
+      const runtime = createDocumentTestRuntime();
+      const runStatusId = "run-status-checklist-review";
+      runtime.seed.runtimePresentationEventsByRunStatusId.set(runStatusId, [
+        {
+          event_ordinal: "1",
+          segment_id: "runtime-segment-test",
+          event: {
+            type: "presentation.output_created",
+            output_id: "published-output",
+            output_kind: outputKind,
+            surface: "room_timeline",
+          },
+          message_id: "unloaded-message",
+          message_room_id: messageRoomId,
+        },
+      ]);
+      const tab: PanelTab = {
+        id: `${kind}:actor-codex`,
+        actorId: "actor-codex",
+        activityRunStatusId: runStatusId,
+        kind,
+        lastActivatedAt: 1,
+        title: "Codex",
+      };
+      const onSelectMessage = vi.fn();
+      renderSidebar({
+        activeTabId: tab.id,
+        onSelectMessage,
+        roomId: "room-all",
+        runtime,
+        tabs: [tab],
+        tenantId: "tenant-northstar",
+      });
+
+      const activity = await screen.findByTestId("agent-live-activity-panel");
+      fireEvent.click(
+        await within(activity).findByRole("button", { name: label }),
+      );
+      expect(onSelectMessage).toHaveBeenCalledExactlyOnceWith(
+        "unloaded-message",
+        messageRoomId ?? "room-all",
+      );
     },
   );
 
@@ -1680,6 +1852,7 @@ function renderSidebar({
   onExitAnimationEnd,
   onOpenDocument,
   onOpenRoomSettings,
+  onSelectMessage,
   onRestoreClosed = vi.fn(),
   open,
   directPeer,
@@ -1712,6 +1885,7 @@ function renderSidebar({
   onExitAnimationEnd?: () => void;
   onOpenDocument?: (document: TeamHubDocument) => void;
   onOpenRoomSettings?: () => void;
+  onSelectMessage?: (messageId: string, roomId?: string) => void;
   onRestoreClosed?: () => void;
   open?: boolean;
   directPeer?: TeamHubActorRef;
@@ -1743,6 +1917,7 @@ function renderSidebar({
       onExitAnimationEnd={onExitAnimationEnd}
       onOpenDocument={onOpenDocument}
       onOpenRoomSettings={onOpenRoomSettings}
+      onSelectMessage={onSelectMessage}
       onRestoreClosed={onRestoreClosed}
       open={open}
       roomId={roomId}
@@ -1763,13 +1938,15 @@ function renderSidebar({
   return render(wrapSidebar(sidebar, runtime));
 }
 
-function wrapSidebar(ui: ReactElement, runtime = threadTestRuntime()) {
+function wrapSidebar(
+  ui: ReactElement,
+  runtime = threadTestRuntime(),
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
+) {
   return (
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
         <MemoryRouter>{ui}</MemoryRouter>
       </TeamHubRuntimeProvider>

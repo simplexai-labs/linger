@@ -1,47 +1,29 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Settings › Computers: the list, one Computer's detail, and its dialogs. */
+/** Settings › Computers: the current Computer's detail and its dialogs. */
 export const computersMessages = defineMessages("computers", {
   // The page and the list of Computers.
   pageTitle: "Computers",
-  allComputers: "All computers",
   connect: "Connect",
-  directoryLabel: "Local computers directory",
-  computersSummary: {
-    one: "{count} computer",
-    other: "{count} computers",
-  },
-  onlineCount: "{count} online",
-  thisComputer: "This computer",
   reconnecting: "Reconnecting…",
+  online: "Online",
   offline: "Offline",
-  offlineSince: "Offline · {time}",
   updateRequired: "Update required",
   signInToApp: "Sign in to {app}",
   updateApp: "Update {app}",
   couldNotCheckApp: "Couldn't check {app}",
   setUpApp: "Set up {app}",
   ready: "Ready",
-  readyRunning: "Ready · {count} running",
 
-  // Empty and unavailable states.
-  unavailableTitle: "Computer unavailable",
-  unavailableBody:
-    "This Computer is offline or no longer available to your account.",
-  backToComputers: "Back to computers",
-  setupCommands: "Setup commands",
+  // The empty state and the connect dialog.
   connectDialogTitle: "Connect a computer",
   noComputersTitle: "Run Agents on your computer",
   noComputersBody: "About 2 minutes to set up.",
 
   // One Computer's detail.
   detailsLabel: "{computer} details",
-  agents: "Agents",
   aiApps: "Harness",
   aiAppsHint: "One ready harness is enough.",
-  inUse: "In use",
-  scrollLeft: "Scroll left",
-  scrollRight: "Scroll right",
   systemSection: "System",
   manageLocalModels: "Manage local models",
   manageLocalModelsHint: "Download and load models that run on this computer",
@@ -49,36 +31,20 @@ export const computersMessages = defineMessages("computers", {
   preventSleepHint:
     "Keeps this computer awake for overnight Memory and Wiki tasks.",
   preventSleepFailed: "Could not update sleep setting. Try again.",
-  access: "Access",
-  accessDescription: "Browser, desktop apps & folders",
   allowedDesktopApps: "Allowed Desktop Apps",
-  noAllowedDesktopApps:
-    "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
   loadAppGrantsError: "Could not load allowed desktop apps.",
   allowedForAgent: "{agent} · {bundleId}",
   revoke: "Revoke",
   revoking: "Revoking…",
   revokeAppGrantError: "Could not revoke app access. Try again.",
-  foldersCount: {
-    one: "{count} folder",
-    other: "{count} folders",
-  },
-  advanced: "Advanced",
   update: "Update",
   updateTo: "Update to {version}",
   updateLingerComputer: "Update Linger Computer",
   updateInstructions:
     "Wait for running tasks to finish, then run this on {computer}. Your Agents stay connected.",
   checkAgain: "Check again",
-  appVersion: "App {version}",
-  lingerTooOld: "This app version is too old to run Agents",
-  lingerRunning: "The Linger app is running",
   connected: "Connected",
-  agentsUseApp: "Agents use {app} here",
-  appSignedOut: "{app} is installed",
   signIn: "Sign in",
-  appTooOld: "{app} is too old to run Agents",
-  needAiApp: "Agents need Claude Code, Codex or Antigravity on this computer",
   turnOn: "Turn it on",
   turnOnHint: "It usually reconnects by itself.",
   startApp: "Start the app",
@@ -87,6 +53,7 @@ export const computersMessages = defineMessages("computers", {
   reconnect: "Reconnect",
   reconnectHint: "For a reset or replaced computer.",
   add: "Add",
+  setUp: "Set up",
   notInstalled: "Not installed",
   needsNewerLinger: "Needs a newer Linger",
   needsNewerLingerHint: "Update Linger on {computer} to add {app}",
@@ -99,18 +66,6 @@ export const computersMessages = defineMessages("computers", {
   couldNotCheck: "Couldn't check",
   updateNeeded: "Update needed",
   checkAgainOn: "Check again in Terminal on {computer}:",
-  workspaceHint: "Where Agents keep their work on this computer",
-  agentsCanView: "Agents can view here",
-  agentsCanEdit: "Agents can edit here",
-  app: "App",
-  notReported: "Not reported",
-  versionAvailable: "{version} available",
-  computerId: "Computer ID",
-  troubleshoot: "Troubleshoot",
-  toolStatus: "Status",
-  toolRestart: "Restart",
-  toolRecheck: "Re-check",
-  toolStop: "Stop",
   removeComputer: "Remove computer",
   runInPowerShellWindows: "Run in PowerShell on this Windows computer.",
 
@@ -127,19 +82,6 @@ export const computersMessages = defineMessages("computers", {
   statusModelNeeded: "Model needed",
 
   // The Agents on a Computer.
-  noAgents: "No Agents on this computer yet. Create one from Chats.",
-  tasksRunning: {
-    one: "{count} task running",
-    other: "{count} tasks running",
-  },
-  appSignInNeeded: "{app} sign-in needed",
-  statusUnavailable: "Status unavailable",
-  agentsNeedAttention: {
-    one: "{count} needs attention",
-    other: "{count} need attention",
-  },
-  agentsOffline: "{count} offline",
-  agentsStatusUnavailable: "{count} status unavailable",
 
   // Setting up one AI app.
   computerOffline: "{computer} is offline",
@@ -151,6 +93,26 @@ export const computersMessages = defineMessages("computers", {
   signInPageHint: "A sign-in page opens in your browser",
   pasteIntoTerminal: "Paste into Terminal on {computer}",
   runThenSignIn: "Run this, then sign in on the page that opens",
+  autoInstalling: "Installing {app} on {computer}…",
+  autoUpdating: "Updating {app} on {computer}…",
+  autoInstallHint: "Installing…",
+  autoUpdateHint: "Updating…",
+  autoUpdateVersionHint: "Updating to {version}…",
+  updateAvailableHint: "Update {app} to {version}",
+  preparingOAuth: "Preparing {app} sign-in link…",
+  openSignInPage: "Open {app} sign-in page",
+  waitingForOAuth: "Waiting for sign-in to complete in your browser…",
+  deviceCodeLabel: "Verification code",
+  completingSetup: "Finishing {app} setup…",
+  setupRetry: "Try again",
+  setupUnsupportedComputer:
+    "Update Linger on {computer} to enable one-click install and sign-in, or use the command below.",
+  pasteAuthCodeLabel: "Authorization code",
+  pasteAuthCodePlaceholder: "Paste the code from the sign-in page",
+  submitAuthCode: "Continue",
+  submittingAuthCode: "Submitting…",
+  useDeviceCode: "Use a code on another device",
+  useBrowserSignIn: "Use browser on this computer",
 
   // The page the CLI opens to connect a Computer.
   connectName: "Connect {computer}",
@@ -245,8 +207,6 @@ export const computersMessages = defineMessages("computers", {
   browserComputerOffline:
     "This Computer is offline. Make sure it's on and running Linger Computer.",
   browserUnavailableOffline: "Unavailable while this computer is offline.",
-  agentsCanUseChrome: "Agents can use your Chrome",
-  chromeOptional: "Optional · let Agents use your Chrome",
   connectChrome: "Connect Chrome",
   manage: "Manage",
   agentsUseSignIns: "Agents use your sign-ins.",

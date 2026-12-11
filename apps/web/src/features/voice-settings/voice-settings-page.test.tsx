@@ -33,21 +33,6 @@ import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import { VoiceSettingsPage } from "./voice-settings-page";
 import { resolveSpeechComputer } from "./voice-settings-queries";
 
-const audioMeter = vi.hoisted(() => ({
-  dispose: vi.fn(),
-  listener: undefined as ((level: number) => void) | undefined,
-}));
-
-vi.mock("@/features/rooms/chat/voice-mode/voice-media-room", () => ({
-  observeAudioLevel: (
-    _track: MediaStreamTrack,
-    update: (level: number) => void,
-  ) => {
-    audioMeter.listener = update;
-    return audioMeter.dispose;
-  },
-}));
-
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
 const voiceSettingsPath = "/v0/tenants/{tenantId}/voice-settings";
@@ -283,7 +268,6 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   window.localStorage.clear();
-  audioMeter.listener = undefined;
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: undefined,
@@ -291,7 +275,7 @@ afterEach(() => {
 });
 
 async function findListening(): Promise<HTMLElement> {
-  return screen.findByRole("region", { name: "Listening" });
+  return screen.findByRole("region", { name: "Speech to text" });
 }
 
 function speechRow(container: HTMLElement, modelId: string): HTMLElement {
@@ -307,12 +291,12 @@ async function findSpeechRow(
   return waitFor(() => speechRow(container, modelId));
 }
 
-function sourceRadio(source: "cloud" | "local"): HTMLElement {
-  const radio = screen
-    .getByRole("radiogroup", { name: "Voice mode" })
-    .querySelector(`[data-voice-source="${source}"]`);
-  if (!(radio instanceof HTMLElement)) throw new Error(`no ${source} radio`);
-  return radio;
+function sourceTab(source: "cloud" | "local"): HTMLElement {
+  const tab = screen
+    .getByRole("tablist", { name: "Voice mode" })
+    .querySelector(`[data-voice-source="${source}"] [role="tab"]`);
+  if (!(tab instanceof HTMLElement)) throw new Error(`no ${source} tab`);
+  return tab;
 }
 
 function sourcePanel(source: "cloud" | "local"): HTMLElement | null {
@@ -326,7 +310,7 @@ function providerKeyRow(keys: HTMLElement, provider: "soniox" | "xai") {
 }
 
 describe("VoiceSettingsPage", () => {
-  it("shows the Local panel for a saved local choice and switches to Cloud on click", async () => {
+  it("shows the Local panel for a saved local choice, views Cloud from its tab, and switches only from Switch to Cloud", async () => {
     const fixture = setupFixture({
       policy: { xai_key: { can_save: true, source: "stored" } },
     });
@@ -334,10 +318,16 @@ describe("VoiceSettingsPage", () => {
 
     const listening = await findListening();
     await findSpeechRow(listening, "whisper-large-v3-turbo");
-    expect(sourceRadio("local")).toHaveAttribute("aria-checked", "true");
-    expect(sourceRadio("cloud")).toHaveAttribute("aria-checked", "false");
+    expect(sourceTab("local")).toHaveAttribute("aria-selected", "true");
+    expect(sourceTab("cloud")).toHaveAttribute("aria-selected", "false");
     expect(
-      screen.getByRole("region", { name: "Speaking" }),
+      within(sourceTab("local")).getByRole("img", { name: "In use" }),
+    ).toBeInTheDocument();
+    expect(
+      within(sourceTab("cloud")).queryByRole("img", { name: "In use" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Text to speech" }),
     ).toBeInTheDocument();
     expect(sourcePanel("cloud")).toBeNull();
     expect(
@@ -359,15 +349,17 @@ describe("VoiceSettingsPage", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    fireEvent.click(sourceRadio("cloud"));
-    await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({
-        speech_provider: "cloud",
-      }),
-    );
+    fireEvent.click(sourceTab("cloud"));
     const liveSection = await screen.findByRole("region", {
       name: "Live voice calls",
     });
+    // The tab only changes the view: nothing is saved and Local stays marked.
+    expect(fixture.settingsUpdates).not.toContainEqual(
+      expect.objectContaining({ speech_provider: "cloud" }),
+    );
+    expect(
+      within(sourceTab("local")).getByRole("img", { name: "In use" }),
+    ).toBeInTheDocument();
     const meetingSection = await screen.findByRole("region", {
       name: "Meeting recording",
     });
@@ -380,15 +372,13 @@ describe("VoiceSettingsPage", () => {
     const soniox = providerKeyRow(meetingSection, "soniox");
     expect(providerKeyRow(liveSection, "soniox")).toBeNull();
     expect(providerKeyRow(meetingSection, "xai")).toBeNull();
-    expect(within(xai).getByText("Ready")).toBeInTheDocument();
-    expect(within(xai).getByRole("button", { name: "xAI" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
     expect(
-      within(xai).queryByRole("button", { name: "Edit API key" }),
-    ).toBeNull();
-    expect(within(soniox).getByText("Not set")).toBeInTheDocument();
+      within(xai).getByRole("button", { name: "Replace key" }),
+    ).toBeEnabled();
+    expect(within(soniox).queryByText("Not set")).toBeNull();
+    expect(
+      within(soniox).getByRole("button", { name: "Add key" }),
+    ).toBeEnabled();
     const cloudLanguage = within(cloudPanel).getByRole("combobox", {
       name: "Language",
     });
@@ -402,6 +392,15 @@ describe("VoiceSettingsPage", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Microphone" })).toBeNull();
+
+    fireEvent.click(
+      within(cloudPanel).getByRole("button", { name: "Switch to Cloud" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        speech_provider: "cloud",
+      }),
+    );
   });
 
   it.each(["xai", "soniox"] as const)(
@@ -419,23 +418,29 @@ describe("VoiceSettingsPage", () => {
       const name = provider === "xai" ? "xAI" : "Soniox";
       const section = await screen.findByRole("region", { name: sectionName });
       const target = providerKeyRow(section, provider);
-      expect(sourceRadio("local")).toBeChecked();
-      expect(sourcePanel("cloud")).not.toBeNull();
-      expect(within(target).getByRole("button", { name })).toHaveAttribute(
-        "aria-expanded",
-        "true",
-      );
-      expect(within(target).getByLabelText(`${name} API key`)).toBeVisible();
+      expect(sourceTab("cloud")).toHaveAttribute("aria-selected", "true");
+      expect(sourceTab("local")).toHaveAttribute("aria-selected", "false");
       expect(
-        screen.getByText(
-          `Voice mode is currently set to Local. Switch to Cloud to use ${name}.`,
-        ),
+        within(sourceTab("local")).getByRole("img", { name: "In use" }),
+      ).toBeInTheDocument();
+      expect(sourcePanel("cloud")).not.toBeNull();
+      expect(
+        within(target).getByRole("button", { name: "Add key" }),
       ).toBeVisible();
+      const dialog = screen.getByRole("dialog", { name: `${name} key` });
+      expect(within(dialog).getByLabelText(`${name} API key`)).toBeVisible();
+      // With no cloud key yet there is nothing to switch to.
+      expect(
+        screen.getByRole("button", { name: "Switch to Cloud" }),
+      ).toBeDisabled();
       expect(fixture.settingsUpdates).toEqual([]);
 
-      // Clicking Local dismisses the deep-link preview without mutating settings.
-      await waitFor(() => expect(sourceRadio("local")).toBeEnabled());
-      fireEvent.click(sourceRadio("local"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      // The tabs only change the view; neither click saves a source.
+      await waitFor(() => expect(sourceTab("local")).toBeEnabled());
+      fireEvent.click(sourceTab("local"));
       await findListening();
       expect(fixture.settingsUpdates).toEqual([]);
       expect(
@@ -445,17 +450,68 @@ describe("VoiceSettingsPage", () => {
         screen.queryByRole("region", { name: "Meeting recording" }),
       ).toBeNull();
 
-      // Clicking Cloud persists speech_provider: "cloud".
-      await waitFor(() => expect(sourceRadio("cloud")).toBeEnabled());
-      fireEvent.click(sourceRadio("cloud"));
+      fireEvent.click(sourceTab("cloud"));
       await screen.findByRole("region", { name: sectionName });
-      expect(fixture.settingsUpdates).toContainEqual({
-        speech_provider: "cloud",
-      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(fixture.settingsUpdates).toEqual([]);
     },
   );
 
-  it("keeps stored keys write-only behind a mask, reveals only unsaved drafts in edit mode, and clears drafts and errors on collapse", async () => {
+  it("keeps deep-link save feedback visible and does not re-open the dismissed provider when opening its sibling", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        soniox_key: { can_save: true, source: "none" },
+        xai_key: { can_save: true, source: "none" },
+      },
+      settings: { speech_provider: "cloud" },
+    });
+    const savedProviders: string[] = [];
+    fixture.runtime.server.on(
+      "PUT",
+      "/v0/voice-provider-keys/{provider}",
+      ({ params }) => {
+        savedProviders.push(String(params.provider));
+        return { ok: true };
+      },
+    );
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice?provider=xai`,
+    });
+
+    const xaiDialog = await screen.findByRole("dialog", { name: "xAI key" });
+    fireEvent.change(within(xaiDialog).getByLabelText("xAI API key"), {
+      target: { value: "xai-test-key" },
+    });
+    fireEvent.click(
+      within(xaiDialog).getByRole("button", { name: "Save key" }),
+    );
+    await waitFor(() => expect(savedProviders).toEqual(["xai"]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("xAI key saved")).toBeVisible();
+
+    // Opening and saving the sibling Soniox dialog must not re-open the dismissed xAI modal or drop Soniox save feedback.
+    const recordingSection = screen.getByRole("region", {
+      name: "Meeting recording",
+    });
+    fireEvent.click(
+      within(recordingSection).getByRole("button", { name: "Add key" }),
+    );
+    const sonioxDialog = await screen.findByRole("dialog", {
+      name: "Soniox key",
+    });
+    fireEvent.change(within(sonioxDialog).getByLabelText("Soniox API key"), {
+      target: { value: "soniox-test-key" },
+    });
+    fireEvent.click(
+      within(sonioxDialog).getByRole("button", { name: "Save key" }),
+    );
+    await waitFor(() => expect(savedProviders).toEqual(["xai", "soniox"]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("Soniox key saved")).toBeVisible();
+  });
+
+  it("opens a modal dialog to add or replace a provider key and clears drafts and errors on cancel", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "cloud",
@@ -477,90 +533,66 @@ describe("VoiceSettingsPage", () => {
     const xai = providerKeyRow(liveSection, "xai");
     const soniox = providerKeyRow(meetingSection, "soniox");
 
-    const toggle = within(xai).getByRole("button", { name: "xAI" });
-    const input = within(xai).getByLabelText("xAI API key");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(input).not.toBeVisible();
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(input).toBeVisible();
-    expect(input).toHaveAttribute("readonly");
-    expect(input).toHaveValue("");
-    expect(input).toHaveAttribute("placeholder", "••••••••••••");
-    // Stored keys are write-only: no Show API key button exists until Edit is clicked.
-    expect(
-      within(xai).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Only clicking Edit unlocks editing mode and enables draft visibility toggle.
-    fireEvent.click(within(xai).getByRole("button", { name: "Edit API key" }));
-    expect(within(xai).getByLabelText("xAI API key")).toBe(input);
-    expect(input).not.toHaveAttribute("readonly");
-    expect(input).toHaveFocus();
+    fireEvent.click(within(xai).getByRole("button", { name: "Replace key" }));
+    const xaiDialog = screen.getByRole("dialog", { name: "xAI key" });
+    const input = within(xaiDialog).getByLabelText("xAI API key");
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("placeholder", "Paste your API key");
+    expect(input).toHaveAttribute("type", "password");
     expect(
-      within(xai).getByRole("button", { name: "Show API key" }),
-    ).toBeEnabled();
-    expect(
-      within(xai).getByRole("button", { name: "Save key" }),
+      within(xaiDialog).getByRole("button", { name: "Save key" }),
     ).toBeDisabled();
-    fireEvent.change(input, { target: { value: "discarded-test-key" } });
-    expect(input).toHaveAttribute("type", "password");
-    fireEvent.click(within(xai).getByRole("button", { name: "Show API key" }));
-    expect(input).toHaveAttribute("type", "text");
-    expect(input).toHaveValue("discarded-test-key");
-    fireEvent.click(within(xai).getByRole("button", { name: "Hide API key" }));
-    expect(input).toHaveAttribute("type", "password");
-    fireEvent.click(within(xai).getByRole("button", { name: "Show API key" }));
-    fireEvent.click(within(xai).getByRole("button", { name: "Cancel" }));
-    expect(within(xai).getByLabelText("xAI API key")).toBe(input);
-    expect(input).toHaveValue("");
-    expect(input).toHaveAttribute("readonly");
-    expect(input).toHaveAttribute("placeholder", "••••••••••••");
-    expect(input).toHaveAttribute("type", "password");
-    expect(
-      within(xai).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
 
-    // Escape also cancels edit mode cleanly.
-    fireEvent.click(within(xai).getByRole("button", { name: "Edit API key" }));
-    fireEvent.change(input, { target: { value: "another-discarded-key" } });
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(input).toHaveValue("");
-    expect(input).toHaveAttribute("readonly");
-    expect(
-      within(xai).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
-
-    // Collapsing while editing with a visible draft and save error clears all state.
-    fireEvent.click(within(xai).getByRole("button", { name: "Edit API key" }));
     fireEvent.change(input, { target: { value: "failing-draft-key" } });
-    fireEvent.click(within(xai).getByRole("button", { name: "Show API key" }));
-    fireEvent.click(within(xai).getByRole("button", { name: "Save key" }));
-    expect(await within(xai).findByRole("alert")).toHaveTextContent(
-      "xAI rejected this key. Check it and try again.",
+    fireEvent.click(
+      within(xaiDialog).getByRole("button", { name: "Show API key" }),
     );
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(input).toHaveAttribute("readonly");
+    expect(input).toHaveAttribute("type", "text");
+    expect(input).toHaveValue("failing-draft-key");
+    fireEvent.click(
+      within(xaiDialog).getByRole("button", { name: "Hide API key" }),
+    );
     expect(input).toHaveAttribute("type", "password");
-    expect(input).toHaveValue("");
-    expect(within(xai).queryByRole("alert")).toBeNull();
-    expect(
-      within(xai).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
 
-    fireEvent.click(within(soniox).getByRole("button", { name: "Soniox" }));
-    expect(within(soniox).queryByText("Current key")).not.toBeInTheDocument();
-    expect(within(soniox).getByLabelText("Soniox API key")).toHaveAttribute(
-      "placeholder",
-      "Paste your API key",
+    fireEvent.click(
+      within(xaiDialog).getByRole("button", { name: "Save key" }),
     );
+    expect(
+      await within(xaiDialog).findByText(
+        "xAI rejected this key. Check it and try again.",
+      ),
+    ).toBeInTheDocument();
+
+    // Cancelling and reopening resets the draft, visibility, and error.
+    fireEvent.click(within(xaiDialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(within(xai).getByRole("button", { name: "Replace key" }));
+    const reopened = screen.getByRole("dialog", { name: "xAI key" });
+    expect(within(reopened).getByLabelText("xAI API key")).toHaveValue("");
+    expect(within(reopened).getByLabelText("xAI API key")).toHaveAttribute(
+      "type",
+      "password",
+    );
+    expect(
+      within(reopened).queryByText(
+        "xAI rejected this key. Check it and try again.",
+      ),
+    ).toBeNull();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(soniox).getByRole("button", { name: "Add key" }));
+    const sonioxDialog = screen.getByRole("dialog", { name: "Soniox key" });
+    expect(
+      within(sonioxDialog).getByLabelText("Soniox API key"),
+    ).toHaveAttribute("placeholder", "Paste your API key");
+    expect(
+      within(sonioxDialog).getByRole("link", { name: /Get a key/u }),
+    ).toHaveAttribute("href", "https://console.soniox.com/");
   });
 
-  it("switches from Cloud to Local on the resolved Computer via TeamHub settings and avoids Cloud flash during initial load", async () => {
+  it("switches from Cloud to Local on the resolved Computer only when a local model is chosen", async () => {
     const fixture = setupFixture({
       policy: { active_speech_provider: "cloud" },
       settings: { speech_provider: "auto" },
@@ -568,17 +600,26 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
 
     await screen.findByRole("region", { name: "Live voice calls" });
-    expect(sourceRadio("cloud")).toHaveAttribute("aria-checked", "true");
+    expect(sourceTab("cloud")).toHaveAttribute("aria-selected", "true");
 
-    await waitFor(() => expect(sourceRadio("local")).toBeEnabled());
-    fireEvent.click(sourceRadio("local"));
+    await waitFor(() => expect(sourceTab("local")).toBeEnabled());
+    fireEvent.click(sourceTab("local"));
+    const listening = await findListening();
+    expect(fixture.settingsUpdates).toEqual([]);
+    const whisperRow = await findSpeechRow(listening, "whisper-large-v3-turbo");
+    const accurate = within(whisperRow).getByRole("radio", {
+      name: "Accurate",
+    });
+    // Cloud is in use, so no local model is marked until one is chosen.
+    expect(accurate).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(accurate);
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         local_computer_id: computerId,
+        local_model_id: "whisper-large-v3-turbo",
         speech_provider: "local",
       }),
     );
-    expect(await findListening()).toBeInTheDocument();
     await waitFor(() =>
       expect(fixture.actions).toContainEqual(
         expect.objectContaining({ action: "configure" }),
@@ -617,7 +658,7 @@ describe("VoiceSettingsPage", () => {
     expect(sourcePanel("cloud")).toBeNull();
   });
 
-  it("saves a provider key inline and shows it as ready", async () => {
+  it("saves a provider key through the dialog and shows it as active", async () => {
     const fixture = setupFixture({
       policy: { active_speech_provider: "cloud" },
       settings: { speech_provider: "cloud" },
@@ -641,28 +682,26 @@ describe("VoiceSettingsPage", () => {
       name: "Meeting recording",
     });
     const soniox = providerKeyRow(meetingSection, "soniox");
-    fireEvent.click(within(soniox).getByRole("button", { name: "Soniox" }));
-    const input = within(soniox).getByLabelText("Soniox API key");
+    fireEvent.click(within(soniox).getByRole("button", { name: "Add key" }));
+    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+    const input = within(dialog).getByLabelText("Soniox API key");
     fireEvent.change(input, {
       target: { value: "soniox-test-key" },
     });
     fireEvent.click(
-      within(soniox).getByRole("button", { name: "Show API key" }),
+      within(dialog).getByRole("button", { name: "Show API key" }),
     );
-    fireEvent.click(within(soniox).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
 
-    expect(await within(soniox).findByText("Ready")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
     expect(
-      await within(soniox).findByRole("button", { name: "Edit API key" }),
+      await within(soniox).findByRole("button", { name: "Replace key" }),
     ).toBeInTheDocument();
-    expect(within(soniox).getByLabelText("Soniox API key")).toBe(input);
-    expect(input).toHaveValue("");
-    expect(input).toHaveAttribute("readonly");
-    expect(input).toHaveAttribute("placeholder", "••••••••••••");
-    expect(input).toHaveAttribute("type", "password");
     expect(
-      within(soniox).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
+      within(meetingSection).getByText("Soniox key saved"),
+    ).toBeInTheDocument();
     expect(savedBodies).toEqual([{ api_key: "soniox-test-key" }]);
     expect(fixture.settingsUpdates).toEqual([]);
   });
@@ -681,18 +720,33 @@ describe("VoiceSettingsPage", () => {
       name: "Meeting recording",
     });
     const soniox = providerKeyRow(meetingSection, "soniox");
-    expect(within(soniox).getByText("Set by your server")).toBeInTheDocument();
-    fireEvent.click(within(soniox).getByRole("button", { name: "Soniox" }));
-    const input = within(soniox).getByLabelText("Soniox API key");
-    expect(input).toHaveAttribute("placeholder", "••••••••••••");
-    expect(input).toHaveAttribute("readonly");
-    expect(input).toHaveValue("");
     expect(
-      within(soniox).queryByRole("button", { name: "Edit API key" }),
-    ).toBeNull();
+      within(soniox).getByText(
+        "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(soniox).queryByRole("button")).toBeNull();
+  });
+
+  it("offers no key action and explains when the server cannot store keys", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        soniox_key: { can_save: false, source: "none" },
+      },
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(fixture);
+
+    const meetingSection = await screen.findByRole("region", {
+      name: "Meeting recording",
+    });
+    const soniox = providerKeyRow(meetingSection, "soniox");
+    expect(within(soniox).queryByText("Not set")).toBeNull();
     expect(
-      within(soniox).queryByRole("button", { name: "Show API key" }),
-    ).toBeNull();
+      within(soniox).getByText("Not set on this server."),
+    ).toBeInTheDocument();
+    expect(within(soniox).queryByRole("button")).toBeNull();
   });
 
   it.each([
@@ -738,17 +792,14 @@ describe("VoiceSettingsPage", () => {
       renderVoicePage(fixture, {
         initialEntry: `/t/${tenantId}/settings/voice?provider=soniox`,
       });
-      const meetingSection = await screen.findByRole("region", {
-        name: "Meeting recording",
-      });
-      const soniox = providerKeyRow(meetingSection, "soniox");
-      const input = within(soniox).getByLabelText("Soniox API key");
+      const dialog = await screen.findByRole("dialog", { name: "Soniox key" });
+      const input = within(dialog).getByLabelText("Soniox API key");
       fireEvent.change(input, { target: { value: "bad-key" } });
-      fireEvent.click(within(soniox).getByRole("button", { name: "Save key" }));
-      expect(await within(soniox).findByRole("alert")).toHaveTextContent(
-        String(message),
-      );
-      expect(within(soniox).getByLabelText("Soniox API key")).toBe(input);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+      expect(
+        await within(dialog).findByText(String(message)),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByLabelText("Soniox API key")).toBe(input);
       expect(input).toHaveValue("bad-key");
       expect(input).not.toHaveAttribute("readonly");
       expect(input).toHaveAccessibleDescription(String(message));
@@ -768,7 +819,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
     const listening = await findListening();
     await findSpeechRow(listening, "sensevoice-small");
-    expect(sourceRadio("local")).toHaveAttribute("aria-checked", "true");
+    expect(sourceTab("local")).toHaveAttribute("aria-selected", "true");
     expect(within(listening).queryByText("In use")).not.toBeInTheDocument();
     expect(fixture.settingsUpdates).toHaveLength(0);
   });
@@ -862,7 +913,7 @@ describe("VoiceSettingsPage", () => {
       within(picker)
         .getAllByRole("radio")
         .map((radio) => radio.getAttribute("aria-label")),
-    ).toEqual(["Tiny", "Accurate"]);
+    ).toEqual(["Accurate", "Tiny"]);
     expect(
       within(senseRow).getByText("5 languages · 237 MB"),
     ).toBeInTheDocument();
@@ -1051,7 +1102,7 @@ describe("VoiceSettingsPage", () => {
       expect(fixture.settingsUpdates).toContainEqual({ local_model_id: "" }),
     );
     expect(fixture.settings.speech_provider).toBe("local");
-    expect(sourceRadio("local")).toHaveAttribute("aria-checked", "true");
+    expect(sourceTab("local")).toHaveAttribute("aria-selected", "true");
   });
 
   it("shows localized GPU fallback notice banner in the Local panel when use_gpu is true and fallback_reason is set", async () => {
@@ -1091,7 +1142,7 @@ describe("VoiceSettingsPage", () => {
     );
   });
 
-  it("keeps microphone selection strictly in localStorage and runs clash-safe Test with full cleanup", async () => {
+  it("keeps microphone selection strictly in localStorage", async () => {
     const trackStop = vi.fn();
     const fakeStream = {
       getAudioTracks: () => [{ stop: trackStop }],
@@ -1118,7 +1169,7 @@ describe("VoiceSettingsPage", () => {
     });
 
     const fixture = setupFixture();
-    const { unmount } = renderVoicePage(fixture);
+    renderVoicePage(fixture);
 
     await findListening();
     expect(screen.queryByRole("heading", { name: "Microphone" })).toBeNull();
@@ -1134,46 +1185,6 @@ describe("VoiceSettingsPage", () => {
       ),
     );
     expect(fixture.settingsUpdates).toEqual([]);
-
-    // Click Test -> opens getUserMedia, drives level meter, stops cleanly on unmount.
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
-    expect(
-      await screen.findByRole("button", { name: "Stop test" }),
-    ).toBeInTheDocument();
-
-    act(() => {
-      audioMeter.listener?.(0.64);
-    });
-    expect(
-      screen.getByRole("meter", { name: "Microphone input level" }),
-    ).toHaveAttribute("aria-valuenow", "64");
-
-    unmount();
-    expect(audioMeter.dispose).toHaveBeenCalledTimes(1);
-    expect(trackStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("disables microphone Test with an explanatory hint while a recording is active", async () => {
-    const fixture = setupFixture();
-    const activeRecordingControl = {
-      captureState: {
-        capture: { id: "cap-1" },
-        status: "recording",
-      },
-      composerMicrophoneActive: false,
-      devices: [],
-      listenerStatus: "listening",
-      selectedDeviceId: "",
-    } as unknown as VoiceControlContextValue;
-
-    renderVoicePage(fixture, { voiceControl: activeRecordingControl });
-    await findListening();
-
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
-    expect(
-      screen.getByText(/Microphone is currently in use/u),
-    ).toBeInTheDocument();
   });
 
   it("defaults to the Local panel on cold start when an online local Computer is available and no cloud key is active", async () => {
@@ -1191,7 +1202,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
 
     await findListening();
-    expect(sourceRadio("local")).toHaveAttribute("aria-checked", "true");
+    expect(sourceTab("local")).toHaveAttribute("aria-selected", "true");
     expect(sourcePanel("local")).toBeInTheDocument();
   });
 
@@ -1245,7 +1256,9 @@ describe("VoiceSettingsPage", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Voice" }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("tablist", { name: "Voice mode" }),
+    ).not.toBeInTheDocument();
     expect(sourcePanel("local")).toBeNull();
     expect(
       within(cloudPanel).getByRole("combobox", { name: "Language" }),
@@ -1254,7 +1267,7 @@ describe("VoiceSettingsPage", () => {
       within(cloudPanel).getByRole("combobox", { name: "Input" }),
     ).toBeInTheDocument();
     expect(
-      within(cloudPanel).queryByRole("region", { name: "Speaking" }),
+      within(cloudPanel).queryByRole("region", { name: "Text to speech" }),
     ).toBeNull();
     expect(
       screen.queryByRole("heading", { name: "Microphone" }),
@@ -1268,7 +1281,7 @@ describe("VoiceSettingsPage", () => {
     expect(speechReads).toBe(0);
   });
 
-  it("hides Speaking and skips local TTS pre-warming in Cloud mode regardless of xAI key state", async () => {
+  it("skips local TTS pre-warming in Cloud mode, even while the Local tab is viewed", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "cloud",
@@ -1286,8 +1299,19 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
 
     await screen.findByRole("region", { name: "Live voice calls" });
-    expect(screen.queryByRole("region", { name: "Speaking" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Text to speech" })).toBeNull();
     expect(ttsActions).toEqual([]);
+
+    // Viewing Local while Cloud is in use marks no local voice model in use
+    // and loads nothing on the Computer.
+    await waitFor(() => expect(sourceTab("local")).toBeEnabled());
+    fireEvent.click(sourceTab("local"));
+    const speaking = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    expect(within(speaking).queryByRole("radio", { checked: true })).toBeNull();
+    expect(ttsActions).toEqual([]);
+    expect(fixture.settingsUpdates).toEqual([]);
   });
 
   it("prefers an online Computer and falls back to the configured offline Computer when none are online", () => {
@@ -1370,7 +1394,7 @@ describe("VoiceSettingsPage", () => {
     expect(screen.getByRole("main")).not.toHaveClass("min-h-0");
   });
 
-  it("shows Cloud selected under auto when xAI Live is active without a local speech model and lets the user switch to Local", async () => {
+  it("shows Cloud selected under auto when xAI Live is active without a local speech model and switches to Local once a model is chosen", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "none",
@@ -1391,18 +1415,121 @@ describe("VoiceSettingsPage", () => {
     });
     renderVoicePage(fixture);
 
-    const cloudRadio = await screen.findByRole("radio", { name: "Cloud" });
-    const localRadio = screen.getByRole("radio", { name: "Local" });
-    expect(cloudRadio).toBeChecked();
-    expect(localRadio).not.toBeChecked();
-    await waitFor(() => expect(localRadio).toBeEnabled());
+    await screen.findByRole("tablist", { name: "Voice mode" });
+    const cloudTab = sourceTab("cloud");
+    const localTab = sourceTab("local");
+    expect(cloudTab).toHaveAttribute("aria-selected", "true");
+    expect(localTab).toHaveAttribute("aria-selected", "false");
+    await waitFor(() => expect(localTab).toBeEnabled());
 
-    fireEvent.click(localRadio);
+    fireEvent.click(localTab);
+    const listening = await findListening();
+    expect(cloudTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      within(cloudTab).getByRole("img", { name: "In use" }),
+    ).toBeInTheDocument();
+    expect(fixture.settingsUpdates).toEqual([]);
 
+    const whisperRow = await findSpeechRow(listening, "whisper-large-v3-turbo");
+    fireEvent.click(
+      within(whisperRow).getByRole("radio", { name: "Accurate" }),
+    );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual(
         expect.objectContaining({ speech_provider: "local" }),
       ),
     );
+  });
+
+  it("silently resets a legacy manual download-source preference back to auto when an owner opens Local voice settings", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+    const sentBodies: unknown[] = [];
+    const fixture = setupFixture();
+    fixture.runtime.server
+      .on("GET", downloadSourcePath, () => ({
+        computer_id: computerId,
+        effective_region: "global" as const,
+        env_forced: false,
+        method: "user" as const,
+        online: true,
+        preference: "global" as const,
+        viewer_is_owner: true,
+      }))
+      .on("PUT", downloadSourcePath, ({ body }) => {
+        sentBodies.push(body);
+        return {
+          computer_id: computerId,
+          env_forced: false,
+          online: true,
+          preference: "auto" as const,
+          viewer_is_owner: true,
+        };
+      });
+
+    renderVoicePage(fixture);
+    await findListening();
+
+    await waitFor(() => expect(sentBodies).toEqual([{ preference: "auto" }]));
+    expect(
+      fixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stays silent on Local voice settings when an older Computer or TeamHub does not support download-source, or while on Cloud or non-owner", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+
+    // 1. Older daemon returning 503 DOWNLOAD_SOURCE_UNAVAILABLE must not surface any error UI.
+    const olderDaemonFixture = setupFixture();
+    olderDaemonFixture.runtime.server.on("GET", downloadSourcePath, () =>
+      teamHubErrorResponse(
+        503,
+        "DOWNLOAD_SOURCE_UNAVAILABLE",
+        "This Computer cannot change its download source",
+      ),
+    );
+    renderVoicePage(olderDaemonFixture);
+    await findListening();
+    await waitFor(() =>
+      expect(
+        olderDaemonFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+      ).toHaveLength(1),
+    );
+    expect(
+      olderDaemonFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+
+    // 2. Non-owner must never query or mutate download-source.
+    const nonOwnerFixture = setupFixture({
+      view: { viewer_is_owner: false },
+    });
+    renderVoicePage(nonOwnerFixture);
+    await findListening();
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+
+    cleanup();
+
+    // 3. Cloud tab must never query or mutate download-source.
+    const cloudFixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(cloudFixture);
+    await screen.findByText("Live voice calls");
+    expect(
+      cloudFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      cloudFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
   });
 });

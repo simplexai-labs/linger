@@ -4,19 +4,19 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { StatusPill } from "@/components/ui/status-pill";
-import { AppLogoTile } from "@/features/apps/app-logo";
+import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
+import { SettingRow, SettingsCard } from "./settings-ui";
 
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
-/** The connector provider key on Settings › Services; voice providers are managed in Voice settings. */
+/** The connector provider key on Settings › Third party; voice providers are managed in Voice settings. */
 export function ApiKeysSettings() {
   const t = useT();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -27,14 +27,14 @@ export function ApiKeysSettings() {
   }
 
   return (
-    // The Services page heading names the list, so it carries no heading.
+    // The page heading names the list, so it carries no heading.
     <section
       aria-label={t(accountSettingsMessages.apiKeys)}
       className="flex flex-col gap-3"
     >
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+      <SettingsCard>
         <ComposioKeyRow onOpen={open} />
-      </div>
+      </SettingsCard>
 
       {keySaved ? (
         <p
@@ -67,21 +67,40 @@ export function ApiKeysSettings() {
   );
 }
 
-/** Where a server key comes from: its environment, a saved key, or nowhere. */
-function KeySourcePill({
+/** Shared provider API key row used across Settings › Third party and Settings › Voice. */
+export function ProviderKeySettingRow({
+  canSave,
+  dataProvider,
+  detail,
+  logoUrl,
+  name,
+  onOpen,
   source,
 }: {
-  source: "environment" | "stored" | "none";
+  canSave: boolean;
+  dataProvider?: string;
+  detail: string;
+  logoUrl?: string;
+  name: string;
+  onOpen: () => void;
+  source?: "environment" | "stored" | "none";
 }) {
   const t = useT();
-  return source === "environment" ? (
-    <StatusPill>{t(accountSettingsMessages.keySetByServer)}</StatusPill>
-  ) : source === "stored" ? (
-    <StatusPill tone="success">
-      {t(accountSettingsMessages.keyActive)}
-    </StatusPill>
-  ) : (
-    <StatusPill>{t(accountSettingsMessages.keyNotSet)}</StatusPill>
+  return (
+    <SettingRow
+      data-voice-provider-key={dataProvider}
+      description={detail}
+      label={name}
+      leading={<AppLogo name={name} url={logoUrl} />}
+    >
+      {canSave ? (
+        <Button onClick={onOpen} size="compact" tone="subtle">
+          {source === "stored"
+            ? t(accountSettingsMessages.replaceKey)
+            : t(accountSettingsMessages.addKey)}
+        </Button>
+      ) : null}
+    </SettingRow>
   );
 }
 
@@ -98,22 +117,13 @@ function ComposioKeyRow({ onOpen }: { onOpen: () => void }) {
         : accountSettingsMessages.composioDetail,
   );
   return (
-    <div className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center">
-      <AppLogoTile name="Composio" url={composioLogoUrl} />
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-sm text-foreground">
-          Composio
-          {key ? <KeySourcePill source={key.source} /> : null}
-        </p>
-        <p className="text-sm text-muted-foreground">{detail}</p>
-      </div>
-      {key?.can_save ? (
-        <Button onClick={onOpen}>
-          {key.source === "stored"
-            ? t(accountSettingsMessages.replaceKey)
-            : t(accountSettingsMessages.addKey)}
-        </Button>
-      ) : null}
-    </div>
+    <ProviderKeySettingRow
+      canSave={Boolean(key?.can_save)}
+      detail={detail}
+      logoUrl={composioLogoUrl}
+      name="Composio"
+      onOpen={onOpen}
+      source={key?.source}
+    />
   );
 }

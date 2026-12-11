@@ -1,5 +1,6 @@
 import {
   ArrowDown01Icon,
+  Download01Icon,
   InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
@@ -403,7 +404,7 @@ export function ModelRow({
   return (
     <article
       className={cn(
-        "@container overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
+        "@container relative overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
         rowTone(
           status === "unavailable" && !mutedRow ? "available" : status,
           expanded,
@@ -537,6 +538,9 @@ export function ModelRow({
                       : "subtle"
               }
             >
+              {status === "available" ? (
+                <Icon icon={Download01Icon} size={13} />
+              ) : null}
               {t(action[0])}
             </Button>
           ) : null}

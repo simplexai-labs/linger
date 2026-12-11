@@ -19,9 +19,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -35,6 +37,7 @@ var (
 	errAntigravityWake          = errors.New("Antigravity woken by user input")
 	antigravityHookEndpointFunc = AntigravitySharedHookEndpoint
 	antigravityBeforeWakePrompt func()
+	antigravityOnSteerQueued    func()
 )
 
 func antigravityHookConfig(logger *slog.Logger) (*AntigravityHookEndpoint, []string) {
@@ -335,6 +338,48 @@ type acpPromptResult struct {
 	err error
 }
 
+// acpPromptQueue preserves wire-order prompt replies delivered on the ACP
+// reader goroutine without blocking it.
+type acpPromptQueue struct {
+	mu    sync.Mutex
+	items []acpPromptResult
+	ready chan struct{}
+}
+
+func newACPPromptQueue() *acpPromptQueue {
+	return &acpPromptQueue{ready: make(chan struct{}, 1)}
+}
+
+func (q *acpPromptQueue) push(res acpPromptResult) {
+	q.mu.Lock()
+	q.items = append(q.items, res)
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+}
+
+func (q *acpPromptQueue) pop() (acpPromptResult, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) == 0 {
+		return acpPromptResult{}, false
+	}
+	res := q.items[0]
+	q.items[0] = acpPromptResult{}
+	q.items = q.items[1:]
+	if len(q.items) == 0 {
+		q.items = nil
+	} else {
+		select {
+		case q.ready <- struct{}{}:
+		default:
+		}
+	}
+	return res, true
+}
+
 // antigravityTurn is the one prompt of an Operation.
 type antigravityTurn struct {
 	profile    Profile
@@ -370,18 +415,25 @@ type antigravityTurn struct {
 	// sawActivity records whether the prompted turn observed any reasoning,
 	// tool call, or plan. Antigravity surfaces some upstream refusals as a
 	// plain agent_message_chunk followed by end_turn with no usage or activity.
-	sawActivity     bool
-	stopHookBlocked bool
-	phase           string
-	ended           bool
-	wokenByUser     bool
-	steers          []*antigravitySteer
-	unregisterHook  func()
-	sessionID       string
-	preTokens       *int64
-	textID          string
-	output          strings.Builder
-	tools           map[string]BackgroundTool
+	sawActivity           bool
+	stopHookBlocked       bool
+	phase                 string
+	ended                 bool
+	wokenByUser           bool
+	steers                []*antigravitySteer
+	unregisterHook        func()
+	sessionID             string
+	appDataDir            string
+	transcriptOffset      int64
+	transcriptSizeChecked int64
+	turnLinked            bool
+	preTokens             *int64
+	textID                string
+	output                strings.Builder
+	tools                 map[string]BackgroundTool
+	// Last progress per started call. Keep the IDs through the turn so a repeated
+	// start cannot reopen a finished activity.
+	publishedTools map[string]string
 	// lastUpdate is when the prompted session last reported anything.
 	lastUpdate time.Time
 }
@@ -505,6 +557,9 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 	t.steers = append(t.steers, steer)
 	wake := t.phase == "waiting_background"
 	t.mu.Unlock()
+	if fn := antigravityOnSteerQueued; fn != nil {
+		fn()
+	}
 	if wake {
 		t.triggerWake()
 	}
@@ -556,6 +611,14 @@ func (t *antigravityTurn) steer(ctx context.Context, request SteerRequest) (Stee
 			}
 			return SteerAck{TurnID: t.turnID}, nil
 		case <-t.done:
+			select {
+			case err := <-steer.done:
+				if err != nil {
+					return SteerAck{}, err
+				}
+				return SteerAck{TurnID: t.turnID}, nil
+			default:
+			}
 			return SteerAck{}, &SteerError{
 				Effect:         "uncertain",
 				Reason:         "transport",
@@ -1034,7 +1097,14 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	hasNonzeroUsage := false
 	appDataDir := antigravityAppDataDir(spec.RuntimeHome, t.profile.Env)
 	transcriptOffset := antigravityTranscriptOffset(appDataDir, sessionID)
+	t.mu.Lock()
+	t.appDataDir = appDataDir
+	t.transcriptOffset = transcriptOffset
+	t.transcriptSizeChecked = transcriptOffset
+	t.turnLinked = false
+	t.mu.Unlock()
 	promptFailed := func(code, message string, diagnostics RuntimeFailureDiagnostics) Outcome {
+		t.recordTurnLink(true)
 		outcome := failed(code, message)
 		outcome.Diagnostics = diagnostics
 		compactions := countAntigravityTurnCheckpoints(appDataDir, sessionID, transcriptOffset)
@@ -1052,38 +1122,48 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 		code, diag := acpErrorFailure(err)
 		return promptFailed(code, "Antigravity session/prompt failed: "+err.Error(), diag)
 	}
-	results := make(chan acpPromptResult, 8)
+	queue := newACPPromptQueue()
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	var activeGen uint64 = 1
-	if err := t.launchPrompt(sessionID, prompt, activeGen, results); err != nil {
+	release, err := t.launchPrompt(sessionID, prompt, activeGen, queue)
+	if err != nil {
 		return promptErrOutcome(err)
 	}
+	releases = append(releases, release)
 
 	var stopReason string
 	for {
-		var res acpPromptResult
-		select {
-		case res = <-results:
-		case <-t.wakeCh:
-			_, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
-			if wakeErr != nil {
-				return promptErrOutcome(wakeErr)
-			}
-			continue
-		case <-t.runCtx.Done():
-			_, _ = t.cancelPrompt(sessionID)
-			return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error(), RuntimeFailureDiagnostics{})
-		case <-t.proc.conn.closed:
+		res, ok := queue.pop()
+		if !ok {
 			select {
-			case res = <-results:
-			default:
-				return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
+			case <-queue.ready:
+				continue
+			case <-t.wakeCh:
+				_, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
+				if wakeErr != nil {
+					return promptErrOutcome(wakeErr)
+				}
+				continue
+			case <-t.runCtx.Done():
+				_, _ = t.cancelPrompt(sessionID)
+				return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error(), RuntimeFailureDiagnostics{})
+			case <-t.proc.conn.closed:
+				res, ok = queue.pop()
+				if !ok {
+					return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
+				}
 			}
 		}
 		if res.err != nil {
 			if res.gen < activeGen {
-				if errors.Is(res.err, errACPClosed) {
-					return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
-				}
 				continue
 			}
 			if t.runCtx.Err() != nil {
@@ -1123,7 +1203,10 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			}
 			if hasSteers {
 				t.mu.Unlock()
-				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
+				sent, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
 				if wakeErr != nil {
 					return promptErrOutcome(wakeErr)
 				}
@@ -1144,7 +1227,10 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			}
 			bgErr := t.awaitBackgroundOrWake()
 			if errors.Is(bgErr, errAntigravityWake) {
-				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
+				sent, wakeRelease, wakeErr := t.sendWakePrompt(sessionID, &activeGen, queue)
+				if wakeRelease != nil {
+					releases = append(releases, wakeRelease)
+				}
 				if wakeErr != nil {
 					return promptErrOutcome(wakeErr)
 				}
@@ -1177,6 +1263,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			break
 		}
 	}
+	t.recordTurnLink(true)
 	outcome := Outcome{ElapsedMs: time.Since(started).Milliseconds()}
 	compactions := countAntigravityTurnCheckpoints(appDataDir, sessionID, transcriptOffset)
 	outcome.CompactionCount = &compactions
@@ -1211,23 +1298,25 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	return outcome
 }
 
-func (t *antigravityTurn) launchPrompt(sessionID, text string, gen uint64, results chan<- acpPromptResult) error {
-	reply, release, err := t.proc.conn.sendRequest("session/prompt", map[string]any{
+func (t *antigravityTurn) launchPrompt(sessionID, text string, gen uint64, queue *acpPromptQueue) (func(), error) {
+	release, err := t.proc.conn.sendRequestCallback("session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []any{map[string]any{"type": "text", "text": text}},
+	}, func(frame acpFrame) {
+		var rpcErr error
+		if frame.Error != nil {
+			rpcErr = frame.Error
+		}
+		queue.push(acpPromptResult{gen: gen, raw: frame.Result, err: rpcErr})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	t.requests.begin("", time.Now())
-	go func() {
-		raw, awaitErr := t.proc.conn.awaitReply(t.runCtx, reply, release)
-		results <- acpPromptResult{gen: gen, raw: raw, err: awaitErr}
-	}()
-	return nil
+	return release, nil
 }
 
-func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, results chan<- acpPromptResult) (bool, error) {
+func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, queue *acpPromptQueue) (bool, func(), error) {
 	if fn := antigravityBeforeWakePrompt; fn != nil {
 		fn()
 	}
@@ -1235,7 +1324,7 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 	steers := t.takeSteersLocked()
 	if len(steers) == 0 {
 		t.mu.Unlock()
-		return false, nil
+		return false, nil, nil
 	}
 	wasWaiting := t.phase == "waiting_background"
 	t.phase = "running"
@@ -1254,7 +1343,8 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 		parts = append(parts, s.text)
 	}
 	*activeGen++
-	if err := t.launchPrompt(sessionID, strings.Join(parts, "\n\n"), *activeGen, results); err != nil {
+	release, err := t.launchPrompt(sessionID, strings.Join(parts, "\n\n"), *activeGen, queue)
+	if err != nil {
 		for _, s := range steers {
 			s.resolve(&SteerError{
 				Effect:         "definitely_not_applied",
@@ -1264,12 +1354,12 @@ func (t *antigravityTurn) sendWakePrompt(sessionID string, activeGen *uint64, re
 				Message:        "Antigravity prompt wake could not be sent: " + err.Error(),
 			})
 		}
-		return false, err
+		return false, nil, err
 	}
 	for _, s := range steers {
 		s.resolve(nil)
 	}
-	return true, nil
+	return true, release, nil
 }
 
 func (t *antigravityTurn) recordPromptUsage(model string, raw json.RawMessage, total, last map[string]TokenCount) (string, bool, bool) {
@@ -1443,13 +1533,18 @@ func (t *antigravityTurn) resumeRefused(outcome Outcome) Outcome {
 
 func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	var envelope struct {
-		Update acpUpdate `json:"update"`
+		SessionID string    `json:"sessionId"`
+		Update    acpUpdate `json:"update"`
 	}
 	if json.Unmarshal(params, &envelope) != nil {
 		return
 	}
 	update := envelope.Update
 	t.mu.Lock()
+	if envelope.SessionID != "" && t.sessionID != "" && envelope.SessionID != t.sessionID {
+		t.mu.Unlock()
+		return
+	}
 	prompting := t.prompting
 	if !prompting && update.SessionUpdate == "user_message_chunk" {
 		t.replayedPrompts++
@@ -1469,12 +1564,13 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	if !prompting {
 		return
 	}
+	t.recordTurnLink(false)
 	if resumedFromWait {
 		t.emit(Event{Kind: EventBackgroundResumed, ObservedAt: observed, BackgroundTrigger: "background_continuation"})
 	}
 	switch update.SessionUpdate {
 	case "agent_message_chunk":
-		text := acpContentText(update.Content)
+		text := acpContentText(update.Content, "user")
 		if text == "" {
 			return
 		}
@@ -1489,9 +1585,9 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		id := t.textID
 		t.output.WriteString(text)
 		t.mu.Unlock()
-		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, ModelMessageID: update.MessageID, Body: text})
+		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, ModelMessageID: update.MessageID, Body: text, StreamingText: true})
 	case "agent_thought_chunk":
-		if text := acpContentText(update.Content); text != "" {
+		if text := acpContentText(update.Content, ""); text != "" {
 			t.mu.Lock()
 			t.sawActivity = true
 			t.mu.Unlock()
@@ -1503,17 +1599,29 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 		callID := antigravityInvocationID(update.ToolCallID)
 		// Text after a tool call is a new message.
 		t.mu.Lock()
+		if _, published := t.publishedTools[update.ToolCallID]; published {
+			t.mu.Unlock()
+			return
+		}
+		if t.publishedTools == nil {
+			t.publishedTools = make(map[string]string)
+		}
+		t.publishedTools[update.ToolCallID] = ""
 		t.sawActivity = true
 		t.textID = ""
 		t.tools[update.ToolCallID] = BackgroundTool{CallID: callID, ToolName: toolName, StartedAt: observed}
 		t.mu.Unlock()
 		t.emit(Event{
 			Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: callID,
-			Input: antigravityInput(update.RawInput), ActivityKind: antigravityActivity(update.Kind), ActivityTitle: update.Title,
+			Input: antigravityInput(update.RawInput), ActivityKind: antigravityActivity(toolName, update.Kind),
 		})
 		t.toolResult(update, observed)
 	case "tool_call_update":
-		t.toolResult(update, observed)
+		if _, terminal := antigravityTerminalStatus(update.Status); terminal {
+			t.toolResult(update, observed)
+		} else {
+			t.toolProgress(update, observed)
+		}
 	case "usage_update":
 		if t.compaction && update.Used != nil && *update.Used > 0 {
 			used := *update.Used
@@ -1542,15 +1650,43 @@ func (t *antigravityTurn) update(params json.RawMessage, observed time.Time) {
 	}
 }
 
+func (t *antigravityTurn) toolProgress(update acpUpdate, observed time.Time) {
+	detail := strings.TrimSpace(update.Title)
+	if detail == "" {
+		detail = strings.TrimSpace(acpToolOutput(update.Content))
+	}
+	if detail == "" {
+		return
+	}
+	detail = redact.Text(detail)
+	const maxDetailRunes = 200
+	if utf8.RuneCountInString(detail) > maxDetailRunes {
+		detail = strings.TrimSpace(string([]rune(detail)[:maxDetailRunes]))
+	}
+
+	t.mu.Lock()
+	tool, open := t.tools[update.ToolCallID]
+	if !open || detail == t.publishedTools[update.ToolCallID] {
+		t.mu.Unlock()
+		return
+	}
+	t.publishedTools[update.ToolCallID] = detail
+	t.mu.Unlock()
+	t.emit(Event{Kind: EventToolProgress, ObservedAt: observed, InvocationID: tool.CallID, Body: detail})
+}
+
 // toolResult emits a tool call's result once, when it reaches a terminal
 // status.
 func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
-	if update.Status != "completed" && update.Status != "failed" {
+	if _, terminal := antigravityTerminalStatus(update.Status); !terminal {
 		return
 	}
 	t.mu.Lock()
 	_, open := t.tools[update.ToolCallID]
-	delete(t.tools, update.ToolCallID)
+	if open {
+		delete(t.tools, update.ToolCallID)
+		t.publishedTools[update.ToolCallID] = ""
+	}
 	t.mu.Unlock()
 	if !open {
 		return
@@ -1563,33 +1699,68 @@ func (t *antigravityTurn) toolResult(update acpUpdate, observed time.Time) {
 	t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: antigravityToolStatus(update), InvocationID: antigravityInvocationID(update.ToolCallID), Output: output})
 }
 
-// antigravityInput is a tool call's input with its shell command under
-// "command", where every Runtime's command reads it; run_command names it
-// "CommandLine".
+// antigravityInput normalizes Antigravity's PascalCase tool parameters into the
+// canonical lowercase keys shared across runtimes while preserving the original
+// fields.
 func antigravityInput(raw json.RawMessage) map[string]any {
 	var input map[string]any
 	if json.Unmarshal(raw, &input) != nil {
 		return nil
 	}
-	if command, ok := input["CommandLine"].(string); ok {
-		if _, named := input["command"]; !named {
-			input["command"] = command
+	for _, alias := range []struct {
+		from string
+		to   string
+	}{
+		{"CommandLine", "command"},
+		{"AbsolutePath", "file_path"},
+		{"TargetFile", "file_path"},
+		{"Path", "path"},
+		{"DirectoryPath", "path"},
+		{"SearchPath", "path"},
+		{"SearchDirectory", "path"},
+		{"Query", "query"},
+		{"Pattern", "pattern"},
+		{"Url", "url"},
+	} {
+		value, ok := input[alias.from].(string)
+		if !ok || value == "" {
+			continue
+		}
+		if _, named := input[alias.to]; !named {
+			input[alias.to] = value
 		}
 	}
 	return input
+}
+
+// antigravityTerminalStatus recognizes every ACP tool-call terminal status and
+// normalizes cancellation spellings to "cancelled".
+func antigravityTerminalStatus(status string) (string, bool) {
+	switch status {
+	case "completed", "failed", "declined":
+		return status, true
+	case "cancelled", "canceled":
+		return "cancelled", true
+	default:
+		return "", false
+	}
 }
 
 // antigravityToolStatus is a tool call's terminal status. run_command reports
 // a command that exits non-zero as completed, with its exit code in the raw
 // output.
 func antigravityToolStatus(update acpUpdate) string {
+	status, ok := antigravityTerminalStatus(update.Status)
+	if !ok {
+		status = update.Status
+	}
 	var output struct {
 		ExitCode *int `json:"exit_code"`
 	}
-	if update.Status == "completed" && json.Unmarshal(update.RawOutput, &output) == nil && output.ExitCode != nil && *output.ExitCode != 0 {
+	if status == "completed" && json.Unmarshal(update.RawOutput, &output) == nil && output.ExitCode != nil && *output.ExitCode != 0 {
 		return "failed"
 	}
-	return update.Status
+	return status
 }
 
 // permission answers session/request_permission: through the Run's
@@ -1660,15 +1831,46 @@ func toolReview(runtime, tool string, isCommand bool, input map[string]any, work
 	return request
 }
 
-// antigravityToolName is the tool's own name, such as run_command. The
-// title is a fallback only: Antigravity titles a command with its whole,
-// unredacted command line, which the call's input already carries.
+// recordTurnLink persists the mapping from native Antigravity turn keys
+// written at or after this turn's transcript offset to t.turnID.
+func (t *antigravityTurn) recordTurnLink(force bool) {
+	t.mu.Lock()
+	if !force && t.turnLinked {
+		t.mu.Unlock()
+		return
+	}
+	appDataDir := t.appDataDir
+	sessionID := t.sessionID
+	offset := t.transcriptOffset
+	turnID := t.turnID
+	t.mu.Unlock()
+	if appDataDir == "" || sessionID == "" || turnID == "" {
+		return
+	}
+	if !force {
+		// ACP can stream many chunks between transcript writes.
+		size := antigravityTranscriptOffset(appDataDir, sessionID)
+		t.mu.Lock()
+		if t.turnLinked || t.sessionID != sessionID || t.turnID != turnID || size == t.transcriptSizeChecked {
+			t.mu.Unlock()
+			return
+		}
+		t.transcriptSizeChecked = size
+		t.mu.Unlock()
+	}
+	if recorded, err := runtimehistory.RecordAntigravityTurn(appDataDir, sessionID, turnID, offset); err == nil && recorded {
+		t.mu.Lock()
+		t.turnLinked = true
+		t.mu.Unlock()
+	}
+}
+
+// antigravityToolName is the tool's own name, such as run_command, falling back
+// to the ACP kind rather than update.Title, which can contain unredacted raw
+// command lines or sensitive arguments.
 func antigravityToolName(update acpUpdate) string {
 	if update.Name != "" {
 		return update.Name
-	}
-	if update.Title != "" {
-		return update.Title
 	}
 	if update.Kind != "" {
 		return update.Kind
@@ -1676,8 +1878,34 @@ func antigravityToolName(update acpUpdate) string {
 	return "tool"
 }
 
-// antigravityActivity maps an ACP tool kind to the Runtime-neutral class.
-func antigravityActivity(kind string) string {
+// antigravityToolActivities classifies known Antigravity built-in tools when
+// ACP omits or generalizes the kind field.
+var antigravityToolActivities = map[string]string{
+	"view_file":                  ActivityRead,
+	"view_file_outline":          ActivityRead,
+	"view_code_item":             ActivityRead,
+	"read_file":                  ActivityRead,
+	"edit_file":                  ActivityFileChange,
+	"write_file":                 ActivityFileChange,
+	"write_to_file":              ActivityFileChange,
+	"replace_file_content":       ActivityFileChange,
+	"multi_replace_file_content": ActivityFileChange,
+	"grep_search":                ActivitySearch,
+	"find_by_name":               ActivitySearch,
+	"list_dir":                   ActivitySearch,
+	"search_web":                 ActivitySearch,
+	"read_url_content":           ActivityBrowse,
+	"browser_subagent":           ActivityBrowse,
+	"run_command":                ActivityCommand,
+}
+
+// antigravityActivity maps an ACP tool call to the Runtime-neutral class,
+// checking qualified MCP tool names first so browser MCP calls classify as
+// browse even when ACP reports a generic kind.
+func antigravityActivity(toolName, kind string) string {
+	if mcpKind, ok := activityForMCPToolName(toolName); ok {
+		return mcpKind
+	}
 	switch kind {
 	case "read":
 		return ActivityRead
@@ -1690,6 +1918,9 @@ func antigravityActivity(kind string) string {
 	case "fetch":
 		return ActivityBrowse
 	}
+	if namedKind, ok := antigravityToolActivities[toolName]; ok {
+		return namedKind
+	}
 	return ActivityTool
 }
 
@@ -1699,12 +1930,18 @@ func antigravityInvocationID(native string) string {
 }
 
 // acpContentText is the text of one ACP content block.
-func acpContentText(raw json.RawMessage) string {
+func acpContentText(raw json.RawMessage, audience string) string {
 	var block struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		Annotations struct {
+			Audience []string `json:"audience"`
+		} `json:"annotations"`
 	}
 	if json.Unmarshal(raw, &block) != nil || block.Type != "text" {
+		return ""
+	}
+	if audience != "" && block.Annotations.Audience != nil && !slices.Contains(block.Annotations.Audience, audience) {
 		return ""
 	}
 	return block.Text
@@ -1722,7 +1959,7 @@ func acpToolOutput(raw json.RawMessage) string {
 	var text strings.Builder
 	for _, item := range items {
 		if item.Type == "content" {
-			text.WriteString(acpContentText(item.Content))
+			text.WriteString(acpContentText(item.Content, ""))
 		}
 	}
 	return text.String()

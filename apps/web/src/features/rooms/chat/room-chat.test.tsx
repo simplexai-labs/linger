@@ -379,9 +379,8 @@ describe("Room Chat", () => {
       name: "Open Agents working activity",
     });
     // The Run's earlier search plays first, then the line rests on its last step.
-    await waitFor(
-      () => expect(status).toHaveAttribute("title", "Codex: Using tools"),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(status).toHaveAttribute("title", "Codex: Running step"),
     );
     expect(
       screen.queryByRole("article", { name: "Live Agent status from Codex" }),
@@ -680,13 +679,18 @@ describe("Room Chat", () => {
         screen.getByRole("button", { name: "Send message" }),
       ).toBeEnabled(),
     );
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    expect(await screen.findByText("cancel.txt")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("cancel.txt")).toBeVisible();
     // The status line appears only once the send has taken a moment.
     expect(screen.queryByText("Sending...")).toBeNull();
-    expect(
-      await screen.findByText("Sending...", undefined, { timeout: 2000 }),
-    ).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByText("Sending...")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Cancel upload" })).toBeNull();
   });
 

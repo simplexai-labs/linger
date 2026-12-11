@@ -36,6 +36,13 @@ const serviceFeatureByokConcurrency = "byok_concurrency"
 // absent.
 const serviceFeatureDirectPiModelSource = "direct_pi_model_source"
 
+// serviceFeatureAntigravityModelSource in runner.welcome's service_features
+// says the Agent Service accepts runtime "antigravity" on ModelSourceStatus.
+// Older services only allow claude/codex/pi and close the connection with 1002
+// on unknown enum values, so the Daemon returns MODEL_SOURCE_UNSUPPORTED when
+// absent.
+const serviceFeatureAntigravityModelSource = "antigravity_model_source"
+
 // serviceFeatureLocalModelsDiagnostics in runner.welcome's service_features says
 // the Agent Service accepts extended local-models diagnostic reasons, refusal
 // codes, and debug-mode metadata. Older services close the connection on them.
@@ -98,6 +105,11 @@ const serviceFeatureOperationBackgroundWait = "operation_background_wait"
 // seven-value set in runtime diagnostics and model source status.
 const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
 
+// serviceFeatureRuntimeAvailableVersion in runner.welcome's service_features
+// says the Agent Service accepts available_version on RuntimeDiagnostic rows.
+// Older services enforce additionalProperties: false and close the connection.
+const serviceFeatureRuntimeAvailableVersion = "runtime_available_version"
+
 // serviceFeatureLocalModelsAdmissionV2 in runner.welcome's service_features
 // says the Agent Service accepts elastic admission metadata on LocalModel,
 // LocalModelError, and LocalModelActionRefusal rows. Older services close the
@@ -141,6 +153,8 @@ const legacyLocalModelsSnapshotMaxItems = 256
 // says the Agent Service accepts pre-run.started status.changed events carrying
 // stage loading_local_model while EnsureLoaded wakes a standby model.
 const serviceFeatureLocalModelLoadingStatus = "local_model_loading_status"
+
+const serviceFeaturePrestartRuntimeStages = "prestart_runtime_stages"
 
 // serviceFeatureWindowsGitBash in runner.welcome's service_features says the
 // Agent Service accepts windows_git_bash on post-welcome

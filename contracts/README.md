@@ -121,7 +121,8 @@ Progress and outcomes travel back only as snapshots:
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
    `model_gateway_unavailable`, `byok_authentication_failed`,
-   `dynamic_reasoning_efforts`, `byok_concurrency`,
+   `dynamic_reasoning_efforts`, `byok_concurrency`, `runtime_available_version`,
+   `antigravity_model_source`,
    `antigravity_usage_provider`, `pi_usage_provider`,
    `model_invoke_usage_details`, `session_compact_usage`, and
    `windows_git_bash` to every Computer
@@ -163,6 +164,10 @@ Progress and outcomes travel back only as snapshots:
    Pre-`run.started` `status.changed` events with `status: "queued"` and
    `stage: "loading_local_model"` are emitted before `ensureLocalModel` only
    when `service_features` declares `local_model_loading_status`.
+   Pre-`run.started` queued status updates with `stage: "retrying_model"` or
+   `"compacting_context"` require `prestart_runtime_stages` in `runner.welcome`'s
+   `service_features`. On replay to a peer without that feature, the Daemon
+   sends `status: "working"` without a stage.
    `execute` `local_models` with `action: "load"` also accepts optional
    `force: true` to pass `--force` when the owner overrides a refusal with
    `can_force: true` (sent only to Computer 0.70.0 and later,

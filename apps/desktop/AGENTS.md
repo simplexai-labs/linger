@@ -347,10 +347,12 @@ Gateway and runs Agents. The daemon exits with the app.
   Install waits for it and passes `model` only when one was picked. A check
   refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) says so, and
   picking a refused model again checks it again. BYOK
-  asks only for the URL, API key and Model ID and always runs on Pi
+  asks for the URL, API key and Model ID (with a refresh button that lists
+  `/models` into the model combobox via `local.byok.models` and a `Test` button
+  that checks the endpoint via `local.byok.check` inline) and always runs on Pi
   (`runtime: "pi"`); the URL picks the format (a path ending in a format's
   endpoint such as `/messages` or `/chat/completions` uses that format, a
-  bare host gets `/v1`), and Install first checks the endpoint quietly
+  bare host gets `/v1`), and Install also checks the endpoint quietly
   (`local.byok.check`), showing an inline error only when it fails: the
   usual codes (`BYOK_UNREACHABLE`, `BYOK_CHECK_TIMEOUT`, `BYOK_AUTH_FAILED`,
   `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line, any other
@@ -1084,7 +1086,7 @@ Gateway and runs Agents. The daemon exits with the app.
   from an unknown handle adds that handle and ends the pairing; the pairing
   text itself is not posted, and the bridge sends the shared post-pairing
   confirmation greeting (`formatChannelPairedGreeting` / `imessage.pairedGreeting`)
-  back to that chat before completing pairing. Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
+  back to that chat before completing pairing. The code arriving from this Mac's own Apple ID (a `from_me` or same-account row) cannot pair; it sets `pairing.sameAppleId` so Settings asks for a separate Apple ID in Messages, which `act("open_messages")` opens (its iMessage settings have no deep link). Turning iMessage off or the code expiring ends it. The bridge restarts when the handles change (the
   stored reply chat and pending card are forgotten in between) and on
   `server.changed` / `server.moved`, which drops the old connection and reconnects.
   Turning iMessage off deletes `state.json`, so turning it on again starts at the
@@ -1445,13 +1447,15 @@ building a package.
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
-  holding `<target>.tgz` matching `distribution/<target>.json`'s
+  holding `<target>.tgz` (and `runtimes/<target>.tgz` when `localmodelsTool`
+  pins `pythonRuntime` for `npm-package-v2`) matching `distribution/<target>.json`'s
   `localmodelsTool` byte size and SHA-256; when set, `build.mjs` and
   `scripts/ci/desktop-release.sh` fail closed on missing, linked, or mismatched
-  archives and stage it as `dist/installer/bundled-localmodels-kit.tgz` beside
-  `distribution.json`. Before checking, `desktop-release.sh build` runs
-  `fetch-kit <target>`, which downloads a missing or mismatched archive from
-  `localmodelsTool.url` (then its mirrors) and verifies it the same way. The
+  archives and stage them as `dist/installer/bundled-localmodels-kit.tgz` (and
+  `bundled-localmodels-runtime.tgz`) beside `distribution.json`. Before checking,
+  `desktop-release.sh build` runs `fetch-kit <target>`, which downloads any
+  missing or mismatched kit/runtime archive from `localmodelsTool.url` (and
+  `pythonRuntime.url`, then their mirrors) and verifies it the same way. The
   Desktop Release workflow sets the directory for every build (cached by
   `.github/actions/desktop-build`), so released packages carry the kit and
   setup never downloads it; when unset, any stale copy is removed.

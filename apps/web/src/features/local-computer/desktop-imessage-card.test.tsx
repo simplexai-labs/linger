@@ -60,10 +60,12 @@ describe("DesktopIMessageCard", () => {
     fireEvent.click(toggle);
     expect(api.set).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "Use a separate Apple ID" }),
+      screen.getByRole("dialog", { name: "A second Apple ID is required" }),
     ).toHaveTextContent(
       "Linger needs a separate Apple ID on this Mac to receive messages from your iPhone.",
     );
+    fireEvent.click(screen.getByRole("button", { name: "Messages" }));
+    expect(api.act).toHaveBeenCalledWith("open_messages");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api.set).not.toHaveBeenCalled();
@@ -134,6 +136,29 @@ describe("DesktopIMessageCard", () => {
     expect(
       screen.getByRole("img", { name: "QR code to message Another Me" }),
     ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Make sure your iPhone isn't signed in with anotherme@icloud.com.",
+      ),
+    ).toBeVisible();
+
+    // The code came back from this Mac's own Apple ID.
+    act(() =>
+      push({
+        ...STATUS,
+        ...ready,
+        pairing: {
+          code: "4821",
+          expiresAt: "2026-12-02T10:00:00Z",
+          sameAppleId: true,
+        },
+      }),
+    );
+    expect(
+      screen.getByText(/You are sending messages to yourself!/),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Messages" }));
+    expect(api.act).toHaveBeenCalledWith("open_messages");
 
     // An expired code turns the QR into a refresh button.
     act(() => push({ ...STATUS, ...ready }));

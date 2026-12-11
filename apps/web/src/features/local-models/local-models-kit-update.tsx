@@ -491,12 +491,14 @@ export function LocalModelsKitUpdateBanner({
     <section
       aria-label={t(m.kitUpdateBannerRegion)}
       className={cn(
-        "mt-4 rounded-2xl border px-4 py-3",
+        // An outer ring, like the Settings card outline, so the banner and a
+        // card in the same place share their edges.
+        "mt-4 rounded-2xl px-4 py-3 ring-1",
         isFailure
-          ? "border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)]"
+          ? "bg-[var(--app-status-danger-surface)] ring-[var(--app-status-danger-border)]"
           : isWarning
-            ? "border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)]"
-            : "border-border/80 bg-muted/50",
+            ? "bg-[var(--app-status-warning-surface)] ring-[var(--app-status-warning-border)]"
+            : "bg-muted/50 ring-border/80",
       )}
       data-kit-update-banner={status.state}
     >
@@ -505,12 +507,12 @@ export function LocalModelsKitUpdateBanner({
           <div
             aria-hidden
             className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-xl border",
+              "flex size-8 shrink-0 items-center justify-center",
               isFailure
-                ? "border-[var(--app-status-danger-border)] bg-card text-destructive"
+                ? "text-destructive"
                 : isWarning
-                  ? "border-[var(--app-status-warning-border)] bg-card text-app-warning"
-                  : "border-border/70 bg-card text-foreground shadow-outline",
+                  ? "text-app-warning"
+                  : "text-foreground/70",
             )}
           >
             {isTransferring ? (
@@ -524,7 +526,7 @@ export function LocalModelsKitUpdateBanner({
                       ? Alert02Icon
                       : ArrowUp02Icon
                 }
-                size={15}
+                size={20}
               />
             )}
           </div>
@@ -541,18 +543,17 @@ export function LocalModelsKitUpdateBanner({
 
         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
           {status.state === "available" ? (
-            <button
-              aria-busy={pendingAction === "apply" || undefined}
-              className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border border-border-hover bg-card px-3.5 text-xs font-medium text-foreground shadow-outline transition-[color,background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary hover:text-primary-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none motion-reduce:active:scale-100 disabled:pointer-events-none disabled:opacity-50"
+            <Button
               disabled={action.isPending}
+              loading={pendingAction === "apply"}
               onClick={() => action.mutate({ action: "apply" })}
-              type="button"
+              size="compact"
+              tone="primary"
             >
-              {pendingAction === "apply" ? <Spinner size={13} /> : null}
               {pendingAction === "apply"
                 ? t(m.kitUpdateActionUpdating)
                 : t(m.kitUpdateActionUpdate)}
-            </button>
+            </Button>
           ) : null}
 
           {isAutoRollback ? (

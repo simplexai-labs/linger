@@ -257,13 +257,13 @@ func setupKitUpdaterTestEnv(t *testing.T, bundledVersion string) *kitUpdaterTest
 		t.Fatal(err)
 	}
 	target := CurrentKitTarget()
-	unpacked, err := unpackAndVerifyKitArchive(archivePath, toolsRoot, target, KitManifestTarget{
+	unpacked, err := unpackAndVerifyKitArchive(context.Background(), archivePath, toolsRoot, target, KitManifestTarget{
 		URL:            "https://releases.heylinger.com/cli/localmodels/" + bundledVersion + "/" + target + ".tgz",
 		SHA256:         bundledArch.sha256,
 		Bytes:          bundledArch.bytes,
 		SourceCommit:   commit,
 		ManifestSHA256: bundledArch.manifestSHA256,
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("stage bundled kit: %v", err)
 	}
@@ -380,9 +380,9 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 		wantMinLinger string
 	}{
 		{
-			name: "unsupported cliContract major 4",
+			name: "unsupported cliContract major 5",
 			customize: func(doc map[string]any) {
-				doc["compatibility"].(map[string]any)["cliContract"] = "4.0"
+				doc["compatibility"].(map[string]any)["cliContract"] = "5.0"
 			},
 			wantReason:    string(ErrCodeIncompatibleCLIContract),
 			wantMinLinger: "0.2.2",
@@ -1814,11 +1814,9 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 		DisableAutoCheck:   true,
 	})
 
-	var applyFinished atomic.Bool
 	applyDone := make(chan error, 1)
 	go func() {
 		_, err := updater.Apply(context.Background(), KitApplyOptions{})
-		applyFinished.Store(true)
 		applyDone <- err
 	}()
 
@@ -1827,18 +1825,31 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for download to start")
 	}
+	select {
+	case err := <-applyDone:
+		t.Fatalf("Apply returned early while download was blocked: %v", err)
+	default:
+	}
 
 	updater.Close()
-	if !applyFinished.Load() {
-		t.Fatal("Close() returned before in-flight Apply completed")
+	updater.mu.Lock()
+	busy := updater.opBusy
+	updater.mu.Unlock()
+	if busy {
+		t.Fatal("Close() returned before in-flight Apply released updater op")
 	}
 	select {
 	case <-downloadReleased:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected Close() to cancel in-flight download HTTP request")
 	}
-	if err := <-applyDone; err == nil {
-		t.Fatal("expected Apply to return cancellation error after Close")
+	select {
+	case err := <-applyDone:
+		if err == nil {
+			t.Fatal("expected Apply to return cancellation error after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canceled Apply to return")
 	}
 	if _, err := updater.Check(context.Background(), KitCheckOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected Check after Close to return context.Canceled, got %v", err)

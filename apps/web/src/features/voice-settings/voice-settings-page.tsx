@@ -1,20 +1,22 @@
-import { ArrowDown01Icon, Mic01Icon } from "@hugeicons/core-free-icons";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
-import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AppLogoTile } from "@/features/apps/app-logo";
 import {
   ProviderKeyLink,
   useProviderKeyForm,
 } from "@/features/apps/provider-key-form";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { useAutoDownloadSource } from "@/features/local-models/use-auto-download-source";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import {
   describeVoiceMediaError,
@@ -31,7 +33,14 @@ import {
   writeStorage,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { voiceKeyMessages } from "@/features/rooms/voice-control/voice-key.messages";
-import { SettingsPageHeading } from "@/features/settings/settings-page-heading";
+import { accountSettingsMessages } from "@/features/settings/account-settings.messages";
+import { ProviderKeySettingRow } from "@/features/settings/api-keys-settings";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsPage,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -41,16 +50,14 @@ import type {
   TeamHubVoiceProviderKeyStatus,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
-import { RichMessage, useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
+import { useT } from "@/i18n/use-translation";
 
-import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
 import {
   describeVoiceProviderSaveError,
-  VOICE_KEY_STORAGE_VARIABLE,
   VOICE_PROVIDER_DETAILS,
 } from "./voice-provider-keys";
+import { voiceProviderLogo } from "./voice-provider-logos";
 import { VoiceTtsSection } from "./voice-tts-section";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
@@ -67,13 +74,7 @@ import {
 } from "./voice-settings-queries";
 import { configureLocalComputerTts } from "./voice-tts-queries";
 import { speechLanguageOptions } from "./voice-speech-copy";
-import {
-  SettingRow,
-  SettingsCard,
-  SettingsSection,
-  type VoiceSource,
-  VoiceSourceSwitch,
-} from "./voice-settings-layout";
+import { type VoiceSource, VoiceSourceSwitch } from "./voice-settings-layout";
 
 const SYSTEM_DEFAULT_DEVICE_VALUE = "__system_default__";
 
@@ -116,6 +117,19 @@ export function VoiceSettingsPage() {
     providerParam === "xai" || providerParam === "soniox"
       ? providerParam
       : undefined;
+  const [handledDeepLinkProvider, setHandledDeepLinkProvider] = useState<
+    TeamHubVoiceProvider | undefined
+  >(undefined);
+  const deepLinkOpenProvider =
+    requestedProvider && requestedProvider !== handledDeepLinkProvider
+      ? requestedProvider
+      : undefined;
+  function dismissDeepLink(provider: TeamHubVoiceProvider) {
+    if (requestedProvider === provider) {
+      setHandledDeepLinkProvider(provider);
+    }
+  }
+
   const desktop = useDesktopComputer();
 
   const policy = useVoiceMediaPolicy(tenantId, true);
@@ -153,17 +167,27 @@ export function VoiceSettingsPage() {
   const savedSource = resolveVoiceSource(localSpeech, settings, policy);
   const settingsLoaded = settingsQuery.data !== undefined;
   const initialLoading = policy === undefined || settingsQuery.isPending;
-  const [dismissedDeepLinkProvider, setDismissedDeepLinkProvider] = useState<
-    string | null
-  >(null);
-  const showingRequestedCloud = Boolean(
-    requestedProvider &&
-    savedSource === "local" &&
-    dismissedDeepLinkProvider !== requestedProvider,
-  );
-  const visiblePanel: VoiceSource = showingRequestedCloud
-    ? "cloud"
-    : savedSource;
+  // The tabs only change which source's setup is shown; the source in use
+  // changes through an explicit action (a local model, or Switch to Cloud).
+  // A key deep link opens on Cloud even while Local is in use.
+  const [viewedSource, setViewedSource] = useState<VoiceSource | null>(null);
+  const visiblePanel: VoiceSource =
+    viewedSource ?? (requestedProvider && localSpeech ? "cloud" : savedSource);
+  const cloudKeyConfigured =
+    (policy?.xai_key?.source ?? "none") !== "none" ||
+    (policy?.soniox_key?.source ?? "none") !== "none";
+
+  useAutoDownloadSource({
+    computerId: computerId ?? "",
+    enabled: Boolean(
+      localSpeech &&
+      visiblePanel === "local" &&
+      computerId &&
+      computerOnline &&
+      speechQuery.data?.viewer_is_owner,
+    ),
+    tenantId,
+  });
 
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -233,25 +257,16 @@ export function VoiceSettingsPage() {
     },
   });
 
-  function handleSelectSource(next: VoiceSource) {
-    if (requestedProvider) {
-      setDismissedDeepLinkProvider(requestedProvider);
-    }
-    if (next === savedSource) return;
-    settingsMutation.mutate({
-      forwardConfigure: next === "local",
-      forwardTtsConfigure: next === "local",
-      patch:
-        next === "local" && computerId
-          ? { local_computer_id: computerId, speech_provider: "local" }
-          : { speech_provider: next },
-    });
+  function switchToCloud() {
+    setViewedSource("cloud");
+    if (savedSource === "cloud") return;
+    settingsMutation.mutate({ patch: { speech_provider: "cloud" } });
   }
 
   const languageAndInputCard = (
     <SettingsCard>
       <SettingRow label={t(m.languageLabel)}>
-        <div className="w-full sm:w-52">
+        <div className="min-w-0 sm:max-w-64">
           <LanguageSelect
             disabled={settingsMutation.isPending}
             onChange={(language) =>
@@ -269,9 +284,27 @@ export function VoiceSettingsPage() {
   );
 
   return (
-    <main className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
-      <SettingsPageHeading title={t(m.title)} />
-
+    <SettingsPage
+      tabs={
+        initialLoading ? (
+          <div
+            aria-hidden
+            className="inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5"
+          >
+            <Skeleton className="h-7 w-16 rounded-md" />
+            <Skeleton className="h-7 w-16 rounded-md opacity-50" />
+          </div>
+        ) : localSpeech ? (
+          <VoiceSourceSwitch
+            active={savedSource}
+            disabled={!settingsLoaded}
+            onChange={setViewedSource}
+            value={visiblePanel}
+          />
+        ) : null
+      }
+      title={t(m.title)}
+    >
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
       ) : null}
@@ -279,16 +312,10 @@ export function VoiceSettingsPage() {
       {initialLoading ? (
         <div
           aria-busy="true"
-          className="flex flex-col gap-5"
+          className="flex flex-col gap-8"
           data-voice-settings-loading
           role="status"
         >
-          <SettingsCard>
-            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-8 w-36 rounded-full" />
-            </div>
-          </SettingsCard>
           <SettingsCard>
             <div className="space-y-2.5 px-4 py-4">
               <Skeleton className="h-4 w-40" />
@@ -298,78 +325,50 @@ export function VoiceSettingsPage() {
         </div>
       ) : (
         <>
-          {localSpeech ? (
-            <SettingsCard>
-              <SettingRow label={t(m.voiceModeLabel)}>
-                <VoiceSourceSwitch
-                  // Local is saved with its Computer, so wait until that is known.
-                  disabled={
-                    !settingsLoaded ||
-                    settingsMutation.isPending ||
-                    computersQuery.isPending
-                  }
-                  onChange={handleSelectSource}
-                  value={savedSource}
-                />
-              </SettingRow>
-            </SettingsCard>
-          ) : null}
-
           {visiblePanel === "cloud" ? (
             <div
-              className="flex flex-col gap-7"
+              className="flex flex-col gap-8"
               data-voice-source-panel="cloud"
             >
-              {showingRequestedCloud && requestedProvider ? (
-                <FormFeedback tone="info">
-                  <span className="flex flex-wrap items-center justify-between gap-3">
-                    <span>
-                      {t(m.cloudKeyWhileLocalNotice, {
-                        provider:
-                          VOICE_PROVIDER_DETAILS[requestedProvider].name,
-                      })}
-                    </span>
-                    <Button
-                      disabled={settingsMutation.isPending}
-                      onClick={() => handleSelectSource("cloud")}
-                      size="compact"
-                      tone="secondary"
-                    >
-                      {t(m.actionSwitchToCloud)}
-                    </Button>
-                  </span>
-                </FormFeedback>
-              ) : null}
+              <VoiceProviderKeySection
+                initiallyOpen={deepLinkOpenProvider === "xai"}
+                key={`xai:${requestedProvider ?? ""}`}
+                keyStatus={policy?.xai_key}
+                onDismissDeepLink={() => dismissDeepLink("xai")}
+                provider="xai"
+                tenantId={tenantId}
+                title={t(m.liveVoiceHeading)}
+              />
 
-              <SettingsSection title={t(m.liveVoiceHeading)}>
-                <SettingsCard>
-                  <ProviderKeyRow
-                    initiallyOpen={requestedProvider === "xai"}
-                    key={`xai:${requestedProvider ?? ""}`}
-                    keyStatus={policy?.xai_key}
-                    provider="xai"
-                    tenantId={tenantId}
-                  />
-                </SettingsCard>
-              </SettingsSection>
-
-              <SettingsSection title={t(m.meetingRecordingHeading)}>
-                <SettingsCard>
-                  <ProviderKeyRow
-                    initiallyOpen={requestedProvider === "soniox"}
-                    key={`soniox:${requestedProvider ?? ""}`}
-                    keyStatus={policy?.soniox_key}
-                    provider="soniox"
-                    tenantId={tenantId}
-                  />
-                </SettingsCard>
-              </SettingsSection>
+              <VoiceProviderKeySection
+                initiallyOpen={deepLinkOpenProvider === "soniox"}
+                key={`soniox:${requestedProvider ?? ""}`}
+                keyStatus={policy?.soniox_key}
+                onDismissDeepLink={() => dismissDeepLink("soniox")}
+                provider="soniox"
+                tenantId={tenantId}
+                title={t(m.meetingRecordingHeading)}
+              />
 
               {languageAndInputCard}
+
+              {savedSource === "local" ? (
+                <div className="flex justify-end">
+                  <Button
+                    disabled={!cloudKeyConfigured}
+                    loading={settingsMutation.isPending}
+                    onClick={switchToCloud}
+                    size="compact"
+                    tone="primary"
+                  >
+                    {t(m.actionSwitchToCloud)}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div
-              className="flex flex-col gap-7"
+              className="flex flex-col gap-8"
               data-voice-source-panel="local"
             >
               <SettingsSection title={t(m.listeningHeading)}>
@@ -377,7 +376,8 @@ export function VoiceSettingsPage() {
                   computerId={computerId}
                   computerName={resolvedComputer?.display_name}
                   computerOffline={resolvedComputer?.status === "offline"}
-                  onSwitchToCloud={() => handleSelectSource("cloud")}
+                  localInUse={savedSource === "local"}
+                  onSwitchToCloud={switchToCloud}
                   tenantId={tenantId}
                 />
                 {languageAndInputCard}
@@ -387,13 +387,27 @@ export function VoiceSettingsPage() {
                 computerId={computerId}
                 computerName={resolvedComputer?.display_name}
                 computerOffline={resolvedComputer?.status === "offline"}
+                localInUse={savedSource === "local"}
                 localSpeech={localSpeech}
-                onUpdateSettings={(patch, options) =>
+                onUpdateSettings={(patch, options) => {
+                  // Choosing a local voice model while Cloud is in use is a
+                  // switch to Local, as choosing a speech model is.
+                  const switchesToLocal =
+                    savedSource !== "local" &&
+                    patch.tts_engine === "local" &&
+                    Boolean(computerId);
                   settingsMutation.mutate({
+                    forwardConfigure: switchesToLocal,
                     forwardTtsConfigure: options?.forwardTtsConfigure,
-                    patch,
-                  })
-                }
+                    patch: switchesToLocal
+                      ? {
+                          ...patch,
+                          local_computer_id: computerId,
+                          speech_provider: "local",
+                        }
+                      : patch,
+                  });
+                }}
                 savingSettings={settingsMutation.isPending}
                 settings={settings}
                 tenantId={tenantId}
@@ -402,41 +416,118 @@ export function VoiceSettingsPage() {
           )}
         </>
       )}
-    </main>
+    </SettingsPage>
   );
 }
 
-function ProviderKeyRow({
+function VoiceProviderKeySection({
   initiallyOpen,
   keyStatus,
+  onDismissDeepLink,
   provider,
   tenantId,
+  title,
 }: {
   initiallyOpen: boolean;
   keyStatus: TeamHubVoiceProviderKeyStatus | undefined;
+  onDismissDeepLink: () => void;
+  provider: TeamHubVoiceProvider;
+  tenantId: string;
+  title: string;
+}) {
+  const t = useT();
+  const details = VOICE_PROVIDER_DETAILS[provider];
+  const logoUrl = voiceProviderLogo(provider);
+  const fromServer = keyStatus?.source === "environment";
+  const canSave = !fromServer && keyStatus?.can_save !== false;
+  const [dialogOpen, setDialogOpen] = useState(initiallyOpen && canSave);
+  const [keySaved, setKeySaved] = useState(false);
+
+  const detail = t(
+    fromServer
+      ? provider === "xai"
+        ? m.xaiDetailFromEnvironment
+        : m.sonioxDetailFromEnvironment
+      : keyStatus?.can_save === false
+        ? accountSettingsMessages.composioDetailCannotSave
+        : details.purpose,
+  );
+
+  function open() {
+    setKeySaved(false);
+    setDialogOpen(true);
+  }
+
+  return (
+    <SettingsSection title={title}>
+      <SettingsCard>
+        <ProviderKeySettingRow
+          canSave={canSave}
+          dataProvider={provider}
+          detail={detail}
+          logoUrl={logoUrl}
+          name={details.name}
+          onOpen={open}
+          source={keyStatus?.source}
+        />
+      </SettingsCard>
+
+      {keySaved ? (
+        <p
+          className="flex items-center gap-2 text-sm text-app-success"
+          role="status"
+        >
+          <Icon icon={Tick02Icon} size={16} />
+          {t(accountSettingsMessages.providerKeySaved, {
+            provider: details.name,
+          })}
+        </p>
+      ) : null}
+
+      {dialogOpen ? (
+        <VoiceProviderKeyDialog
+          logoUrl={logoUrl}
+          onClose={() => {
+            onDismissDeepLink();
+            setDialogOpen(false);
+          }}
+          onSaved={() => {
+            onDismissDeepLink();
+            setKeySaved(true);
+            setDialogOpen(false);
+          }}
+          provider={provider}
+          tenantId={tenantId}
+        />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function VoiceProviderKeyDialog({
+  logoUrl,
+  onClose,
+  onSaved,
+  provider,
+  tenantId,
+}: {
+  logoUrl: string;
+  onClose: () => void;
+  onSaved: () => void;
   provider: TeamHubVoiceProvider;
   tenantId: string;
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const details = VOICE_PROVIDER_DETAILS[provider];
-  const [open, setOpen] = useState(initiallyOpen);
-  const configured = keyStatus !== undefined && keyStatus.source !== "none";
-  const fromServer = keyStatus?.source === "environment";
-  const canSave = !fromServer && keyStatus?.can_save !== false;
-
-  const keyForm = useProviderKeyForm({
+  const form = useProviderKeyForm({
     describeError: (error) =>
       describeVoiceProviderSaveError(error, provider, t),
-    hasSavedKey: configured,
     label: t(voiceKeyMessages.apiKey, { provider: details.name }),
     labelAction: <ProviderKeyLink href={details.href} />,
-    layout: "inline",
-    onCancel: () => {
-      if (!configured) setOpen(false);
-    },
+    onCancel: onClose,
+    onSaved,
     pendingLabel: t(voiceKeyMessages.turningOn),
-    readOnly: !canSave,
     save: async (apiKey) => {
       await teamHubData(
         client.api.PUT("/v0/voice-provider-keys/{provider}", {
@@ -449,74 +540,20 @@ function ProviderKeyRow({
   });
 
   return (
-    <div className="px-4 py-3" data-voice-provider-key={provider}>
-      <button
-        aria-expanded={open}
-        aria-label={details.name}
-        className="flex w-full items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => {
-          if (open) keyForm.hide();
-          setOpen(!open);
-        }}
-        type="button"
-      >
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-semibold text-foreground ring-1 ring-inset ring-border/45"
-        >
-          {details.name.charAt(0)}
+    <ModalDialog
+      closeOnBackdrop
+      footer={form.actions}
+      onClose={onClose}
+      size="sm"
+      title={
+        <span className="flex items-center gap-2.5">
+          <AppLogoTile name={details.name} small url={logoUrl} />
+          {t(accountSettingsMessages.providerKey, { provider: details.name })}
         </span>
-        <span className="min-w-0 flex-1 text-sm font-medium text-foreground">
-          {details.name}
-        </span>
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              configured ? "bg-app-success" : "bg-muted-foreground/50",
-            )}
-          />
-          {t(
-            fromServer
-              ? m.keyStatusServer
-              : configured
-                ? m.keyStatusReady
-                : m.keyStatusMissing,
-          )}
-        </span>
-        <Icon
-          className={cn(
-            "shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-            open ? "rotate-0" : "-rotate-90",
-          )}
-          icon={ArrowDown01Icon}
-          size={14}
-        />
-      </button>
-
-      <AutoHeight open={open}>
-        <div className="pt-3">
-          {canSave || configured ? (
-            keyForm.fields
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              <RichMessage
-                message={voiceKeyMessages.cannotSaveHere}
-                tags={{
-                  code: (text) => <code className="font-mono">{text}</code>,
-                }}
-                values={{
-                  provider: details.name,
-                  storageVariable: VOICE_KEY_STORAGE_VARIABLE,
-                  variable: details.environmentVariable,
-                }}
-              />
-            </p>
-          )}
-        </div>
-      </AutoHeight>
-    </div>
+      }
+    >
+      <div className="px-5 py-4 text-sm text-app-body">{form.fields}</div>
+    </ModalDialog>
   );
 }
 
@@ -533,8 +570,9 @@ function LanguageSelect({
   const options = useMemo(() => speechLanguageOptions(t), [t]);
   return (
     <Select
+      align="right"
       aria-label={t(m.languageLabel)}
-      className="w-full"
+      variant="pill"
       disabled={disabled}
       onValueChange={onChange}
       value={value}
@@ -607,8 +645,6 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
       navigator.mediaDevices.removeEventListener("devicechange", onChange);
   }, [refreshDeviceList]);
 
-  const micTest = useMicrophoneTest(selectedDeviceId || undefined);
-
   async function handleGrantAccess() {
     setDeviceError(null);
     setGrantingAccess(true);
@@ -661,107 +697,47 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
       ? selectedDeviceId
       : SYSTEM_DEFAULT_DEVICE_VALUE;
 
-  const meterPercent = Math.round(
-    Math.min(1, Math.max(0, micTest.level)) * 100,
-  );
-
   return (
-    <div className="px-4 py-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
-          {t(m.inputLabel)}
-        </p>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {permissionNeeded && devices.length === 0 ? (
-            <Button
-              data-voice-risk="confirm"
-              loading={grantingAccess}
-              onClick={() => void handleGrantAccess()}
-              size="compact"
-              tone="secondary"
-            >
-              {t(m.inputGrantAccess)}
-            </Button>
-          ) : (
-            <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
-              <Select
-                aria-label={t(m.inputLabel)}
-                className="w-full"
-                onValueChange={(value) => void handleSelectDevice(value)}
-                value={selectValue}
-              >
-                <SelectItem value={SYSTEM_DEFAULT_DEVICE_VALUE}>
-                  {t(m.inputSystemDefault)}
-                </SelectItem>
-                {devices.map((device) => (
-                  <SelectItem key={device.deviceId} value={device.deviceId}>
-                    {device.label}
-                  </SelectItem>
-                ))}
-              </Select>
-            </div>
-          )}
-
-          <Button
-            disabled={micTest.blockedByActiveSession}
-            loading={micTest.starting}
-            onClick={() => {
-              if (micTest.testing) micTest.stopTest();
-              else void micTest.startTest();
-            }}
-            size="compact"
-            tone={micTest.testing ? "primary" : "secondary"}
-          >
-            {micTest.starting ? null : <Icon icon={Mic01Icon} size={14} />}
-            {micTest.testing ? t(m.inputStopTest) : t(m.inputTest)}
-          </Button>
-        </div>
-      </div>
-
-      {micTest.blockedByActiveSession ? (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {t(m.inputActiveSessionHint)}
-        </p>
-      ) : null}
-
-      <AutoHeight open={micTest.testing}>
-        <div className="pt-3">
-          <div className="rounded-lg border border-border/80 bg-muted/35 px-3.5 py-2.5">
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{t(m.inputTestingHint)}</span>
-              <span className="tabular-nums">{meterPercent}%</span>
-            </div>
-            <div
-              aria-label={t(m.inputLevelLabel)}
-              aria-valuemax={100}
-              aria-valuemin={0}
-              aria-valuenow={meterPercent}
-              className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
-              role="meter"
-            >
-              <div
-                className="h-full rounded-full bg-app-success transition-[width] duration-75"
-                style={{ width: `${meterPercent}%` }}
-              />
-            </div>
+    <SettingRow
+      footer={
+        deviceError ? (
+          <div className="mt-2.5">
+            <FormFeedback tone="danger">{deviceError}</FormFeedback>
           </div>
+        ) : null
+      }
+      label={t(m.inputLabel)}
+    >
+      {permissionNeeded && devices.length === 0 ? (
+        <Button
+          data-voice-risk="confirm"
+          loading={grantingAccess}
+          onClick={() => void handleGrantAccess()}
+          size="compact"
+          tone="subtle"
+        >
+          {t(m.inputGrantAccess)}
+        </Button>
+      ) : (
+        <div className="min-w-0 sm:max-w-64">
+          <Select
+            align="right"
+            aria-label={t(m.inputLabel)}
+            variant="pill"
+            onValueChange={(value) => void handleSelectDevice(value)}
+            value={selectValue}
+          >
+            <SelectItem value={SYSTEM_DEFAULT_DEVICE_VALUE}>
+              {t(m.inputSystemDefault)}
+            </SelectItem>
+            {devices.map((device) => (
+              <SelectItem key={device.deviceId} value={device.deviceId}>
+                {device.label}
+              </SelectItem>
+            ))}
+          </Select>
         </div>
-      </AutoHeight>
-
-      {micTest.timedOut ? (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {t(m.inputTestTimedOut)}
-        </p>
-      ) : null}
-
-      {deviceError || micTest.error ? (
-        <div className="mt-2.5">
-          <FormFeedback tone="danger">
-            {deviceError ?? micTest.error}
-          </FormFeedback>
-        </div>
-      ) : null}
-    </div>
+      )}
+    </SettingRow>
   );
 }

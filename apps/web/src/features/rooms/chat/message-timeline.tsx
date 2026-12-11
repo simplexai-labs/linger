@@ -1,6 +1,7 @@
 import {
   Cancel01Icon,
   Clock01Icon,
+  Loading03Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import {
@@ -13,10 +14,17 @@ import { Icon } from "@/components/ui/icon";
 import { useRoomRenderTiming } from "../room-render-timing";
 import {
   activityStatusLine,
-  recoveryRetryMessage,
+  activityPhaseLabel,
+  toolAppearance,
   toolPresentation,
   toolInputFromEntries,
 } from "../runtime-status/runtime-tool-presentation";
+import {
+  isRunWaitingOnDecision,
+  runtimeBackgroundLabel,
+  runtimeFollowUpWarning,
+  runtimeQueueLabel,
+} from "../runtime-status/runtime-live-status";
 import { runtimeStatusMessages as m } from "../runtime-status/runtime-status.messages";
 import {
   AgentAvatarStatusContext,
@@ -53,6 +61,8 @@ import type {
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 import {
+  isRuntimePhaseNotice,
+  livePhasePriority,
   projectRuntimeChatPresentation,
   type RuntimeActivityPresentation,
   type RuntimeChatPresentation,
@@ -76,8 +86,9 @@ import {
   type VoiceLiveDraft,
   type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
-import { voiceTurnEventIdFromKey } from "./voice-mode/voice-turn-key";
+import { collectPendingVoiceTurnIds } from "./voice-mode/voice-turn-key";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
+import { displayAgentOpeningGreeting } from "../cards/agent-opening";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
 import { ActorAvatar } from "../members/actor-avatar";
 import { isRunWorking } from "@/features/teamhub/run-status";
@@ -122,6 +133,7 @@ interface MessageTimelineProps {
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
+  directPeerId?: string;
   documentTitles?: Readonly<Record<string, string>>;
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
   loadingDocumentIds?: ReadonlySet<string>;
@@ -188,6 +200,7 @@ export function MessageTimeline({
   bottomClearance = "default",
   canLoadOlder,
   currentActorId,
+  directPeerId,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
@@ -292,19 +305,10 @@ export function MessageTimeline({
     terminalRunNotices.length ||
     terminalNotice,
   );
-  const pendingTurnIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const message of pendingMessages) {
-      if (message.voiceLiveTurn?.turn_id) {
-        ids.add(message.voiceLiveTurn.turn_id);
-      }
-      const clientTurnId = voiceTurnEventIdFromKey(message.clientId);
-      if (clientTurnId) {
-        ids.add(clientTurnId);
-      }
-    }
-    return ids;
-  }, [pendingMessages]);
+  const pendingTurnIds = useMemo(
+    () => collectPendingVoiceTurnIds(pendingMessages),
+    [pendingMessages],
+  );
   const {
     entries: voiceLiveEntries,
     hasLeadingReplies: hasLeadingLiveReplies,
@@ -380,6 +384,12 @@ export function MessageTimeline({
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
           message={message}
+          openingGreeting={displayAgentOpeningGreeting(
+            message,
+            candidateMessages[index + 1],
+            directPeerId,
+            t,
+          )}
           messageFilePreview={messageFilePreview}
           canMentionAuthor={mentionableActorIds.has(message.author.id)}
           isAuthorMember={memberActorIds.has(message.author.id)}
@@ -727,6 +737,7 @@ function resolveAgentRunStatusHistory({
   runStatus: Pick<
     TeamHubRunStatus,
     | "queue_ahead"
+    | "queued"
     | "replied"
     | "status"
     | "visibility_kind"
@@ -747,6 +758,7 @@ function resolveAgentRunStatusHistory({
         marks: item.marks,
         outputs: item.outputs,
         plan: item.plan,
+        queueAhead: item.queueAhead,
         runStatus: index === statusItems.length - 1 ? runStatus : undefined,
         stage: item.stage,
         status: item.status,
@@ -770,6 +782,7 @@ function resolveAgentRunStatusHistory({
         first: true,
         key: "snapshot",
         runStatus,
+        queueAhead: presentation.currentQueueAhead,
         stage: presentation.currentStage,
         status: presentation.currentStatus,
         t,
@@ -789,6 +802,7 @@ function fallbackAgentRuntimeStatusSegment(
   runStatus: Pick<
     TeamHubRunStatus,
     | "queue_ahead"
+    | "queued"
     | "replied"
     | "status"
     | "visibility_kind"
@@ -800,7 +814,10 @@ function fallbackAgentRuntimeStatusSegment(
     first: true,
     key: "snapshot",
     runStatus,
-    status: "working",
+    status:
+      runStatus.queued || (runStatus.queue_ahead ?? 0) > 0
+        ? "queued"
+        : "working",
     t,
   });
 }
@@ -836,41 +853,15 @@ function visibilityLineContent(
         : {}),
     };
   }
-  if (kind === "background_callback") {
-    const title = runStatus.visibility_title?.trim();
-    return {
-      tone: "muted",
-      indicator: "dot",
-      text: title
-        ? t(m.backgroundCallbackWithTitle, { title })
-        : t(m.backgroundCallback),
-    };
-  }
-  if (kind === "background_check") {
-    return {
-      tone: "muted",
-      indicator: "dot",
-      text: t(m.backgroundCheck),
-    };
-  }
-  if (kind === "background_proactive") {
-    return {
-      tone: "muted",
-      indicator: "sparkle",
-      text: t(m.backgroundProactive),
-    };
-  }
-  if (kind === "background_routine") {
-    return {
-      tone: "muted",
-      indicator: "clock",
-      text: t(m.backgroundRoutine),
-    };
-  }
   return {
     tone: "muted",
-    indicator: "sparkle",
-    text: t(m.backgroundGeneric),
+    indicator:
+      kind === "background_routine"
+        ? "clock"
+        : kind === "background_callback" || kind === "background_check"
+          ? "dot"
+          : "sparkle",
+    text: runtimeBackgroundLabel(t, runStatus),
   };
 }
 
@@ -881,6 +872,7 @@ function resolveAgentRuntimeStatusSegment({
   marks = [],
   outputs = [],
   plan,
+  queueAhead,
   runStatus,
   stage,
   status,
@@ -898,9 +890,11 @@ function resolveAgentRuntimeStatusSegment({
   marks?: readonly RuntimeStatusMark[];
   outputs?: readonly RuntimeOutputPresentation[];
   plan?: RuntimePlanPresentation;
+  queueAhead?: number;
   runStatus?: Pick<
     TeamHubRunStatus,
     | "queue_ahead"
+    | "queued"
     | "replied"
     | "status"
     | "visibility_kind"
@@ -918,11 +912,16 @@ function resolveAgentRuntimeStatusSegment({
   const activeActivities = activities
     .filter((activity) => activity.outcome === undefined)
     .reverse();
-  // Replayed native activities may arrive after the recovery activity. They do
-  // not establish that the cloud has caught up with the Computer yet.
-  const activeActivity =
-    activeActivities.find((activity) => activity.kind === "recovery") ??
-    activeActivities[0];
+  let phase: RuntimeActivityPresentation | undefined;
+  for (const activity of activeActivities) {
+    const priority = livePhasePriority(activity);
+    if (
+      priority === 1 &&
+      (status === "queued" || status === "waiting_background")
+    )
+      continue;
+    if (priority > (phase ? livePhasePriority(phase) : 0)) phase = activity;
+  }
   const unconfirmed = Boolean(terminalOutcome && unconfirmedInputIds?.length);
   const state: AgentRuntimeState =
     unconfirmed && terminalOutcome !== "failed"
@@ -935,90 +934,115 @@ function resolveAgentRuntimeStatusSegment({
             ? isRunInterruption(failure)
               ? "Stopped"
               : "Failed"
-            : activeActivity?.kind === "recovery"
-              ? "Recovering"
-              : activeActivity?.kind === "interaction"
-                ? "Waiting for your input"
-                : status === "thinking"
-                  ? "Thinking"
-                  : status === "waiting_background"
-                    ? "Waiting for background task"
-                    : activeActivity?.kind === "response"
-                      ? "Responding"
-                      : "Working";
+            : phase?.kind === "interaction"
+              ? "Waiting for your input"
+              : phase?.kind === "recovery"
+                ? "Recovering"
+                : phase?.kind === "response" && phase.title !== "awaiting_model"
+                  ? "Responding"
+                  : phase
+                    ? "Working"
+                    : status === "waiting_background"
+                      ? "Waiting for background task"
+                      : status === "thinking"
+                        ? "Thinking"
+                        : "Working";
   // Like grok-bot's, the status line names what the Agent did last and plays
   // the entries of its current group in order (see statusLineQueue). Dots
   // wait for the Agent's first Activity or thinking, and Working follows a
   // message once it has gone out (an output closes its Segment).
   const queue = statusLineQueue(marks, activities, t);
-  const lineRunning = activities
-    .filter(
-      (activity) =>
-        activity.outcome === undefined && activity.kind !== "message",
-    )
-    .reverse();
-  // Recovery and waiting for input name the Agent's state, not a step.
-  const stateActivity =
-    lineRunning.find((activity) => activity.kind === "recovery") ??
-    lineRunning.find((activity) => activity.kind === "interaction");
   const failureReason =
     state === "Failed" ? runtimeFailureLineReason(t, failure) : undefined;
-  // An interrupted Run says why it stopped, and that a follow-up may be lost.
-  const stoppedText = unconfirmed
-    ? t(m.stoppedFollowUpUnconfirmed, {
-        reason: runtimeFailureMessage(t, failure),
-      })
-    : runtimeFailureMessage(t, failure);
-  const stateActivityRetryMessage =
-    stateActivity?.kind === "recovery"
-      ? recoveryRetryMessage(stateActivity.entries)
-      : undefined;
+  const failedText = failureReason
+    ? t(m.runFailedWith, { reason: failureReason })
+    : t(m.runFailed);
+  const stoppedText = runtimeFailureMessage(t, failure);
+  const countAhead = queueAhead ?? runStatus?.queue_ahead;
+  const working: AgentStatusLineContent = {
+    tone: "live",
+    text: t(m.stateWorking),
+    indicator: "clock",
+    transient: "fallback",
+  };
   const baseLine: AgentStatusLineContent =
     state === "Failed"
       ? {
           tone: "danger",
-          text: failureReason
-            ? t(m.runFailedWith, { reason: failureReason })
-            : t(m.runFailed),
+          text: unconfirmed
+            ? runtimeFollowUpWarning(t, failedText)
+            : failedText,
         }
       : state === "Stopped"
-        ? { tone: "warn", text: stoppedText }
+        ? {
+            tone: "warn",
+            text: unconfirmed
+              ? runtimeFollowUpWarning(t, stoppedText)
+              : stoppedText,
+          }
         : state === "Needs attention"
-          ? { tone: "warn", text: t(m.followUpUnconfirmed) }
-          : stateActivity
+          ? {
+              tone: "warn",
+              text:
+                terminalOutcome === "canceled"
+                  ? runtimeFollowUpWarning(t, t(m.runCanceled))
+                  : t(m.followUpUnconfirmed),
+            }
+          : phase && !terminalOutcome
             ? {
                 tone: "live",
-                text: stateActivityRetryMessage
-                  ? t(stateActivityRetryMessage)
-                  : activityStatusLine(t, stateActivity.kind).steps[0]!,
-                runningActivityId: stateActivity.activityId,
+                text: toolPresentation(
+                  t,
+                  phase.kind,
+                  phase.title,
+                  phase.entries,
+                  { activityId: phase.activityId },
+                ).summary,
+                ...(isRuntimePhaseNotice(phase)
+                  ? { indicator: "clock" as const }
+                  : { iconKind: phase.kind }),
+                activityId: phase.activityId,
+                phase: true,
               }
             : status === "queued" && stage === "loading_local_model"
-              ? { tone: "live", text: t(m.loadingLocalModel) }
+              ? {
+                  tone: "live",
+                  indicator: "clock",
+                  text: t(m.loadingLocalModel),
+                  phase: true,
+                  transient: "fallback",
+                }
               : status === "queued"
                 ? {
                     tone: "wait",
-                    ...(runStatus?.queue_ahead && runStatus.queue_ahead > 0
-                      ? { queueAhead: runStatus.queue_ahead }
+                    ...(countAhead && countAhead > 0
+                      ? { queueAhead: countAhead }
                       : {}),
                   }
                 : status === "waiting_background"
                   ? {
                       tone: "live",
+                      indicator: "clock",
                       text: t(m.stateWaitingBackground),
+                      phase: true,
+                      transient: "fallback",
                     }
-                  : outputs.length > 0 && lineRunning.length === 0
-                    ? { tone: "live", text: t(m.stateWorking) }
+                  : outputs.length > 0 &&
+                      !activeActivities.some(
+                        (activity) => activity.kind !== "message",
+                      )
+                    ? working
                     : queue.length > 0
                       ? queue.at(-1)!.content
-                      : status === "thinking"
+                      : status === "thinking" &&
+                          (!marks.length || marks.at(-1)?.type === "thinking")
                         ? {
                             tone: "live",
                             text: title?.trim() || t(m.stateThinking),
                           }
                         : first && activities.length === 0
                           ? { tone: "wait" }
-                          : { tone: "live", text: t(m.stateWorking) };
+                          : working;
   const visibilityLine =
     runStatus && runStatus.status === "active" && !runStatus.replied
       ? visibilityLineContent(runStatus, t)
@@ -1029,12 +1053,13 @@ function resolveAgentRuntimeStatusSegment({
     state !== "Failed" &&
     state !== "Stopped" &&
     state !== "Needs attention" &&
-    state !== "Recovering" &&
-    state !== "Waiting for your input" &&
+    !phase &&
+    status !== "waiting_background" &&
+    stage !== "loading_local_model" &&
     (runStatus?.visibility_kind !== "starting" ||
       (status !== "thinking" &&
         activities.length === 0 &&
-        !(status === "queued" && stage === "loading_local_model")));
+        status !== "queued"));
   const line = applyVisibilityOverride ? visibilityLine : baseLine;
   const lineQueue =
     !applyVisibilityOverride &&
@@ -1057,9 +1082,8 @@ function resolveAgentRuntimeStatusSegment({
 /**
  * The status line's entries since the latest group began. Thinking, with its
  * title, and a Runtime's own description of an Activity start a group; the
- * steps of each Activity follow. A command the Computer could not name adds
- * nothing, so the line keeps its last text, and a message is left out: it
- * is in the Room when its Activity arrives.
+ * steps of each Activity follow. An unnamed command keeps the preceding
+ * description. Delivery closes finished steps when the message reaches the Room.
  */
 function statusLineQueue(
   marks: readonly RuntimeStatusMark[],
@@ -1069,63 +1093,116 @@ function statusLineQueue(
   const byId = new Map(
     activities.map((activity) => [activity.activityId, activity]),
   );
-  let items: { key: string; text: string; runningActivityId?: string }[] = [];
-  for (const mark of marks) {
+  const marked = new Set(
+    marks.flatMap((mark) =>
+      mark.type === "activity" ? [mark.activityId] : [],
+    ),
+  );
+  const carried: RuntimeStatusMark[] = [];
+  for (const activity of activities) {
+    if (activity.outcome === undefined && !marked.has(activity.activityId))
+      carried.push({ type: "activity", activityId: activity.activityId });
+  }
+  const lastActivity = [...marks]
+    .reverse()
+    .find((mark) => mark.type === "activity");
+  let items: {
+    key: string;
+    text: string;
+    iconKind?: string;
+    activityId?: string;
+    startsGroup?: boolean;
+    transient?: "compose";
+  }[] = [];
+  const isRunning = (item: (typeof items)[number]) =>
+    item.activityId !== undefined &&
+    byId.get(item.activityId)?.outcome === undefined;
+  for (const mark of [...carried, ...marks]) {
     if (mark.type === "thinking") {
-      items = [
-        { key: mark.key, text: mark.title?.trim() || t(m.stateThinking) },
-      ];
+      items.push({
+        key: mark.key,
+        text: mark.title?.trim() || t(m.stateThinking),
+        startsGroup: true,
+      });
       continue;
     }
     const activity = byId.get(mark.activityId);
+    if (!activity) continue;
     if (
-      !activity ||
       activity.kind === "message" ||
+      activity.kind === "response" ||
+      activity.kind === "review" ||
       activity.kind === "recovery" ||
       activity.kind === "interaction"
-    )
-      continue;
-    const running =
-      activity.outcome === undefined
-        ? { runningActivityId: activity.activityId }
-        : {};
-    const named = activityStatusLine(
-      t,
-      activity.kind,
-      toolInputFromEntries(activity.entries),
-    );
-    if (named.title) {
-      items = [
-        { key: `${activity.activityId}:title`, text: named.title, ...running },
-      ];
+    ) {
+      items = items.filter(isRunning);
       continue;
     }
-    named.steps.forEach((text, index) => {
-      const last = index === named.steps.length - 1;
-      const item = {
+    const compose =
+      activity.kind === "tool" && activity.activityId.startsWith("phase-");
+    if (compose && activity.outcome === "succeeded" && mark !== lastActivity)
+      continue;
+    const appearance = {
+      activityId: activity.activityId,
+      iconKind: activity.kind,
+      ...(compose ? { transient: "compose" as const } : {}),
+    };
+    const phaseLabel = activityPhaseLabel(t, activity);
+    const named = phaseLabel
+      ? { steps: [phaseLabel] }
+      : activityStatusLine(
+          t,
+          activity.kind,
+          toolInputFromEntries(activity.entries),
+          activity.title,
+        );
+    if (named.title) {
+      items.push({
+        key: `${activity.activityId}:title`,
+        text: named.title,
+        startsGroup: true,
+        ...appearance,
+      });
+      continue;
+    }
+    // A quiet command keeps an existing description. Without one, its kind
+    // is more informative than the inter-turn Working placeholder.
+    const steps =
+      !named.steps.length && !items.length && activity.kind === "command"
+        ? [t(m.summaryCommand)]
+        : named.steps;
+    steps.forEach((text, index) => {
+      items.push({
         key: `${activity.activityId}:${index}`,
         text,
-        ...(last ? running : {}),
-      };
-      // The same words twice in a row stay one entry, keeping its key so the
-      // line does not replay them.
-      const previous = items.at(-1);
-      if (previous?.text === text)
-        items[items.length - 1] = { ...item, key: previous.key };
-      else items.push(item);
+        ...appearance,
+      });
     });
   }
-  return items.map(({ key, text, runningActivityId }) => ({
-    key,
-    content: {
-      tone: "live",
-      text,
-      ...(runningActivityId === undefined ? {} : { runningActivityId }),
-    },
-  }));
+  // A finished sibling must not hide an older tool that is still running,
+  // even when the finished tool's title started a new group.
+  if (items.some(isRunning))
+    items = items.filter((item) => !item.activityId || isRunning(item));
+  const queue: AgentStatusLineItem[] = [];
+  for (const { key, startsGroup, ...content } of items) {
+    if (startsGroup) queue.length = 0;
+    const previous = queue.at(-1);
+    if (
+      !startsGroup &&
+      previous?.content.tone === "live" &&
+      previous.content.text === content.text
+    ) {
+      previous.content = { tone: "live", ...content };
+    } else {
+      queue.push({ key, content: { tone: "live", ...content } });
+    }
+  }
+  return queue;
 }
 
 function activitySummary(activity: RuntimeActivityPresentation, t: Translate) {
+  const phaseLabel = activityPhaseLabel(t, activity);
+  if (phaseLabel) return phaseLabel;
   if (activity.kind === "interaction") return t(m.stateWaitingForInput);
   if (activity.kind === "response") return t(m.preparingReply);
   return toolPresentation(t, activity.kind, undefined, activity.entries)
@@ -1170,8 +1247,10 @@ interface AgentStreamingDockEntry {
   };
   key: string;
   /** The Run the entry shows; a local typing entry has none. */
+  runKey?: string;
   runId?: string;
   runtimeStatus?: AgentRunStatusView;
+  waitingForDecision?: boolean;
 }
 
 /** An Agent the Dock shows as starting without a Run, such as paced setup. */
@@ -1402,11 +1481,16 @@ export function AgentStreamingStatusDock({
   );
   const entries = useMemo<AgentStreamingDockEntry[]>(() => {
     const next: AgentStreamingDockEntry[] = runtimeStatuses.map(
-      (runtimeStatus) => ({
+      ({ runtimeStatus, waitingForDecision }) => ({
         agent: runtimeStatus.runStatus.agent,
         key: runtimeStatus.runStatus.agent.id,
+        runKey: JSON.stringify([
+          runtimeStatus.runStatus.id,
+          runtimeStatus.runStatus.run_id,
+        ]),
         runId: runtimeStatus.runStatus.run_id,
         runtimeStatus,
+        waitingForDecision,
       }),
     );
     if (!typingAgent) return next;
@@ -1417,15 +1501,17 @@ export function AgentStreamingStatusDock({
       key: typingAgent.id,
     };
     if (existing < 0) next.push(typing);
-    else if (!isLiveAgentRunStatus(next[existing]!.runtimeStatus!))
+    else if (
+      !next[existing]!.waitingForDecision &&
+      !isLiveAgentRunStatus(next[existing]!.runtimeStatus!)
+    )
       next[existing] = typing;
     return next;
   }, [runtimeStatuses, typingAgent]);
   const workingEntries = entries.filter(
     (entry) =>
-      entry.runtimeStatus?.state !== "Failed" &&
-      entry.runtimeStatus?.state !== "Stopped" &&
-      entry.runtimeStatus?.state !== "Needs attention",
+      !entry.waitingForDecision &&
+      (!entry.runtimeStatus || !isTerminalDockStatus(entry.runtimeStatus)),
   );
   useRoomRenderTiming("dock", {
     result: workingEntries.length ? "working" : "stopped",
@@ -1446,7 +1532,6 @@ export function AgentStreamingStatusDock({
       onViewActivity={onViewActivity}
       scopeKey={scopeKey}
       t={t}
-      waitingDecisionSince={waitingDecisionSince}
     />
   );
 }
@@ -1457,7 +1542,6 @@ function AgentStreamingStatusDockBody({
   onViewActivity,
   scopeKey,
   t,
-  waitingDecisionSince,
 }: {
   cancelRoomRun?: (
     runId: string,
@@ -1475,7 +1559,6 @@ function AgentStreamingStatusDockBody({
   ) => void;
   scopeKey: readonly string[];
   t: Translate;
-  waitingDecisionSince?: ReadonlyMap<string, string>;
 }) {
   // Mounted only while entries exist, so dismissing the last entry resets
   // hover/focus state automatically without leaving rotation paused.
@@ -1484,28 +1567,28 @@ function AgentStreamingStatusDockBody({
     () =>
       entries.map((entry) => ({
         id: entry.key,
-        content: dockEntryLine(entry, waitingDecisionSince, t),
-        ...(entry.runtimeStatus?.lineQueue
+        runKey: entry.runKey,
+        content: dockEntryLine(entry, t),
+        activeActivityIds: entry.runtimeStatus?.activities
+          .filter((activity) => activity.outcome === undefined)
+          .map((activity) => activity.activityId),
+        ...(!entry.waitingForDecision && entry.runtimeStatus?.lineQueue
           ? { queue: entry.runtimeStatus.lineQueue }
           : {}),
       })),
-    [entries, waitingDecisionSince, t],
+    [entries, t],
   );
   const line = useAgentStatusLine(lineTargets, hovered);
 
-  const failedCount = entries.filter(
+  const openActivityLabel = t(
+    entries.some((entry) => entry.waitingForDecision)
+      ? m.openAgentStatusActivity
+      : m.openAgentsWorkingActivity,
+  );
+  const shownEntry = entries.find(
     (entry) =>
-      entry.runtimeStatus?.state === "Failed" ||
-      entry.runtimeStatus?.state === "Stopped",
-  ).length;
-  const attentionCount = entries.filter(
-    (entry) => entry.runtimeStatus?.state === "Needs attention",
-  ).length;
-  const openActivityLabel =
-    failedCount || attentionCount
-      ? t(m.openAgentStatusActivity)
-      : t(m.openAgentsWorkingActivity);
-  const shownEntry = entries.find((entry) => entry.key === line.current?.id);
+      entry.key === line.current?.id && entry.runKey === line.current.runKey,
+  );
   const shownActivity = shownEntry?.runtimeStatus
     ? {
         runStatusId: shownEntry.runtimeStatus.runStatus.id,
@@ -1570,14 +1653,10 @@ function AgentStreamingStatusDockBody({
               );
             }}
           />
-          <StatusLineRoll
-            className="h-4 min-w-0 flex-1"
+          <StatusLineTextRoll
+            className="h-[21px] min-w-0 flex-1"
             current={line.current}
             previous={line.previous}
-            itemKey={(shown) => `${shown.id}:${shown.key}`}
-            render={(shown) => (
-              <StatusLineText content={shown.content} minutes={shown.minutes} />
-            )}
           />
         </button>
         {shownEntry ? (
@@ -1641,18 +1720,6 @@ function isTimestampAfter(later: string, earlier: string): boolean {
     return laterMs > earlierMs;
   }
   return later > earlier;
-}
-
-function isWaitingOnDecision(
-  row: AgentRunStatusView,
-  waitingDecisionSince: ReadonlyMap<string, string> | undefined,
-): boolean {
-  const cardAt = waitingDecisionSince?.get(row.runStatus.agent.id);
-  return (
-    (row.state === "Failed" || row.state === "Stopped") &&
-    cardAt !== undefined &&
-    Date.parse(cardAt) >= Date.parse(row.runStatus.created_at)
-  );
 }
 
 function latestRunStatusesByAgent(
@@ -1724,15 +1791,17 @@ function dockRuntimeStatuses(
     runtimePresentationEventsByRunStatusId,
     cache,
     t,
-  ).filter((row) => {
-    if (isLiveAgentRunStatus(row)) return true;
-    if (
-      isWaitingOnDecision(row, waitingDecisionSince) &&
-      !isHiddenByRuntimeUpdate(row, agentRuntimeUpdatedAtByActorId)
-    ) {
-      return true;
-    }
-    return false;
+  ).flatMap((runtimeStatus) => {
+    const waitingForDecision = isRunWaitingOnDecision(
+      runtimeStatus.runStatus,
+      runtimePresentationEventsByRunStatusId[runtimeStatus.runStatus.id],
+      waitingDecisionSince,
+    );
+    return isLiveAgentRunStatus(runtimeStatus) ||
+      (waitingForDecision &&
+        !isHiddenByRuntimeUpdate(runtimeStatus, agentRuntimeUpdatedAtByActorId))
+      ? [{ runtimeStatus, waitingForDecision }]
+      : [];
   });
 }
 
@@ -1755,32 +1824,31 @@ function timelineTerminalRunStatuses(
   ).filter((row) => {
     if (isLiveAgentRunStatus(row)) return false;
     if (!isTerminalDockStatus(row)) return false;
-    if (isWaitingOnDecision(row, waitingDecisionSince)) return false;
+    if (
+      isRunWaitingOnDecision(
+        row.runStatus,
+        runtimePresentationEventsByRunStatusId[row.runStatus.id],
+        waitingDecisionSince,
+      )
+    )
+      return false;
     return !isHiddenByRuntimeUpdate(row, agentRuntimeUpdatedAtByActorId);
   });
 }
 
 function dockEntryLine(
   entry: AgentStreamingDockEntry,
-  waitingDecisionSince: ReadonlyMap<string, string> | undefined,
   t: Translate,
 ): AgentStatusLineContent {
-  const status = entry.runtimeStatus;
-  if (!status) return { tone: "wait" };
-  // A Run that ended after its Agent asked this Human for something, such as
-  // a macOS permission, is waiting on them, not broken. A card from before
-  // the Run says nothing about why this Run ended.
-  if (isWaitingOnDecision(status, waitingDecisionSince)) {
+  if (entry.waitingForDecision) {
     return { tone: "waiting", text: t(m.waitingForDecision) };
   }
-  return status.line;
+  return entry.runtimeStatus?.line ?? { tone: "wait" };
 }
 
 function statusLineText(content: AgentStatusLineContent, t: Translate) {
   return content.tone === "wait"
-    ? content.queueAhead && content.queueAhead > 0
-      ? t(m.queuedAhead, { count: content.queueAhead })
-      : t(m.starting)
+    ? runtimeQueueLabel(t, content.queueAhead)
     : content.text;
 }
 
@@ -1788,9 +1856,11 @@ function statusLineText(content: AgentStatusLineContent, t: Translate) {
 function StatusLineText({
   content,
   minutes,
+  settled,
 }: {
   content: AgentStatusLineContent;
   minutes?: number;
+  settled?: boolean;
 }) {
   const t = useT();
   if (content.tone === "wait") {
@@ -1799,7 +1869,7 @@ function StatusLineText({
         <TypingDots className="text-app-subtle" />
         {content.queueAhead && content.queueAhead > 0 ? (
           <span className="min-w-0 truncate leading-4 text-app-subtle tabular-nums">
-            {t(m.queuedAhead, { count: content.queueAhead })}
+            {runtimeQueueLabel(t, content.queueAhead)}
           </span>
         ) : null}
       </span>
@@ -1813,7 +1883,7 @@ function StatusLineText({
     <span
       className={cn(
         "block min-w-0 truncate leading-4",
-        content.tone === "live" && "town-status-shimmer",
+        content.tone === "live" && !settled && "town-status-shimmer",
         content.tone === "muted" && "text-app-subtle",
         content.tone === "danger" && "text-app-ink",
         (content.tone === "warn" || content.tone === "waiting") &&
@@ -1914,6 +1984,68 @@ function StatusLineRoll({
           {render(current)}
         </span>
       ) : null}
+    </span>
+  );
+}
+
+/** The current glyph and both text layers share one layout during a roll. */
+function StatusLineTextRoll({
+  className,
+  current,
+  previous,
+}: {
+  className: string;
+  current?: AgentStatusLineShown;
+  previous?: AgentStatusLineShown;
+}) {
+  const currentKey = current ? `${current.id}:${current.key}` : undefined;
+  const previousKey = previous ? `${previous.id}:${previous.key}` : undefined;
+  const currentLiveIcon =
+    current?.content.tone === "live"
+      ? current.content.iconKind
+        ? toolAppearance(current.content.iconKind).glyph
+        : current.content.indicator === "clock"
+          ? Clock01Icon
+          : Loading03Icon
+      : undefined;
+
+  return (
+    <span className={cn("flex min-w-0 items-center gap-[7px]", className)}>
+      {currentLiveIcon ? (
+        <span
+          aria-hidden="true"
+          className="inline-flex size-[15px] shrink-0 items-center justify-center text-app-activity-muted"
+        >
+          <Icon icon={currentLiveIcon} size={14} />
+        </span>
+      ) : null}
+      <span className="grid min-w-0 flex-1 grid-cols-1 self-stretch overflow-hidden">
+        {previous && previousKey !== currentKey ? (
+          <span
+            aria-hidden="true"
+            className="town-status-roll-out pointer-events-none col-start-1 row-start-1 flex min-w-0 items-center"
+            key={`out:${previousKey}`}
+          >
+            <StatusLineText
+              content={previous.content}
+              minutes={previous.minutes}
+              settled={previous.settled}
+            />
+          </span>
+        ) : null}
+        {current ? (
+          <span
+            className="town-status-roll-in col-start-1 row-start-1 flex min-w-0 items-center"
+            key={`in:${currentKey}`}
+          >
+            <StatusLineText
+              content={current.content}
+              minutes={current.minutes}
+              settled={current.settled}
+            />
+          </span>
+        ) : null}
+      </span>
     </span>
   );
 }

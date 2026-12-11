@@ -135,7 +135,7 @@ func (a *App) createTenantAgent(c *gin.Context) {
 	case errors.Is(err, pgx.ErrNoRows):
 		a.writeError(c, http.StatusNotFound, "TENANT_NOT_FOUND", "tenant was not found")
 	case errors.Is(err, agentregistry.ErrAgentLimitReached):
-		a.writeError(c, http.StatusConflict, "AGENT_LIMIT_REACHED", "you already have 50 Agents; delete one before creating another")
+		a.writeError(c, http.StatusConflict, "AGENT_LIMIT_REACHED", "you already have 500 Agents; delete one before creating another")
 	case errors.Is(err, agentregistry.ErrAgentPlacementTargetUnavailable):
 		a.writeError(c, http.StatusConflict, "AGENT_PLACEMENT_TARGET_UNAVAILABLE", agentregistry.AgentPlacementTargetUnavailableMessage)
 	case errors.Is(err, agentregistry.ErrAgentRegistrationManifestNotFound):

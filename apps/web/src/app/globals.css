@@ -40,6 +40,20 @@
   --color-app-warning: var(--app-status-warning-text);
   --color-app-work-surface: var(--app-work-surface);
   --color-app-link: var(--app-link);
+  --color-app-activity-muted: var(--app-activity-muted);
+  --color-app-activity-muted-hover: var(--app-activity-muted-hover);
+  --color-app-activity-chevron: var(--app-activity-chevron);
+  --color-app-activity-hairline: var(--app-activity-hairline);
+  --color-app-activity-hairline-inner: var(--app-activity-hairline-inner);
+  --color-app-activity-dashed: var(--app-activity-dashed);
+  --color-app-activity-hover: var(--app-activity-hover);
+  --color-app-activity-dot-pending: var(--app-activity-dot-pending);
+  --color-app-activity-md-heading: var(--app-activity-md-heading);
+  --color-app-activity-md-bold: var(--app-activity-md-bold);
+  --color-app-activity-diff-add: var(--app-activity-diff-add);
+  --color-app-activity-diff-add-surface: var(--app-activity-diff-add-surface);
+  --color-app-activity-diff-del: var(--app-activity-diff-del);
+  --color-app-activity-diff-del-surface: var(--app-activity-diff-del-surface);
   --color-background: hsl(var(--town-background));
   --color-foreground: hsl(var(--town-foreground));
   --color-card: hsl(var(--town-card));
@@ -440,13 +454,17 @@ a[href][aria-disabled="true"],
 
   /* A select reads as its value and chevron, with no box: it fills like a
      ghost button on hover and while open, and keeps the red edge when it is
-     invalid. Typed comboboxes are inputs and keep their border. */
-  button.ui-field-control[role="combobox"]:not([aria-invalid="true"]) {
+     invalid. Typed comboboxes are inputs and keep their border, except a
+     quiet field inside a Settings card, which reads the same as a select. */
+  button.ui-field-control[role="combobox"]:not([aria-invalid="true"]),
+  .ui-field-control.ui-field-quiet:not([aria-invalid="true"]) {
     border-color: transparent;
   }
 
   button.ui-field-control[role="combobox"]:hover:not(:disabled),
-  button.ui-field-control[role="combobox"][aria-expanded="true"] {
+  button.ui-field-control[role="combobox"][aria-expanded="true"],
+  .ui-field-control.ui-field-quiet:hover:not(:disabled),
+  .ui-field-control.ui-field-quiet:focus-within {
     background: hsl(var(--town-accent));
   }
 
@@ -1137,18 +1155,54 @@ a[href][aria-disabled="true"],
   }
 }
 
-/* The Room status line rolls each new line up from below (grok-bot). */
-@keyframes town-status-roll-in {
-  from {
+/* In-place 320ms blur-morph for live single-line Activity and inline status. */
+@keyframes activity-blur-out {
+  0% {
+    opacity: 1;
+    filter: blur(0px);
+  }
+  55% {
+    opacity: 0.3;
+    filter: blur(3.8px);
+  }
+  100% {
     opacity: 0;
-    transform: translateY(calc(100% + 1px));
+    filter: blur(4.8px);
   }
 }
 
-@keyframes town-status-roll-out {
-  to {
+@keyframes activity-blur-in {
+  0% {
     opacity: 0;
-    transform: translateY(calc(-100% - 1px));
+    filter: blur(4.8px);
+  }
+  42% {
+    opacity: 0.35;
+    filter: blur(3.2px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+  }
+}
+
+@keyframes activity-shimmer-sweep {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+@keyframes activity-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -1310,29 +1364,97 @@ a[href][aria-disabled="true"],
   animation: town-shimmer-text 3s linear infinite;
 }
 
-/* grok-bot's status shimmer: a wide highlight swept over 40% ink. */
+/* Gentle 1.8s shimmer sweep while an Activity or inline status is live. */
+.activity-shimmer,
 .town-status-shimmer {
   background: linear-gradient(
     90deg,
-    hsl(var(--town-foreground) / 0.4) 0%,
-    hsl(var(--town-foreground) / 0.4) 25%,
-    hsl(var(--town-foreground)) 60%,
-    hsl(var(--town-foreground) / 0.4) 75%,
-    hsl(var(--town-foreground) / 0.4) 100%
+    var(--app-activity-muted) 0%,
+    var(--app-activity-muted) 34%,
+    var(--app-activity-shimmer-peak) 50%,
+    var(--app-activity-muted) 66%,
+    var(--app-activity-muted) 100%
   );
-  background-size: 200% 100%;
+  background-size: 220% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: town-shimmer-text 2.2s ease-in-out infinite;
+  animation: activity-shimmer-sweep 1.8s linear infinite;
 }
 
+.activity-morph-stack {
+  position: relative;
+  display: inline-grid;
+  align-items: center;
+  min-height: 21px;
+}
+
+.activity-morph-stack > span {
+  grid-area: 1 / 1;
+}
+
+.activity-morph-in,
 .town-status-roll-in {
-  animation: town-status-roll-in 260ms var(--ease-town-out) both;
+  animation: activity-blur-in var(--activity-morph-duration, 320ms)
+    cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.activity-morph-out,
 .town-status-roll-out {
-  animation: town-status-roll-out 260ms var(--ease-town-out) both;
+  animation: activity-blur-out var(--activity-morph-duration, 320ms)
+    cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  pointer-events: none;
+}
+
+.activity-stage-enter {
+  animation: activity-stage-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.activity-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.activity-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.activity-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+  visibility: hidden;
+  transition: visibility 0s linear 240ms;
+}
+
+.activity-accordion[data-open="true"] > .activity-accordion-inner {
+  visibility: visible;
+  transition: visibility 0s linear 0s;
+}
+
+.activity-doc-card {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.activity-accordion[data-open="false"] .activity-doc-card {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.activity-scroll-fab {
+  box-shadow: var(--app-activity-fab-shadow);
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.activity-scroll-fab:hover {
+  box-shadow: var(--app-activity-fab-shadow-hover);
 }
 
 .town-caret {
@@ -1440,19 +1562,29 @@ a[href][aria-disabled="true"],
   .town-pill-pop,
   .town-drop-card,
   .town-drop-icon,
-  .town-status-roll-in {
+  .town-status-roll-in,
+  .activity-morph-in,
+  .activity-stage-enter {
     animation: none;
   }
 
-  .town-status-roll-out {
+  .town-status-roll-out,
+  .activity-morph-out {
     display: none;
   }
 
+  .activity-accordion,
+  .activity-doc-card,
+  .activity-scroll-fab {
+    transition: none;
+  }
+
   .town-shimmer-text,
-  .town-status-shimmer {
+  .town-status-shimmer,
+  .activity-shimmer {
     animation: none;
     background: none;
-    color: hsl(var(--town-muted-foreground));
+    color: var(--app-activity-muted);
   }
 }
 
@@ -1541,8 +1673,7 @@ a[href][aria-disabled="true"],
   caret-color: hsl(var(--town-foreground));
 }
 
-.room-nav-rename-input::selection,
-.inline-name-input::selection {
+.room-nav-rename-input::selection {
   background: rgb(253 169 70 / 28%);
 }
 
@@ -1579,36 +1710,13 @@ a[href][aria-disabled="true"],
   opacity: 0.45;
 }
 
-.inline-name-pencil {
-  color: hsl(var(--town-muted-foreground));
-  opacity: 0.42;
-  transition:
-    opacity 140ms ease,
-    color 140ms ease;
-}
-
-.inline-name-trigger:hover .inline-name-pencil,
-.inline-name-trigger:focus-visible .inline-name-pencil {
-  opacity: 1;
-  color: hsl(var(--town-foreground));
-}
-
-.inline-name-input {
-  background: #ffffff;
-  box-shadow:
-    inset 0 0.5px 0 #ffffff,
-    0 0 0 0.5px rgb(26 25 23 / 14%),
-    0 3px 10px -2px rgb(26 25 23 / 7%);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .room-nav-action-menu {
     animation: none;
   }
 
   .room-nav-action-item,
-  .room-nav-rename-btn,
-  .inline-name-pencil {
+  .room-nav-rename-btn {
     transition: none;
   }
 }
@@ -2280,12 +2388,14 @@ a[href][aria-disabled="true"],
     flex: 1 1 auto;
   }
 
-  .room-message-card.has-wide-card
-    .room-message-body-line
-    > .message-row-actions {
+  .room-message-card.has-wide-card .room-message-body-line > .message-row-meta {
     top: -28px;
     right: 0;
     left: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
     margin: 0;
     transform: none;
   }
@@ -2780,13 +2890,13 @@ a[href][aria-disabled="true"],
 
 /* Shrink non-bubbled message lines (cards, standalone files) to their content
    width so side actions hug the card instead of floating at the lane edge. */
-.room-message-body-line:has(> .message-row-actions) {
+.room-message-body-line:has(> .message-row-meta) {
   width: fit-content;
   max-width: 100%;
 }
 
 .room-message-card[data-current-actor="true"]
-  .room-message-body-line:has(> .message-row-actions) {
+  .room-message-body-line:has(> .message-row-meta) {
   margin-left: auto;
 }
 
@@ -2874,24 +2984,36 @@ a[href][aria-disabled="true"],
   color: inherit;
 }
 
-/* Actions sit beside the Message, vertically centered on its bubble or card,
-   without changing its width or wrapping. */
-.room-message-body-line > .message-row-actions,
-.room-message-bubble > .message-row-actions {
+/* Actions and compact sent time sit beside the Message, vertically centered
+   within the reserved side slot without changing bubble width or wrapping. */
+.room-message-body-line > .message-row-meta,
+.room-message-bubble > .message-row-meta {
   position: absolute;
   top: 50%;
   left: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: calc(var(--message-actions-room) - 4px);
   margin: 0 0 0 4px;
-  background: var(--app-surface);
   transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .room-message-card[data-current-actor="true"]
   :is(.room-message-body-line, .room-message-bubble)
-  > .message-row-actions {
+  > .message-row-meta {
   right: 100%;
   left: auto;
+  align-items: flex-end;
   margin: 0 4px 0 0;
+}
+
+.room-message-body-line > .message-row-meta > .message-row-actions,
+.room-message-bubble > .message-row-meta > .message-row-actions {
+  background: var(--app-surface);
 }
 
 .room-conversation-time {
@@ -3193,21 +3315,6 @@ a[href][aria-disabled="true"],
 .runtime-activity-panel {
   animation: app-floating-enter var(--app-floating-duration)
     var(--app-out-quint) both;
-}
-
-.runtime-activity-step {
-  position: relative;
-}
-
-.runtime-activity-step:not(:last-child)::after {
-  position: absolute;
-  top: 30px;
-  bottom: -10px;
-  left: 7px;
-  width: 1px;
-  background: var(--app-border);
-  content: "";
-  pointer-events: none;
 }
 
 /* Floating surfaces arrive as Town dropdowns do: 150ms, fading in from 95%.
@@ -4442,7 +4549,7 @@ button.question-choice:focus-visible {
 .message-row-actions {
   pointer-events: none;
   border-radius: 8px;
-  padding: 2px;
+  padding: 0 2px;
   background: transparent;
   opacity: 0;
   transition: opacity var(--app-micro-duration) ease;
@@ -4479,10 +4586,36 @@ button.question-choice:focus-visible {
   color: var(--app-muted);
 }
 
+.message-row-sent-at {
+  max-width: 100%;
+  overflow: hidden;
+  padding-inline: 4px;
+  color: var(--app-muted);
+  font-size: 0.6875rem;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--app-micro-duration) ease,
+    visibility 0s linear var(--app-micro-duration);
+}
+
 .message-row:hover .message-row-actions,
 .message-row:focus-within .message-row-actions {
   pointer-events: auto;
   opacity: 1;
+}
+
+.message-row:hover .message-row-sent-at,
+.message-row:focus-within .message-row-sent-at {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
 }
 
 .room-message-author:hover {
@@ -4690,43 +4823,64 @@ button.question-choice:focus-visible {
     --message-actions-room: 0px;
   }
 
-  .room-message-bubble:has(> .message-row-actions) {
+  .room-message-bubble:has(> .message-row-meta) {
     margin-bottom: 30px;
   }
 
-  .room-message-bubble > .message-row-actions {
+  .room-message-bubble > .message-row-meta {
     top: calc(100% + 2px);
     right: auto;
     left: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
     margin: 0;
-    background: transparent;
     transform: none;
   }
 
   .room-message-card[data-current-actor="true"]
     .room-message-bubble
-    > .message-row-actions {
+    > .message-row-meta {
     right: 0;
     left: auto;
+    flex-direction: row-reverse;
+    align-items: center;
     margin: 0;
   }
 
-  .room-message-body-line:has(> .message-row-actions) {
+  .room-message-body-line:has(> .message-row-meta) {
     flex-direction: column;
     align-items: flex-start;
     width: 100%;
   }
 
   .room-message-card[data-current-actor="true"]
-    .room-message-body-line:has(> .message-row-actions) {
+    .room-message-body-line:has(> .message-row-meta) {
     align-items: flex-end;
   }
 
-  .room-message-body-line > .message-row-actions {
+  .room-message-body-line > .message-row-meta {
     position: static;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
     margin: 2px 0 0;
-    background: transparent;
     transform: none;
+  }
+
+  .room-message-card[data-current-actor="true"]
+    .room-message-body-line
+    > .message-row-meta {
+    flex-direction: row-reverse;
+    align-items: center;
+    margin: 2px 0 0;
+  }
+
+  .room-message-bubble > .message-row-meta > .message-row-actions,
+  .room-message-body-line > .message-row-meta > .message-row-actions {
+    background: transparent;
   }
 
   .room-message-bubble[data-has-reactions="true"] {
@@ -4746,8 +4900,14 @@ button.question-choice:focus-visible {
 }
 
 @media (pointer: coarse) {
-  .room-message-bubble:has(> .message-row-actions) {
+  .room-message-bubble:has(> .message-row-meta) {
     margin-bottom: 44px;
+  }
+
+  .message-row-sent-at {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .message-row-actions {
@@ -4876,6 +5036,7 @@ button.question-choice:focus-visible {
   .message-composer-box,
   .message-composer-reference[role="button"],
   .message-row-actions,
+  .message-row-sent-at,
   .room-message-card,
   .typed-card-link,
   .work-item-card {
@@ -5457,12 +5618,18 @@ button.question-choice:focus-visible {
   letter-spacing: -0.6px;
 }
 
-.workspace-file-filters {
+/* The tabs with the open tab's own control (sort, or the meeting range) at
+   the end of the same line. */
+.workspace-tab-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.workspace-tab-row > .workspace-file-tabs {
+  min-width: 0;
+  margin-bottom: 0;
 }
 
 .workspace-file-tabs {
@@ -5471,7 +5638,10 @@ button.question-choice:focus-visible {
 
 /* The Recent row: one line of cards that keeps its height, so the tabs below
    never move; cards that do not fit the width are hidden, not wrapped. */
+/* Recent opens a new section under the page title: 32px clears the title and
+   its New button, so the row's arrows do not crowd under it. */
 .workspace-recent {
+  margin-top: 32px;
   margin-bottom: 24px;
 }
 
@@ -5483,38 +5653,36 @@ button.question-choice:focus-visible {
   color: hsl(var(--town-muted-foreground));
 }
 
+/* One scrolling row: three cards in view with the next one peeking in, never
+   narrower than 240px; the rest are reached with the arrows or by swiping. */
 .workspace-recent-cards {
-  display: grid;
-  /* Town Collections: at most five tiles, never narrower than 205px. */
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(max(205px, calc((100% - 48px) / 5)), 1fr)
-  );
-  grid-template-rows: auto;
-  grid-auto-rows: 0;
-  gap: 0 12px;
-  overflow: hidden;
-}
-
-.workspace-recent-card {
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
   gap: 12px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid hsl(var(--town-border));
-  border-radius: 12px;
-  background: hsl(var(--town-card));
-  transition:
-    background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1),
-    border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow-x: auto;
+  /* Snap to the cards' edge, not the 4px the focus rings are given. */
+  scroll-padding-inline: 4px;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
 }
-
-.workspace-recent-card:hover,
-.workspace-recent-card:focus-within {
-  border-color: hsl(var(--town-border-hover));
-  background: hsl(var(--town-muted) / 0.5);
+.workspace-recent-cards::-webkit-scrollbar {
+  display: none;
+}
+.workspace-recent-cards > * {
+  flex: 0 0 max(240px, calc((100% - 36px - 8px) / 3.3));
+  scroll-snap-align: start;
+}
+/* More cards past the right edge: they fade out rather than stop short. */
+.workspace-recent-cards[data-more] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent);
+}
+.workspace-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.workspace-recent-head .workspace-recent-title {
+  margin: 0;
 }
 
 .workspace-file-row {
@@ -5538,6 +5706,42 @@ button.question-choice:focus-visible {
   min-height: 56px;
   padding: 8px 12px;
   transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* My pages is a browsing surface, so its rows are roomier than the dense
+   workspace lists: a larger outlined icon tile, wider gaps, and a 12px hover
+   bleed so the icon still lines up with the tabs above. */
+.library-my-pages .workspace-file-list .workspace-file-row {
+  min-height: 72px;
+  margin-inline: -12px;
+  padding: 12px;
+}
+
+.library-my-pages .workspace-file-list .workspace-file-row {
+  grid-template-columns: minmax(0, 1fr) 28px;
+}
+
+.library-my-pages .workspace-file-name {
+  gap: 20px;
+}
+
+.library-my-pages .workspace-file-name .workspace-file-context {
+  margin-top: 4px;
+  line-height: 18px;
+}
+
+.library-my-pages .workspace-file-name > .workspace-file-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: hsl(var(--town-card));
+  box-shadow: var(--town-shadow-outline);
+}
+
+.library-my-pages .workspace-file-name > .workspace-file-icon svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.5;
 }
 
 .workspace-file-name {
@@ -5912,102 +6116,123 @@ button.question-choice:focus-visible {
 /* Too narrow for a row of tiles: swipe through all of them instead of
    clipping every card after the first. */
 @container (max-width: 520px) {
-  .workspace-recent-cards {
-    grid-template-columns: none;
-    grid-auto-flow: column;
-    grid-auto-columns: 78%;
-    grid-auto-rows: auto;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scroll-snap-type: x mandatory;
-  }
-  .workspace-recent-card {
-    scroll-snap-align: start;
+  .workspace-recent-cards > * {
+    flex-basis: 78%;
   }
 }
 .workspace-recent-title {
   font-weight: 500;
 }
+/* A Recent card is only a picture: a sketch of the page with its icon and
+   title, or a guide's cover over its title. */
 .workspace-recent-card {
   position: relative;
-  gap: 14px;
-  padding: 16px;
-  border-radius: 16px;
-  transition:
-    transform 0.2s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-.workspace-recent-card:hover {
-  transform: scale(1.02);
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
 }
 .workspace-recent-link {
   display: flex;
   min-width: 0;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  border-radius: 16px;
 }
-.workspace-recent-icon {
+.workspace-recent-frame {
+  position: relative;
   display: flex;
-  margin-bottom: 10px;
-}
-.workspace-recent-icon .workspace-file-icon {
-  width: 16px;
-  height: 16px;
-  background: transparent;
-}
-.workspace-recent-name,
-.workspace-recent-meta {
+  height: 148px;
+  padding: 18px 20px 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  border-radius: 16px;
+  background: hsl(var(--town-muted));
+  box-shadow: var(--town-shadow-outline);
+  transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
-.workspace-recent-name {
-  font-size: 14px;
+.workspace-recent-card:hover .workspace-recent-frame,
+.workspace-recent-card:focus-within .workspace-recent-frame {
+  background: hsl(var(--town-accent));
+}
+/* A guide's card: its cover over the title, in a white card as tall as the
+   page sketches' frames. */
+.workspace-recent-guide {
+  height: 148px;
+  overflow: hidden;
+  background: hsl(var(--town-card));
+  box-shadow: var(--town-shadow-outline);
+  transition: box-shadow 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.workspace-recent-guide:hover {
+  box-shadow: var(--town-shadow-sm);
+}
+.workspace-recent-guide > img {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  object-fit: cover;
+}
+.workspace-recent-sheet {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  /* Runs past the frame's clipped bottom, so lifting on hover never
+     uncovers a gap beneath it. */
+  margin-bottom: -8px;
+  border: 1px dashed hsl(var(--town-border-heavy));
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: hsl(var(--town-card));
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.workspace-recent-card:hover .workspace-recent-sheet {
+  transform: translateY(-4px);
+}
+.workspace-recent-sheet-head {
+  display: flex;
+  min-width: 0;
+  min-height: 32px;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-sm);
   font-weight: 500;
 }
-.workspace-recent-meta {
-  color: var(--app-muted);
-  font-size: 12px;
+.workspace-recent-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.workspace-recent-link time {
-  margin-top: 10px;
-  color: var(--app-muted);
-  font-size: 12px;
+.workspace-recent-lines > span {
+  height: 4px;
+  border-radius: 999px;
+  background: hsl(var(--town-muted-foreground) / 0.35);
 }
-/* The 28px action sits 6px higher than the 16px icon so their centers align. */
-.workspace-recent-card > .workspace-file-action {
-  position: absolute;
-  top: 10px;
-  right: 10px;
+.workspace-recent-lines > span:nth-child(1) {
+  width: 35%;
+}
+.workspace-recent-lines > span:nth-child(2) {
+  width: 90%;
+}
+.workspace-recent-lines > span:nth-child(3) {
+  width: 75%;
+}
+.workspace-recent-lines > span:nth-child(4) {
+  width: 55%;
+}
+.workspace-recent-lines[data-kind="list"] > span:not(:first-child) {
+  margin-left: 10px;
 }
 .workspace-file-tabs {
   margin-left: -12px;
 }
-.meeting-date-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 10px 0 6px;
-  color: var(--app-muted);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-}
-.meeting-date-toggle:hover {
-  color: var(--app-ink);
-}
-.meeting-date-toggle svg {
-  transition: transform 0.22s ease;
-}
 @media (prefers-reduced-motion: reduce) {
-  .workspace-recent-card,
-  .meeting-date-toggle svg {
+  .workspace-recent-sheet {
     transition: none;
   }
-  .workspace-recent-card:hover {
+  .workspace-recent-card:hover .workspace-recent-sheet {
     transform: none;
   }
 }
@@ -6017,43 +6242,61 @@ button.question-choice:focus-visible {
 .workspace-view-tab[aria-selected="true"] {
   color: var(--app-ink);
 }
-.meeting-calendar-cell {
-  transition:
-    transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
-    background-color 0.3s ease;
+/* A Meetings day: one date tile beside that day's meetings, each a row like
+   those of My pages. The tile lines up with the day's first row. */
+.meeting-day {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 20px;
 }
-.meeting-calendar-cell:hover {
-  transform: scale(1.12);
+.meeting-date-tile {
+  display: flex;
+  width: 40px;
+  height: 40px;
+  margin-top: 16px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: hsl(var(--town-card));
+  box-shadow: var(--town-shadow-outline);
+  font-variant-numeric: tabular-nums;
 }
-@media (prefers-reduced-motion: reduce) {
-  .meeting-calendar-cell {
-    transition: none;
-  }
-  .meeting-calendar-cell:hover {
-    transform: none;
-  }
+.meeting-date-tile > span:first-child {
+  max-width: 100%;
+  overflow: hidden;
+  color: hsl(var(--town-muted-foreground));
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 10px;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
-.meeting-heatmap-cell {
-  transition:
-    transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
-    background-color 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+.meeting-date-tile > span:last-child {
+  color: var(--app-ink);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 18px;
 }
-.meeting-heatmap-cell:hover {
-  position: relative;
-  z-index: 3;
-  transform: scale(1.45);
+.meeting-date-tile[data-today] > span {
+  color: var(--color-app-warning);
 }
-.meeting-today {
-  animation: meeting-today-breathe 2.8s ease-in-out infinite;
+.meeting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 8px;
+  min-height: 72px;
+  margin-inline: -12px;
+  padding: 12px;
+  border-radius: 8px;
+  transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
-@keyframes meeting-today-breathe {
-  0%,
-  100% {
-    box-shadow: 0 0 0 1.5px var(--app-ink);
-  }
-  50% {
-    box-shadow: 0 0 0 3.5px hsl(var(--town-foreground) / 0.45);
-  }
+.meeting-row:hover,
+.meeting-row:focus-within {
+  background: hsl(var(--town-accent) / 0.5);
 }
 .meeting-tip {
   position: fixed;
@@ -6087,14 +6330,9 @@ button.question-choice:focus-visible {
     width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 @media (prefers-reduced-motion: reduce) {
-  .meeting-heatmap-cell,
   .workspace-tab-indicator {
     transition: none;
   }
-  .meeting-heatmap-cell:hover {
-    transform: none;
-  }
-  .meeting-today,
   .meeting-tip {
     animation: none;
   }
@@ -7155,5 +7393,17 @@ button.question-choice:focus-visible {
   .folder-deck-card:hover .folder-deck-card-arrow,
   .folder-deck-card.is-selected .folder-deck-card-arrow {
     transform: none;
+  }
+}
+
+/* Row hairlines that stop short of both card edges, like macOS grouped lists. */
+@utility divide-inset {
+  & > :not(:last-child) {
+    background-image: linear-gradient(
+      color-mix(in oklab, var(--color-border) 60%, transparent) 0 0
+    );
+    background-position: bottom center;
+    background-repeat: no-repeat;
+    background-size: calc(100% - 2rem) 1px;
   }
 }

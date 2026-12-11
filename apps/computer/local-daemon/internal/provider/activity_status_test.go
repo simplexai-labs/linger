@@ -1,10 +1,9 @@
 package provider
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
@@ -81,6 +80,9 @@ func TestShellScriptsAreNamedByTheirSteps(t *testing.T) {
 		if kind != test.kind || !slices.Equal(status.steps, test.steps) || status.title != "" {
 			t.Errorf("%q: got %q %q, want %q %q", test.command, kind, status.steps, test.kind, test.steps)
 		}
+		if len(status.actions) != len(test.steps) || slices.ContainsFunc(status.actions, func(action statusAction) bool { return action.ID == "" }) {
+			t.Errorf("%q: missing structured actions: %+v", test.command, status.actions)
+		}
 	}
 }
 
@@ -149,6 +151,22 @@ func TestShellWrappersAreUnwrapped(t *testing.T) {
 	if input["command"] != "ls -la" {
 		t.Fatalf("a classified Codex command kept its shell wrapper: %v", input)
 	}
+	kind, input, status := activityPresentation(native.Event{
+		ToolName:     "exec_command",
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": []any{"/bin/zsh", "-lc", "cat notes.md && git status"}},
+	})
+	if kind != native.ActivityCommand || input["command"] != "cat notes.md && git status" || !slices.Equal(status.steps, []string{"Reading notes.md", "Checking changes"}) {
+		t.Fatalf("array shell wrapper = %q %v %+v", kind, input, status)
+	}
+	kind, input, status = activityPresentation(native.Event{
+		ToolName:     "exec_command",
+		ActivityKind: native.ActivityCommand,
+		Input:        map[string]any{"command": []string{"teamhub", "task", "create", "--name", "Rivals"}},
+	})
+	if kind != native.ActivityDelegation || input["command"] != "teamhub task create --name Rivals" || !slices.Equal(status.steps, []string{"Assigning a task"}) {
+		t.Fatalf("array task create = %q %v %+v", kind, input, status)
+	}
 }
 
 func TestToolCallsAreNamedByWhatTheyWorkOn(t *testing.T) {
@@ -174,6 +192,11 @@ func TestToolCallsAreNamedByWhatTheyWorkOn(t *testing.T) {
 		{"Claude WebSearch without query", "WebSearch", native.ActivitySearch, map[string]any{}, []string{"Searching the web"}},
 		{"Pi read", "read", native.ActivityRead, map[string]any{"path": "README.md"}, []string{"Reading README.md"}},
 		{"Pi ls", "ls", native.ActivitySearch, map[string]any{"path": "."}, []string{"Looking through files"}},
+		{"Antigravity view_file", "view_file", native.ActivityRead, map[string]any{"file_path": "/work/guide.md"}, []string{"Reading guide.md"}},
+		{"Antigravity write_to_file", "write_to_file", native.ActivityFileChange, map[string]any{"file_path": "/work/out.ts"}, []string{"Writing out.ts"}},
+		{"Antigravity list_dir", "list_dir", native.ActivitySearch, map[string]any{"path": "/work/src"}, []string{"Looking through src"}},
+		{"Antigravity find_by_name", "find_by_name", native.ActivitySearch, map[string]any{"pattern": "*.go", "path": "/work/internal"}, []string{"Looking through internal"}},
+		{"Antigravity search_web without query", "search_web", native.ActivitySearch, map[string]any{}, []string{"Searching the web"}},
 		{"browser MCP", "mcp__browser__navigate", native.ActivityBrowse, map[string]any{"url": "https://example.com"}, nil},
 		{"Codex MCP", "lookup", native.ActivityTool, map[string]any{"server": "docs", "arguments": map[string]any{"q": "x"}}, nil},
 	} {
@@ -195,18 +218,43 @@ func TestRuntimeDescriptionsHeadTheirCalls(t *testing.T) {
 	}
 }
 
-func TestPublishedInputCarriesTheStatusFirst(t *testing.T) {
-	content := activityInput(map[string]any{"command": strings.Repeat("x", 600)}, activityStatus{title: "Check the plan", steps: []string{"Reading plan.md"}})
-	var published map[string]any
-	if len(content) != 1 || json.Unmarshal([]byte(content[0]["content"].(string)), &published) != nil {
-		t.Fatalf("content = %v", content)
+func TestActivityStatusActions(t *testing.T) {
+	for _, test := range []struct {
+		command string
+		actions []statusAction
+	}{
+		{"cat a.md; rg needle; curl https://www.example.com/path; pytest; git status; git diff", []statusAction{
+			{ID: "fetch_web", Target: "example.com"}, {ID: "run_tests"}, {ID: "git_check_changes"},
+		}},
+		{"cat a.md b.md; ls a b; rg needle; rg matches", []statusAction{
+			{ID: "read_files", Count: 2}, {ID: "list_files", Count: 2}, {ID: "search_text", Count: 2},
+		}},
+		{"cat > out.md; sed -i 's/a/b/' notes.md; rg 'some words'", []statusAction{
+			{ID: "write_files", Target: "out.md"}, {ID: "edit_files", Target: "notes.md"}, {ID: "search_text", Target: "some words"},
+		}},
+		{"teamhub docs list; teamhub docs get doc_1; teamhub agent update --name Juno", []statusAction{
+			{ID: "teamhub_list_docs"}, {ID: "teamhub_read_doc"}, {ID: "teamhub_update_agent", Target: "Juno"},
+		}},
+		{"teamhub slack list; teamhub gmail draft; teamhub image-gen", []statusAction{
+			{ID: "connector_check", Target: "Slack"}, {ID: "connector_draft", Target: "Gmail"}, {ID: "media_generate", Target: "image"},
+		}},
+		{"pnpm build; teamhub video-gen --job job_1; teamhub image-gen --price", []statusAction{
+			{ID: "build_project"}, {ID: "media_check_job", Target: "video"}, {ID: "media_check_models", Target: "image"},
+		}},
+		{"sleep 30; teamhub message read", []statusAction{{ID: "wait_replies"}}},
+	} {
+		_, _, status := activityPresentation(native.Event{ActivityKind: native.ActivityCommand, Input: map[string]any{"command": test.command}})
+		if !slices.Equal(status.actions, test.actions) {
+			t.Errorf("%q: got actions %+v, want %+v", test.command, status.actions, test.actions)
+		}
 	}
-	if published["status_title"] != "Check the plan" || len(published["status_steps"].([]any)) != 1 || published["status_steps"].([]any)[0] != "Reading plan.md" {
-		t.Fatalf("status was not published: %v", published)
-	}
-	tool := map[string]any{"arguments": map[string]any{"status_steps": []any{"forged"}, "status_title": "forged"}}
-	if content := activityInput(tool, activityStatus{}); len(content) != 0 {
-		t.Fatalf("tool arguments named the status: %v", content)
+	_, _, webSearch := activityPresentation(native.Event{
+		ActivityKind: native.ActivitySearch,
+		ToolName:     "WebSearch",
+		Input:        map[string]any{"query": "train fares"},
+	})
+	if !slices.Equal(webSearch.actions, []statusAction{{ID: "search_web", Target: "train fares"}}) {
+		t.Errorf("web search actions = %+v", webSearch.actions)
 	}
 }
 
@@ -305,11 +353,11 @@ func TestThinkingCompletionAndToolCallStart(t *testing.T) {
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Building SVG"})
 	started := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand})
-	if len(started) != 2 || started[0].(map[string]any)["title"] != "Building SVG" || started[1].(map[string]any)["status"] != "working" {
+	if len(started) != 3 || started[2].(map[string]any)["title"] != "compose_command" || started[0].(map[string]any)["title"] != "Building SVG" || started[1].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start did not flush thinking and switch to working: %v", started)
 	}
 	called := projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand, Input: map[string]any{"command": "ls"}})
-	if len(called) != 2 || called[0].(map[string]any)["type"] != "tool.called" || called[1].(map[string]any)["type"] != "activity.started" {
+	if len(called) != 3 || called[0].(map[string]any)["type"] != "activity.finished" || called[1].(map[string]any)["type"] != "tool.called" || called[2].(map[string]any)["type"] != "activity.started" {
 		t.Fatalf("subsequent tool call re-emitted thinking/working: %v", called)
 	}
 
@@ -317,13 +365,13 @@ func TestThinkingCompletionAndToolCallStart(t *testing.T) {
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Planning\nstep"})
 	transitioned := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-2", ToolName: "bash"})
-	if len(transitioned) != 1 || transitioned[0].(map[string]any)["status"] != "working" {
+	if len(transitioned) != 2 || transitioned[0].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start did not transition titled thinking to working: %v", transitioned)
 	}
 
-	// EventToolCallStart emits nothing when not thinking.
+	// An idle start has only the composition activity.
 	projection = eventProjection{operationID: "operation"}
-	if idle := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"}); len(idle) != 0 {
+	if idle := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-3", ToolName: "bash"}); len(idle) != 1 || idle[0].(map[string]any)["title"] != "compose_tool" {
 		t.Fatalf("tool call start emitted events while idle: %v", idle)
 	}
 }
@@ -332,17 +380,17 @@ func TestThinkingIdleFlush(t *testing.T) {
 	// Pending single-line thinking flushes once with redaction and does not repeat on EventToolCall.
 	projection := eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Use Bearer fixture-token here"})
-	if !projection.hasPendingReasoning() {
+	if projection.nextReasoningDeadline().IsZero() {
 		t.Fatal("expected pending reasoning before flush")
 	}
-	flushed := projection.flushReasoning()
+	flushed := projection.flushReasoningUntil(time.Time{})
 	if len(flushed) != 1 || flushed[0].(map[string]any)["title"] != "Use Bearer [REDACTED] here" {
 		t.Fatalf("idle flush did not publish redacted title: %v", flushed)
 	}
-	if projection.hasPendingReasoning() {
+	if !projection.nextReasoningDeadline().IsZero() {
 		t.Fatal("pending reasoning remained after flush")
 	}
-	if again := projection.flushReasoning(); len(again) != 0 {
+	if again := projection.flushReasoningUntil(time.Time{}); len(again) != 0 {
 		t.Fatalf("idle flush repeated title: %v", again)
 	}
 	called := projection.project(native.Event{Kind: native.EventToolCall, InvocationID: "call-1", ToolName: "bash", ActivityKind: native.ActivityCommand})
@@ -353,18 +401,18 @@ func TestThinkingIdleFlush(t *testing.T) {
 	// EventToolCallStart after idle flush also avoids duplicating thinking title.
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "Drafting reply"})
-	if got := projection.flushReasoning(); len(got) != 1 || got[0].(map[string]any)["title"] != "Drafting reply" {
+	if got := projection.flushReasoningUntil(time.Time{}); len(got) != 1 || got[0].(map[string]any)["title"] != "Drafting reply" {
 		t.Fatalf("flush = %v", got)
 	}
 	started := projection.project(native.Event{Kind: native.EventToolCallStart, InvocationID: "call-2", ToolName: "bash"})
-	if len(started) != 1 || started[0].(map[string]any)["status"] != "working" {
+	if len(started) != 2 || started[0].(map[string]any)["status"] != "working" {
 		t.Fatalf("tool call start after idle flush = %v", started)
 	}
 
 	// Whitespace-only flush does not lock out subsequent thinking text.
 	projection = eventProjection{operationID: "operation"}
 	projection.project(native.Event{Kind: native.EventReasoning, Body: "   "})
-	if blank := projection.flushReasoning(); len(blank) != 0 {
+	if blank := projection.flushReasoningUntil(time.Time{}); len(blank) != 0 {
 		t.Fatalf("whitespace flush emitted %v", blank)
 	}
 	if next := projection.project(native.Event{Kind: native.EventReasoning, Body: "Actual plan\n"}); len(next) != 1 || next[0].(map[string]any)["title"] != "Actual plan" {

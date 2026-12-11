@@ -1,6 +1,19 @@
 import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/teamhub-types";
 
 type RuntimeEvent = TeamHubRuntimePresentationEventRecord["event"];
+
+export function runtimeStoppedEvent(
+  records: readonly TeamHubRuntimePresentationEventRecord[] | undefined,
+) {
+  if (!records) return undefined;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const event = records[i]?.event;
+    if (event?.type === "status.changed" && event.status === "stopped")
+      return event;
+  }
+  return undefined;
+}
+
 export type RuntimeExecutionFailure = NonNullable<
   Extract<RuntimeEvent, { status: "stopped" }>["failure"]
 >;
@@ -12,6 +25,38 @@ export interface RuntimeActivityPresentation {
   kind: Extract<RuntimeEvent, { type: "activity.started" }>["kind"];
   outcome?: Extract<RuntimeEvent, { type: "activity.finished" }>["outcome"];
   title: string;
+}
+
+/** Blocking input, review and recovery take precedence over provider phases. */
+export function livePhasePriority(activity: RuntimeActivityPresentation) {
+  switch (activity.kind) {
+    case "interaction":
+      return 4;
+    case "review":
+      return 3;
+    case "recovery":
+      return 2;
+    case "response":
+      return activity.title === "responding" ||
+        activity.title === "awaiting_model"
+        ? 1
+        : 0;
+    default:
+      return 0;
+  }
+}
+
+/** Machine phases that the Sidebar renders as a compact clock notice. */
+export function isRuntimePhaseNotice(activity: RuntimeActivityPresentation) {
+  return (
+    (activity.kind === "response" && livePhasePriority(activity) > 0) ||
+    (activity.kind === "review" &&
+      (activity.title === "permission_review" ||
+        activity.title === "stop_review")) ||
+    (activity.kind === "recovery" &&
+      (activity.title === "model_retry" ||
+        activity.title === "context_compaction"))
+  );
 }
 
 export type RuntimeActivityContentBlock = NonNullable<
@@ -52,6 +97,7 @@ export type RuntimeChatPresentationItem =
       marks?: readonly RuntimeStatusMark[];
       outputs?: readonly RuntimeOutputPresentation[];
       plan?: RuntimePlanPresentation;
+      queueAhead?: number;
       segmentId: string;
       stage?: RuntimeStatusStage;
       status: "queued" | "working" | "thinking" | "waiting_background";
@@ -69,6 +115,7 @@ export type RuntimeChatPresentationItem =
     };
 
 export interface RuntimeChatPresentation {
+  currentQueueAhead?: number;
   currentStage?: RuntimeStatusStage;
   currentStatus?: "queued" | "working" | "thinking" | "waiting_background";
   currentTitle?: string;
@@ -86,6 +133,7 @@ interface MutableSegment {
   messageId?: string;
   outputs: RuntimeOutputPresentation[];
   plan?: RuntimePlanPresentation;
+  queueAhead?: number;
   segmentId: string;
   stage?: RuntimeStatusStage;
   status?: "queued" | "working" | "thinking" | "waiting_background";
@@ -102,6 +150,7 @@ export function projectRuntimeChatPresentation(
   const items: RuntimeChatPresentationItem[] = [];
   const activities = new Map<string, MutableActivity>();
   let currentPlan: RuntimePlanPresentation | undefined;
+  let currentQueueAhead: number | undefined;
   let currentStage: RuntimeStatusStage | undefined;
   let currentStatus:
     | "queued"
@@ -145,6 +194,9 @@ export function projectRuntimeChatPresentation(
     items.push({
       key: segment.segmentId,
       segmentId: segment.segmentId,
+      ...(segment.queueAhead === undefined
+        ? {}
+        : { queueAhead: segment.queueAhead }),
       ...(segment.stage === undefined ? {} : { stage: segment.stage }),
       status: segment.status ?? "working",
       ...(segment.title === undefined ? {} : { title: segment.title }),
@@ -192,6 +244,9 @@ export function projectRuntimeChatPresentation(
       marks: [],
       outputs: [],
       segmentId: record.segment_id,
+      ...(currentQueueAhead === undefined
+        ? {}
+        : { queueAhead: currentQueueAhead }),
       ...(currentStage === undefined ? {} : { stage: currentStage }),
       ...(currentStatus === undefined ? {} : { status: currentStatus }),
       ...(currentTitle === undefined ? {} : { title: currentTitle }),
@@ -207,32 +262,54 @@ export function projectRuntimeChatPresentation(
         selected.status ??= currentStatus ?? "working";
         selected.title ??= currentTitle;
         selected.stage = undefined;
+        selected.queueAhead = undefined;
         selected.terminalOutcome = event.outcome;
         selected.unconfirmedInputIds = event.unconfirmed_input_ids;
         selected.failure =
           event.outcome === "failed" ? event.failure : undefined;
         currentStage = undefined;
+        currentQueueAhead = undefined;
         currentStatus = undefined;
         currentTitle = undefined;
       } else {
         currentStatus = event.status;
+        currentQueueAhead =
+          event.status === "queued" ? event.queue_ahead : undefined;
         currentStage = event.status === "queued" ? event.stage : undefined;
+        const continuedThought =
+          selected.status === "thinking" &&
+          selected.marks.at(-1)?.type === "thinking";
         currentTitle =
-          event.status === "working" || event.status === "waiting_background"
-            ? undefined
-            : event.title;
+          event.status === "thinking"
+            ? event.title?.trim() ||
+              (continuedThought ? currentTitle : undefined)
+            : event.status === "queued"
+              ? event.title
+              : undefined;
         selected.status = currentStatus;
         selected.stage = currentStage;
+        selected.queueAhead = currentQueueAhead;
         selected.title = currentTitle;
         if (event.status === "thinking") {
           selected.marks.push({
             key: `thinking:${record.event_ordinal}`,
-            ...(event.title === undefined ? {} : { title: event.title }),
+            ...(currentTitle === undefined ? {} : { title: currentTitle }),
             type: "thinking",
           });
         }
       }
       continue;
+    }
+    if (
+      (currentStatus === "queued" || currentStatus === "waiting_background") &&
+      (event.type === "activity.started" ||
+        event.type === "plan.updated" ||
+        event.type === "presentation.output_created")
+    ) {
+      currentStatus = selected.status = "working";
+      currentQueueAhead = selected.queueAhead = undefined;
+      currentStage = selected.stage = undefined;
+      currentTitle = selected.title = undefined;
     }
     if (event.type === "plan.updated") {
       currentPlan = {
@@ -305,6 +382,7 @@ export function projectRuntimeChatPresentation(
 
   flushSegment();
   return {
+    ...(currentQueueAhead === undefined ? {} : { currentQueueAhead }),
     ...(currentStage === undefined ? {} : { currentStage }),
     ...(currentStatus === undefined ? {} : { currentStatus }),
     ...(currentTitle === undefined ? {} : { currentTitle }),

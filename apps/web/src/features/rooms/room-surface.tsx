@@ -31,6 +31,7 @@ import { RouteContentBoundary } from "@/features/rooms/route-content-boundary";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { agentDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 import type { TeamHubMessagePresentation } from "@/features/teamhub/teamhub-runtime";
 import type { RoomRealtimeStatus } from "@/features/teamhub/event-transport";
@@ -359,7 +360,8 @@ function RoomSurfaceContent({
   // Deleted Agents leave the active actors catalog; fall back to direct_peer so
   // the header, delete dialog, and sidebar always agree on the Direct Room name.
   const peerName = livePeerName || room.direct_peer?.display_name;
-  const roomTitle = isDirectRoom && peerName ? peerName : room.name;
+  const roomTitle =
+    isDirectRoom && peerName ? agentDisplayName(peerName, t) : room.name;
   const presentationRoom =
     roomTitle === room.name ? room : { ...room, name: roomTitle };
   const currentActorIsOwner = members.items.some(
@@ -402,6 +404,7 @@ function RoomSurfaceContent({
   const openPanelTabFromRoom = useDetailPanelFocusReturn({
     detailOpen,
     openPanelTab,
+    preventScroll: searchParams.has("message"),
     roomSurfaceRef,
   });
 
@@ -649,10 +652,12 @@ function useRoomMessagePresentations() {
 function useDetailPanelFocusReturn({
   detailOpen,
   openPanelTab,
+  preventScroll,
   roomSurfaceRef,
 }: {
   detailOpen: boolean;
   openPanelTab: (input: OpenPanelTabInput) => void;
+  preventScroll: boolean;
   roomSurfaceRef: RefObject<HTMLElement | null>;
 }) {
   const detailTriggerRef = useRef<HTMLElement | null>(null);
@@ -679,14 +684,14 @@ function useDetailPanelFocusReturn({
     } else if (!detailOpen && detailWasOpenRef.current) {
       const trigger = detailTriggerRef.current;
       if (trigger?.isConnected) {
-        trigger.focus();
+        trigger.focus({ preventScroll });
       } else {
-        roomSurfaceRef.current?.focus();
+        roomSurfaceRef.current?.focus({ preventScroll });
       }
       detailTriggerRef.current = null;
     }
     detailWasOpenRef.current = detailOpen;
-  }, [detailOpen, roomSurfaceRef]);
+  }, [detailOpen, preventScroll, roomSurfaceRef]);
 
   return openPanelTabFromRoom;
 }

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineGlobalProperty } from "@/test/global-properties";
 import { useRoomTimelineScroll } from "./use-room-timeline-scroll";
 
 function Timeline({
@@ -378,7 +379,10 @@ describe("Live smooth auto-follow", () => {
     );
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
     const scrollTo = vi.fn();
-    Element.prototype.scrollTo = scrollTo;
+    defineGlobalProperty(Element.prototype, "scrollTo", {
+      configurable: true,
+      value: scrollTo,
+    });
 
     const view = render(
       <Timeline visible smoothAutoFollow messageCount={10} />,
@@ -429,7 +433,10 @@ describe("Live smooth auto-follow", () => {
     );
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
     const scrollTo = vi.fn();
-    Element.prototype.scrollTo = scrollTo;
+    defineGlobalProperty(Element.prototype, "scrollTo", {
+      configurable: true,
+      value: scrollTo,
+    });
 
     const scopeA = { accountId: "a", roomId: "room-a", tenantId: "t" };
     const scopeB = { accountId: "a", roomId: "room-b", tenantId: "t" };
@@ -466,5 +473,65 @@ describe("Live smooth auto-follow", () => {
     timelineB.scrollTop = 40;
     fireEvent.scroll(timelineB);
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("does not restart smooth scroll for identical height or snap scrollTop while settled during Live updates", () => {
+    let height = 1000;
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      () => height,
+    );
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
+
+    const view = render(
+      <Timeline visible smoothAutoFollow messageCount={10} />,
+    );
+    const timeline = screen.getByLabelText("Room timeline");
+    timeline.scrollTop = 800;
+
+    // Height grows by 120px: starts one smooth glide to 920.
+    height = 1120;
+    view.rerender(
+      <Timeline
+        visible
+        smoothAutoFollow
+        messageCount={10}
+        pendingMessageCount={1}
+        progressVersion="delta-1"
+      />,
+    );
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 920, behavior: "smooth" });
+
+    // Another progress tick with the exact same scrollHeight must NOT restart
+    // the smooth glide animation.
+    view.rerender(
+      <Timeline
+        visible
+        smoothAutoFollow
+        messageCount={10}
+        pendingMessageCount={1}
+        progressVersion="delta-2"
+      />,
+    );
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    // Once at bottom, a minor height shrink keeps scrollTop settled without
+    // writing scrollHeight or calling scrollTo.
+    timeline.scrollTop = 920;
+    fireEvent.scroll(timeline);
+    height = 1100;
+    view.rerender(
+      <Timeline
+        visible
+        smoothAutoFollow
+        messageCount={10}
+        pendingMessageCount={1}
+        progressVersion="delta-3"
+      />,
+    );
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(timeline.scrollTop).toBe(920);
   });
 });

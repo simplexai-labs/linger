@@ -580,6 +580,7 @@ export class RunnerConnections {
               "runtime_failure_detail",
               "operation_background_wait",
               "dynamic_reasoning_efforts",
+              "runtime_available_version",
               "antigravity_history",
               "antigravity_usage_provider",
               "pi_usage_provider",
@@ -587,6 +588,7 @@ export class RunnerConnections {
               "session_compact_usage",
               "local_models_admission_v2",
               "local_model_loading_status",
+              "prestart_runtime_stages",
               "browser_pairing",
               "direct_pi_model_source",
               "local_models_catalog_v2",
@@ -600,6 +602,7 @@ export class RunnerConnections {
               "local_models_engine_upgrade",
               "byok_concurrency",
               "model_invoke_delta",
+              "antigravity_model_source",
             ],
           }
         : {}),
@@ -866,6 +869,12 @@ export class RunnerConnections {
       this.owners
         .capabilities()
         .receiveDownloadSourceOutcome(connection, envelope);
+      return;
+    }
+    if (envelope.type === "executed" && envelope.kind === "runtime_setup") {
+      this.owners
+        .capabilities()
+        .receiveRuntimeSetupOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {

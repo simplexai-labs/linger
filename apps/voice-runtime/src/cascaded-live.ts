@@ -10,6 +10,7 @@ import {
   CascadedLlmController,
   formatInterruptionNote,
   formatToolResultSummary,
+  type CascadedContextCompactionConfig,
   type CommittedReplyRound,
   type ConsumeTurnLlmResult,
   type ConversationMessage,
@@ -34,7 +35,7 @@ import {
   type LiveSession,
   type LiveSetup,
 } from "./live-session.js";
-import { cascadedInstructions } from "./realtime.js";
+import { cascadedInstructions, localTimeRule } from "./realtime.js";
 import {
   LocalInferenceEotDetector,
   type EndOfTurnDetector,
@@ -47,6 +48,7 @@ import {
 } from "./voice-activity.js";
 
 export type { CascadedTtsConfig } from "./cascaded-live-tts.js";
+export type { CascadedContextCompactionConfig } from "./cascaded-live-llm.js";
 
 export interface CascadedLiveTurnMetrics {
   readonly turnId: string;
@@ -86,6 +88,8 @@ export interface CascadedLiveSessionOptions {
   readonly warmUpLlm?: boolean;
   /** Maximum total wall time from session open that Turn 1 waits to join an in-flight LLM warm-up. */
   readonly llmWarmupJoinTimeoutMs?: number;
+  /** Async watermark summarization and history tool-result bounding settings. */
+  readonly contextCompaction?: CascadedContextCompactionConfig;
   readonly onTurnMetrics?: (metrics: CascadedLiveTurnMetrics) => void;
 }
 
@@ -268,19 +272,17 @@ export class CascadedLiveSession implements LiveSession {
     this.#hasTools = setup.tools.length > 0;
     this.#onTurnMetrics = options.onTurnMetrics;
 
-    const instructions = cascadedInstructions(
-      setup.instructions,
-      setup.tools,
-      new Date(),
-    );
+    const instructions = cascadedInstructions(setup.instructions, setup.tools);
     this.#llm = new CascadedLlmController({
       sessionId: this.#sessionId,
       connectionId: this.#connectionId,
       llmStream: options.llmStream,
       setup,
       instructions,
+      localTimeRule: () => localTimeRule(new Date()),
       warmUpLlm: options.warmUpLlm ?? false,
       llmWarmupJoinTimeoutMs: options.llmWarmupJoinTimeoutMs,
+      contextCompaction: options.contextCompaction,
     });
     this.#tts = new CascadedTtsPlayer(
       this.#sessionId,
@@ -416,13 +418,17 @@ export class CascadedLiveSession implements LiveSession {
       if (summary) {
         this.#activeTurn.pendingToolSummaries.push(summary);
       }
-      if (options?.reply !== false) {
+      if (options?.reply === false) {
+        this.#pendingToolFollowup = undefined;
+      } else {
         this.#activeTurn.pendingToolReply = true;
       }
       return;
     }
     if (summary) {
-      this.#llm.pushHistory({ role: "system", text: summary });
+      this.#llm.pushToolResultHistory(summary, {
+        compactImmediately: options?.reply === false,
+      });
       if (options?.reply === false) {
         this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
       }
@@ -468,6 +474,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#closed = true;
     this.#tts.abortWarmup();
     this.#llm.abortWarmup();
+    this.#llm.abortCompaction();
     this.#abortActiveReply();
     await this.#input.close();
     this.#events.close();
@@ -498,6 +505,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#closed = true;
     this.#tts.abortWarmup();
     this.#llm.abortWarmup();
+    this.#llm.abortCompaction();
     this.#input.stop(failedAsrStream);
     this.#abortActiveReply();
     this.#events.close(error);
@@ -549,7 +557,7 @@ export class CascadedLiveSession implements LiveSession {
         });
       }
       for (const summary of pendingToolSummaries) {
-        this.#llm.pushHistory({ role: "system", text: summary });
+        this.#llm.pushToolResultHistory(summary, { compactImmediately: true });
       }
       if (!active.llmStarted) {
         // Turn was canceled before sending any input to the LLM (for example
@@ -658,6 +666,7 @@ export class CascadedLiveSession implements LiveSession {
       this.#abortActiveReply();
     }
     if (!params.afterTool) {
+      this.#pendingToolFollowup = undefined;
       this.#lastReplyRounds = [];
       this.#lastReplyPlayedCursorMs = 0;
     }
@@ -732,6 +741,10 @@ export class CascadedLiveSession implements LiveSession {
         afterTool: Boolean(params.afterTool),
         signal: abort.signal,
         isActive: () => epoch === this.#turnEpoch,
+        canStartCompaction: () =>
+          !this.#closed &&
+          !active.pendingToolReply &&
+          !this.#pendingToolFollowup,
         onFirstToken: (atMs) => {
           if (state.firstTokenAtMs === undefined) {
             state.firstTokenAtMs = atMs;
@@ -895,7 +908,9 @@ export class CascadedLiveSession implements LiveSession {
     const queuedToolSummaries = state.active.pendingToolSummaries.splice(0);
     const queuedToolReply = state.active.pendingToolReply;
     for (const summary of queuedToolSummaries) {
-      this.#llm.pushHistory({ role: "system", text: summary });
+      this.#llm.pushToolResultHistory(summary, {
+        compactImmediately: !queuedToolReply,
+      });
       if (!queuedToolReply) {
         this.#llm.queueSeededDeltaLine(`SYSTEM: ${summary}`);
       }

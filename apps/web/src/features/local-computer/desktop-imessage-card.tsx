@@ -23,7 +23,7 @@ import {
 } from "@/features/settings/channel-card";
 import { QrCodeGraphic } from "@/features/settings/qr-code-graphic";
 import { commonMessages } from "@/i18n/common.messages";
-import { useT } from "@/i18n/use-translation";
+import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import {
@@ -309,9 +309,8 @@ function PairingPanel({
   }, [imessage, pairing]);
 
   // Messages lists every address of the account; any one reaches it.
-  const address = formatSmsRecipient(
-    splitAccountAddresses(account)[0] ?? account,
-  );
+  const recipient = splitAccountAddresses(account)[0] ?? account;
+  const address = formatSmsRecipient(recipient);
   const link = pairing
     ? `sms:${address}&body=${encodeURIComponent(
         t(m.pairingText, { code: pairing.code }),
@@ -349,6 +348,28 @@ function PairingPanel({
         <p className="text-[15px] font-medium text-foreground">
           {t(m.pairingTitle)}
         </p>
+        {pairing?.sameAppleId ? (
+          <div className="mt-2">
+            <FormFeedback tone="warning">
+              <RichMessage
+                message={m.pairingSameAppleId}
+                tags={{
+                  link: (text) => (
+                    <OpenMessagesLink
+                      onClick={() => void imessage.act("open_messages")}
+                    >
+                      {text}
+                    </OpenMessagesLink>
+                  ),
+                }}
+              />
+            </FormFeedback>
+          </div>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t(m.pairingAccount, { account: recipient })}
+          </p>
+        )}
         <Button
           className="mt-2 -ml-2.5"
           onClick={onAddManually}
@@ -362,19 +383,60 @@ function PairingPanel({
   );
 }
 
+function OpenMessagesLink({
+  children,
+  className,
+  onClick,
+}: {
+  children: ReactNode;
+  className?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className={cn(
+        "rounded font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+      onClick={onClick}
+      type="button"
+    >
+      {children}
+    </button>
+  );
+}
+
 // Explains, before anything is set up, why Messages on this Mac needs an
 // Apple ID of Another Me's own and what that costs the person.
 function IMessageIntroDialog({
   onCancel,
   onContinue,
+  onOpenMessages,
 }: {
   onCancel: () => void;
   onContinue: () => void;
+  onOpenMessages: () => void;
 }) {
   const t = useT();
   return (
     <ModalDialog
-      description={t(m.introBody)}
+      description={
+        <>
+          <RichMessage
+            message={m.introBody}
+            tags={{
+              link: (text) => (
+                <OpenMessagesLink
+                  className="text-foreground"
+                  onClick={onOpenMessages}
+                >
+                  {text}
+                </OpenMessagesLink>
+              ),
+            }}
+          />
+        </>
+      }
       footer={
         <>
           <Button onClick={onCancel}>{t(commonMessages.cancel)}</Button>
@@ -481,7 +543,7 @@ export function DesktopIMessageDetail({
       <ChannelCard
         enabled={status.enabled}
         expanded={open}
-        icon={<ChannelBrandIcon channel="imessage" size={36} />}
+        icon={<ChannelBrandIcon channel="imessage" size={32} />}
         notice={notice}
         onToggle={toggle}
         onToggleExpanded={() => setOpen((current) => !current)}
@@ -529,6 +591,7 @@ export function DesktopIMessageDetail({
       {introOpen ? (
         <IMessageIntroDialog
           onCancel={() => setIntroOpen(false)}
+          onOpenMessages={() => void imessage.act("open_messages")}
           onContinue={() => {
             setIntroOpen(false);
             setOpen(true);

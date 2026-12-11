@@ -6,6 +6,11 @@ import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -23,7 +28,6 @@ import {
   type RequestedVoiceModelSnapshot,
 } from "./use-voice-model-action-state";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
-import { SettingsCard, SettingsSection } from "./voice-settings-layout";
 import {
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,
@@ -31,6 +35,7 @@ import {
 import {
   formatTtsVoiceLabel,
   isCloningVoice,
+  sortLocalTtsVoices,
   resolveSelectedTtsModel,
   ttsActionErrorCopy,
   ttsFallbackReasonCopy,
@@ -67,6 +72,8 @@ export interface VoiceTtsSectionProps {
   computerId?: string;
   computerName?: string;
   computerOffline: boolean;
+  /** Local is the voice source in use; only then is a local model in use. */
+  localInUse: boolean;
   localSpeech?: boolean;
   onUpdateSettings: (
     patch: TeamHubUpdateVoiceSettingsRequest,
@@ -327,7 +334,10 @@ function useLocalTtsLibrary({
   function handleSelectModel(nextModelId: string) {
     onBeforeSelect?.();
     const model = models.find((item) => item.id === nextModelId);
-    const nextVoice = model?.voices?.[0]?.id ?? model?.default_voice ?? null;
+    const nextVoice =
+      sortLocalTtsVoices(model?.voices ?? [])[0]?.id ??
+      model?.default_voice ??
+      null;
     onUpdateSettings(
       {
         tts_engine: "local",
@@ -366,6 +376,7 @@ export function VoiceTtsSection({
   computerId,
   computerName,
   computerOffline,
+  localInUse,
   localSpeech = true,
   onUpdateSettings,
   savingSettings,
@@ -375,7 +386,10 @@ export function VoiceTtsSection({
   const t = useT();
   const { client } = useTeamHubRuntime();
 
-  const localEngineActive = localSpeech && settings.tts_engine !== "system";
+  // Viewing the Local tab while Cloud is in use neither marks a local model
+  // in use nor pre-warms one.
+  const localEngineActive =
+    localInUse && localSpeech && settings.tts_engine !== "system";
   const savedSpeed =
     settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed ?? 1;
   const savedVolume =
@@ -411,7 +425,7 @@ export function VoiceTtsSection({
   });
 
   const localVoices = useMemo(
-    () => library.selectedModel?.voices ?? [],
+    () => sortLocalTtsVoices(library.selectedModel?.voices ?? []),
     [library.selectedModel?.voices],
   );
   const activeLocalVoiceId = useMemo(() => {
@@ -610,108 +624,108 @@ export function VoiceTtsSection({
       </div>
 
       <SettingsCard>
-        {/* Row 2: Voice selector + inline Preview button */}
-        <div className="space-y-3 px-4 py-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">
-                {t(m.ttsVoiceLabel)}
-              </p>
-              {playback.status !== "idle" ? (
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {playback.status === "synthesizing"
-                    ? t(m.ttsPreviewLoading)
-                    : playback.device
-                      ? t(m.ttsPreviewPlayingDevice, {
-                          device: playback.device.toUpperCase(),
-                        })
-                      : t(m.ttsPreviewPlaying)}
-                </p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
-                <Select
-                  aria-label={t(m.ttsVoiceLabel)}
-                  className="w-full"
-                  disabled={savingSettings || localVoices.length === 0}
-                  onValueChange={(nextVoice) => {
-                    stopPreview();
-                    onUpdateSettings(
-                      {
-                        ...(!localEngineActive
-                          ? {
-                              tts_engine: "local",
-                              ...(library.selectedModel
-                                ? { tts_model_id: library.selectedModel.id }
-                                : {}),
-                            }
-                          : {}),
-                        tts_voice:
-                          nextVoice === MODEL_DEFAULT_VOICE ? null : nextVoice,
-                      },
-                      { forwardTtsConfigure: true },
-                    );
-                  }}
-                  placeholder={t(m.ttsVoiceUnavailable)}
-                  value={activeLocalVoiceId}
-                >
-                  {localVoices.length === 0 ? (
-                    <SelectItem value={MODEL_DEFAULT_VOICE}>
-                      {t(m.ttsVoiceModelDefault)}
-                    </SelectItem>
-                  ) : (
-                    localVoices.map((voice) => (
-                      <SelectItem key={voice.id} value={voice.id}>
-                        {formatTtsVoiceLabel(voice)}
-                      </SelectItem>
-                    ))
-                  )}
-                </Select>
+        <SettingRow
+          description={
+            playback.status !== "idle"
+              ? playback.status === "synthesizing"
+                ? t(m.ttsPreviewLoading)
+                : playback.device
+                  ? t(m.ttsPreviewPlayingDevice, {
+                      device: playback.device.toUpperCase(),
+                    })
+                  : t(m.ttsPreviewPlaying)
+              : undefined
+          }
+          footer={
+            previewError || showCloneReminder ? (
+              <div className="mt-3 space-y-3">
+                {previewError ? (
+                  <FormFeedback tone="danger">{previewError}</FormFeedback>
+                ) : null}
+
+                {showCloneReminder ? (
+                  <div
+                    className="flex items-start gap-2.5 rounded-xl border border-app-warning/40 bg-app-warning/10 px-3.5 py-2.5 text-xs text-foreground"
+                    role="note"
+                  >
+                    <Icon
+                      className="mt-0.5 shrink-0 text-app-warning"
+                      icon={Shield01Icon}
+                      size={15}
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium">
+                        {t(m.ttsCloneComplianceTitle)}
+                      </p>
+                      <p className="leading-relaxed text-muted-foreground">
+                        {t(m.ttsCloneComplianceBody)}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-              <Button
-                disabled={!canPreview && playback.status === "idle"}
-                onClick={() => void handleTogglePreview()}
-                size="compact"
-                title={previewDisabledTitle}
-                tone={playback.status === "idle" ? "secondary" : "primary"}
-              >
-                <Icon
-                  icon={playback.status === "idle" ? PlayIcon : StopIcon}
-                  size={13}
-                />
-                <span>
-                  {playback.status === "idle"
-                    ? t(m.ttsPreviewAction)
-                    : t(m.ttsPreviewStop)}
-                </span>
-              </Button>
-            </div>
-          </div>
-
-          {previewError ? (
-            <FormFeedback tone="danger">{previewError}</FormFeedback>
-          ) : null}
-
-          {showCloneReminder ? (
-            <div
-              className="flex items-start gap-2.5 rounded-xl border border-app-warning/40 bg-app-warning/10 px-3.5 py-2.5 text-xs text-foreground"
-              role="note"
+            ) : null
+          }
+          label={t(m.ttsVoiceLabel)}
+        >
+          <div className="min-w-0 sm:max-w-64">
+            <Select
+              align="right"
+              aria-label={t(m.ttsVoiceLabel)}
+              variant="pill"
+              disabled={savingSettings || localVoices.length === 0}
+              onValueChange={(nextVoice) => {
+                stopPreview();
+                onUpdateSettings(
+                  {
+                    ...(!localEngineActive
+                      ? {
+                          tts_engine: "local",
+                          ...(library.selectedModel
+                            ? { tts_model_id: library.selectedModel.id }
+                            : {}),
+                        }
+                      : {}),
+                    tts_voice:
+                      nextVoice === MODEL_DEFAULT_VOICE ? null : nextVoice,
+                  },
+                  { forwardTtsConfigure: true },
+                );
+              }}
+              placeholder={t(m.ttsVoiceUnavailable)}
+              value={activeLocalVoiceId}
             >
-              <Icon
-                className="mt-0.5 shrink-0 text-app-warning"
-                icon={Shield01Icon}
-                size={15}
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-medium">{t(m.ttsCloneComplianceTitle)}</p>
-                <p className="leading-relaxed text-muted-foreground">
-                  {t(m.ttsCloneComplianceBody)}
-                </p>
-              </div>
-            </div>
-          ) : null}
-        </div>
+              {localVoices.length === 0 ? (
+                <SelectItem value={MODEL_DEFAULT_VOICE}>
+                  {t(m.ttsVoiceModelDefault)}
+                </SelectItem>
+              ) : (
+                localVoices.map((voice) => (
+                  <SelectItem key={voice.id} value={voice.id}>
+                    {formatTtsVoiceLabel(voice)}
+                  </SelectItem>
+                ))
+              )}
+            </Select>
+          </div>
+          <Button
+            disabled={!canPreview && playback.status === "idle"}
+            onClick={() => void handleTogglePreview()}
+            size="compact"
+            title={previewDisabledTitle}
+            tone={playback.status === "idle" ? "subtle" : "primary"}
+          >
+            <Icon
+              icon={playback.status === "idle" ? PlayIcon : StopIcon}
+              size={13}
+            />
+            <span>
+              {playback.status === "idle"
+                ? t(m.ttsPreviewAction)
+                : t(m.ttsPreviewStop)}
+            </span>
+          </Button>
+        </SettingRow>
       </SettingsCard>
 
       <TtsModelDialogs

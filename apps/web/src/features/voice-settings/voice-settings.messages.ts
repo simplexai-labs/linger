@@ -7,13 +7,15 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   sourceLocal: "Local",
   liveVoiceHeading: "Live voice calls",
   meetingRecordingHeading: "Meeting recording",
-  listeningHeading: "Listening",
-  speakingHeading: "Speaking",
+  listeningHeading: "Speech to text",
+  speakingHeading: "Text to speech",
   keyStatusReady: "Ready",
   keyStatusServer: "Set by your server",
   keyStatusMissing: "Not set",
-  cloudKeyWhileLocalNotice:
-    "Voice mode is currently set to Local. Switch to Cloud to use {provider}.",
+  xaiDetailFromEnvironment:
+    "Real-time voice chat with agents. Set with XAI_API_KEY on the server.",
+  sonioxDetailFromEnvironment:
+    "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
   speechModelHeading: "Speech-to-text",
   tabLocal: "On this computer",
   voiceSettingsLink: "Voice settings",
@@ -48,12 +50,15 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "No supported GPU was detected on this computer; running on CPU automatically.",
 
   capabilityAccurate: "Accurate",
+  capabilityLegacy: "Legacy",
   capabilityMultilingual: "Multilingual",
   capabilityTiny: "Tiny",
   capabilityStandard: "Standard",
   capabilityHigherQuality: "{label} · Higher quality",
   capabilityBestQuality: "{label} · Best quality",
   modelSummary: "{count} languages · {size}",
+  modelSummaryNamed: "{languages} · {size}",
+  languagePair: "{first} and {second}",
   sizeKb: "{kb} KB",
   sizeMb: "{mb} MB",
   sizeGb: "{gb} GB",
@@ -143,14 +148,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   inputLabel: "Input",
   inputSystemDefault: "System default",
   inputGrantAccess: "Grant microphone access",
-  inputTest: "Test",
-  inputStopTest: "Stop test",
-  inputActiveSessionHint:
-    "Microphone is currently in use by an active recording or Voice Mode session.",
-  inputLevelLabel: "Microphone input level",
-  inputTestingHint:
-    "Speak to check your microphone input level (input level check only, not transcription).",
-  inputTestTimedOut: "Microphone test stopped automatically after 60 seconds.",
 
   quickSetupLocalSubtitle:
     "Free & private — runs speech recognition locally on your Computer with no API key.",

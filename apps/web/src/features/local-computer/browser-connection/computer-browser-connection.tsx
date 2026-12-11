@@ -8,7 +8,7 @@ import { useT } from "@/i18n/use-translation";
 
 import { ChromeBrandIcon } from "../computer-app-brand-icon";
 import { computersMessages } from "../computers.messages";
-import { ComputerRow, ProgressChip, RowMark, StatusDot } from "../computer-row";
+import { ComputerRow, RowMark, StatusDot } from "../computer-row";
 import { browserConnectionQueryOptions } from "./browser-connection-api";
 import {
   browserConnectionErrorMessage,
@@ -22,17 +22,15 @@ const BrowserConnectionDialog = lazy(() =>
   })),
 );
 
-/** One Local Computer's browser, as a summary chip or an Access row. */
+/** One Local Computer's browser: the System row that connects Chrome. */
 export function ComputerBrowserConnection({
   computerId,
   online,
   tenantId,
-  variant,
 }: {
   computerId: string;
   online: boolean;
   tenantId: string;
-  variant: "chip" | "row";
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -52,35 +50,6 @@ export function ComputerBrowserConnection({
       />
     </Suspense>
   ) : null;
-
-  if (variant === "chip") {
-    // A Personal Cloud Computer has no everyday Chrome to connect, so the chip
-    // waits for the first status response rather than appearing and then
-    // vanishing. After an error or while the dialog is open, keep rendering so
-    // a refetch cannot unmount the dialog and trigger a mount/refetch loop.
-    const hideChip =
-      state === "unsupported" ||
-      (online && status.isPending && !open && status.errorUpdateCount === 0);
-    if (hideChip && !dialog) return null;
-    return (
-      <>
-        {hideChip ? null : (
-          <ProgressChip
-            hint={
-              connected
-                ? t(computersMessages.agentsCanUseChrome)
-                : t(computersMessages.chromeOptional)
-            }
-            label={connected ? "Chrome" : t(computersMessages.connectChrome)}
-            leading={<ChromeBrandIcon active={online} size={14} />}
-            onClick={!online ? undefined : () => setOpen(true)}
-            state={connected ? "done" : "optional"}
-          />
-        )}
-        {dialog}
-      </>
-    );
-  }
 
   const hideRow = state === "unsupported";
   if (hideRow && !dialog) return null;
@@ -104,7 +73,7 @@ export function ComputerBrowserConnection({
               <Button
                 onClick={() => setOpen(true)}
                 size="compact"
-                tone={connected ? "ghost" : "secondary"}
+                tone={connected ? "ghost" : "subtle"}
               >
                 {connected
                   ? t(computersMessages.manage)
@@ -114,8 +83,8 @@ export function ComputerBrowserConnection({
           }
           dimmed={!online}
           mark={
-            <RowMark tone="card">
-              <ChromeBrandIcon active={online} size={16} />
+            <RowMark>
+              <ChromeBrandIcon active={online} size={20} />
             </RowMark>
           }
           subtitle={explanation}

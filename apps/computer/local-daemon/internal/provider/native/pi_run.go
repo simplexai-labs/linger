@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/runtimehistory"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
 
@@ -60,11 +61,18 @@ type piTurn struct {
 	mu            sync.Mutex
 	settled       chan struct{}
 	settledClosed bool
+	promptWait    *piPromptWait
 	piTurnState
+}
+
+type piExecution struct {
+	name         string
+	lastProgress time.Time
 }
 
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
+	loopEnded                bool
 	active                   bool
 	stopping                 bool
 	running                  bool
@@ -80,6 +88,10 @@ type piTurnState struct {
 	output                   string
 	textID                   string
 	filter                   piMarkupFilter
+	anonymousComposition     int
+	messageGen               int
+	compositions             []piComposition
+	openExecutions           map[string]piExecution
 	thinkingOpen             bool
 	sawThinkingDelta         bool
 	thinkingClosed           bool
@@ -90,6 +102,9 @@ type piTurnState struct {
 	sawTurnStart             bool
 	deferredToolsLoaded      bool
 	pendingKVCache           *piKVCacheMeta
+	transcriptOffset         int64
+	turnLinked               bool
+	deniedCallIDs            map[string]bool
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -102,7 +117,67 @@ func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, 
 		requests: newModelRequestClock(GranularityDelta),
 	}
 	t.usage, t.lastUsage = map[string]TokenCount{}, map[string]TokenCount{}
+	t.deniedCallIDs = map[string]bool{}
 	return t
+}
+
+func (t *piTurn) snapshotTranscriptOffset() {
+	if t.proc == nil || t.proc.sessionDir == "" || t.proc.sessionID == "" {
+		return
+	}
+	offset := runtimehistory.PiTranscriptOffset(t.proc.sessionDir, t.proc.sessionID)
+	t.mu.Lock()
+	t.transcriptOffset = offset
+	t.turnLinked = false
+	t.mu.Unlock()
+}
+
+func (t *piTurn) recordTurnLink(force bool) {
+	if t.proc == nil || t.proc.sessionDir == "" || t.proc.sessionID == "" || t.id == "" {
+		return
+	}
+	t.mu.Lock()
+	if !force && t.turnLinked {
+		t.mu.Unlock()
+		return
+	}
+	offset := t.transcriptOffset
+	t.mu.Unlock()
+	if recorded, err := runtimehistory.RecordPiTurn(t.proc.sessionDir, t.proc.sessionID, t.id, offset); err == nil && recorded {
+		t.mu.Lock()
+		t.turnLinked = true
+		t.mu.Unlock()
+	}
+}
+
+func (t *piTurn) recordDeniedCall(toolCallID, toolName string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if toolCallID == "" {
+		for id, execution := range t.openExecutions {
+			if execution.name == toolName {
+				if toolCallID != "" {
+					return
+				}
+				toolCallID = id
+			}
+		}
+	}
+	if toolCallID != "" {
+		if t.deniedCallIDs == nil {
+			t.deniedCallIDs = map[string]bool{}
+		}
+		t.deniedCallIDs[toolCallID] = true
+	}
+}
+
+func (t *piTurn) finishExecution(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.openExecutions, id)
+	denied := t.deniedCallIDs[id]
+	delete(t.deniedCallIDs, id)
+	return denied
 }
 
 func (t *piTurn) run() *Run {
@@ -164,6 +239,7 @@ func (t *piTurn) markSettled(aborted bool) {
 // resetForContinuation prepares the turn to wait for a follow-up prompt pass
 // on the same bound Pi process.
 func (t *piTurn) resetForContinuation() {
+	t.abandonCompositions("canceled")
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.settled = make(chan struct{})
@@ -180,13 +256,15 @@ func (t *piTurn) resetForContinuation() {
 	t.failure = ""
 	t.failureCode = ""
 	t.diagnostics = RuntimeFailureDiagnostics{}
+	t.deniedCallIDs = map[string]bool{}
+	clear(t.openExecutions)
 }
 
 // live: the turn runs and is not stopping. The caller may hold proc.mu.
 func (t *piTurn) live() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.active && !t.stopping
+	return t.active && !t.stopping && t.runCtx.Err() == nil
 }
 
 // admitted reports whether steering may still write into this turn.
@@ -243,6 +321,10 @@ func (t *piTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, err
 		return SteerAck{}, uncertain(fmt.Sprintf("Pi did not queue steer input (disposition %q)", data.Disposition))
 	}
 	settledCh := t.settledCh()
+	notApplied := func() error {
+		return &SteerError{Effect: "definitely_not_applied", Reason: "no_active_turn", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: t.id,
+			Message: "Pi ended the turn before applying the steered input"}
+	}
 	select {
 	case <-steering.consumed:
 		return SteerAck{TurnID: t.id}, nil
@@ -252,11 +334,30 @@ func (t *piTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, err
 			return SteerAck{TurnID: t.id}, nil
 		default:
 		}
-		return SteerAck{}, &SteerError{Effect: "definitely_not_applied", Reason: "no_active_turn", ExpectedTurnID: request.ExpectedTurnID, ActualTurnID: t.id,
-			Message: "Pi ended the turn before applying the steered input"}
+		return SteerAck{}, notApplied()
 	case <-t.proc.closed:
+		select {
+		case <-steering.consumed:
+			return SteerAck{TurnID: t.id}, nil
+		default:
+		}
+		select {
+		case <-settledCh:
+			return SteerAck{}, notApplied()
+		default:
+		}
 		return SteerAck{}, uncertain("Pi exited before showing the steered input")
 	case <-ctx.Done():
+		select {
+		case <-steering.consumed:
+			return SteerAck{TurnID: t.id}, nil
+		default:
+		}
+		select {
+		case <-settledCh:
+			return SteerAck{}, notApplied()
+		default:
+		}
 		return SteerAck{}, uncertain("the steer confirmation was abandoned")
 	}
 }
@@ -278,7 +379,7 @@ func (t *piTurn) observeProviderRequest(payload string) {
 		return
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	active := t.active && !t.stopping
 	if meta.RequestMaxTokens > 0 {
 		t.requestMaxTokens = meta.RequestMaxTokens
 	} else {
@@ -289,6 +390,10 @@ func (t *piTurn) observeProviderRequest(payload string) {
 	}
 	if meta.ContextWindow > 0 {
 		t.contextWindow = meta.ContextWindow
+	}
+	t.mu.Unlock()
+	if active {
+		t.emit(Event{Kind: EventAwaitingModel, ObservedAt: time.Now()})
 	}
 }
 
@@ -303,7 +408,7 @@ func (t *piTurn) observeCompactionFailure(payload string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.aborted || (!t.active && t.sawAssistant && t.failure == "") {
+	if t.aborted || ((!t.active || t.loopEnded) && t.sawAssistant && t.failure == "") {
 		return
 	}
 	if t.lengthTruncated && t.failureCode != "context_too_long" && meta.Status != "unexecutable" {

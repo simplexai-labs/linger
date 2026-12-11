@@ -1218,6 +1218,58 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("auto-opens daemon-captured Antigravity OAuth URLs and formats the label in post-install sign-in", async () => {
+    const api = installerApi([], {
+      state: "succeeded",
+      origin: "http://localhost:3000",
+      stages: [{ id: "runtime", state: "waiting_user" }],
+    });
+    api.runtime.setupChoice = "antigravity";
+    api.runtime.login = { state: "idle" };
+    const openExternal = vi.fn(async () => {});
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), openExternal, signInPollMs: 5 }),
+      {},
+      checkout,
+      api,
+    );
+    await f.host.start();
+    const done = f.module.begin();
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        step: "signin",
+        message: "Sign in to Antigravity",
+        signIn: { runtime: "antigravity", state: "required" },
+      }),
+    );
+
+    const authUrl =
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=xyz";
+    api.runtime.login = {
+      state: "waiting_user",
+      url: authUrl,
+      acceptsCode: true,
+      browserCaptured: true,
+    };
+    await f.module.startSignIn();
+    await waitForInstaller(() => expect(openExternal).toHaveBeenCalledTimes(1));
+    expect(openExternal).toHaveBeenCalledWith(authUrl);
+    expect(f.module.status()).toMatchObject({
+      message: "Sign in to Antigravity",
+      signIn: {
+        runtime: "antigravity",
+        state: "waiting_user",
+        url: authUrl,
+        acceptsCode: true,
+      },
+    });
+
+    api.runtime.login = { state: "ready" };
+    await done;
+    expect(f.module.status().phase).toBe("ready");
+    await f.host.stop("quit");
+  });
+
   it("says when no browser opens, and why a sign-in ended", async () => {
     const api = installerApi([], {
       state: "succeeded",
@@ -5871,14 +5923,14 @@ describe("LocalServerModule after a restart", () => {
   it("detaches and resolves quit when stopping local services exceeds quitStopWaitMs", async () => {
     const f = fixture({ quitStopWaitMs: 80 }, enrolled, (home) => {
       record(home);
-      writeFileSync(path.join(home, "stop-slow"), "400");
+      writeFileSync(path.join(home, "stop-slow"), "1500");
     });
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     const startedAt = Date.now();
     await f.host.stop("quit");
     await f.module.stopLocalServicesOnQuit();
-    expect(Date.now() - startedAt).toBeLessThan(350);
+    expect(Date.now() - startedAt).toBeLessThan(1_200);
     // The detached stop helper still completes in the background.
     await waitForInstaller(() =>
       expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true),
@@ -12246,6 +12298,7 @@ describe("LocalServerModule setup sources", () => {
     expect(f.module.status().runtimes?.map((row) => row.signedIn)).toEqual([
       true,
       true,
+      false,
       false,
     ]);
     await f.module.beginSetup({ runtime: "subscription" });

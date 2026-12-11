@@ -89,6 +89,11 @@ take precedence.
   TeamHub claims the chat first. Do not add a second
   scheduler, execution store, or Runtime executor beside it, and do not
   restore TeamHub Run admission.
+- The executor assembles the latest response in memory with a limit of one million
+  Unicode code points per retained message. Above 4 MiB of UTF-16 IDs and text it evicts the
+  least recently active messages. A delta for an evicted ID starts fresh.
+  Each presentation offer that receives a detail-free runtime conflict rechecks
+  Run revocation before isolating a conflicting event.
 - A Room Agent speaks only through TeamHub message writes, which the Computer
   classifies as `message` activities (`reply-delivery.ts`). Before a Room Run
   ends, the `room-reply-guard` feature (`onRunBeforeStop`) checks TeamHub's
@@ -194,6 +199,17 @@ take precedence.
   `byok_endpoint` service feature. A BYOK input carrying `concurrency` goes only
   to Computer 0.77.0 or later (`FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION`), whose
   welcome also names the `byok_concurrency` service feature.
+- One-click managed Runtime setup (`execute` `runtime_setup` in
+  `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) and
+  `execute` `model_source` with `runtime: "antigravity"` go only to
+  Computer 0.79.0 or later (`FIRST_RUNTIME_SETUP_COMPUTER_VERSION`), because an
+  older Computer rejects unknown command kinds or runtime values and closes the
+  connection. `submit_code` OAuth codes stay inside the transient request and
+  envelope and are never logged, stored, or echoed back. `runner.welcome` also
+  advertises `runtime_available_version` and `antigravity_model_source` so
+  Daemons can publish `available_version` on `RuntimeDiagnostic` rows and
+  `status.runtime: "antigravity"` on `ModelSourceStatus` after welcome without
+  breaking older Agent Services.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects
@@ -335,6 +351,11 @@ take precedence.
   seven-value set so older Agent Services accept it, and publishes the full
   model-advertised efforts in `runner.runtime_diagnostics` once welcome names
   `dynamic_reasoning_efforts`.
+- `runtime_available_version` in `runner.welcome`'s `service_features` is
+  advertised to every Computer (a Daemon ignores an unknown feature); a Daemon
+  that sees it includes optional `available_version` on `ready` runtime entries
+  in `runner.runtime_diagnostics` when the locked harness release is newer than
+  the active binary, and omits it when talking to an older Agent Service.
 - `antigravity_usage_provider` and `pi_usage_provider` in `runner.welcome`'s
   `service_features` are advertised to every Computer (a Daemon ignores an
   unknown feature); a Daemon that sees them reports `provider: "antigravity"`
@@ -426,7 +447,13 @@ take precedence.
   plain `"queued"` if activation aborts, goes offline, or recycles before
   claiming, while dropping stale `next_queued_run` previews on overlapping wakes),
   and `RunLoop` reuses that status session and serializes pre-start status
-  before transitioning to `working`.
+  before transitioning to `working`. With `prestart_runtime_stages`, a queued
+  model retry or context compaction opens a recovery activity on that session.
+  At native handoff the Run closes a startup retry and carries an open
+  compaction into its native activity so the same row receives its outcome.
+  A startup that ends before handoff settles the activity with the Run.
+  Startup activity conflicts recheck revocation while the provider waits. The
+  status publisher orders this handoff while the provider stream continues.
   `ActivatedContextRuntime.prepareNextRun()` re-checks `instructionTier` across
   `meta`, `alter_ego`, and `document` Contexts and recycles the Runtime if the
   active tier shifts.

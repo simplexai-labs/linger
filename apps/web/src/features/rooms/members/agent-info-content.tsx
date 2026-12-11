@@ -9,14 +9,13 @@ import {
   type ReactNode,
 } from "react";
 
-import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/ui/icon";
 import {
   inlineNameButtonClassName,
   inlineNameInputClassName,
 } from "@/components/ui/inline-name";
 import { AgentConnectors } from "@/features/apps/agent-connectors";
 import type { Message } from "@/i18n/messages";
+import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
 import { isImeComposition } from "@/lib/ime";
 import type {
@@ -225,8 +224,9 @@ function AgentInfoIdentity({
   onEdit?: () => void;
 }) {
   const t = useT();
+  const displayName = actorDisplayName(actor, t);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(actor.display_name);
+  const [draft, setDraft] = useState(displayName);
   const [focusAfterError, setFocusAfterError] = useState(false);
   const saving = useRef(false);
   const editNameButton = useRef<HTMLButtonElement>(null);
@@ -248,8 +248,8 @@ function AgentInfoIdentity({
   async function saveName() {
     if (saving.current) return;
     const name = draft.trim();
-    if (!name || name === actor.display_name) {
-      setDraft(actor.display_name);
+    if (!name || name === displayName || name === actor.display_name) {
+      setDraft(displayName);
       setEditing(false);
       return;
     }
@@ -311,7 +311,7 @@ function AgentInfoIdentity({
             }
             if (event.key === "Escape") {
               restoreFocus.current = true;
-              setDraft(actor.display_name);
+              setDraft(displayName);
               setEditing(false);
             }
           }}
@@ -322,31 +322,26 @@ function AgentInfoIdentity({
           <button
             ref={editNameButton}
             aria-label={t(agentInfoMessages.editName, {
-              name: actor.display_name,
+              name: displayName,
             })}
             className={inlineNameButtonClassName}
             disabled={nameBusy}
-            title={actor.display_name}
+            title={displayName}
             onClick={() => {
-              setDraft(actor.display_name);
+              setDraft(displayName);
               setEditing(true);
             }}
             type="button"
           >
-            <span className="min-w-0 truncate">{actor.display_name}</span>
-            <Icon
-              className="inline-name-pencil shrink-0"
-              icon={PencilEdit02Icon}
-              size={13}
-            />
+            {displayName}
           </button>
         </h2>
       ) : (
         <h2
           className="mt-2.5 max-w-full truncate px-2 text-[15px] font-semibold leading-5 text-foreground"
-          title={actor.display_name}
+          title={displayName}
         >
-          {actor.display_name}
+          {displayName}
         </h2>
       )}
       {editing && nameError ? (

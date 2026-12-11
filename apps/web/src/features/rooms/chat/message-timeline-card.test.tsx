@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -17,8 +17,11 @@ import type {
   TeamHubRuntimePresentationEventRecord,
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
-import { translate } from "@/i18n/language";
+import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
+import { agentOpeningMessages as opening } from "../cards/agent-opening.messages";
+import { RuntimeActivityPath } from "../runtime-status/runtime-activity-path-view";
 import { tenantAgentsQueryKey } from "../room-queries";
 import {
   AgentStreamingStatusDock,
@@ -45,7 +48,118 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 describe("Room Message timeline cards", () => {
   afterEach(() => {
     vi.useRealTimers();
+    resetLanguageForTest();
   });
+
+  it.each([
+    {
+      greeting: opening.anotherMeGreeting.source.replace("{name}", "Alice"),
+      shown: zhCN.agentOpening.anotherMeGreeting.replace("{name}", "Alice"),
+    },
+    {
+      greeting: opening.anotherMeGreetingUnnamed.source,
+      shown: zhCN.agentOpening.anotherMeGreetingUnnamed,
+    },
+  ])(
+    "localizes the opening next to an Another Me setup card",
+    async ({ greeting, shown }) => {
+      const base = ordinaryAgentMessage();
+      const message: TeamHubMessage = {
+        ...base,
+        id: "greeting",
+        raw_message: greeting,
+        segments: [{ type: "text", content: greeting }],
+      };
+      const cardMessage = roomCreationCardMessage();
+      const card: TeamHubMessage = {
+        ...cardMessage,
+        card: {
+          ...cardMessage.card!,
+          kind: "profile_setup_apps",
+          status: "answered",
+        },
+      };
+      const later = {
+        ...message,
+        id: "later",
+        created_at: "2099-01-01T00:00:00Z",
+      };
+      const human = {
+        ...later,
+        id: "human",
+        author: ordinaryHumanMessage().author,
+      };
+      renderTimeline([message, card, later, human], {
+        directPeerId: base.author.id,
+      });
+      expect(screen.getAllByText(greeting)).toHaveLength(3);
+      await act(() => setLanguage("zh-CN"));
+      expect(screen.getByText(shown)).toBeVisible();
+      expect(screen.getAllByText(greeting)).toHaveLength(2);
+      await act(() => setLanguage("en"));
+      expect(screen.getAllByText(greeting)).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    {
+      greeting: opening.blankGreeting.source.replace("{name}", "Alice"),
+      shown: zhCN.agentOpening.blankGreeting.replace("{name}", "Alice"),
+    },
+    {
+      greeting: opening.blankGreetingUnnamed.source,
+      shown: zhCN.agentOpening.blankGreetingUnnamed,
+    },
+  ])(
+    "localizes a blank Agent's opening next to its question card",
+    async ({ greeting, shown }) => {
+      const message: TeamHubMessage = {
+        ...ordinaryAgentMessage(),
+        id: "greeting",
+        raw_message: greeting,
+        segments: [{ type: "text", content: greeting }],
+      };
+      const cardMessage = roomCreationCardMessage();
+      const card: TeamHubMessage = {
+        ...cardMessage,
+        card: {
+          ...cardMessage.card!,
+          kind: "question",
+          status: "answered",
+          title: opening.title.source,
+          question: {
+            questions: [
+              {
+                id: "q1",
+                input: "radio",
+                prompt: opening.question.source,
+                options: [
+                  {
+                    id: "opening_review_code",
+                    label: opening.opening_review_code.source,
+                  },
+                  {
+                    id: "opening_research_topic",
+                    label: opening.opening_research_topic.source,
+                  },
+                  {
+                    id: "opening_draft_writing",
+                    label: opening.opening_draft_writing.source,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      renderTimeline([message, card], { directPeerId: message.author.id });
+      expect(screen.getByText(greeting)).toBeVisible();
+      await act(() => setLanguage("zh-CN"));
+      expect(screen.getByText(shown)).toBeVisible();
+      await act(() => setLanguage("en"));
+      expect(screen.getByText(greeting)).toBeVisible();
+    },
+  );
 
   it("keeps a bubble for a Human's text and for an Agent's reply", () => {
     const agent = ordinaryAgentMessage();
@@ -134,7 +248,12 @@ describe("Room Message timeline cards", () => {
       }),
     ).toBeVisible();
     expect(ownRow.querySelector(".room-message-author")).toBeNull();
-    expect(container.querySelectorAll("article time")).toHaveLength(0);
+    expect(
+      container.querySelectorAll("article .room-message-header time"),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll("article time.message-row-sent-at"),
+    ).toHaveLength(4);
     expect(screen.getAllByRole("button", { name: "Codex" })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Helpful" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Not helpful" })).toBeNull();
@@ -1388,7 +1507,7 @@ describe("Room Message timeline cards", () => {
       "Fetch the fares",
     ],
     ["search", { pattern: "activity" }, "Searching"],
-    ["tool", { server: "computer", arguments: {} }, "Using tools"],
+    ["tool", { server: "computer", arguments: {} }, "Running step"],
   ] as const)(
     "names the %s action in the streaming dock",
     (kind, input, text) => {
@@ -1461,6 +1580,176 @@ describe("Room Message timeline cards", () => {
     expect(
       screen.queryByRole("dialog", { name: "Agents working" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      { status_actions: [{ id: "git_check_changes" }] },
+      "Checking changes",
+    ],
+    [
+      "zh-CN",
+      { status_actions: [{ id: "git_check_changes" }] },
+      zhCN.runtimeStatus.git_check_changes,
+    ],
+    ["en", { status_steps: ["Checking changes"] }, "Checking changes"],
+    [
+      "zh-CN",
+      { status_steps: ["Checking changes"] },
+      zhCN.runtimeStatus.git_check_changes,
+    ],
+  ] as const)(
+    "shares the active step between the Dock and Activity in %s",
+    async (language, input, label) => {
+      await setLanguage(language);
+      const records = [
+        runtimeActivityStartedRecord(
+          "1",
+          "git",
+          "command",
+          "exec_command",
+          "segment-1",
+          inputBlock(input),
+        ),
+      ];
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+          <RuntimeActivityPath embedded records={records} />
+        </MemoryRouter>,
+      );
+      expect(
+        within(screen.getByTestId("agent-streaming-status-dock")).getByText(
+          label,
+        ),
+      ).toBeVisible();
+      expect(within(screen.getByRole("list")).getByText(label)).toBeVisible();
+    },
+  );
+
+  it.each([
+    ["thinking to tool", "Thinking", "Reading notes.md"],
+    ["tool to thinking", "Reading notes.md", "Thinking"],
+    ["tool to tool", "Reading notes.md", "Searching"],
+  ] as const)(
+    "keeps the same stationary icon slot through a %s roll",
+    (direction, from, to) => {
+      vi.useFakeTimers();
+      const thinking = runtimeStatusRecord("1", "thinking");
+      const tool = runtimeActivityStartedRecord(
+        "2",
+        "reader",
+        "read",
+        "Read",
+        "segment-1",
+        inputBlock({ file_path: "notes.md" }),
+      );
+      const finalEvent =
+        direction === "tool to thinking"
+          ? runtimeStatusRecord("3", "thinking")
+          : runtimeActivityStartedRecord("3", "searcher", "search", "Search");
+      const before = direction === "thinking to tool" ? [thinking] : [tool];
+      const after =
+        direction === "thinking to tool"
+          ? [thinking, tool]
+          : [tool, finalEvent];
+      const view = (records: TeamHubRuntimePresentationEventRecord[]) => (
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+        </MemoryRouter>
+      );
+      const { rerender } = render(view(before));
+      expect(screen.getByText(from)).toBeVisible();
+      const stack = screen
+        .getByText(from)
+        .closest(".town-status-roll-in")?.parentElement;
+      const iconSlot = stack?.previousElementSibling;
+      expect(stack).toHaveClass("grid-cols-1");
+      expect(stack?.parentElement).toHaveClass("gap-[7px]");
+      expect(iconSlot).toHaveClass(
+        "size-[15px]",
+        "shrink-0",
+        "text-app-activity-muted",
+      );
+      expect(iconSlot).toHaveAttribute("aria-hidden", "true");
+      const expectStationaryIcon = () => {
+        expect(stack?.previousElementSibling).toBe(iconSlot);
+        expect(stack?.parentElement?.children).toHaveLength(2);
+        expect(stack?.querySelectorAll("svg")).toHaveLength(0);
+        expect(iconSlot?.querySelectorAll("svg")).toHaveLength(1);
+        expect(iconSlot?.querySelector("svg")).toHaveAttribute("width", "14");
+      };
+      expectStationaryIcon();
+      const fromGlyph = iconSlot?.querySelector("svg")?.innerHTML;
+      rerender(view(after));
+      expectStationaryIcon();
+      act(() => {
+        vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.minShowMs);
+      });
+
+      const incoming = screen.getByText(to).closest(".town-status-roll-in");
+      const outgoing = screen.getByText(from).closest(".town-status-roll-out");
+      expect(incoming).toHaveClass("col-start-1", "row-start-1");
+      expect(outgoing).toHaveClass("col-start-1", "row-start-1");
+      expect(incoming?.parentElement).toBe(stack);
+      expect(outgoing?.parentElement).toBe(stack);
+      expectStationaryIcon();
+      expect(iconSlot?.querySelector("svg")?.innerHTML).not.toBe(fromGlyph);
+
+      act(() => {
+        vi.advanceTimersByTime(
+          AGENT_STATUS_LINE_TIMING.rollMs + AGENT_STATUS_LINE_TIMING.tickMs,
+        );
+      });
+      expect(screen.queryByText(from)).toBeNull();
+      expect(
+        screen.getByText(to).closest(".town-status-roll-in")?.parentElement,
+      ).toBe(stack);
+      expectStationaryIcon();
+    },
+  );
+
+  it.each([
+    ["Thinking", { status: "thinking" }],
+    [
+      "Loading local model…",
+      { status: "queued", stage: "loading_local_model" },
+    ],
+    ["Waiting for background task", { status: "waiting_background" }],
+  ] as const)("uses the Activity Sidebar glyph for %s", (label, status) => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      {
+        event: { type: "status.changed", ...status },
+        event_ordinal: "1",
+        segment_id: "segment-1",
+      },
+    ];
+    render(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus({ visibility_kind: "starting" })]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath embedded records={records} />
+      </MemoryRouter>,
+    );
+    const dock = within(screen.getByTestId("agent-streaming-status-dock"));
+    const text = dock.getByText(label);
+    const stack = text.closest(".grid-cols-1");
+    const glyph = stack?.previousElementSibling?.querySelector("svg");
+    const sidebarGlyph = screen.getByRole("listitem").querySelector("svg");
+    expect(text).toHaveClass("town-status-shimmer");
+    expect(stack?.querySelectorAll("svg")).toHaveLength(0);
+    expect(glyph).toBeInTheDocument();
+    expect(sidebarGlyph).toBeInTheDocument();
+    expect(glyph?.innerHTML).toBe(sidebarGlyph?.innerHTML);
   });
 
   describe("server Run state", () => {
@@ -1690,10 +1979,503 @@ describe("Room Message timeline cards", () => {
       rerender(view(true));
       passLineHolds();
       expect(shownStatus()).toBe(
-        hasReplayedActivity ? "Codex: Using tools" : "Codex: Working",
+        hasReplayedActivity ? "Codex: Running step" : "Codex: Working",
       );
     },
   );
+
+  it.each([
+    ["phase-call", "tool", "compose_command", "Preparing command"],
+    ["startup-retry", "recovery", "model_retry", "Retrying model request…"],
+    ["compaction", "recovery", "context_compaction", "Compacting context"],
+    ["permission", "review", "permission_review", "Reviewing permission"],
+    ["response", "response", "awaiting_model", "Waiting for model"],
+  ] as const)(
+    "labels %s in the Dock with stripped content",
+    (id, kind, title, label) => {
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{
+              "run-status-1": [
+                runtimeStatusRecord("1", "working"),
+                runtimeActivityStartedRecord("2", id, kind, title),
+              ],
+            }}
+          />
+        </MemoryRouter>,
+      );
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+    },
+  );
+
+  it.each(["separate", "batched"] as const)(
+    "commits short tools, model waits, typing and stop reviews together with %s finishes",
+    (arrival) => {
+      vi.useFakeTimers();
+      const captured: { dock: string | null; sidebar: string | null }[] = [];
+      function Surfaces({
+        records,
+      }: {
+        records: TeamHubRuntimePresentationEventRecord[];
+      }) {
+        useLayoutEffect(() => {
+          const log = screen.getByRole("list", { name: "Activity log" });
+          captured.push({
+            dock: shownStatus(),
+            sidebar:
+              log.lastElementChild?.querySelector(
+                ".activity-morph-stack > :last-child",
+              )?.textContent ?? null,
+          });
+        }, [records]);
+        return (
+          <>
+            <AgentStreamingStatusDock
+              runStatuses={[runStatus()]}
+              runtimePresentationEventsByRunStatusId={{
+                "run-status-1": records,
+              }}
+            />
+            <RuntimeActivityPath
+              embedded
+              emptyLiveStatus="Working"
+              records={records}
+            />
+          </>
+        );
+      }
+      let ordinal = 0;
+      let records: TeamHubRuntimePresentationEventRecord[] = [];
+      const element = () => (
+        <MemoryRouter>
+          <Surfaces records={records} />
+        </MemoryRouter>
+      );
+      const view = render(element());
+      function publish(label: string) {
+        view.rerender(element());
+        expect(captured.at(-1)).toEqual({
+          dock: `Codex: ${label}`,
+          sidebar: label,
+        });
+      }
+      const phases = [
+        ["phase-compose", "tool", "compose_tool", "Preparing tool", 691],
+        ["ui", "tool", "mcp__computer__ui_exec", "Ui exec", 119],
+        ["wait", "response", "awaiting_model", "Waiting for model", 1413],
+        ["type", "response", "responding", "Typing", 863],
+        ["review", "review", "stop_review", "Checking completion", 4],
+        ["next", "response", "awaiting_model", "Waiting for model", 1809],
+      ] as const;
+      for (const [id, kind, title, label, duration] of phases) {
+        records = [
+          ...records,
+          runtimeActivityStartedRecord(String(++ordinal), id, kind, title),
+        ];
+        publish(label);
+        act(() => {
+          vi.advanceTimersByTime(duration);
+        });
+        records = [
+          ...records,
+          runtimeActivityFinishedRecord(
+            String(++ordinal),
+            id,
+            id === "review" ? "declined" : "succeeded",
+          ),
+        ];
+        if (arrival === "separate") {
+          publish(kind === "tool" ? label : "Working");
+          act(() => {
+            vi.advanceTimersByTime(15);
+          });
+        }
+      }
+    },
+  );
+
+  it.each(["awaiting_model", "responding"] as const)(
+    "uses the same notice glyph for the %s phase",
+    (title) => {
+      const records = [
+        runtimeActivityStartedRecord("1", "phase", "response", title),
+      ];
+      render(
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus()]}
+            runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+          />
+          <RuntimeActivityPath embedded records={records} />
+        </MemoryRouter>,
+      );
+      const stack = screen
+        .getByTestId("agent-streaming-status-dock")
+        .querySelector(".town-status-shimmer")
+        ?.closest(".grid-cols-1");
+      const glyph = stack?.previousElementSibling?.querySelector("svg");
+      expect(glyph).toBeInTheDocument();
+      expect(glyph?.innerHTML).toBe(
+        screen.getByRole("listitem").querySelector("svg")?.innerHTML,
+      );
+    },
+  );
+
+  it("prefers a live input wait over typing and lets a new tool displace a queue notice", () => {
+    const records = [
+      runtimeActivityStartedRecord("1", "typing", "response", "responding"),
+    ];
+    const element = () => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [...records],
+          }}
+        />
+        <RuntimeActivityPath
+          embedded
+          emptyLiveStatus="Working"
+          records={[...records]}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(element());
+    function checkFrontier(label: string) {
+      const log = screen.getByRole("list", { name: "Activity log" });
+      expect(
+        log.lastElementChild?.querySelector(
+          ".activity-morph-stack > :last-child",
+        )?.textContent,
+      ).toBe(label);
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+    }
+    checkFrontier("Typing");
+    records.push(
+      runtimeActivityStartedRecord("2", "input", "interaction", "input"),
+    );
+    rerender(element());
+    checkFrontier("Waiting for your input");
+    records.push(runtimeActivityFinishedRecord("3", "input", "succeeded"));
+    rerender(element());
+    checkFrontier("Typing");
+    records.push(runtimeStatusRecord("4", "queued"));
+    rerender(element());
+    checkFrontier("Starting");
+    records.push(
+      runtimeActivityFinishedRecord("5", "typing", "succeeded"),
+      runtimeActivityStartedRecord(
+        "6",
+        "call",
+        "tool",
+        "mcp__computer__ui_exec",
+      ),
+    );
+    rerender(element());
+    checkFrontier("Ui exec");
+  });
+
+  it("keeps the last meaningful thinking title when the provider repeats an untitled thinking status", () => {
+    const records = [
+      runtimeStatusRecord("1", "thinking", "Inspecting the route"),
+      runtimeStatusRecord("2", "thinking"),
+    ];
+    render(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath embedded records={records} />
+      </MemoryRouter>,
+    );
+    expect(shownStatus()).toBe("Codex: Inspecting the route");
+    expect(
+      within(screen.getByRole("list")).getByText("Inspecting the route"),
+    ).toBeVisible();
+  });
+
+  it("skips a completed intermediate file edit on the way to the running command", () => {
+    vi.useFakeTimers();
+    const records = [
+      runtimeActivityStartedRecord(
+        "1",
+        "file",
+        "file_change",
+        "write",
+        "segment-1",
+        inputBlock({
+          status_actions: [{ id: "write_files", target: "index.html" }],
+        }),
+      ),
+    ];
+    const view = (page: TeamHubRuntimePresentationEventRecord[]) => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": page }}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view(records));
+    expect(shownStatus()).toBe("Codex: Writing index.html");
+    act(() => {
+      vi.advanceTimersByTime(5);
+    });
+    rerender(
+      view([
+        ...records,
+        runtimeActivityFinishedRecord("2", "file", "succeeded"),
+        runtimeActivityStartedRecord(
+          "3",
+          "script",
+          "command",
+          "bash",
+          "segment-1",
+          inputBlock({ status_steps: ["Running a script"] }),
+        ),
+        runtimeActivityFinishedRecord("4", "script", "succeeded"),
+        runtimeActivityStartedRecord(
+          "5",
+          "teamhub",
+          "tool",
+          "bash",
+          "segment-1",
+          inputBlock({ status_steps: ["Using TeamHub"] }),
+        ),
+      ]),
+    );
+    expect(shownStatus()).toBe("Codex: Using TeamHub");
+  });
+
+  it("keeps the Dock and Sidebar aligned through a multi-turn Pi tool sequence", () => {
+    vi.useFakeTimers();
+    let records = [
+      runtimeActivityStartedRecord("1", "wait-1", "response", "awaiting_model"),
+    ];
+    const view = () => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{ "run-status-1": records }}
+        />
+        <RuntimeActivityPath
+          embedded
+          emptyLiveStatus="Working"
+          records={records}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view());
+    const log = screen.getByRole("list", { name: "Activity log" });
+    function check(label: string) {
+      expect(shownStatus()).toBe(`Codex: ${label}`);
+      expect(
+        log.lastElementChild?.querySelector(
+          ".activity-morph-stack > :last-child",
+        )?.textContent,
+      ).toBe(label);
+    }
+    function update(
+      ms: number,
+      label: string,
+      ...events: TeamHubRuntimePresentationEventRecord[]
+    ) {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+      records = [...records, ...events];
+      rerender(view());
+      check(label);
+    }
+    const min = AGENT_STATUS_LINE_TIMING.minShowMs;
+    check("Waiting for model");
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("2", "wait-1", "succeeded"),
+    );
+    update(
+      420,
+      "Preparing file edit",
+      runtimeActivityStartedRecord(
+        "3",
+        "phase-edit",
+        "tool",
+        "compose_file_change",
+      ),
+    );
+    update(
+      15,
+      "Preparing file edit",
+      runtimeActivityFinishedRecord("4", "phase-edit", "succeeded"),
+    );
+    update(
+      37,
+      "Writing index.html",
+      runtimeActivityStartedRecord(
+        "5",
+        "write",
+        "file_change",
+        "write",
+        "segment-1",
+        inputBlock({
+          status_actions: [{ id: "write_files", target: "index.html" }],
+        }),
+      ),
+    );
+    update(
+      min,
+      "Waiting for model",
+      runtimeActivityFinishedRecord("6", "write", "succeeded"),
+      runtimeActivityStartedRecord("7", "wait-2", "response", "awaiting_model"),
+    );
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("8", "wait-2", "succeeded"),
+    );
+    update(
+      300,
+      "Preparing command",
+      runtimeActivityStartedRecord(
+        "9",
+        "phase-command",
+        "tool",
+        "compose_command",
+      ),
+    );
+    update(
+      20,
+      "Preparing command",
+      runtimeActivityFinishedRecord("10", "phase-command", "succeeded"),
+    );
+    update(
+      37,
+      "Running tests",
+      runtimeActivityStartedRecord(
+        "11",
+        "bash",
+        "command",
+        "bash",
+        "segment-1",
+        inputBlock({ status_actions: [{ id: "run_tests" }] }),
+      ),
+    );
+    update(
+      min,
+      "Waiting for model",
+      runtimeActivityFinishedRecord("12", "bash", "succeeded"),
+      runtimeActivityStartedRecord(
+        "13",
+        "wait-3",
+        "response",
+        "awaiting_model",
+      ),
+    );
+    update(
+      min,
+      "Working",
+      runtimeActivityFinishedRecord("14", "wait-3", "succeeded"),
+    );
+    update(
+      350,
+      "Typing",
+      runtimeActivityStartedRecord("15", "response", "response", "responding"),
+    );
+  });
+
+  it("drops finished composition at message delivery and retains running tools across a phase", () => {
+    const records = [
+      runtimeActivityStartedRecord("1", "read", "read", "read"),
+      runtimeActivityStartedRecord(
+        "2",
+        "phase-command",
+        "tool",
+        "compose_command",
+      ),
+      runtimeActivityFinishedRecord("3", "phase-command", "succeeded"),
+      runtimeActivityStartedRecord("4", "send", "message", "send"),
+    ];
+    const queueKeys = () =>
+      buildRuntimeTimelineViews({
+        cache: new Map(),
+        runStatuses: [runStatus()],
+        runtimePresentationEventsByRunStatusId: { "run-status-1": records },
+        t: translate,
+      })[0]?.lineQueue?.map((item) => item.key);
+    expect(queueKeys()).toEqual(["read:0"]);
+    records.push(
+      runtimeActivityStartedRecord(
+        "5",
+        "bash",
+        "command",
+        "bash",
+        "segment-1",
+        inputBlock({ status_actions: [{ id: "run_tests" }] }),
+      ),
+    );
+    expect(queueKeys()).toEqual(["read:0", "bash:0"]);
+    records.push(
+      runtimeActivityFinishedRecord("6", "bash", "succeeded"),
+      runtimeActivityStartedRecord("7", "wait", "response", "awaiting_model"),
+      runtimeActivityFinishedRecord("8", "wait", "succeeded"),
+    );
+    expect(queueKeys()).toEqual(["read:0"]);
+  });
+
+  it("prioritizes a pending review over recovery and a response over stale thinking", () => {
+    vi.useFakeTimers();
+    const phases = [
+      runtimeActivityStartedRecord("2", "response", "response", "responding"),
+      runtimeActivityStartedRecord(
+        "3",
+        "compact",
+        "recovery",
+        "context_compaction",
+      ),
+      runtimeActivityStartedRecord(
+        "4",
+        "review",
+        "review",
+        "permission_review",
+      ),
+      runtimeActivityStartedRecord("5", "command", "tool", "run"),
+      runtimeStatusRecord("6", "thinking", "Old summary"),
+    ];
+    const view = (finished: string[]) => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [
+              runtimeStatusRecord("1", "working"),
+              ...phases,
+              ...finished.map((id, i) => ({
+                segment_id: "segment-1",
+                event_ordinal: String(7 + i),
+                event: {
+                  type: "activity.finished" as const,
+                  activity_id: id,
+                  outcome: "succeeded" as const,
+                },
+              })),
+            ],
+          }}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view([]));
+    expect(shownStatus()).toBe("Codex: Reviewing permission");
+    rerender(view(["review"]));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Compacting context");
+    rerender(view(["review", "compact", "command"]));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Typing");
+  });
 
   it("shows a structured model retry status instead of bare waiting dots and updates when reason changes", () => {
     vi.useFakeTimers();
@@ -1859,6 +2641,11 @@ describe("Room Message timeline cards", () => {
         screen.getByRole("button", { name: "Open Agents working activity" });
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
       view.rerender(element(true));
+      expect(
+        currentStatus().querySelector(
+          ".town-status-roll-in .town-status-shimmer",
+        ),
+      ).toBeNull();
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
       passLineHolds();
       expect(currentStatus()).toHaveAttribute("title", "Codex: Running tests");
@@ -2230,7 +3017,7 @@ describe("Room Message timeline cards", () => {
     expect(resend()).toBeNull();
     rerender(notices(failedWith(["follow-up"])));
     expect(screen.getByRole("alert")).toHaveTextContent(
-      /^Codex: Couldn't finish/,
+      /^Codex: Couldn't finish\. Your follow-up may not have arrived\./,
     );
     expect(resend()).toBeInTheDocument();
   });
@@ -2332,33 +3119,94 @@ describe("Room Message timeline cards", () => {
     expect(shownStatus()).toBe("Codex: Waiting for you to answer its request");
   });
 
-  it("renders an interrupted Run in the timeline as a stop, not a failure", () => {
+  it("rotates from a working Agent to a clickable decision wait on another Agent", () => {
+    vi.useFakeTimers();
+    const working = runStatus({
+      id: "working-status",
+      agent: { id: "worker", display_name: "Reviewer", kind: "agent" },
+    });
+    const waiting = runStatus({ status: "aborted" });
+    const records = {
+      [working.id]: [runtimeStatusRecord("1", "thinking", "Reviewing")],
+      [waiting.id]: [runtimeTerminalStatusRecord("1", "failed")],
+    };
+    const since = new Map([[waiting.agent.id, waiting.created_at]]);
+    const onViewActivity = vi.fn();
     render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <AgentTerminalRunNotices
-            runStatuses={[runStatus({ status: "aborted" })]}
-            runtimePresentationEventsByRunStatusId={{
-              "run-status-1": [
-                {
-                  ...runtimeTerminalStatusRecord("2", "failed"),
-                  event: {
-                    type: "status.changed",
-                    status: "stopped",
-                    outcome: "failed",
-                    failure: { code: "interrupted", runtime_type: "claude" },
-                  },
-                },
-              ],
-            }}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <MemoryRouter>
+        <AgentTerminalRunNotices
+          runStatuses={[working, waiting]}
+          runtimePresentationEventsByRunStatusId={records}
+          waitingDecisionSince={since}
+        />
+        <AgentStreamingStatusDock
+          runStatuses={[working, waiting]}
+          runtimePresentationEventsByRunStatusId={records}
+          waitingDecisionSince={since}
+          onViewActivity={onViewActivity}
+        />
+      </MemoryRouter>,
     );
-    const notice = screen.getByRole("status");
-    expect(notice).toHaveTextContent(/^Codex: The run was interrupted/);
-    expect(notice).not.toHaveTextContent(/Claude:|Couldn't finish/);
+    expect(shownStatus()).toBe("Reviewer: Reviewing");
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.turnMs);
+    });
+    expect(shownStatus()).toBe("Codex: Waiting for you to answer its request");
+    const decision = screen.getByText("Waiting for you to answer its request");
+    const decisionLine = decision.closest(".town-status-roll-in");
+    expect(decisionLine?.parentElement?.previousElementSibling).toBeNull();
+    expect(decisionLine?.querySelector(".bg-app-warning")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Agent status activity" }),
+    );
+    expect(onViewActivity).toHaveBeenCalledExactlyOnceWith(
+      waiting.id,
+      waiting.agent,
+      waiting.run_id,
+    );
+    act(() => {
+      vi.advanceTimersByTime(AGENT_STATUS_LINE_TIMING.turnMs);
+    });
+    expect(shownStatus()).toBe("Reviewer: Reviewing");
   });
+
+  it.each([
+    ["interrupted", "status", "warning", /^Codex: The run was interrupted/],
+    ["execution_failed", "alert", "danger", /^Codex: Couldn't finish/],
+  ] as const)(
+    "renders %s with its timeline dot and no Dock icon",
+    (code, role, dotTone, expected) => {
+      const props: ComponentProps<typeof AgentStreamingStatusDock> = {
+        runStatuses: [runStatus({ status: "aborted" })],
+        runtimePresentationEventsByRunStatusId: {
+          "run-status-1": [
+            {
+              ...runtimeTerminalStatusRecord("2", "failed"),
+              event: {
+                type: "status.changed",
+                status: "stopped",
+                outcome: "failed",
+                failure: { code, runtime_type: "claude" },
+              },
+            },
+          ],
+        },
+      };
+      render(
+        <MemoryRouter>
+          <AgentTerminalRunNotices {...props} />
+          <AgentStreamingStatusDock {...props} />
+        </MemoryRouter>,
+      );
+      const notice = screen.getByRole(role);
+      expect(notice).toHaveTextContent(expected);
+      expect(notice).not.toHaveTextContent("Claude:");
+      expect(notice.querySelector(`.bg-app-${dotTone}`)).toBeInTheDocument();
+      expect(notice.querySelector("svg")).toBeNull();
+      expect(screen.queryByTestId("agent-streaming-status-dock")).toBeNull();
+    },
+  );
 
   it("tells an interrupted Run with an unconfirmed follow-up to resend it", () => {
     render(
@@ -2521,6 +3369,68 @@ describe("Room Message timeline cards", () => {
     );
     expect(shownStatus()).toBe("Codex: Starting");
     expect(screen.queryByText(/Run failed/)).not.toBeInTheDocument();
+  });
+
+  it("switches the status text, Activity and Stop to the same Agent's new Run within 200ms", async () => {
+    vi.useFakeTimers();
+    const first = runStatus({ id: "status-a", run_id: "run-a" });
+    const second = runStatus({ id: "status-b", run_id: "run-b" });
+    const onViewActivity = vi.fn();
+    const cancelRoomRun = vi.fn().mockResolvedValue({
+      run_id: second.run_id,
+      status: "cancel_requested",
+      agent_actor_id: second.agent.id,
+      message_ids: [],
+    });
+    const queryClient = new QueryClient();
+    const view = (status: TeamHubRunStatus, title: string) => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[status]}
+            runtimePresentationEventsByRunStatusId={{
+              [status.id]: [runtimeStatusRecord("1", "thinking", title)],
+            }}
+            onViewActivity={onViewActivity}
+            cancelRoomRun={cancelRoomRun}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(first, "Planning Run 1"));
+    expect(screen.getByText("Planning Run 1")).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    rerender(view(second, "Planning Run 2"));
+    expect(screen.queryByText("Planning Run 1")).toBeNull();
+    expect(screen.getByText("Planning Run 2")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Agents working activity" }),
+    );
+    expect(onViewActivity).toHaveBeenCalledExactlyOnceWith(
+      second.id,
+      second.agent,
+      second.run_id,
+    );
+    await act(async () => fireEvent.click(stopButton("Stop Codex's task")));
+    expect(cancelRoomRun).toHaveBeenCalledExactlyOnceWith(
+      "run-b",
+      expect.any(String),
+    );
+
+    rerender(
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          typingAgent={{ id: second.agent.id, display_name: "Codex" }}
+        />
+      </MemoryRouter>,
+    );
+    const typing = screen.getByRole("button", {
+      name: "Open Agents working activity",
+    });
+    expect(typing).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
   });
 
   it("starts the same Agent's next task with a fresh Stop", async () => {
@@ -3001,7 +3911,9 @@ describe("Room Message timeline cards", () => {
         "run-status-1": [runtimeStatusRecord("1", "queued")],
       }),
     );
-    expect(container.querySelector(".town-dots")).not.toBeNull();
+    const clipGrid = container.querySelector(".town-dots")?.closest(".grid");
+    expect(clipGrid).toHaveClass("self-stretch", "overflow-hidden");
+    expect(clipGrid?.parentElement).toHaveClass("h-[21px]");
     expect(screen.queryByText(/Queued/)).toBeNull();
     expect(
       screen.getByRole("button", { name: "Stop Codex's task" }),
@@ -3015,6 +3927,9 @@ describe("Room Message timeline cards", () => {
     );
     expect(container.querySelector(".town-dots")).not.toBeNull();
     expect(screen.getByText("Queued · 2 ahead")).toBeVisible();
+    const queued = screen.getByText("Queued · 2 ahead").closest(".grid-cols-1");
+    expect(queued?.previousElementSibling).toBeNull();
+    expect(queued?.querySelector(".town-dots")).toBeInTheDocument();
 
     rerender(
       renderDockView(
@@ -3068,7 +3983,11 @@ describe("Room Message timeline cards", () => {
     rerender(
       renderDockView([runStatus({ visibility_kind: "background_routine" })]),
     );
-    expect(screen.getByText("Checking scheduled reminder…")).toBeVisible();
+    const routine = screen.getByText("Checking scheduled reminder…");
+    expect(routine).toBeVisible();
+    const mutedLine = routine.closest(".town-status-roll-in");
+    expect(mutedLine?.parentElement?.previousElementSibling).toBeNull();
+    expect(mutedLine?.querySelectorAll("svg")).toHaveLength(1);
 
     advanceStatusRoll();
     rerender(
@@ -3651,6 +4570,7 @@ function renderTimeline(
   message: TeamHubMessage | TeamHubMessage[],
   interactions: {
     bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
+    directPeerId?: string;
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];
@@ -4070,6 +4990,9 @@ describe("Runtime timeline projection reuse", () => {
       t: translate,
     });
     expect(view?.line).toEqual({
+      indicator: "clock",
+      phase: true,
+      transient: "fallback",
       text: "Loading local model…",
       tone: "live",
     });

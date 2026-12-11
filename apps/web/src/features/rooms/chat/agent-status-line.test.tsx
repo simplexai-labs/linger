@@ -10,13 +10,10 @@ import {
 } from "./agent-status-line";
 
 const live = (text: string): AgentStatusLineContent => ({ tone: "live", text });
-const tool = (
-  text: string,
-  runningActivityId?: string,
-): AgentStatusLineContent => ({
+const tool = (text: string, activityId?: string): AgentStatusLineContent => ({
   tone: "live",
   text,
-  ...(runningActivityId ? { runningActivityId } : {}),
+  ...(activityId ? { activityId } : {}),
 });
 const thought = live;
 /** An Agent whose current group has these entries, keyed by their text. */
@@ -107,6 +104,122 @@ describe("advanceAgentStatusLine", () => {
     ).toEqual(["mira:···", "mira:Searching “flights”"]);
   });
 
+  it.each(["Waiting for model", "Typing", "Running tests"])(
+    "lets Working and composition yield immediately to %s",
+    (label) => {
+      const fallback = [
+        {
+          id: "mira",
+          content: { tone: "live", text: "Working", transient: "fallback" },
+        },
+      ] as const;
+      const compose = [
+        {
+          id: "mira",
+          content: {
+            tone: "live",
+            text: "Preparing command",
+            transient: "compose",
+          },
+        },
+      ] as const;
+      const next = [{ id: "mira", content: live(label) }];
+      expect(
+        run([
+          [0, fallback],
+          [1, next],
+        ]),
+      ).toEqual(["mira:Working", `mira:${label}`]);
+      expect(
+        run([
+          [0, fallback],
+          [1, compose],
+          [38, next],
+          [40, fallback],
+        ]),
+      ).toEqual([
+        "mira:Working",
+        "mira:Preparing command",
+        `mira:${label}`,
+        `mira:${label}`,
+      ]);
+    },
+  );
+
+  it.each(["danger", "warn", "waiting"] as const)(
+    "shows a %s status immediately despite queued tools and minimum dwell",
+    (tone) => {
+      const first = queued("orin", "One");
+      const burst = queued("orin", "One", "Two", "Three", "Four");
+      const ended = { ...burst, content: { tone, text: "Decision" } };
+      expect(
+        run([
+          [0, [first]],
+          [100, [burst]],
+          [101, [ended]],
+          [2_500, [ended]],
+        ]),
+      ).toEqual(["orin:One", "orin:One", "orin:Decision", "orin:Decision"]);
+    },
+  );
+
+  it("replaces the Run within 200ms and keeps the Agent's turn", () => {
+    const other = {
+      id: "orin",
+      runKey: "other-run",
+      content: live("Reviewing"),
+    };
+    const first = { ...queued("mira", "Reading", "Checking"), runKey: "run-1" };
+    const second = {
+      ...queued("mira", "Checking", "Editing"),
+      runKey: "run-2",
+    };
+    const before = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: [first, other],
+    });
+    const targets = [second, other];
+    const replaced = advanceAgentStatusLine(before, {
+      now: 200,
+      paused: true,
+      targets,
+    });
+    expect(replaced.current).toMatchObject({
+      id: "mira",
+      runKey: "run-2",
+      content: live("Editing"),
+    });
+    expect(replaced.previous).toBeUndefined();
+    expect(replaced.changedAt).toBe(200);
+    expect(replaced.turnAt).toBe(0);
+    expect(
+      advanceAgentStatusLine(replaced, {
+        now: timing.turnMs,
+        paused: false,
+        targets,
+      }).current,
+    ).toMatchObject({ id: "orin", runKey: "other-run" });
+  });
+
+  it("updates the Run binding and elapsed activity clock even when the words match", () => {
+    const content = tool("Reading", "shared-tool-id");
+    const first = [{ id: "mira", runKey: "run-1", content }];
+    const second = [{ id: "mira", runKey: "run-2", content }];
+    const before = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: first,
+    });
+    const replaced = advanceAgentStatusLine(before, {
+      now: 200,
+      paused: false,
+      targets: second,
+    });
+    expect(replaced.current?.runKey).toBe("run-2");
+    expect(replaced.lines.mira?.runningSince).toBe(200);
+  });
+
   it("keeps a finished Activity's line until the next status", () => {
     const running = [{ id: "orin", content: tool("Browsing the web", "a1") }];
     const finished = [{ id: "orin", content: tool("Browsing the web") }];
@@ -123,16 +236,63 @@ describe("advanceAgentStatusLine", () => {
     ]);
   });
 
+  it("updates a finished step during its Agent's turn and preserves the other Agent's turn", () => {
+    const initial = {
+      id: "mira",
+      activeActivityIds: ["write"],
+      content: tool("Writing a file", "write"),
+    };
+    const waiting = {
+      id: "mira",
+      activeActivityIds: ["wait"],
+      content: tool("Waiting for model", "wait"),
+    };
+    const other = { id: "orin", content: live("Reading files") };
+    const changed = { id: "orin", content: live("Searching") };
+    expect(
+      run([
+        [0, [initial, other]],
+        [10, [waiting, changed]],
+        [11, [waiting, changed]],
+        [10 + timing.minShowMs, [waiting, changed]],
+      ]),
+    ).toEqual([
+      "mira:Writing a file",
+      "mira:Waiting for model",
+      "mira:Waiting for model",
+      "orin:Searching",
+    ]);
+  });
+
+  it("skips a finished queue entry without advancing the clock", () => {
+    const entries = ["first", "intermediate", "last"].map((key) => ({
+      key,
+      content: tool(key, key),
+    }));
+    const first = entries[0]!;
+    const initial = {
+      id: "mira",
+      content: first.content,
+      activeActivityIds: [first.key],
+      queue: [first],
+    };
+    const burst = {
+      id: "mira",
+      content: entries[2]!.content,
+      activeActivityIds: ["last"],
+      queue: entries,
+    };
+    expect(
+      run([
+        [0, [initial]],
+        [0, [burst]],
+      ]),
+    ).toEqual(["mira:first", "mira:last"]);
+  });
+
   it("plays the shown Agent's queue one entry at a time", () => {
-    const reading = [{ id: "orin", content: live("Reading a.md") }];
-    const group = [
-      queued(
-        "orin",
-        "Comparing fares",
-        "Fetching example.com",
-        "Reading r1.json",
-      ),
-    ];
+    const reading = [queued("orin", "Reading a.md")];
+    const group = [queued("orin", "Fetching example.com", "Reading r1.json")];
     const min = timing.minShowMs;
     expect(
       run([
@@ -149,12 +309,59 @@ describe("advanceAgentStatusLine", () => {
       "orin:Reading a.md",
       "orin:Reading a.md",
       "orin:Reading a.md",
-      "orin:Comparing fares",
-      "orin:Comparing fares",
+      "orin:Fetching example.com",
       "orin:Fetching example.com",
       "orin:Reading r1.json",
       "orin:Reading r1.json",
+      "orin:Reading r1.json",
     ]);
+  });
+
+  it("resumes after the last displayed queue entry across a phase", () => {
+    const first = [queued("orin", "One")];
+    const group = [queued("orin", "One", "Two", "Three")];
+    const phase = [{ id: "orin", content: live("Waiting for model") }];
+    const min = timing.minShowMs;
+    expect(
+      run([
+        [0, first],
+        [1, group],
+        [min, phase],
+        [2 * min, group],
+        [3 * min, group],
+        [4 * min, phase],
+        [5 * min, group],
+      ]),
+    ).toEqual([
+      "orin:One",
+      "orin:One",
+      "orin:Waiting for model",
+      "orin:Two",
+      "orin:Three",
+      "orin:Waiting for model",
+      "orin:Three",
+    ]);
+  });
+
+  it("jumps to the latest entry when a phase has no cursor for its Run", () => {
+    const min = timing.minShowMs;
+    const old = [{ ...queued("orin", "Shared"), runKey: "old" }];
+    const phase = [
+      { id: "orin", runKey: "new", content: live("Waiting for model") },
+    ];
+    const group = [
+      {
+        ...queued("orin", "Shared", "Old tool", "Current tool"),
+        runKey: "new",
+      },
+    ];
+    expect(
+      run([
+        [0, old],
+        [1, phase],
+        [min + 1, group],
+      ]),
+    ).toEqual(["orin:Shared", "orin:Waiting for model", "orin:Current tool"]);
   });
 
   it("starts a new group at once and drops the rest of the old one", () => {
@@ -181,8 +388,8 @@ describe("advanceAgentStatusLine", () => {
     ]);
   });
 
-  it("keeps at most a few entries waiting behind the shown one", () => {
-    const reading = [{ id: "orin", content: live("Reading a.md") }];
+  it("retains at most one intermediate step from a burst", () => {
+    const reading = [queued("orin", "Reading a.md")];
     const burst = [queued("orin", "One", "Two", "Three", "Four", "Five")];
     const min = timing.minShowMs;
     expect(
@@ -197,9 +404,9 @@ describe("advanceAgentStatusLine", () => {
     ).toEqual([
       "orin:Reading a.md",
       "orin:Reading a.md",
-      "orin:Two",
-      "orin:Three",
       "orin:Four",
+      "orin:Five",
+      "orin:Five",
       "orin:Five",
     ]);
   });
@@ -269,6 +476,29 @@ describe("advanceAgentStatusLine", () => {
       "mira:Running a command",
       "mira:Running a command",
       "orin:Run failed",
+    ]);
+  });
+
+  it("rotates through decision waits while suppressing failures and warnings", () => {
+    const targets = [
+      { id: "mira", content: live("Running a command") },
+      { id: "orin", content: failed },
+      {
+        id: "pax",
+        content: { tone: "waiting", text: "Awaiting approval" } as const,
+      },
+      { id: "sol", content: { tone: "warn", text: "Stopped" } as const },
+    ];
+    expect(
+      run([
+        [0, targets],
+        [timing.turnMs, targets],
+        [timing.turnMs * 2, targets],
+      ]),
+    ).toEqual([
+      "mira:Running a command",
+      "pax:Awaiting approval",
+      "mira:Running a command",
     ]);
   });
 
@@ -409,6 +639,43 @@ describe("advanceAgentStatusLine", () => {
         targets: [{ id: "mira", content: live("Reading a.md") }],
       }),
     ).toBe(settled);
+  });
+
+  it("updates iconKind when matching text arrives from a different tool kind without re-rolling", () => {
+    const first = advanceAgentStatusLine(start, {
+      now: 0,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          content: {
+            tone: "live",
+            text: "Checking workspace",
+            iconKind: "read",
+          },
+        },
+      ],
+    });
+    const updated = advanceAgentStatusLine(first, {
+      now: 100,
+      paused: false,
+      targets: [
+        {
+          id: "mira",
+          content: {
+            tone: "live",
+            text: "Checking workspace",
+            iconKind: "search",
+          },
+        },
+      ],
+    });
+    expect(updated.current?.content).toEqual({
+      tone: "live",
+      text: "Checking workspace",
+      iconKind: "search",
+    });
+    expect(updated.previous).toBeUndefined();
   });
 });
 

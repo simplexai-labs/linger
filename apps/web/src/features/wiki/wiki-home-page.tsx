@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft02Icon,
-  ArrowRight02Icon,
-  Building03Icon,
+  ArrowRight01Icon,
+  Building05Icon,
+  Tag01Icon,
+  Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { useTabIndicator } from "@/components/ui/tab-indicator";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -22,6 +24,7 @@ import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { useWikiDocuments } from "./knowledge-sidebar-trees";
 import { formatReportDay, parseDailyReport } from "./wiki-daily-card";
+import { WikiCardHeader, WikiOverviewIntro } from "./wiki-get-started";
 import {
   wikiEntries,
   type WikiEntry,
@@ -46,31 +49,49 @@ import {
 import { parseEmbeddedWikiGraph } from "@/features/memory/wiki-graph-model";
 import {
   reportDate,
+  usePeriodReport,
   usePeriodReports,
 } from "@/features/memory/wiki-period-reports";
-import { formatEntryShortDate } from "@/features/memory/wiki-report-stream-model";
+import { formatMeetingWeekday } from "@/features/memory/meetings-calendar";
 import { wikiMessages as m } from "./wiki.messages";
 import "./wiki-home-page.css";
 
-const entityHues = [
-  "#1c509c",
-  "#9c731c",
-  "#4a1c9c",
-  "#1c9c2f",
-  "#9c2a1c",
-  "#5e9c1c",
+/** Library's icon palette, as whole class names so Tailwind emits them. A
+ * list takes it in order so neighbours differ, and each collection starts at
+ * its own place so side-by-side lists do not repeat; a page keeps its color on
+ * the home and on its collection's page. */
+const entityTones = [
+  { avatar: "bg-bluebell-500/15 text-bluebell-700", ink: "text-bluebell-700" },
+  { avatar: "bg-grass-500/15 text-grass-700", ink: "text-grass-700" },
+  { avatar: "bg-lavender-500/15 text-lavender-700", ink: "text-lavender-700" },
+  { avatar: "bg-acorn-500/15 text-acorn-700", ink: "text-acorn-700" },
+  {
+    avatar: "bg-bubblegum-500/15 text-bubblegum-700",
+    ink: "text-bubblegum-700",
+  },
+  { avatar: "bg-lake-500/15 text-lake-700", ink: "text-lake-700" },
+  { avatar: "bg-sun-500/15 text-sun-700", ink: "text-sun-700" },
+  { avatar: "bg-butter-500/15 text-butter-700", ink: "text-butter-700" },
 ];
+const toneOffset: Record<WikiCollection, number> = {
+  projects: 0,
+  contacts: 1,
+  topics: 3,
+  clients: 6,
+};
 
-/** People and companies take the palette in order for their initials and icon stroke. */
-export function entityColor(index: number): string {
-  return entityHues[Math.abs(index) % entityHues.length]!;
+/** The tone of a collection's row at `index`: `avatar` for a tinted tile,
+ * `ink` for an icon's stroke. */
+export function entityTone(kind: WikiCollection, index: number) {
+  return entityTones[(toneOffset[kind] + index) % entityTones.length]!;
 }
 
-/** A person's initials sit on a light tint of their color. */
-export function personAvatarStyle(index: number) {
-  const color = entityColor(index);
-  return { background: `${color}1a`, color };
-}
+/** Row icons in a collection's list. */
+export const wikiRowIcons = {
+  clients: Building05Icon,
+  projects: Task01Icon,
+  topics: Tag01Icon,
+} satisfies Partial<Record<WikiCollection, IconSvgElement>>;
 
 export function pageName(page: TeamHubDocument) {
   return documentFileName(page).replace(/\.md$/i, "");
@@ -259,205 +280,280 @@ function WikiOverview({
     entry.preview
       ? entry.preview.description
       : nodes.get(entry.key)?.description;
-  const card = { documentPath, tenantId };
+  const card = { description, documentPath, tenantId };
   const status = (empty: Message<string>) =>
-    collections.pending ? (
-      <p className="landing-empty">{t(commonMessages.loading)}</p>
-    ) : collections.error ? (
-      <p role="alert" className="landing-empty">
+    collections.error ? (
+      <p role="alert" className="wiki-card-note">
         {t(m.pagesUnavailable)}
       </p>
     ) : refreshing ? null : (
-      <p className="landing-empty">{t(empty)}</p>
+      <p className="wiki-card-note">{t(empty)}</p>
     );
+
+  // Nothing written and nothing being written: show what will appear here.
+  const nothingYet =
+    !refreshing &&
+    !collections.error &&
+    reports.isSuccess &&
+    daily.length === 0 &&
+    [projects, topics, people, companies].every((items) => !items.length);
 
   return (
     <>
       <div className="landing-notices">
         <WikiRefreshBanner {...refresh} agentActorId={anotherMe} />
       </div>
-      <div className="landing-grid">
-        <div className="landing-col landing-col-left">
-          <section className="landing-section landing-daily">
-            <SectionHeader
-              showViewAll={daily.length > 0}
-              title={t(m.dailyReport)}
-              to={`${base}/graph`}
+      {/* Until the pages, reports and Wiki status load it is unknown whether
+          the intro or the cards belong here; drawing either first would
+          flash. The intro keeps the cards' layout, each led by its section's
+          cover. */}
+      {collections.pending !== false ||
+      reports.isPending ||
+      refresh.statusPending ? null : nothingYet ? (
+        <WikiOverviewIntro tenantId={tenantId} />
+      ) : (
+        <div className="wiki-overview">
+          <DailyCard
+            entries={daily}
+            error={Boolean(reports.error)}
+            locale={locale}
+            onOpen={(day) =>
+              void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
+            }
+            tenantId={tenantId}
+            viewAll={`${base}/graph`}
+          />
+          <div className="wiki-overview-cards">
+            <EntryCard
+              {...card}
+              empty={status(m.noProjects)}
+              entries={projects}
+              kind="projects"
+              title={t(m.projects)}
+              to={`${base}/projects`}
             />
-            {reports.isPending ? (
-              <p className="landing-empty">{t(m.loadingReports)}</p>
-            ) : reports.error ? (
-              <p role="alert" className="landing-empty">
-                {t(m.reportsUnavailable)}
-              </p>
-            ) : daily.length ? (
-              <DailyReportPreview
-                entries={daily.slice(0, 3)}
-                locale={locale}
-                onOpen={(day) =>
-                  void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
-                }
-              />
-            ) : (
-              <p className="landing-empty">{t(m.noDailyReports)}</p>
-            )}
-          </section>
-          <EntryCards
-            {...card}
-            className="landing-projects"
-            title={t(m.projects)}
-            to={`${base}/projects`}
-            entries={projects}
-            empty={status(m.noProjects)}
-            description={description}
-          />
-          <EntryCards
-            {...card}
-            className="landing-topics"
-            title={t(m.topics)}
-            to={`${base}/topics`}
-            entries={topics}
-            empty={status(m.noTopics)}
-            description={description}
-          />
-        </div>
-        <div className="landing-col landing-col-right">
-          <section className="landing-section landing-people">
-            <SectionHeader
-              showViewAll={people.length > 0}
+            <EntryCard
+              {...card}
+              empty={status(m.noTopics)}
+              entries={topics}
+              kind="topics"
+              title={t(m.topics)}
+              to={`${base}/topics`}
+            />
+            <EntryCard
+              {...card}
+              empty={status(m.noPeople)}
+              entries={people}
+              kind="contacts"
               title={t(m.people)}
               to={`${base}/contacts`}
             />
-            {people.length ? (
-              <div className="people-list">
-                {people.slice(0, 6).map((entry, index) => (
-                  <WikiEntryLink
-                    {...card}
-                    className="person-card"
-                    entry={entry}
-                    key={entry.key}
-                  >
-                    <span
-                      className="person-avatar"
-                      style={personAvatarStyle(index)}
-                    >
-                      {initials(entryName(entry))}
-                    </span>
-                    <span className="person-name">{entryName(entry)}</span>
-                  </WikiEntryLink>
-                ))}
-              </div>
-            ) : (
-              status(m.noPeople)
-            )}
-          </section>
-          <section className="landing-section landing-companies">
-            <SectionHeader
-              showViewAll={companies.length > 0}
+            <EntryCard
+              {...card}
+              empty={status(m.noCompanies)}
+              entries={companies}
+              kind="clients"
               title={t(m.companies)}
               to={`${base}/clients`}
             />
-            {companies.length ? (
-              <div className="companies-grid">
-                {companies.slice(0, 6).map((entry, index) => (
-                  <WikiEntryLink
-                    {...card}
-                    className="company-card"
-                    entry={entry}
-                    key={entry.key}
-                  >
-                    <span
-                      className="company-icon"
-                      style={{ color: entityColor(index) }}
-                    >
-                      <Icon icon={Building03Icon} size={16} />
-                    </span>
-                    <span className="company-name">{entryName(entry)}</span>
-                  </WikiEntryLink>
-                ))}
-              </div>
-            ) : (
-              status(m.noCompanies)
-            )}
-          </section>
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-/** Latest report on one quiet warm surface, followed by compact recent lines. */
-function DailyReportPreview({
+/** Newest first; the rest are a "View all" away. */
+const DAILY_ROW_LIMIT = 5;
+const ENTRY_ROW_LIMIT = 3;
+
+/**
+ * The latest reports, each dated as Meetings dates a day: the newest in full
+ * with what comes next, earlier days in two lines.
+ */
+function DailyCard({
   entries,
+  error,
   locale,
   onOpen,
+  tenantId,
+  viewAll,
 }: {
   entries: TeamHubMemoryEntry[];
+  error: boolean;
   locale: string;
   onOpen: (day: string) => void;
+  tenantId: string;
+  viewAll: string;
 }) {
   const t = useT();
   // The buttons are named for what they open; the summaries describe them.
   const summaryId = useId();
-  const [latest, ...recent] = entries;
-  if (!latest) return null;
-  const latestDay = reportDate(latest)!;
-  const latestSummary = parseDailyReport(latest, t).summary;
-
+  // The list leaves out each report's body, where the newest one's "Next"
+  // is, so that report alone is read in full; earlier days need only their
+  // summary.
+  const newest = entries[0];
+  const newestReport = usePeriodReport(
+    tenantId,
+    "daily",
+    newest ? reportDate(newest)! : "",
+    newest,
+    Boolean(newest && !newest.content),
+  );
   return (
-    <div className="mt-3 space-y-1">
-      <button
-        aria-describedby={`${summaryId}-latest`}
-        aria-label={t(m.openDaily, { day: latestDay })}
-        className="w-full cursor-pointer rounded-[var(--app-card-radius)] bg-muted/50 px-5 py-4 text-left transition-colors duration-150 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => onOpen(latestDay)}
-        type="button"
-      >
-        <time
-          className="block text-xs font-medium text-muted-foreground tabular-nums"
-          dateTime={latestDay}
-        >
-          {formatReportDay(latestDay)}
-        </time>
-        <span
-          className="mt-1.5 line-clamp-3 min-w-0 text-[15px] leading-relaxed font-medium text-foreground"
-          id={`${summaryId}-latest`}
-        >
-          {latestSummary}
-        </span>
-      </button>
-
-      {recent.length ? (
-        <div className="flex flex-col gap-0.5 pt-1">
-          {recent.map((entry) => {
+    <section className="wiki-card wiki-daily">
+      <WikiCardHeader title={t(m.dailyReport)} />
+      {error ? (
+        <p role="alert" className="wiki-card-note">
+          {t(m.reportsUnavailable)}
+        </p>
+      ) : entries.length ? (
+        <div className="wiki-card-rows">
+          {entries.slice(0, DAILY_ROW_LIMIT + 1).map((entry, index) => {
             const day = reportDate(entry)!;
-            const summary = parseDailyReport(entry, t).summary;
-            return (
+            const latest = index === 0;
+            const report = parseDailyReport(
+              latest ? (newestReport.data ?? entry) : entry,
+              t,
+            );
+            const row = (
               <button
                 aria-describedby={`${summaryId}-${day}`}
                 aria-label={t(m.openDaily, { day })}
-                className="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-baseline gap-4 rounded-[var(--app-card-radius)] px-3 py-2 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="wiki-card-row"
+                data-latest={latest ? "" : undefined}
                 key={entry.id}
                 onClick={() => onOpen(day)}
                 type="button"
               >
-                <time
-                  className="w-12 shrink-0 text-xs text-muted-foreground tabular-nums"
-                  dateTime={day}
-                >
-                  {formatEntryShortDate(day, "daily", locale)}
-                </time>
                 <span
-                  className="min-w-0 flex-1 truncate text-sm text-foreground"
-                  id={`${summaryId}-${day}`}
+                  className="meeting-date-tile"
+                  data-today={latest ? "" : undefined}
+                  title={formatReportDay(day)}
                 >
-                  {summary}
+                  <span>{formatMeetingWeekday(day, locale)}</span>
+                  <span>{Number(day.slice(8))}</span>
+                </span>
+                <span className="wiki-card-text" id={`${summaryId}-${day}`}>
+                  <span className="wiki-daily-summary">{report.summary}</span>
+                  {latest && report.next ? (
+                    <span className="wiki-card-desc">
+                      <strong>{t(m.next)}</strong> {report.next}
+                    </span>
+                  ) : null}
                 </span>
               </button>
             );
+            return index === DAILY_ROW_LIMIT ? (
+              <WikiCardPeek key={entry.id}>{row}</WikiCardPeek>
+            ) : (
+              row
+            );
           })}
         </div>
-      ) : null}
+      ) : (
+        <p className="wiki-card-note">{t(m.noDailyReports)}</p>
+      )}
+      {entries.length ? <WikiCardMore to={viewAll} /> : null}
+    </section>
+  );
+}
+
+/** A collection's card: its first pages, each opening the page. */
+function EntryCard({
+  description,
+  documentPath,
+  empty,
+  entries,
+  kind,
+  tenantId,
+  title,
+  to,
+}: {
+  description: (entry: WikiEntry) => string | undefined;
+  documentPath: (page: TeamHubDocument) => string;
+  empty: ReactNode;
+  entries: WikiEntry[];
+  kind: WikiCollection;
+  tenantId: string;
+  title: string;
+  to: string;
+}) {
+  return (
+    <section className="wiki-card">
+      <WikiCardHeader title={title} />
+      {entries.length ? (
+        <div className="wiki-card-rows">
+          {entries.slice(0, ENTRY_ROW_LIMIT + 1).map((entry, index) => {
+            const name = entryName(entry);
+            const desc = description(entry);
+            const tone = entityTone(kind, index);
+            const row = (
+              <WikiEntryLink
+                className="wiki-card-row"
+                documentPath={documentPath}
+                entry={entry}
+                key={entry.key}
+                tenantId={tenantId}
+              >
+                {kind === "contacts" ? (
+                  <span
+                    aria-hidden="true"
+                    className={`wiki-card-avatar ${tone.avatar}`}
+                  >
+                    {initials(name)}
+                  </span>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={`wiki-card-icon ${tone.ink}`}
+                  >
+                    <Icon icon={wikiRowIcons[kind]} size={20} />
+                  </span>
+                )}
+                <span className="wiki-card-text">
+                  <span className="wiki-card-name">{name}</span>
+                  {desc ? <span className="wiki-card-desc">{desc}</span> : null}
+                </span>
+              </WikiEntryLink>
+            );
+            return index === ENTRY_ROW_LIMIT ? (
+              <WikiCardPeek key={entry.key}>{row}</WikiCardPeek>
+            ) : (
+              row
+            );
+          })}
+        </div>
+      ) : (
+        empty
+      )}
+      {entries.length ? <WikiCardMore to={to} /> : null}
+    </section>
+  );
+}
+
+/**
+ * The first row past a card's limit, its top edge only and fading out, as
+ * Library's Recent row lets the next card peek in: it says there is more
+ * without a number. Shown, not used, so it is out of the tab order.
+ */
+function WikiCardPeek({ children }: { children: ReactNode }) {
+  return (
+    <div aria-hidden="true" className="wiki-card-peek" inert>
+      {children}
+    </div>
+  );
+}
+
+/** A card's way to its whole section. */
+function WikiCardMore({ to }: { to: string }) {
+  const t = useT();
+  return (
+    <div className="wiki-card-footer">
+      <Link className="wiki-card-more" to={to}>
+        {t(m.viewAll)}
+        <Icon icon={ArrowRight01Icon} size={14} />
+      </Link>
     </div>
   );
 }
@@ -492,79 +588,6 @@ export function WikiEntryLink({
     >
       {children}
     </Link>
-  );
-}
-
-/** Projects and Topics: three flush-aligned frameless cards with a title and short description. */
-function EntryCards({
-  className,
-  title,
-  to,
-  entries,
-  empty,
-  documentPath,
-  tenantId,
-  description,
-}: {
-  className: string;
-  title: string;
-  to: string;
-  entries: WikiEntry[];
-  empty: ReactNode;
-  documentPath: (page: TeamHubDocument) => string;
-  tenantId: string;
-  description: (entry: WikiEntry) => string | undefined;
-}) {
-  return (
-    <section className={`landing-section ${className}`}>
-      <SectionHeader showViewAll={entries.length > 0} title={title} to={to} />
-      {entries.length ? (
-        <div className="projects-grid">
-          {entries.slice(0, 3).map((entry) => {
-            const desc = description(entry);
-            return (
-              <WikiEntryLink
-                className="project-card"
-                documentPath={documentPath}
-                entry={entry}
-                key={entry.key}
-                tenantId={tenantId}
-              >
-                <span className="project-card-title">{entryName(entry)}</span>
-                {desc ? (
-                  <span className="project-card-desc">{desc}</span>
-                ) : null}
-              </WikiEntryLink>
-            );
-          })}
-        </div>
-      ) : (
-        empty
-      )}
-    </section>
-  );
-}
-
-function SectionHeader({
-  title,
-  to,
-  showViewAll = true,
-}: {
-  title: string;
-  to: string;
-  showViewAll?: boolean;
-}) {
-  const t = useT();
-  return (
-    <header className="landing-section-header">
-      <h2 className="landing-section-title">{title}</h2>
-      {showViewAll ? (
-        <Link className="landing-view-all" to={to}>
-          {t(m.viewAll)}
-          <Icon icon={ArrowRight02Icon} size={13} />
-        </Link>
-      ) : null}
-    </header>
   );
 }
 
