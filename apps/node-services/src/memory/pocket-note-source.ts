@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { memoryDatabase } from "./database.js";
 import { memoryFilePath } from "./paths.js";
-import { storePocketNoteSource } from "./search/source-store.js";
+import {
+  storePocketNoteSource,
+  withdrawPocketNoteSource,
+} from "./search/source-store.js";
 import { pocketNoteSessionPath } from "./session-source.js";
 import type { AnotherMeSubject } from "./types.js";
 import { memoryLogger } from "./run-telemetry.js";
@@ -43,8 +46,9 @@ export function pocketNoteSessionContent(date: string, text: string): string {
 /**
  * Stages the day's Pocket Note for Raw search, Daily, and Tracking Items.
  * The note is optional Raw context: an empty or missing page withdraws
- * the day's Session file, and any failure is logged and skipped so it never
- * blocks Room or recording collection.
+ * the day's local Session and Raw projection. Indexed Memory is retained.
+ * Any failure is logged and skipped so it never blocks Room or recording
+ * collection.
  */
 export async function stagePocketNote(
   memoryRoot: string,
@@ -60,6 +64,7 @@ export async function stagePocketNote(
   try {
     const text = (await load(subject, date))?.trim();
     if (!text) {
+      await withdrawPocketNoteSource(memoryRoot, subject, date);
       await fs.rm(targetPath, { force: true });
       await markMemoryChanged(memoryRoot, subject.memorySubjectKey);
       return false;

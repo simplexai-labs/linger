@@ -435,6 +435,9 @@ publications; Session and recording sources record `room_id`, and after a Room i
 (`memory_source.deleted_rooms`) the reconciliation deletes its local Raw projection and index while keeping the
 Session summaries; after an AnotherMe is revoked (`memory_source.revoked_another_me_agents`) the full sync deletes its
 sources (failure records go with the source rows).
+When Pocket Note staging reads an empty or missing page, it withdraws that day's local Session and Raw projection
+together so the next Raw sync does not encounter a manifest with no anchor. A failed read preserves both local
+projections. This withdrawal does not delete already indexed Memory, matching Pocket Note history retention.
 
 Only a Raw snapshot saved successfully during sync can become searchable original text; without a snapshot the read
 returns `raw_source_not_found`, and a summary page never stands in for the original. Raw manifests and snapshots carry

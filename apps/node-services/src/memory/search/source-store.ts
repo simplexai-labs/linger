@@ -207,6 +207,45 @@ export async function storePocketNoteSource(
   }
 }
 
+/** Withdraw a cleared note's local projection; indexed Memory is retained. */
+export async function withdrawPocketNoteSource(
+  dataRoot: string,
+  subject: Pick<
+    AnotherMeSubject,
+    "agentManagementId" | "tenantId" | "representedHumanActorId"
+  >,
+  date: string,
+): Promise<void> {
+  const directory = sourceDirectory({
+    date,
+    anchorPath: `memory-state/${pocketNoteSessionPath(date)}`,
+  });
+  if (!directory) throw new Error("Invalid Pocket Note source scope");
+  const workspaceRoot = agentWorkspaceRoot(dataRoot, subject.agentManagementId);
+  const identity: SourceIdentity = {
+    agent_id: subject.agentManagementId,
+    tenant_id: subject.tenantId,
+    user_artifact_owner_actor_id: subject.representedHumanActorId,
+  };
+  try {
+    await withDirectoryLock(workspaceRoot, async () => {
+      const existing = await readRawManifest(workspaceRoot, directory);
+      if (
+        existing.present &&
+        (!existing.source || !sameIdentity(existing.source.identity, identity))
+      )
+        throw new Error("Invalid Pocket Note source destination identity");
+      assertDirectoryLock();
+      await fs.rm(path.join(workspaceRoot, directory), {
+        recursive: true,
+        force: true,
+      });
+    });
+  } finally {
+    await markMemoryChanged(dataRoot, subject.agentManagementId);
+  }
+}
+
 /**
  * The Raw manifest of a TeamHub document from its normalized Markdown in
  * TeamHub's document_texts; only PostgreSQL stores it.
