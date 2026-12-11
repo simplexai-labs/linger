@@ -421,6 +421,38 @@ func capabilityAliases(capability string) []string {
 	}
 }
 
+func (p parsedToolCapabilities) lookup(capability string) (supported, known bool) {
+	normalized := strings.TrimSpace(capability)
+	if normalized == "" {
+		return false, false
+	}
+	aliases := capabilityAliases(normalized)
+	if p.isList {
+		for _, candidate := range aliases {
+			if p.values[candidate] {
+				return true, true
+			}
+		}
+		return false, false
+	}
+	if val, exists := p.values[normalized]; exists {
+		return val, true
+	}
+	foundAlias := false
+	for _, candidate := range aliases[1:] {
+		if val, exists := p.values[candidate]; exists {
+			foundAlias = true
+			if val {
+				return true, true
+			}
+		}
+	}
+	if foundAlias {
+		return false, true
+	}
+	return false, false
+}
+
 // HasCapabilityFromDisk reads optional structured capabilities (either a string
 // list or a capability map) from the installed kit's tool.json without spawning
 // Python or probing private Python filenames. known is false when tool.json has
@@ -435,7 +467,6 @@ func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known b
 	if normalized == "" {
 		return false, false
 	}
-	aliases := capabilityAliases(normalized)
 	for _, manifestPath := range t.manifestCandidatePaths() {
 		doc, ok := readToolManifest(manifestPath)
 		if !ok {
@@ -445,28 +476,8 @@ func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known b
 		if !hasCaps {
 			continue
 		}
-		if parsed.isList {
-			for _, candidate := range aliases {
-				if parsed.values[candidate] {
-					return true, true
-				}
-			}
-			continue
-		}
-		if val, exists := parsed.values[normalized]; exists {
-			return val, true
-		}
-		foundAlias := false
-		for _, candidate := range aliases[1:] {
-			if val, exists := parsed.values[candidate]; exists {
-				foundAlias = true
-				if val {
-					return true, true
-				}
-			}
-		}
-		if foundAlias {
-			return false, true
+		if supported, known := parsed.lookup(normalized); known {
+			return supported, true
 		}
 	}
 	return false, false
@@ -557,19 +568,8 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
 		if doc, ok := readToolManifest(compatPath); ok {
 			if parsed, hasCaps := parseToolCapabilities(doc.Capabilities); hasCaps {
-				aliases := capabilityAliases("engine_upgrade")
-				if parsed.isList {
-					for _, alias := range aliases {
-						if parsed.values[alias] {
-							return true
-						}
-					}
-				} else {
-					for _, alias := range aliases {
-						if val, exists := parsed.values[alias]; exists {
-							return val
-						}
-					}
+				if supported, known := parsed.lookup("engine_upgrade"); known {
+					return supported
 				}
 			}
 			if atLeast, valid := compareMajorMinorAtLeast(doc.Compatibility.cliContract(), 3, 2); valid {

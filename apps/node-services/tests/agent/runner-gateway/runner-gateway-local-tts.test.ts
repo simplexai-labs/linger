@@ -1088,4 +1088,91 @@ describe("Runner Gateway local TTS", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("disconnects on contract-violating local_tts frames while accepting sanitized bounds", async () => {
+    const validSixtyFourModels: LocalTtsSnapshot["models"] = Array.from(
+      { length: 64 },
+      (_, index) => ({
+        id: `tts-sanitized-${String(index).padStart(2, "0")}`,
+        name: `tts-sanitized-${String(index).padStart(2, "0")}`,
+        engine: "mlx-tts",
+        languages: ["en", "zh"],
+        language_count: 1000,
+        license: "unknown",
+        license_url: "about:blank",
+        disk_size_bytes: 1024,
+        vram_estimate_bytes: 0,
+        ram_estimate_bytes: 2048,
+        gpu_supported: false,
+        state: "idle",
+        active: false,
+      }),
+    );
+
+    const { connection, computerRegistry, close } = await connect();
+    await connection.receive({
+      type: "runner.local_tts",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 1,
+      local_tts: {
+        available: true,
+        observed_at: new Date().toISOString(),
+        tool_version: "0.2.1",
+        models: validSixtyFourModels,
+      },
+    });
+    expect(close).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(computerRegistry.localTts(target.computerId)).toHaveLength(1),
+    );
+    expect(
+      computerRegistry.localTts(target.computerId)[0]?.models,
+    ).toHaveLength(64);
+
+    // An unsanitized snapshot exceeding 64 models or carrying out-of-bounds
+    // required fields violates Ajv validation and tears down the connection.
+    const invalidCases: LocalTtsSnapshot[] = [
+      {
+        available: true,
+        observed_at: new Date().toISOString(),
+        models: [
+          ...validSixtyFourModels,
+          { ...validSixtyFourModels[0]!, id: "tts-overflow-65" },
+        ],
+      },
+      {
+        available: true,
+        observed_at: new Date().toISOString(),
+        models: [{ ...validSixtyFourModels[0]!, sample_rate: 0 }],
+      },
+      {
+        available: true,
+        observed_at: new Date().toISOString(),
+        models: [{ ...validSixtyFourModels[0]!, name: "" }],
+      },
+      {
+        available: true,
+        observed_at: new Date().toISOString(),
+        models: [
+          { ...validSixtyFourModels[0]!, languages: ["en", "x".repeat(33)] },
+        ],
+      },
+    ];
+    for (const badSnapshot of invalidCases) {
+      const attempt = await connect();
+      await expect(
+        attempt.connection.receive({
+          type: "runner.local_tts",
+          protocol_version: "2",
+          runner_id: target.computerId,
+          sent_at: new Date().toISOString(),
+          revision: 1,
+          local_tts: badSnapshot,
+        }),
+      ).rejects.toThrow("Invalid Runner Gateway envelope");
+      expect(attempt.close).toHaveBeenCalledTimes(1);
+    }
+  });
 });

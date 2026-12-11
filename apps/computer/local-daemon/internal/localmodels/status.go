@@ -284,6 +284,9 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		}
 		snapshot.Models = append(snapshot.Models, model)
 	}
+	if len(status.Models) > 0 && len(snapshot.Models) == 0 {
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status dropped all %d model rows during mapping", len(status.Models))
+	}
 	return snapshot, specs, nil
 }
 
@@ -407,6 +410,22 @@ func sanitizeReason(reason *wire.LocalModelAvailabilityReason) *wire.LocalModelA
 }
 
 func sanitizeModel(model *wire.LocalModel) {
+	model.Name = clip(strings.TrimSpace(model.Name), 200)
+	if model.Name == "" {
+		if model.DisplayName != "" {
+			model.Name = clip(model.DisplayName, 200)
+		} else if ValidModelID(model.ID) {
+			model.Name = model.ID
+		}
+	}
+	model.Quant = clip(strings.TrimSpace(model.Quant), 64)
+	if model.Quant == "" {
+		model.Quant = "unknown"
+	}
+	model.ContextTokens = min(model.ContextTokens, maxWireInteger)
+	model.DownloadBytes = min(model.DownloadBytes, maxWireInteger)
+	model.MemoryBytes = min(model.MemoryBytes, maxWireInteger)
+	model.HostRamBytes = clampCounter(model.HostRamBytes)
 	model.Publisher = clip(strings.TrimSpace(model.Publisher), 120)
 	model.Parameters = clip(strings.TrimSpace(model.Parameters), 32)
 	model.ActiveParameters = clip(strings.TrimSpace(model.ActiveParameters), 32)
@@ -576,6 +595,12 @@ func checkModel(model wire.LocalModel) error {
 	}
 	if !ValidModelID(model.ID) {
 		return invalid("id", model.ID)
+	}
+	if strings.TrimSpace(model.Name) == "" || utf8.RuneCountInString(model.Name) > 200 {
+		return invalid("name", model.Name)
+	}
+	if strings.TrimSpace(model.Quant) == "" || utf8.RuneCountInString(model.Quant) > 64 {
+		return invalid("quant", model.Quant)
 	}
 	if !slices.Contains([]string{"gpu", "unified", "system", "none"}, model.Fit) {
 		return invalid("fit", model.Fit)

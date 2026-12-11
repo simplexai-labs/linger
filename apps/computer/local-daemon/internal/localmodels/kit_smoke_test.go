@@ -19,6 +19,10 @@ type fakeKitPythonConfig struct {
 	CapabilitiesJSON     string `json:"capabilities_json"`
 	StatusExit           int    `json:"status_exit"`
 	StatusJSON           string `json:"status_json"`
+	SpeechStatusExit     int    `json:"speech_status_exit"`
+	SpeechStatusJSON     string `json:"speech_status_json"`
+	TtsStatusExit        int    `json:"tts_status_exit"`
+	TtsStatusJSON        string `json:"tts_status_json"`
 	LiveStatusExit       int    `json:"live_status_exit"`
 	LiveStatusJSON       string `json:"live_status_json"`
 	LiveStateDir         string `json:"live_state_dir"`
@@ -62,6 +66,10 @@ type cfg struct {
 	CapabilitiesJSON     string ` + "`json:\"capabilities_json\"`" + `
 	StatusExit           int    ` + "`json:\"status_exit\"`" + `
 	StatusJSON           string ` + "`json:\"status_json\"`" + `
+	SpeechStatusExit     int    ` + "`json:\"speech_status_exit\"`" + `
+	SpeechStatusJSON     string ` + "`json:\"speech_status_json\"`" + `
+	TtsStatusExit        int    ` + "`json:\"tts_status_exit\"`" + `
+	TtsStatusJSON        string ` + "`json:\"tts_status_json\"`" + `
 	LiveStatusExit       int    ` + "`json:\"live_status_exit\"`" + `
 	LiveStatusJSON       string ` + "`json:\"live_status_json\"`" + `
 	LiveStateDir         string ` + "`json:\"live_state_dir\"`" + `
@@ -110,10 +118,27 @@ func main() {
 		waitForFile(c.MigrateWaitFile)
 		fmt.Print(c.MigrateJSON)
 		os.Exit(c.MigrateExit)
+	case strings.Contains(joined, "speech status"):
+		if c.SpeechStatusJSON == "" && c.SpeechStatusExit == 0 {
+			fmt.Fprintln(os.Stderr, "speech status not configured")
+			os.Exit(2)
+		}
+		fmt.Print(c.SpeechStatusJSON)
+		os.Exit(c.SpeechStatusExit)
+	case strings.Contains(joined, "tts status"):
+		if c.TtsStatusJSON == "" && c.TtsStatusExit == 0 {
+			fmt.Fprintln(os.Stderr, "tts status not configured")
+			os.Exit(2)
+		}
+		fmt.Print(c.TtsStatusJSON)
+		os.Exit(c.TtsStatusExit)
 	case strings.Contains(joined, "library status"):
 		if c.LiveStateDir != "" && strings.EqualFold(filepath.Clean(stateDir), filepath.Clean(c.LiveStateDir)) {
 			if c.LiveStatusMarkerFile != "" {
-				_ = os.WriteFile(c.LiveStatusMarkerFile, []byte("started\n"), 0o600)
+				if f, openErr := os.OpenFile(c.LiveStatusMarkerFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); openErr == nil {
+					_, _ = f.WriteString("started\n")
+					_ = f.Close()
+				}
 			}
 			waitForFile(c.LiveStatusWaitFile)
 			if c.LiveStatusJSON != "" || c.LiveStatusExit != 0 {
@@ -182,6 +207,8 @@ func makeFakeKitPythonAndModuleFiles(t *testing.T, cfg fakeKitPythonConfig) (pyt
 	pythonRel = "python/bin/python3"
 	capBytes := []byte(cfg.CapabilitiesJSON)
 	statusBytes := []byte(cfg.StatusJSON)
+	speechStatusBytes := []byte(cfg.SpeechStatusJSON)
+	ttsStatusBytes := []byte(cfg.TtsStatusJSON)
 	liveStatusBytes := []byte(cfg.LiveStatusJSON)
 	migrateBytes := []byte(cfg.MigrateJSON)
 	script := fmt.Sprintf(`#!/bin/sh
@@ -206,10 +233,30 @@ case "$ARGS" in
     cat "$MOD/migrate.json"
     exit %d
     ;;
+  *" speech status "*)
+    if [ ! -f "$MOD/speech_status.json" ] && [ %d -eq 0 ]; then
+      echo "speech status not configured" >&2
+      exit 2
+    fi
+    if [ -f "$MOD/speech_status.json" ]; then
+      cat "$MOD/speech_status.json"
+    fi
+    exit %d
+    ;;
+  *" tts status "*)
+    if [ ! -f "$MOD/tts_status.json" ] && [ %d -eq 0 ]; then
+      echo "tts status not configured" >&2
+      exit 2
+    fi
+    if [ -f "$MOD/tts_status.json" ]; then
+      cat "$MOD/tts_status.json"
+    fi
+    exit %d
+    ;;
   *" library status "*)
     if [ -n %q ] && [ "$STATE" = %q ]; then
       if [ -n %q ]; then
-        printf 'started\n' > %q
+        printf 'started\n' >> %q
       fi
       if [ -n %q ]; then
         while [ ! -f %q ]; do
@@ -234,6 +281,8 @@ esac
 `,
 		cfg.CapabilitiesExit,
 		cfg.MigrateLogFile, cfg.MigrateLogFile, cfg.MigrateWaitFile, cfg.MigrateWaitFile, cfg.MigrateExit,
+		cfg.SpeechStatusExit, cfg.SpeechStatusExit,
+		cfg.TtsStatusExit, cfg.TtsStatusExit,
 		cfg.LiveStateDir, cfg.LiveStateDir,
 		cfg.LiveStatusMarkerFile, cfg.LiveStatusMarkerFile,
 		cfg.LiveStatusWaitFile, cfg.LiveStatusWaitFile,
@@ -244,6 +293,12 @@ esac
 		"modules/cap.json":     capBytes,
 		"modules/status.json":  statusBytes,
 		"modules/migrate.json": migrateBytes,
+	}
+	if cfg.SpeechStatusJSON != "" {
+		files["modules/speech_status.json"] = speechStatusBytes
+	}
+	if cfg.TtsStatusJSON != "" {
+		files["modules/tts_status.json"] = ttsStatusBytes
 	}
 	if cfg.LiveStatusJSON != "" {
 		files["modules/live_status.json"] = liveStatusBytes
@@ -328,6 +383,79 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 		err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second})
 		if err == nil || !strings.Contains(err.Error(), "schema") {
 			t.Fatalf("expected status schema error, got %v", err)
+		}
+	})
+
+	t.Run("fails when library status omits host hardware metadata", func(t *testing.T) {
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","pools":[],"models":[]}`,
+		})
+		err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second})
+		if err == nil || !strings.Contains(err.Error(), "host") {
+			t.Fatalf("expected missing host error, got %v", err)
+		}
+	})
+
+	t.Run("fails when library status has valid schema but all model rows fail mapping", func(t *testing.T) {
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[{"id":"m1","fit":"npu","state":"future_unknown"},{"id":"m2","download_bytes":"not-a-number"}]}`,
+		})
+		err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second})
+		if err == nil || !strings.Contains(err.Error(), "dropped all 2 model rows") {
+			t.Fatalf("expected total row-drop error, got %v", err)
+		}
+	})
+
+	t.Run("passes when library status mixes healthy rows with one incompatible future row", func(t *testing.T) {
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			StatusJSON: `{"schema":"localmodels.library-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[{"id":"system","total_bytes":17179869184,"used_bytes":0,"holders":[]}],"models":[{"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","quant":"Q4_K_M","fit":"system","pool":"system","state":"absent","availability":{"downloadable":true}},{"id":"future-only","fit":"npu","state":"unknown"}]}`,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err != nil {
+			t.Fatalf("expected mixed healthy + 1 skipped row to pass smoke, got %v", err)
+		}
+	})
+
+	t.Run("verifies speech and tts status when declared in capabilities", func(t *testing.T) {
+		capsJSON := `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"4.0"},"capabilities":{"speech":"1.0","tts":true}}`
+		validSpeechEmpty := `{"schema":"localmodels.speech-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","models":[]}`
+		validTtsEmpty := `{"schema":"localmodels.tts-status/v1","tool_version":"0.2.1","observed_at":"2026-12-12T00:00:00Z","models":[]}`
+
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			CapabilitiesJSON: capsJSON,
+			SpeechStatusJSON: validSpeechEmpty,
+			TtsStatusJSON:    validTtsEmpty,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err != nil {
+			t.Fatalf("expected declared empty speech/tts status to pass smoke, got %v", err)
+		}
+
+		// Speech failure fails smoke.
+		py, mod = createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			CapabilitiesJSON: capsJSON,
+			SpeechStatusExit: 1,
+			TtsStatusJSON:    validTtsEmpty,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err == nil || !strings.Contains(err.Error(), "speech status") {
+			t.Fatalf("expected speech status failure, got %v", err)
+		}
+
+		// TTS total row wipeout fails smoke.
+		py, mod = createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			CapabilitiesJSON: capsJSON,
+			SpeechStatusJSON: validSpeechEmpty,
+			TtsStatusJSON:    `{"schema":"localmodels.tts-status/v1","tool_version":"0.2.1","models":[{"id":"bad-tts","engine":"sherpa-onnx","state":"unknown_future"}]}`,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err == nil || !strings.Contains(err.Error(), "tts status dropped all 1 model rows") {
+			t.Fatalf("expected tts row-drop failure, got %v", err)
+		}
+
+		// TTS non-zero exit fails smoke when declared via subcommands list.
+		py, mod = createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			CapabilitiesJSON: `{"schema":"localmodels.capabilities/v1","compatibility":{"cliContract":"4.0"},"subcommands":["library","tts"]}`,
+			TtsStatusExit:    1,
+		})
+		if err := RunKitSmokeTests(context.Background(), py, mod, KitSmokeOptions{StepTimeout: 10 * time.Second}); err == nil || !strings.Contains(err.Error(), "tts status") {
+			t.Fatalf("expected tts status exit failure, got %v", err)
 		}
 	})
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +31,25 @@ type KitSmokeOptions struct {
 }
 
 type kitCapabilitiesDoc struct {
-	Schema        string `json:"schema"`
+	Schema        string          `json:"schema"`
+	Subcommands   []string        `json:"subcommands"`
+	Capabilities  json.RawMessage `json:"capabilities"`
 	Compatibility struct {
 		CLIContract string `json:"cliContract"`
 	} `json:"compatibility"`
+}
+
+func kitCapabilitiesDeclares(doc kitCapabilitiesDoc, capability string) bool {
+	normalized := strings.TrimSpace(capability)
+	if normalized == "" {
+		return false
+	}
+	if parsed, hasCaps := parseToolCapabilities(doc.Capabilities); hasCaps {
+		if supported, known := parsed.lookup(normalized); known {
+			return supported
+		}
+	}
+	return slices.Contains(doc.Subcommands, normalized)
 }
 
 type kitMigrateEntry struct {
@@ -147,9 +163,11 @@ type kitMigrateResult struct {
 }
 
 // RunKitSmokeTests spawns a staged localmodels kit against an isolated
-// temporary state and base directory, verifying both `capabilities --json`
-// (schema localmodels.capabilities/v1 and cliContract major 3) and
-// `library status --base-dir <tmp> --json` (schema localmodels.library-status/v1)
+// temporary state and base directory, verifying `capabilities --json` (schema
+// localmodels.capabilities/v1 and a supported cliContract major), `library
+// status --base-dir <tmp> --json` (through mapStatusWithSpecs, requiring
+// parseable host metadata and rejecting a total row-mapping wipeout), and, when
+// declared in capabilities, `speech status --json` and `tts status --json`,
 // before live state or active.json is modified.
 func RunKitSmokeTests(ctx context.Context, pythonPath, moduleDir string, opts KitSmokeOptions) error {
 	if strings.TrimSpace(pythonPath) == "" || strings.TrimSpace(moduleDir) == "" {
@@ -231,14 +249,54 @@ func RunKitSmokeTests(ctx context.Context, pythonPath, moduleDir string, opts Ki
 	if exitCode != 0 {
 		return fmt.Errorf("smoke library status exited with code %d: %s", exitCode, summarizeSmokeStderr(stderr))
 	}
-	var statusDoc struct {
-		Schema string `json:"schema"`
+	if _, _, err := mapStatusWithSpecs(stdout, time.Now()); err != nil {
+		return fmt.Errorf("smoke library status failed mapping: %w", err)
 	}
-	if err := json.Unmarshal(stdout, &statusDoc); err != nil {
-		return fmt.Errorf("smoke library status returned invalid JSON: %w", err)
+
+	// Step 3: When declared in capabilities, verify `speech status` and `tts status`.
+	if kitCapabilitiesDeclares(capDoc, "speech") {
+		speechCtx, speechCancel := context.WithTimeout(ctx, stepTimeout)
+		speechOut, speechErr, speechCode, runErr := stagedTool.runBuffered(
+			speechCtx,
+			opts.Environment,
+			smokeTempDir,
+			"kit-smoke-speech",
+			maxSpeechResponseBytes,
+			[]string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", stagedTool.BaseDirectory, "--json"},
+			nil,
+		)
+		speechCancel()
+		if runErr != nil {
+			return fmt.Errorf("smoke speech status execution failed: %w", runErr)
+		}
+		if speechCode != 0 {
+			return fmt.Errorf("smoke speech status exited with code %d: %s", speechCode, summarizeSmokeStderr(speechErr))
+		}
+		if _, _, _, err := mapSpeechStatus(string(speechOut), time.Now()); err != nil {
+			return fmt.Errorf("smoke speech status failed mapping: %w", err)
+		}
 	}
-	if statusDoc.Schema != statusSchema {
-		return fmt.Errorf("smoke library status unexpected schema %q", statusDoc.Schema)
+	if kitCapabilitiesDeclares(capDoc, "tts") {
+		ttsCtx, ttsCancel := context.WithTimeout(ctx, stepTimeout)
+		ttsOut, ttsErr, ttsCode, runErr := stagedTool.runBuffered(
+			ttsCtx,
+			opts.Environment,
+			smokeTempDir,
+			"kit-smoke-tts",
+			maxSpeechResponseBytes,
+			[]string{"-P", "-s", "-m", "localmodels", "tts", "status", "--base-dir", stagedTool.BaseDirectory, "--json"},
+			nil,
+		)
+		ttsCancel()
+		if runErr != nil {
+			return fmt.Errorf("smoke tts status execution failed: %w", runErr)
+		}
+		if ttsCode != 0 {
+			return fmt.Errorf("smoke tts status exited with code %d: %s", ttsCode, summarizeSmokeStderr(ttsErr))
+		}
+		if _, _, _, err := mapTtsStatus(string(ttsOut), time.Now()); err != nil {
+			return fmt.Errorf("smoke tts status failed mapping: %w", err)
+		}
 	}
 	return nil
 }

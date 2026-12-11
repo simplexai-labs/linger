@@ -673,10 +673,10 @@ func mapTtsRuntimeFromPayload(rt *sidecarRuntimePayload) (*wire.LocalTtsRuntime,
 		Running:           rt.Running,
 		State:             state,
 		RequestedDevice:   reqDev,
-		VramUsedBytes:     rt.VRAMUsedBytes,
-		RamUsedBytes:      rt.RAMUsedBytes,
+		VramUsedBytes:     min(rt.VRAMUsedBytes, maxWireInteger),
+		RamUsedBytes:      min(rt.RAMUsedBytes, maxWireInteger),
 		KeepLoadedSeconds: keep,
-		ActiveSessions:    rt.ActiveSessions,
+		ActiveSessions:    min(rt.ActiveSessions, maxWireInteger),
 	}
 	if rt.ActiveModel != nil && ValidModelID(*rt.ActiveModel) {
 		wireRT.ActiveModel = *rt.ActiveModel
@@ -685,7 +685,7 @@ func mapTtsRuntimeFromPayload(rt *sidecarRuntimePayload) (*wire.LocalTtsRuntime,
 		wireRT.DefaultVoice = *rt.DefaultVoice
 	}
 	if rt.Engine != nil {
-		if eng := clip(strings.TrimSpace(*rt.Engine), 64); eng != "" {
+		if eng := sanitizeSafeASCIIEngine(*rt.Engine); eng != "" {
 			wireRT.Engine = eng
 		}
 	}

@@ -1353,3 +1353,57 @@ func TestSpeechDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
 		return len(last.Models) == 1 && last.Models[0].State == "idle"
 	})
 }
+
+func TestMapSpeechStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	t.Run("all_raw_rows_invalid_returns_error", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.speech-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": [
+				{"id": "bad-speech-1", "engine": "sherpa-onnx", "state": "unknown_future"},
+				{"id": "bad-speech-2", "disk_size_bytes": "not-a-number"}
+			]
+		}`
+		if _, _, _, err := mapSpeechStatus(raw, now); err == nil || !strings.Contains(err.Error(), "dropped all 2 model rows") {
+			t.Fatalf("mapSpeechStatus(all invalid) err = %v, want total row-drop error", err)
+		}
+	})
+
+	t.Run("empty_raw_models_array_succeeds", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.speech-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": []
+		}`
+		snap, _, _, err := mapSpeechStatus(raw, now)
+		if err != nil {
+			t.Fatalf("mapSpeechStatus(empty) err = %v, want nil", err)
+		}
+		if !snap.Available || len(snap.Models) != 0 {
+			t.Fatalf("mapSpeechStatus(empty) = %+v, want Available=true with 0 models", snap)
+		}
+	})
+
+	t.Run("mixed_valid_and_invalid_rows_keeps_valid", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.speech-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": [
+				{"id": "bad-speech-1", "engine": "sherpa-onnx", "state": "unknown_future"},
+				{"id": "good-speech-1", "name": "Good ASR", "engine": "sherpa-onnx", "languages": ["en"], "language_count": 1, "license": "MIT", "license_url": "https://example.com", "state": "idle"}
+			]
+		}`
+		snap, _, _, err := mapSpeechStatus(raw, now)
+		if err != nil {
+			t.Fatalf("mapSpeechStatus(mixed) err = %v, want nil", err)
+		}
+		if len(snap.Models) != 1 || snap.Models[0].ID != "good-speech-1" {
+			t.Fatalf("mapSpeechStatus(mixed) models = %+v, want [good-speech-1]", snap.Models)
+		}
+	})
+}

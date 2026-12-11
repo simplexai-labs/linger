@@ -113,10 +113,13 @@
     Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
     initial delay plus bounded jitter, 6 h interval; disabled under
     `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds (probing
-    `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` when v4 is
-    absent or yields no eligible candidate due to rollout, rejection, or
-    incompatibility, and going straight to region-ordered npm dist-tag fallback
-    on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides
+    `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` only when
+    v4 is absent or ineligible for non-kill-switch reasons such as partial
+    rollout exclusion or a higher version floor — never bypassing an explicit
+    `rollout.percent == 0` kill-switch or a locally rejected version in
+    `rejected.json` — and going straight to region-ordered npm dist-tag
+    fallback on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL`
+    overrides
     the default feed URL), never auto-downloading or auto-applying without an
     explicit trigger. On apply, it reuses any already-verified shared Python
     runtime for `npm-package-v2` kits (downloading only the thin kit on cache
@@ -124,19 +127,31 @@
     `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
     with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
     PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
-    checks (`capabilities --json` and `library status --json`), waits only for
+    checks (`capabilities --json`, `library status --json` validated through
+    `mapStatusWithSpecs` with non-nil host metadata and rejection of total
+    model-row wipeouts, plus `speech status --json` / `tts status --json` when
+    declared in `capabilities`), waits only for
     active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
     active LLM inference leases, persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
     `active.json` retirements, and kit GC never lose the baseline, atomically
-    updates `active.json`, `computer.json`
-    (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`, runs
-    `kit migrate --base-dir <dir> --json`, and verifies live `Library.Refresh`
-    — rolling back automatically to the prior kit and recording
-    `<version>:<sha256>` in `rejected.json` on genuine live failure (while
-    aborting and restoring cleanly without blacklisting when `StopAll` or
-    cancellation interrupts activation). The
+    updates `active.json` and `computer.json`
+    (`computerconfig.UpdateLocalModelsTool`), runs
+    `kit migrate --base-dir <dir> --json` against the candidate kit before
+    exposing it on `ToolHandle`, and validates a single live `library status`
+    under `Library.refreshMu` before swapping `ToolHandle` and committing Pi
+    state (so total row-mapping failures, literal empty catalogs on previously
+    populated libraries, or concurrent refreshes never mutate Pi `models.json`
+    or `pi-catalog.json` or spawn duplicate status calls inside the verify
+    timeout) — rolling back automatically to the prior kit and recording
+    `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
+    (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
+    verification failure (including a previously populated library silently
+    dropping to 0 models or a cold library dropping all raw model rows), while
+    preserving active LLM inference leases and
+    aborting/restoring cleanly without blacklisting when `StopAll` or
+    cancellation interrupts activation. The
     owner-only control socket exposes `GET /localmodels/kit-update` and
     `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
     and `linger-computer-daemon localmodels update` delegates to a live Daemon

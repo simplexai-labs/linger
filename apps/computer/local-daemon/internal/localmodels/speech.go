@@ -2326,6 +2326,9 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		}
 		snap.Models = append(snap.Models, wm)
 	}
+	if len(doc.Models) > 0 && len(snap.Models) == 0 {
+		return wire.LocalSpeechSnapshot{}, "", "", fmt.Errorf("speech status dropped all %d model rows during mapping", len(doc.Models))
+	}
 	if doc.Runtime != nil {
 		attachSpeechRuntimeErrorDetail(&snap, doc.Runtime.Error)
 	}

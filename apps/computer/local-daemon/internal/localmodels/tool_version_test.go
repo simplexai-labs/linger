@@ -210,3 +210,39 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		}
 	})
 }
+
+func TestParsedToolCapabilitiesLookup(t *testing.T) {
+	listCaps, ok := parseToolCapabilities([]byte(`["speech_cli", "engineUpgrade"]`))
+	if !ok {
+		t.Fatal("expected list capabilities to parse")
+	}
+	if supported, known := listCaps.lookup("speech"); !known || !supported {
+		t.Fatalf("list lookup(speech) = (%v, %v), want (true, true)", supported, known)
+	}
+	if supported, known := listCaps.lookup("engine_upgrade"); !known || !supported {
+		t.Fatalf("list lookup(engine_upgrade) = (%v, %v), want (true, true)", supported, known)
+	}
+	if supported, known := listCaps.lookup("tts"); known || supported {
+		t.Fatalf("list lookup(tts) = (%v, %v), want (false, false)", supported, known)
+	}
+	if supported, known := listCaps.lookup("   "); known || supported {
+		t.Fatalf("list lookup(blank) = (%v, %v), want (false, false)", supported, known)
+	}
+
+	mapCaps, ok := parseToolCapabilities([]byte(`{"speech": false, "speech_cli": true, "tts_cli": false, "engineUpgrade": "1.0"}`))
+	if !ok {
+		t.Fatal("expected map capabilities to parse")
+	}
+	if supported, known := mapCaps.lookup("speech"); !known || supported {
+		t.Fatalf("map lookup(speech) = (%v, %v), want (false, true) (canonical key takes precedence)", supported, known)
+	}
+	if supported, known := mapCaps.lookup("tts"); !known || supported {
+		t.Fatalf("map lookup(tts) = (%v, %v), want (false, true)", supported, known)
+	}
+	if supported, known := mapCaps.lookup("engine_upgrade"); !known || !supported {
+		t.Fatalf("map lookup(engine_upgrade) = (%v, %v), want (true, true)", supported, known)
+	}
+	if supported, known := mapCaps.lookup("library_unload_all"); known || supported {
+		t.Fatalf("map lookup(library_unload_all) = (%v, %v), want (false, false)", supported, known)
+	}
+}
