@@ -70,6 +70,8 @@ Write commands that accept `--operation-id` should use one unique ID per logical
 
 A TeamHub write with an operation ID also reports `outcome_unknown` when its successful HTTP response has an interrupted, malformed, oversized, or non-object JSON body. The error preserves the same operation ID for a deliberate retry; receiving success headers alone does not cause the CLI to invent a result or resend the write. A successful `204 No Content` remains a complete empty result.
 
+Typed TeamHub API calls and direct byte-transfer requests retain the caller's cancellation signal through the transport and upgrade retry waits. One three-minute transport deadline covers the entire request, including retries and waits, even when the caller supplies a signal.
+
 Task completion uses only the generation, attempt and input revision accepted before work started; Runtime-managed configuration freezes them. `task list` returns authorized summaries only; it does not replace the original Task input or refresh the submission baseline of an old result.
 
 The current entry points are the ones help lists.
