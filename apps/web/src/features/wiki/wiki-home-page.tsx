@@ -1,9 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowLeft02Icon,
+  ArrowRight01Icon,
+  Building05Icon,
+  Tag01Icon,
+  Task01Icon,
+} from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { useTabIndicator } from "@/components/ui/tab-indicator";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -18,11 +24,7 @@ import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { useWikiDocuments } from "./knowledge-sidebar-trees";
 import { formatReportDay, parseDailyReport } from "./wiki-daily-card";
-import {
-  WikiCardHeader,
-  WikiOverviewIntro,
-  wikiSectionIcons,
-} from "./wiki-get-started";
+import { WikiCardHeader, WikiOverviewIntro } from "./wiki-get-started";
 import {
   wikiEntries,
   type WikiEntry,
@@ -47,31 +49,49 @@ import {
 import { parseEmbeddedWikiGraph } from "@/features/memory/wiki-graph-model";
 import {
   reportDate,
+  usePeriodReport,
   usePeriodReports,
 } from "@/features/memory/wiki-period-reports";
-import { formatEntryShortDate } from "@/features/memory/wiki-report-stream-model";
+import { formatMeetingWeekday } from "@/features/memory/meetings-calendar";
 import { wikiMessages as m } from "./wiki.messages";
 import "./wiki-home-page.css";
 
-const entityHues = [
-  "#1c509c",
-  "#9c731c",
-  "#4a1c9c",
-  "#1c9c2f",
-  "#9c2a1c",
-  "#5e9c1c",
+/** Library's icon palette, as whole class names so Tailwind emits them. A
+ * list takes it in order so neighbours differ, and each collection starts at
+ * its own place so side-by-side lists do not repeat; a page keeps its color on
+ * the home and on its collection's page. */
+const entityTones = [
+  { avatar: "bg-bluebell-500/15 text-bluebell-700", ink: "text-bluebell-700" },
+  { avatar: "bg-grass-500/15 text-grass-700", ink: "text-grass-700" },
+  { avatar: "bg-lavender-500/15 text-lavender-700", ink: "text-lavender-700" },
+  { avatar: "bg-acorn-500/15 text-acorn-700", ink: "text-acorn-700" },
+  {
+    avatar: "bg-bubblegum-500/15 text-bubblegum-700",
+    ink: "text-bubblegum-700",
+  },
+  { avatar: "bg-lake-500/15 text-lake-700", ink: "text-lake-700" },
+  { avatar: "bg-sun-500/15 text-sun-700", ink: "text-sun-700" },
+  { avatar: "bg-butter-500/15 text-butter-700", ink: "text-butter-700" },
 ];
+const toneOffset: Record<WikiCollection, number> = {
+  projects: 0,
+  contacts: 1,
+  topics: 3,
+  clients: 6,
+};
 
-/** People and companies take the palette in order for their initials and icon stroke. */
-export function entityColor(index: number): string {
-  return entityHues[Math.abs(index) % entityHues.length]!;
+/** The tone of a collection's row at `index`: `avatar` for a tinted tile,
+ * `ink` for an icon's stroke. */
+export function entityTone(kind: WikiCollection, index: number) {
+  return entityTones[(toneOffset[kind] + index) % entityTones.length]!;
 }
 
-/** A person's initials sit on a light tint of their color. */
-export function personAvatarStyle(index: number) {
-  const color = entityColor(index);
-  return { background: `${color}1a`, color };
-}
+/** Row icons in a collection's list. */
+export const wikiRowIcons = {
+  clients: Building05Icon,
+  projects: Task01Icon,
+  topics: Tag01Icon,
+} satisfies Partial<Record<WikiCollection, IconSvgElement>>;
 
 export function pageName(page: TeamHubDocument) {
   return documentFileName(page).replace(/\.md$/i, "");
@@ -293,40 +313,22 @@ function WikiOverview({
         <WikiOverviewIntro tenantId={tenantId} />
       ) : (
         <div className="wiki-overview">
-          <section className="wiki-card">
-            <WikiCardHeader
-              count={daily.length}
-              icon={wikiSectionIcons.daily}
-              more={
-                daily.length
-                  ? { label: t(m.viewAll), to: `${base}/graph` }
-                  : undefined
-              }
-              title={t(m.dailyReport)}
-            />
-            {reports.error ? (
-              <p role="alert" className="wiki-card-note">
-                {t(m.reportsUnavailable)}
-              </p>
-            ) : daily.length ? (
-              <DailyTimeline
-                entries={daily.slice(0, 4)}
-                locale={locale}
-                onOpen={(day) =>
-                  void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
-                }
-              />
-            ) : (
-              <p className="wiki-card-note">{t(m.noDailyReports)}</p>
-            )}
-          </section>
+          <DailyCard
+            entries={daily}
+            error={Boolean(reports.error)}
+            locale={locale}
+            onOpen={(day) =>
+              void navigate(`${base}/graph?day=${encodeURIComponent(day)}`)
+            }
+            tenantId={tenantId}
+            viewAll={`${base}/graph`}
+          />
           <div className="wiki-overview-cards">
             <EntryCard
               {...card}
               empty={status(m.noProjects)}
               entries={projects}
               kind="projects"
-              lead={() => <Icon icon={wikiSectionIcons.projects} size={14} />}
               title={t(m.projects)}
               to={`${base}/projects`}
             />
@@ -335,7 +337,6 @@ function WikiOverview({
               empty={status(m.noTopics)}
               entries={topics}
               kind="topics"
-              lead={() => <Icon icon={wikiSectionIcons.topics} size={14} />}
               title={t(m.topics)}
               to={`${base}/topics`}
             />
@@ -344,7 +345,6 @@ function WikiOverview({
               empty={status(m.noPeople)}
               entries={people}
               kind="contacts"
-              lead={(entry) => initials(entryName(entry))}
               title={t(m.people)}
               to={`${base}/contacts`}
             />
@@ -353,7 +353,6 @@ function WikiOverview({
               empty={status(m.noCompanies)}
               entries={companies}
               kind="clients"
-              lead={() => <Icon icon={wikiSectionIcons.clients} size={14} />}
               title={t(m.companies)}
               to={`${base}/clients`}
             />
@@ -364,49 +363,198 @@ function WikiOverview({
   );
 }
 
-/** The latest reports as a timeline: the newest in full, earlier days short. */
-function DailyTimeline({
+/** Newest first; the rest are a "View all" away. */
+const DAILY_ROW_LIMIT = 5;
+const ENTRY_ROW_LIMIT = 3;
+
+/**
+ * The latest reports, each dated as Meetings dates a day: the newest in full
+ * with what comes next, earlier days in two lines.
+ */
+function DailyCard({
   entries,
+  error,
   locale,
   onOpen,
+  tenantId,
+  viewAll,
 }: {
   entries: TeamHubMemoryEntry[];
+  error: boolean;
   locale: string;
   onOpen: (day: string) => void;
+  tenantId: string;
+  viewAll: string;
 }) {
   const t = useT();
   // The buttons are named for what they open; the summaries describe them.
   const summaryId = useId();
+  // The list leaves out each report's body, where the newest one's "Next"
+  // is, so that report alone is read in full; earlier days need only their
+  // summary.
+  const newest = entries[0];
+  const newestReport = usePeriodReport(
+    tenantId,
+    "daily",
+    newest ? reportDate(newest)! : "",
+    newest,
+    Boolean(newest && !newest.content),
+  );
   return (
-    <ol className="wiki-timeline">
-      {entries.map((entry, index) => {
-        const day = reportDate(entry)!;
-        const latest = index === 0;
-        return (
-          <li data-latest={latest ? "" : undefined} key={entry.id}>
-            <button
-              aria-describedby={`${summaryId}-${day}`}
-              aria-label={t(m.openDaily, { day })}
-              className="wiki-timeline-open"
-              onClick={() => onOpen(day)}
-              type="button"
-            >
-              <time className="wiki-timeline-date" dateTime={day}>
-                {latest
-                  ? formatReportDay(day)
-                  : formatEntryShortDate(day, "daily", locale)}
-              </time>
-              <span
-                className="wiki-timeline-summary"
-                id={`${summaryId}-${day}`}
+    <section className="wiki-card wiki-daily">
+      <WikiCardHeader title={t(m.dailyReport)} />
+      {error ? (
+        <p role="alert" className="wiki-card-note">
+          {t(m.reportsUnavailable)}
+        </p>
+      ) : entries.length ? (
+        <div className="wiki-card-rows">
+          {entries.slice(0, DAILY_ROW_LIMIT + 1).map((entry, index) => {
+            const day = reportDate(entry)!;
+            const latest = index === 0;
+            const report = parseDailyReport(
+              latest ? (newestReport.data ?? entry) : entry,
+              t,
+            );
+            const row = (
+              <button
+                aria-describedby={`${summaryId}-${day}`}
+                aria-label={t(m.openDaily, { day })}
+                className="wiki-card-row"
+                data-latest={latest ? "" : undefined}
+                key={entry.id}
+                onClick={() => onOpen(day)}
+                type="button"
               >
-                {parseDailyReport(entry, t).summary}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+                <span
+                  className="meeting-date-tile"
+                  data-today={latest ? "" : undefined}
+                  title={formatReportDay(day)}
+                >
+                  <span>{formatMeetingWeekday(day, locale)}</span>
+                  <span>{Number(day.slice(8))}</span>
+                </span>
+                <span className="wiki-card-text" id={`${summaryId}-${day}`}>
+                  <span className="wiki-daily-summary">{report.summary}</span>
+                  {latest && report.next ? (
+                    <span className="wiki-card-desc">
+                      <strong>{t(m.next)}</strong> {report.next}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            );
+            return index === DAILY_ROW_LIMIT ? (
+              <WikiCardPeek key={entry.id}>{row}</WikiCardPeek>
+            ) : (
+              row
+            );
+          })}
+        </div>
+      ) : (
+        <p className="wiki-card-note">{t(m.noDailyReports)}</p>
+      )}
+      {entries.length ? <WikiCardMore to={viewAll} /> : null}
+    </section>
+  );
+}
+
+/** A collection's card: its first pages, each opening the page. */
+function EntryCard({
+  description,
+  documentPath,
+  empty,
+  entries,
+  kind,
+  tenantId,
+  title,
+  to,
+}: {
+  description: (entry: WikiEntry) => string | undefined;
+  documentPath: (page: TeamHubDocument) => string;
+  empty: ReactNode;
+  entries: WikiEntry[];
+  kind: WikiCollection;
+  tenantId: string;
+  title: string;
+  to: string;
+}) {
+  return (
+    <section className="wiki-card">
+      <WikiCardHeader title={title} />
+      {entries.length ? (
+        <div className="wiki-card-rows">
+          {entries.slice(0, ENTRY_ROW_LIMIT + 1).map((entry, index) => {
+            const name = entryName(entry);
+            const desc = description(entry);
+            const tone = entityTone(kind, index);
+            const row = (
+              <WikiEntryLink
+                className="wiki-card-row"
+                documentPath={documentPath}
+                entry={entry}
+                key={entry.key}
+                tenantId={tenantId}
+              >
+                {kind === "contacts" ? (
+                  <span
+                    aria-hidden="true"
+                    className={`wiki-card-avatar ${tone.avatar}`}
+                  >
+                    {initials(name)}
+                  </span>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={`wiki-card-icon ${tone.ink}`}
+                  >
+                    <Icon icon={wikiRowIcons[kind]} size={20} />
+                  </span>
+                )}
+                <span className="wiki-card-text">
+                  <span className="wiki-card-name">{name}</span>
+                  {desc ? <span className="wiki-card-desc">{desc}</span> : null}
+                </span>
+              </WikiEntryLink>
+            );
+            return index === ENTRY_ROW_LIMIT ? (
+              <WikiCardPeek key={entry.key}>{row}</WikiCardPeek>
+            ) : (
+              row
+            );
+          })}
+        </div>
+      ) : (
+        empty
+      )}
+      {entries.length ? <WikiCardMore to={to} /> : null}
+    </section>
+  );
+}
+
+/**
+ * The first row past a card's limit, its top edge only and fading out, as
+ * Library's Recent row lets the next card peek in: it says there is more
+ * without a number. Shown, not used, so it is out of the tab order.
+ */
+function WikiCardPeek({ children }: { children: ReactNode }) {
+  return (
+    <div aria-hidden="true" className="wiki-card-peek" inert>
+      {children}
+    </div>
+  );
+}
+
+/** A card's way to its whole section. */
+function WikiCardMore({ to }: { to: string }) {
+  const t = useT();
+  return (
+    <div className="wiki-card-footer">
+      <Link className="wiki-card-more" to={to}>
+        {t(m.viewAll)}
+        <Icon icon={ArrowRight01Icon} size={14} />
+      </Link>
+    </div>
   );
 }
 
@@ -440,70 +588,6 @@ export function WikiEntryLink({
     >
       {children}
     </Link>
-  );
-}
-
-/** A collection's card: its first three pages, each opening the page. */
-function EntryCard({
-  description,
-  documentPath,
-  empty,
-  entries,
-  kind,
-  lead,
-  tenantId,
-  title,
-  to,
-}: {
-  description: (entry: WikiEntry) => string | undefined;
-  documentPath: (page: TeamHubDocument) => string;
-  empty: ReactNode;
-  entries: WikiEntry[];
-  kind: WikiCollection;
-  lead: (entry: WikiEntry) => ReactNode;
-  tenantId: string;
-  title: string;
-  to: string;
-}) {
-  const t = useT();
-  return (
-    <section className="wiki-card">
-      <WikiCardHeader
-        count={entries.length}
-        icon={wikiSectionIcons[kind]}
-        more={entries.length ? { label: t(m.viewAll), to } : undefined}
-        title={title}
-      />
-      {entries.length ? (
-        <div className="wiki-card-rows">
-          {entries.slice(0, 3).map((entry) => {
-            const desc = description(entry);
-            return (
-              <WikiEntryLink
-                className="wiki-card-row"
-                documentPath={documentPath}
-                entry={entry}
-                key={entry.key}
-                tenantId={tenantId}
-              >
-                <span
-                  className="wiki-card-lead"
-                  data-round={kind === "contacts" ? "" : undefined}
-                >
-                  {lead(entry)}
-                </span>
-                <span className="wiki-card-text">
-                  <span className="wiki-card-name">{entryName(entry)}</span>
-                  {desc ? <span className="wiki-card-desc">{desc}</span> : null}
-                </span>
-              </WikiEntryLink>
-            );
-          })}
-        </div>
-      ) : (
-        empty
-      )}
-    </section>
   );
 }
 

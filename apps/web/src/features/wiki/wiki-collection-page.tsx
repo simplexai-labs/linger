@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
-import { Building03Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import { Search01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 import { Navigate, useParams } from "react-router";
@@ -12,15 +12,15 @@ import {
 } from "./wiki-display-state";
 import {
   editedLabel,
-  entityColor,
   entryName,
   initials,
-  personAvatarStyle,
+  entityTone,
   useWikiCollectionPages,
   useWikiGraphNodes,
   WikiBack,
   WikiEntryLink,
   WikiHomePage,
+  wikiRowIcons,
 } from "./wiki-home-page";
 import { type WikiEntry, wikiPreviewPages } from "./wiki-preview-pages";
 import { usePersonalWikiRefresh } from "./wiki-refresh";
@@ -133,18 +133,16 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
               {collection === "contacts" ? (
                 <span
                   aria-hidden="true"
-                  className="person-avatar"
-                  style={personAvatarStyle(index)}
+                  className={`person-avatar ${entityTone("contacts", index).avatar}`}
                 >
                   {initials(entryName(entry))}
                 </span>
               ) : collection === "clients" ? (
                 <span
                   aria-hidden="true"
-                  className="company-icon"
-                  style={{ color: entityColor(index) }}
+                  className={`company-icon ${entityTone("clients", index).ink}`}
                 >
-                  <Icon icon={Building03Icon} size={16} />
+                  <Icon icon={wikiRowIcons.clients} size={16} />
                 </span>
               ) : null}
               <span className="min-w-0 flex-1">

@@ -52,7 +52,6 @@ it("uses the target Computer platform for the required update", () => {
   };
   const props = {
     agents: [],
-    onOpenAgent: vi.fn(),
     tenantId: "tenant-1",
     onRemove: vi.fn(),
   };
@@ -95,7 +94,6 @@ it("keeps the last reported presentation stable throughout reconnect churn", () 
   };
   const props = {
     agents: [],
-    onOpenAgent: vi.fn(),
     tenantId: "tenant-1",
     onRemove: vi.fn(),
   };
@@ -128,63 +126,8 @@ it("keeps the last reported presentation stable throughout reconnect churn", () 
     vi.advanceTimersByTime(15_000);
   });
   expect(screen.getByRole("status")).toHaveTextContent("Offline");
-  // An offline Computer keeps the AI apps and version it last reported.
+  // An offline Computer keeps the AI apps it last reported.
   expect(screen.getByText("Last seen ready")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
-  expect(screen.getByText("0.1.0")).toBeVisible();
-  expect(screen.getByText("0.2.0 available")).toBeVisible();
-});
-
-it("shows the desktop Prevent sleep switch only for this computer", async () => {
-  Object.assign(window, {
-    lingerDesktop: {
-      computer: {
-        getStatus: vi.fn(async () => ({
-          bridge: "online",
-          runtime: "ready",
-          computerId: "this-mac",
-          activeOperations: 0,
-        })),
-        onStatus: vi.fn(() => () => {}),
-        enroll: vi.fn(),
-      },
-      settings: {
-        get: vi.fn(async () => ({ preventSleep: false })),
-        set: vi.fn(async (patch: { preventSleep: boolean }) => patch),
-        onChange: vi.fn(() => () => {}),
-      },
-    },
-  });
-  const baseComputer: TeamHubLocalComputerPage["items"][number] = {
-    computer_id: "this-mac",
-    display_name: "Studio Mac",
-    status: "online",
-    platform: "darwin",
-    upgrade_required: false,
-    active_operations: 0,
-    workspace_grants: [],
-    runtimes: [{ type: "codex", status: "ready", models: [] }],
-  };
-  const props = {
-    agents: [],
-    onOpenAgent: vi.fn(),
-    tenantId: "tenant-1",
-  };
-
-  const { rerender } = render(
-    <ComputerDetail {...props} computer={baseComputer} />,
-  );
-  expect(
-    await screen.findByRole("switch", { name: "Prevent sleep" }),
-  ).toBeVisible();
-
-  rerender(
-    <ComputerDetail
-      {...props}
-      computer={{ ...baseComputer, computer_id: "other-mac" }}
-    />,
-  );
-  expect(screen.queryByRole("switch", { name: "Prevent sleep" })).toBeNull();
 });
 
 it("shows agy update instead of the install script when updating an outdated Antigravity CLI", async () => {
@@ -217,7 +160,6 @@ it("shows agy update instead of the install script when updating an outdated Ant
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -252,7 +194,6 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -321,7 +262,6 @@ it("prioritizes active and installed harnesses above available ones and lists th
       activeRuntime="codex"
       agents={[agent]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -342,11 +282,11 @@ it("prioritizes active and installed harnesses above available ones and lists th
   );
   expect(harnessRegion).not.toHaveTextContent(/In use|Ready/);
 
-  // Agents show only their avatar and name.
-  expect(screen.getByRole("button", { name: /Code Reviewer/ })).toBeVisible();
+  // Agents are managed from their chats, not listed on the Computer.
+  expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 });
 
-it("offers Pi setup only without a model source and reports its other failures", () => {
+it("lights an installed Pi without a model source and reports its other failures", () => {
   const computer: TeamHubLocalComputerPage["items"][number] = {
     computer_id: "desktop",
     display_name: "Desktop Mac",
@@ -359,14 +299,16 @@ it("offers Pi setup only without a model source and reports its other failures",
   const props = {
     agents: [],
     localModelsHref: "/t/tenant-1/settings/models",
-    onOpenAgent: vi.fn(),
     onRemove: vi.fn(),
     tenantId: "tenant-1",
   };
   const { rerender } = render(
     <ComputerDetail {...props} computer={computer} />,
   );
-  expect(screen.getByRole("button", { name: "Set up" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Set up" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Couldn't check")).not.toBeInTheDocument();
 
   rerender(
     <ComputerDetail
@@ -396,7 +338,6 @@ it("shows an outdated Computer that cannot connect as offline", () => {
         workspace_grants: [],
         runtimes: [],
       }}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -438,7 +379,6 @@ it("offers an optional Update button on a ready harness only when available_vers
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -487,7 +427,6 @@ it("offers Update before Sign in when a signed-out harness has an available upda
     <ComputerDetail
       agents={[]}
       computer={computer}
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -531,7 +470,6 @@ it("never treats unconfigured Pi as a signed-out subscription harness", () => {
       agents={[]}
       computer={computer}
       localModelsHref="/t/tenant-1/settings/models"
-      onOpenAgent={vi.fn()}
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
@@ -546,4 +484,65 @@ it("never treats unconfigured Pi as a signed-out subscription harness", () => {
   expect(harnessRegion).toHaveTextContent("Pi");
   expect(harnessRegion).toHaveTextContent("Antigravity");
   expect(harnessRegion).not.toHaveTextContent(/Signed out|Sign in/);
+});
+
+it("shows an installed Pi as last seen ready while its Computer is offline", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-pi",
+    display_name: "Studio Mac",
+    status: "offline",
+    platform: "darwin",
+    daemon_version: "0.79.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "pi",
+        status: "authentication_required",
+        version: "1.6.0",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      computer={computer}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  expect(harnessRegion).toHaveTextContent("Last seen ready");
+  expect(harnessRegion).not.toHaveTextContent("Last seen signed out");
+});
+
+it("offers a recommended Linger Computer update without calling it required", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-cli",
+    display_name: "Build Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.1.0",
+    recommended_version: "0.2.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [{ type: "codex", status: "ready", models: [] }],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      cliInstallAvailable
+      computer={computer}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  expect(screen.queryByText("Update required")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
+  expect(screen.getByRole("dialog", { name: "Update to 0.2.0" })).toBeVisible();
 });

@@ -15,18 +15,13 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 
 import type { LibraryRowDocument } from "./library-document-results";
-import {
-  folderChildren,
-  folderDescendantDocuments,
-  folderTrail,
-} from "./library-folder-browser";
+import { folderChildren, folderTrail } from "./library-folder-browser";
 import type { WorkspaceTab } from "./library-workspace-tabs";
 
-export type LibraryView = "owned" | "recent" | "shared";
+export type LibraryView = "recent" | "shared";
 
 interface LibraryFolderLevelInput {
   client: TeamHubClient;
-  fileType: string;
   requestedFolder: string | null;
   tab: WorkspaceTab;
   tenantId: string;
@@ -34,18 +29,16 @@ interface LibraryFolderLevelInput {
 }
 
 /**
- * The open folder level of the active tab, with each row's "Visible in"
- * sources joined from the smart view.
+ * The open folder level of the active tab; Shared with me rows join their
+ * "Visible in" sources from the smart view.
  */
 export function useLibraryFolderLevel({
   client,
-  fileType,
   requestedFolder,
   tab,
   tenantId,
   tree,
 }: LibraryFolderLevelInput) {
-  const view: LibraryView = tab === "shared" ? "shared" : "owned";
   const sharedTree = useQuery({
     enabled: tab === "shared",
     queryFn: () =>
@@ -65,15 +58,10 @@ export function useLibraryFolderLevel({
   const trail = folderTrail(browsedItems, requestedFolderId);
   // A deleted or unknown folder falls back to the tab root.
   const folderId = trail.length > 0 ? requestedFolderId : undefined;
-  // A type filter searches the whole open folder, not only its first level.
-  const openedFolder = fileType
-    ? {
-        documents: folderDescendantDocuments(browsedItems, folderId),
-        folders: [],
-      }
-    : folderChildren(browsedItems, folderId);
-  // The smart view only supplies each row's "Visible in" sources.
-  const library = useLibraryDocuments(view, tab !== "meetings");
+  const openedFolder = folderChildren(browsedItems, folderId);
+  // The smart view only supplies each row's "Visible in" sources, which only
+  // Shared with me shows; My pages rows say when they were last edited.
+  const library = useLibraryDocuments("shared", tab === "shared");
   const { fetchNextPage, hasNextPage, isFetchingNextPage } = library;
   useEffect(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage();

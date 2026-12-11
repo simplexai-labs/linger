@@ -14,6 +14,18 @@ build:assets` to check the initial JS budget.
   CI runs it as `make check-web-static` plus `make check-web-tests` in two
   shards (`SHARD=1/2` and `SHARD=2/2`).
 
+Room runtime status reads composition, recovery, review, and response labels
+from the activity kind and machine title. Task presentations can omit activity
+content. Concise Activity counts retain open and unsuccessful composition phases
+and keep a successful composition visible until its tool or the next phase arrives
+during an active Run. The Dock prioritizes human input,
+remote review, and recovery before provider waits or typing. The Sidebar shows
+live phases at the frontier and omits successful response and review phases
+from history. Parallel tools share a frontier row that follows the most recently
+started tool still running and shows the number still running. Unsuccessful outcomes each
+get a visible row. The frontier stays mounted without shimmer between clean
+tool completions and the next call, until a narrative beat or Run stop.
+
 ## Structure
 
 - Connector authorization uses the Web completion route or, when the desktop
@@ -28,18 +40,44 @@ build:assets` to check the initial JS budget.
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
   live frontier, and preserves follow-up delivery warnings after a Run stops.
-  For an active Run with no activity rows, the Sidebar shows Starting before
+  For an active Run with no live activity row, the Sidebar shows Starting before
   the first event and Working after a working status event, with queue and
   background labels taking precedence.
+  Once the viewed Run ends or replies, a visible Activity tab follows the
+  Agent's next working Run in the same Room or Thread. Opening a past Run
+  keeps it selected while an already-active Run continues.
   Dock text and controls follow the same Run. A stationary icon keeps live Dock
   text aligned as it rolls between thinking and tool steps. Pending decision
   cards rotate alongside working Agents and appear as a wait in the pinned
-  Activity view.
+  Activity view. Decision waits, warnings and failures bypass the Dock dwell and tool
+  queue. Working yields immediately to composition and both yield to real work.
+  For the same Agent, finishing an activity releases its dwell on the next
+  snapshot. A busy queue retains one intermediate step of ongoing work. A
+  finished sibling cannot displace a running tool. With no successor, the
+  Dock keeps the last action's wording and drops its shimmer and duration. The Sidebar
+  uses completed wording for its quiet handoff and shows adverse outcomes in
+  history with Working at the frontier. The Dock shows starting dots before
+  the first action or thought and whole minutes beside a long-running activity.
+  An MCP tool without status steps uses its wire name on both surfaces. Other
+  generic tools keep the Dock's localized kind label. An unnamed command keeps
+  the preceding description, or uses the command label when none exists.
+  Message delivery and model phases close finished tool steps.
+  The pinned view and the Dock observe the same scoped event page. A Room
+  stream marks its collection live with its first snapshot and releases it on
+  unmount. A pinned Run can use a detached snapshot to resolve its identity
+  and checks its lifecycle through the exact Run lookup. A visible pin without
+  a conversation stream reconciles its Run on scoped Room hints and resync.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Reply and card links open the Message in its Room
   chat, including when the Run published it to a different Room or Thread.
   Task activity and conversation views pause their
-  live indicators while the Task waits for approval.
+  live indicators while the Task waits for approval. Task conversations refresh
+  native history on Run revision changes, every three seconds while active,
+  and on an observed stop with one more read two seconds later. Native history
+  pairs reused tool IDs by transcript position within their turn and parent.
+  It folds copies within an attempt before matching complete replayed pairs.
+  Activity details localize fixed progress labels and display free-form notes
+  verbatim.
   Input-only single-file reads and shell commands stay quiet with hover tooltips.
   Expanded Activity cards abbreviate absolute home directory prefixes to `~`
   and keep full paths in tooltips and copy. Shell-backed reads with a known
@@ -49,7 +87,14 @@ build:assets` to check the initial JS budget.
   show one muted outcome chip beside the step title and render card errors in
   muted monospace. Native reads of `.md`, `.mdx`, and `.markdown` files
   preserve the source and highlight headings, list markers, and bold spans.
-- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel through the shared `<ChannelCard>` collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/local-computer/computers-page.tsx`: Settings › Computers
+  (`settings/computers`) shows only the current Computer: the one this desktop
+  runs on (even while offline), else the most recently seen, preferring an
+  online one. It has no Computer list, count, or `?computer=` link; TeamHub
+  still knows every Computer. When the Connect flow is available (a remote
+  workspace), a newer recommended Linger Computer shows a quiet `Update to
+<version>` that opens the same update dialog as a required update.
 - `src/features/web-search`: web search backend queries, bundled provider
   logos and the key field. The chat's search key card reads the backend list
   with `include_quota=false`, so it never makes TeamHub call a provider; the
@@ -85,8 +130,8 @@ build:assets` to check the initial JS budget.
   Bifrost Daemons) alongside `Start` / `Stop`, enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
   models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
-  Inkling 2 Mini in a `Featured` card (`featured-model-spotlight.tsx`) at the
-  top of the Model Market, wrapping its `ModelRow` until it is installed and
+  Inkling 2 Mini in a `Featured` section of its own
+  (`featured-model-spotlight.tsx`) directly before the Model Market, wrapping its `ModelRow` until it is installed and
   then listing it in My Models (matched via
   `@linger/service-kit/featured-models`, degrading to a partner highlight with
   external links when absent from a non-empty catalog, hiding when the catalog
@@ -166,10 +211,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `window.lingerDesktop.localModelsStorage`; `On disk` prefers
   `model.storage.disk_bytes`. Manual download source selection is hidden on
   Settings › Models so users always use automatic mirror selection; when an
-  online owner opens a Computer with an available library that still holds a
-  legacy non-`auto` preference (and `env_forced` is false),
-  `useAutoDownloadSource` silently resets its preference to `auto` once per
-  Computer per session without surfacing transient errors. Decoupled `localmodels` kit updates live entirely inside
+  online owner opens Settings › Models (with an available library) or
+  Settings › Voice (on Local) for a Computer that still holds a legacy
+  non-`auto` preference (and `env_forced` is false), `useAutoDownloadSource`
+  silently resets its preference to `auto` once per Computer per session
+  without surfacing transient or unsupported-server errors. Decoupled `localmodels` kit updates live entirely inside
   lazy-loaded `local-models-kit-update.tsx` (adding zero bytes to the initial
   bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
   online owners when a supported Computer reports an actionable state
@@ -204,9 +250,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
   place voice models live; Settings › Models has no voice tab or
   sections. One `Voice mode` segmented control (`SegmentedTabs`, `Local` |
-  `Cloud`, wrapped with `[data-voice-source]` and a neutral active dot matching
-  Settings › Models' `ModelSourceTabs`) sits directly under the page heading,
-  decides how every voice feature runs, and shows that source's setup
+  `Cloud`, wrapped with `[data-voice-source]`, with the success-colored dot on
+  the source in use, matching Settings › Models' `ModelSourceTabs`) sits
+  directly under the page heading. The tabs only choose which source's setup
+  is shown; the saved source changes when the Human picks a local model (or a
+  local voice model) on Local, or presses `Switch to Cloud` (enabled once a
+  cloud key is set) on Cloud. While Cloud is in use, no local model reads as in
+  use and no local TTS is pre-warmed. It shows that source's setup
   (`[data-voice-source-panel]`) after waiting for
   both `voice-settings` and `voice-media-policy` so Local users see a loading
   skeleton instead of a Cloud panel flash. The choice is `speech_provider`
@@ -225,8 +275,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
      `Meeting recording` (`Soniox`) — each with its own card using the same
      `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
-     Settings › Services: provider brand logo (`AppLogoTile`), `KeySourcePill`
-     (`Active` or `Set by your server`, omitted when unset), one-line description
+     Settings › Services, rendered through `SettingRow`: provider brand logo,
+     one-line description
      (including the server environment variable when set by the server, or
      `Not set on this server.` when storage is unavailable), and an `Add key` /
      `Replace key` button when `can_save` is true. Clicking the button opens a
@@ -235,9 +285,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
      provider's console and a draft visibility toggle. Missing cloud keys lead
      here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
      which shows the Cloud panel and opens that provider's key dialog when
-     editable even if `speech_provider` is `local` (showing an info banner with
-     a `Switch to Cloud` action without mutating the saved source on
-     navigation). `ApiKeysSettings` manages only Composio; voice keys have no
+     editable even if `speech_provider` is `local`, without a banner and
+     without mutating the saved source on navigation. `ApiKeysSettings` manages only Composio; voice keys have no
      second form there or in the setup dialog. Cloud shows `Language` and
      microphone `Input` together in one card below the provider sections,
      without a `Text to speech` section.
@@ -281,8 +330,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
      `0` and `900s`). Manages local speech models (`local-speech` invalidation
      hints, background `load` prewarm on selection, and fallback notices) and
      browser-local
-     microphone selection (`localStorage` only) with clash-safe live level
-     testing (`use-microphone-test.ts`). Changing speech config or active speech
+     microphone selection (`localStorage` only); there is no microphone test. Changing speech config or active speech
      provider retires idle live `VoiceControlProvider` sessions so the next
      recording picks up the new provider/model immediately without interrupting
      active captures. A runtime in state `error` shows a danger card naming the
@@ -290,8 +338,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
      and Try again (a `load` action), Use another downloaded model, Switch to Cloud
      (selecting Cloud) and Save diagnostics, and that model's row reads Failed to
      load instead of In use. A TTS model that carries its own load error shows it
-     on its row only. The microphone test is labelled as an input level check
-     only (not transcription). An accepted download stays Downloading until its
+     on its row only. An accepted download stays Downloading until its
      model leaves the state it was requested from (or 60 seconds pass) and shares
      `steadyModelDownload` (across local speech, local TTS, voice quick setup,
      local LLM rows, and engine upgrade staging) so progress stays monotonic
@@ -347,8 +394,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `SettingsEmptyState` and `SettingsStatusBadge`, and segmented choices use
   `SegmentedTabs` or its `segmentedTrackClassName` / `segmentedItemClassName`.
   A page does not restyle its own copy of these; a variation changes the shared
-  piece for every page. Settings shows no success color: a thing that works
-  says nothing, and only what needs the owner's attention is colored.
+  piece for every page. Settings shows no success color except the dot on the
+  segmented source in use: a thing that works says nothing, and only what
+  needs the owner's attention is colored.
 - The first-visit Agent introduction uses its display name from TeamHub,
   including the default `Linger` name and any name the Human chooses.
 - The login page keeps Linger's headline and day timeline on the left,
@@ -672,9 +720,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
     language switch and a reload. `pending-message-failure.ts` is the pattern:
     the Outbox stores `failure.reason`, the hook words it with `t`.
   - Names and text that people or Agents wrote (Agent names, message
-    previews) are data and are shown as they are.
-  - TeamHub's own English is worded here from what it means, never translated
-    on the server: a status from its stable code
+    previews) are data and are shown as they are. Fixed starter Agent profile
+    fields (names, descriptions, instructions) and Another Me default
+    instructions are worded at display time when they exactly match their
+    defaults, and edit controls prefill that localized text while keeping save
+    disabled until the Human changes it (persisting edits verbatim and skipping
+    no-op writes matching the stored English default). `@mention` tokens always
+    use the stored TeamHub name.
+  - TeamHub stores blank Agent and Another Me openings in canonical English
+    with stable option IDs (`opening_*`). This client localizes both openings
+    at display time, and submits the localized choice label when a Human clicks
+    a blank Agent opening preset in a non-English UI so TeamHub hands off that
+    language to the Agent.
+  - The client usually words TeamHub's own copy from what it means, such as
+    a status from its stable code
     (`agent-availability-text.ts`), a card's ask from its kind and fields
     (`card-prompts.ts`). A code or kind this client does not know shows
     TeamHub's English.

@@ -12,20 +12,21 @@ import { cn } from "@/lib/cn";
 
 /**
  * One Settings page: the shared width and bottom spacing, and, when `title` is
- * given, the page heading above a body whose sections sit `gap-8` apart. A page
- * whose heading depends on state it loads itself omits `title` and renders
- * `SettingsPageHeader` where it has that state.
+ * given, the page heading, optional `tabs` and a body whose sections sit
+ * `gap-8` apart; heading, tabs and body are `mt-6` apart. A page whose heading
+ * depends on state it loads itself omits `title` and renders
+ * `SettingsPageHeader` and `SettingsPageBody` where it has that state.
  */
 export function SettingsPage({
   actions,
-  back,
   children,
   className,
+  tabs,
   title,
   ...props
 }: Omit<ComponentProps<"main">, "title"> & {
   actions?: ReactNode;
-  back?: ReactNode;
+  tabs?: ReactNode;
   title?: string;
 }) {
   return (
@@ -41,27 +42,40 @@ export function SettingsPage({
         children
       ) : (
         <>
-          <SettingsPageHeader actions={actions} back={back} title={title} />
-          <div className="mt-6 flex min-w-0 flex-col gap-8">{children}</div>
+          <SettingsPageHeader actions={actions} title={title} />
+          <SettingsPageBody tabs={tabs}>{children}</SettingsPageBody>
         </>
       )}
     </main>
   );
 }
 
-/** The page title with optional actions on its right and a back link above. */
+/** What follows the page title: optional tabs, then the sections. */
+export function SettingsPageBody({
+  children,
+  tabs,
+}: {
+  children: ReactNode;
+  tabs?: ReactNode;
+}) {
+  return (
+    <>
+      {tabs ? <div className="mt-6">{tabs}</div> : null}
+      <div className="mt-6 flex min-w-0 flex-col gap-8">{children}</div>
+    </>
+  );
+}
+
+/** The page title with optional actions on its right. */
 export function SettingsPageHeader({
   actions,
-  back,
   title,
 }: {
   actions?: ReactNode;
-  back?: ReactNode;
   title: string;
 }) {
   return (
-    <header className="space-y-1.5">
-      {back}
+    <header>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="min-w-0 text-2xl text-foreground">{title}</h1>
         {actions ? (
@@ -72,7 +86,10 @@ export function SettingsPageHeader({
   );
 }
 
-/** A titled group of cards; the title also names the section for assistive tech. */
+/**
+ * A titled group of cards. The title names the section for assistive tech
+ * unless an `aria-label` gives it a fuller name.
+ */
 export function SettingsSection({
   actions,
   children,
@@ -81,7 +98,8 @@ export function SettingsSection({
   hint,
   meta,
   title,
-}: {
+  ...props
+}: Omit<ComponentProps<"section">, "title"> & {
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -92,7 +110,11 @@ export function SettingsSection({
 }) {
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className={className}>
+    <section
+      aria-labelledby={props["aria-label"] ? undefined : headingId}
+      {...props}
+      className={className}
+    >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <h2
@@ -116,7 +138,9 @@ export function SettingsSection({
             </Hint>
           ) : null}
         </div>
-        {actions ? <div className="shrink-0">{actions}</div> : null}
+        {actions ? (
+          <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        ) : null}
         {description ? (
           <p className="w-full text-xs text-muted-foreground">{description}</p>
         ) : null}
@@ -152,25 +176,50 @@ export function SettingsCard({
   );
 }
 
-/** A card row with its label (and optional description) left of its control. */
+/**
+ * A card row: an optional leading icon, its label (and optional description)
+ * left of its control, and an optional `footer` below for notes, meters and
+ * errors. The row is at least 56px tall however its control is sized.
+ */
 export function SettingRow({
   children,
+  className,
   description,
+  footer,
   label,
-}: {
-  children: ReactNode;
+  leading,
+  ...props
+}: ComponentProps<"div"> & {
   description?: ReactNode;
+  footer?: ReactNode;
   label: ReactNode;
+  leading?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-14 flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-foreground">{label}</p>
-        {description ? (
-          <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
+    <div {...props} className={cn("px-4 py-3", className)}>
+      <div className="flex min-h-8 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          {leading ? (
+            <span className="flex size-8 shrink-0 items-center justify-center text-foreground/70">
+              {leading}
+            </span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-foreground">{label}</p>
+            {description ? (
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {description}
+              </p>
+            ) : null}
+          </div>
+        </div>
+        {children ? (
+          <div className="flex min-w-0 max-w-full shrink-0 items-center gap-2">
+            {children}
+          </div>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-2">{children}</div>
+      {footer}
     </div>
   );
 }

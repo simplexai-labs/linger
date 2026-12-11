@@ -351,8 +351,39 @@ export function ByokPanel({
   // One endpoint per Computer, so its settings are the page: no summary to
   // open, and Save appears once something changes.
   return (
-    <form aria-label={t(m.modeByok)} className="mt-5" onSubmit={save}>
+    <form aria-label={t(m.modeByok)} onSubmit={save}>
       <div className={settingsCardClassName}>
+        <ByokRow
+          description={
+            parsedUrl ? byokProtocolLabels[parsedUrl.protocol] : undefined
+          }
+          htmlFor={`${ids}-url`}
+          label={t(m.byokUrl)}
+        >
+          <input
+            aria-describedby={urlInvalid ? urlHintId : undefined}
+            aria-invalid={urlInvalid || undefined}
+            autoComplete="off"
+            className="ui-field-control ui-field-quiet w-full text-sm"
+            disabled={disabled}
+            id={`${ids}-url`}
+            inputMode="url"
+            onBlur={() => dispatchDraft({ type: "normalizeUrl" })}
+            onChange={(event) => {
+              dispatchDraft({ type: "setUrl", value: event.target.value });
+              resetAll();
+            }}
+            placeholder="https://api.openai.com/v1/chat/completions"
+            spellCheck={false}
+            value={urlValue}
+          />
+          {urlInvalid ? (
+            <p className="mt-1.5 text-xs text-app-danger" id={urlHintId}>
+              {t(m.byokUrlInvalid)}
+            </p>
+          ) : null}
+        </ByokRow>
+
         <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
           <ByokCombobox
             aria-describedby={models.isError ? modelHintId : undefined}
@@ -435,37 +466,6 @@ export function ByokPanel({
             ) : null}
           </div>
         </ByokRow>
-
-        <ByokRow
-          description={
-            parsedUrl ? byokProtocolLabels[parsedUrl.protocol] : undefined
-          }
-          htmlFor={`${ids}-url`}
-          label={t(m.byokUrl)}
-        >
-          <input
-            aria-describedby={urlInvalid ? urlHintId : undefined}
-            aria-invalid={urlInvalid || undefined}
-            autoComplete="off"
-            className="ui-field-control ui-field-quiet w-full text-sm"
-            disabled={disabled}
-            id={`${ids}-url`}
-            inputMode="url"
-            onBlur={() => dispatchDraft({ type: "normalizeUrl" })}
-            onChange={(event) => {
-              dispatchDraft({ type: "setUrl", value: event.target.value });
-              resetAll();
-            }}
-            placeholder="https://api.openai.com/v1/chat/completions"
-            spellCheck={false}
-            value={urlValue}
-          />
-          {urlInvalid ? (
-            <p className="mt-1.5 text-xs text-app-danger" id={urlHintId}>
-              {t(m.byokUrlInvalid)}
-            </p>
-          ) : null}
-        </ByokRow>
       </div>
 
       <div className="mt-3 flex min-h-7 items-center gap-2 px-1">
@@ -527,8 +527,10 @@ function ByokRow({
   htmlFor: string;
   label: string;
 }) {
+  // A SettingRow whose label is a <label>: fields are 36px, so the padding is
+  // trimmed to keep the row at the shared 56px.
   return (
-    <div className="flex min-h-14 flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex min-h-14 flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <label
           className="block text-sm font-medium text-foreground"

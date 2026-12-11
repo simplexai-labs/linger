@@ -1,43 +1,27 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Settings › Computers: the list, one Computer's detail, and its dialogs. */
+/** Settings › Computers: the current Computer's detail and its dialogs. */
 export const computersMessages = defineMessages("computers", {
   // The page and the list of Computers.
   pageTitle: "Computers",
-  allComputers: "All computers",
   connect: "Connect",
-  directoryLabel: "Local computers directory",
-  computersSummary: {
-    one: "{count} computer",
-    other: "{count} computers",
-  },
-  onlineCount: "{count} online",
-  thisComputer: "This computer",
   reconnecting: "Reconnecting…",
   online: "Online",
   offline: "Offline",
-  offlineSince: "Offline · {time}",
   updateRequired: "Update required",
   signInToApp: "Sign in to {app}",
   updateApp: "Update {app}",
   couldNotCheckApp: "Couldn't check {app}",
   setUpApp: "Set up {app}",
   ready: "Ready",
-  readyRunning: "Ready · {count} running",
 
-  // Empty and unavailable states.
-  unavailableTitle: "Computer unavailable",
-  unavailableBody:
-    "This Computer is offline or no longer available to your account.",
-  backToComputers: "Back to computers",
-  setupCommands: "Setup commands",
+  // The empty state and the connect dialog.
   connectDialogTitle: "Connect a computer",
   noComputersTitle: "Run Agents on your computer",
   noComputersBody: "About 2 minutes to set up.",
 
   // One Computer's detail.
   detailsLabel: "{computer} details",
-  agents: "Agents",
   aiApps: "Harness",
   aiAppsHint: "One ready harness is enough.",
   systemSection: "System",
@@ -47,21 +31,12 @@ export const computersMessages = defineMessages("computers", {
   preventSleepHint:
     "Keeps this computer awake for overnight Memory and Wiki tasks.",
   preventSleepFailed: "Could not update sleep setting. Try again.",
-  access: "Access",
-  accessDescription: "Browser, desktop apps & folders",
   allowedDesktopApps: "Allowed Desktop Apps",
-  noAllowedDesktopApps:
-    "No desktop apps have permanent access yet. Approve an app with Always allow to list it here.",
   loadAppGrantsError: "Could not load allowed desktop apps.",
   allowedForAgent: "{agent} · {bundleId}",
   revoke: "Revoke",
   revoking: "Revoking…",
   revokeAppGrantError: "Could not revoke app access. Try again.",
-  foldersCount: {
-    one: "{count} folder",
-    other: "{count} folders",
-  },
-  advanced: "Advanced",
   update: "Update",
   updateTo: "Update to {version}",
   updateLingerComputer: "Update Linger Computer",
@@ -91,18 +66,6 @@ export const computersMessages = defineMessages("computers", {
   couldNotCheck: "Couldn't check",
   updateNeeded: "Update needed",
   checkAgainOn: "Check again in Terminal on {computer}:",
-  workspaceHint: "Where Agents keep their work on this computer",
-  agentsCanView: "Agents can view here",
-  agentsCanEdit: "Agents can edit here",
-  app: "App",
-  notReported: "Not reported",
-  versionAvailable: "{version} available",
-  computerId: "Computer ID",
-  troubleshoot: "Troubleshoot",
-  toolStatus: "Status",
-  toolRestart: "Restart",
-  toolRecheck: "Re-check",
-  toolStop: "Stop",
   removeComputer: "Remove computer",
   runInPowerShellWindows: "Run in PowerShell on this Windows computer.",
 
@@ -119,19 +82,6 @@ export const computersMessages = defineMessages("computers", {
   statusModelNeeded: "Model needed",
 
   // The Agents on a Computer.
-  noAgents: "No Agents on this computer yet. Create one from Chats.",
-  selectAgents: "Select",
-  agentsSelected: "{count} selected",
-  agentActions: "{name} actions",
-  removeAgentShort: "Remove",
-  removeAgentsTitle: {
-    one: "Remove {count} Agent?",
-    other: "Remove {count} Agents?",
-  },
-  removeAgentsFailed: {
-    one: "{count} Agent could not be removed. Try again.",
-    other: "{count} Agents could not be removed. Try again.",
-  },
 
   // Setting up one AI app.
   computerOffline: "{computer} is offline",

@@ -8,7 +8,8 @@ export type VoiceSource = "cloud" | "local";
 
 /**
  * Shared Local / Cloud segmented tabs matching Settings › Models'
- * ModelSourceTabs; a neutral dot marks the active source when provided.
+ * ModelSourceTabs. The tabs only change the view; the dot marks the source
+ * in use.
  */
 export function VoiceSourceSwitch({
   active,
@@ -34,18 +35,7 @@ export function VoiceSourceSwitch({
       disabled={disabled}
       items={options.map((option) => ({
         id: option.id,
-        label: (
-          <>
-            {option.id === active ? (
-              <span
-                aria-label={t(m.statusInUse)}
-                className="size-1.5 rounded-full bg-muted-foreground"
-                role="img"
-              />
-            ) : null}
-            {option.label}
-          </>
-        ),
+        label: option.label,
         wrap: (tab) => (
           <span className="inline-flex" data-voice-source={option.id}>
             {tab}
@@ -53,6 +43,7 @@ export function VoiceSourceSwitch({
         ),
       }))}
       label={t(m.voiceModeLabel)}
+      marked={{ id: active, label: t(m.statusInUse) }}
       onChange={onChange}
       value={value}
     />

@@ -33,7 +33,9 @@ import type {
   TeamHubVoiceLiveTurnMarker,
 } from "@/features/teamhub/teamhub-types";
 
+import { agentDisplayName } from "@/features/teamhub/starter-agent-text";
 import { commonMessages } from "@/i18n/common.messages";
+import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
@@ -46,6 +48,7 @@ import {
   type DocumentCardMetadata,
 } from "../files/document-card-metadata";
 import { cn } from "@/lib/cn";
+import { formatDateTime, formatShortTime } from "@/lib/date-format";
 import { artifactFileTypeLabel } from "../files/artifact-file-kind";
 import { MessageFileAttachment } from "../files/message-file-attachment";
 import { MessageMailCanvas } from "./message-mail-canvas";
@@ -131,6 +134,7 @@ interface MessageRowProps {
   /** Documents whose metadata is still loading; their cards hold a placeholder. */
   loadingDocumentIds?: ReadonlySet<string>;
   message: TeamHubMessage;
+  openingGreeting?: string;
   messageFilePreview?: "enabled" | "disabled";
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
   onOpenArtifact: (document: TeamHubDocumentPreviewTarget) => void;
@@ -238,6 +242,7 @@ function ConversationMessageRow({
   documentMetadata,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
   message,
+  openingGreeting,
   messageFilePreview = "enabled",
   onCardDecision,
   onOpenArtifact,
@@ -273,8 +278,11 @@ function ConversationMessageRow({
     const elapsed = sentAt === undefined ? Infinity : Date.now() - sentAt;
     return elapsed < OWN_ENTRANCE_MS ? elapsed : undefined;
   });
-  const authorName =
+  const storedAuthorName =
     actorDisplayNames[message.author.id] ?? message.author.display_name;
+  const authorName = isAgent
+    ? agentDisplayName(storedAuthorName, t)
+    : storedAuthorName;
   const card = knownRoomMessageCard(message.card);
   // Only a card sent as the Personal Profile delivery (card_kind) links to
   // Wiki Profile; the body's wording never decides it.
@@ -304,8 +312,11 @@ function ConversationMessageRow({
         }
       : undefined;
   const bodyBlocks = useMemo(
-    () => messageBodyBlocks(message.segments),
-    [message.segments],
+    () =>
+      openingGreeting === undefined
+        ? messageBodyBlocks(message.segments)
+        : [{ kind: "text" as const, body: openingGreeting }],
+    [message.segments, openingGreeting],
   );
   const firstProfileBlock = profileDelivery && bodyBlocks[0];
   const profileParts =
@@ -353,6 +364,23 @@ function ConversationMessageRow({
       onForwardMessage={onForwardMessage}
       onReply={onReply}
     />
+  );
+  const sentAtMs = message.created_at ? Date.parse(message.created_at) : NaN;
+  const sentAtLocale = formatLocale();
+  const sentAt = Number.isFinite(sentAtMs) ? (
+    <time
+      className="message-row-sent-at"
+      dateTime={message.created_at}
+      title={formatDateTime(sentAtMs, undefined, sentAtLocale)}
+    >
+      {formatShortTime(sentAtMs, sentAtLocale)}
+    </time>
+  ) : null;
+  const messageSideMeta = (
+    <div className="message-row-meta">
+      {messageActions}
+      {sentAt}
+    </div>
   );
   const presentationAttachments = Array.isArray(presentation?.attachments)
     ? presentation.attachments
@@ -753,7 +781,7 @@ function ConversationMessageRow({
                       }
                     >
                       {run.blocks.map(renderText)}
-                      {index === firstBubbleIndex ? messageActions : null}
+                      {index === firstBubbleIndex ? messageSideMeta : null}
                     </MessageBubble>
                     {first ? reactionBar : null}
                   </Fragment>
@@ -777,7 +805,7 @@ function ConversationMessageRow({
               />
             ) : null}
           </div>
-          {bubbled ? null : messageActions}
+          {bubbled ? null : messageSideMeta}
         </div>
         {onOpenThread && message.thread && message.thread.reply_count > 0 ? (
           <ThreadReplyPreview

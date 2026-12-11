@@ -20,7 +20,7 @@ const (
 	// AgentRequestMaxBytes bounds an Agent command body.
 	AgentRequestMaxBytes = 256 << 10
 	// MaxSponsorGeneralAgents caps the General Agents of one Sponsor.
-	MaxSponsorGeneralAgents = 50
+	MaxSponsorGeneralAgents = 500
 )
 
 var (

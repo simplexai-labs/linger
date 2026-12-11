@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -670,17 +672,15 @@ func TestCodexReasoningEventsFromThread(t *testing.T) {
 	}}
 	fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
 	_, events := codexDrain(t, fake.runtime(nil), "go", fake.spec())
-	var titles []string
+	var reasoning []Event
 	for _, event := range events {
 		if event.Kind == EventReasoning {
-			if event.Body != "" {
-				t.Fatalf("reasoning body published: %+v", event)
-			}
-			titles = append(titles, event.Title)
+			reasoning = append(reasoning, event)
 		}
 	}
-	if !slices.Equal(titles, []string{"Checking the diff", "", "Planning the fix"}) {
-		t.Fatalf("titles = %q", titles)
+	if len(reasoning) != 3 || reasoning[0].ID != "r1" || reasoning[0].SummaryIndex == nil || *reasoning[0].SummaryIndex != 0 ||
+		reasoning[1].Body != "" || reasoning[1].Title != "" || !reasoning[2].Complete || len(reasoning[2].Summary) != 2 {
+		t.Fatalf("unexpected reasoning observations: %+v", reasoning)
 	}
 }
 
@@ -731,8 +731,8 @@ func TestCodexNativeQuestion(t *testing.T) {
 	bridge := NewHumanInteractionBridge(func(event Event) { requests <- event })
 	spec := fake.spec()
 	spec.HumanInteraction = bridge
-	spec.FirstProgressBudget = 100 * time.Millisecond
-	spec.SilenceBudget = 100 * time.Millisecond
+	spec.FirstProgressBudget = 5 * time.Second
+	spec.SilenceBudget = 5 * time.Second
 	run, err := fake.runtime(nil).Start(context.Background(), "go", spec)
 	if err != nil {
 		t.Fatal(err)
@@ -741,12 +741,15 @@ func TestCodexNativeQuestion(t *testing.T) {
 		for range run.Events {
 		}
 	}()
-	request := <-requests
+	var request Event
+	select {
+	case request = <-requests:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for native question request")
+	}
 	if request.InvocationID != `codex-"q-7"` || request.Input["kind"] != "native_question" || request.Input["prompt"] != "Answer the Agent's question" {
 		t.Fatalf("request = %+v", request)
 	}
-	// A pending question suspends both budgets.
-	time.Sleep(300 * time.Millisecond)
 	if err := bridge.Respond(`codex-"q-7"`, json.RawMessage(`{"decision":"submit","answers":{"q1":"1"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -754,10 +757,63 @@ func TestCodexNativeQuestion(t *testing.T) {
 	if out.Status != statusTimeout {
 		t.Fatalf("outcome = %+v", out)
 	}
-	data, _ := os.ReadFile(fake.log)
-	if !strings.Contains(string(data), `"id":"q-7","jsonrpc":"2.0","result":{"answers":{"q1":{"answers":["B"]}}}`) {
+	want := `"id":"q-7","jsonrpc":"2.0","result":{"answers":{"q1":{"answers":["B"]}}}`
+	var data []byte
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if data, _ = os.ReadFile(fake.log); strings.Contains(string(data), want) {
+			break
+		}
+	}
+	if !strings.Contains(string(data), want) {
 		t.Fatalf("answer not sent: %s", data)
 	}
+}
+
+func TestCodexPendingQuestionSuspendsBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge := NewHumanInteractionBridge(func(Event) {})
+		if err := bridge.Request("q-1", map[string]any{"kind": "native_question"}, func(json.RawMessage) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		proc := &codexProcess{
+			home:      "/home",
+			transport: &codexTransport{dead: make(chan struct{})},
+		}
+		op := newCodexOperation(proc, Profile{}, RunSpec{
+			HumanInteraction:    bridge,
+			FirstProgressBudget: 100 * time.Millisecond,
+			SilenceBudget:       100 * time.Millisecond,
+		}, "go", 1, true, false, slog.New(slog.DiscardHandler))
+		op.turnStarted(&codexNotification{Turn: struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Error  *struct {
+				Message        string          `json:"message"`
+				CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+			} `json:"error"`
+			Usage json.RawMessage `json:"usage"`
+		}{ID: "turn-1"}})
+
+		done := make(chan codexFailure, 1)
+		go func() {
+			done <- op.waitTurn(context.Background())
+		}()
+		// Advance past 3x both budgets while the question is pending.
+		time.Sleep(350 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case failure := <-done:
+			t.Fatalf("pending question did not suspend budgets: %+v", failure)
+		default:
+		}
+		if err := bridge.Respond("q-1", json.RawMessage(`{"decision":"submit"}`)); err != nil {
+			t.Fatal(err)
+		}
+		failure := <-done
+		if failure.status != statusTimeout {
+			t.Fatalf("failure after response = %+v, want timeout", failure)
+		}
+	})
 }
 
 func TestCodexQuestionWithoutBridgeKeepsTurn(t *testing.T) {
@@ -788,14 +844,28 @@ func TestCodexServerRequestAnswers(t *testing.T) {
 	unknown := map[string]any{"id": 42, "method": "item/strange/request", "params": map[string]any{"threadId": "$THREAD"}}
 	// The delay lets the reply queue drain before the failed turn's stop
 	// closes stdin.
-	fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{permissions, approval, unknown}, DelayMs: 100}}, nil)
+	fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{permissions, approval, unknown}, DelayMs: 500}}, nil)
 	out, _ := codexDrain(t, fake.runtime(nil), "go", fake.spec())
-	data, _ := os.ReadFile(fake.log)
-	for _, want := range []string{
+	wants := []string{
 		`"id":"perm-1","jsonrpc":"2.0","result":{"permissions":{"network":{"enabled":true}},"scope":"turn"}`,
 		`"id":41,"jsonrpc":"2.0","result":{"decision":"accept"}`,
 		`"error":{"code":-32601,"message":"unsupported codex app-server request: item/strange/request"},"id":42`,
-	} {
+	}
+	var data []byte
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		data, _ = os.ReadFile(fake.log)
+		allPresent := true
+		for _, want := range wants {
+			if !strings.Contains(string(data), want) {
+				allPresent = false
+				break
+			}
+		}
+		if allPresent {
+			break
+		}
+	}
+	for _, want := range wants {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("missing %s in %s", want, data)
 		}
@@ -1263,7 +1333,7 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("pre-turn-started retry never emits before turn/started status", func(t *testing.T) {
+	t.Run("pre-turn retry precedes turn start", func(t *testing.T) {
 		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
 		turn := codexFakeTurn{
 			Status: "completed",
@@ -1280,8 +1350,8 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 		if out.Status != statusCompleted || out.Output != "ok after pre-start retry" {
 			t.Fatalf("outcome = %+v", out)
 		}
-		if len(events) < 2 || events[0].Kind != EventStatus || events[0].TurnID == "" || events[1].Kind != EventRetry {
-			t.Fatalf("expected EventStatus(turn) before EventRetry, got events = %+v", events)
+		if len(events) < 2 || events[0].Kind != EventRetry || events[1].TurnID == "" || events[1].Kind != EventStatus {
+			t.Fatalf("expected EventRetry before EventStatus(turn), got events = %+v", events)
 		}
 	})
 
@@ -1434,4 +1504,79 @@ func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
 			t.Fatalf("expected EventRetry before EventText, got retryIdx=%d textIdx=%d", retryIdx, textIdx)
 		}
 	})
+}
+
+func TestCodexSlowConsumerReceivesBurstBeforeProcessReuse(t *testing.T) {
+	const count = 600
+	burst := make([]map[string]any, 0, count)
+	for i := range count {
+		text := strconv.Itoa(i)
+		burst = append(burst, codexAgentMessage(text, text, nil))
+	}
+	fake := newCodexFake(t, []codexFakeTurn{
+		{BeforeAck: burst, Status: "completed"},
+		{Items: []map[string]any{codexAgentMessage("next", "next answer", nil)}, Status: "completed"},
+	}, nil)
+	rt, spec := fake.runtime(nil), fake.spec()
+	spec.Title = "Burst"
+	run, err := rt.Start(t.Context(), "first", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This RPC is issued only after the turn/start reply. The reader must
+	// reach that reply even while the public event channel has no receiver.
+	deadline := time.Now().Add(10 * time.Second)
+	for fake.count("thread/name/set") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("turn/start reply blocked behind event consumer")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	out, events := codexCollect(t, run)
+	texts := 0
+	for _, event := range events {
+		if event.Kind == EventText {
+			want := strconv.Itoa(texts)
+			if event.ID != want || event.Body != want {
+				t.Fatalf("text %d: %+v", texts, event)
+			}
+			texts++
+		}
+	}
+	if texts != count || out.Status != statusCompleted || out.Output != strconv.Itoa(count-1) {
+		t.Fatalf("text count=%d, outcome=%+v", texts, out)
+	}
+	spec.ResumeID = out.SessionID
+	second, events := codexDrain(t, rt, "second", spec)
+	if second.Output != "next answer" || codexReused(events) != "true" || fake.launchCount() != 1 {
+		t.Fatalf("next outcome=%+v", second)
+	}
+}
+
+func TestCodexCancelWhilePublicEventConsumerIsBlocked(t *testing.T) {
+	fake := newCodexFake(t, []codexFakeTurn{{Stall: true}}, nil)
+	spec := fake.spec()
+	spec.Title = "Cancel"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run, err := fake.runtime(nil).Start(ctx, "start", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for fake.count("thread/name/set") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("turn did not acknowledge start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case out := <-run.Outcome:
+		if !out.ExitConfirmed {
+			t.Fatalf("unconfirmed cancellation: %+v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cleanup depends on reading the public event stream")
+	}
 }

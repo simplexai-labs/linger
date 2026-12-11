@@ -4,15 +4,14 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { StatusPill } from "@/components/ui/status-pill";
-import { AppLogoTile } from "@/features/apps/app-logo";
+import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
-import { SettingsCard } from "./settings-ui";
+import { SettingRow, SettingsCard } from "./settings-ui";
 
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
@@ -68,24 +67,6 @@ export function ApiKeysSettings() {
   );
 }
 
-/** Where a server key comes from; a missing key needs no label beside Add key. */
-export function KeySourcePill({
-  source,
-}: {
-  source: "environment" | "stored";
-}) {
-  const t = useT();
-  return (
-    <StatusPill>
-      {t(
-        source === "environment"
-          ? accountSettingsMessages.keySetByServer
-          : accountSettingsMessages.keyActive,
-      )}
-    </StatusPill>
-  );
-}
-
 /** Shared provider API key row used across Settings › Third party and Settings › Voice. */
 export function ProviderKeySettingRow({
   canSave,
@@ -106,20 +87,12 @@ export function ProviderKeySettingRow({
 }) {
   const t = useT();
   return (
-    <div
-      className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center"
+    <SettingRow
       data-voice-provider-key={dataProvider}
+      description={detail}
+      label={name}
+      leading={<AppLogo name={name} url={logoUrl} />}
     >
-      <AppLogoTile name={name} url={logoUrl} />
-      <div className="min-w-0 flex-1">
-        <p className="flex flex-wrap items-center gap-2 text-sm text-foreground">
-          {name}
-          {source && source !== "none" ? (
-            <KeySourcePill source={source} />
-          ) : null}
-        </p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
-      </div>
       {canSave ? (
         <Button onClick={onOpen} size="compact" tone="subtle">
           {source === "stored"
@@ -127,7 +100,7 @@ export function ProviderKeySettingRow({
             : t(accountSettingsMessages.addKey)}
         </Button>
       ) : null}
-    </div>
+    </SettingRow>
   );
 }
 

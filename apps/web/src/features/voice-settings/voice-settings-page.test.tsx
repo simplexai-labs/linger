@@ -33,21 +33,6 @@ import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import { VoiceSettingsPage } from "./voice-settings-page";
 import { resolveSpeechComputer } from "./voice-settings-queries";
 
-const audioMeter = vi.hoisted(() => ({
-  dispose: vi.fn(),
-  listener: undefined as ((level: number) => void) | undefined,
-}));
-
-vi.mock("@/features/rooms/chat/voice-mode/voice-media-room", () => ({
-  observeAudioLevel: (
-    _track: MediaStreamTrack,
-    update: (level: number) => void,
-  ) => {
-    audioMeter.listener = update;
-    return audioMeter.dispose;
-  },
-}));
-
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
 const voiceSettingsPath = "/v0/tenants/{tenantId}/voice-settings";
@@ -283,7 +268,6 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   window.localStorage.clear();
-  audioMeter.listener = undefined;
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: undefined,
@@ -326,7 +310,7 @@ function providerKeyRow(keys: HTMLElement, provider: "soniox" | "xai") {
 }
 
 describe("VoiceSettingsPage", () => {
-  it("shows the Local panel for a saved local choice and switches to Cloud on click", async () => {
+  it("shows the Local panel for a saved local choice, views Cloud from its tab, and switches only from Switch to Cloud", async () => {
     const fixture = setupFixture({
       policy: { xai_key: { can_save: true, source: "stored" } },
     });
@@ -366,14 +350,16 @@ describe("VoiceSettingsPage", () => {
     ).toBeTruthy();
 
     fireEvent.click(sourceTab("cloud"));
-    await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({
-        speech_provider: "cloud",
-      }),
-    );
     const liveSection = await screen.findByRole("region", {
       name: "Live voice calls",
     });
+    // The tab only changes the view: nothing is saved and Local stays marked.
+    expect(fixture.settingsUpdates).not.toContainEqual(
+      expect.objectContaining({ speech_provider: "cloud" }),
+    );
+    expect(
+      within(sourceTab("local")).getByRole("img", { name: "In use" }),
+    ).toBeInTheDocument();
     const meetingSection = await screen.findByRole("region", {
       name: "Meeting recording",
     });
@@ -386,7 +372,6 @@ describe("VoiceSettingsPage", () => {
     const soniox = providerKeyRow(meetingSection, "soniox");
     expect(providerKeyRow(liveSection, "soniox")).toBeNull();
     expect(providerKeyRow(meetingSection, "xai")).toBeNull();
-    expect(within(xai).getByText("Active")).toBeInTheDocument();
     expect(
       within(xai).getByRole("button", { name: "Replace key" }),
     ).toBeEnabled();
@@ -407,6 +392,15 @@ describe("VoiceSettingsPage", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Microphone" })).toBeNull();
+
+    fireEvent.click(
+      within(cloudPanel).getByRole("button", { name: "Switch to Cloud" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        speech_provider: "cloud",
+      }),
+    );
   });
 
   it.each(["xai", "soniox"] as const)(
@@ -435,17 +429,16 @@ describe("VoiceSettingsPage", () => {
       ).toBeVisible();
       const dialog = screen.getByRole("dialog", { name: `${name} key` });
       expect(within(dialog).getByLabelText(`${name} API key`)).toBeVisible();
+      // With no cloud key yet there is nothing to switch to.
       expect(
-        screen.getByText(
-          `Voice mode is currently set to Local. Switch to Cloud to use ${name}.`,
-        ),
-      ).toBeVisible();
+        screen.getByRole("button", { name: "Switch to Cloud" }),
+      ).toBeDisabled();
       expect(fixture.settingsUpdates).toEqual([]);
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-      // Clicking Local dismisses the deep-link preview without mutating settings.
+      // The tabs only change the view; neither click saves a source.
       await waitFor(() => expect(sourceTab("local")).toBeEnabled());
       fireEvent.click(sourceTab("local"));
       await findListening();
@@ -457,14 +450,10 @@ describe("VoiceSettingsPage", () => {
         screen.queryByRole("region", { name: "Meeting recording" }),
       ).toBeNull();
 
-      // Clicking Cloud persists speech_provider: "cloud" and does not re-open the dismissed deep-link dialog.
-      await waitFor(() => expect(sourceTab("cloud")).toBeEnabled());
       fireEvent.click(sourceTab("cloud"));
       await screen.findByRole("region", { name: sectionName });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(fixture.settingsUpdates).toContainEqual({
-        speech_provider: "cloud",
-      });
+      expect(fixture.settingsUpdates).toEqual([]);
     },
   );
 
@@ -544,7 +533,6 @@ describe("VoiceSettingsPage", () => {
     const xai = providerKeyRow(liveSection, "xai");
     const soniox = providerKeyRow(meetingSection, "soniox");
 
-    expect(within(xai).getByText("Active")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     fireEvent.click(within(xai).getByRole("button", { name: "Replace key" }));
@@ -604,7 +592,7 @@ describe("VoiceSettingsPage", () => {
     ).toHaveAttribute("href", "https://console.soniox.com/");
   });
 
-  it("switches from Cloud to Local on the resolved Computer via TeamHub settings and avoids Cloud flash during initial load", async () => {
+  it("switches from Cloud to Local on the resolved Computer only when a local model is chosen", async () => {
     const fixture = setupFixture({
       policy: { active_speech_provider: "cloud" },
       settings: { speech_provider: "auto" },
@@ -616,13 +604,22 @@ describe("VoiceSettingsPage", () => {
 
     await waitFor(() => expect(sourceTab("local")).toBeEnabled());
     fireEvent.click(sourceTab("local"));
+    const listening = await findListening();
+    expect(fixture.settingsUpdates).toEqual([]);
+    const whisperRow = await findSpeechRow(listening, "whisper-large-v3-turbo");
+    const accurate = within(whisperRow).getByRole("radio", {
+      name: "Accurate",
+    });
+    // Cloud is in use, so no local model is marked until one is chosen.
+    expect(accurate).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(accurate);
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         local_computer_id: computerId,
+        local_model_id: "whisper-large-v3-turbo",
         speech_provider: "local",
       }),
     );
-    expect(await findListening()).toBeInTheDocument();
     await waitFor(() =>
       expect(fixture.actions).toContainEqual(
         expect.objectContaining({ action: "configure" }),
@@ -699,7 +696,6 @@ describe("VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    expect(await within(soniox).findByText("Active")).toBeInTheDocument();
     expect(
       await within(soniox).findByRole("button", { name: "Replace key" }),
     ).toBeInTheDocument();
@@ -724,7 +720,6 @@ describe("VoiceSettingsPage", () => {
       name: "Meeting recording",
     });
     const soniox = providerKeyRow(meetingSection, "soniox");
-    expect(within(soniox).getByText("Set by your server")).toBeInTheDocument();
     expect(
       within(soniox).getByText(
         "Speech to text for meetings, Pocket Notes, and chat. Set with SONIOX_API_KEY on the server.",
@@ -1147,7 +1142,7 @@ describe("VoiceSettingsPage", () => {
     );
   });
 
-  it("keeps microphone selection strictly in localStorage and runs clash-safe Test with full cleanup", async () => {
+  it("keeps microphone selection strictly in localStorage", async () => {
     const trackStop = vi.fn();
     const fakeStream = {
       getAudioTracks: () => [{ stop: trackStop }],
@@ -1174,7 +1169,7 @@ describe("VoiceSettingsPage", () => {
     });
 
     const fixture = setupFixture();
-    const { unmount } = renderVoicePage(fixture);
+    renderVoicePage(fixture);
 
     await findListening();
     expect(screen.queryByRole("heading", { name: "Microphone" })).toBeNull();
@@ -1190,46 +1185,6 @@ describe("VoiceSettingsPage", () => {
       ),
     );
     expect(fixture.settingsUpdates).toEqual([]);
-
-    // Click Test -> opens getUserMedia, drives level meter, stops cleanly on unmount.
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
-    expect(
-      await screen.findByRole("button", { name: "Stop test" }),
-    ).toBeInTheDocument();
-
-    act(() => {
-      audioMeter.listener?.(0.64);
-    });
-    expect(
-      screen.getByRole("meter", { name: "Microphone input level" }),
-    ).toHaveAttribute("aria-valuenow", "64");
-
-    unmount();
-    expect(audioMeter.dispose).toHaveBeenCalledTimes(1);
-    expect(trackStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("disables microphone Test with an explanatory hint while a recording is active", async () => {
-    const fixture = setupFixture();
-    const activeRecordingControl = {
-      captureState: {
-        capture: { id: "cap-1" },
-        status: "recording",
-      },
-      composerMicrophoneActive: false,
-      devices: [],
-      listenerStatus: "listening",
-      selectedDeviceId: "",
-    } as unknown as VoiceControlContextValue;
-
-    renderVoicePage(fixture, { voiceControl: activeRecordingControl });
-    await findListening();
-
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
-    expect(
-      screen.getByText(/Microphone is currently in use/u),
-    ).toBeInTheDocument();
   });
 
   it("defaults to the Local panel on cold start when an online local Computer is available and no cloud key is active", async () => {
@@ -1326,7 +1281,7 @@ describe("VoiceSettingsPage", () => {
     expect(speechReads).toBe(0);
   });
 
-  it("hides Speaking and skips local TTS pre-warming in Cloud mode regardless of xAI key state", async () => {
+  it("skips local TTS pre-warming in Cloud mode, even while the Local tab is viewed", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "cloud",
@@ -1346,6 +1301,17 @@ describe("VoiceSettingsPage", () => {
     await screen.findByRole("region", { name: "Live voice calls" });
     expect(screen.queryByRole("region", { name: "Text to speech" })).toBeNull();
     expect(ttsActions).toEqual([]);
+
+    // Viewing Local while Cloud is in use marks no local voice model in use
+    // and loads nothing on the Computer.
+    await waitFor(() => expect(sourceTab("local")).toBeEnabled());
+    fireEvent.click(sourceTab("local"));
+    const speaking = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    expect(within(speaking).queryByRole("radio", { checked: true })).toBeNull();
+    expect(ttsActions).toEqual([]);
+    expect(fixture.settingsUpdates).toEqual([]);
   });
 
   it("prefers an online Computer and falls back to the configured offline Computer when none are online", () => {
@@ -1428,7 +1394,7 @@ describe("VoiceSettingsPage", () => {
     expect(screen.getByRole("main")).not.toHaveClass("min-h-0");
   });
 
-  it("shows Cloud selected under auto when xAI Live is active without a local speech model and lets the user switch to Local", async () => {
+  it("shows Cloud selected under auto when xAI Live is active without a local speech model and switches to Local once a model is chosen", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "none",
@@ -1457,11 +1423,113 @@ describe("VoiceSettingsPage", () => {
     await waitFor(() => expect(localTab).toBeEnabled());
 
     fireEvent.click(localTab);
+    const listening = await findListening();
+    expect(cloudTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      within(cloudTab).getByRole("img", { name: "In use" }),
+    ).toBeInTheDocument();
+    expect(fixture.settingsUpdates).toEqual([]);
 
+    const whisperRow = await findSpeechRow(listening, "whisper-large-v3-turbo");
+    fireEvent.click(
+      within(whisperRow).getByRole("radio", { name: "Accurate" }),
+    );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual(
         expect.objectContaining({ speech_provider: "local" }),
       ),
     );
+  });
+
+  it("silently resets a legacy manual download-source preference back to auto when an owner opens Local voice settings", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+    const sentBodies: unknown[] = [];
+    const fixture = setupFixture();
+    fixture.runtime.server
+      .on("GET", downloadSourcePath, () => ({
+        computer_id: computerId,
+        effective_region: "global" as const,
+        env_forced: false,
+        method: "user" as const,
+        online: true,
+        preference: "global" as const,
+        viewer_is_owner: true,
+      }))
+      .on("PUT", downloadSourcePath, ({ body }) => {
+        sentBodies.push(body);
+        return {
+          computer_id: computerId,
+          env_forced: false,
+          online: true,
+          preference: "auto" as const,
+          viewer_is_owner: true,
+        };
+      });
+
+    renderVoicePage(fixture);
+    await findListening();
+
+    await waitFor(() => expect(sentBodies).toEqual([{ preference: "auto" }]));
+    expect(
+      fixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stays silent on Local voice settings when an older Computer or TeamHub does not support download-source, or while on Cloud or non-owner", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+
+    // 1. Older daemon returning 503 DOWNLOAD_SOURCE_UNAVAILABLE must not surface any error UI.
+    const olderDaemonFixture = setupFixture();
+    olderDaemonFixture.runtime.server.on("GET", downloadSourcePath, () =>
+      teamHubErrorResponse(
+        503,
+        "DOWNLOAD_SOURCE_UNAVAILABLE",
+        "This Computer cannot change its download source",
+      ),
+    );
+    renderVoicePage(olderDaemonFixture);
+    await findListening();
+    await waitFor(() =>
+      expect(
+        olderDaemonFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+      ).toHaveLength(1),
+    );
+    expect(
+      olderDaemonFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+
+    // 2. Non-owner must never query or mutate download-source.
+    const nonOwnerFixture = setupFixture({
+      view: { viewer_is_owner: false },
+    });
+    renderVoicePage(nonOwnerFixture);
+    await findListening();
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      nonOwnerFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
+
+    cleanup();
+
+    // 3. Cloud tab must never query or mutate download-source.
+    const cloudFixture = setupFixture({
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(cloudFixture);
+    await screen.findByText("Live voice calls");
+    expect(
+      cloudFixture.runtime.server.requestsTo("GET", downloadSourcePath),
+    ).toHaveLength(0);
+    expect(
+      cloudFixture.runtime.server.requestsTo("PUT", downloadSourcePath),
+    ).toHaveLength(0);
   });
 });

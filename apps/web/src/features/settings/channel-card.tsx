@@ -60,8 +60,9 @@ export function ChannelStatusBadge({
 }
 
 /**
- * Shared collapsible card shell for every IM channel on Settings › Channels
- * (WeChat, iMessage, and future channels). The expand chevron and clickable
+ * Shared collapsible row for every IM channel on Settings › Channels
+ * (WeChat, iMessage, and future channels); the page lists the rows in one
+ * SettingsCard. The expand chevron and clickable
  * header render whenever `collapsible ?? enabled` is true so paused bindings
  * remain accessible; notices render in `notice` directly under the header.
  */
@@ -114,7 +115,7 @@ export function ChannelCard({
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[15px] font-medium text-foreground">
+        <span className="block truncate text-sm font-medium text-foreground">
           {title}
         </span>
         {subtitle ? (
@@ -127,8 +128,8 @@ export function ChannelCard({
   );
 
   return (
-    <section aria-label={title} className="rounded-2xl bg-card shadow-outline">
-      <div className="flex items-center gap-3 px-4 py-3.5">
+    <section aria-label={title}>
+      <div className="flex min-h-14 items-center gap-3 px-4 py-3">
         {canExpand ? (
           <button
             aria-controls={bodyId}
@@ -186,12 +187,14 @@ export function ChannelCard({
       </div>
 
       {!showBody && notice ? (
-        <div className="border-t border-border/60 px-4 py-3">{notice}</div>
+        <div className="px-4 pb-3 before:mb-3 before:block before:h-px before:bg-border/60">
+          {notice}
+        </div>
       ) : null}
 
       <AutoHeight open={showBody}>
         <div
-          className="flex flex-col gap-4 border-t border-border/60 px-4 py-4"
+          className="flex flex-col gap-4 px-4 pb-4 before:block before:h-px before:bg-border/60"
           id={bodyId}
         >
           {showBody ? notice : null}
