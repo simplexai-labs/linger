@@ -3,7 +3,7 @@ export function redact(text: string): string {
   return (
     stripVTControlCharacters(text)
       .replace(
-        /(\b(?:[A-Z_][\w.-]*[_-])?(?:api[_-]?key|password|passwd|token|secret(?:[_-]seed)?|credential|authorization|cookie|set-cookie)\b["']?\s*[:=]\s*)(?:Bearer\s+[^\s]+|"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/gi,
+        /(\b(?:[A-Z_][\w.-]*[_-])?(?:api[_-]?key|password|passwd|token|secret(?:[_-]seed)?|credential|authorization|cookie|set-cookie)\b["']?\s*[:=]\s*)(?:Bearer\s+[^\s]+|"(?:\\.|[^"\\\r\n])*(?:"|\\)?|'(?:\\.|[^'\\\r\n])*(?:'|\\)?|[^\s,;}]+)/gi,
         "$1[REDACTED]",
       )
       .replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")
