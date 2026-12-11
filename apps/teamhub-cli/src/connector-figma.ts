@@ -226,8 +226,15 @@ export function figmaTarget(value: string): {
     usage("Only Figma Design file links are supported.");
   const nodes = url!.searchParams.getAll("node-id");
   if (nodes.length > 1) usage("The link contains multiple node-id values.");
+  let fileKey = match![1]!;
+  const [, , , marker, branchKey] = url!.pathname.split("/");
+  if (marker === "branch" && branchKey !== undefined) {
+    if (!/^[a-zA-Z0-9_-]+$/u.test(branchKey))
+      usage("The Figma branch link has no valid branch key.");
+    fileKey = branchKey;
+  }
   return {
-    fileKey: match![1]!,
+    fileKey,
     ...(nodes[0] ? { nodeId: figmaNode(nodes[0]) } : {}),
   };
 }
