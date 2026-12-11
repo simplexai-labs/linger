@@ -146,10 +146,11 @@ function rejecting(
 it("skips an update source that still fails on its own and publishes the rest", async () => {
   const { request } = await fixture(7);
   const calls: LlmWikiGenerateRequest[] = [];
-  await generateWikiCandidate(rejecting(calls, "source-5"), {
+  const result = await generateWikiCandidate(rejecting(calls, "source-5"), {
     ...request,
     mode: "update",
   });
+  expect(result).toEqual({ unsettled: ["source-5"], deferred: [] });
   expect(calls[0]!.changes.added).toHaveLength(7);
   const sessions = await readdir(
     join(request.outputDirectory, "sessions/2026-09-29"),
@@ -184,10 +185,11 @@ it("republishes the base Wiki when the only updated source is rejected", async (
     "# Earlier\n",
   );
   const calls: LlmWikiGenerateRequest[] = [];
-  await generateWikiCandidate(rejecting(calls, "source-1"), {
+  const result = await generateWikiCandidate(rejecting(calls, "source-1"), {
     ...request,
     mode: "update",
   });
+  expect(result).toEqual({ unsettled: ["source-1"], deferred: [] });
   expect(calls).toHaveLength(1);
   expect(
     await readFile(join(request.outputDirectory, "topics/earlier.md"), "utf8"),

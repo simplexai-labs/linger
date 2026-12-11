@@ -88,11 +88,11 @@ export async function generateWikiCandidate(
   let lastSkip: WikiCandidateValidationError | undefined;
   const unsettled = new Set<string>();
   const deferred = new Set<string>();
-  // A single source with deterministic invalid output would fail again; keep
-  // the other sources and continue without its rejected pages. Its frozen
-  // version still settles, so a later refresh is not held by it.
+  // Keep accepted pages, but report rejected sources as unwritten. TeamHub
+  // owns their bounded retries and must not mark this version as published.
   const skip = (batch: Source[], error: WikiCandidateValidationError) => {
     lastSkip = error;
+    for (const source of batch) unsettled.add(source.input.assetKey);
     writeWikiLog(
       "wiki_sources_skipped",
       {

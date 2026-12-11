@@ -50,7 +50,9 @@
   not start before the generation deadline is skipped with an ERROR log, never
   fails the refresh. Report the sources a failed task left unwritten, and
   those of pages validation restored or dropped, in `unsettled_sources`
-  (TeamHub keeps them pending for at most three tries); report those left only
+  (TeamHub keeps them pending for at most three tries). This includes a source
+  that candidate bisection rejects on its own while accepted pages or the
+  previous Wiki are published. Report those left only
   because the deadline passed in `deferred_sources` (pending, no try spent).
 - Read configuration only in `config.ts`. The Runtime uses its default model;
   the backend chooses the reasoning effort.
