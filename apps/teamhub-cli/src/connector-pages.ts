@@ -1,11 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, lstat, open } from "node:fs/promises";
+import { mkdir, lstat, open, rm } from "node:fs/promises";
 import path from "node:path";
-import { readExactHostFile } from "./files/host-file-reader.js";
+import {
+  ContextRuntimeFileError,
+  readExactHostFile,
+} from "./files/host-file-reader.js";
 import {
   syncHostDirectory,
   protectWindowsDirectories,
+  replaceHostFile,
 } from "./files/host-file-system.js";
 import { CliError } from "./errors.js";
 import {
@@ -40,6 +44,27 @@ async function directory(runtime: ConnectorRuntime): Promise<string> {
   await protectWindowsDirectories(dirs);
   return dir;
 }
+
+async function savedPageMatches(dir: string, page: string): Promise<boolean> {
+  try {
+    const snapshot = await readExactHostFile(
+      dir,
+      page + ".json",
+      maxBytes,
+      new AbortController().signal,
+    );
+    return snapshot.sha256 === page;
+  } catch (error) {
+    if (
+      error instanceof ContextRuntimeFileError &&
+      error.code === "unavailable" &&
+      (error.cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+    )
+      return false;
+    throw error;
+  }
+}
+
 // Some provider tools have no page-size control. Retain unconsumed rows in an
 // immutable private snapshot; never hide, skip, or expose their bodies in cursors.
 export async function sliceConnectorPage(
@@ -108,25 +133,34 @@ export async function sliceConnectorPage(
         "The provider page is too large to keep for --cursor; use a smaller --limit.",
       );
     page = createHash("sha256").update(bytes).digest("hex");
-    if (rows.length > limit) {
+    if (rows.length > limit && !(await savedPageMatches(dir, page))) {
+      const filename = path.join(dir, page + ".json");
+      const temporary = path.join(dir, `.${randomUUID()}.tmp`);
+      const file = await open(
+        temporary,
+        constants.O_CREAT |
+          constants.O_EXCL |
+          constants.O_WRONLY |
+          constants.O_NOFOLLOW,
+        0o600,
+      );
       try {
-        const file = await open(
-          path.join(dir, page + ".json"),
-          constants.O_CREAT |
-            constants.O_EXCL |
-            constants.O_WRONLY |
-            constants.O_NOFOLLOW,
-          0o600,
-        );
         try {
           await file.writeFile(bytes);
           await file.sync();
-        } finally {
-          await file.close();
+        } catch (error) {
+          await file.close().catch(() => undefined);
+          throw error;
         }
+        await file.close();
+        // A concurrent writer may have finished while this private file was
+        // being written. Keep its complete snapshot and any pinned readers.
+        if (!(await savedPageMatches(dir, page)))
+          await replaceHostFile(temporary, filename);
         await syncHostDirectory(dir);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      } finally {
+        // Cleanup must not replace the original write, sync, or publish error.
+        await rm(temporary, { force: true }).catch(() => undefined);
       }
     }
   }
