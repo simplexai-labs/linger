@@ -212,12 +212,11 @@ export async function htmlToMarkdown(
   const title = plainText(textOf(find(tree, "title")))
     .slice(0, maxTitleCharacters)
     .trim();
-  // A lone article is the page's text; several are a feed inside main.
+  // A lone article is the page's text; several form a feed, with or without main.
   const articles = findAll(tree, "article");
   const content =
     (articles.length === 1 ? articles[0] : undefined) ??
     find(tree, "main") ??
-    articles[0] ??
     find(tree, "body") ??
     tree;
   prune(
@@ -280,7 +279,8 @@ const listContainers = new Set(["div", "ul", "ol", "section", "menu"]);
  * text out of the 20,000 characters.
  */
 function linkList(node: HastNode): boolean {
-  if (!listContainers.has(node.tagName ?? "")) return false;
+  if (!listContainers.has(node.tagName ?? "") || find(node, "article"))
+    return false;
   let links = 0;
   let linkText = 0;
   const count = (item: HastNode) => {
@@ -335,7 +335,7 @@ function prune(
       else if (tag === "img") return [];
       else unwrap = true;
     }
-    prune(child, dropChrome, pageURL, code);
+    prune(child, dropChrome && tag !== "article", pageURL, code);
     // An icon link with nothing left to show is only noise.
     if (tag === "a" && !plainText(textOf(child)) && !find(child, "img"))
       return [];
