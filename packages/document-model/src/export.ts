@@ -256,31 +256,24 @@ function markdownBlock(
   assets: Map<string, RoomDocumentAssetManifestEntry>,
 ): string {
   if (block.type === "toggleListItem") {
-    const hasVisibleTitle = blockPlainText(block).trim() !== "";
-    const summary = hasVisibleTitle
-      ? normalizeMarkdown(
-          editor
-            .blocksToMarkdownLossy([{ ...block, children: [] }])
-            .replace(/^\s*[-*+]\s+/, ""),
-        )
-      : "";
+    const title = blockPlainText(block);
+    let summary = "Details";
+    if (title.trim() !== "") {
+      const container = document.createElement("div");
+      container.innerHTML = editor.blocksToHTMLLossy([
+        { type: "paragraph", content: block.content },
+      ]);
+      // Markdown is not interpreted inside the raw HTML summary element.
+      summary = container.querySelector("p")?.innerHTML || escapeHTML(title);
+    }
     const details = normalizeMarkdown(
       block.children
         .map((child) => markdownBlock(editor, child, assets))
         .join("\n\n"),
     );
-    if (hasVisibleTitle && summary === "") {
-      return [
-        "<details>",
-        `<summary>${escapeHTML(escapeMarkdownText(blockPlainText(block)))}</summary>`,
-        ...(details === "" ? [] : ["", details]),
-        "",
-        "</details>",
-      ].join("\n");
-    }
     return [
       "<details>",
-      `<summary>${escapeHTML(summary || "Details")}</summary>`,
+      `<summary>${summary}</summary>`,
       ...(details === "" ? [] : ["", details]),
       "",
       "</details>",

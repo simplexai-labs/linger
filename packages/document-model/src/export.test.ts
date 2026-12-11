@@ -11,6 +11,89 @@ import {
 } from "./index.js";
 
 describe("exportRoomDocumentRevision", () => {
+  it("preserves formatted text and links in exported toggle summaries", async () => {
+    const state = stateWithBlocks([
+      {
+        id: "block_toggle",
+        type: "toggleListItem",
+        content: [
+          { type: "text", text: "Important", styles: { bold: true } },
+          { type: "text", text: " ", styles: {} },
+          {
+            type: "link",
+            href: "https://example.test/guide?view=full&mode=read",
+            content: [
+              { type: "text", text: "guide", styles: { italic: true } },
+            ],
+          },
+        ],
+        children: [
+          { id: "block_detail", type: "paragraph", content: "Details" },
+        ],
+      },
+    ]);
+    const exported = await exportRoomDocumentRevision({
+      revisionId: "revision_formatted_toggle",
+      schemaVersion: 1,
+      state,
+      assetManifest: [],
+      format: "markdown",
+    });
+    const element = document.createElement("div");
+    element.innerHTML = new TextDecoder().decode(exported.bytes);
+    const summary = element.querySelector("summary");
+    expect(summary?.textContent).toBe("Important guide");
+    expect(summary?.querySelector("strong")?.textContent).toBe("Important");
+    expect(summary?.querySelector("a")?.getAttribute("href")).toBe(
+      "https://example.test/guide?view=full&mode=read",
+    );
+    expect(summary?.querySelector("em")?.textContent).toBe("guide");
+  });
+
+  it("keeps literal Markdown punctuation literal in a toggle summary", async () => {
+    const title = "Release *notes* & <draft> `v1`";
+    const state = stateWithBlocks([
+      { id: "block_toggle", type: "toggleListItem", content: title },
+    ]);
+    const exported = await exportRoomDocumentRevision({
+      revisionId: "revision_literal_toggle",
+      schemaVersion: 1,
+      state,
+      assetManifest: [],
+      format: "markdown",
+    });
+    const element = document.createElement("div");
+    element.innerHTML = new TextDecoder().decode(exported.bytes);
+    expect(element.querySelector("summary")?.textContent).toBe(title);
+    expect(
+      element.querySelector("summary em, summary code, summary draft"),
+    ).toBeNull();
+  });
+
+  it("keeps a visible toggle title when the HTML converter drops it", async () => {
+    const title = "Release *notes* & <draft>";
+    const state = stateWithBlocks([
+      { id: "block_toggle", type: "toggleListItem", content: title },
+    ]);
+    const converter = vi
+      .spyOn(BlockNoteEditor.prototype, "blocksToHTMLLossy")
+      .mockReturnValue("");
+    try {
+      const exported = await exportRoomDocumentRevision({
+        revisionId: "revision_toggle_fallback",
+        schemaVersion: 1,
+        state,
+        assetManifest: [],
+        format: "markdown",
+      });
+      const element = document.createElement("div");
+      element.innerHTML = new TextDecoder().decode(exported.bytes);
+      expect(element.querySelector("summary")?.textContent).toBe(title);
+    } finally {
+      converter.mockRestore();
+    }
+  });
+
   it("preserves stable block IDs in HTML for semantic editing", async () => {
     const state = stateWithBlocks([
       { id: "block_heading", type: "heading", content: "Report" },
