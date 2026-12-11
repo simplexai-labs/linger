@@ -13,14 +13,23 @@ interface Range {
   end: number;
 }
 
-function markdownRanges(content: string, types: readonly string[]): Range[] {
+function markdownRanges(
+  content: string,
+  types: readonly string[],
+  skip?: (node: Node, range: Range) => boolean,
+): Range[] {
   const tree = unified().use(remarkParse).parse(content) as Node;
   const ranges: Range[] = [];
   const visit = (node: Node) => {
     if (types.includes(node.type)) {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
-      if (start !== undefined && end !== undefined) ranges.push({ start, end });
+      if (
+        start !== undefined &&
+        end !== undefined &&
+        !skip?.(node, { start, end })
+      )
+        ranges.push({ start, end });
       return;
     }
     node.children?.forEach(visit);
@@ -53,29 +62,39 @@ export function parseActorReferences(
   content: string,
   style: "message" | "comment" = "message",
 ): Record<string, unknown>[] {
-  const excluded = markdownRanges(content, [
-    "code",
-    "inlineCode",
-    "html",
-    "image",
-    "imageReference",
-    "linkReference",
-  ]);
+  const explicit = /\[@([^\]\r\n]+)\]\((user|agent):([^)\r\n]*)\)/g;
+  const wholeActorLink = new RegExp(`^${explicit.source}$`, "u");
+  const excluded = markdownRanges(
+    content,
+    [
+      "code",
+      "inlineCode",
+      "html",
+      "image",
+      "imageReference",
+      "linkReference",
+      "link",
+      "definition",
+    ],
+    (node, range) =>
+      node.type === "link" &&
+      wholeActorLink.test(content.slice(range.start, range.end)),
+  );
   const segments: Record<string, unknown>[] = [];
   // Whitespace around or between mentions is not a sendable text segment.
   const pushText = (text: string) => {
     if (text.trim()) segments.push({ type: "text", content: text });
   };
-  const explicit = /\[@([^\]\r\n]+)\]\((user|agent):([^)\r\n]*)\)/g;
   let cursor = 0;
   for (const match of content.matchAll(explicit)) {
     const start = match.index;
+    const end = start + match[0].length;
     let escapes = 0;
     for (let index = start - 1; index >= 0 && content[index] === "\\"; index--)
       escapes++;
     if (
       escapes % 2 ||
-      excluded.some((range) => start >= range.start && start < range.end)
+      excluded.some((range) => start < range.end && end > range.start)
     )
       continue;
     const [, label, kind, actorID] = match;
