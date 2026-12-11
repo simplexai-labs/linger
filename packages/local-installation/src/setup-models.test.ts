@@ -4,6 +4,7 @@ import {
   checkSetupModel,
   isLibraryModel,
   listSetupModels,
+  pickBestFittingSetupModel,
   splitLibraryModel,
 } from "./setup-models.js";
 
@@ -446,4 +447,128 @@ it("propagates known inference engines and labels from library status", async ()
     }),
   ]);
   expect(listing.models[2]).not.toHaveProperty("engine");
+});
+
+it("pickBestFittingSetupModel enforces a strict total order across mixed scored and unscored candidates", () => {
+  interface Candidate {
+    id: string;
+    fits: boolean;
+    recommended?: boolean;
+    bestForHost?: boolean;
+    bestForTier?: boolean;
+    quality?: number;
+    suitabilityRank?: number;
+  }
+  const permutations = <T>(items: readonly T[]): T[][] => {
+    if (items.length <= 1) return [[...items]];
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i++) {
+      const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+      for (const perm of permutations(rest)) {
+        out.push([items[i]!, ...perm]);
+      }
+    }
+    return out;
+  };
+
+  // Every permutation of [quality: 40, unscored, quality: 50] must pick quality: 50.
+  const qualityMixed: Candidate[] = [
+    { id: "q40", fits: true, quality: 40 },
+    { id: "unscored", fits: true },
+    { id: "q50", fits: true, quality: 50 },
+  ];
+  for (const order of permutations(qualityMixed)) {
+    expect(pickBestFittingSetupModel(order)?.id).toBe("q50");
+  }
+  // A scored candidate always beats an unscored candidate regardless of order.
+  expect(
+    pickBestFittingSetupModel([
+      { id: "unscored", fits: true },
+      { id: "q40", fits: true, quality: 40 },
+    ])?.id,
+  ).toBe("q40");
+  expect(
+    pickBestFittingSetupModel([
+      { id: "q40", fits: true, quality: 40 },
+      { id: "unscored", fits: true },
+    ])?.id,
+  ).toBe("q40");
+
+  // Every permutation of suitabilityRank [undefined, 1, 2] must pick rank 1.
+  const rankMixed: Candidate[] = [
+    { id: "no-rank", fits: true, quality: 44 },
+    { id: "rank-2", fits: true, quality: 44, suitabilityRank: 2 },
+    { id: "rank-1", fits: true, quality: 44, suitabilityRank: 1 },
+  ];
+  for (const order of permutations(rankMixed)) {
+    expect(pickBestFittingSetupModel(order)?.id).toBe("rank-1");
+  }
+  expect(
+    pickBestFittingSetupModel([
+      { id: "no-rank", fits: true },
+      { id: "rank-2", fits: true, suitabilityRank: 2 },
+    ])?.id,
+  ).toBe("rank-2");
+
+  // Ranking hierarchy: recommended > bestForHost > bestForTier > quality > suitabilityRank; unfitting ignored.
+  expect(
+    pickBestFittingSetupModel([
+      { id: "unfitting-rec", fits: false, recommended: true, quality: 99 },
+      { id: "tier", fits: true, bestForTier: true, quality: 40 },
+      { id: "host", fits: true, bestForHost: true, quality: 30 },
+    ])?.id,
+  ).toBe("host");
+  expect(
+    pickBestFittingSetupModel([
+      { id: "high-q", fits: true, quality: 70 },
+      { id: "tier", fits: true, bestForTier: true, quality: 40 },
+    ])?.id,
+  ).toBe("tier");
+  expect(
+    pickBestFittingSetupModel([
+      { id: "host", fits: true, bestForHost: true, quality: 70 },
+      { id: "rec", fits: true, recommended: true, quality: 40 },
+    ])?.id,
+  ).toBe("rec");
+  expect(
+    pickBestFittingSetupModel([
+      { id: "a", fits: false },
+      { id: "b", fits: false },
+    ]),
+  ).toBeUndefined();
+});
+
+it("treats a loaded library model as fitting even if fits_now is false", async () => {
+  const loadedDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 16 * 1024 ** 3,
+      ram_available_bytes: 6 * 1024 ** 3,
+    },
+    models: [
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark X2.6 4B (Q4_K_M)",
+        quant: "Q4_K_M",
+        state: "loaded",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: 3 * 1024 ** 3,
+        memory_bytes: 5 * 1024 ** 3,
+        availability: { downloadable: false },
+      },
+    ],
+  };
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(loadedDoc),
+  });
+  expect(listing.models).toEqual([
+    expect.objectContaining({
+      library: "spark-x2.6-4b-q4km:Q4_K_M",
+      fits: true,
+    }),
+  ]);
+  expect(listing.models[0]).not.toHaveProperty("tooLarge");
 });

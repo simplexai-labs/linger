@@ -7721,7 +7721,27 @@
         free != null && needed != null
           ? t("memoryCounts", { free: size(free), needed: size(needed) })
           : "";
-      const reasonText = (reason, held, freeMemory) => {
+      const freeMemoryReasonText = (free, needed, modelName) =>
+        free != null && needed != null && modelName
+          ? t("reasonFreeMemoryModel", {
+              model: modelName,
+              needed: size(needed),
+              free: size(free),
+            })
+          : t("reasonFreeMemory", { counts: counts(free, needed) });
+      const blockedModelName = (models) => {
+        const list = models.models ?? [];
+        const matched = models.model?.library
+          ? list.find((option) => option.library === models.model.library)
+          : undefined;
+        const display =
+          matched?.displayName ||
+          (matched ? stripEngineSuffix(matched.name, matched) : "") ||
+          models.model?.name ||
+          "";
+        return display.trim() || undefined;
+      };
+      const reasonText = (reason, held, freeMemory, modelName) => {
         switch (reason.code) {
           case "gpu-memory-required": {
             const values = {
@@ -7732,15 +7752,11 @@
               ? t("reasonGpuMemoryOf", values)
               : t("reasonGpuMemory", values);
           }
-          case "free-memory-required":
-            return t("reasonFreeMemory", {
-              counts:
-                counts(reason.freeBytes, reason.requiredBytes) ||
-                counts(
-                  freeMemory?.ramAvailableBytes,
-                  freeMemory?.ramRequiredBytes,
-                ),
-            });
+          case "free-memory-required": {
+            const free = reason.freeBytes ?? freeMemory?.ramAvailableBytes;
+            const needed = reason.requiredBytes ?? freeMemory?.ramRequiredBytes;
+            return freeMemoryReasonText(free, needed, modelName);
+          }
           case "gpu-sharing-required":
             return t("reasonGpuSharing");
           // localmodels 0.1.0.dev39 reports it; later versions plan by the
@@ -7798,14 +7814,10 @@
           // Blocked now, it names another inference app holding a Mac's
           // memory.
           case "plan-unavailable": {
-            const memoryCounts =
-              counts(reason.freeBytes, reason.requiredBytes) ||
-              counts(
-                freeMemory?.ramAvailableBytes,
-                freeMemory?.ramRequiredBytes,
-              );
-            if (memoryCounts)
-              return t("reasonFreeMemory", { counts: memoryCounts });
+            const free = reason.freeBytes ?? freeMemory?.ramAvailableBytes;
+            const needed = reason.requiredBytes ?? freeMemory?.ramRequiredBytes;
+            if (free != null && needed != null)
+              return freeMemoryReasonText(free, needed, modelName);
             return t(held ? "reasonPlanHeld" : "reasonPlanUnavailable");
           }
           default:
@@ -7816,14 +7828,17 @@
               : t("reasonUnavailable");
         }
       };
-      const reasonsText = (models, held) =>
-        [
+      const reasonsText = (models, held) => {
+        const modelName = blockedModelName(models);
+        return [
           ...new Set(
             (models.reasons?.length ? models.reasons : [{ code: "" }]).map(
-              (reason) => reasonText(reason, held, models.freeMemory),
+              (reason) =>
+                reasonText(reason, held, models.freeMemory, modelName),
             ),
           ),
         ].join(" ");
+      };
       const RECHECKABLE_REASONS = new Set([
         "cuda-driver-update-required",
         "cuda-driver-version-unknown",
@@ -7841,22 +7856,34 @@
           models.reasons?.some((reason) => CUDA_DRIVER_CODES.has(reason.code)),
         );
 
-      // The model step 2 shows: the one picked, else the kit's pick, from
-      // the list the picker offers when the kit could list them.
-      const chosenModel = (models) => {
+      // The model step 2 shows: the one picked (while it still fits or has an
+      // active model check), else the kit's pick, from the list the picker
+      // offers when the kit could list them.
+      const chosenModel = (models, modelCheck) => {
         if (models.state !== "checked") return undefined;
         const list = models.models ?? [];
+        const held = !!models.blockedNow;
         const fallback = models.model && {
           library: models.model.library,
           name: models.model.name,
           downloadBytes: models.model.downloadBytes,
           diskBytes: models.model.diskBytes,
           memoryBytes: models.model.memoryBytes,
-          fits: true,
+          fits: !held && Boolean(models.eligible),
         };
+        const pickedOption = pickedModel
+          ? list.find((option) => option.library === pickedModel)
+          : undefined;
+        const keepPicked =
+          pickedOption &&
+          (pickedOption.fits || modelCheck?.library === pickedModel);
         return (
-          list.find((option) => option.library === pickedModel) ??
-          list.find((option) => option.recommended) ??
+          (keepPicked ? pickedOption : undefined) ??
+          list.find(
+            (option) => option.library === models.model?.library && option.fits,
+          ) ??
+          list.find((option) => option.recommended && option.fits) ??
+          list.find((option) => option.fits) ??
           list.find((option) => option.library === models.model?.library) ??
           fallback ??
           undefined
@@ -7916,7 +7943,7 @@
         const gpuTotal = models.gpuTotalMemoryBytes;
         const gpuFree = models.gpuFreeMemoryBytes;
         const priced =
-          pickedModel && local.modelCheck?.library === pickedModel
+          option && local.modelCheck?.library === option.library
             ? local.modelCheck
             : undefined;
         const held = models.state === "checked" && !!models.blockedNow;
@@ -7952,7 +7979,7 @@
         }
         icon.hidden = !pending && !option;
         $("model-change").hidden = !pending && options.length < 2;
-        $("model-change").disabled = busy || pending;
+        $("model-change").disabled = busy || pending || held;
         // The answer fades in over the outline.
         if (wasPending && !pending && !mcard.hidden)
           for (const part of mcard.children)
@@ -8022,13 +8049,27 @@
         savingsEl.hidden = !savings;
 
         const why = $("local-model-why-row");
+        const optionFits = Boolean(option?.fits);
+        const effectiveFits =
+          priced?.state === "checked" ? Boolean(priced.fits) : optionFits;
         const whyLine = held
           ? ["err", reasonsText(models, true)]
           : priced?.state === "checking"
             ? ["busy", t("checkingModel")]
             : priced?.state === "checked" && !priced.fits
               ? ["err", modelCheckText(priced)]
-              : ["err", ""];
+              : option && !effectiveFits
+                ? [
+                    "err",
+                    (option.needsMemoryBytes ?? option.memoryBytes)
+                      ? t("modelNoMemory", {
+                          needed: size(
+                            option.needsMemoryBytes ?? option.memoryBytes,
+                          ),
+                        })
+                      : t("needsFreeMemory"),
+                  ]
+                : ["err", ""];
         why.dataset.tone = whyLine[0];
         setText($("local-model-why"), whyLine[1]);
         why.hidden = !whyLine[1];
@@ -8177,6 +8218,8 @@
         return {
           checking: priced?.state === "checking",
           refused: priced?.state === "checked" && !priced.fits,
+          pricedFits:
+            priced?.state === "checked" ? Boolean(priced.fits) : undefined,
         };
       };
 
@@ -8393,8 +8436,10 @@
       const pickModel = (library) => {
         const models = state.localServer.localModels;
         const option = (models.models ?? []).find((o) => o.library === library);
-        if (!option?.fits) return;
-        const changed = chosenModel(models)?.library !== library;
+        if (models.blockedNow || !option?.fits) return;
+        const changed =
+          chosenModel(models, state.localServer.modelCheck)?.library !==
+          library;
         const priced = state.localServer.modelCheck;
         const refused =
           priced?.library === library &&
@@ -8620,9 +8665,7 @@
         const heldModel = held && models.model;
         const behind = modelBehind(local);
         const localUsable = Boolean(model) && !behind;
-        // The local model can be picked while the check runs, but Continue
-        // only goes on to it once the check found it usable or is still
-        // checking; a local model that turned out not to fit stays put.
+        // The local model can be picked while the check runs or when eligible.
         const localOpen = localUsable || (pending && !behind);
         const rows = runtimeRows(local);
         const signedIn = ["codex", "claude", "antigravity"].filter(
@@ -8695,7 +8738,7 @@
         const localCard = document.querySelector(
           '.source-card[data-value="local"]',
         );
-        const chosenOption = chosenModel(models);
+        const chosenOption = chosenModel(models, local.modelCheck);
         const localAbout = (() => {
           if (behind) {
             return local.backgroundModel.total
@@ -8776,7 +8819,10 @@
         $("local-row").hidden = source !== "local";
         $("subscription-row").hidden = source !== "subscription";
         $("byok-row").hidden = source !== "byok";
-        const option = model || heldModel ? chosenModel(models) : undefined;
+        const option =
+          localUsable || heldModel
+            ? chosenModel(models, local.modelCheck)
+            : undefined;
         const card = renderModelCard(
           local,
           models,
@@ -8859,9 +8905,16 @@
         $("settings-continue").hidden = !settings;
         $("local-install").hidden = !profile;
         $("get-started").hidden = available;
+        const selectedModelReady =
+          Boolean(option) &&
+          (card.pricedFits !== undefined
+            ? card.pricedFits
+            : Boolean(option.fits)) &&
+          !card.checking &&
+          !card.refused;
         const ready =
           source === "local"
-            ? localUsable && !held && !card.checking && !card.refused
+            ? localUsable && !pending && selectedModelReady
             : source === "byok"
               ? mainByok.complete()
               : signedIn.length > 0;
@@ -9578,6 +9631,23 @@
                 : {}),
             }
           : undefined;
+        const installModel =
+          chosen === "local"
+            ? (() => {
+                const models = state.localServer.localModels;
+                const option = chosenModel(
+                  models,
+                  state.localServer.modelCheck,
+                );
+                if (!option?.library) return undefined;
+                if (option.library === pickedModel) return option.library;
+                return models.models?.length &&
+                  option.fits &&
+                  !option.recommended
+                  ? option.library
+                  : undefined;
+              })()
+            : undefined;
         const ok = await run(
           {
             op: "local.start",
@@ -9590,10 +9660,9 @@
                   ? "pi"
                   : "subscription",
             ...(byokPayload ? { byok: byokPayload } : {}),
-            // The model picked in the picker; else the kit's pick.
-            ...(pickedModel && chosen === "local"
-              ? { model: pickedModel }
-              : {}),
+            // The model picked in the picker, or a promoted non-recommended
+            // fitting model; else the kit's recommended pick.
+            ...(installModel ? { model: installModel } : {}),
             ...(profilePayload ? { profile: profilePayload } : {}),
           },
           "local-error",

@@ -444,13 +444,24 @@ carries it as `bestForTier` and the setup page lists it first among the builds
 that fit, while `recommended` stays the model the page offers to install.
 A failing library report leaves the list empty (the page keeps the planned model
 alone) and a failing hardware report leaves it without estimates; neither fails
-the inspection. `checkSetupModel` prices one picked model by calling
-`linger-computer-daemon localmodels setup-check`, which validates the id with
-Go `ValidModelID` and runs the same offline `stack plan` quant retry: whether
-it fits, else the kit's refusal code (such as `MEMORY_INSUFFICIENT` or
-`DISK_INSUFFICIENT`), `PLAN_FAILED` when it names none, `MODEL_UNKNOWN` for an
-invalid id, or `MODEL_SUBSTITUTED` when the plan picked another model; and its
-memory, download and disk needs. Setup downloads call
+the inspection. When `report.stack` reports a memory or plan-selection hold while
+`payload.library` explicitly confirms a fitting model (`fits_now: true` or
+`state: "loaded"`), `resolveSetupLocalModels` (in `setup-plan.ts`) promotes the
+best fitting library model (`pickBestFittingSetupModel`) to `state: "ready"`
+(`eligible: true`) to stay aligned with `prepareLocalModels` (which reuses the
+same ranking in `buildPlanFromLibrary`); pre-`fits_now` kits that omit `fits_now`
+are not promoted over a `stack` hold unless already `loaded`. When zero models
+fit on capable hardware, it preserves `state: "blocked-now"` with the target
+model name and memory counts. `checkSetupModel` prices one picked model by
+calling `linger-computer-daemon localmodels setup-check`, which validates the id
+with Go `ValidModelID` and prefers `localmodels library status --json`
+(matching `prepareLocalModels`), falling back to offline `stack plan` when
+an older kit does not support `library status` or omits `fits_now` on a
+non-loaded candidate: whether it fits, else the kit's
+refusal code (such as `MEMORY_INSUFFICIENT` or `DISK_INSUFFICIENT`),
+`PLAN_FAILED` when it names none, `MODEL_UNKNOWN` for an invalid or missing id,
+or `MODEL_SUBSTITUTED` in legacy `stack plan` fallback; and its memory, download
+and disk needs. Setup downloads call
 `linger-computer-daemon localmodels prepare --download-only` and do not acquire
 `operation.sqlite`. Legacy BYOK migration still uses `withLocalModelsLock`;
 `restoreByokSource` waits up to 180 s for it before

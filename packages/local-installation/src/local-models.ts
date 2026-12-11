@@ -4,7 +4,7 @@ import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
-import { isLibraryModel } from "./setup-models.js";
+import { isLibraryModel, pickBestFittingSetupModel } from "./setup-models.js";
 
 import {
   atomicPrivate,
@@ -122,9 +122,16 @@ interface ObservedLibraryModel {
   downloadBytes: number;
   memoryBytes: number;
   pool: string;
+  state: string;
+  fitNone: boolean;
   recommended: boolean;
   downloadable: boolean;
-  fitsNow: boolean;
+  /** `undefined` when an older library-status/v1 kit omits `fits_now`. */
+  fitsNow?: boolean;
+  bestForHost?: boolean;
+  bestForTier?: boolean;
+  quality?: number;
+  suitabilityRank?: number;
   license?: string;
 }
 
@@ -143,7 +150,6 @@ interface ObservedLibraryState {
   loadedModels: ObservedLibraryModel[];
   loadingIds: string[];
   idleModels: ObservedLibraryModel[];
-  absentModels: ObservedLibraryModel[];
   failedModels: ObservedFailedLibraryModel[];
   allModels: ObservedLibraryModel[];
 }
@@ -450,7 +456,6 @@ function observeLibraryStatus(
   const loadedModels: ObservedLibraryModel[] = [];
   const loadingIds: string[] = [];
   const idleModels: ObservedLibraryModel[] = [];
-  const absentModels: ObservedLibraryModel[] = [];
   const failedModels: ObservedFailedLibraryModel[] = [];
   const allModels: ObservedLibraryModel[] = [];
   for (const entry of parsed.models as Record<string, unknown>[]) {
@@ -458,6 +463,19 @@ function observeLibraryStatus(
     const availability =
       entry.availability && typeof entry.availability === "object"
         ? (entry.availability as { downloadable?: unknown })
+        : undefined;
+    const qualityScore =
+      typeof entry.quality_score === "number" &&
+      Number.isSafeInteger(entry.quality_score) &&
+      entry.quality_score > 0 &&
+      entry.quality_score <= 100
+        ? entry.quality_score
+        : undefined;
+    const suitabilityRank =
+      typeof entry.suitability_rank === "number" &&
+      Number.isSafeInteger(entry.suitability_rank) &&
+      entry.suitability_rank >= 1
+        ? entry.suitability_rank
         : undefined;
     const model: ObservedLibraryModel = {
       id: entry.id,
@@ -470,9 +488,17 @@ function observeLibraryStatus(
       downloadBytes: nonNegativeInt(entry.download_bytes),
       memoryBytes: nonNegativeInt(entry.memory_bytes),
       pool: typeof entry.pool === "string" ? entry.pool : "",
+      state: typeof entry.state === "string" ? entry.state : "",
+      fitNone: entry.fit === "none",
       recommended: entry.recommended === true,
-      downloadable: availability?.downloadable === true,
-      fitsNow: entry.fits_now === true,
+      downloadable: availability?.downloadable !== false,
+      ...(typeof entry.fits_now === "boolean"
+        ? { fitsNow: entry.fits_now }
+        : {}),
+      ...(entry.best_for_host === true ? { bestForHost: true } : {}),
+      ...(entry.best_for_tier === true ? { bestForTier: true } : {}),
+      ...(qualityScore !== undefined ? { quality: qualityScore } : {}),
+      ...(suitabilityRank !== undefined ? { suitabilityRank } : {}),
       ...(typeof entry.license === "string" && entry.license.trim()
         ? { license: entry.license.trim() }
         : {}),
@@ -484,8 +510,6 @@ function observeLibraryStatus(
       loadingIds.push(entry.id);
     } else if (entry.state === "idle") {
       idleModels.push(model);
-    } else if (entry.state === "absent") {
-      absentModels.push(model);
     } else if (entry.state === "failed") {
       const err =
         entry.error &&
@@ -511,7 +535,6 @@ function observeLibraryStatus(
     loadedModels,
     loadingIds,
     idleModels,
-    absentModels,
     failedModels,
     allModels,
   };
@@ -523,14 +546,24 @@ function buildPlanFromLibrary(
   preferExisting: boolean,
   localModel?: string,
 ): SavedLocalModelPlan | undefined {
+  const usable = (m: ObservedLibraryModel): boolean =>
+    m.state === "loaded" ||
+    (!m.fitNone && (m.state === "idle" || m.downloadable));
+  const confirmedFitting = library.allModels
+    .filter((m) => usable(m) && (m.fitsNow === true || m.state === "loaded"))
+    .map((m) => ({ ...m, fits: true }));
+  // Pre-fits_now kits omit `fits_now`; accept usable recommended rows while
+  // skipping rows that explicitly report `fits_now: false`.
+  const legacyRecommended = library.allModels
+    .filter((m) => usable(m) && m.fitsNow === undefined && m.recommended)
+    .map((m) => ({ ...m, fits: true }));
   const picked = localModel
     ? isLibraryModel(localModel)
       ? library.allModels.find((m) => m.id === localModel)
       : undefined
     : ((preferExisting ? library.loadedModels[0] : undefined) ??
-      library.allModels.find((m) => m.recommended) ??
-      library.idleModels.find((m) => m.fitsNow) ??
-      library.absentModels.find((m) => m.downloadable && m.fitsNow) ??
+      pickBestFittingSetupModel(confirmedFitting) ??
+      pickBestFittingSetupModel(legacyRecommended) ??
       library.loadedModels[0]);
   if (!picked) return undefined;
 

@@ -16,7 +16,9 @@ import {
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 import {
   isLibraryModel,
+  pickBestFittingSetupModel,
   setupModelsFromDocuments,
+  splitLibraryModel,
   type SetupModelOption,
   type SetupModels,
 } from "./setup-models.js";
@@ -245,6 +247,7 @@ interface UpstreamReport {
     hardwareCapable?: boolean | null;
     basis?: "capacity" | null;
     memory?: SetupMemory | null;
+    summary?: { llmName?: unknown } | null;
     reasons: SetupReason[];
     plan: UpstreamPlan | null;
     upgrade?: UpstreamUpgrade | null;
@@ -258,6 +261,84 @@ const SETUP_GPU_VENDORS = new Set<SetupGpuVendor>([
   "none",
   "unknown",
 ]);
+const MEMORY_OR_PLAN_BLOCKER_CODES = new Set([
+  "free-memory-required",
+  "gpu-memory-required",
+  "plan-unavailable",
+]);
+
+/**
+ * Whether every stack blocker is a memory or plan-selection refusal rather
+ * than a driver, port, harness, or GPU-policy blocker, so a fitting library
+ * model can satisfy onboarding directly. Returns false for an empty reason list
+ * so uncategorized holds are not treated as memory blockers.
+ */
+export function isBlockedOnlyByMemoryOrPlan(
+  reasons: readonly { code: string }[],
+): boolean {
+  return (
+    reasons.length > 0 &&
+    reasons.every((reason) => MEMORY_OR_PLAN_BLOCKER_CODES.has(reason.code))
+  );
+}
+
+/**
+ * Returns library ids whose raw `library-status/v1` row explicitly confirms
+ * live fit (`fits_now === true`) or already-running state (`state === "loaded"`),
+ * preventing pre-`fits_now` kits from bypassing a real `stack` memory hold.
+ */
+function libraryConfirmedFittingIds(
+  library: Record<string, unknown> | undefined,
+): ReadonlySet<string> {
+  const confirmed = new Set<string>();
+  if (
+    library?.schema !== "localmodels.library-status/v1" ||
+    !Array.isArray(library.models)
+  ) {
+    return confirmed;
+  }
+  for (const raw of library.models) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.id !== "string" || !isLibraryModel(row.id)) continue;
+    if (row.fits_now === true || row.state === "loaded") {
+      confirmed.add(row.id);
+    }
+  }
+  return confirmed;
+}
+
+function libraryPoolGpuIndex(
+  library: Record<string, unknown> | undefined,
+  modelId: string,
+): number | null {
+  if (!Array.isArray(library?.models)) return null;
+  for (const raw of library.models) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    if (row.id !== modelId || typeof row.pool !== "string") continue;
+    const match = /^gpu:(\d+)$/.exec(row.pool);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
+function findMatchingLibraryModel(
+  models: readonly SetupModelOption[],
+  libraryId: string | undefined,
+  planModelId: string | undefined,
+): SetupModelOption | undefined {
+  if (libraryId) {
+    const exact = models.find((option) => option.library === libraryId);
+    if (exact) return exact;
+  }
+  if (planModelId) {
+    return models.find(
+      (option) => splitLibraryModel(option.library).id === planModelId,
+    );
+  }
+  return undefined;
+}
 
 export function parseGpuVendor(value: unknown): SetupGpuVendor | undefined {
   return typeof value === "string" &&
@@ -419,6 +500,416 @@ function setupReportWithoutDaemon(
       : "claude",
   };
 }
+const isNonNegativeNumber = (bytes: unknown): bytes is number =>
+  typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0;
+
+const isVersionString = (text: unknown): text is string =>
+  typeof text === "string" && /^\d+(?:\.\d+){0,2}$/.test(text);
+
+function sanitizeMemoryCounts(memory: SetupMemory): SetupMemory | undefined {
+  if (
+    !isNonNegativeNumber(memory.ramAvailableBytes) ||
+    !isNonNegativeNumber(memory.ramRequiredBytes)
+  ) {
+    return undefined;
+  }
+  return {
+    ramAvailableBytes: memory.ramAvailableBytes,
+    ramRequiredBytes: memory.ramRequiredBytes,
+    ...(isNonNegativeNumber(memory.vramFreeBytes) &&
+    isNonNegativeNumber(memory.vramRequiredBytes)
+      ? {
+          vramFreeBytes: memory.vramFreeBytes,
+          vramRequiredBytes: memory.vramRequiredBytes,
+        }
+      : {}),
+  };
+}
+
+function sanitizeSetupReason({
+  code,
+  message,
+  gpuIndex,
+  freeBytes,
+  requiredBytes,
+  detectedCudaVersion,
+  requiredCudaVersion,
+  driverVersion,
+  gpuVendor,
+}: SetupReason): SetupReason {
+  const parsedGpuVendor = parseGpuVendor(gpuVendor);
+  return {
+    code,
+    message,
+    ...(isNonNegativeNumber(gpuIndex) ? { gpuIndex } : {}),
+    ...(isNonNegativeNumber(freeBytes) ? { freeBytes } : {}),
+    ...(isNonNegativeNumber(requiredBytes) ? { requiredBytes } : {}),
+    ...(isVersionString(detectedCudaVersion) ? { detectedCudaVersion } : {}),
+    ...(isVersionString(requiredCudaVersion) ? { requiredCudaVersion } : {}),
+    ...(isVersionString(driverVersion) ? { driverVersion } : {}),
+    ...(parsedGpuVendor ? { gpuVendor: parsedGpuVendor } : {}),
+  };
+}
+
+function parseSetupUpgrade(
+  raw: UpstreamUpgrade | null | undefined,
+): SetupUpgrade | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const planModel =
+    typeof raw.plan?.llm?.model?.id === "string"
+      ? raw.plan.llm.model.id.trim()
+      : "";
+  const summaryModel =
+    typeof raw.summary?.llm === "string" ? raw.summary.llm.trim() : "";
+  const model = planModel || summaryModel;
+  if (!model) return undefined;
+  const reasons = Array.isArray(raw.reasons)
+    ? raw.reasons
+        .filter(
+          (entry): entry is SetupReason =>
+            Boolean(entry) &&
+            typeof entry === "object" &&
+            typeof (entry as { code?: unknown }).code === "string" &&
+            (entry as { code: string }).code.length > 0 &&
+            typeof (entry as { message?: unknown }).message === "string",
+        )
+        .map(sanitizeSetupReason)
+    : [];
+  if (reasons.length === 0) return undefined;
+  const modelName =
+    typeof raw.summary?.llmName === "string" && raw.summary.llmName.trim()
+      ? raw.summary.llmName.trim()
+      : undefined;
+  const firstGpu = raw.plan?.llm?.placement?.gpus?.[0]?.index;
+  const selectedGpuIndex = isNonNegativeNumber(firstGpu) ? firstGpu : null;
+  const downloadBytes = isNonNegativeNumber(raw.plan?.budget?.download_bytes)
+    ? raw.plan.budget.download_bytes
+    : isNonNegativeNumber(raw.summary?.downloadBytes)
+      ? raw.summary.downloadBytes
+      : null;
+  const diskBytes = isNonNegativeNumber(raw.plan?.budget?.disk_needed_bytes)
+    ? raw.plan.budget.disk_needed_bytes
+    : isNonNegativeNumber(raw.summary?.diskBytes)
+      ? raw.summary.diskBytes
+      : null;
+  const memoryBytes = isNonNegativeNumber(raw.plan?.budget?.ram_needed_bytes)
+    ? raw.plan.budget.ram_needed_bytes
+    : isNonNegativeNumber(raw.summary?.memoryBytes)
+      ? raw.summary.memoryBytes
+      : null;
+  const hasBudget =
+    downloadBytes !== null || diskBytes !== null || memoryBytes !== null;
+  const gpuApps = Array.isArray(raw.gpuApps)
+    ? raw.gpuApps.flatMap((entry): SetupUpgradeGpuApp[] => {
+        if (!entry || typeof entry !== "object") return [];
+        const { name, pids, bytes } = entry as {
+          name?: unknown;
+          pids?: unknown;
+          bytes?: unknown;
+        };
+        if (
+          typeof name !== "string" ||
+          !name.trim() ||
+          !isNonNegativeNumber(bytes)
+        )
+          return [];
+        const cleanPids = Array.isArray(pids)
+          ? pids.filter(
+              (pid): pid is number =>
+                typeof pid === "number" &&
+                Number.isSafeInteger(pid) &&
+                pid >= 0,
+            )
+          : [];
+        return [{ name: name.trim(), pids: cleanPids, bytes }];
+      })
+    : [];
+  return {
+    ...(modelName ? { modelName } : {}),
+    selectedGpuIndex,
+    estimate: {
+      ...defaultEstimate(
+        hasBudget
+          ? {
+              downloadBytes,
+              diskBytes,
+              memoryBytes,
+              durationSeconds: null,
+              assumption:
+                "Resource plan supplied by localmodels; duration is unknown.",
+            }
+          : undefined,
+      ),
+      model,
+    },
+    reasons,
+    ...(gpuApps.length ? { gpuApps } : {}),
+  };
+}
+
+interface ResolveSetupLocalModelsInput {
+  facts: UpstreamReport["facts"];
+  stack: UpstreamReport["stack"];
+  choices: SetupModels;
+  library?: Record<string, unknown>;
+}
+
+/**
+ * Resolves `SetupReport["localModels"]` from the upstream `stack` report and
+ * optional `library` catalog: promotes a confirmed fitting library model over
+ * a memory/plan-selection hold, surfaces model-named RAM requirements when
+ * genuinely blocked, and preserves non-memory host blockers untouched.
+ */
+export function resolveSetupLocalModels({
+  facts,
+  stack,
+  choices,
+  library,
+}: ResolveSetupLocalModelsInput): SetupReport["localModels"] {
+  const plan = stack.plan;
+  // Either structured mark means the plan needs memory other programs
+  // hold now, which the install-time plan refuses.
+  const capacity =
+    stack.basis === "capacity" ||
+    stack.reasons.some((reason) => reason.code === "free-memory-required");
+  // The tool's own state when it reports one; an older tool marks the
+  // blocked case only by the capacity basis or reason.
+  const states: readonly string[] = ["ready", "blocked-now", "unavailable"];
+  const rawState: LocalModelsState =
+    stack.state && states.includes(stack.state)
+      ? stack.state
+      : capacity
+        ? "blocked-now"
+        : stack.available
+          ? "ready"
+          : "unavailable";
+  const upgrade = parseSetupUpgrade(stack.upgrade);
+  const rawLibraryModel = plan ? planLibraryModel(plan) : undefined;
+  const rawMemory = stack.memory
+    ? sanitizeMemoryCounts(stack.memory)
+    : undefined;
+  const rawReasons = stack.reasons.map(sanitizeSetupReason);
+  const blockedOnlyByMemory =
+    isBlockedOnlyByMemoryOrPlan(rawReasons) ||
+    (rawReasons.length === 0 && capacity);
+  const confirmedFittingIds = libraryConfirmedFittingIds(library);
+  // Align onboarding eligibility with `library` (`prepareLocalModels` installs
+  // via `library download/load`): when legacy `stack` reports a memory or
+  // plan-selection block while `library` explicitly confirms a fitting model
+  // (`fits_now === true` or `state === "loaded"`), promote it directly.
+  const promotedModel =
+    (!stack.available || rawState !== "ready") && blockedOnlyByMemory
+      ? pickBestFittingSetupModel(
+          choices.models.filter((option) =>
+            confirmedFittingIds.has(option.library),
+          ),
+        )
+      : undefined;
+  const capableUnfitting =
+    !promotedModel &&
+    (!stack.available || rawState !== "ready") &&
+    blockedOnlyByMemory
+      ? choices.models.filter((option) => !option.tooLarge && !option.fits)
+      : [];
+  const state: LocalModelsState = promotedModel
+    ? "ready"
+    : rawState === "unavailable" &&
+        stack.hardwareCapable !== false &&
+        capableUnfitting.length > 0
+      ? "blocked-now"
+      : rawState;
+  const eligible = promotedModel ? true : state === "ready" && stack.available;
+  const hardwareCapable =
+    typeof stack.hardwareCapable === "boolean" || stack.hardwareCapable === null
+      ? stack.hardwareCapable
+      : capableUnfitting.length > 0
+        ? true
+        : undefined;
+  let basis: "capacity" | undefined = promotedModel
+    ? undefined
+    : capacity || (state === "blocked-now" && capableUnfitting.length > 0)
+      ? "capacity"
+      : undefined;
+  let memory = promotedModel ? undefined : rawMemory;
+  let libraryModel = promotedModel ? promotedModel.library : rawLibraryModel;
+  const selectedGpuIndex = promotedModel
+    ? (libraryPoolGpuIndex(library, promotedModel.library) ??
+      (promotedModel.fit === "gpu" ? (facts.gpus[0]?.index ?? null) : null))
+    : (plan?.llm.placement.gpus[0]?.index ?? null);
+  let estimateResult: SetupEstimate & { model: string } = promotedModel
+    ? {
+        ...defaultEstimate({
+          downloadBytes: promotedModel.downloadBytes,
+          diskBytes: promotedModel.downloadBytes,
+          memoryBytes: promotedModel.memoryBytes,
+          durationSeconds: null,
+          assumption:
+            "Resource estimates supplied by localmodels library; duration is unknown.",
+        }),
+        model: promotedModel.displayName ?? promotedModel.name,
+      }
+    : {
+        ...defaultEstimate(
+          plan
+            ? {
+                downloadBytes: plan.budget.download_bytes,
+                diskBytes: plan.budget.disk_needed_bytes,
+                memoryBytes: plan.budget.ram_needed_bytes,
+                durationSeconds: null,
+                assumption:
+                  "Resource plan supplied by localmodels; duration is unknown.",
+              }
+            : undefined,
+        ),
+        model: plan?.llm.model.id ?? "",
+      };
+  let reasons: SetupReason[] = promotedModel ? [] : rawReasons;
+
+  if (!promotedModel && state === "blocked-now" && blockedOnlyByMemory) {
+    const hasGpuMemoryBlocker = rawReasons.some(
+      (reason) => reason.code === "gpu-memory-required",
+    );
+    const smallestCapableRamModel = !hasGpuMemoryBlocker
+      ? [...capableUnfitting]
+          .filter(
+            (option) =>
+              option.fit !== "gpu" &&
+              option.needsMemoryBytes !== undefined &&
+              option.needsMemoryBytes > 0,
+          )
+          .sort(
+            (a, b) =>
+              (a.needsMemoryBytes ?? Number.POSITIVE_INFINITY) -
+              (b.needsMemoryBytes ?? Number.POSITIVE_INFINITY),
+          )[0]
+      : undefined;
+    const freeReason = rawReasons.find(
+      (reason) => reason.code === "free-memory-required",
+    );
+    const stackRamRequired =
+      freeReason?.requiredBytes ??
+      rawMemory?.ramRequiredBytes ??
+      plan?.budget.ram_needed_bytes;
+    const availableRam =
+      choices.availableMemoryBytes ??
+      freeReason?.freeBytes ??
+      rawMemory?.ramAvailableBytes;
+    const needed = smallestCapableRamModel?.needsMemoryBytes;
+    if (
+      smallestCapableRamModel &&
+      needed !== undefined &&
+      (availableRam === undefined || needed > availableRam) &&
+      (stackRamRequired === undefined || needed < stackRamRequired)
+    ) {
+      const blockedName =
+        smallestCapableRamModel.displayName ?? smallestCapableRamModel.name;
+      libraryModel = smallestCapableRamModel.library;
+      estimateResult = {
+        ...defaultEstimate({
+          downloadBytes: smallestCapableRamModel.downloadBytes,
+          diskBytes: smallestCapableRamModel.downloadBytes,
+          memoryBytes: needed,
+          durationSeconds: null,
+          assumption:
+            "Resource estimates supplied by localmodels library; duration is unknown.",
+        }),
+        model: blockedName,
+      };
+      if (availableRam !== undefined) {
+        memory = {
+          ...(rawMemory ?? {}),
+          ramAvailableBytes: availableRam,
+          ramRequiredBytes: needed,
+        };
+      }
+      if (rawReasons.some((r) => r.code === "free-memory-required")) {
+        reasons = rawReasons.map((reason) =>
+          reason.code === "free-memory-required"
+            ? {
+                ...reason,
+                ...(availableRam !== undefined
+                  ? { freeBytes: availableRam }
+                  : {}),
+                requiredBytes: needed,
+              }
+            : reason,
+        );
+      } else {
+        reasons = [
+          {
+            code: "free-memory-required",
+            message: "Not enough free memory for local models right now.",
+            ...(availableRam !== undefined ? { freeBytes: availableRam } : {}),
+            requiredBytes: needed,
+          },
+        ];
+      }
+      basis = "capacity";
+    } else if (plan) {
+      const matched = findMatchingLibraryModel(
+        choices.models,
+        rawLibraryModel,
+        plan.llm.model.id,
+      );
+      const summaryName =
+        typeof stack.summary?.llmName === "string" &&
+        stack.summary.llmName.trim()
+          ? stack.summary.llmName.trim()
+          : undefined;
+      const resolvedName = matched?.displayName ?? matched?.name ?? summaryName;
+      if (resolvedName) {
+        estimateResult = { ...estimateResult, model: resolvedName };
+      }
+    }
+  } else if (!promotedModel) {
+    const onlyPlanUnavailable =
+      rawReasons.length > 0 &&
+      rawReasons.every((reason) => reason.code === "plan-unavailable");
+    const hasLibraryDocument =
+      library?.schema === "localmodels.library-status/v1";
+    const unsupportedGpuVendor =
+      state === "unavailable" &&
+      onlyPlanUnavailable &&
+      !hasSupportedGpuHardware(facts)
+        ? (unsupportedGpuVendorFromLibrary(library) ??
+          (hasLibraryDocument
+            ? undefined
+            : unsupportedGpuVendorFromFacts(facts)))
+        : undefined;
+    reasons = unsupportedGpuVendor
+      ? rawReasons.map((reason) =>
+          reason.code === "plan-unavailable"
+            ? {
+                code: "gpu-unsupported",
+                message: reason.message,
+                gpuVendor: unsupportedGpuVendor,
+              }
+            : reason,
+        )
+      : rawReasons;
+  }
+
+  return {
+    eligible,
+    state,
+    ...(hardwareCapable !== undefined ? { hardwareCapable } : {}),
+    ...(memory ? { memory } : {}),
+    reasons,
+    ...(basis ? { basis } : {}),
+    selectedGpuIndex,
+    estimate: estimateResult,
+    ...(libraryModel ? { libraryModel } : {}),
+    ...(upgrade ? { upgrade } : {}),
+    ...(choices.models.length ? { models: choices.models } : {}),
+    ...(choices.totalMemoryBytes !== undefined
+      ? { totalMemoryBytes: choices.totalMemoryBytes }
+      : {}),
+    ...(choices.availableMemoryBytes !== undefined
+      ? { availableMemoryBytes: choices.availableMemoryBytes }
+      : {}),
+  };
+}
+
 /**
  * Combines local-model hardware evaluation from `localmodels setup inspect`
  * with authoritative CLI Runtime discovery, minimum-version checks, and
@@ -504,197 +995,21 @@ export async function inspectSetup(
     const plan = value.stack.plan;
     if (value.stack.available && !plan)
       throw new Error("Missing upstream plan");
-    const estimate = defaultEstimate;
-    // Either structured mark means the plan needs memory other programs
-    // hold now, which the install-time plan refuses.
-    const capacity =
-      value.stack.basis === "capacity" ||
-      value.stack.reasons.some(
-        (reason) => reason.code === "free-memory-required",
-      );
-    // The tool's own state when it reports one; an older tool marks the
-    // blocked case only by the capacity basis or reason.
-    const states: readonly string[] = ["ready", "blocked-now", "unavailable"];
-    const state: LocalModelsState =
-      value.stack.state && states.includes(value.stack.state)
-        ? value.stack.state
-        : capacity
-          ? "blocked-now"
-          : value.stack.available
-            ? "ready"
-            : "unavailable";
-    const ok = (bytes: unknown): bytes is number =>
-      typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0;
-    const version = (text: unknown): text is string =>
-      typeof text === "string" && /^\d+(?:\.\d+){0,2}$/.test(text);
-    const counts = (memory: SetupMemory) => {
-      if (!ok(memory.ramAvailableBytes) || !ok(memory.ramRequiredBytes))
-        return undefined;
-      return {
-        ramAvailableBytes: memory.ramAvailableBytes,
-        ramRequiredBytes: memory.ramRequiredBytes,
-        ...(ok(memory.vramFreeBytes) && ok(memory.vramRequiredBytes)
-          ? {
-              vramFreeBytes: memory.vramFreeBytes,
-              vramRequiredBytes: memory.vramRequiredBytes,
-            }
-          : {}),
-      };
-    };
-    const sanitizeReason = ({
-      code,
-      message,
-      gpuIndex,
-      freeBytes,
-      requiredBytes,
-      detectedCudaVersion,
-      requiredCudaVersion,
-      driverVersion,
-      gpuVendor,
-    }: SetupReason): SetupReason => {
-      const parsedGpuVendor = parseGpuVendor(gpuVendor);
-      return {
-        code,
-        message,
-        ...(ok(gpuIndex) ? { gpuIndex } : {}),
-        ...(ok(freeBytes) ? { freeBytes } : {}),
-        ...(ok(requiredBytes) ? { requiredBytes } : {}),
-        ...(version(detectedCudaVersion) ? { detectedCudaVersion } : {}),
-        ...(version(requiredCudaVersion) ? { requiredCudaVersion } : {}),
-        ...(version(driverVersion) ? { driverVersion } : {}),
-        ...(parsedGpuVendor ? { gpuVendor: parsedGpuVendor } : {}),
-      };
-    };
-    const parseUpgrade = (
-      raw: UpstreamUpgrade | null | undefined,
-    ): SetupUpgrade | undefined => {
-      if (!raw || typeof raw !== "object") return undefined;
-      const planModel =
-        typeof raw.plan?.llm?.model?.id === "string"
-          ? raw.plan.llm.model.id.trim()
-          : "";
-      const summaryModel =
-        typeof raw.summary?.llm === "string" ? raw.summary.llm.trim() : "";
-      const model = planModel || summaryModel;
-      if (!model) return undefined;
-      const reasons = Array.isArray(raw.reasons)
-        ? raw.reasons
-            .filter(
-              (entry): entry is SetupReason =>
-                Boolean(entry) &&
-                typeof entry === "object" &&
-                typeof (entry as { code?: unknown }).code === "string" &&
-                (entry as { code: string }).code.length > 0 &&
-                typeof (entry as { message?: unknown }).message === "string",
-            )
-            .map(sanitizeReason)
-        : [];
-      if (reasons.length === 0) return undefined;
-      const modelName =
-        typeof raw.summary?.llmName === "string" && raw.summary.llmName.trim()
-          ? raw.summary.llmName.trim()
-          : undefined;
-      const firstGpu = raw.plan?.llm?.placement?.gpus?.[0]?.index;
-      const selectedGpuIndex = ok(firstGpu) ? firstGpu : null;
-      const downloadBytes = ok(raw.plan?.budget?.download_bytes)
-        ? raw.plan.budget.download_bytes
-        : ok(raw.summary?.downloadBytes)
-          ? raw.summary.downloadBytes
-          : null;
-      const diskBytes = ok(raw.plan?.budget?.disk_needed_bytes)
-        ? raw.plan.budget.disk_needed_bytes
-        : ok(raw.summary?.diskBytes)
-          ? raw.summary.diskBytes
-          : null;
-      const memoryBytes = ok(raw.plan?.budget?.ram_needed_bytes)
-        ? raw.plan.budget.ram_needed_bytes
-        : ok(raw.summary?.memoryBytes)
-          ? raw.summary.memoryBytes
-          : null;
-      const hasBudget =
-        downloadBytes !== null || diskBytes !== null || memoryBytes !== null;
-      const gpuApps = Array.isArray(raw.gpuApps)
-        ? raw.gpuApps.flatMap((entry): SetupUpgradeGpuApp[] => {
-            if (!entry || typeof entry !== "object") return [];
-            const { name, pids, bytes } = entry as {
-              name?: unknown;
-              pids?: unknown;
-              bytes?: unknown;
-            };
-            if (typeof name !== "string" || !name.trim() || !ok(bytes))
-              return [];
-            const cleanPids = Array.isArray(pids)
-              ? pids.filter(
-                  (pid): pid is number =>
-                    typeof pid === "number" &&
-                    Number.isSafeInteger(pid) &&
-                    pid >= 0,
-                )
-              : [];
-            return [{ name: name.trim(), pids: cleanPids, bytes }];
-          })
-        : [];
-      return {
-        ...(modelName ? { modelName } : {}),
-        selectedGpuIndex,
-        estimate: {
-          ...estimate(
-            hasBudget
-              ? {
-                  downloadBytes,
-                  diskBytes,
-                  memoryBytes,
-                  durationSeconds: null,
-                  assumption:
-                    "Resource plan supplied by localmodels; duration is unknown.",
-                }
-              : undefined,
-          ),
-          model,
-        },
-        reasons,
-        ...(gpuApps.length ? { gpuApps } : {}),
-      };
-    };
-    const upgrade = parseUpgrade(value.stack.upgrade);
-    const libraryModel = plan ? planLibraryModel(plan) : undefined;
-    const memory = value.stack.memory ? counts(value.stack.memory) : undefined;
     // Single source of truth: local-daemon owns AI Runtime discovery, version
     // checks and authentication status; localmodels owns hardware and local
     // model eligibility.
     const reportedRuntimes = buildReportedRuntimes(daemonObservations);
-    const recommendation: SetupChoice =
-      state === "ready" && value.stack.available
-        ? "local-models"
-        : daemonObservations
-          ? recommendRuntimeFromDaemon(daemonObservations, "claude")
-          : "claude";
-    const rawReasons = value.stack.reasons.map(sanitizeReason);
-    const onlyPlanUnavailable =
-      rawReasons.length > 0 &&
-      rawReasons.every((reason) => reason.code === "plan-unavailable");
-    const hasLibraryDocument =
-      payload.library?.schema === "localmodels.library-status/v1";
-    const unsupportedGpuVendor =
-      state === "unavailable" &&
-      onlyPlanUnavailable &&
-      !hasSupportedGpuHardware(value.facts)
-        ? (unsupportedGpuVendorFromLibrary(payload.library) ??
-          (hasLibraryDocument
-            ? undefined
-            : unsupportedGpuVendorFromFacts(value.facts)))
-        : undefined;
-    const reasons = unsupportedGpuVendor
-      ? rawReasons.map((reason) =>
-          reason.code === "plan-unavailable"
-            ? {
-                code: "gpu-unsupported",
-                message: reason.message,
-                gpuVendor: unsupportedGpuVendor,
-              }
-            : reason,
-        )
-      : rawReasons;
+    const localModels = resolveSetupLocalModels({
+      facts: value.facts,
+      stack: value.stack,
+      choices,
+      library: payload.library,
+    });
+    const recommendation: SetupChoice = localModels.eligible
+      ? "local-models"
+      : daemonObservations
+        ? recommendRuntimeFromDaemon(daemonObservations, "claude")
+        : "claude";
     return {
       hardware: {
         platform: value.facts.platform,
@@ -713,42 +1028,7 @@ export async function inspectSetup(
         })),
       },
       choices: [...setupChoices],
-      localModels: {
-        eligible: state === "ready" && value.stack.available,
-        state,
-        ...(typeof value.stack.hardwareCapable === "boolean" ||
-        value.stack.hardwareCapable === null
-          ? { hardwareCapable: value.stack.hardwareCapable }
-          : {}),
-        ...(memory ? { memory } : {}),
-        reasons,
-        ...(capacity ? { basis: "capacity" as const } : {}),
-        selectedGpuIndex: plan?.llm.placement.gpus[0]?.index ?? null,
-        estimate: {
-          ...estimate(
-            plan
-              ? {
-                  downloadBytes: plan.budget.download_bytes,
-                  diskBytes: plan.budget.disk_needed_bytes,
-                  memoryBytes: plan.budget.ram_needed_bytes,
-                  durationSeconds: null,
-                  assumption:
-                    "Resource plan supplied by localmodels; duration is unknown.",
-                }
-              : undefined,
-          ),
-          model: plan?.llm.model.id ?? "",
-        },
-        ...(libraryModel ? { libraryModel } : {}),
-        ...(upgrade ? { upgrade } : {}),
-        ...(choices.models.length ? { models: choices.models } : {}),
-        ...(choices.totalMemoryBytes !== undefined
-          ? { totalMemoryBytes: choices.totalMemoryBytes }
-          : {}),
-        ...(choices.availableMemoryBytes !== undefined
-          ? { availableMemoryBytes: choices.availableMemoryBytes }
-          : {}),
-      },
+      localModels,
       runtimes: reportedRuntimes,
       recommendation,
     };
