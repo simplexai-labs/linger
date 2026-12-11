@@ -103,6 +103,8 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await expect(
       page.getByRole("button", { name: "Try again", exact: true }),
     ).toBeVisible();
+    // Manual download-source selector stays hidden on Settings -> Models.
+    await expect(page.locator("[data-download-source-split]")).toHaveCount(0);
     await page.screenshot({
       path: info.outputPath("models-unknown-computer.png"),
       fullPage: true,
@@ -115,6 +117,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await expect(page).toHaveURL(new RegExp(`/t/${tenantId}/settings/models$`));
     const emptySection = page.locator('section[aria-label="No computers yet"]');
     await expect(emptySection).toBeVisible();
+    await expect(page.locator("[data-download-source-split]")).toHaveCount(0);
     const computersLink = emptySection.getByRole("link", {
       name: "Computers",
       exact: true,
@@ -176,6 +179,33 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     expect(badActionRes.status()).toBe(400);
     expect(await badActionRes.json()).toMatchObject({
       error: { code: "INVALID_REQUEST" },
+    });
+
+    // Decoupled kit-update contract: GET 404, invalid action 400, valid action on missing computer 404.
+    const getKitUpdateRes = await page.request.get(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/kit-update`,
+    );
+    expect(getKitUpdateRes.status()).toBe(404);
+    expect(await getKitUpdateRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
+    });
+
+    const badKitActionRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/kit-update/actions`,
+      { data: { action: "invalid_kit_action" } },
+    );
+    expect(badKitActionRes.status()).toBe(400);
+    expect(await badKitActionRes.json()).toMatchObject({
+      error: { code: "INVALID_REQUEST" },
+    });
+
+    const missingKitActionRes = await page.request.post(
+      `/v0/tenants/${tenantId}/local-computers/${missingComputer}/local-models/kit-update/actions`,
+      { data: { action: "check" } },
+    );
+    expect(missingKitActionRes.status()).toBe(404);
+    expect(await missingKitActionRes.json()).toMatchObject({
+      error: { code: "LOCAL_COMPUTER_NOT_FOUND" },
     });
 
     // Download source contract: GET/PUT/POST validation and 404 handling.
@@ -246,7 +276,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
         id: "MOD-CAT-07",
         status: "PASS",
         detail:
-          "Verified missing-Computer error recovery UI and 404/400 API envelopes for local-models, download-source, and model-source.",
+          "Verified missing-Computer error recovery UI, absence of manual [data-download-source-split] control, and 404/400 API envelopes for local-models, kit-update, download-source, and model-source.",
       },
       {
         id: "MOD-WEB-03",
@@ -364,7 +394,8 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
         outcomes,
         verifiedUnreachable: [
           "SETUP-01..SETUP-12 (requires packaged Electron Desktop app and isolated LINGER_HOME; run verify-models-setup-live.mjs)",
-          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04 (requires online enrolled Local Computer >= 0.75.0 with GPU/Metal and localmodels kit 0.2.0; run verify-models-setup-live.mjs)",
+          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04 (requires online enrolled Local Computer >= 0.76.0 with GPU/Metal and localmodels kit 0.2.0; run verify-models-setup-live.mjs)",
+          "UPG-SHELL-01..04, UPG-V2-01, UPG-FEED-01, UPG-COMPAT-01, UPG-UI-01..02, UPG-BYOK-01 (requires live Computer Daemon + signed localmodels feed / Desktop shell upgrade; see features/local-models-decoupled-upgrade.md)",
         ],
       },
       null,

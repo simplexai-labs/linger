@@ -587,6 +587,63 @@ describe("resolveColdStartDaemonLaunch", () => {
     expect(sameOrNewerLaunch.source).toBe("store");
   });
 
+  it("propagates release appVersion on cold start after web-only V2 hot update while respecting newer shellVersion", async () => {
+    const home = await makeTempDir("linger-cold-web-only-");
+    const store = new BundleStoreModule({ home });
+    const baseRelease = mkRelease("0.2.3", "555555555555");
+    const webOnlyRelease = {
+      ...baseRelease,
+      modules: {
+        ...baseRelease.modules,
+        backend: {
+          ...baseRelease.modules.backend,
+          source: "shell" as const,
+        },
+      },
+    };
+    await store.writeReleaseDescriptor(webOnlyRelease);
+    await store.beginPending({
+      appVersion: webOnlyRelease.appVersion,
+      releaseFile: `releases/${webOnlyRelease.appVersion}/release.json`,
+      updatedAt: new Date().toISOString(),
+    });
+    await store.commitPending();
+
+    // Shell is 0.2.2 and committed web-only V2 release is 0.2.3:
+    // cold start uses Shell daemon binary AND carries appVersion=0.2.3 so
+    // ComputerDaemon receives LINGER_APP_VERSION=0.2.3 matching LocalServer.
+    const webOnlyLaunch = await resolveColdStartDaemonLaunch({
+      home,
+      shellDaemonPath: "/shell/linger-computer-daemon",
+      shellTeamhubCliDirectory: "/shell/teamhub-cli",
+      shellVersion: "0.2.2",
+      platform: "darwin",
+      env: {},
+    });
+    expect(webOnlyLaunch).toEqual({
+      daemonPath: "/shell/linger-computer-daemon",
+      teamhubCliDirectory: "/shell/teamhub-cli",
+      source: "shell",
+      appVersion: "0.2.3",
+    });
+
+    // If Shell later upgrades to 0.2.4 (> committed web-only 0.2.3),
+    // cold start falls back cleanly without stale 0.2.3 appVersion.
+    const newerShellLaunch = await resolveColdStartDaemonLaunch({
+      home,
+      shellDaemonPath: "/shell/linger-computer-daemon",
+      shellTeamhubCliDirectory: "/shell/teamhub-cli",
+      shellVersion: "0.2.4",
+      platform: "darwin",
+      env: {},
+    });
+    expect(newerShellLaunch).toEqual({
+      daemonPath: "/shell/linger-computer-daemon",
+      teamhubCliDirectory: "/shell/teamhub-cli",
+      source: "shell",
+    });
+  });
+
   it("honors LINGER_COMPUTER_DAEMON override over V2 store", async () => {
     const home = await makeTempDir("linger-cold-daemon-");
     const launch = await resolveColdStartDaemonLaunch({

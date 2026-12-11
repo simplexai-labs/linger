@@ -46,7 +46,7 @@ Computer version floors enforced by Agent Service (`apps/node-services/src/agent
 - `>= 0.71.0`: `browser_pairing`; `>= 0.72.0`: `model_invoke` `"none"` reasoning effort preservation.
 - `>= 0.73.0`: `local_voice_tts` (local TTS, requires `localmodels >= 0.1.0.dev102`); `>= 0.74.0`: `local_tts_stream` (PCM16 streaming TTS).
 - `>= 0.75.0`: `download_source` (`GET/PUT .../local-models/download-source` and `POST .../redetect`).
-- `>= 0.76.0`: `local_models_engine_upgrade` & `local_models_kit_update` (also negotiated via `runner.welcome` `service_features`; see [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md)).
+- `>= 0.76.0`: `local_models_engine_upgrade`, `local_models_kit_update` & `local_models_kit_current_engines` (also negotiated via `runner.welcome` `service_features`; see [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md)).
 
 ## Cross-platform matrix (Linux, macOS, Windows)
 

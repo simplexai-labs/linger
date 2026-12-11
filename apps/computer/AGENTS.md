@@ -76,13 +76,26 @@
     `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3` or
     `4`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
     content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
-    `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
-    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
-    managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
-    (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
-    integrity, activating it when newer than the bundled baseline and retiring
-    stale or incompatible records on startup while leaving
-    `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
+    `LINGER_APP_VERSION` vs `min/maxLingerVersion`, `transport.ReleaseVersion`
+    vs `minDaemonVersion` in the `@linger/computer` semver namespace,
+    `maxCatalogModels`, required disk/HTTP contracts, managed runtime
+    baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json` (plus
+    `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2) integrity,
+    activating it when newer than the bundled baseline and retiring stale or
+    incompatible records on startup (without deleting `active.json` when host
+    versions are missing or non-semver) while leaving `LINGER_LOCALMODELS_DEV_*`
+    untouched. This is the only authoritative compatibility boundary: the
+    Desktop Shell never observes the running Daemon version, so its resolution
+    defers `minDaemonVersion` instead of guessing one. A missing
+    `LINGER_APP_VERSION` skips `min/maxLingerVersion` only for standalone
+    headless callers (no Desktop config and no Desktop shell), so
+    `localmodels stop`, `model-source`, and `setup-*` keep resolving the active
+    kit instead of downgrading it. Desktop Daemons persist their confirmed
+    `LINGER_APP_VERSION` in
+    `<daemonStateDir>/localmodels-host-compat.json`
+    (`linger.localmodels-host-compat/v1`) so offline CLI invocations against
+    the same Desktop config enforce `min/maxLingerVersion` without adding
+    fields to `computer.json`. `Library`, `ModelSource`,
     `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
     in-process kit swaps bump the tool generation, automatically invalidate
     cached Speech/TTS support probes and TTS voice lists, and asynchronously
@@ -92,28 +105,32 @@
     `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds (probing
     `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` when v4 is
     absent or yields no eligible candidate due to rollout, rejection, or
-    incompatibility, and going straight to region-ordered npm dist-tag fallback
-    on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides
-    the default feed URL), never auto-downloading or auto-applying without an
-    explicit trigger. On apply, it reuses any already-verified shared Python
-    runtime for `npm-package-v2` kits (downloading only the thin kit on cache
-    hit) or downloads via region-ordered mirrors over
-    `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
-    with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
-    PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
-    checks (`capabilities --json` and `library status --json`), waits only for
-    active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
-    active LLM inference leases, persists the verified bundled baseline in
-    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
-    first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
-    `active.json` retirements, and kit GC never lose the baseline, atomically
-    updates `active.json`, `computer.json`
-    (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`, runs
-    `kit migrate --base-dir <dir> --json`, and verifies live `Library.Refresh`
-    — rolling back automatically to the prior kit and recording
-    `<version>:<sha256>` in `rejected.json` on genuine live failure (while
-    aborting and restoring cleanly without blacklisting when `StopAll` or
-    cancellation interrupts activation). The
+    incompatibility, and going straight to concurrent bounded npm dist-tag
+    fallback across configured registries on transport/5xx errors — selecting
+    the highest valid version with region tie-breaking, preserving `stable`
+    isolation for active stable kits, and keeping `LastAppliedAt` aligned with
+    `active.json` across restarts and rollbacks; optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL), never
+    auto-downloading or auto-applying without an explicit trigger. On apply, it
+    reuses any already-verified shared Python runtime for `npm-package-v2` kits
+    (downloading only the thin kit on cache hit) or downloads via region-ordered
+    mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
+    unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
+    private ACLs) and PEP 552 `.pyc` source mtime preservation, runs isolated
+    pre-activation smoke checks (`capabilities --json` and
+    `library status --json`), waits only for active CLI download/load/unload
+    jobs (`ActiveJobCount`) without disturbing active LLM inference leases,
+    persists and refreshes the verified bundled baseline in
+    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) across Shell
+    upgrades (including when `active` remains newer than the new bundled kit)
+    so restarts, rollbacks, incompatible/corrupt `active.json` retirements, and
+    kit GC never lose the current baseline, atomically updates `active.json`,
+    `computer.json` (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`,
+    runs `kit migrate --base-dir <dir> --json`, and verifies live
+    `Library.Refresh` — rolling back automatically to the prior kit and
+    recording `<version>:<sha256>` in `rejected.json` on genuine live failure
+    (while aborting and restoring cleanly without blacklisting when `StopAll`
+    or cancellation interrupts activation). The
     owner-only control socket exposes `GET /localmodels/kit-update` and
     `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
     and `linger-computer-daemon localmodels update` delegates to a live Daemon

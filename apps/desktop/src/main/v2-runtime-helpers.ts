@@ -173,12 +173,17 @@ export async function resolveColdStartDaemonLaunch(
       parseLocalReleaseDescriptor,
     );
     if (!release) return shellFallback;
-    if (release.modules.backend.source === "shell") return shellFallback;
     if (
       options.shellVersion &&
       compareVersions(release.appVersion, options.shellVersion) < 0
     ) {
       return shellFallback;
+    }
+    if (release.modules.backend.source === "shell") {
+      return {
+        ...shellFallback,
+        appVersion: release.appVersion,
+      };
     }
 
     const backendDir = resolveSafeHomePath(

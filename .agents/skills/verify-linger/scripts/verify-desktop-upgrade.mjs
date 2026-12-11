@@ -13,6 +13,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -330,6 +331,225 @@ export function evaluateUpgradeCheckpoint({
     passed: checks.every((item) => item.ok),
     checks,
   };
+}
+
+const MAX_KIT_RECORD_BYTES = 1024 * 1024;
+
+function readRegularJsonFile(filePath) {
+  let info;
+  try {
+    info = lstatSync(filePath);
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return { exists: false };
+    }
+    return {
+      exists: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    return { exists: true, error: "not_a_regular_file" };
+  }
+  if (info.size > MAX_KIT_RECORD_BYTES) {
+    return { exists: true, error: "file_too_large", size: info.size };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return { exists: true, data: parsed };
+  } catch (error) {
+    return {
+      exists: true,
+      error: `invalid_json: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+function parseManifestSummary(manifestRaw) {
+  if (typeof manifestRaw !== "string" || !manifestRaw.trim()) return null;
+  try {
+    const parsed = JSON.parse(manifestRaw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      version: typeof parsed.version === "string" ? parsed.version : null,
+      channel: typeof parsed.channel === "string" ? parsed.channel : null,
+      sequence: typeof parsed.sequence === "number" ? parsed.sequence : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readLocalModelsKitRecords(home) {
+  const toolsDir = path.join(String(home ?? ""), "tools", "localmodels");
+
+  const activeRaw = readRegularJsonFile(path.join(toolsDir, "active.json"));
+  let active = { exists: activeRaw.exists };
+  if (activeRaw.error) {
+    active = { exists: activeRaw.exists, error: activeRaw.error };
+  } else if (
+    activeRaw.exists &&
+    activeRaw.data &&
+    typeof activeRaw.data === "object"
+  ) {
+    const record = activeRaw.data;
+    const manifest = parseManifestSummary(record.manifestRaw);
+    const previousManifest =
+      record.previous && typeof record.previous === "object"
+        ? parseManifestSummary(record.previous.manifestRaw)
+        : null;
+    active = redactObject(
+      {
+        exists: true,
+        schema: typeof record.schema === "string" ? record.schema : null,
+        target: typeof record.target === "string" ? record.target : null,
+        kitDir: typeof record.kitDir === "string" ? record.kitDir : null,
+        updatedAt:
+          typeof record.updatedAt === "string" ? record.updatedAt : null,
+        version: manifest?.version ?? null,
+        channel: manifest?.channel ?? null,
+        sequence: manifest?.sequence ?? null,
+        ...(record.previous && typeof record.previous === "object"
+          ? {
+              previous: {
+                target:
+                  typeof record.previous.target === "string"
+                    ? record.previous.target
+                    : null,
+                kitDir:
+                  typeof record.previous.kitDir === "string"
+                    ? record.previous.kitDir
+                    : null,
+                updatedAt:
+                  typeof record.previous.updatedAt === "string"
+                    ? record.previous.updatedAt
+                    : null,
+                version: previousManifest?.version ?? null,
+                channel: previousManifest?.channel ?? null,
+              },
+            }
+          : {}),
+      },
+      "[REDACTED]",
+    );
+  }
+
+  const bundledRaw = readRegularJsonFile(path.join(toolsDir, "bundled.json"));
+  let bundled = { exists: bundledRaw.exists };
+  if (bundledRaw.error) {
+    bundled = { exists: bundledRaw.exists, error: bundledRaw.error };
+  } else if (
+    bundledRaw.exists &&
+    bundledRaw.data &&
+    typeof bundledRaw.data === "object"
+  ) {
+    const record = bundledRaw.data;
+    bundled = redactObject(
+      {
+        exists: true,
+        schema: typeof record.schema === "string" ? record.schema : null,
+        version: typeof record.version === "string" ? record.version : null,
+        kitDir: typeof record.kitDir === "string" ? record.kitDir : null,
+        updatedAt:
+          typeof record.updatedAt === "string" ? record.updatedAt : null,
+      },
+      "[REDACTED]",
+    );
+  }
+
+  const rejectedRaw = readRegularJsonFile(path.join(toolsDir, "rejected.json"));
+  let rejected = { exists: rejectedRaw.exists, count: 0, entries: [] };
+  if (rejectedRaw.error) {
+    rejected = {
+      exists: rejectedRaw.exists,
+      error: rejectedRaw.error,
+      count: 0,
+      entries: [],
+    };
+  } else if (
+    rejectedRaw.exists &&
+    rejectedRaw.data &&
+    typeof rejectedRaw.data === "object"
+  ) {
+    const entries = Array.isArray(rejectedRaw.data.entries)
+      ? rejectedRaw.data.entries
+          .filter((entry) => entry && typeof entry === "object")
+          .map((entry) => ({
+            version: typeof entry.version === "string" ? entry.version : null,
+            sha256: typeof entry.sha256 === "string" ? entry.sha256 : null,
+            reason: typeof entry.reason === "string" ? entry.reason : null,
+            rejectedAt:
+              typeof entry.rejectedAt === "string" ? entry.rejectedAt : null,
+          }))
+      : [];
+    rejected = redactObject(
+      {
+        exists: true,
+        schema:
+          typeof rejectedRaw.data.schema === "string"
+            ? rejectedRaw.data.schema
+            : null,
+        count: entries.length,
+        entries,
+      },
+      "[REDACTED]",
+    );
+  }
+
+  return { active, bundled, rejected };
+}
+
+export function summarizeLocalModelsEngineUpdates(localModelsView) {
+  const models = Array.isArray(localModelsView?.models)
+    ? localModelsView.models
+    : [];
+  const items = [];
+  for (const entry of models) {
+    if (!entry || typeof entry !== "object") continue;
+    const model =
+      entry.model && typeof entry.model === "object" ? entry.model : entry;
+    const update =
+      model.engine_update && typeof model.engine_update === "object"
+        ? model.engine_update
+        : null;
+    const isInstalledOrLoaded =
+      model.state === "loaded" ||
+      model.state === "idle" ||
+      model.state === "loading" ||
+      model.state === "downloading";
+    if (!update && !isInstalledOrLoaded) continue;
+    items.push({
+      id: typeof model.id === "string" ? model.id : null,
+      state: typeof model.state === "string" ? model.state : null,
+      engine: typeof model.engine === "string" ? model.engine : null,
+      available: Boolean(update?.available),
+      upgradeable: Boolean(update?.upgradeable),
+      installedVersion:
+        typeof update?.installed_version === "string"
+          ? update.installed_version
+          : null,
+      targetVersion:
+        typeof update?.target_version === "string"
+          ? update.target_version
+          : null,
+      upgradeState:
+        typeof update?.upgrade_state === "string" ? update.upgrade_state : null,
+      reusesWeights:
+        typeof update?.reuses_weights === "boolean"
+          ? update.reuses_weights
+          : null,
+      downloadBytes:
+        typeof update?.download_bytes === "number"
+          ? update.download_bytes
+          : null,
+      blockedReason:
+        typeof update?.blocked_reason === "string"
+          ? update.blocked_reason
+          : null,
+      deferred: typeof update?.deferred === "boolean" ? update.deferred : null,
+    });
+  }
+  return items;
 }
 
 // --- Runtime helpers (used only in CLI execution) -------------------------
@@ -671,11 +891,17 @@ async function main() {
     const computerId = computer?.computer_id ?? null;
 
     let localModelsView = null;
+    let kitUpdateView = null;
     let modelSourceView = null;
     if (computerId) {
       localModelsView = await client
         .request(
           `/v0/tenants/{tenant}/local-computers/${encodeURIComponent(computerId)}/local-models`,
+        )
+        .catch((error) => ({ error: String(error) }));
+      kitUpdateView = await client
+        .request(
+          `/v0/tenants/{tenant}/local-computers/${encodeURIComponent(computerId)}/local-models/kit-update`,
         )
         .catch((error) => ({ error: String(error) }));
       modelSourceView = await client
@@ -684,6 +910,9 @@ async function main() {
         )
         .catch((error) => ({ error: String(error) }));
     }
+    const kitRecords = readLocalModelsKitRecords(home);
+    const modelEngineUpdates =
+      summarizeLocalModelsEngineUpdates(localModelsView);
 
     const piRuntime = computer?.runtimes?.find((r) => r.type === "pi");
     const piInventoryDefault =
@@ -741,6 +970,9 @@ async function main() {
       processes: procSnap.all,
       computer,
       localModelsView,
+      kitUpdateView,
+      kitRecords,
+      modelEngineUpdates,
       modelSourceView,
       piDefaultModel,
       baselineMessageReadable,

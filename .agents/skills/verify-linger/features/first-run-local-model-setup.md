@@ -170,18 +170,20 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
   - Setup never hangs indefinitely with a stuck spinner; failure surfaces an actionable message plus **`Back to choices`** and **`Report issue`** (`Save Diagnostics` / `Send Diagnostics`).
   - Restoring network and retrying recovers cleanly in the same sandbox without deleting `LINGER_HOME`.
 
-### `SETUP-09` — Skip local model via BYOK (3-field direct Pi) or Subscription path
+### `SETUP-09` — Skip local model via BYOK (3-field direct Pi) or Subscription path (deferred kit download)
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
-- **Source & contracts:** `setup.html` (`simpleByok`, `#byok-fields`, `#byok-url`, `#byok-key`, `#byok-model`, `#byok-status`; `.choice.runtime[data-runtime="claude|codex"]`), `packages/local-installation/src/byok-source.ts`.
+- **Source & contracts:** `setup.html` (`simpleByok`, `#byok-fields`, `#byok-url`, `#byok-key`, `#byok-model`, `#byok-status`; `.choice.runtime[data-runtime="claude|codex"]`), `packages/local-installation/src/byok-source.ts`, `apps/desktop/src/main/local-server.ts` (`#scheduleBackgroundLocalmodelsTool`, `local_server.background_tool_ready`).
 - **Preconditions:** Fresh sandbox; ephemeral loopback OpenAI-compatible endpoint (for deterministic BYOK test, clearly marked as simulated endpoint in evidence) or real provider key.
 - **Procedure:**
   1. On Step 1, pick **BYOK** (`data-value="byok"`) -> click `#source-continue`. Verify it never waits on hardware probe and offers no local model download.
   2. Enter an invalid API key and click `#local-install` -> verify quiet `local.byok.check` fails inline in `#byok-status` without starting install.
-  3. Enter valid URL, key, and model -> click `#local-install` and wait for `Linger is ready`.
-  4. Separately inspect **Subscription** (`data-value="subscription"`) Step 2: confirm only Claude Code and Codex are listed (Pi hidden) and `#local-install` stays disabled until one is signed in.
+  3. Enter valid URL, key, and model -> click `#local-install` and wait for `Linger is ready`. Confirm setup reaches Ready without blocking on downloading the `localmodels` kit.
+  4. After opening the main app, monitor Desktop logs for silent background kit hydration (`local_server.background_tool_ready`) and verify the Computer Daemon refreshes so **Settings → Models** and Voice become available without manual restart (see also `UPG-BYOK-01` in [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md)).
+  5. Separately inspect **Subscription** (`data-value="subscription"`) Step 2: confirm only Claude Code and Codex are listed (Pi hidden), `#local-install` stays disabled until one is signed in, and first-run install likewise defers `localmodels` kit download to the post-Ready background task.
 - **Expected UI, backend & disk criteria:**
-  - BYOK setup writes `<LINGER_HOME>/runtime/localmodels/state/model-source.json` (`mode: "byok"`, `runtime: "pi"`) and owner-only `byok.json` (`0600` / owner+SYSTEM DACL), downloads zero local model weights, and starts zero Bifrost processes.
+  - BYOK setup writes `<LINGER_HOME>/runtime/localmodels/state/model-source.json` (`mode: "byok"`, `runtime: "pi"`) and owner-only `byok.json` (`0600` / owner+SYSTEM DACL), downloads zero local model weights, does not block initial setup on `localmodels` kit download, and starts zero Bifrost processes.
+  - Once `local_server.background_tool_ready` completes in the background, `<LINGER_HOME>/tools/localmodels/<sha256>/` is verified on disk and **Settings → Models** loads cleanly on the running Computer.
 
 ### `SETUP-10` — Completion screen (`Linger is ready`), Sign-in details, password change & main app handoff
 

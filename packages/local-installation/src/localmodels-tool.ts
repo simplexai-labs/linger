@@ -836,6 +836,9 @@ async function resolveToolForPrepare(
   const baseline = dependencies.source ?? pinnedToolSource();
   const resolved = await resolveEffectiveToolSource(home, baseline, {
     retireStale: true,
+    // Installer and headless callers have no Desktop shell version; the Go
+    // Daemon enforces the kit's compatibility when it activates it.
+    allowMissingLingerVersion: true,
     ...(dependencies.publicKeys ? { publicKeys: dependencies.publicKeys } : {}),
   });
   if (!resolved.source) {
@@ -2143,7 +2146,12 @@ export async function stopLocalmodels(
         home,
         args,
         options,
-        () => installedPinnedTool(home),
+        // A stop never installs a kit, so an unknown Shell version must not
+        // downgrade or hide the active kit the caller is stopping.
+        () =>
+          installedPinnedTool(home, undefined, {
+            allowMissingLingerVersion: true,
+          }),
         dependencies.runProcess,
       ));
   const deadlineAt =
@@ -2577,7 +2585,11 @@ function stopFailure(result: { code: number; stdout: string }): string {
   return `exit ${result.code}`;
 }
 async function hasPinnedTool(home: string): Promise<boolean> {
-  return (await installedPinnedTool(home)) !== undefined;
+  return (
+    (await installedPinnedTool(home, undefined, {
+      allowMissingLingerVersion: true,
+    })) !== undefined
+  );
 }
 async function verifyInstalledWithRepairLock<T>(
   directory: string,
@@ -2613,6 +2625,9 @@ export async function installedPinnedTool(
   pinnedSource?: LocalmodelsToolSource,
   options: {
     lingerVersion?: string;
+    daemonVersion?: string;
+    allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     platform?: NodeJS.Platform;
     arch?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
@@ -2624,9 +2639,15 @@ export async function installedPinnedTool(
     home,
     pinnedSource ?? pinnedToolSource(),
     {
-      retireStale: false,
+      retireStale: options.retireStale ?? false,
       ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.daemonVersion !== undefined
+        ? { daemonVersion: options.daemonVersion }
+        : {}),
+      ...(options.allowMissingLingerVersion !== undefined
+        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
         : {}),
       ...(options.platform ? { platform: options.platform } : {}),
       ...(options.arch ? { arch: options.arch } : {}),

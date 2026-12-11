@@ -176,10 +176,15 @@ computer` group. An absent model is downloadable unless the Computer refuses
   (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
   `activating`, `rolled_back`, `failed`), using a recessed single-row strip with
   human-readable copy (no raw build string or engine hash list on the main
-  surface) and a restrained light `Update` pill; `AdvancedDialog` (the
-  Computer's details) shows only its hardware and `LocalModelsKitDetailsSection`,
-  which offers `Check for updates` until a check in that opening of the dialog
-  finds an update, then `Update`, and says when it is up to date. A check or
+  surface), a restrained light `Update` pill, structured `incompatible_reason`
+  copy across Linger, Daemon, protocol, runtime baseline, and platform
+  mismatches, localized `error_code` messages, and stage-aware `Retry` (`apply`
+  for download/verify/activation failures, `check` for discovery failures);
+  `AdvancedDialog` (the Computer's details) shows only its hardware and
+  `LocalModelsKitDetailsSection`, which offers `Check for updates` until a
+  check in that opening of the dialog finds an update, then `Update`, says when
+  it is up to date (or the structured `incompatible_reason` status summary),
+  and shows localized failure detail when `state === "failed"`. A check or
   update the Computer accepted stays under way until a snapshot newer than the
   one it was sent against (`observed_at`) settles, so a stale snapshot never
   reads as the result. There is no rollback. Its

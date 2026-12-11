@@ -365,7 +365,11 @@ describe("LocalModelsKitUpdateBanner", () => {
         "Rolled back local models engine from 0.2.0 to 0.1.0",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Probe timed out")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The new engine did not pass the live health check, so Linger restored the previous version automatically.",
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
@@ -488,7 +492,11 @@ describe("LocalModelsKitUpdateBanner", () => {
     );
 
     expect(await screen.findByText("Engine update failed")).toBeInTheDocument();
-    expect(screen.getByText("Manifest request timed out")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Couldn't reach the update server. Check your network connection and try again.",
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(receivedActions).toEqual([{ action: "check" }]));
@@ -500,6 +508,124 @@ describe("LocalModelsKitUpdateBanner", () => {
         { action: "dismiss" },
       ]),
     );
+  });
+
+  it("dispatches apply on Retry for apply-phase failures and renders localized zh-CN error copy", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const receivedActions: unknown[] = [];
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          current_origin: "bundled",
+          current_version: "0.1.0.dev113",
+          error_code: "download_failed",
+          error_message: "unexpected EOF while downloading tarball",
+          state: "failed",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+    runtime.server.on("POST", kitActionsPath, ({ body }) => {
+      receivedActions.push(body);
+      return {
+        accepted: true,
+        action: (body as { action: "apply" }).action,
+        computer_id: computerId,
+      };
+    });
+
+    await setLanguage("zh-CN");
+    renderWithRuntime(
+      <LocalModelsKitUpdateBanner
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText(
+        "\u672c\u5730\u6a21\u578b\u5f15\u64ce\u66f4\u65b0\u4e0b\u8f7d\u672a\u5b8c\u6210\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u540e\u91cd\u8bd5\u3002",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/unexpected EOF while downloading tarball/),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "\u91cd\u8bd5" }));
+    await waitFor(() => expect(receivedActions).toEqual([{ action: "apply" }]));
+  });
+
+  it("classifies incompatible_reason accurately across daemon, protocol, maxLingerVersion, runtime, and target errors", async () => {
+    const cases = [
+      {
+        body: "Update the Linger Computer Daemon on this computer before installing this engine update.",
+        reason: "incompatible_daemon_version",
+        title: "Engine update requires a newer Computer Daemon",
+      },
+      {
+        body: "This engine update uses a newer protocol than the Linger release on this computer. Update Linger to continue.",
+        reason: "incompatible_cli_contract",
+        title: "Engine update requires a compatible Linger release",
+      },
+      {
+        body: "This update isn't compatible with the Linger version on this computer.",
+        reason: "incompatible_linger_version",
+        title: "Engine update isn't compatible with this Linger version",
+      },
+      {
+        body: "This update doesn't meet the minimum runtime version requirements on this computer.",
+        reason: "incompatible_runtime_baseline",
+        title: "Engine update requires newer runtime baselines",
+      },
+      {
+        body: "This update doesn't include a build for this computer's operating system and architecture.",
+        reason: "unsupported_target",
+        title: "Engine update isn't available for this platform",
+      },
+    ] as const;
+
+    for (const tc of cases) {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            available_version: "0.3.0",
+            current_origin: "bundled",
+            current_version: "0.1.0",
+            incompatible_reason: tc.reason,
+            state: "incompatible",
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+
+      renderWithRuntime(
+        <LocalModelsKitUpdateBanner
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />,
+        runtime,
+      );
+
+      expect(await screen.findByText(tc.title)).toBeInTheDocument();
+      expect(screen.getByText(tc.body)).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("hides banner when unsupported, non-owner, offline, or up_to_date", async () => {
@@ -741,5 +867,49 @@ describe("LocalModelsKitDetailsSection", () => {
     expect(
       screen.getByRole("button", { name: "Check for updates" }),
     ).toBeVisible();
+  });
+
+  it("shows localized failure detail and structured incompatible_reason status after checking", async () => {
+    const { report, runtime } = kitServer({
+      auto_check_enabled: true,
+      checked_at: "2026-12-06T09:00:00Z",
+      current_origin: "bundled",
+      current_version: "0.1.0.dev113",
+      error_code: "checksum_mismatch",
+      error_message: "sha256 mismatch on archive",
+      state: "failed",
+    });
+
+    const { queryClient } = renderSection(runtime);
+
+    expect(
+      await screen.findByText(
+        "The downloaded engine package was incomplete or corrupted. Retry to download it again.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/sha256 mismatch on archive/),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "The downloaded engine package was incomplete or corrupted. Retry to download it again.",
+        ),
+      ).not.toBeInTheDocument(),
+    );
+
+    report({
+      auto_check_enabled: true,
+      current_origin: "bundled",
+      current_version: "0.1.0.dev113",
+      incompatible_reason: "incompatible_daemon_version",
+      state: "incompatible",
+    });
+    await queryClient.invalidateQueries();
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Requires newer Computer Daemon",
+    );
   });
 });

@@ -233,7 +233,17 @@ func run(args []string) (resultErr error) {
 			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
 	}
-	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsTool(localModelsTool, environment, true)
+	allowMissingLinger := computer.Desktop == nil
+	lingerVersion := resolveLingerAppVersion(environment)
+	if computer.Desktop != nil && localmodels.IsValidSemver(lingerVersion) {
+		if writeErr := localmodels.WriteHostCompatRecord(computer.StateDirectory, lingerVersion); writeErr != nil {
+			slog.Warn("localmodels.host_compat_write_failed", "error", writeErr)
+		}
+	}
+	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsTool(localModelsTool, environment, startupLocalModelsOptions{
+		retireStale:               true,
+		allowMissingLingerVersion: allowMissingLinger,
+	})
 	bundledLocalModelsTool := startupKitRes.BundledTool
 	if bundledLocalModelsTool == nil && localModelsTool != nil {
 		copied := *localModelsTool
@@ -1133,14 +1143,9 @@ func buildDaemonKitUpdaterOptions(
 	} else if bundledTool != nil {
 		baseDir = bundledTool.BaseDirectory
 	}
-	daemonVersion := ""
-	if localmodels.IsValidSemver(transport.ReleaseVersion) {
-		daemonVersion = transport.ReleaseVersion
-	}
+	daemonVersion := strings.TrimSpace(transport.ReleaseVersion)
 	lingerVersion = strings.TrimSpace(lingerVersion)
-	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
-		lingerVersion = ""
-	}
+	allowMissingLinger := computer.Desktop == nil
 	var updateConfig func(pythonPath, moduleDir string) error
 	if absoluteConfig != "" {
 		updateConfig = func(pythonPath, moduleDir string) error {
@@ -1148,21 +1153,22 @@ func buildDaemonKitUpdaterOptions(
 		}
 	}
 	return localmodels.KitUpdaterOptions{
-		ToolHandle:           toolHandle,
-		BundledTool:          bundledTool,
-		ToolsRoot:            toolsRoot,
-		StateDirectory:       localModelsStateDir,
-		BaseDirectory:        baseDir,
-		ComputerID:           computer.ComputerID,
-		LingerVersion:        lingerVersion,
-		DaemonVersion:        daemonVersion,
-		Environment:          environment,
-		Library:              library,
-		Speech:               speech,
-		Tts:                  tts,
-		UpdateComputerConfig: updateConfig,
-		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
-		Logger:               slog.Default(),
+		ToolHandle:                toolHandle,
+		BundledTool:               bundledTool,
+		ToolsRoot:                 toolsRoot,
+		StateDirectory:            localModelsStateDir,
+		BaseDirectory:             baseDir,
+		ComputerID:                computer.ComputerID,
+		LingerVersion:             lingerVersion,
+		DaemonVersion:             daemonVersion,
+		AllowMissingLingerVersion: allowMissingLinger,
+		Environment:               environment,
+		Library:                   library,
+		Speech:                    speech,
+		Tts:                       tts,
+		UpdateComputerConfig:      updateConfig,
+		FeedBaseURL:               strings.TrimSpace(feedBaseURL),
+		Logger:                    slog.Default(),
 	}
 }
 
@@ -1174,9 +1180,41 @@ func resolveLingerAppVersion(environment map[string]string) string {
 	lingerVersion := strings.TrimSpace(environment["LINGER_APP_VERSION"])
 	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
 		slog.Warn("localmodels.active_invalid_linger_version", "value", lingerVersion)
-		return ""
 	}
 	return lingerVersion
+}
+
+func resolveCLILocalModelsCompat(
+	environment map[string]string,
+	hasConfig bool,
+	desktopMode bool,
+	daemonStateDir string,
+) (lingerVersion string, allowMissingLinger bool) {
+	lingerVersion = resolveLingerAppVersion(environment)
+	if lingerVersion == "" && (!hasConfig || desktopMode) && daemonStateDir != "" {
+		if hostCompat, err := localmodels.ReadHostCompatRecord(daemonStateDir); err == nil {
+			lingerVersion = hostCompat.LingerVersion
+		}
+	}
+	allowMissingLinger = hasConfig && !desktopMode
+	return lingerVersion, allowMissingLinger
+}
+
+// resolveHeadlessLocalModelsCompat adds the headless rule to
+// resolveCLILocalModelsCompat: a caller outside a Desktop-managed home has no
+// Shell version to compare against, so it resolves the active kit and lets the
+// Daemon enforce the kit's own compatibility instead of downgrading to bundled.
+func resolveHeadlessLocalModelsCompat(
+	environment map[string]string,
+	hasConfig bool,
+	desktopMode bool,
+	daemonStateDir string,
+) (lingerVersion string, allowMissingLinger bool) {
+	lingerVersion, allowMissingLinger = resolveCLILocalModelsCompat(environment, hasConfig, desktopMode, daemonStateDir)
+	if !desktopMode {
+		allowMissingLinger = true
+	}
+	return lingerVersion, allowMissingLinger
 }
 
 func reconcileStartupLocalModelsConfig(
@@ -1194,11 +1232,20 @@ func reconcileStartupLocalModelsConfig(
 			}
 		}
 	}
-	if res.Origin == localmodels.KitOriginBundled && res.Err == nil {
-		if toolsRoot := localmodels.KitToolsRoot(res.Tool); toolsRoot != "" {
-			if existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, res.Tool); readErr == nil && existingBundled != nil {
-				if _, curDir, ok := localmodels.KitDirFromTool(res.Tool); ok && !sameCleanPath(curDir, existingDir) {
-					if err := localmodels.WriteBundledKitRecord(toolsRoot, res.Tool); err != nil {
+	bundledCandidate := res.BundledTool
+	if bundledCandidate == nil && res.Origin == localmodels.KitOriginBundled {
+		bundledCandidate = res.Tool
+	}
+	if bundledCandidate != nil && (res.Err == nil || res.RetiredStale) {
+		if toolsRoot, curBundledDir, ok := localmodels.KitDirFromTool(bundledCandidate); ok && toolsRoot != "" {
+			if res.Origin == localmodels.KitOriginActive && res.Active != nil && sameCleanPath(curBundledDir, res.Active.KitDir) {
+				return
+			}
+			bundledPath := localmodels.BundledKitFilePath(toolsRoot)
+			if _, statErr := os.Lstat(bundledPath); statErr == nil {
+				existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, bundledCandidate)
+				if readErr != nil || existingBundled == nil || !sameCleanPath(curBundledDir, existingDir) {
+					if err := localmodels.WriteBundledKitRecord(toolsRoot, bundledCandidate); err != nil {
 						slog.Warn("localmodels.bundled_baseline_refresh_failed", "error", err)
 					}
 				}
@@ -1854,6 +1901,13 @@ func prefixWarmupPiInstallation(providerCatalog *lingercontext.ProviderCatalog, 
 	return install, true
 }
 
+type startupLocalModelsOptions struct {
+	retireStale               bool
+	allowMissingLingerVersion bool
+	lingerVersionOverride     string
+	publicKeys                map[string]ed25519.PublicKey
+}
+
 // resolveStartupLocalModelsTool reconciles the configured/bundled localmodels
 // tool against any verified <toolsRoot>/active.json kit. Dev checkouts
 // (LINGER_LOCALMODELS_DEV_*) and non-content-addressed paths stay pinned to the
@@ -1862,16 +1916,7 @@ func prefixWarmupPiInstallation(providerCatalog *lingercontext.ProviderCatalog, 
 func resolveStartupLocalModelsTool(
 	cfgTool *localmodels.Tool,
 	environment map[string]string,
-	retireStale bool,
-) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
-	return resolveStartupLocalModelsToolWithKeys(cfgTool, environment, retireStale, nil)
-}
-
-func resolveStartupLocalModelsToolWithKeys(
-	cfgTool *localmodels.Tool,
-	environment map[string]string,
-	retireStale bool,
-	publicKeys map[string]ed25519.PublicKey,
+	opts startupLocalModelsOptions,
 ) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
 	if cfgTool == nil {
 		return localmodels.NewToolHandle(nil), localmodels.EffectiveKitResolution{
@@ -1894,18 +1939,19 @@ func resolveStartupLocalModelsToolWithKeys(
 			Reason: "non_hashed_tool_dir",
 		}
 	}
-	daemonVersion := ""
-	if localmodels.IsValidSemver(transport.ReleaseVersion) {
-		daemonVersion = transport.ReleaseVersion
+	daemonVersion := strings.TrimSpace(transport.ReleaseVersion)
+	lingerVersion := strings.TrimSpace(opts.lingerVersionOverride)
+	if lingerVersion == "" {
+		lingerVersion = resolveLingerAppVersion(environment)
 	}
-	lingerVersion := resolveLingerAppVersion(environment)
 	resolution := localmodels.ResolveEffectiveKit(toolsRoot, cfgTool, localmodels.ResolveEffectiveKitOptions{
 		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{
-			PublicKeys:    publicKeys,
-			LingerVersion: lingerVersion,
-			DaemonVersion: daemonVersion,
+			PublicKeys:                opts.publicKeys,
+			LingerVersion:             lingerVersion,
+			DaemonVersion:             daemonVersion,
+			AllowMissingLingerVersion: opts.allowMissingLingerVersion,
 		},
-		RetireStale: retireStale,
+		RetireStale: opts.retireStale,
 	})
 	switch {
 	case resolution.Origin == localmodels.KitOriginActive && resolution.Active != nil:

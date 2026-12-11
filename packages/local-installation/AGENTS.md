@@ -742,19 +742,32 @@ profile and logs separate `runtime` and `profile` elapsed seconds when done.
 `localmodels-active.ts` verifies signed `localmodels` Schema v2 manifests
 against the pinned Ed25519 `keyId` registry and resolves
 `<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
-fail-closed against the Shell's bundled `LocalmodelsToolSource` (activating
-verified kits newer than bundled, retiring overtaken or incompatible records
-when `retireStale` is enabled, and enforcing channel gating and
-`LINGER_APP_VERSION` compatibility). `ensureLocalmodelsTool`,
-`installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
-reconcile through `resolveEffectiveToolSource`. Passing
-`installIfMissing: false` to `localmodelsComputerTool` returns an
-already-installed verified kit via `installedPinnedTool` without downloading
-(treating an unverified kit as absent); installer `instanceRuntime` uses that
-non-blocking probe first and only downloads synchronously when the active mode
-is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
-leaving BYOK and subscription Desktop installs to warm-stage the kit in the
-background after Ready. `prepareLocalmodelsTool` supports both self-contained `npm-package-v1` kits
+fail-closed against the Shell's bundled `LocalmodelsToolSource` (requiring
+valid `LINGER_APP_VERSION` unless `allowMissingLingerVersion` is explicitly
+set by a caller with no Desktop shell — the stop path,
+`apps/linger-installer/src/server/instance-runtime.ts`,
+`packages/local-installation/src/computer.ts`, and
+`packages/local-installation/src/managed-runtimes.ts` (passing
+`{ allowMissingLingerVersion: true }` forwarded through
+`localmodelsComputerTool`), `ensureLocalmodelsTool`, and the runtime-baseline
+lookup all set it — enforcing `minDaemonVersion` only when a caller supplies
+the running `daemonVersion` and otherwise deferring it to the Go Daemon,
+which owns the authoritative `transport.ReleaseVersion`,
+activating verified kits newer than bundled, retiring overtaken or incompatible
+records when `retireStale` is enabled while preserving `active.json` on missing,
+invalid, or unknown host versions, syncing an existing `<home>/tools/localmodels/bundled.json`
+when a verified bundled kit is on disk, and enforcing channel gating).
+`ensureLocalmodelsTool`, `installedPinnedTool`, `localmodelsComputerTool`, and
+`managed-runtimes.ts` reconcile through `resolveEffectiveToolSource`. Passing
+`installIfMissing: false` to `localmodelsComputerTool` forwards `retireStale: true`
+to `installedPinnedTool` so overtaken `active.json` records (including
+`new_bundled == active`) retire without triggering downloads, returning an
+already-installed verified kit (or `undefined` when absent or unverified);
+installer `instanceRuntime` uses that non-blocking probe first and only
+downloads synchronously when the active mode is `local` (or legacy
+`setupChoice === "local-models"` with no `model-source.json`), leaving BYOK and
+subscription Desktop installs to warm-stage the kit in the background after
+Ready. `prepareLocalmodelsTool` supports both self-contained `npm-package-v1` kits
 (`tool.json` schemaVersion 1) and dual-layer `npm-package-v2` thin kits
 (`tool.json` schemaVersion 2 + content-addressed shared Python runtime under
 `<home>/tools/localmodels/python/<sha256>` verified via `runtime.json`), checks

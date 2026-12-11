@@ -206,11 +206,25 @@ type VerifyKitManifestOptions struct {
 	// Target selects the platform target key in Kits (defaults to CurrentKitTarget()).
 	Target string
 	// LingerVersion is the effective Linger app version checked against
-	// minLingerVersion and maxLingerVersion when non-empty.
+	// minLingerVersion and maxLingerVersion. Empty or invalid values fail closed
+	// with ErrCodeIncompatibleLingerVersion unless AllowMissingLingerVersion is
+	// explicitly set for standalone headless Daemons.
 	LingerVersion string
-	// DaemonVersion is the Local Computer Daemon version checked against
-	// minDaemonVersion when non-empty.
+	// AllowMissingLingerVersion permits skipping minLingerVersion and
+	// maxLingerVersion checks only when LingerVersion is empty in a standalone
+	// headless Daemon (no Desktop shell). DaemonVersion is still strictly
+	// required and validated.
+	AllowMissingLingerVersion bool
+	// DaemonVersion is the Local Computer Daemon version (the @linger/computer
+	// release namespace, e.g. 0.76.0) checked against minDaemonVersion. Empty or
+	// non-semver values (such as "dev") fail closed with
+	// ErrCodeIncompatibleDaemonVersion unless AllowMissingDaemonVersion is
+	// explicitly set by a caller that never observes the running Daemon.
 	DaemonVersion string
+	// AllowMissingDaemonVersion permits skipping the minDaemonVersion check only
+	// when DaemonVersion is empty. The Daemon enforces it on activation, so a
+	// resolver that never sees the running version must not fail closed.
+	AllowMissingDaemonVersion bool
 	// MaxCatalogModelsCap overrides the upper bound for compatibility.maxCatalogModels.
 	// Zero or negative uses DefaultMaxKitCatalogModels (1024).
 	MaxCatalogModelsCap int
@@ -222,8 +236,8 @@ var (
 	kitKeyIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	kitVersionPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	kitSemverPattern       = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
-	kitPEP440DevPattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)\.dev(\d+)$`)
-	kitPEP440PrePattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$`)
+	kitPEP440DevPattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)\.dev(\d+(?:\.\d+)*)$`)
+	kitPEP440PrePattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)(a|b|rc)(\d+(?:\.\d+)*)$`)
 	kitMajorMinorPattern   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
 	kitHex40Pattern        = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	kitHex64Pattern        = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -746,26 +760,34 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 			}
 		}
 	}
-	if opts.LingerVersion != "" {
-		if !IsValidSemver(opts.LingerVersion) {
+	lingerVersion := strings.TrimSpace(opts.LingerVersion)
+	if lingerVersion == "" {
+		if !opts.AllowMissingLingerVersion {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleLingerVersion,
-				Message: fmt.Sprintf("current Linger version %q is not valid semver", opts.LingerVersion),
+				Message: "current Linger version is missing",
 			}
 		}
-		minCmp, err := CompareSemver(opts.LingerVersion, compat.MinLingerVersion)
+	} else {
+		if !IsValidSemver(lingerVersion) {
+			return KitManifestTarget{}, &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: fmt.Sprintf("current Linger version %q is not valid semver", lingerVersion),
+			}
+		}
+		minCmp, err := CompareSemver(lingerVersion, compat.MinLingerVersion)
 		if err != nil || minCmp < 0 {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleLingerVersion,
-				Message: fmt.Sprintf("Linger %s is below minLingerVersion %s", opts.LingerVersion, compat.MinLingerVersion),
+				Message: fmt.Sprintf("Linger %s is below minLingerVersion %s", lingerVersion, compat.MinLingerVersion),
 			}
 		}
 		if compat.MaxLingerVersion != nil {
-			maxCmp, err := CompareSemver(opts.LingerVersion, *compat.MaxLingerVersion)
+			maxCmp, err := CompareSemver(lingerVersion, *compat.MaxLingerVersion)
 			if err != nil || maxCmp > 0 {
 				return KitManifestTarget{}, &KitManifestError{
 					Code:    ErrCodeIncompatibleLingerVersion,
-					Message: fmt.Sprintf("Linger %s exceeds maxLingerVersion %s", opts.LingerVersion, *compat.MaxLingerVersion),
+					Message: fmt.Sprintf("Linger %s exceeds maxLingerVersion %s", lingerVersion, *compat.MaxLingerVersion),
 				}
 			}
 		}
@@ -776,18 +798,26 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 			Message: "minDaemonVersion must be valid semver",
 		}
 	}
-	if opts.DaemonVersion != "" {
-		if !IsValidSemver(opts.DaemonVersion) {
+	daemonVersion := strings.TrimSpace(opts.DaemonVersion)
+	if daemonVersion == "" {
+		if !opts.AllowMissingDaemonVersion {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleDaemonVersion,
-				Message: fmt.Sprintf("current Daemon version %q is not valid semver", opts.DaemonVersion),
+				Message: "current Daemon version is missing",
 			}
 		}
-		cmp, err := CompareSemver(opts.DaemonVersion, compat.MinDaemonVersion)
+	} else {
+		if !IsValidSemver(daemonVersion) {
+			return KitManifestTarget{}, &KitManifestError{
+				Code:    ErrCodeIncompatibleDaemonVersion,
+				Message: fmt.Sprintf("current Daemon version %q is not valid semver", daemonVersion),
+			}
+		}
+		cmp, err := CompareSemver(daemonVersion, compat.MinDaemonVersion)
 		if err != nil || cmp < 0 {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleDaemonVersion,
-				Message: fmt.Sprintf("Daemon %s is below minDaemonVersion %s", opts.DaemonVersion, compat.MinDaemonVersion),
+				Message: fmt.Sprintf("Daemon %s is below minDaemonVersion %s", daemonVersion, compat.MinDaemonVersion),
 			}
 		}
 	}
@@ -990,9 +1020,13 @@ func CompareSemver(a, b string) (int, error) {
 	if len(pb.pre) == 0 {
 		return -1, nil
 	}
-	limit := min(len(pa.pre), len(pb.pre))
+	return compareSemverPrerelease(pa.pre, pb.pre), nil
+}
+
+func compareSemverPrerelease(preA, preB []string) int {
+	limit := min(len(preA), len(preB))
 	for i := range limit {
-		x, y := pa.pre[i], pb.pre[i]
+		x, y := preA[i], preB[i]
 		if x == y {
 			continue
 		}
@@ -1000,31 +1034,31 @@ func CompareSemver(a, b string) (int, error) {
 		ny, errY := parseUnsignedDigits(y)
 		if errX == nil && errY == nil {
 			if nx < ny {
-				return -1, nil
+				return -1
 			}
 			if nx > ny {
-				return 1, nil
+				return 1
 			}
 			continue
 		}
 		if errX == nil {
-			return -1, nil
+			return -1
 		}
 		if errY == nil {
-			return 1, nil
+			return 1
 		}
 		if x < y {
-			return -1, nil
+			return -1
 		}
-		return 1, nil
+		return 1
 	}
-	if len(pa.pre) < len(pb.pre) {
-		return -1, nil
+	if len(preA) < len(preB) {
+		return -1
 	}
-	if len(pa.pre) > len(pb.pre) {
-		return 1, nil
+	if len(preA) > len(preB) {
+		return 1
 	}
-	return 0, nil
+	return 0
 }
 
 func parseUnsignedDigits(s string) (uint64, error) {
@@ -1078,11 +1112,14 @@ func CompareKitVersion(a, b string) (int, error) {
 	}
 	rankA, okRankA := pep440PrereleaseTagRank(pa.pre[0])
 	rankB, okRankB := pep440PrereleaseTagRank(pb.pre[0])
-	if okRankA && okRankB && rankA != rankB {
-		if rankA < rankB {
-			return -1, nil
+	if okRankA && okRankB {
+		if rankA != rankB {
+			if rankA < rankB {
+				return -1, nil
+			}
+			return 1, nil
 		}
-		return 1, nil
+		return compareSemverPrerelease(pa.pre[1:], pb.pre[1:]), nil
 	}
 	return CompareSemver(na, nb)
 }

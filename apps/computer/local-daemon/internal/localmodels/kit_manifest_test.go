@@ -19,11 +19,13 @@ type manifestVectorsFixture struct {
 		ManifestRaw string `json:"manifestRaw"`
 		Signature   string `json:"signature"`
 		Options     struct {
-			Target                  string            `json:"target"`
-			LingerVersion           string            `json:"lingerVersion"`
-			DaemonVersion           string            `json:"daemonVersion"`
-			MaxCatalogModelsCap     int               `json:"maxCatalogModelsCap"`
-			MinimumRuntimeBaselines map[string]string `json:"minimumRuntimeBaselines"`
+			Target                    string            `json:"target"`
+			LingerVersion             string            `json:"lingerVersion"`
+			DaemonVersion             string            `json:"daemonVersion"`
+			AllowMissingLingerVersion bool              `json:"allowMissingLingerVersion"`
+			AllowMissingDaemonVersion bool              `json:"allowMissingDaemonVersion"`
+			MaxCatalogModelsCap       int               `json:"maxCatalogModelsCap"`
+			MinimumRuntimeBaselines   map[string]string `json:"minimumRuntimeBaselines"`
 		} `json:"options"`
 		ExpectOk                 bool   `json:"expectOk"`
 		ExpectErrorCode          string `json:"expectErrorCode"`
@@ -90,12 +92,14 @@ func TestSharedManifestVectors(t *testing.T) {
 	for _, tc := range fixture.ManifestCases {
 		t.Run("manifest/"+tc.Name, func(t *testing.T) {
 			manifest, kit, err := VerifyAndValidateKitManifest([]byte(tc.ManifestRaw), tc.Signature, VerifyKitManifestOptions{
-				PublicKeys:              testKeys,
-				Target:                  tc.Options.Target,
-				LingerVersion:           tc.Options.LingerVersion,
-				DaemonVersion:           tc.Options.DaemonVersion,
-				MaxCatalogModelsCap:     tc.Options.MaxCatalogModelsCap,
-				MinimumRuntimeBaselines: tc.Options.MinimumRuntimeBaselines,
+				PublicKeys:                testKeys,
+				Target:                    tc.Options.Target,
+				LingerVersion:             tc.Options.LingerVersion,
+				DaemonVersion:             tc.Options.DaemonVersion,
+				AllowMissingLingerVersion: tc.Options.AllowMissingLingerVersion,
+				AllowMissingDaemonVersion: tc.Options.AllowMissingDaemonVersion,
+				MaxCatalogModelsCap:       tc.Options.MaxCatalogModelsCap,
+				MinimumRuntimeBaselines:   tc.Options.MinimumRuntimeBaselines,
 			})
 			if tc.ExpectOk {
 				if err != nil {
@@ -199,5 +203,37 @@ func TestKitManifestEdgeCases(t *testing.T) {
 	}
 	if got := AllowedChannelsForBaseline("0.1.0.dev112"); len(got) != 2 || got[0] != KitChannelNext || got[1] != KitChannelStable {
 		t.Fatalf("AllowedChannelsForBaseline(0.1.0.dev112) = %v, want [next stable]", got)
+	}
+
+	// Verify @linger/computer package.json version uses the real daemon semver
+	// namespace and that manifests requiring a higher minDaemonVersion are rejected.
+	pkgPath := filepath.Join("..", "..", "..", "package.json")
+	pkgRaw, readErr := os.ReadFile(pkgPath)
+	if readErr != nil {
+		t.Fatalf("read %s: %v", pkgPath, readErr)
+	}
+	var computerPkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(pkgRaw, &computerPkg); err != nil {
+		t.Fatalf("parse %s: %v", pkgPath, err)
+	}
+	if !IsValidSemver(computerPkg.Version) {
+		t.Fatalf("@linger/computer package.json version %q is not valid semver", computerPkg.Version)
+	}
+	if cmp, err := CompareKitVersion(computerPkg.Version, "0.76.0"); err != nil || cmp < 0 {
+		t.Fatalf("@linger/computer version %q is unexpectedly below 0.76.0 (cmp=%d err=%v)", computerPkg.Version, cmp, err)
+	}
+	if npmVer, ok := ToNpmSemver("0.1.0.dev71.1"); !ok || npmVer != "0.1.0-dev.71.1" {
+		t.Fatalf("ToNpmSemver(0.1.0.dev71.1) = (%q, %v), want (0.1.0-dev.71.1, true)", npmVer, ok)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-dev.71.1"); pep440 != "0.1.0.dev71.1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-dev.71.1) = %q, want 0.1.0.dev71.1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-alpha.1"); pep440 != "0.1.0a1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-alpha.1) = %q, want 0.1.0a1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-beta.2"); pep440 != "0.1.0b2" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-beta.2) = %q, want 0.1.0b2", pep440)
 	}
 }
