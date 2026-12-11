@@ -100,6 +100,8 @@ Feishu Mail has the same verbs as Gmail, including `canvas-draft`, but TeamHub r
 
 GitHub reads the connected account, its repositories, issues and pull requests at once; workspace writes such as `github comment` and `github create-issue` follow the connection's per-agent write policy (`auto` asks with "Always allow", `always_allow` runs directly, `always_ask` always asks without remember), while destructive or outbound actions always wait for strict confirmation.
 
+GitHub repository targets accept Enterprise Managed User logins such as `mona-cat_octo`, both in `owner/repository` notation and GitHub.com links. The existing owner-length and URL-host checks still apply.
+
 Other Connected Apps (such as Canva or Linear) have no dedicated commands and are called through `teamhub apps search/execute`. TeamHub classifies every call into three confirmation tiers: known reads (explicitly allowlisted read tools, tools declaring Composio `readOnlyHint` without destructive hints or verbs, and a `LINEAR_RUN_QUERY_OR_MUTATION` document declaring only queries) run at once, as do safe preparatory writes unless the connection is set to `always_ask`; non-destructive workspace writes (`confirm_rememberable`) follow the per-agent `write_policy` (`auto`, `always_allow`, or `always_ask`); and strict actions (outbound sends, deletes, shares, and unlisted tools) always wait for the sponsor's confirmation card and never offer "Always allow".
 
 `teamhub apps connect <app-key>` asks for access to any Connected App that supports Agent tools; without an authorized account it posts an authorization card in the current chat. `teamhub apps auto-reminders list|set` lists or toggles automatic reminders for the Sponsor's own connections.

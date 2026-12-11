@@ -234,7 +234,7 @@ export const githubCommandDefinitions: CommandDefinition[] = (
     execute: (input, runtime) => executeGitHub(action, input, runtime),
   }),
 );
-const ownerPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u;
+const ownerPattern = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/u;
 const repoPattern = /^[A-Za-z0-9._-]{1,100}$/u;
 /** Parses owner/name, owner/name#number, or a github.com link to either. */
 function githubTarget(value: string): {
