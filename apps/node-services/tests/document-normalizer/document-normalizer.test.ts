@@ -282,13 +282,13 @@ describe("document normalization", () => {
     );
   });
 
-  it("keeps SVG in-process and sends ZIP to the worker path", () => {
+  it("sends SVG structure parsing and ZIP extraction to the worker path", () => {
     expect(
       isInProcessDocumentSource({
         filename: "icon.svg",
         mediaType: SVG_MEDIA_TYPE,
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isInProcessDocumentSource({
         filename: "bundle.zip",

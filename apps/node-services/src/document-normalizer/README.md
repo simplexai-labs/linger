@@ -18,6 +18,14 @@ worker, with remote assets, image extraction and OCR disabled. Plain text and
 Markdown retain their in-process path. HTML headings omit generated anchor labels
 so CommonMark readers do not display them as literal text.
 
+SVG text is read from its XML structure, including CDATA and namespaced SVG
+elements. Comments and script string contents are not document text. Invalid
+XML fails with `DOCUMENT_SOURCE_INVALID`. SVG parsing uses the existing jsdom
+dependency with script execution and external resources disabled, inside the
+normalizer's bounded worker. One lazy DOMParser host creates lightweight XML
+documents for archive entries instead of retaining a browser window per SVG.
+Nested titles and descriptions are extracted once, separately from visible labels.
+
 The response announces this behavior as normalizer version 3. A version header
 change does not enqueue existing Document Versions for normalization; their
 stored Markdown remains until a text sync runs again.

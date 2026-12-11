@@ -274,7 +274,10 @@ export function isInProcessDocumentSource(
   const kind = resolveDocumentSourceKind(input);
   // Structured parsing can block shared roles even when the source is text.
   return (
-    kind !== "json" && kind !== "html" && TEXT_DOCUMENT_SOURCE_KINDS.has(kind)
+    kind !== "json" &&
+    kind !== "html" &&
+    kind !== "svg" &&
+    TEXT_DOCUMENT_SOURCE_KINDS.has(kind)
   );
 }
 
