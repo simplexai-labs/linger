@@ -932,7 +932,9 @@ The published Wiki pages and the Daily/Weekly reports are sources of the same `m
   indexed reports.
 - `readIndexedWiki` and `indexedWikiRevision` read the `wiki` sources for flashback, the knowledge graph and
   the meeting summary; the revision is a digest of the indexed page versions.
-- A failed index does not roll back the Wiki or report generation.
+- A failed index does not roll back the Wiki or report generation. During reconciliation, a failed
+  readable Wiki projection logs `memory.wiki_projection_failed` for its Agent and retries on the next
+  reconciliation; it does not prevent that Agent's reports or the remaining Agents from being reconciled.
 - Session Raw is indexed as `room` and `recording` sources, and those are the Wiki's Session sources: TeamHub
   reads them from this index (`wiki_session_sources`), freezes each at its `source_versions` SHA-256, and the
   generator gets that text with its routing. There is no evidence Document. Session pages cite the Room messages

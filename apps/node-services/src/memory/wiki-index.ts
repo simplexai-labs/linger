@@ -383,6 +383,11 @@ export class WikiIndex {
               })),
             );
           },
+        ).catch((error: unknown) =>
+          memoryLogger().log("error", "memory.wiki_projection_failed", {
+            agent_id: subject.agentManagementId,
+            error,
+          }),
         );
       }
       for (const collection of ["daily", "weekly"] as const) {
