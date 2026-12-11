@@ -931,7 +931,8 @@ The published Wiki pages and the Daily/Weekly reports are sources of the same `m
   by the scheduler's minute-long reconciliation, which also handles edits and deletions. An unreadable directory keeps the
   indexed reports.
 - `readIndexedWiki` and `indexedWikiRevision` read the `wiki` sources for flashback, the knowledge graph and
-  the meeting summary; the revision is a digest of the indexed page versions.
+  the meeting summary; both select the latest indexed version of each page with the same tie-breaker. Their revisions
+  stay equal while an earlier Agent's rows await retirement, so unchanged Wiki content keeps the flashback graph cache.
 - A failed index does not roll back the Wiki or report generation.
 - Session Raw is indexed as `room` and `recording` sources, and those are the Wiki's Session sources: TeamHub
   reads them from this index (`wiki_session_sources`), freezes each at its `source_versions` SHA-256, and the

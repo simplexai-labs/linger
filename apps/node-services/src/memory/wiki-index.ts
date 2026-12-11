@@ -80,11 +80,15 @@ export async function indexedWikiRevision(
   sql: postgres.Sql = memoryDatabase(),
 ): Promise<string | undefined> {
   const rows = await sql<{ page_key: string; document_version_id: string }[]>`
-    SELECT DISTINCT metadata->>'page_key' AS page_key,
-      metadata->>'document_version_id' AS document_version_id
-    FROM memory_index.sources
-    WHERE tenant_id = ${tenantId} AND owner_id = ${ownerId}
-      AND origin_kind = 'wiki' AND active_sha256 IS NOT NULL
+    SELECT DISTINCT ON ((source.metadata->>'page_key') COLLATE "C")
+      source.metadata->>'page_key' AS page_key,
+      source.metadata->>'document_version_id' AS document_version_id
+    FROM memory_index.sources source
+    JOIN memory_index.source_versions version
+      ON version.source_id = source.id AND version.sha256 = source.active_sha256
+    WHERE source.tenant_id = ${tenantId} AND source.owner_id = ${ownerId}
+      AND source.origin_kind = 'wiki'
+    ORDER BY (source.metadata->>'page_key') COLLATE "C", source.updated_at DESC, source.id
   `;
   if (!rows.length) return undefined;
   return wikiRevision(
