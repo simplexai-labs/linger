@@ -1566,7 +1566,7 @@ describe("generative media connectors", () => {
     expect(checked.error.error.code).toBe("not_found");
   });
 
-  it("saves Higgsfield results only once every checked job has ended", async () => {
+  it("keeps completed Higgsfield jobs in the download continuation until every job has ended", async () => {
     const otherJob = "7c3d1e4f-2222-4bbb-8ccc-000000000002";
     let done = false;
     const f = await fixture(
@@ -1611,16 +1611,30 @@ describe("generative media connectors", () => {
     expect(partial.code, JSON.stringify(partial.error)).toBe(0);
     expect(partial.result).not.toHaveProperty("files");
     expect(partial.result.nextCommand).toBe(
-      `teamhub image-gen --provider higgsfield --model gpt_image_2_6 --job '${otherJob}' --output '${path.join(f.cwd, "posters")}' --account 'connection_higgsfield'`,
+      `teamhub image-gen --provider higgsfield --model gpt_image_2_6 --job '${jobId}' --job '${otherJob}' --output '${path.join(f.cwd, "posters")}' --account 'connection_higgsfield'`,
     );
     await expect(
       readFile(path.join(f.cwd, "posters", `${jobId}.png`)),
     ).rejects.toMatchObject({ code: "ENOENT" });
     done = true;
-    const finished = await f.run(flags);
+    const continuedJobs = [
+      ...String(partial.result.nextCommand).matchAll(/--job '([^']+)'/gu),
+    ].flatMap((match) => ["--job", match[1]!]);
+    const finished = await f.run([
+      ...flags.slice(0, 5),
+      ...continuedJobs,
+      "--output",
+      "posters",
+    ]);
     expect(finished.code, JSON.stringify(finished.error)).toBe(0);
     expect(finished.result.files).toHaveLength(2);
     expect(finished.result).not.toHaveProperty("nextCommand");
+    expect(await readFile(path.join(f.cwd, "posters", `${jobId}.png`))).toEqual(
+      Buffer.from(png(4, 4)),
+    );
+    expect(
+      await readFile(path.join(f.cwd, "posters", `${otherJob}.png`)),
+    ).toEqual(Buffer.from(png(4, 4)));
   });
 
   it.each([

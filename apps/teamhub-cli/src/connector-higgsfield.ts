@@ -210,7 +210,7 @@ async function checkJobs(
       ? generationResume(
           input,
           runtime,
-          open.map((item) => item.jobId as string),
+          input.output ? jobIds : open.map((item) => item.jobId as string),
         )
       : undefined,
   });
