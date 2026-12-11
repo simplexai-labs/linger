@@ -13,6 +13,60 @@ afterEach(async () => {
   );
 });
 describe("Wiki knowledge graph", () => {
+  it("resolves encoded Markdown page paths once and keeps their backlinks", () => {
+    const targets = [
+      "Project Plan",
+      "\u9879\u76ee",
+      "Budget#2026",
+      "Saved%20Name",
+    ];
+    const { graph } = buildWikiGraph(
+      [
+        {
+          key: "topics/source.md",
+          content: targets
+            .map(
+              (name) =>
+                `[Page](../projects/${encodeURIComponent(name)}.md#details)`,
+            )
+            .join("\n"),
+        },
+        ...targets.map((name) => ({
+          key: `projects/${name}.md`,
+          content: `# ${name}`,
+        })),
+      ],
+      "wiki-r1",
+    );
+    expect(graph.edges).toEqual(
+      targets.map((name) => ({
+        source: "topics/source",
+        target: `projects/${name}`,
+      })),
+    );
+    for (const name of targets)
+      expect(
+        graph.nodes.find((node) => node.id === `projects/${name}`)?.backlinks,
+      ).toEqual(["topics/source"]);
+  });
+
+  it("ignores malformed percent escapes without losing valid page links", () => {
+    const { graph } = buildWikiGraph(
+      [
+        {
+          key: "topics/source.md",
+          content:
+            "[Broken](../projects/%E0%A4.md)\n[Valid](../projects/valid.md)",
+        },
+        { key: "projects/valid.md", content: "# Valid" },
+      ],
+      "wiki-r1",
+    );
+    expect(graph.edges).toEqual([
+      { source: "topics/source", target: "projects/valid" },
+    ]);
+  });
+
   it("builds the same nodes and Markdown edges as OpenWiki, without period reports", async () => {
     const pages = {
       "index.md": "# Wiki\n\n[Project](projects/alpha.md)",

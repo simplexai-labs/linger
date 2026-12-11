@@ -103,8 +103,14 @@ function linkNodes(nodes: WikiNode[]): WikiEdge[] {
   for (const node of nodes) {
     const directory = path.posix.dirname(`${node.id}.md`);
     for (const match of node.body.matchAll(MARKDOWN_LINK)) {
+      let relative: string;
+      try {
+        relative = decodeURIComponent(match[1]!);
+      } catch {
+        continue;
+      }
       const target = path.posix
-        .normalize(path.posix.join(directory, match[1]!))
+        .normalize(path.posix.join(directory, relative))
         .replace(/\.md$/u, "");
       const key = `${node.id}\n${target}`;
       const targetNode = byId.get(target);

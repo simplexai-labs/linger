@@ -254,8 +254,10 @@ answers from the summaries list when it states what it needs; for details, exact
 from the items list of original sources. The search does not build the graph; the graph only serves the
 Workspace visualization and flashback. Memory builds OpenWiki's native `WikiGraph` from the indexed pages of
 the published Wiki when it is read: one node per page with a relative path ID, `source/target` edges only from
-parseable Markdown links, plus the inferred mention edges in `inferredEdges`. Nothing is stored;
-flashback keeps the graph of the indexed revision in memory. Without a published Wiki there is no graph, and
+parseable Markdown links, plus the inferred mention edges in `inferredEdges`.
+Relative link paths are percent-decoded once before matching page IDs; malformed escapes are ignored.
+Nothing is stored; flashback keeps the graph of the indexed revision in memory.
+Without a published Wiki there is no graph, and
 Memory files are never scanned as a fallback. No shared-source or root edges are built.
 Old Sessions are not dropped from the graph after a seven- or fourteen-day window; date filtering is stated
 explicitly by the query.
