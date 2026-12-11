@@ -2,7 +2,7 @@ const OPEN_TIMEOUT_MS = 5_000;
 
 interface RelayCommandMessage {
   readonly id?: number;
-  readonly method?: string;
+  readonly method: string;
   readonly params?: unknown[];
 }
 
@@ -69,22 +69,22 @@ export class WebSocketChannel implements RelayChannel {
       this.#ws.readyState === WebSocket.OPEN ||
       this.#ws.readyState === WebSocket.CONNECTING
     ) {
-      this.#ws.close(1000, reason);
+      this.#ws.close(1000, boundedCloseReason(reason));
     }
     this.#didClose();
   }
 
   async #onMessage(data: string): Promise<void> {
-    let message: RelayCommandMessage;
+    let message: unknown;
     try {
-      message = JSON.parse(data) as RelayCommandMessage;
+      message = JSON.parse(data);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.close(`Error parsing message: ${detail}`);
       return;
     }
-    if (typeof message.method !== "string") {
-      this.close("Malformed relay message: missing method");
+    if (!isRelayCommandMessage(message)) {
+      this.close("Malformed relay command");
       return;
     }
     try {
@@ -115,4 +115,29 @@ export class WebSocketChannel implements RelayChannel {
     this.#closed = true;
     this.onClose?.();
   }
+}
+
+function isRelayCommandMessage(value: unknown): value is RelayCommandMessage {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const message = value as Record<string, unknown>;
+  return (
+    typeof message["method"] === "string" &&
+    (message["params"] === undefined || Array.isArray(message["params"])) &&
+    (message["id"] === undefined || typeof message["id"] === "number")
+  );
+}
+
+function boundedCloseReason(reason: string | undefined): string | undefined {
+  if (reason === undefined) return undefined;
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let result = "";
+  for (const character of reason) {
+    bytes += encoder.encode(character).byteLength;
+    if (bytes > 123) break;
+    result += character;
+  }
+  return result;
 }

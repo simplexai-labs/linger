@@ -20,6 +20,9 @@
   permission, cross-target, `Extensions.*`, `Storage.*`, and `SystemInfo.*`
   methods) alongside an `http:`/`https:`/`about:blank` navigation URL allowlist.
   Review any newly added browser-wide Chrome CDP domains against that denylist.
+- Relay commands must have an object envelope and array parameters. Malformed
+  frames close the channel; close diagnostics fit the 123-byte UTF-8 frame
+  budget so session cleanup still runs.
 
 ## Verification
 
