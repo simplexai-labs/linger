@@ -29,7 +29,7 @@ export const computeSkillPackageSha256 = (
       );
     }
     paths.add(file.path);
-    return { path: file.path, content: Uint8Array.from(file.content) };
+    return { path: file.path, content: file.content };
   });
   files.sort((left, right) =>
     Buffer.compare(
