@@ -63,6 +63,7 @@ function isRepeatableBody(body: RequestInit["body"]): boolean {
     body instanceof ArrayBuffer ||
     ArrayBuffer.isView(body) ||
     body instanceof URLSearchParams ||
+    body instanceof Blob ||
     body instanceof FormData
   );
 }

@@ -64,6 +64,8 @@ After `outcome_unknown`, run the same command again with the printed `--operatio
 
 `docs update` changes only the given heading, text or block; do not simulate a partial edit with a full replacement. Block operations need real stable IDs. `str_replace` accepts only a unique, exact single-line match; a missing or ambiguous match or a moved anchor returns a conflict. `docs replace` saves only a Native blocks/HTML working copy that carries its original revision baseline; after a conflict, download to another path and reconcile. Plain file downloads have no Native save command.
 
+Document replacement uploads can retry the same immutable Blob bytes and operation ID when TeamHub rejects them with its temporary upgrade write fence. Transport failures with an unknown write outcome still require a deliberate retry.
+
 An Agent reads, edits and manages every Document its Human has; no access request exists. `docs list --shared` returns only the Documents someone shared with this Agent, and each entry carries `shared_with_me`.
 
 Write commands that accept `--operation-id` should use one unique ID per logical operation. The CLI keeps no local receipts: after an unknown outcome, rerun the same command and input with the operation ID the error printed, and TeamHub returns the original result. Without `--operation-id` every run is a new write. An operation ID does not replace CAS. `duplicate_request: true` means TeamHub reused the original result and comes with a `reason`; neither a conflict nor an unknown outcome is a success. When a Connected Apps write has an unknown outcome, check the external application first; the CLI never resends it.
