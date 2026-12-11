@@ -20,6 +20,31 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "See Voice Call v2 plan architecture inline a < b",
 		},
 		{
+			name:     "exported media label line breaks are word boundaries",
+			markdown: `![first&#10;second&#13;third](document-asset:asset_image) [fourth&#13;&#10;fifth (application/pdf)](document-asset:asset_file)`,
+			want:     "first second third fourth fifth (application/pdf)",
+		},
+		{
+			name:     "escaped media entity text stays literal",
+			markdown: `![literal \&#10; and \&#13;](document-asset:asset_image) [one\\&#10;two](document-asset:asset_file)`,
+			want:     `literal &#10; and &#13; one\ two`,
+		},
+		{
+			name:     "entity text outside media labels stays literal",
+			markdown: "Literal &#10; and &#13;. Use `first&#10;second`.",
+			want:     "Literal &#10; and &#13;. Use first&#10;second.",
+		},
+		{
+			name:     "link-shaped code keeps literal entities",
+			markdown: "`[first&#10;second](target)`\n\n```text\n![third&#13;fourth](target)\n```\n\n    [fifth&#10;sixth](target)\n",
+			want:     "first&#10;second third&#13;fourth fifth&#10;sixth",
+		},
+		{
+			name:     "link-shaped code keeps escaped literal entities",
+			markdown: "`![first\\&#10;second](target)`",
+			want:     `first\&#10;second`,
+		},
+		{
 			name:     "code fences keep content and identifiers",
 			markdown: "```sql\nSELECT room_id FROM messages;\n```\nUse `strpos` on `body_text`.",
 			want:     "SELECT room_id FROM messages; Use strpos on body_text.",

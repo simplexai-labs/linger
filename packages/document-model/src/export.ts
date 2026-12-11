@@ -411,10 +411,14 @@ function normalizeMarkdown(value: string): string {
 }
 
 function escapeMarkdownLabel(value: string): string {
-  return value
-    .replaceAll("\\", "\\\\")
-    .replaceAll("[", "\\[")
-    .replaceAll("]", "\\]");
+  return (
+    value
+      .replace(/[\\`*_[\]<>&~]/gu, "\\$&")
+      // Blank lines terminate a Markdown link. Character references retain the
+      // label's line breaks without breaking its surrounding image or link.
+      .replaceAll("\r", "&#13;")
+      .replaceAll("\n", "&#10;")
+  );
 }
 
 function escapeMarkdownText(value: string): string {

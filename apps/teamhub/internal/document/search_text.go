@@ -10,15 +10,16 @@ import (
 )
 
 var (
-	fenceLine          = regexp.MustCompile("(?m)^[ \t]*(```|~~~)[^\n]*$")
-	image              = regexp.MustCompile(`!\[([^\]]*)\]\([^)\n]*\)`)
-	link               = regexp.MustCompile(`\[([^\]\n]+)\]\([^)\n]*\)`)
-	htmlTag            = regexp.MustCompile(`</?[A-Za-z][^>\n]{0,200}>`)
-	tableSeparator     = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*$`)
-	linePrefix         = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
-	emphasis           = regexp.MustCompile("\\*+|~~|__|`+")
-	whitespace         = regexp.MustCompile(`\s+`)
-	escapedPunctuation = regexp.MustCompile(`\\[[:punct:]]`)
+	fenceLine       = regexp.MustCompile("(?m)^[ \t]*(```|~~~)[^\n]*$")
+	image           = regexp.MustCompile(`!\[([^\]]*)\]\([^)\n]*\)`)
+	link            = regexp.MustCompile(`\[([^\]\n]+)\]\([^)\n]*\)`)
+	htmlTag         = regexp.MustCompile(`</?[A-Za-z][^>\n]{0,200}>`)
+	tableSeparator  = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*$`)
+	linePrefix      = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
+	emphasis        = regexp.MustCompile("\\*+|~~|__|`+")
+	whitespace      = regexp.MustCompile(`\s+`)
+	searchLiteral   = regexp.MustCompile(`(?:\\)?&#(?:10|13);|\\[[:punct:]]`)
+	labelLineBreaks = strings.NewReplacer("&#13;", " ", "&#10;", " ")
 )
 
 // MarkdownToSearchText flattens Markdown into one line of plain words for
@@ -28,10 +29,14 @@ var (
 func MarkdownToSearchText(markdown string) string {
 	// PostgreSQL text rejects NUL; preserve the surrounding words as separate tokens.
 	markdown = strings.ReplaceAll(markdown, "\x00", " ")
-	markdown, escapes := protectSearchEscapes(markdown)
+	markdown, literals := protectSearchLiterals(markdown)
 	text := fenceLine.ReplaceAllString(markdown, "")
-	text = image.ReplaceAllString(text, " $1 ")
-	text = link.ReplaceAllString(text, "$1")
+	text = image.ReplaceAllStringFunc(text, func(match string) string {
+		return " " + labelLineBreaks.Replace(image.FindStringSubmatch(match)[1]) + " "
+	})
+	text = link.ReplaceAllStringFunc(text, func(match string) string {
+		return labelLineBreaks.Replace(link.FindStringSubmatch(match)[1])
+	})
 	text = htmlTag.ReplaceAllString(text, " ")
 	text = tableSeparator.ReplaceAllString(text, "")
 	// Nested prefixes such as "> - [ ] item" or "- ## heading" need one pass per level.
@@ -44,14 +49,15 @@ func MarkdownToSearchText(markdown string) string {
 	}
 	text = strings.ReplaceAll(text, "|", " ")
 	text = emphasis.ReplaceAllString(text, "")
-	if escapes != nil {
-		text = escapes.Replace(text)
+	if literals != nil {
+		text = literals.Replace(text)
 	}
 	return strings.TrimSpace(whitespace.ReplaceAllString(text, " "))
 }
 
-func protectSearchEscapes(content string) (string, *strings.Replacer) {
-	matches := escapedPunctuation.FindAllStringIndex(content, -1)
+// Protect escaped text and entity-like code before flattening media labels.
+func protectSearchLiterals(content string) (string, *strings.Replacer) {
+	matches := searchLiteral.FindAllStringIndex(content, -1)
 	if len(matches) == 0 {
 		return content, nil
 	}
@@ -68,22 +74,27 @@ func protectSearchEscapes(content string) (string, *strings.Replacer) {
 	}
 	var output strings.Builder
 	var replacements []string
-	markers := make(map[byte]string)
+	markers := make(map[string]string)
 	offset, codeIndex := 0, 0
 	for _, match := range matches {
 		for codeIndex < len(code) && code[codeIndex][1] <= match[0] {
 			codeIndex++
 		}
-		if codeIndex < len(code) && code[codeIndex][0] <= match[0] {
+		inCode := codeIndex < len(code) && code[codeIndex][0] <= match[0]
+		literal := content[match[0]:match[1]]
+		isEntity := len(literal) > 2
+		if inCode && !isEntity || !inCode && literal[0] != '\\' {
 			continue
 		}
-		punctuation := content[match[0]+1]
-		marker, exists := markers[punctuation]
+		if !inCode {
+			literal = literal[1:]
+		}
+		marker, exists := markers[literal]
 		if !exists {
 			// Input NULs are already gone, so these markers cannot collide with source text.
 			marker = "\x00" + strconv.Itoa(len(markers)) + "\x00"
-			markers[punctuation] = marker
-			replacements = append(replacements, marker, string(punctuation))
+			markers[literal] = marker
+			replacements = append(replacements, marker, literal)
 		}
 		output.WriteString(content[offset:match[0]])
 		output.WriteString(marker)

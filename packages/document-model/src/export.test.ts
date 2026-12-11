@@ -2,6 +2,8 @@ import { BlockNoteEditor, type PartialBlock } from "@blocknote/core";
 import { blocksToYXmlFragment } from "@blocknote/core/yjs";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
 
 import {
   exportRoomDocumentRevision,
@@ -11,6 +13,102 @@ import {
 } from "./index.js";
 
 describe("exportRoomDocumentRevision", () => {
+  it.each(["image", "file", "video", "audio"] as const)(
+    "preserves literal punctuation in Markdown %s labels",
+    async (type) => {
+      const label = "**draft** _notes_ `v1` &copy; <plan> [copy] \\folder";
+      const state = stateWithBlocks([
+        {
+          id: "block_media",
+          type,
+          props: {
+            name: label,
+            caption: label,
+            url: "document-asset:asset_literal",
+          },
+        },
+      ]);
+      const exported = await exportRoomDocumentRevision({
+        revisionId: "revision_literal_media_label",
+        schemaVersion: 1,
+        state,
+        assetManifest: [asset("asset_literal", "image/png", "Fallback")],
+        format: "markdown",
+      });
+      const parsed = unified()
+        .use(remarkParse)
+        .parse(new TextDecoder().decode(exported.bytes));
+      expect(parsed).toMatchObject({
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              type === "image"
+                ? {
+                    type: "image",
+                    url: "document-asset:asset_literal",
+                    alt: label,
+                  }
+                : {
+                    type: "link",
+                    url: "document-asset:asset_literal",
+                    children: [{ type: "text", value: `${label} (image/png)` }],
+                  },
+            ],
+          },
+        ],
+      });
+    },
+  );
+
+  it.each(["image", "file"] as const)(
+    "keeps a multiline %s caption inside one Markdown label",
+    async (type) => {
+      const label = "first\n\nsecond";
+      const state = stateWithBlocks([
+        {
+          id: "block_media",
+          type,
+          props: {
+            name: label,
+            caption: label,
+            url: "document-asset:asset_multiline",
+          },
+        },
+      ]);
+      const exported = await exportRoomDocumentRevision({
+        revisionId: "revision_multiline_media_label",
+        schemaVersion: 1,
+        state,
+        assetManifest: [asset("asset_multiline", "image/png", "Fallback")],
+        format: "markdown",
+      });
+      const parsed = unified()
+        .use(remarkParse)
+        .parse(new TextDecoder().decode(exported.bytes));
+      expect(parsed).toMatchObject({
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              type === "image"
+                ? {
+                    type: "image",
+                    url: "document-asset:asset_multiline",
+                    alt: label,
+                  }
+                : {
+                    type: "link",
+                    url: "document-asset:asset_multiline",
+                    children: [{ type: "text", value: `${label} (image/png)` }],
+                  },
+            ],
+          },
+        ],
+      });
+    },
+  );
+
   it("preserves stable block IDs in HTML for semantic editing", async () => {
     const state = stateWithBlocks([
       { id: "block_heading", type: "heading", content: "Report" },
