@@ -2,14 +2,28 @@ package collaboration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
+
+// ErrInvalidOpening reports a malformed client-supplied Direct Room opening.
+var ErrInvalidOpening = errors.New("direct room opening is invalid")
+
+// BlankAgentOpening is a client-supplied localized opening for a Sponsor's
+// first Direct Room with an uninitialized General Agent.
+type BlankAgentOpening struct {
+	Greeting       string
+	CardTitle      string
+	QuestionPrompt string
+	Options        []string
+}
 
 // GeneralAgentUninitializedInstructions is the prompt of a General Agent whose
 // identity is not set yet. Web quick create sends the same text.
@@ -35,6 +49,10 @@ const (
 	blankAgentCardTitle     = "Getting started"
 	blankAgentPrompt        = "What should I help you with?"
 	blankAgentOfferedOption = 3
+
+	maxOpeningTextRunes   = 2000
+	maxOpeningOptions     = 20
+	maxOpeningOptionRunes = 200
 )
 
 // blankAgentOptions are worded as the Sponsor's own reply, because the chosen
@@ -56,8 +74,8 @@ var blankAgentOptions = []string{
 
 // postBlankAgentOpening writes the opening into a direct Room created in the
 // caller's transaction, when the Human is the Sponsor of a still uninitialized
-// Agent.
-func postBlankAgentOpening(ctx context.Context, queries *store.Queries, tenantID, roomID string, human, agent store.Actor) error {
+// Agent. When opening is non-nil it must already be normalized.
+func postBlankAgentOpening(ctx context.Context, queries *store.Queries, tenantID, roomID string, human, agent store.Actor, opening *BlankAgentOpening) error {
 	registration, err := queries.GetAgentRegistrationByActor(ctx, store.GetAgentRegistrationByActorParams{
 		TenantID: tenantID, ActorID: agent.ID,
 	})
@@ -67,8 +85,76 @@ func postBlankAgentOpening(ctx context.Context, queries *store.Queries, tenantID
 	if registration.CreatedByActorID != human.ID || !IsUninitializedAgentProfile(registration.Instructions) {
 		return nil
 	}
+	if opening != nil {
+		return PostAgentOpening(ctx, queries, tenantID, roomID, human, agent,
+			opening.Greeting, blankAgentOpeningDecision(*opening))
+	}
 	return PostAgentOpening(ctx, queries, tenantID, roomID, human, agent,
 		fmt.Sprintf(blankAgentGreeting, GreetingName(human.DisplayName)), blankAgentQuestion())
+}
+
+// normalizeBlankAgentOpening validates and trims a client-supplied opening.
+func normalizeBlankAgentOpening(opening *BlankAgentOpening) (*BlankAgentOpening, error) {
+	if opening == nil {
+		return nil, nil
+	}
+	greeting, ok := normalizeOpeningText(opening.Greeting, maxOpeningTextRunes)
+	if !ok {
+		return nil, ErrInvalidOpening
+	}
+	cardTitle, ok := normalizeOpeningText(opening.CardTitle, maxOpeningTextRunes)
+	if !ok {
+		return nil, ErrInvalidOpening
+	}
+	questionPrompt, ok := normalizeOpeningText(opening.QuestionPrompt, maxOpeningTextRunes)
+	if !ok {
+		return nil, ErrInvalidOpening
+	}
+	if len(opening.Options) == 0 || len(opening.Options) > maxOpeningOptions {
+		return nil, ErrInvalidOpening
+	}
+	options := make([]string, 0, len(opening.Options))
+	seen := make(map[string]struct{}, len(opening.Options))
+	for _, raw := range opening.Options {
+		label, ok := normalizeOpeningText(raw, maxOpeningOptionRunes)
+		if !ok {
+			return nil, ErrInvalidOpening
+		}
+		if _, duplicate := seen[label]; duplicate {
+			return nil, ErrInvalidOpening
+		}
+		seen[label] = struct{}{}
+		options = append(options, label)
+	}
+	return &BlankAgentOpening{
+		Greeting:       greeting,
+		CardTitle:      cardTitle,
+		QuestionPrompt: questionPrompt,
+		Options:        options,
+	}, nil
+}
+
+func normalizeOpeningText(text string, maxRunes int) (string, bool) {
+	if !utf8.ValidString(text) {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > maxRunes {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func blankAgentOpeningDecision(opening BlankAgentOpening) typedcard.OpeningDecision {
+	options := make([]typedcard.DecisionQuestionOption, 0, len(opening.Options))
+	for index, label := range opening.Options {
+		options = append(options, typedcard.DecisionQuestionOption{
+			ID: fmt.Sprintf("o%d", index+1), Label: label,
+		})
+	}
+	return typedcard.OpeningDecision{Kind: typedcard.DecisionKindQuestion, Prompt: opening.CardTitle, Questions: []typedcard.DecisionQuestion{{
+		ID: "q1", Prompt: opening.QuestionPrompt, Input: "radio", Options: options,
+	}}}
 }
 
 // PostAgentOpening writes an Agent's opening greeting and its opening card into
@@ -97,15 +183,15 @@ func PostAgentOpening(ctx context.Context, queries *store.Queries, tenantID, roo
 // blankAgentQuestion offers a random few options, so the card does not read
 // the same for every new Agent.
 func blankAgentQuestion() typedcard.OpeningDecision {
-	options := make([]typedcard.DecisionQuestionOption, 0, blankAgentOfferedOption)
-	for index, pick := range rand.Perm(len(blankAgentOptions))[:blankAgentOfferedOption] {
-		options = append(options, typedcard.DecisionQuestionOption{
-			ID: fmt.Sprintf("o%d", index+1), Label: blankAgentOptions[pick],
-		})
+	options := make([]string, 0, blankAgentOfferedOption)
+	for _, pick := range rand.Perm(len(blankAgentOptions))[:blankAgentOfferedOption] {
+		options = append(options, blankAgentOptions[pick])
 	}
-	return typedcard.OpeningDecision{Kind: typedcard.DecisionKindQuestion, Prompt: blankAgentCardTitle, Questions: []typedcard.DecisionQuestion{{
-		ID: "q1", Prompt: blankAgentPrompt, Input: "radio", Options: options,
-	}}}
+	return blankAgentOpeningDecision(BlankAgentOpening{
+		CardTitle:      blankAgentCardTitle,
+		QuestionPrompt: blankAgentPrompt,
+		Options:        options,
+	})
 }
 
 // GreetingName is the first word of a display name, without an email domain.

@@ -11,6 +11,8 @@ import { createMemoryRouter, MemoryRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import { TeamHubLoginPage } from "@/features/auth/teamhub-login-page";
 import { useLogout } from "@/features/auth/use-logout";
 import {
@@ -101,6 +103,76 @@ describe("quick General Agent creation", () => {
       }),
     });
     expect(await screen.findByText("Agent chat ready")).toBeVisible();
+    const directRoomBody = (await runtime.server
+      .requestsTo("POST", DIRECT_ROOMS)[0]!
+      .clone()
+      .json()) as Record<string, unknown>;
+    expect(directRoomBody).not.toHaveProperty("opening");
+  });
+
+  it("uses the localized Agent name and Direct Room opening in Chinese when supported", async () => {
+    await setLanguage("zh-CN");
+    const runtime = await testRuntime();
+    runtime.seed.identity.server_capabilities = [
+      "local_computer_enrollment_daemon_id",
+      "direct_room_opening",
+    ];
+    const createAgent = agentCreations(runtime);
+    const { router } = renderCreation(runtime);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(
+        /^\/t\/tenant-northstar\/rooms\/room-dm-/,
+      ),
+    );
+    expect((await createAgent.call(0)).body.name).toBe(
+      zhCN.createAgent.defaultAgentName,
+    );
+    const directRoomBody = (await runtime.server
+      .requestsTo("POST", DIRECT_ROOMS)[0]!
+      .clone()
+      .json()) as {
+      peer_actor_id: string;
+      opening?: {
+        greeting: string;
+        card_title: string;
+        question_prompt: string;
+        options: string[];
+      };
+    };
+    expect(directRoomBody.opening).toBeDefined();
+    expect(directRoomBody.opening?.greeting).toBe(
+      zhCN.createAgent.openingGreetingNamed.replace("{name}", "Jenny"),
+    );
+    expect(directRoomBody.opening?.card_title).toBe(
+      zhCN.createAgent.openingCardTitle,
+    );
+    expect(directRoomBody.opening?.question_prompt).toBe(
+      zhCN.createAgent.openingQuestionPrompt,
+    );
+    expect(directRoomBody.opening?.options).toHaveLength(3);
+    expect(new Set(directRoomBody.opening?.options).size).toBe(3);
+  });
+
+  it("omits Direct Room opening in Chinese when an older TeamHub lacks the capability", async () => {
+    await setLanguage("zh-CN");
+    const runtime = await testRuntime();
+    const createAgent = agentCreations(runtime);
+    const { router } = renderCreation(runtime);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(
+        /^\/t\/tenant-northstar\/rooms\/room-dm-/,
+      ),
+    );
+    expect((await createAgent.call(0)).body.name).toBe(
+      zhCN.createAgent.defaultAgentName,
+    );
+    const directRoomBody = (await runtime.server
+      .requestsTo("POST", DIRECT_ROOMS)[0]!
+      .clone()
+      .json()) as Record<string, unknown>;
+    expect(directRoomBody).not.toHaveProperty("opening");
   });
 
   it("retries Room opening with the same accepted Agent", async () => {

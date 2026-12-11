@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -367,9 +368,16 @@ func TestLocalComputerEnrollmentDaemonIdentityHTTP(t *testing.T) {
 
 	// A desktop newer than its server names its Daemon only when /v0/me lists
 	// the capability, because an older TeamHub rejects the unknown field.
-	if status, _, meBody := env.request(alice, http.MethodGet, "/v0/me", nil, ""); status != http.StatusOK ||
-		!strings.Contains(string(meBody), `"server_capabilities":["local_computer_enrollment_daemon_id"]`) {
+	if status, _, meBody := env.request(alice, http.MethodGet, "/v0/me", nil, ""); status != http.StatusOK {
 		t.Fatalf("read the enrollment capability status=%d body=%s", status, meBody)
+	} else {
+		var me struct {
+			ServerCapabilities []string `json:"server_capabilities"`
+		}
+		decode(t, meBody, &me)
+		if !slices.Contains(me.ServerCapabilities, "local_computer_enrollment_daemon_id") {
+			t.Fatalf("read the enrollment capability capabilities=%v body=%s", me.ServerCapabilities, meBody)
+		}
 	}
 
 	computerA := enrollLocalComputerOverHTTP(t, env, alice, "Alice's Mac", "")

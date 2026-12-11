@@ -17,10 +17,21 @@ func (a *App) openDirectRoom(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Direct Room peer is invalid")
 		return
 	}
-	result, err := a.collaboration.OpenDirectRoom(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), request.PeerActorId,
+	var opening *collaboration.BlankAgentOpening
+	if request.Opening != nil {
+		opening = &collaboration.BlankAgentOpening{
+			Greeting:       request.Opening.Greeting,
+			CardTitle:      request.Opening.CardTitle,
+			QuestionPrompt: request.Opening.QuestionPrompt,
+			Options:        request.Opening.Options,
+		}
+	}
+	result, err := a.collaboration.OpenDirectRoomWithOpening(
+		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), request.PeerActorId, opening,
 	)
 	switch {
+	case errors.Is(err, collaboration.ErrInvalidOpening):
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Direct Room opening is invalid")
 	case errors.Is(err, pgx.ErrNoRows):
 		a.writeError(c, http.StatusNotFound, "AGENT_NOT_FOUND", "Agent is unavailable")
 	case errors.Is(err, roomcreation.ErrDirectRoomDeleting):

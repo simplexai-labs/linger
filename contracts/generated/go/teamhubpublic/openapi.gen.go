@@ -910,12 +910,15 @@ func (e CreatableAgentType) Valid() bool {
 
 // Defines values for CurrentIdentityServerCapabilities.
 const (
+	DirectRoomOpening               CurrentIdentityServerCapabilities = "direct_room_opening"
 	LocalComputerEnrollmentDaemonId CurrentIdentityServerCapabilities = "local_computer_enrollment_daemon_id"
 )
 
 // Valid indicates whether the value is a known member of the CurrentIdentityServerCapabilities enum.
 func (e CurrentIdentityServerCapabilities) Valid() bool {
 	switch e {
+	case DirectRoomOpening:
+		return true
 	case LocalComputerEnrollmentDaemonId:
 		return true
 	default:
@@ -6749,6 +6752,14 @@ type ArtifactTreeSegment1 = interface{}
 // AttachmentUploadToken Service-signed upload credential. It names the uploading Human, the Room, and the stored file, and it expires at the upload's expires_at; clients must not construct or parse it.
 type AttachmentUploadToken = string
 
+// BlankAgentOpening Optional localized opening a client provides when creating a Sponsor's Direct Room with an uninitialized General Agent. Ignored when the Room already exists or the Agent is not an uninitialized Agent of the caller. When omitted, TeamHub writes its default English opening.
+type BlankAgentOpening struct {
+	CardTitle      string   `json:"card_title"`
+	Greeting       string   `json:"greeting"`
+	Options        []string `json:"options"`
+	QuestionPrompt string   `json:"question_prompt"`
+}
+
 // BrowserConnectionConfigureRequest The text a Human pasted from the Playwright Extension. TeamHub trims it, removes one optional PLAYWRIGHT_MCP_EXTENSION_TOKEN= prefix and optional surrounding quotes, then validates the token. TeamHub never stores it.
 type BrowserConnectionConfigureRequest struct {
 	ExtensionToken *string `json:"extension_token,omitempty"`
@@ -7154,7 +7165,7 @@ type CurrentIdentity struct {
 	// Actors Active Human Actor identities available to this Account, one per Tenant in V0.
 	Actors []Actor `json:"actors"`
 
-	// ServerCapabilities Request fields this TeamHub accepts that earlier releases rejected, so a client newer than its server sends one only when the server lists it. A TeamHub that predates this list omits it. local_computer_enrollment_daemon_id: Local Computer enrollment accepts daemon_id.
+	// ServerCapabilities Request fields this TeamHub accepts that earlier releases rejected, so a client newer than its server sends one only when the server lists it. A TeamHub that predates this list omits it. local_computer_enrollment_daemon_id: Local Computer enrollment accepts daemon_id. direct_room_opening: Direct Room open accepts opening for an uninitialized General Agent.
 	ServerCapabilities *[]CurrentIdentityServerCapabilities `json:"server_capabilities,omitempty"`
 }
 
@@ -7330,6 +7341,9 @@ type DecisionStatus string
 
 // DirectRoomOpenRequest defines model for DirectRoomOpenRequest.
 type DirectRoomOpenRequest struct {
+	// Opening Optional localized opening a client provides when creating a Sponsor's Direct Room with an uninitialized General Agent. Ignored when the Room already exists or the Agent is not an uninitialized Agent of the caller. When omitted, TeamHub writes its default English opening.
+	Opening *BlankAgentOpening `json:"opening,omitempty"`
+
 	// PeerActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	PeerActorId Id `json:"peer_actor_id"`
 }

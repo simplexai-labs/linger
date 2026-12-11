@@ -44,6 +44,7 @@ func (a *App) identity(ctx context.Context, session store.GetActiveSessionRow) (
 // when it is listed here.
 var serverCapabilities = []httpapi.CurrentIdentityServerCapabilities{
 	httpapi.LocalComputerEnrollmentDaemonId,
+	httpapi.DirectRoomOpening,
 }
 
 func (a *App) sessionModel(ctx context.Context, session store.GetActiveSessionRow) (httpapi.Session, error) {

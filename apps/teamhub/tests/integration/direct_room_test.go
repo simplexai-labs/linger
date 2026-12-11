@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -218,10 +219,10 @@ func TestBlankAgentOpensItsFirstDirectChat(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice := newAgentRegistrationEnv(t, &recordingAgentManagement{})
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	create := func(name, instructions string) string {
+	createWithScope := func(name, instructions, scope string) string {
 		t.Helper()
 		status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{
-			"name": name, "instructions": instructions, "runtime": fixtureRuntime("gpt-5"), "visibility_scope": "sponsor",
+			"name": name, "instructions": instructions, "runtime": fixtureRuntime("gpt-5"), "visibility_scope": scope,
 		}, "opening-"+strings.ReplaceAll(name, " ", "-")+"-"+suffix)
 		if status != http.StatusCreated {
 			t.Fatalf("create %s status=%d body=%s", name, status, body)
@@ -234,8 +235,25 @@ func TestBlankAgentOpensItsFirstDirectChat(t *testing.T) {
 		decode(t, body, &registered)
 		return registered.Actor.ID
 	}
+	create := func(name, instructions string) string {
+		t.Helper()
+		return createWithScope(name, instructions, "sponsor")
+	}
 	blankID := create("New Agent", generalAgentUninitializedInstructionsFixture)
 	configuredID := create("Reviewer", "Review shared Room work.")
+	sharedBlankID := createWithScope("Shared Blank", generalAgentUninitializedInstructionsFixture, "workspace")
+
+	meStatus, _, meBody := env.request(alice, http.MethodGet, "/v0/me", nil, "")
+	if meStatus != http.StatusOK {
+		t.Fatalf("/v0/me status=%d body=%s", meStatus, meBody)
+	}
+	var me struct {
+		ServerCapabilities []string `json:"server_capabilities"`
+	}
+	decode(t, meBody, &me)
+	if !slices.Contains(me.ServerCapabilities, "direct_room_opening") {
+		t.Fatalf("/v0/me missing direct_room_opening: %v", me.ServerCapabilities)
+	}
 
 	opened := requestDirectRoom(alice, env.server.URL, blankID)
 	if opened.err != nil || opened.status != http.StatusCreated {
@@ -288,11 +306,123 @@ func TestBlankAgentOpensItsFirstDirectChat(t *testing.T) {
 		t.Fatalf("answer disposition=%s body=%q", disposition, answer)
 	}
 
-	configured := requestDirectRoom(alice, env.server.URL, configuredID)
-	if configured.err != nil || configured.status != http.StatusCreated {
-		t.Fatalf("open configured Agent chat status=%d err=%v body=%s", configured.status, configured.err, configured.body)
+	validOpening := map[string]any{
+		"greeting":        "Injected greeting",
+		"card_title":      "Injected title",
+		"question_prompt": "Injected question?",
+		"options":         []string{"Injected option"},
 	}
-	if got := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1`, configured.roomID); got != 0 {
+
+	// Opening a configured Agent ignores any client-supplied opening.
+	configuredStatus, _, configuredBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/direct-rooms", map[string]any{
+		"peer_actor_id": configuredID,
+		"opening":       validOpening,
+	}, "")
+	if configuredStatus != http.StatusCreated {
+		t.Fatalf("open configured Agent chat status=%d body=%s", configuredStatus, configuredBody)
+	}
+	var configuredRoom struct {
+		ID string `json:"id"`
+	}
+	decode(t, configuredBody, &configuredRoom)
+	if got := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1`, configuredRoom.ID); got != 0 {
 		t.Fatalf("configured Agent opening messages=%d", got)
+	}
+
+	// A non-Sponsor opening a workspace-visible uninitialized Agent ignores opening.
+	bob := seedPeerHuman(t, env)
+	peerStatus, _, peerBody := env.request(bob, http.MethodPost, "/v0/tenants/"+acmeTenant+"/direct-rooms", map[string]any{
+		"peer_actor_id": sharedBlankID,
+		"opening":       validOpening,
+	}, "")
+	if peerStatus != http.StatusCreated {
+		t.Fatalf("non-sponsor open blank Agent status=%d body=%s", peerStatus, peerBody)
+	}
+	var peerRoom struct {
+		ID string `json:"id"`
+	}
+	decode(t, peerBody, &peerRoom)
+	if got := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1`, peerRoom.ID); got != 0 {
+		t.Fatalf("non-sponsor opening messages=%d", got)
+	}
+
+	// A localized opening supplied on first open is persisted and used in the
+	// card handoff so the Agent receives the Sponsor's language.
+	localizedBlankID := create("\u65b0 Agent", generalAgentUninitializedInstructionsFixture)
+	badStatus, _, badBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/direct-rooms", map[string]any{
+		"peer_actor_id": localizedBlankID,
+		"opening": map[string]any{
+			"greeting":        " ",
+			"card_title":      "Start",
+			"question_prompt": "Help?",
+			"options":         []string{"Option"},
+		},
+	}, "")
+	if badStatus != http.StatusBadRequest {
+		t.Fatalf("invalid opening status=%d body=%s", badStatus, badBody)
+	}
+
+	localizedGreeting := "\u4f60\u597d\uff0cAlice\uff0c\u6211\u662f\u4f60\u7684\u65b0 Agent\u3002"
+	localizedTitle := "\u5feb\u901f\u5f00\u59cb"
+	localizedPrompt := "\u9700\u8981\u6211\u5e2e\u4f60\u505a\u4ec0\u4e48\uff1f"
+	localizedOption := "\u8c03\u7814\u4e00\u4e2a\u4e3b\u9898\u5e76\u6574\u7406\u6458\u8981"
+	locStatus, _, locBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/direct-rooms", map[string]any{
+		"peer_actor_id": localizedBlankID,
+		"opening": map[string]any{
+			"greeting":        localizedGreeting,
+			"card_title":      localizedTitle,
+			"question_prompt": localizedPrompt,
+			"options":         []string{localizedOption, "\u8d77\u8349\u90ae\u4ef6\u548c\u6587\u6863"},
+		},
+	}, "")
+	if locStatus != http.StatusCreated {
+		t.Fatalf("open localized blank Agent chat status=%d body=%s", locStatus, locBody)
+	}
+	var locRoom struct {
+		ID string `json:"id"`
+	}
+	decode(t, locBody, &locRoom)
+	var gotLocalizedGreeting string
+	if err := env.pool.QueryRow(t.Context(), `SELECT body FROM messages
+		WHERE room_id=$1 AND author_actor_id=$2 AND message_kind='conversation'
+		AND NOT EXISTS (SELECT 1 FROM decisions decision WHERE decision.message_id=messages.id)`, locRoom.ID, localizedBlankID).Scan(&gotLocalizedGreeting); err != nil {
+		t.Fatalf("localized greeting: %v", err)
+	}
+	if gotLocalizedGreeting != localizedGreeting {
+		t.Fatalf("localized greeting=%q want %q", gotLocalizedGreeting, localizedGreeting)
+	}
+	var locDecisionID, locMessageID string
+	if err := env.pool.QueryRow(t.Context(), `SELECT id, message_id FROM decisions
+		WHERE room_id=$1 AND requested_by_actor_id=$2 AND kind='question'
+		AND view->>'prompt'=$3 AND view->'questions'->0->>'prompt'=$4`,
+		locRoom.ID, localizedBlankID, localizedTitle, localizedPrompt).Scan(&locDecisionID, &locMessageID); err != nil {
+		t.Fatalf("localized question card: %v", err)
+	}
+	locAnswerStatus, _, locAnswerBody := env.request(alice, http.MethodPost, "/v0/decisions/"+locDecisionID, map[string]any{
+		"expected_version": 1, "decision": "submit", "answers": map[string]any{"q1": "o1"},
+	}, "localized-opening-answer-"+suffix)
+	if locAnswerStatus != http.StatusOK {
+		t.Fatalf("localized answer status=%d body=%s", locAnswerStatus, locAnswerBody)
+	}
+	var locAnswer string
+	if err := env.pool.QueryRow(t.Context(), `SELECT body FROM messages
+		WHERE card_context_message_id=$1 AND message_kind='agent_runtime'`, locMessageID).Scan(&locAnswer); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(locAnswer, " answered:\n- "+localizedPrompt+" → "+localizedOption) {
+		t.Fatalf("localized handoff=%q", locAnswer)
+	}
+
+	// Reopening an existing Direct Room with a valid opening ignores it.
+	beforeReopen := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1`, locRoom.ID)
+	reopenStatus, _, reopenBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/direct-rooms", map[string]any{
+		"peer_actor_id": localizedBlankID,
+		"opening":       validOpening,
+	}, "")
+	if reopenStatus != http.StatusOK {
+		t.Fatalf("reopen localized blank Agent status=%d body=%s", reopenStatus, reopenBody)
+	}
+	if afterReopen := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1`, locRoom.ID); afterReopen != beforeReopen {
+		t.Fatalf("messages after reopen with opening=%d want %d", afterReopen, beforeReopen)
 	}
 }

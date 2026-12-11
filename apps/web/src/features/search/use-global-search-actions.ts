@@ -9,11 +9,16 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 
+import { directRoomOpenBody } from "@/features/rooms/blank-agent-opening";
 import { registerVoiceSearch } from "@/features/rooms/chat/voice-mode/voice-ui-bridge";
-import { tenantRoomsQueryKey } from "@/features/rooms/room-queries";
+import {
+  teamHubIdentityQueryOptions,
+  tenantRoomsQueryKey,
+} from "@/features/rooms/room-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
-import { useT } from "@/i18n/use-translation";
+import { SOURCE_LANGUAGE } from "@/i18n/language";
+import { useTranslation } from "@/i18n/use-translation";
 
 import {
   HIGHLIGHT_MAX_LENGTH,
@@ -60,7 +65,7 @@ export function useOpenResult({
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const t = useT();
+  const { language, t } = useTranslation();
   const [openError, setOpenError] = useState<string | null>(null);
   const openingRef = useRef(false);
 
@@ -72,10 +77,22 @@ export function useOpenResult({
     if (target.kind !== "agent") return target.path;
     const known = directRoomIdByPeer.get(target.id);
     if (known) return roomChatPath(tenantId, known);
+    const identity =
+      language !== SOURCE_LANGUAGE
+        ? await queryClient
+            .ensureQueryData(teamHubIdentityQueryOptions(client))
+            .catch(() => undefined)
+        : undefined;
     const { id: roomId } = await teamHubData(
       client.api.POST("/v0/tenants/{tenantId}/direct-rooms", {
         params: { path: { tenantId } },
-        body: { peer_actor_id: target.id },
+        body: directRoomOpenBody({
+          identity,
+          language,
+          peerActorId: target.id,
+          t,
+          tenantId,
+        }),
       }),
     );
     await queryClient.invalidateQueries({

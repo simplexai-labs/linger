@@ -4792,8 +4792,11 @@ export interface components {
       account: components["schemas"]["Account"];
       /** @description Active Human Actor identities available to this Account, one per Tenant in V0. */
       actors: components["schemas"]["Actor"][];
-      /** @description Request fields this TeamHub accepts that earlier releases rejected, so a client newer than its server sends one only when the server lists it. A TeamHub that predates this list omits it. local_computer_enrollment_daemon_id: Local Computer enrollment accepts daemon_id. */
-      server_capabilities?: "local_computer_enrollment_daemon_id"[];
+      /** @description Request fields this TeamHub accepts that earlier releases rejected, so a client newer than its server sends one only when the server lists it. A TeamHub that predates this list omits it. local_computer_enrollment_daemon_id: Local Computer enrollment accepts daemon_id. direct_room_opening: Direct Room open accepts opening for an uninitialized General Agent. */
+      server_capabilities?: (
+        | "local_computer_enrollment_daemon_id"
+        | "direct_room_opening"
+      )[];
     };
     Session: {
       id: components["schemas"]["Id"];
@@ -7667,8 +7670,16 @@ export interface components {
        */
       updated_at: string;
     };
+    /** @description Optional localized opening a client provides when creating a Sponsor's Direct Room with an uninitialized General Agent. Ignored when the Room already exists or the Agent is not an uninitialized Agent of the caller. When omitted, TeamHub writes its default English opening. */
+    BlankAgentOpening: {
+      greeting: string;
+      card_title: string;
+      question_prompt: string;
+      options: string[];
+    };
     DirectRoomOpenRequest: {
       peer_actor_id: components["schemas"]["Id"];
+      opening?: components["schemas"]["BlankAgentOpening"];
     };
     /**
      * @description Owners manage Room metadata and membership; members participate in Room work.

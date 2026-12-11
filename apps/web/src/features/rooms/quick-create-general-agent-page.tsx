@@ -6,16 +6,15 @@ import { Button } from "@/components/ui/button";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type {
   TeamHubAgentReasoningEffort,
+  TeamHubCurrentIdentity,
   TeamHubLocalRuntimeType,
 } from "@/features/teamhub/teamhub-types";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import { useT } from "@/i18n/use-translation";
+import { useT, useTranslation } from "@/i18n/use-translation";
 
+import { directRoomOpenBody } from "./blank-agent-opening";
 import { createAgentMessages } from "./create-agent.messages";
-import {
-  GENERAL_AGENT_DEFAULT_NAME,
-  GENERAL_AGENT_INSTRUCTIONS,
-} from "@linger/service-kit/agent-defaults";
+import { GENERAL_AGENT_INSTRUCTIONS } from "@linger/service-kit/agent-defaults";
 import {
   teamHubIdentityQueryOptions,
   tenantActorsQueryKey,
@@ -78,7 +77,7 @@ export function QuickCreateGeneralAgent(props: QuickCreateGeneralAgentProps) {
     <QuickCreateGeneralAgentFlow
       key={JSON.stringify([identity.data.account.id, keyScope])}
       keyScope={keyScope}
-      accountId={identity.data.account.id}
+      identity={identity.data}
       {...props}
     />
   );
@@ -89,8 +88,12 @@ function QuickCreateGeneralAgentFlow({
   localTarget,
   onCreated,
   keyScope,
-  accountId,
-}: QuickCreateGeneralAgentProps & { keyScope: string; accountId: string }) {
+  identity,
+}: QuickCreateGeneralAgentProps & {
+  keyScope: string;
+  identity: TeamHubCurrentIdentity;
+}) {
+  const accountId = identity.account.id;
   const { client } = useTeamHubRuntime();
   const t = useT();
   const startedTenant = useRef<string | null>(null);
@@ -124,7 +127,7 @@ function QuickCreateGeneralAgentFlow({
         },
         agentType: "general",
         instructions: GENERAL_AGENT_INSTRUCTIONS,
-        name: GENERAL_AGENT_DEFAULT_NAME,
+        name: t(createAgentMessages.defaultAgentName),
         tenantId,
         visibilityScope: "sponsor",
       });
@@ -140,7 +143,7 @@ function QuickCreateGeneralAgentFlow({
     } finally {
       running.current = false;
     }
-  }, [client, tenantId, localTarget, keyScope, accountId]);
+  }, [client, tenantId, localTarget, keyScope, accountId, t]);
 
   useEffect(() => {
     if (accepted || startedTenant.current === tenantId) return;
@@ -152,7 +155,7 @@ function QuickCreateGeneralAgentFlow({
     return (
       <AcceptedAgentChat
         actorId={accepted.actorId}
-        accountId={accountId}
+        identity={identity}
         tenantId={tenantId}
         keyScope={keyScope}
         onCreated={onCreated}
@@ -183,19 +186,20 @@ function QuickCreateGeneralAgentFlow({
 
 function AcceptedAgentChat({
   actorId,
-  accountId,
+  identity,
   tenantId,
   keyScope,
   onCreated,
 }: {
   actorId: string;
-  accountId: string;
+  identity: TeamHubCurrentIdentity;
   tenantId: string;
   keyScope: string;
   onCreated?: () => void;
 }) {
+  const accountId = identity.account.id;
   const { client } = useTeamHubRuntime();
-  const t = useT();
+  const { language, t } = useTranslation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const openingStarted = useRef(false);
@@ -214,7 +218,13 @@ function AcceptedAgentChat({
       const { id: roomId } = await teamHubData(
         client.api.POST("/v0/tenants/{tenantId}/direct-rooms", {
           params: { path: { tenantId } },
-          body: { peer_actor_id: actorId },
+          body: directRoomOpenBody({
+            identity,
+            language,
+            peerActorId: actorId,
+            t,
+            tenantId,
+          }),
         }),
       );
       await Promise.all(

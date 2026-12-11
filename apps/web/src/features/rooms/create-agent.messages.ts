@@ -1,7 +1,28 @@
+import { GENERAL_AGENT_DEFAULT_NAME } from "@linger/service-kit/agent-defaults";
+
 import { defineMessages } from "@/i18n/messages";
 
 /** The create-agent dialog, from choosing a Computer to opening the chat. */
 export const createAgentMessages = defineMessages("createAgent", {
+  defaultAgentName: GENERAL_AGENT_DEFAULT_NAME,
+  openingGreetingNamed:
+    "Hi {name}, I'm your new Agent. Tell me what you'd like me to take on, and I'll set myself up for it.",
+  openingGreeting:
+    "Hi, I'm your new Agent. Tell me what you'd like me to take on, and I'll set myself up for it.",
+  openingCardTitle: "Getting started",
+  openingQuestionPrompt: "What should I help you with?",
+  openingOptionReviewCode: "Review my code and pull requests",
+  openingOptionResearch: "Research a topic and summarize it",
+  openingOptionDraftEmails: "Draft emails and documents",
+  openingOptionTriageInbox: "Triage my inbox",
+  openingOptionPlanWeek: "Plan my week and manage my calendar",
+  openingOptionAnalyzeData: "Analyze data and build charts",
+  openingOptionMeetingNotes: "Prepare meeting notes and follow-ups",
+  openingOptionTrackProject: "Track a project and remind me of deadlines",
+  openingOptionWriteScripts: "Write and debug scripts",
+  openingOptionFollowNews: "Keep me updated on news I care about",
+  openingOptionBuildPrototype: "Turn an idea into a working prototype",
+  openingOptionProofread: "Proofread and polish my writing",
   title: "Create local agent",
   back: "Back",
   cancel: "Cancel",

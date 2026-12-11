@@ -17,6 +17,17 @@ type DirectRoom struct {
 
 // OpenDirectRoom opens the Human's Direct Room with a visible Agent, creating it with its opening when there is none.
 func (s *Service) OpenDirectRoom(ctx context.Context, accountID, tenantID, agentActorID string) (DirectRoom, error) {
+	return s.OpenDirectRoomWithOpening(ctx, accountID, tenantID, agentActorID, nil)
+}
+
+// OpenDirectRoomWithOpening opens the Human's Direct Room with a visible Agent,
+// using opening when creating the first chat with a Sponsor's uninitialized
+// General Agent.
+func (s *Service) OpenDirectRoomWithOpening(ctx context.Context, accountID, tenantID, agentActorID string, opening *BlankAgentOpening) (DirectRoom, error) {
+	normalizedOpening, err := normalizeBlankAgentOpening(opening)
+	if err != nil {
+		return DirectRoom{}, err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return DirectRoom{}, err
@@ -47,7 +58,7 @@ func (s *Service) OpenDirectRoom(ctx context.Context, accountID, tenantID, agent
 		return DirectRoom{}, err
 	}
 	if direct.Created {
-		if err := postBlankAgentOpening(ctx, queries, tenantID, direct.Room.ID, human, agent); err != nil {
+		if err := postBlankAgentOpening(ctx, queries, tenantID, direct.Room.ID, human, agent, normalizedOpening); err != nil {
 			return DirectRoom{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
