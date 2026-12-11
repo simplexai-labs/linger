@@ -6,6 +6,7 @@
 - Call TeamHub through `client.api`, `openapi-fetch` typed by the generated `teamhub-agent-api` paths; `client.request` is only for byte transfers. A new endpoint goes into the contract first.
 - The business zod schemas live in `src/domains`, and the host file helpers (exact reads, working copies, Skill packing) in `src/files`; nothing else consumes them, so they stay in this app.
 - Keep help and schemas local and explicit that they do not grant permission. Common commands accept stdin in one shell invocation.
+- Markdown source ranges and inline matches are ordered. Advance through exclusion ranges once when decoding escapes or resolving Actor references, so bodies with many code spans do not repeatedly scan earlier ranges.
 - Never discover a fresh Task input version when finishing old output. Capture immutable business revisions before work.
 - Keep no local receipts, frozen input, send plans or locks. Every write carries one operation ID (`--operation-id` or a fresh one per invocation) and TeamHub deduplicates it; an unknown outcome prints the ID for a deliberate retry, and a connected-app write is never repeated by the CLI. Tracking Item writes are the exception: TeamHub deduplicates them by `idempotency_key` and `expected_revision`, so they offer no `--operation-id`.
 - Working-copy records hold only the downloaded base of each path; TeamHub's CAS, not local state, protects concurrent work.

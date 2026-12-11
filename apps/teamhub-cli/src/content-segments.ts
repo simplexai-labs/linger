@@ -29,16 +29,30 @@ function markdownRanges(content: string, types: readonly string[]): Range[] {
   return ranges;
 }
 
+/** Source ranges and regex matches both advance in document order. */
+function containsInOrder(
+  ranges: readonly Range[],
+): (offset: number) => boolean {
+  let index = 0;
+  return (offset) => {
+    while (index < ranges.length && offset >= ranges[index]!.end) index++;
+    const range = ranges[index];
+    return range !== undefined && offset >= range.start;
+  };
+}
+
 /**
  * Decode the escapes a shell leaves in an inline body: \n, \t and \\.
  * Code spans and code blocks, located in the raw text, stay literal.
  */
 export function decodeInlineEscapes(content: string): string {
-  const code = markdownRanges(content, ["code", "inlineCode"]);
+  const inCode = containsInOrder(
+    markdownRanges(content, ["code", "inlineCode"]),
+  );
   return content.replace(
     /\\([\\nt])/g,
     (escape, char: string, offset: number) =>
-      code.some((range) => offset >= range.start && offset < range.end)
+      inCode(offset)
         ? escape
         : char === "n"
           ? "\n"
@@ -61,6 +75,7 @@ export function parseActorReferences(
     "imageReference",
     "linkReference",
   ]);
+  const isExcluded = containsInOrder(excluded);
   const segments: Record<string, unknown>[] = [];
   // Whitespace around or between mentions is not a sendable text segment.
   const pushText = (text: string) => {
@@ -73,11 +88,7 @@ export function parseActorReferences(
     let escapes = 0;
     for (let index = start - 1; index >= 0 && content[index] === "\\"; index--)
       escapes++;
-    if (
-      escapes % 2 ||
-      excluded.some((range) => start >= range.start && start < range.end)
-    )
-      continue;
+    if (escapes % 2 || isExcluded(start)) continue;
     const [, label, kind, actorID] = match;
     if (!actorID || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(actorID))
       throw invalidInput("A mention in the body has no valid Actor ID.", [
