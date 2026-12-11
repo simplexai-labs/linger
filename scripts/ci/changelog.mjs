@@ -427,20 +427,32 @@ function readLocalmodelsVersion(rawJson) {
 
 function detectLocalmodelsBump(git, since, ref) {
   if (!since) return null;
-  const files = git([
-    "ls-tree",
-    "--name-only",
-    ref,
-    "apps/desktop/distribution/",
-  ])
-    .split("\n")
-    .filter((f) => f.endsWith(".json"));
-  for (const file of files) {
+  const listDist = (r) =>
+    git([
+      "ls-tree",
+      "--full-tree",
+      "--name-only",
+      r,
+      "apps/desktop/distribution/",
+    ])
+      .split("\n")
+      .filter((f) => f.endsWith(".json"));
+  const baselineVersions = new Set(
+    listDist(since)
+      .map((f) => readLocalmodelsVersion(git(["show", `${since}:${f}`])))
+      .filter(Boolean),
+  );
+  for (const file of listDist(ref)) {
     const to = readLocalmodelsVersion(git(["show", `${ref}:${file}`]));
-    const from = to
-      ? readLocalmodelsVersion(git(["show", `${since}:${file}`]))
-      : null;
-    if (to && to !== from) return { from, to };
+    if (!to) continue;
+    const from = readLocalmodelsVersion(git(["show", `${since}:${file}`]));
+    if (from && to !== from) return { from, to };
+    if (!from && !baselineVersions.has(to)) {
+      return {
+        from: baselineVersions.size === 1 ? [...baselineVersions][0] : null,
+        to,
+      };
+    }
   }
   return null;
 }

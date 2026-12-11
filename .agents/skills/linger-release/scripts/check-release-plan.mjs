@@ -712,6 +712,9 @@ export function evaluateReleasePlan({
   const changelogErrors = changelogState.errors;
   const changelogReady = changelogValid && hasChangelogEntry;
   const missingChangelogVersion = hasChangelogEntry ? null : nextVersion;
+  const validateSuffix = nextVersion.includes("-")
+    ? " --allow-base-version"
+    : "";
   if (!changelogValid) {
     warnings.push(
       `docs/changelog/releases.json failed validation (${changelogErrors.join("; ")}); fix it before tagging.`,
@@ -719,7 +722,7 @@ export function evaluateReleasePlan({
   }
   if (!hasChangelogEntry && nextTag) {
     warnings.push(
-      `Version ${nextVersion} is missing from docs/changelog/releases.json. Run 'node scripts/ci/changelog.mjs scaffold --version ${nextVersion} --since ${sinceTag} --write', polish zh/en copy, validate with 'node scripts/ci/changelog.mjs validate --require-version ${nextVersion}', and merge a small changelog PR before tagging.`,
+      `Version ${nextVersion} is missing from docs/changelog/releases.json. Run 'node scripts/ci/changelog.mjs scaffold --version ${nextVersion} --since ${sinceTag} --write', polish zh/en copy, validate with 'node scripts/ci/changelog.mjs validate --require-version ${nextVersion}${validateSuffix}', and merge a small changelog PR before tagging.`,
     );
   }
 
@@ -802,20 +805,35 @@ export function formatReleasePlan(result) {
     for (const w of result.warnings) lines.push(`  ! ${w}`);
   }
 
+  const validateFlags = result.recommendedVersion.includes("-")
+    ? " --allow-base-version"
+    : "";
   const changelogStepLines = result.changelogReady
     ? [
         `  1. Changelog "${result.recommendedVersion}" is ready in docs/changelog/releases.json:`,
-        `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
+        `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
       ]
-    : [
-        `  1. Scaffold, polish (zh + en), validate, and merge a small changelog PR to main:`,
-        `     git checkout -b docs/changelog-${result.recommendedVersion} origin/main`,
-        `     node scripts/ci/changelog.mjs scaffold --version ${result.recommendedVersion} --since ${result.sinceTag} --ref ${result.ref} --write`,
-        `     # Polish en/zh highlights and fixes in docs/changelog/releases.json`,
-        `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
-        `     git add docs/changelog/releases.json && git commit -m "docs(changelog): add ${result.recommendedVersion} release notes"`,
-        `     gh pr create --base main --title "docs(changelog): add ${result.recommendedVersion} release notes" --body "Adds bilingual release notes for ${result.recommendedVersion}."`,
-      ];
+    : !result.changelogValid
+      ? [
+          `  1. Fix validation errors in docs/changelog/releases.json first:`,
+          `     node scripts/ci/changelog.mjs validate`,
+          ...(result.missingChangelogVersion
+            ? [
+                `     # Then scaffold "${result.missingChangelogVersion}", polish zh + en, and open a small changelog PR:`,
+                `     node scripts/ci/changelog.mjs scaffold --version ${result.missingChangelogVersion} --since ${result.sinceTag} --ref ${result.ref} --write`,
+              ]
+            : []),
+          `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
+        ]
+      : [
+          `  1. Scaffold, polish (zh + en), validate, and merge a small changelog PR to main:`,
+          `     git checkout -b docs/changelog-${result.recommendedVersion} origin/main`,
+          `     node scripts/ci/changelog.mjs scaffold --version ${result.recommendedVersion} --since ${result.sinceTag} --ref ${result.ref} --write`,
+          `     # Polish en/zh highlights and fixes in docs/changelog/releases.json`,
+          `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
+          `     git add docs/changelog/releases.json && git commit -m "docs(changelog): add ${result.recommendedVersion} release notes"`,
+          `     gh pr create --base main --title "docs(changelog): add ${result.recommendedVersion} release notes" --body "Adds bilingual release notes for ${result.recommendedVersion}."`,
+        ];
 
   if (result.mode === "desktop") {
     lines.push(

@@ -287,10 +287,12 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     expect(
       evaluateReleasePlan({ ...baseOpts, version: "0.2.3" }).recommendedVersion,
     ).toBe("0.2.3");
-    expect(
-      evaluateReleasePlan({ ...baseOpts, version: "0.2.3-rc.1" })
-        .recommendedVersion,
-    ).toBe("0.2.3-rc.1");
+    const rcPlan = evaluateReleasePlan({ ...baseOpts, version: "0.2.3-rc.1" });
+    expect(rcPlan.recommendedVersion).toBe("0.2.3-rc.1");
+    expect(rcPlan.changelogReady).toBe(true);
+    expect(formatReleasePlan(rcPlan)).toContain(
+      "validate --require-version 0.2.3-rc.1 --allow-base-version",
+    );
   });
 
   it("recommends app-v* and warns when channel minShellVersion trails latestDesktop", () => {
@@ -547,7 +549,31 @@ describe("linger-release skill: evaluateReleasePlan", () => {
       expect(plan.changelogValid).toBe(false);
       expect(plan.changelogReady).toBe(false);
       expect(plan.missingChangelogVersion).toBe("0.2.3");
-      expect(formatReleasePlan(plan)).toContain("Changelog:           INVALID");
+      const invalidFormatted = formatReleasePlan(plan);
+      expect(invalidFormatted).toContain("Changelog:           INVALID");
+      expect(invalidFormatted).toContain(
+        "Fix validation errors in docs/changelog/releases.json first",
+      );
+
+      // Even when the target version exists in an invalid file, do not suggest scaffold --write.
+      writeFileSync(
+        path.join(dir, "docs/changelog/releases.json"),
+        JSON.stringify({
+          schema: 1,
+          releases: [{ version: "0.2.3" }, { version: "0.2.2" }],
+        }),
+      );
+      git(["add", "docs/changelog/releases.json"]);
+      git(["commit", "-m", "docs(changelog): broken 0.2.3 stub"]);
+      const brokenPresentPlan = evaluateReleasePlan({
+        repoRoot: dir,
+        offline: true,
+      });
+      expect(brokenPresentPlan.changelogValid).toBe(false);
+      expect(brokenPresentPlan.missingChangelogVersion).toBeNull();
+      expect(formatReleasePlan(brokenPresentPlan)).not.toContain(
+        "scaffold --version",
+      );
 
       const validEntry = (version: string) => ({
         version,

@@ -399,7 +399,7 @@ describe("scripts/ci/changelog.mjs", () => {
     const dryRun = spawnSync(
       process.execPath,
       [scriptPath, "scaffold", "--version", "0.2.3", "--date", "2026-12-12"],
-      { cwd: repoDir, encoding: "utf8" },
+      { cwd: path.join(repoDir, "docs"), encoding: "utf8" },
     );
     expect(dryRun.status).toBe(0);
     const preview = JSON.parse(dryRun.stdout) as {
@@ -414,6 +414,31 @@ describe("scripts/ci/changelog.mjs", () => {
       "Improve model download recovery",
     ]);
     expect(preview.en.fixes).toEqual(["Preserve mention tab selection"]);
+
+    // Adding a new platform manifest pinned to the same localmodels version must not report a bump.
+    git(["tag", "desktop-v0.2.3"]);
+    writeFileSync(
+      path.join(repoDir, "apps/desktop/distribution/win32-arm64.json"),
+      JSON.stringify({ localmodelsTool: { version: "0.2.1" } }, null, 2),
+    );
+    git(["add", "."]);
+    git(["commit", "-m", "feat(desktop): add win32-arm64 manifest"]);
+    const noBumpRun = spawnSync(
+      process.execPath,
+      [scriptPath, "scaffold", "--version", "0.2.4", "--date", "2026-12-12"],
+      { cwd: repoDir, encoding: "utf8" },
+    );
+    expect(noBumpRun.status).toBe(0);
+    const noBumpPreview = JSON.parse(noBumpRun.stdout) as {
+      en: { highlights: Array<{ title: string }> };
+    };
+    expect(noBumpPreview.en.highlights.map((h) => h.title)).toEqual([
+      "Add win32-arm64 manifest",
+    ]);
+
+    // Reset back to desktop-v0.2.3 for the --write tests below.
+    git(["reset", "--hard", "desktop-v0.2.3"]);
+    git(["tag", "-d", "desktop-v0.2.3"]);
 
     const dupWrite = spawnSync(
       process.execPath,
