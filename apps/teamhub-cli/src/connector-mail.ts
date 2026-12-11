@@ -1352,39 +1352,67 @@ export function decodeMail(
   result.cc = parseAddresses(header(raw, "cc"));
   if (draft) result.bcc = parseAddresses(header(raw, "bcc"));
   const attachments: Json[] = [];
-  const visit = (part: Json) => {
+  type MailBody = Partial<Record<"bodyText" | "bodyHtml", string>>;
+  const visit = (part: Json, includeBody = true): MailBody => {
+    const contents: MailBody = {};
     const body =
       part.body && typeof part.body === "object" ? (part.body as Json) : {};
     const headers = Array.isArray(part.headers) ? (part.headers as Json[]) : [];
-    if (
+    const attachment = Boolean(
       part.filename ||
       (body.attachmentId &&
-        !["text/plain", "text/html"].includes(String(part.mimeType)))
-    )
-      attachments.push(
-        optionalFields({
-          attachmentId: body.attachmentId,
-          name: part.filename,
-          mimeType: part.mimeType,
-          sizeBytes: body.size,
-          isInline: headers.some(
-            (h) => String(h.name).toLowerCase() === "content-id",
-          ),
-        }),
-      );
-    else if (
+        !["text/plain", "text/html"].includes(String(part.mimeType))) ||
+      headers.some(
+        (h) =>
+          String(h.name).toLowerCase() === "content-disposition" &&
+          typeof h.value === "string" &&
+          /^\s*attachment(?:\s*;|\s*$)/iu.test(h.value),
+      ),
+    );
+    if (attachment) {
+      if (part.filename || body.attachmentId)
+        attachments.push(
+          optionalFields({
+            attachmentId: body.attachmentId,
+            name: part.filename || undefined,
+            mimeType: part.mimeType,
+            sizeBytes: body.size,
+            isInline: headers.some(
+              (h) => String(h.name).toLowerCase() === "content-id",
+            ),
+          }),
+        );
+    } else if (
+      includeBody &&
       typeof body.data === "string" &&
       ["text/plain", "text/html"].includes(String(part.mimeType))
     ) {
       const decoded = new TextDecoder("utf-8", { fatal: true }).decode(
         Buffer.from(body.data, "base64url"),
       );
-      result[part.mimeType === "text/html" ? "bodyHtml" : "bodyText"] = decoded;
+      contents[part.mimeType === "text/html" ? "bodyHtml" : "bodyText"] =
+        decoded;
     }
-    if (Array.isArray(part.parts)) part.parts.forEach((x) => visit(record(x)));
+    if (Array.isArray(part.parts)) {
+      const alternative =
+        String(part.mimeType).toLowerCase() === "multipart/alternative";
+      for (const child of part.parts) {
+        const nested = visit(record(child), includeBody && !attachment);
+        for (const field of ["bodyText", "bodyHtml"] as const) {
+          const fragment = nested[field];
+          if (fragment === undefined) continue;
+          // Only alternatives replace a body format; other parts are sequential.
+          contents[field] =
+            !alternative && contents[field] !== undefined
+              ? `${contents[field]}\n\n${fragment}`
+              : fragment;
+        }
+      }
+    }
+    return contents;
   };
   if (raw.payload && typeof raw.payload === "object")
-    visit(record(raw.payload));
+    Object.assign(result, visit(record(raw.payload)));
   if (
     result.bodyText === undefined &&
     result.bodyHtml === undefined &&
