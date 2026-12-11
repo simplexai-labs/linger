@@ -87,6 +87,10 @@ import {
 } from "@linger/local-installation/source-checkout";
 import type { LegacyInstanceSkipped } from "@linger/local-installation/legacy-migration";
 import {
+  normalizeComputeCapability,
+  selectPreferredWindowsDriverGpu,
+} from "@linger/service-kit/nvidia-driver";
+import {
   GROUP_ID_PATTERN,
   SETUP_ENGINES,
   SETUP_ENGINE_DISPLAY_NAMES,
@@ -97,6 +101,7 @@ import {
   parseRecommendationReasons,
   parseSetupModelEnum,
   sanitizeBaselineComparison,
+  sanitizeSetupModelUnavailableReason,
 } from "@linger/local-installation/setup-models";
 import {
   LIBRARY_MODEL_ID,
@@ -2457,7 +2462,7 @@ export class LocalServerModule implements Module {
     const selectedGpu =
       (selectedGpuIndex !== null
         ? hardware.gpus?.find((item) => item.index === selectedGpuIndex)
-        : undefined) ?? hardware.gpus?.[0];
+        : undefined) ?? selectPreferredWindowsDriverGpu(hardware.gpus);
     const gpu = selectedGpu?.name;
     const estimate = report.localModels.estimate;
     const bytes = (value: unknown) =>
@@ -2509,6 +2514,12 @@ export class LocalServerModule implements Module {
         return value !== null ? { [key]: value } : {};
       };
       const vendor = parseGpuVendor(reason.gpuVendor);
+      const detectedCC = normalizeComputeCapability(
+        reason.detectedComputeCapability,
+      );
+      const requiredCC = normalizeComputeCapability(
+        reason.requiredComputeCapability,
+      );
       return {
         code: reason.code as string,
         ...counted("gpuIndex"),
@@ -2518,6 +2529,8 @@ export class LocalServerModule implements Module {
         ...versioned("requiredCudaVersion"),
         ...versioned("driverVersion"),
         ...(vendor !== undefined ? { gpuVendor: vendor } : {}),
+        ...(detectedCC ? { detectedComputeCapability: detectedCC } : {}),
+        ...(requiredCC ? { requiredComputeCapability: requiredCC } : {}),
       };
     });
     const reasonLog = listed.map(({ code, message }) =>
@@ -7194,6 +7207,12 @@ export function formatInstallJobFailure(
         return `Couldn't check whether the local ports the local model needs are free. Wait a moment and try again.${suffix}`;
       case "PORTS_IN_USE":
         return `Some local ports the local model needs are in use. Close the programs using them and try again.${suffix}`;
+      case "GPU_ARCH_UNSUPPORTED":
+        return `Your graphics card architecture isn't supported by this local model engine. Choose another model or AI runtime.${suffix}`;
+      case "GPU_UNSUPPORTED":
+        return `No supported graphics card was detected for managed local models. Choose BYOK or another AI runtime.${suffix}`;
+      case "DRIVER_UPDATE_REQUIRED":
+        return `Your NVIDIA graphics driver needs to be updated before this local model can run. Update your driver and try again, or choose another AI runtime.${suffix}`;
       case "GPU_CONFLICT":
       case "STACK_PLAN_FAILED":
         return `This computer can't run the local model right now. Choose another AI runtime and try again.${suffix}`;
@@ -7987,6 +8006,9 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
     const baselineComparison = sanitizeBaselineComparison(
       row.baselineComparison,
     );
+    const unavailableReason = sanitizeSetupModelUnavailableReason(
+      row.unavailableReason,
+    );
     return [
       {
         library: row.library,
@@ -8046,6 +8068,7 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
           ? { needsMemoryBytes: row.needsMemoryBytes }
           : {}),
         ...(row.tooLarge === true ? { tooLarge: true as const } : {}),
+        ...(unavailableReason ? { unavailableReason } : {}),
         ...(row.recommended === true ? { recommended: true as const } : {}),
         ...(row.role === "smartest" || row.role === "fastest"
           ? { role: row.role }
