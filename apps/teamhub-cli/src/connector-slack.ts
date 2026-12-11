@@ -198,7 +198,7 @@ export const slackCommandDefinitions: CommandDefinition[] = (
         const channel =
           action === "read" ? args.positionals[0] : option(args, "--channel");
         if (channel !== undefined) {
-          if (!/^#[a-zA-Z0-9_-]+$/u.test(channel))
+          if (!/^#[\p{L}\p{M}\p{N}_-]+$/u.test(channel))
             usage("Provide an exact #channel name; use --channel-id for IDs.");
           input.channelName = channel;
         }

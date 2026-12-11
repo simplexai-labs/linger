@@ -403,6 +403,35 @@ describe("reviewed Connector command boundaries", () => {
       f.calls.filter((x) => x.url.endsWith("/account")).at(-1)!.body.account,
     ).toBe("connection_gmail");
   });
+  it.each(["fans-of-cr\u00e8me-br\u00fbl\u00e9e", "\u7814\u53d1"])(
+    "reads an international Slack channel by its exact name: %s",
+    async (name) => {
+      const f = await fixture("slack", (slug, args) => {
+        if (slug === "SLACK_FIND_CHANNELS") {
+          expect(args).toMatchObject({ query: name, exact_match: true });
+          return {
+            channels: [{ id: "C123", name }],
+            response_metadata: { next_cursor: "" },
+          };
+        }
+        if (slug === "SLACK_FETCH_CONVERSATION_HISTORY") {
+          expect(args.channel).toBe("C123");
+          return {
+            messages: [
+              { ts: "1792039200.000100", text: "Release ready", user: "U123" },
+            ],
+            has_more: false,
+          };
+        }
+        throw new Error(`Unexpected Slack tool ${slug}`);
+      });
+      const result = await f.run(["slack", "read", `#${name}`]);
+      expect(result.error).toBeUndefined();
+      expect(result.code).toBe(0);
+      expect(result.result.messages[0].text).toBe("Release ready");
+    },
+  );
+
   it("sends Slack Markdown with a channel ID without discovery", async () => {
     const f = await fixture("slack", (slug, args) => {
       expect(slug).toBe("SLACK_SEND_MESSAGE");
