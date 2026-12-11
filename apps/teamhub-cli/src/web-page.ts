@@ -143,7 +143,11 @@ export async function openDirect(
     throw unreadable(
       "The page has no readable text; it may need JavaScript. Try a provider backend with --backend.",
     );
-  const characters = Array.from(page.markdown);
+  const characters: string[] = [];
+  for (const character of page.markdown) {
+    characters.push(character);
+    if (characters.length > maxMarkdownCharacters) break;
+  }
   return {
     url: finalURL,
     ...(page.title ? { title: page.title } : {}),
