@@ -38,7 +38,7 @@ const repoSorts = ["updated", "pushed", "created", "full_name"];
 const maxBody = 65536;
 // Comments and changed files are read 100 at a time, up to this many pages.
 const maxPages = 10;
-// A README longer than this is cut, and reported as incomplete.
+// A README longer than this many Unicode code points is cut and reported incomplete.
 const maxReadme = 100000;
 const issueTarget = {
   owner: stringSchema,
@@ -590,11 +590,21 @@ function githubReadme(raw: Json): Json {
       "The README content is unavailable.",
     );
   const content = Buffer.from(raw.content, "base64").toString("utf8");
-  const complete = content.length <= maxReadme;
+  let end = content.length;
+  if (content.length > maxReadme) {
+    end = 0;
+    let characters = 0;
+    for (const character of content) {
+      if (characters === maxReadme) break;
+      end += character.length;
+      characters++;
+    }
+  }
+  const complete = end === content.length;
   return optionalFields({
     available: true,
     path: raw.path,
-    text: complete ? content : content.slice(0, maxReadme),
+    text: complete ? content : content.slice(0, end),
     complete,
   });
 }

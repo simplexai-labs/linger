@@ -2628,6 +2628,48 @@ describe("GitHub commands", () => {
     ]);
     expect(mismatched.error.error.code).toBe("cursor_mismatch");
   });
+  it.each([
+    {
+      label: "an astral character at the excerpt boundary",
+      content: "a".repeat(99999) + "\u{1f600}tail",
+      expected: "a".repeat(99999) + "\u{1f600}",
+      complete: false,
+    },
+    {
+      label: "exactly 100000 astral characters",
+      content: "\u{1f600}".repeat(100000),
+      expected: "\u{1f600}".repeat(100000),
+      complete: true,
+    },
+    {
+      label: "an ASCII excerpt at the existing bound",
+      content: "a".repeat(100000) + "tail",
+      expected: "a".repeat(100000),
+      complete: false,
+    },
+  ])("reads GitHub README Unicode boundaries: $label", async (sample) => {
+    const f = await fixture("github", (slug) => {
+      if (slug === "GITHUB_GET_A_REPOSITORY")
+        return { full_name: "octo/api", default_branch: "main" };
+      expect(slug).toBe("GITHUB_GET_A_REPOSITORY_README");
+      return {
+        path: "README.md",
+        encoding: "base64",
+        content: Buffer.from(sample.content).toString("base64"),
+      };
+    });
+    const result = await f.run(["github", "repo", "octo/api"]);
+    expect(result.code).toBe(0);
+    expect(result.result.repository.readme.text.length).toBe(
+      sample.expected.length,
+    );
+    expect(result.result.repository.readme).toEqual({
+      available: true,
+      path: "README.md",
+      text: sample.expected,
+      complete: sample.complete,
+    });
+  });
   it("reads a repository whose README GitHub does not find", async () => {
     const f = await fixture("github", (slug) => {
       expect(slug).toBe("GITHUB_GET_A_REPOSITORY");
