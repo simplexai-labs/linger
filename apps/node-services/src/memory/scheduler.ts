@@ -679,7 +679,12 @@ export class MemoryScheduler {
    * it has not run or when its failure is not attributable to subjects. */
   #heldSubjects(key: string): string[] | undefined {
     const dependency = this.#pending.get(key) ?? this.#failed.get(key);
-    if (!dependency?.attempts || this.#scheduled.has(key)) return undefined;
+    if (
+      !dependency ||
+      this.#scheduled.has(key) ||
+      (!dependency.attempts && dependency.offlineSince === undefined)
+    )
+      return undefined;
     return dependency.retrySubjects?.length
       ? dependency.retrySubjects
       : undefined;
