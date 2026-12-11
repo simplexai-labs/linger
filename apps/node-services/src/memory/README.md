@@ -834,7 +834,7 @@ curl -s -X POST -H "Authorization: Bearer $MEMORY_TOKEN" \
 ### Production history rebuild
 
 Use this to regenerate one Human's Daily and Weekly with the current pipeline from original data such as Room
-messages, recordings and My Pages documents, and to bring their Personal Wiki up to date with those Sessions. The
+messages, recordings, Pocket Notes and My Pages documents, and to bring their Personal Wiki up to date with those Sessions. The
 rebuild never regenerates a published Wiki: its refreshes are ordinary incremental updates that send only the sources
 the Wiki has not published, so pages already written stay as they are. A Human without a published Wiki gets one
 initialized by the first step. Start the rebuild inside the Node Services Pod:
@@ -851,9 +851,11 @@ node --conditions=linger-production apps/node-services/dist/memory/rebuild-cli.j
 environment, reads the port from `NODE_SERVICES_HTTP_ADDRESS` (4319 by default), calls `POST` / `GET
 /internal/v1/rebuild` on the local `127.0.0.1` and prints JSON. The production calendar must be running, or it returns 409.
 
-On start the service asks TeamHub for the dates on which the Subject actually has Sessions: the conversation message
-dates of the Rooms the Human or its Another Me is in, and the dates of finished recording transcripts, all by local
-business date, matching Session collection. The range runs from the earliest Session date to today in the local time
+On start the service asks TeamHub for the dates on which the Subject has Session or Pocket Note evidence: the conversation
+message dates of the Rooms the Human or its Another Me is in, the dates of finished recording transcripts, and the Human's
+current visible Pocket Note dates, all by local business date. A note-only date still needs Daily and Weekly rebuilding;
+hidden notes are not read again. Discovery must succeed before the old derived state is archived.
+The range runs from the earliest evidence date to today in the local time
 zone; `--from` only cuts earlier dates, and the end date is always today. The chain below is then queued, each step
 depending on the previous one:
 
@@ -862,11 +864,11 @@ depending on the previous one:
    TeamHub returns `already_latest` (`no_sources` when there is nothing).
 2. `index-initial:rebuild:<subject>`: index once, running the Another Me's full source sync and indexing the
    published Wiki (`wiki` sources) directly; the step finishes when both calls return.
-3. Replay only the dates with Sessions, in time order: `wiki:rebuild:<subject>:<date>` (indexes the logical date's
+3. Replay only the dates with Sessions or current Pocket Notes, in time order: `wiki:rebuild:<subject>:<date>` (indexes the logical date's
    Session Raw and requests a Wiki refresh; it finishes once TeamHub accepts the request and does not wait for
    publication; when a refresh is already running, TeamHub folds these Sessions into that refresh's follow-up) → that
-   day's `daily:rebuild:…`, which reads the date's Session Raw rather than the Wiki (skipped for today, which the
-   midnight calendar finishes). After the last Session date of a week (`week_start` is Monday), if that week has ended,
+   day's `daily:rebuild:…`, which reads the date's Session Raw and current Pocket Note rather than the Wiki (skipped for today, which the
+   midnight calendar finishes). A note-only date contributes to Daily without adding a Wiki Session. After the last evidence date of a week (`week_start` is Monday), if that week has ended,
    `weekly:rebuild:<subject>:<Monday>` runs; the current unfinished week is skipped. In this phase only the Wiki sync indexes the replayed Session Raw, because the Wiki reads Sessions from the index.
 4. `index-final:rebuild:<subject>`: run the source sync once more and index the `wiki` pages and the
    `daily` and `weekly` reports (`period_summary` sources).

@@ -30,9 +30,8 @@ export type RebuildSubject = Pick<
   | "representedHumanActorId"
 >;
 
-/** Session dates come from the same TeamHub evidence the Wiki task collects:
- * Room conversation days and finalized recording transcripts, both on
- * local business dates, for Rooms the Human or its Another Me belongs to. */
+/** Replay dates cover both Session evidence and the Human's current Pocket
+ * Notes, which Daily collects even on days without a Room or recording. */
 export async function discoverRebuildSessionDates(
   subject: RebuildSubject,
 ): Promise<string[]> {
@@ -40,8 +39,12 @@ export async function discoverRebuildSessionDates(
   const since = new Date(0).toISOString();
   const rooms = await queryRoomActivity(sql, subject, since);
   const recordings = await queryRecordingCandidates(sql, subject, since);
+  const notes = await sql<{ date: string }[]>`
+    SELECT note_date::text AS date FROM memory_source.pocket_notes
+    WHERE tenant_id = ${subject.tenantId}
+      AND owner_actor_id = ${subject.representedHumanActorId}`;
   return [
-    ...new Set([...rooms, ...recordings].map((item) => item.date)),
+    ...new Set([...rooms, ...recordings, ...notes].map((item) => item.date)),
   ].sort();
 }
 
