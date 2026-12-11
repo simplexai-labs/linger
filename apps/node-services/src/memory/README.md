@@ -257,6 +257,8 @@ the published Wiki when it is read: one node per page with a relative path ID, `
 parseable Markdown links, plus the inferred mention edges in `inferredEdges`. Nothing is stored;
 flashback keeps the graph of the indexed revision in memory. Without a published Wiki there is no graph, and
 Memory files are never scanned as a fallback. No shared-source or root edges are built.
+Flashback ranks each Daily bridge with its own activity card, including the open-item bonus, before comparing
+candidates for the same day.
 Old Sessions are not dropped from the graph after a seven- or fourteen-day window; date filtering is stated
 explicitly by the query.
 The visualization is rendered per request; no HTML is written to disk.

@@ -153,14 +153,19 @@ export function suggestFlashback(input: {
     strength: number;
     kinds: FlashbackSuggestion["ties"];
   }
-  const best = new Map<string, Best>();
+  const best = new Map<string, { episode: string; candidate: Best }>();
   const offer = (episode: string, candidate: Best) => {
-    const current = best.get(episode);
+    // A Daily's card and open-item bonus depend on the bridge. Keep its
+    // bridges until their full scores are compared; a Session has one card.
+    const key = dailies.has(episode)
+      ? `${episode}\n${candidate.bridge}`
+      : episode;
+    const current = best.get(key)?.candidate;
     if (
       candidate.strength &&
       (!current || candidate.strength > current.strength)
     )
-      best.set(episode, candidate);
+      best.set(key, { episode, candidate });
   };
   for (const [cue, { strength }] of cues) {
     const bridges = [
@@ -195,7 +200,7 @@ export function suggestFlashback(input: {
   }
 
   let chosen: FlashbackSuggestion | undefined;
-  for (const [episode, candidate] of best) {
+  for (const { episode, candidate } of best.values()) {
     const daily = dailies.get(episode);
     const date = daily?.date ?? sessionDate(episode)!;
     const days = Math.max(
