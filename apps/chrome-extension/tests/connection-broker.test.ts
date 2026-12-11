@@ -296,6 +296,57 @@ function createFakeChrome() {
 }
 
 describe("ConnectionBroker", () => {
+  it("orphans a group whose creation finishes after the session closes", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+    const channel = new FakeChannel();
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => channel,
+    );
+    let releaseGroup = () => {};
+    const groupGate = new Promise<void>((resolve) => {
+      releaseGroup = resolve;
+    });
+    const originalGroup = fake.api.tabs.group;
+    vi.spyOn(fake.api.tabs, "group").mockImplementation(async (options) => {
+      await groupGate;
+      return originalGroup(options);
+    });
+    const orphan = vi.spyOn(groups, "orphan");
+    try {
+      const sessionId = await broker.connectDirect(
+        "ws://127.0.0.1:41067/extension/group-close",
+        { grantId: "grant-close", clientName: "Agent", background: true },
+      );
+      const tabId = broker.status()[0]!.tabIds[0]!;
+      fake.tabs.set(tabId, {
+        ...fake.tabs.get(tabId)!,
+        url: "https://example.com/completed-work",
+      });
+      broker.disconnectSession(sessionId);
+      await vi.waitFor(() => expect(orphan).toHaveBeenCalledTimes(1));
+      releaseGroup();
+      await vi.waitFor(() => {
+        expect([...fake.groups.values()]).toEqual([
+          { color: "grey", title: "Linger" },
+        ]);
+      });
+      expect(fake.tabs.has(tabId)).toBe(true);
+      expect(registry.ownerOf(tabId)).toBeUndefined();
+    } finally {
+      releaseGroup();
+      broker.disconnectAll();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("attaches directly in the background without stealing focus and isolates multi-agent tabs", async () => {
     const fake = createFakeChrome();
     const listeners = new ChromeListeners();

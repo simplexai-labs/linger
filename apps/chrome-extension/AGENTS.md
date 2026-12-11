@@ -20,6 +20,8 @@
   permission, cross-target, `Extensions.*`, `Storage.*`, and `SystemInfo.*`
   methods) alongside an `http:`/`https:`/`about:blank` navigation URL allowlist.
   Review any newly added browser-wide Chrome CDP domains against that denylist.
+- Session cleanup waits for that session's pending tab-group moves before
+  orphaning its groups, so a late group creation cannot restore active styling.
 
 ## Verification
 

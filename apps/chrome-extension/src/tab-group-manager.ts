@@ -43,6 +43,7 @@ export class TabGroupManager {
   readonly #api: ChromeApi;
   readonly #registry: TabRegistry;
   readonly #sessions = new Map<OwnedTabSession, SessionGroupConfig>();
+  readonly #pendingGroupMoves = new WeakMap<OwnedTabSession, Promise<void>>();
   readonly #windowGroups = new Map<number, number>();
   readonly #knownGroupIds = new Set<number>();
 
@@ -55,7 +56,12 @@ export class TabGroupManager {
     this.#registry = registry;
     this.ready = this.#orphanGroupsOfPreviousServiceWorker();
     this.#registry.onTabClaimed = (tab, session) => {
-      void this.#moveIntoGroup(tab, session);
+      const previous =
+        this.#pendingGroupMoves.get(session) ?? Promise.resolve();
+      const pending = previous
+        .then(() => this.#moveIntoGroup(tab, session))
+        .catch(() => {});
+      this.#pendingGroupMoves.set(session, pending);
     };
     listeners.add(api.tabs.onUpdated, (_tabId, changeInfo, tab) => {
       if (changeInfo.groupId !== undefined) {
@@ -85,6 +91,7 @@ export class TabGroupManager {
     const config = this.#sessions.get(session);
     this.#sessions.delete(session);
     if (!config) return;
+    await this.#pendingGroupMoves.get(session);
 
     for (const groupId of config.groupIds) {
       if (this.#hasActiveSessionInGroup(groupId)) {
