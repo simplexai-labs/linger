@@ -592,7 +592,7 @@ function mailBindings(app: string, action: Action, input: Json): string[] {
   if (action === "read")
     return [
       ...(input.thread
-        ? ["OUTLOOK_GET_MESSAGE", "OUTLOOK_QUERY_EMAILS"]
+        ? ["OUTLOOK_GET_MESSAGE", "OUTLOOK_LIST_MESSAGES"]
         : ["OUTLOOK_GET_MESSAGE"]),
       "OUTLOOK_LIST_OUTLOOK_ATTACHMENTS",
     ];
@@ -950,10 +950,12 @@ async function readThread(
       const raw = await runtime.call(
         app === "gmail"
           ? "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
-          : "OUTLOOK_QUERY_EMAILS",
+          : "OUTLOOK_LIST_MESSAGES",
         app === "gmail"
           ? optionalFields({ thread_id: threadId, page_token: state.token })
           : optionalFields({
+              folder: "allfolders",
+              response_detail: "full",
               filter: `receivedDateTime ge 0001-01-01T00:00:00Z and conversationId eq '${threadId.replaceAll("'", "''")}'`,
               orderby: ["receivedDateTime asc"],
               top: input.limit,

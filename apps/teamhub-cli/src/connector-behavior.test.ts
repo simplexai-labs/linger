@@ -403,6 +403,92 @@ describe("reviewed Connector command boundaries", () => {
       f.calls.filter((x) => x.url.endsWith("/account")).at(-1)!.body.account,
     ).toBe("connection_gmail");
   });
+  it("reads a complete Outlook conversation across folders and cursor pages", async () => {
+    const message = {
+      id: "message_inbox",
+      conversationId: "conversation_one",
+      subject: "Discussion",
+      body: { contentType: "text", content: "Original message" },
+    };
+    const f = await fixture("outlook", (slug, args) => {
+      if (slug === "OUTLOOK_GET_MESSAGE") return message;
+      if (slug === "OUTLOOK_LIST_OUTLOOK_ATTACHMENTS") return { value: [] };
+      expect(slug).toBe("OUTLOOK_LIST_MESSAGES");
+      expect(args).toMatchObject({
+        folder: "allfolders",
+        response_detail: "full",
+        filter:
+          "receivedDateTime ge 0001-01-01T00:00:00Z and conversationId eq 'conversation_one'",
+        orderby: ["receivedDateTime asc"],
+        top: 2,
+      });
+      if (args.page_token === "page_two") {
+        return {
+          value: [
+            {
+              ...message,
+              id: "message_archived",
+              body: { contentType: "text", content: "Archived reply" },
+            },
+          ],
+        };
+      }
+      expect(args.page_token).toBeUndefined();
+      return {
+        value: [
+          message,
+          {
+            ...message,
+            id: "message_sent",
+            body: { contentType: "text", content: "Sent reply" },
+          },
+        ],
+        next_page_token: "page_two",
+      };
+    });
+    const args = [
+      "outlook",
+      "read",
+      "message_inbox",
+      "--thread",
+      "--limit",
+      "2",
+    ];
+    const first = await f.run(args);
+    expect(first).toMatchObject({
+      code: 0,
+      result: {
+        thread: {
+          threadId: "conversation_one",
+          messages: [
+            { messageId: "message_inbox", bodyText: "Original message" },
+            { messageId: "message_sent", bodyText: "Sent reply" },
+          ],
+          hasMore: true,
+        },
+      },
+    });
+    const second = await f.run([
+      ...args,
+      "--cursor",
+      first.result.thread.nextCursor,
+    ]);
+    expect(second).toMatchObject({
+      code: 0,
+      result: {
+        thread: {
+          messages: [
+            { messageId: "message_archived", bodyText: "Archived reply" },
+          ],
+          hasMore: false,
+        },
+      },
+    });
+    expect(
+      f.calls.filter((call) => call.body.tool_slug === "OUTLOOK_LIST_MESSAGES"),
+    ).toHaveLength(2);
+  });
+
   it("sends Slack Markdown with a channel ID without discovery", async () => {
     const f = await fixture("slack", (slug, args) => {
       expect(slug).toBe("SLACK_SEND_MESSAGE");
