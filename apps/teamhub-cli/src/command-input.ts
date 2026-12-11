@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { decodeInlineEscapes } from "./content-segments.js";
@@ -282,7 +283,12 @@ export function createInputReader(dependencies: {
       }
       let handle;
       if (filename !== "-") {
-        handle = await open(filename, "r");
+        // Inspect special files before reading; opening a FIFO must not wait
+        // for a writer before the ordinary-file check can reject it.
+        handle = await open(
+          filename,
+          constants.O_RDONLY | constants.O_NONBLOCK,
+        );
         try {
           const stat = await handle.stat();
           if (stat.isDirectory()) throw unreadable("is a directory");
