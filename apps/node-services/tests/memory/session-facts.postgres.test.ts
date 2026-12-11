@@ -10,6 +10,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import { MemoryChunkIndex } from "../../src/memory/chunk-index.js";
 import { searchRawSources } from "../../src/memory/search/raw-query.js";
@@ -24,6 +25,7 @@ import {
   type ExtractedFact,
 } from "../../src/memory/session-fact-extraction.js";
 import { readTimelineEvents } from "../../src/memory/graph-visualization.js";
+import { localDate } from "../../src/memory/date.js";
 
 // Explicit opt-in: never reads TEAMHUB_DATABASE_URL or the application's .env.
 // Explicit opt-in to a disposable database that TeamHub migrations created.
@@ -94,6 +96,7 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     chunks.factIndex = facts;
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await chunks?.close();
     if (root) await fs.rm(root, { recursive: true, force: true });
   });
@@ -230,6 +233,124 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     expect(
       await readTimelineEvents("tenant_1", "human_1", "agent_1", sql),
     ).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: "Shanghai messages after midnight",
+      timezone: "Asia/Shanghai",
+      databaseTimezone: "UTC",
+      origin: "room",
+      mentionedAt: "2026-05-23T16:30:00Z",
+      occurred: "2026-05-24",
+      expected: 1,
+    },
+    {
+      label: "a Los Angeles next-day plan mentioned before midnight",
+      timezone: "America/Los_Angeles",
+      databaseTimezone: "UTC",
+      origin: "room",
+      mentionedAt: "2026-05-25T06:30:00Z",
+      occurred: "2026-05-25",
+      expected: 0,
+    },
+    {
+      label: "a date-only note with a western database timezone",
+      timezone: "America/Los_Angeles",
+      databaseTimezone: "America/Los_Angeles",
+      origin: "pocket_note",
+      mentionedAt: undefined,
+      occurred: "2026-05-24",
+      expected: 1,
+    },
+  ])("uses the source's business date for $label", async (test) => {
+    vi.stubEnv("TZ", test.timezone);
+    if (test.origin === "room") {
+      await publishRaw(
+        `## ${test.mentionedAt} · Ann\n\nThe project meeting.\n`,
+      );
+    } else {
+      await stageRaw(identity, "The project meeting.");
+      await chunks.syncAgent(identity.agent_id);
+    }
+    const preciseFacts = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            [
+              {
+                ...shoes,
+                what: "The project meeting",
+                occurred_start: test.occurred,
+                occurred_end: test.occurred,
+              },
+            ],
+          ]),
+        ),
+    });
+    await preciseFacts.syncAgent(identity.agent_id);
+
+    const events = await sql.begin(async (transaction) => {
+      await transaction`SELECT set_config('TimeZone', ${test.databaseTimezone}, true)`;
+      return readTimelineEvents(
+        "tenant_1",
+        "human_1",
+        "agent_1",
+        transaction as unknown as postgres.Sql,
+      );
+    });
+
+    expect(events).toHaveLength(test.expected);
+    if (test.expected) expect(events[0]).toMatchObject({ day: test.occurred });
+  });
+
+  it("includes today's business event while the database is on an earlier day", async () => {
+    vi.stubEnv("TZ", "Pacific/Kiritimati");
+    const mentionedAt = new Date();
+    const today = localDate(mentionedAt);
+    await publishRaw(
+      `## ${mentionedAt.toISOString()} · Ann\n\nThe project meeting.\n`,
+    );
+    const todayFacts = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            [
+              {
+                ...shoes,
+                what: "The project meeting",
+                when: today,
+                occurred_start: today,
+                occurred_end: today,
+              },
+            ],
+          ]),
+        ),
+    });
+    expect(await todayFacts.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 1,
+      failed: 0,
+    });
+
+    const events = await sql.begin(async (transaction) => {
+      // These zones are 25 hours apart, so the dates differ at any wall time.
+      await transaction`SELECT set_config('TimeZone', 'Pacific/Pago_Pago', true)`;
+      const [database] = await transaction<{ day: string }[]>`
+        SELECT CURRENT_DATE::text AS day`;
+      expect(today > database!.day).toBe(true);
+      return readTimelineEvents(
+        "tenant_1",
+        "human_1",
+        "agent_1",
+        transaction as unknown as postgres.Sql,
+      );
+    });
+
+    expect(events).toEqual([expect.objectContaining({ day: today })]);
   });
 
   it("recalls facts through alternates", async () => {

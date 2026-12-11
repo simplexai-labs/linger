@@ -4,6 +4,7 @@ import { loadWikiGraphSubjectsForActor } from "./collector.js";
 import { readIndexedWiki } from "./wiki-index.js";
 import { memoryDatabase } from "./database.js";
 import type postgres from "postgres";
+import { localDate, localTimeZone } from "./date.js";
 
 export interface TimelineEvent {
   id: string;
@@ -25,9 +26,13 @@ export async function readTimelineEvents(
     WHERE fact.tenant_id = ${tenantId} AND fact.owner_id = ${ownerId}
       AND fact.agent_id = ${agentId} AND fact.fact_type = 'world'
       AND source.state = 'active'
-      AND fact.occurred_start IS NOT NULL AND fact.occurred_start <= CURRENT_DATE
+      AND fact.occurred_start IS NOT NULL AND fact.occurred_start <= ${localDate()}::date
       AND fact.occurred_end = fact.occurred_start
-      AND fact.mentioned_at::date >= fact.occurred_end
+      -- Room facts carry a message instant; other origins encode their source
+      -- date at UTC midnight rather than a time of day.
+      AND (fact.mentioned_at AT TIME ZONE
+        CASE WHEN source.origin_kind = 'room' THEN ${localTimeZone()} ELSE 'UTC' END
+      )::date >= fact.occurred_end
     ORDER BY fact.occurred_start, fact.id
   `;
 }
