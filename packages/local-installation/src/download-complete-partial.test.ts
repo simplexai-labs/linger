@@ -73,9 +73,12 @@ it.each(["incomplete", "damaged"])(
     try {
       await writeFile(`${output}.part`, partial);
       const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
-        expect(new Headers(init?.headers).get("range")).toBe(
-          `bytes=${partial.length}-`,
-        );
+        const range = new Headers(init?.headers).get("range");
+        if (!range) {
+          expect(kind).toBe("damaged");
+          return new Response(bytes);
+        }
+        expect(range).toBe(`bytes=${partial.length}-`);
         if (kind === "damaged") return new Response(null, { status: 416 });
         return new Response(bytes.subarray(partial.length), {
           status: 206,
@@ -96,15 +99,10 @@ it.each(["incomplete", "damaged"])(
         },
         fetcher,
       );
-      if (kind === "damaged") await expect(result).rejects.toThrow(/checksum/i);
-      else {
-        await result;
-        expect(await readFile(output)).toEqual(bytes);
-      }
-      expect(fetcher).toHaveBeenCalledTimes(1);
-      expect(await readdir(root)).toEqual(
-        kind === "damaged" ? [] : ["runtime.tgz"],
-      );
+      await result;
+      expect(await readFile(output)).toEqual(bytes);
+      expect(fetcher).toHaveBeenCalledTimes(kind === "damaged" ? 2 : 1);
+      expect(await readdir(root)).toEqual(["runtime.tgz"]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

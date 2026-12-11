@@ -70,6 +70,7 @@ interface AttemptOutcome {
   status: "done" | "retry" | "next" | "slow";
   bytes: number;
   bytesPerSecond: number;
+  fromStart: boolean;
 }
 
 /** The received bytes do not match the trusted checksum. */
@@ -155,6 +156,16 @@ export async function downloadVerified(
   let lastProgressAt = 0;
   let failure = "no connection";
 
+  const resetPartial = async () => {
+    completed = 0;
+    size = undefined;
+    hash = createHash(options.algorithm);
+    // Append handles cannot truncate on Windows; reopen a private empty file.
+    await handle.close();
+    await rm(partial, { force: true });
+    handle = await open(partial, "ax", 0o600);
+  };
+
   // One request: "done" when the body ended, "retry" after a transient
   // failure, "next" when this host cannot serve the file, "slow" when it
   // yielded so another mirror can be compared.
@@ -167,6 +178,7 @@ export async function downloadVerified(
     let idle: NodeJS.Timeout | undefined;
     let slowTimer: NodeJS.Timeout | undefined;
     let received = 0;
+    let fromStart = completed === 0;
     let windowBytes = 0;
     let windowStartedAt = performance.now();
     let slowAborted = false;
@@ -217,10 +229,10 @@ export async function downloadVerified(
         options.signal.throwIfAborted();
         if (slowAborted) {
           failure = "slow";
-          return { status: "slow", bytes: 0, bytesPerSecond: 0 };
+          return { status: "slow", bytes: 0, bytesPerSecond: 0, fromStart };
         }
         failure = stalled.signal.aborted ? "no response" : "no connection";
-        return { status: "retry", bytes: 0, bytesPerSecond: 0 };
+        return { status: "retry", bytes: 0, bytesPerSecond: 0, fromStart };
       }
       if (
         completed &&
@@ -231,21 +243,17 @@ export async function downloadVerified(
       ) {
         await response.body?.cancel();
         failure = "invalid range response";
-        return { status: "next", bytes: 0, bytesPerSecond: 0 };
+        return { status: "next", bytes: 0, bytesPerSecond: 0, fromStart };
       }
       // The previous call received every byte; the checksum decides.
       if (completed && response.status === 416) {
         await response.body?.cancel();
-        return { status: "done", bytes: 0, bytesPerSecond: 0 };
+        return { status: "done", bytes: 0, bytesPerSecond: 0, fromStart };
       }
       if (completed && response.status === 200) {
-        // The host ignored the range. Windows append handles cannot truncate,
-        // so start over with a newly created private partial file.
-        await handle.close();
-        await rm(partial, { force: true });
-        handle = await open(partial, "ax", 0o600);
-        hash = createHash(options.algorithm);
-        completed = 0;
+        // The host ignored the range, so all resulting bytes belong to it.
+        await resetPartial();
+        fromStart = true;
       }
       if (!response.ok || !response.body) {
         await response.body?.cancel();
@@ -260,6 +268,7 @@ export async function downloadVerified(
               : "retry",
           bytes: 0,
           bytesPerSecond: 0,
+          fromStart,
         };
       }
       const length = Number(response.headers.get("content-length")) || 0;
@@ -290,14 +299,25 @@ export async function downloadVerified(
                 status: "slow",
                 bytes: received,
                 bytesPerSecond: slowRate,
+                fromStart,
               };
             }
             failure = stalled.signal.aborted ? "stalled" : "interrupted";
-            return { status: "retry", bytes: received, bytesPerSecond: 0 };
+            return {
+              status: "retry",
+              bytes: received,
+              bytesPerSecond: 0,
+              fromStart,
+            };
           }
           const { done, value } = chunk;
           if (done)
-            return { status: "done", bytes: received, bytesPerSecond: 0 };
+            return {
+              status: "done",
+              bytes: received,
+              bytesPerSecond: 0,
+              fromStart,
+            };
           watch();
           received += value.byteLength;
           windowBytes += value.byteLength;
@@ -377,9 +397,23 @@ export async function downloadVerified(
           }
         }
         const outcome = await attempt(url, slowLimit);
+        options.signal.throwIfAborted();
         result = outcome.status;
         served = url;
-        if (outcome.status === "done") break rounds;
+        if (outcome.status === "done") {
+          if (hash.copy().digest("hex") === options.digest) break rounds;
+          failure = "checksum mismatch";
+          await resetPartial();
+          // The untrusted prefix may come from disk or another host. Give
+          // this host a byte-zero attempt before blaming it for the mismatch.
+          if (!outcome.fromStart) {
+            result = "retry";
+            index -= 1;
+            continue;
+          }
+          outcome.status = "next";
+          result = "next";
+        }
         const nextUrl = active[index + 1];
         if (outcome.status === "next") {
           if (nextUrl) {
