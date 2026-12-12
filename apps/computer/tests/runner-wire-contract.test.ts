@@ -506,3 +506,65 @@ it.skipIf(process.platform === "win32")(
   },
   130_000,
 );
+
+it.skipIf(process.platform === "win32")(
+  "sanitizes hostile localmodels library and TTS status payloads to pass Ajv wire validation",
+  async () => {
+    const fixtureRoot = await mkdtemp(
+      path.join(os.tmpdir(), "localmodels-wire-"),
+    );
+    const daemonFile = path.join(fixtureRoot, "daemon.json");
+    try {
+      await promisify(execFile)(
+        "go",
+        [
+          "test",
+          "./internal/localmodels",
+          "-run",
+          "^TestLocalModelsAndTtsWireContractFixtures$",
+          "-count=1",
+        ],
+        {
+          cwd: fileURLToPath(new URL("../local-daemon/", import.meta.url)),
+          env: {
+            ...process.env,
+            LINGER_RUNNER_WIRE_DAEMON_FIXTURE: daemonFile,
+          },
+          timeout: 120_000,
+        },
+      ).catch((error: Error & { stdout?: string; stderr?: string }) => {
+        throw new Error(
+          [error.message, error.stdout, error.stderr]
+            .filter(Boolean)
+            .join("\n"),
+          { cause: error },
+        );
+      });
+      const daemonFrames = JSON.parse(await readFile(daemonFile, "utf8")).map(
+        parseDaemonToAgentEnvelope,
+      ) as ReturnType<typeof parseDaemonToAgentEnvelope>[];
+      expect(daemonFrames).toHaveLength(2);
+      const llmFrame = daemonFrames[0]!;
+      const ttsFrame = daemonFrames[1]!;
+      expect(llmFrame.type).toBe("runner.local_models");
+      expect(ttsFrame.type).toBe("runner.local_tts");
+      if (llmFrame.type === "runner.local_models") {
+        expect(llmFrame.local_models.models).toHaveLength(2);
+        expect(llmFrame.local_models.models[0]?.name).toBe(
+          "blank-fields-model:Q4",
+        );
+        expect(llmFrame.local_models.models[0]?.quant).toBe("unknown");
+      }
+      if (ttsFrame.type === "runner.local_tts") {
+        expect(ttsFrame.local_tts.models).toHaveLength(64);
+        expect(ttsFrame.local_tts.models[0]?.name).toBe("hostile-tts-1");
+        expect(ttsFrame.local_tts.models[0]?.license).toBe("unknown");
+        expect(ttsFrame.local_tts.models[0]?.license_url).toBe("about:blank");
+        expect(ttsFrame.local_tts.models[0]?.sample_rate).toBeUndefined();
+      }
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  },
+  130_000,
+);

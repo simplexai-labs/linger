@@ -433,12 +433,21 @@ Gateway and runs Agents. The daemon exits with the app.
   When the tool reports local models blocked now (`stack.state:
 "blocked-now"`: the model fits the hardware, but other programs hold the
   memory it needs now; a tool before that field marks it by `basis:
-"capacity"` or reason `free-memory-required`, either one), the install
-  would plan again against the memory free then and stop, so the local model
-  shows on hold and is not offered. `gpu-memory-required` names the GPU and
-  its free against needed memory and says to close programs that use the
-  GPU; `free-memory-required` gives the RAM counts (from the reason, or the
-  tool's `stack.memory` when the reason has none). The page still words
+"capacity"` or reason `free-memory-required`, either one), `setup-plan.ts`
+  promotes the best confirmed fitting model (`fits_now: true` or
+  `state: "loaded"`) from `localModels.models` when a memory or plan-selection
+  hold still leaves a fitting library build, while `LocalServer` forwards that
+  verdict directly and clears any prior `modelCheck` and picked model on
+  `inspect()` / `recheck()`. In `setup.html`, Step 2 ignores a stale
+  `pickedModel` that no longer fits after a recheck (unless `modelCheck` is
+  actively reporting for it), gates Step 2 Continue on the selected model, and
+  surfaces a memory reason whenever the selected model does not fit. When no
+  fitting model is available, the local model shows on hold with `#local-recheck`
+  and is not offered. `gpu-memory-required`
+  names the GPU and its free against needed memory and says to close programs
+  that use the GPU; `free-memory-required` names the target model alongside the
+  required and available RAM counts when known (falling back to generic RAM
+  counts when no model name is present). The page still words
   `gpu-ownership-unknown`, which localmodels 0.1.0.dev39 reports.
   `port-check-failed` (no port the stack needs could be confirmed free) is
   retryable: it says to wait and Check again rather than close programs.

@@ -3,6 +3,33 @@
   padding: 0;
 }
 
+/* Unified Meeting reading scale: 20px meeting title, 18px H2, 16px H3
+   (v4.6.2 topic & Next steps headings), and 14px body everywhere. */
+.meeting-document [data-knowledge-presentation] .bn-editor h3 {
+  margin-top: 22px;
+  margin-bottom: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.45;
+}
+
+.meeting-lead-overview .read-only-blocknote-document,
+.meeting-lead-overview .bn-editor,
+.meeting-lead-overview .bn-block-outer,
+.meeting-lead-overview .bn-block-content {
+  background: transparent;
+  color: var(--app-ink);
+  margin: 0;
+  padding: 0;
+}
+
+.meeting-lead-overview .bn-inline-content {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--app-ink);
+}
+
 /* Meeting recording track: a thin line filled in ink up to the playhead,
    with a small thumb that only shows on hover or keyboard focus. */
 .meeting-audio-track {

@@ -202,8 +202,10 @@ func InspectSetup(ctx context.Context, tool Tool, environment map[string]string,
 	return doc, nil
 }
 
-// CheckSetupModel validates modelID and prices whether it fits, using an
-// offline stack plan. An invalid id returns MODEL_UNKNOWN without forking.
+// CheckSetupModel validates modelID and prices whether it fits, preferring
+// `localmodels library status` (matching Prepare) and falling back to offline
+// `stack plan` only when an older kit does not support library status. An
+// invalid id returns MODEL_UNKNOWN without forking.
 func CheckSetupModel(ctx context.Context, tool Tool, environment map[string]string, modelID string, shareGPU bool) (SetupCheckDocument, error) {
 	modelID = strings.TrimSpace(modelID)
 	doc := SetupCheckDocument{Schema: setupCheckSchema, Library: modelID}
@@ -217,6 +219,133 @@ func CheckSetupModel(ctx context.Context, tool Tool, environment map[string]stri
 		doc.Error = &SetupCLIError{Code: CodeToolNotInstalled, Message: "The localmodels tool is not installed."}
 		return doc, errors.New(doc.Error.Message)
 	}
+	status, err := readLibraryStatus(ctx, tool, environment)
+	if ctx.Err() != nil {
+		doc.Code = "CANCELLED"
+		doc.Error = &SetupCLIError{Code: "CANCELLED", Message: "Model check was cancelled."}
+		return doc, ctx.Err()
+	}
+	if err == nil && isLibraryStatusDocument(status) {
+		if checked, decided := checkFromLibraryStatus(modelID, status); decided {
+			return checked, nil
+		}
+	}
+	return checkSetupModelWithStackPlan(ctx, tool, environment, modelID, shareGPU)
+}
+
+func isLibraryStatusDocument(status map[string]any) bool {
+	if status == nil {
+		return false
+	}
+	schema, _ := status["schema"].(string)
+	_, hasModels := status["models"].([]any)
+	return schema == statusSchema && hasModels
+}
+
+func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDocument, bool) {
+	doc := SetupCheckDocument{Schema: setupCheckSchema, Library: modelID, OK: true}
+	row := libraryRow(status, modelID)
+	if row == nil {
+		doc.Fits = false
+		doc.Code = "MODEL_UNKNOWN"
+		return doc, true
+	}
+	host, _ := status["host"].(map[string]any)
+	ramAvailable := nonNegInt(host["ram_available_bytes"])
+	diskFree := nonNegInt(host["disk_free_bytes"])
+	downloadBytes := nonNegInt(row["download_bytes"])
+	memoryBytes := nonNegInt(row["memory_bytes"])
+	minMemoryBytes := nonNegInt(row["minimum_memory_bytes"])
+	state, _ := row["state"].(string)
+	fit, _ := row["fit"].(string)
+	availability, _ := row["availability"].(map[string]any)
+	downloadable, hasDownloadable := availability["downloadable"].(bool)
+	reasonObj, _ := availability["reason"].(map[string]any)
+	reasonCode, _ := reasonObj["code"].(string)
+	reasonCode = strings.TrimSpace(reasonCode)
+	if !validSetupErrorCode(reasonCode) {
+		reasonCode = ""
+	}
+	reasonNeed := nonNegInt(reasonObj["need_bytes"])
+	fitsNow, hasFitsNow := row["fits_now"].(bool)
+
+	doc.RamAvailableBytes = ramAvailable
+	doc.DownloadBytes = downloadBytes
+	doc.DiskFreeBytes = diskFree
+	if state == "loaded" || state == "idle" {
+		zero := int64(0)
+		doc.DiskBytes = &zero
+	} else {
+		doc.DiskBytes = downloadBytes
+	}
+	if memoryBytes != nil {
+		doc.MemoryBytes = memoryBytes
+	} else {
+		doc.MemoryBytes = minMemoryBytes
+	}
+
+	if state == "loaded" {
+		doc.Fits = true
+		return doc, true
+	}
+	if hasDownloadable && !downloadable && state != "idle" {
+		doc.Fits = false
+		if reasonCode != "" {
+			doc.Code = reasonCode
+		} else {
+			doc.Code = "PLAN_FAILED"
+		}
+		if doc.Code == "MEMORY_INSUFFICIENT" && reasonNeed != nil {
+			doc.MemoryBytes = reasonNeed
+		} else if doc.Code == "DISK_INSUFFICIENT" && reasonNeed != nil {
+			doc.DiskBytes = reasonNeed
+		}
+		return doc, true
+	}
+	if fit == "none" {
+		doc.Fits = false
+		if reasonCode != "" {
+			doc.Code = reasonCode
+		} else {
+			doc.Code = "MEMORY_INSUFFICIENT"
+		}
+		if reasonNeed != nil {
+			doc.MemoryBytes = reasonNeed
+		} else if minMemoryBytes != nil {
+			doc.MemoryBytes = minMemoryBytes
+		}
+		return doc, true
+	}
+	if !hasFitsNow {
+		// Pre-fits_now kits do not report live free-memory admission in library
+		// status; fall back to offline stack plan to price memory and disk.
+		return doc, false
+	}
+	if !fitsNow {
+		doc.Fits = false
+		if reasonCode != "" {
+			doc.Code = reasonCode
+		} else {
+			doc.Code = "MEMORY_INSUFFICIENT"
+		}
+		if reasonNeed != nil {
+			doc.MemoryBytes = reasonNeed
+		} else if minMemoryBytes != nil {
+			doc.MemoryBytes = minMemoryBytes
+		}
+		return doc, true
+	}
+	if state != "idle" && downloadBytes != nil && diskFree != nil && *downloadBytes > *diskFree {
+		doc.Fits = false
+		doc.Code = "DISK_INSUFFICIENT"
+		return doc, true
+	}
+	doc.Fits = true
+	return doc, true
+}
+
+func checkSetupModelWithStackPlan(ctx context.Context, tool Tool, environment map[string]string, modelID string, shareGPU bool) (SetupCheckDocument, error) {
+	doc := SetupCheckDocument{Schema: setupCheckSchema, Library: modelID}
 	id, quant := splitModelID(modelID)
 	dir, err := os.MkdirTemp("", "linger-model-check-")
 	if err != nil {

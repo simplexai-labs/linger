@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -51,6 +53,17 @@ const (
 
 	// maxTtsStreamBytes caps total streamed PCM (~5.5 minutes at 48 kHz mono).
 	maxTtsStreamBytes = 32 << 20
+
+	// Contract bounds matching LocalTtsSnapshot / LocalTtsModel in local-tts.yaml.
+	maxLocalTtsSnapshotModels = 64
+	maxLocalTtsLanguages      = 256
+	maxLocalTtsLanguageLength = 32
+	maxLocalTtsLanguageCount  = 1000
+	maxLocalTtsVoiceCount     = 10000
+	maxLocalTtsVoices         = 256
+	minLocalTtsSampleRate     = 8000
+	maxLocalTtsSampleRate     = 192000
+	maxLocalTtsDownloadConns  = 64
 )
 
 // TtsAction names, as the Runner Gateway sends them.
@@ -2546,6 +2559,44 @@ func (t *TtsLibrary) runToolWith(ctx context.Context, tool *Tool, args []string)
 	return string(outBytes), string(errBytes), nil
 }
 
+type ttsStatusModel struct {
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Engine            string            `json:"engine"`
+	Languages         []json.RawMessage `json:"languages"`
+	LanguageCount     int64             `json:"language_count"`
+	License           string            `json:"license"`
+	LicenseURL        string            `json:"license_url"`
+	CommercialNotice  *string           `json:"commercial_notice"`
+	OptInOnly         *bool             `json:"opt_in_only"`
+	DiskSizeBytes     uint64            `json:"disk_size_bytes"`
+	VRAMEstimateBytes uint64            `json:"vram_estimate_bytes"`
+	RAMEstimateBytes  uint64            `json:"ram_estimate_bytes"`
+	GPUSupported      bool              `json:"gpu_supported"`
+	Streaming         *bool             `json:"streaming"`
+	SupportsStreaming *bool             `json:"supports_streaming"`
+	SampleRate        *int64            `json:"sample_rate"`
+	SupportsClone     *bool             `json:"supports_clone"`
+	DefaultVoice      *string           `json:"default_voice"`
+	VoiceCount        *int64            `json:"voice_count"`
+	Voices            []json.RawMessage `json:"voices"`
+	State             string            `json:"state"`
+	CompatState       json.RawMessage   `json:"compat_state"`
+	Active            bool              `json:"active"`
+	Download          *struct {
+		Step           string `json:"step"`
+		DoneBytes      uint64 `json:"done_bytes"`
+		TotalBytes     uint64 `json:"total_bytes"`
+		BytesPerSecond uint64 `json:"bytes_per_second"`
+		Source         string `json:"source"`
+		Connections    *int64 `json:"connections"`
+	} `json:"download"`
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 type ttsStatusDoc struct {
 	Schema      string `json:"schema"`
 	ToolVersion string `json:"tool_version"`
@@ -2560,42 +2611,7 @@ type ttsStatusDoc struct {
 		Language          string   `json:"language"`
 	} `json:"config"`
 	Runtime *sidecarRuntimePayload `json:"runtime"`
-	Models  []struct {
-		ID                string        `json:"id"`
-		Name              string        `json:"name"`
-		Engine            string        `json:"engine"`
-		Languages         []string      `json:"languages"`
-		LanguageCount     uint64        `json:"language_count"`
-		License           string        `json:"license"`
-		LicenseURL        string        `json:"license_url"`
-		CommercialNotice  *string       `json:"commercial_notice"`
-		OptInOnly         *bool         `json:"opt_in_only"`
-		DiskSizeBytes     uint64        `json:"disk_size_bytes"`
-		VRAMEstimateBytes uint64        `json:"vram_estimate_bytes"`
-		RAMEstimateBytes  uint64        `json:"ram_estimate_bytes"`
-		GPUSupported      bool          `json:"gpu_supported"`
-		Streaming         *bool         `json:"streaming"`
-		SupportsStreaming *bool         `json:"supports_streaming"`
-		SampleRate        *uint64       `json:"sample_rate"`
-		SupportsClone     *bool         `json:"supports_clone"`
-		DefaultVoice      *string       `json:"default_voice"`
-		VoiceCount        *uint64       `json:"voice_count"`
-		Voices            []ttsVoiceDoc `json:"voices"`
-		State             string        `json:"state"`
-		Active            bool          `json:"active"`
-		Download          *struct {
-			Step           string  `json:"step"`
-			DoneBytes      uint64  `json:"done_bytes"`
-			TotalBytes     uint64  `json:"total_bytes"`
-			BytesPerSecond uint64  `json:"bytes_per_second"`
-			Source         string  `json:"source"`
-			Connections    *uint64 `json:"connections"`
-		} `json:"download"`
-		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	} `json:"models"`
+	Models  []json.RawMessage      `json:"models"`
 }
 
 type ttsVoiceDoc struct {
@@ -2607,25 +2623,45 @@ type ttsVoiceDoc struct {
 }
 
 type ttsVoicesDoc struct {
-	Schema string        `json:"schema"`
-	OK     bool          `json:"ok"`
-	Model  string        `json:"model"`
-	Voices []ttsVoiceDoc `json:"voices"`
+	Schema string            `json:"schema"`
+	OK     bool              `json:"ok"`
+	Model  string            `json:"model"`
+	Voices []json.RawMessage `json:"voices"`
 }
 
-func mapTtsVoices(raw []ttsVoiceDoc) []wire.LocalTtsVoice {
+func sanitizeTtsLanguages(raw []json.RawMessage) []string {
+	langs := make([]string, 0, min(len(raw), maxLocalTtsLanguages))
+	for _, entry := range raw {
+		if len(langs) >= maxLocalTtsLanguages {
+			break
+		}
+		trimmed := rawString(entry)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > maxLocalTtsLanguageLength {
+			continue
+		}
+		langs = append(langs, trimmed)
+	}
+	return langs
+}
+
+func mapTtsVoices(raw []json.RawMessage) []wire.LocalTtsVoice {
 	if len(raw) == 0 {
 		return nil
 	}
-	voices := make([]wire.LocalTtsVoice, 0, min(len(raw), 256))
-	for _, v := range raw {
-		if len(voices) >= 256 {
+	voices := make([]wire.LocalTtsVoice, 0, min(len(raw), maxLocalTtsVoices))
+	for _, entry := range raw {
+		if len(voices) >= maxLocalTtsVoices {
 			break
+		}
+		var v ttsVoiceDoc
+		if err := json.Unmarshal(entry, &v); err != nil {
+			slog.Warn("local_tts.voice_skipped", "id", extractRawID(entry), "reason", err.Error())
+			continue
 		}
 		if !ValidTtsVoiceID(v.ID) {
 			continue
 		}
-		name := clip(strings.TrimSpace(v.Name), 128)
+		name := clip(strings.TrimSpace(v.Name), 200)
 		if name == "" {
 			name = v.ID
 		}
@@ -2635,7 +2671,7 @@ func mapTtsVoices(raw []ttsVoiceDoc) []wire.LocalTtsVoice {
 			IsClone: v.IsClone,
 		}
 		if v.Language != nil {
-			wv.Language = clip(strings.TrimSpace(*v.Language), 32)
+			wv.Language = clip(strings.TrimSpace(*v.Language), maxLocalTtsLanguageLength)
 		}
 		if v.Gender != nil {
 			wv.Gender = clip(strings.TrimSpace(*v.Gender), 32)
@@ -2744,7 +2780,7 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 		Available:   true,
 		ObservedAt:  observedAt,
 		ToolVersion: clip(strings.TrimSpace(doc.ToolVersion), 64),
-		Models:      make([]wire.LocalTtsModel, 0, len(doc.Models)),
+		Models:      make([]wire.LocalTtsModel, 0, min(len(doc.Models), maxLocalTtsSnapshotModels)),
 	}
 	if doc.Config != nil {
 		lang := strings.TrimSpace(doc.Config.Language)
@@ -2756,7 +2792,8 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 			keep = 600
 		}
 		speed := 1.0
-		if doc.Config.Speed != nil && *doc.Config.Speed >= 0.5 && *doc.Config.Speed <= 2.0 {
+		if doc.Config.Speed != nil && !math.IsNaN(*doc.Config.Speed) && !math.IsInf(*doc.Config.Speed, 0) &&
+			*doc.Config.Speed >= 0.5 && *doc.Config.Speed <= 2.0 {
 			speed = *doc.Config.Speed
 		}
 		respFormat := "wav"
@@ -2784,15 +2821,49 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 		baseURL = rtBaseURL
 		keyFile = rtKeyFile
 	}
-	for _, m := range doc.Models {
-		engine := clip(strings.TrimSpace(m.Engine), 64)
-		if !ValidModelID(m.ID) || engine == "" || !slices.Contains(speechModelStates, m.State) {
-			slog.Warn("local_tts.model_skipped", "id", m.ID, "engine", m.Engine, "state", m.State)
+	seenModels := make(map[string]struct{}, min(len(doc.Models), maxLocalTtsSnapshotModels))
+	for _, rawModel := range doc.Models {
+		if len(snap.Models) >= maxLocalTtsSnapshotModels {
+			slog.Warn("local_tts.model_skipped", "id", extractRawID(rawModel), "reason", "model count exceeds contract limit")
+			break
+		}
+		var m ttsStatusModel
+		if err := json.Unmarshal(rawModel, &m); err != nil {
+			slog.Warn("local_tts.model_skipped", "id", extractRawID(rawModel), "reason", err.Error())
 			continue
 		}
-		langs := m.Languages
-		if langs == nil {
-			langs = []string{}
+		engine := sanitizeSafeASCIIEngine(m.Engine)
+		state := strings.TrimSpace(m.State)
+		if !slices.Contains(speechModelStates, state) {
+			if compat := rawString(m.CompatState); slices.Contains(speechModelStates, compat) {
+				state = compat
+			}
+		}
+		if !ValidModelID(m.ID) || engine == "" || !slices.Contains(speechModelStates, state) {
+			slog.Warn("local_tts.model_skipped", "id", clip(strings.TrimSpace(m.ID), 160), "engine", clip(strings.TrimSpace(m.Engine), 64), "state", clip(strings.TrimSpace(m.State), 64))
+			continue
+		}
+		if _, dup := seenModels[m.ID]; dup {
+			slog.Warn("local_tts.model_skipped", "id", m.ID, "reason", "duplicate model id")
+			continue
+		}
+		seenModels[m.ID] = struct{}{}
+		name := clip(strings.TrimSpace(m.Name), 200)
+		if name == "" {
+			name = m.ID
+		}
+		license := clip(strings.TrimSpace(m.License), 128)
+		if license == "" {
+			license = "unknown"
+		}
+		licenseURL := clip(strings.TrimSpace(m.LicenseURL), 2048)
+		if licenseURL == "" {
+			licenseURL = "about:blank"
+		}
+		langs := sanitizeTtsLanguages(m.Languages)
+		var languageCount uint64
+		if m.LanguageCount > 0 {
+			languageCount = min(uint64(m.LanguageCount), maxLocalTtsLanguageCount)
 		}
 		streaming := m.Streaming
 		if streaming == nil {
@@ -2800,23 +2871,29 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 		}
 		wm := wire.LocalTtsModel{
 			ID:                m.ID,
-			Name:              clip(strings.TrimSpace(m.Name), 200),
+			Name:              name,
 			Engine:            engine,
 			Languages:         langs,
-			LanguageCount:     m.LanguageCount,
-			License:           clip(strings.TrimSpace(m.License), 128),
-			LicenseURL:        clip(strings.TrimSpace(m.LicenseURL), 2048),
+			LanguageCount:     languageCount,
+			License:           license,
+			LicenseURL:        licenseURL,
 			OptInOnly:         m.OptInOnly,
-			DiskSizeBytes:     m.DiskSizeBytes,
-			VramEstimateBytes: m.VRAMEstimateBytes,
-			RamEstimateBytes:  m.RAMEstimateBytes,
+			DiskSizeBytes:     min(m.DiskSizeBytes, maxWireInteger),
+			VramEstimateBytes: min(m.VRAMEstimateBytes, maxWireInteger),
+			RamEstimateBytes:  min(m.RAMEstimateBytes, maxWireInteger),
 			GpuSupported:      m.GPUSupported,
 			Streaming:         streaming,
-			SampleRate:        m.SampleRate,
 			SupportsClone:     m.SupportsClone,
-			VoiceCount:        m.VoiceCount,
-			State:             m.State,
+			State:             state,
 			Active:            m.Active,
+		}
+		if m.SampleRate != nil && *m.SampleRate >= minLocalTtsSampleRate && *m.SampleRate <= maxLocalTtsSampleRate {
+			sr := uint64(*m.SampleRate)
+			wm.SampleRate = &sr
+		}
+		if m.VoiceCount != nil && *m.VoiceCount >= 0 {
+			vc := min(uint64(*m.VoiceCount), maxLocalTtsVoiceCount)
+			wm.VoiceCount = &vc
 		}
 		if m.CommercialNotice != nil {
 			wm.CommercialNotice = clip(strings.TrimSpace(*m.CommercialNotice), 1000)
@@ -2832,22 +2909,37 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 			if step != "download" && step != "verify" {
 				step = "download"
 			}
+			var connections *uint64
+			if m.Download.Connections != nil && *m.Download.Connections >= 0 {
+				c := min(uint64(*m.Download.Connections), maxLocalTtsDownloadConns)
+				connections = &c
+			}
 			wm.Download = &wire.LocalSpeechDownloadProgress{
 				Step:           step,
-				DoneBytes:      m.Download.DoneBytes,
-				TotalBytes:     m.Download.TotalBytes,
-				BytesPerSecond: m.Download.BytesPerSecond,
+				DoneBytes:      min(m.Download.DoneBytes, maxWireInteger),
+				TotalBytes:     min(m.Download.TotalBytes, maxWireInteger),
+				BytesPerSecond: min(m.Download.BytesPerSecond, maxWireInteger),
 				Source:         clip(strings.TrimSpace(m.Download.Source), 200),
-				Connections:    m.Download.Connections,
+				Connections:    connections,
 			}
 		}
 		if m.Error != nil {
-			wm.Error = &wire.LocalSpeechError{
-				Code:    clip(strings.TrimSpace(m.Error.Code), 128),
-				Message: clip(strings.TrimSpace(m.Error.Message), 4000),
+			code := clip(strings.TrimSpace(m.Error.Code), 128)
+			msg := clip(strings.TrimSpace(m.Error.Message), 4000)
+			if code == "" && msg != "" {
+				code = "UNKNOWN_ERROR"
+			}
+			if code != "" {
+				wm.Error = &wire.LocalSpeechError{
+					Code:    code,
+					Message: msg,
+				}
 			}
 		}
 		snap.Models = append(snap.Models, wm)
+	}
+	if len(doc.Models) > 0 && len(snap.Models) == 0 {
+		return wire.LocalTtsSnapshot{}, "", "", fmt.Errorf("tts status dropped all %d model rows during mapping", len(doc.Models))
 	}
 	if doc.Runtime != nil {
 		attachTtsRuntimeErrorDetail(&snap, doc.Runtime.Error)

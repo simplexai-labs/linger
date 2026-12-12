@@ -1,19 +1,24 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -1266,4 +1271,555 @@ func TestTtsDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
 		}
 		highWater = dl.DoneBytes
 	}
+}
+
+func TestMapTtsStatusForwardCompatRowIsolationAndContractBounds(t *testing.T) {
+	manyLanguages := make([]any, 0, 270)
+	manyLanguages = append(manyLanguages, "", "   ", strings.Repeat("x", 33), 42, "  en  ")
+	for i := range 265 {
+		manyLanguages = append(manyLanguages, fmt.Sprintf("lang-%03d", i))
+	}
+
+	manyVoices := make([]any, 0, 265)
+	manyVoices = append(manyVoices,
+		map[string]any{"id": "bad/voice", "name": "Invalid"},
+		map[string]any{"id": "drift-voice", "is_clone": "not-a-bool"},
+		map[string]any{"id": "blank-name-voice", "name": "   ", "language": strings.Repeat("l", 40), "gender": strings.Repeat("g", 40)},
+	)
+	for i := range 260 {
+		manyVoices = append(manyVoices, map[string]any{
+			"id":   fmt.Sprintf("voice-%03d", i),
+			"name": fmt.Sprintf("Voice %03d", i),
+		})
+	}
+
+	rawDoc, err := json.Marshal(map[string]any{
+		"schema":       ttsStatusSchema,
+		"tool_version": "0.2.1",
+		"observed_at":  "2026-12-12T00:00:00Z",
+		"config": map[string]any{
+			"model_id":            "kokoro-future",
+			"voice":               "voice-000",
+			"speed":               5.0,
+			"response_format":     "mp3",
+			"use_gpu":             true,
+			"keep_loaded_seconds": 999999,
+			"language":            "not a valid language tag!",
+		},
+		"runtime": map[string]any{
+			"running":             true,
+			"state":               "prewarming_v2",
+			"compat_state":        "loading",
+			"active_model":        "kokoro-future",
+			"engine":              "mlx-tts",
+			"requested_device":    "npu",
+			"vram_used_bytes":     uint64(1) << 60,
+			"ram_used_bytes":      uint64(1) << 60,
+			"keep_loaded_seconds": -5,
+			"active_sessions":     uint64(1) << 60,
+		},
+		"models": []any{
+			// Row 1: compat_state fallback + empty required strings + out-of-bounds sample_rate/languages/counts/voices/download/error.
+			map[string]any{
+				"id":                  "kokoro-future",
+				"name":                "   ",
+				"engine":              "mlx-tts",
+				"languages":           manyLanguages,
+				"language_count":      5000,
+				"license":             "   ",
+				"license_url":         "",
+				"disk_size_bytes":     uint64(1) << 60,
+				"vram_estimate_bytes": uint64(1) << 60,
+				"ram_estimate_bytes":  uint64(1) << 60,
+				"gpu_supported":       true,
+				"sample_rate":         0,
+				"voice_count":         99999,
+				"voices":              manyVoices,
+				"state":               "upgrading_v2",
+				"compat_state":        "loading",
+				"active":              true,
+				"download": map[string]any{
+					"step":             "future_step",
+					"done_bytes":       uint64(1) << 60,
+					"total_bytes":      uint64(1) << 60,
+					"bytes_per_second": uint64(1) << 60,
+					"source":           strings.Repeat("s", 250),
+					"connections":      128,
+				},
+				"error": map[string]any{
+					"code":    "   ",
+					"message": "transient upstream error",
+				},
+			},
+			// Row 2: oversized strings + valid boundary sample_rate (8000) + negative voice_count/language_count/connections + empty error.
+			map[string]any{
+				"id":                  "boundary-low-sr",
+				"name":                strings.Repeat("N", 250),
+				"engine":              "sherpa-onnx",
+				"languages":           []any{"zh", "", strings.Repeat("z", 33)},
+				"language_count":      -5,
+				"license":             strings.Repeat("L", 160),
+				"license_url":         "https://example.com/" + strings.Repeat("u", 2100),
+				"disk_size_bytes":     100,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  100,
+				"gpu_supported":       false,
+				"sample_rate":         8000,
+				"voice_count":         -1,
+				"state":               "idle",
+				"active":              false,
+				"download": map[string]any{
+					"step":             "verify",
+					"done_bytes":       10,
+					"total_bytes":      100,
+					"bytes_per_second": 5,
+					"connections":      -3,
+				},
+				"error": map[string]any{
+					"code":    "",
+					"message": "   ",
+				},
+			},
+			// Row 3: high boundary sample_rate (192000) preserved; sample_rate > 192000 tested separately below.
+			map[string]any{
+				"id":                  "boundary-high-sr",
+				"name":                "High SR",
+				"engine":              "speech.cpp",
+				"languages":           []any{"en"},
+				"language_count":      1,
+				"license":             "MIT",
+				"license_url":         "https://example.com/mit",
+				"disk_size_bytes":     100,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  100,
+				"gpu_supported":       true,
+				"sample_rate":         192000,
+				"state":               "absent",
+				"active":              false,
+			},
+			// Row 4: sample_rate above 192000 and negative sample_rate sanitized to nil.
+			map[string]any{
+				"id":                  "oversized-sr",
+				"name":                "Over SR",
+				"engine":              "speech.cpp",
+				"languages":           []any{"en"},
+				"language_count":      1,
+				"license":             "MIT",
+				"license_url":         "https://example.com/mit",
+				"disk_size_bytes":     100,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  100,
+				"gpu_supported":       false,
+				"sample_rate":         384000,
+				"state":               "idle",
+				"active":              false,
+			},
+			// Malformed row (type drift) — isolated without aborting snapshot.
+			map[string]any{
+				"id":              "type-drift-row",
+				"disk_size_bytes": "not-an-int",
+			},
+			// Bad control-character engine — skipped.
+			map[string]any{
+				"id":     "bad-engine-row",
+				"engine": "bad\nengine",
+				"state":  "idle",
+			},
+			// Unknown state without compat_state — skipped.
+			map[string]any{
+				"id":     "unknown-state-row",
+				"engine": "sherpa-onnx",
+				"state":  "future_unknown_state",
+			},
+			// Invalid model ID — skipped.
+			map[string]any{
+				"id":     "../escape-tts",
+				"engine": "sherpa-onnx",
+				"state":  "idle",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prevLogger)
+
+	snap, _, _, err := mapTtsStatus(string(rawDoc), time.Now())
+	if err != nil {
+		t.Fatalf("mapTtsStatus aborted snapshot on malformed/future row: %v", err)
+	}
+	if snap.Config == nil || snap.Config.Speed != 1.0 || snap.Config.ResponseFormat != "wav" ||
+		snap.Config.KeepLoadedSeconds != 600 || snap.Config.Language != "auto" {
+		t.Fatalf("sanitized config = %+v", snap.Config)
+	}
+	if snap.Runtime == nil || snap.Runtime.State != "loading" || snap.Runtime.Engine != "mlx-tts" ||
+		snap.Runtime.RequestedDevice != "cpu" || snap.Runtime.VramUsedBytes != maxWireInteger ||
+		snap.Runtime.RamUsedBytes != maxWireInteger || snap.Runtime.ActiveSessions != maxWireInteger {
+		t.Fatalf("sanitized runtime = %+v", snap.Runtime)
+	}
+	if len(snap.Models) != 4 {
+		t.Fatalf("surviving TTS models = %d, want 4: %+v", len(snap.Models), snap.Models)
+	}
+
+	m0 := snap.Models[0]
+	if m0.ID != "kokoro-future" || m0.Name != "kokoro-future" || m0.Engine != "mlx-tts" || m0.State != "loading" {
+		t.Fatalf("model 0 identity/state = %+v", m0)
+	}
+	if m0.License != "unknown" || m0.LicenseURL != "about:blank" {
+		t.Fatalf("model 0 license fallbacks = (%q, %q)", m0.License, m0.LicenseURL)
+	}
+	if len(m0.Languages) != maxLocalTtsLanguages || m0.Languages[0] != "en" || m0.LanguageCount != maxLocalTtsLanguageCount {
+		t.Fatalf("model 0 languages len=%d first=%q count=%d", len(m0.Languages), m0.Languages[0], m0.LanguageCount)
+	}
+	for _, lang := range m0.Languages {
+		if lang == "" || utf8.RuneCountInString(lang) > maxLocalTtsLanguageLength {
+			t.Fatalf("invalid language slipped into model 0: %q", lang)
+		}
+	}
+	if m0.SampleRate != nil {
+		t.Fatalf("sample_rate=0 should be omitted, got %d", *m0.SampleRate)
+	}
+	if m0.VoiceCount == nil || *m0.VoiceCount != maxLocalTtsVoiceCount {
+		t.Fatalf("voice_count should clamp to %d, got %+v", maxLocalTtsVoiceCount, m0.VoiceCount)
+	}
+	if len(m0.Voices) != maxLocalTtsVoices || m0.Voices[0].ID != "blank-name-voice" ||
+		m0.Voices[0].Name != "blank-name-voice" || utf8.RuneCountInString(m0.Voices[0].Language) != 32 ||
+		utf8.RuneCountInString(m0.Voices[0].Gender) != 32 {
+		t.Fatalf("model 0 sanitized voices len=%d first=%+v", len(m0.Voices), m0.Voices[0])
+	}
+	if m0.DiskSizeBytes != maxWireInteger || m0.VramEstimateBytes != maxWireInteger || m0.RamEstimateBytes != maxWireInteger {
+		t.Fatalf("model 0 bytes not clamped to maxWireInteger: %+v", m0)
+	}
+	if m0.Download == nil || m0.Download.Step != "download" || m0.Download.Connections == nil || *m0.Download.Connections != maxLocalTtsDownloadConns ||
+		utf8.RuneCountInString(m0.Download.Source) != 200 || m0.Download.DoneBytes != maxWireInteger {
+		t.Fatalf("model 0 download not sanitized: %+v", m0.Download)
+	}
+	if m0.Error == nil || m0.Error.Code != "UNKNOWN_ERROR" || m0.Error.Message != "transient upstream error" {
+		t.Fatalf("model 0 error = %+v", m0.Error)
+	}
+
+	m1 := snap.Models[1]
+	if utf8.RuneCountInString(m1.Name) != 200 || utf8.RuneCountInString(m1.License) != 128 ||
+		utf8.RuneCountInString(m1.LicenseURL) != 2048 || !slices.Equal(m1.Languages, []string{"zh"}) ||
+		m1.LanguageCount != 0 || m1.SampleRate == nil || *m1.SampleRate != 8000 || m1.VoiceCount != nil ||
+		m1.Download == nil || m1.Download.Connections != nil || m1.Error != nil {
+		t.Fatalf("model 1 bounds = %+v", m1)
+	}
+
+	m2 := snap.Models[2]
+	if m2.SampleRate == nil || *m2.SampleRate != 192000 {
+		t.Fatalf("model 2 sample_rate = %+v, want 192000", m2.SampleRate)
+	}
+	m3 := snap.Models[3]
+	if m3.SampleRate != nil {
+		t.Fatalf("model 3 sample_rate=384000 should be omitted, got %d", *m3.SampleRate)
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "local_tts.model_skipped") || !strings.Contains(logs, "type-drift-row") {
+		t.Fatalf("expected structured skip warnings in logs, got %s", logs)
+	}
+}
+
+func TestMapTtsStatusDeduplicatesAndCapsAt64Models(t *testing.T) {
+	models := make([]map[string]any, 0, 72)
+	models = append(models, map[string]any{
+		"id": "dup-tts", "name": "First TTS", "engine": "sherpa-onnx",
+		"languages": []string{"en"}, "language_count": 1,
+		"license": "MIT", "license_url": "https://example.com/mit",
+		"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+		"gpu_supported": false, "state": "idle", "active": false,
+	})
+	models = append(models, map[string]any{
+		"id": "dup-tts", "name": "Duplicate TTS", "engine": "sherpa-onnx",
+		"languages": []string{"en"}, "language_count": 1,
+		"license": "MIT", "license_url": "https://example.com/mit",
+		"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+		"gpu_supported": false, "state": "loaded", "active": true,
+	})
+	for i := range 70 {
+		models = append(models, map[string]any{
+			"id": fmt.Sprintf("tts-model-%02d", i), "name": "Model", "engine": "sherpa-onnx",
+			"languages": []string{"en"}, "language_count": 1,
+			"license": "MIT", "license_url": "https://example.com/mit",
+			"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+			"gpu_supported": false, "state": "idle", "active": false,
+		})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema":       ttsStatusSchema,
+		"observed_at":  "2026-12-12T00:00:00Z",
+		"tool_version": "0.2.1",
+		"models":       models,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _, _, err := mapTtsStatus(string(raw), time.Now())
+	if err != nil {
+		t.Fatalf("mapTtsStatus failed: %v", err)
+	}
+	if len(snap.Models) != maxLocalTtsSnapshotModels {
+		t.Fatalf("len(snap.Models) = %d, want %d", len(snap.Models), maxLocalTtsSnapshotModels)
+	}
+	if snap.Models[0].ID != "dup-tts" || snap.Models[0].Name != "First TTS" {
+		t.Fatalf("first row should keep first non-duplicate entry, got %+v", snap.Models[0])
+	}
+	if snap.Models[1].ID != "tts-model-00" {
+		t.Fatalf("second row should skip duplicate id, got %+v", snap.Models[1])
+	}
+}
+
+// TestLocalModelsAndTtsWireContractFixtures builds hostile/future-schema
+// library and TTS status payloads through the real production mappers and,
+// when LINGER_RUNNER_WIRE_DAEMON_FIXTURE is set, writes wire envelopes for
+// TypeScript Ajv validation in apps/computer/tests/runner-wire-contract.test.ts.
+func TestLocalModelsAndTtsWireContractFixtures(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	libPayload, err := json.Marshal(map[string]any{
+		"schema":       statusSchema,
+		"tool_version": "0.2.1",
+		"observed_at":  now.Format(time.RFC3339Nano),
+		"host": map[string]any{
+			"platform":        "linux",
+			"arch":            "amd64",
+			"os_label":        "Ubuntu 24.04",
+			"engine_label":    "llama.cpp",
+			"ram_total_bytes": 68719476736,
+			"disk_free_bytes": 100000000000,
+			"gpus":            []any{},
+		},
+		"pools": []any{
+			map[string]any{"id": "system", "total_bytes": 34359738368, "used_bytes": 0, "holders": []any{}},
+			map[string]any{"id": "npu:0", "total_bytes": 8589934592, "used_bytes": 0, "holders": []any{}},
+		},
+		"models": []any{
+			map[string]any{
+				"id":             "blank-fields-model:Q4",
+				"name":           "   ",
+				"description":    strings.Repeat("d", 2500),
+				"quant":          "",
+				"context_tokens": 32768,
+				"vision":         false,
+				"download_bytes": 1000,
+				"memory_bytes":   2000,
+				"fit":            "system",
+				"pool":           "system",
+				"recommended":    false,
+				"availability":   map[string]any{"downloadable": true},
+				"state":          "upgrading_v2",
+				"compat_state":   "idle",
+				"engine":         "future-engine",
+			},
+			map[string]any{
+				"id":             "oversized-name-quant:Q8",
+				"name":           strings.Repeat("M", 260),
+				"description":    "Oversized fields clipped to wire bounds",
+				"quant":          strings.Repeat("Q", 90),
+				"context_tokens": 32768,
+				"vision":         true,
+				"download_bytes": 1000,
+				"memory_bytes":   2000,
+				"fit":            "system",
+				"pool":           "system",
+				"recommended":    true,
+				"availability":   map[string]any{"downloadable": true},
+				"state":          "absent",
+			},
+			map[string]any{
+				"id":             "malformed-llm-row",
+				"download_bytes": "not-a-uint64",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	libSnap, _, err := mapStatusWithSpecs(libPayload, now)
+	if err != nil {
+		t.Fatalf("mapStatusWithSpecs: %v", err)
+	}
+	if len(libSnap.Models) != 2 {
+		t.Fatalf("mapped LLM models = %d, want 2", len(libSnap.Models))
+	}
+
+	ttsModels := make([]any, 0, 70)
+	ttsModels = append(ttsModels,
+		map[string]any{
+			"id":                  "hostile-tts-1",
+			"name":                "",
+			"engine":              "mlx-tts",
+			"languages":           []any{"", "  en  ", strings.Repeat("x", 33), "zh"},
+			"language_count":      9999,
+			"license":             "   ",
+			"license_url":         "",
+			"disk_size_bytes":     uint64(1) << 60,
+			"vram_estimate_bytes": 0,
+			"ram_estimate_bytes":  1024,
+			"gpu_supported":       true,
+			"sample_rate":         0,
+			"voice_count":         50000,
+			"voices": []any{
+				map[string]any{"id": "v1", "name": "", "language": strings.Repeat("a", 40), "gender": strings.Repeat("b", 40)},
+				map[string]any{"id": "bad-voice", "is_clone": "nope"},
+			},
+			"state":        "prewarming",
+			"compat_state": "loading",
+			"active":       true,
+			"download": map[string]any{
+				"step":             "weird",
+				"done_bytes":       100,
+				"total_bytes":      200,
+				"bytes_per_second": 50,
+				"connections":      99,
+			},
+			"error": map[string]any{"code": "", "message": "failed"},
+		},
+		map[string]any{
+			"id":              "malformed-tts-row",
+			"disk_size_bytes": "bad-number",
+		},
+	)
+	for i := range 66 {
+		ttsModels = append(ttsModels, map[string]any{
+			"id":                  fmt.Sprintf("tts-extra-%02d", i),
+			"name":                fmt.Sprintf("TTS %02d", i),
+			"engine":              "sherpa-onnx",
+			"languages":           []string{"en"},
+			"language_count":      1,
+			"license":             "Apache-2.0",
+			"license_url":         "https://www.apache.org/licenses/LICENSE-2.0",
+			"disk_size_bytes":     100,
+			"vram_estimate_bytes": 0,
+			"ram_estimate_bytes":  100,
+			"gpu_supported":       false,
+			"sample_rate":         24000,
+			"state":               "idle",
+			"active":              false,
+		})
+	}
+	ttsPayload, err := json.Marshal(map[string]any{
+		"schema":       ttsStatusSchema,
+		"tool_version": "0.2.1",
+		"observed_at":  now.Format(time.RFC3339Nano),
+		"config": map[string]any{
+			"model_id":            "hostile-tts-1",
+			"voice":               "v1",
+			"speed":               9.5,
+			"response_format":     "flac",
+			"use_gpu":             false,
+			"keep_loaded_seconds": 999999,
+			"language":            "invalid lang",
+		},
+		"runtime": map[string]any{
+			"running":             true,
+			"state":               "warming",
+			"compat_state":        "loading",
+			"active_model":        "hostile-tts-1",
+			"engine":              "bad\x00engine",
+			"requested_device":    "npu",
+			"vram_used_bytes":     uint64(1) << 60,
+			"ram_used_bytes":      1024,
+			"keep_loaded_seconds": 600,
+			"active_sessions":     0,
+		},
+		"models": ttsModels,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttsSnap, _, _, err := mapTtsStatus(string(ttsPayload), now)
+	if err != nil {
+		t.Fatalf("mapTtsStatus: %v", err)
+	}
+	if len(ttsSnap.Models) != maxLocalTtsSnapshotModels {
+		t.Fatalf("mapped TTS models = %d, want %d", len(ttsSnap.Models), maxLocalTtsSnapshotModels)
+	}
+
+	envelopes := []any{
+		wire.RunnerLocalModels{
+			Type:            wire.TypeRunnerLocalModels,
+			ProtocolVersion: "2",
+			RunnerID:        "computer-1",
+			SentAt:          now.Format(time.RFC3339Nano),
+			Revision:        1,
+			LocalModels:     libSnap,
+		},
+		wire.RunnerLocalTts{
+			Type:            wire.TypeRunnerLocalTts,
+			ProtocolVersion: "2",
+			RunnerID:        "computer-1",
+			SentAt:          now.Format(time.RFC3339Nano),
+			Revision:        1,
+			LocalTts:        ttsSnap,
+		},
+	}
+	encoded, err := json.Marshal(envelopes)
+	if err != nil {
+		t.Fatalf("marshal wire envelopes: %v", err)
+	}
+	if target := os.Getenv("LINGER_RUNNER_WIRE_DAEMON_FIXTURE"); target != "" {
+		if err := os.WriteFile(target, encoded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMapTtsStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	t.Run("all_raw_rows_invalid_returns_error", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.tts-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": [
+				{"id": "bad-tts-1", "engine": "kokoro", "state": "unknown_future"},
+				{"id": "bad-tts-2", "disk_size_bytes": "not-a-number"}
+			]
+		}`
+		if _, _, _, err := mapTtsStatus(raw, now); err == nil || !strings.Contains(err.Error(), "dropped all 2 model rows") {
+			t.Fatalf("mapTtsStatus(all invalid) err = %v, want total row-drop error", err)
+		}
+	})
+
+	t.Run("empty_raw_models_array_succeeds", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.tts-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": []
+		}`
+		snap, _, _, err := mapTtsStatus(raw, now)
+		if err != nil {
+			t.Fatalf("mapTtsStatus(empty) err = %v, want nil", err)
+		}
+		if !snap.Available || len(snap.Models) != 0 {
+			t.Fatalf("mapTtsStatus(empty) = %+v, want Available=true with 0 models", snap)
+		}
+	})
+
+	t.Run("mixed_valid_and_invalid_rows_keeps_valid", func(t *testing.T) {
+		raw := `{
+			"schema": "localmodels.tts-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"models": [
+				{"id": "bad-tts-1", "engine": "kokoro", "state": "unknown_future"},
+				{"id": "good-tts-1", "name": "Good TTS", "engine": "kokoro", "languages": ["en"], "language_count": 1, "license": "Apache-2.0", "license_url": "https://example.com", "state": "idle"}
+			]
+		}`
+		snap, _, _, err := mapTtsStatus(raw, now)
+		if err != nil {
+			t.Fatalf("mapTtsStatus(mixed) err = %v, want nil", err)
+		}
+		if len(snap.Models) != 1 || snap.Models[0].ID != "good-tts-1" {
+			t.Fatalf("mapTtsStatus(mixed) models = %+v, want [good-tts-1]", snap.Models)
+		}
+	})
 }

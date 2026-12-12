@@ -1131,30 +1131,44 @@ func (m *ModelSource) SupportsByokNativeJSONSchema(piModel string, streaming boo
 	return trimmed == byokPiProviderID+"/"+creds.ModelID
 }
 
+func (m *ModelSource) byokThinkingControl(piModel string) string {
+	if m == nil || m.stateDir == "" {
+		return ""
+	}
+	trimmed := strings.TrimSpace(piModel)
+	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
+		return ""
+	}
+	creds, err := LoadByokCredentials(m.stateDir)
+	if err != nil || creds == nil || creds.Protocol != "openai-chat" {
+		return ""
+	}
+	if trimmed != "" && trimmed != byokPiProviderID && !strings.HasSuffix(trimmed, "/"+byokPiProviderID) && trimmed != byokPiProviderID+"/"+creds.ModelID {
+		return ""
+	}
+	return normalizePiThinkingControl(creds.ThinkingControl)
+}
+
 // SupportsByokReasoningEffortControl reports whether the saved BYOK credentials
 // for piModel (or the active BYOK model when piModel is empty) target an
 // openai-chat endpoint verified to support graduated top-level reasoning_effort
 // levels ("none", "low", "medium", "high") rather than binary chat-template
 // toggles or untyped endpoints.
 func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
-	if m == nil || m.stateDir == "" {
-		return false
-	}
-	trimmed := strings.TrimSpace(piModel)
-	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
-		return false
-	}
-	creds, err := LoadByokCredentials(m.stateDir)
-	if err != nil || creds == nil {
-		return false
-	}
-	if creds.Protocol != "openai-chat" || normalizePiThinkingControl(creds.ThinkingControl) != piThinkingControlReasoningEffortNone {
-		return false
-	}
-	if trimmed == "" || trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+	return m.byokThinkingControl(piModel) == piThinkingControlReasoningEffortNone
+}
+
+// SupportsByokThinkingDisable reports whether the saved BYOK credentials for
+// piModel (or the active BYOK model when piModel is empty) target a probed
+// llama.cpp-compatible openai-chat endpoint whose thinking mode can be disabled
+// explicitly via reasoning_effort="none" or Qwen chat-template kwargs.
+func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
+	switch m.byokThinkingControl(piModel) {
+	case piThinkingControlReasoningEffortNone, piThinkingControlQwenChatTemplate:
 		return true
+	default:
+		return false
 	}
-	return trimmed == byokPiProviderID+"/"+creds.ModelID
 }
 
 func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceStatus, error)) (wire.ModelSourceStatus, error) {

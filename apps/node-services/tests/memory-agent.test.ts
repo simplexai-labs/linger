@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   agentInstructions,
   agentStepSchema,
+  diagnoseStepOutput,
   estimateTokens,
+  normalizeStepOutput,
   runAgentTask,
   strictObject,
   taskTokens,
@@ -324,17 +326,21 @@ describe("runAgentTask", () => {
       input: "",
       environment: environment(),
     });
-    const { validate } = call.mock.calls[0]![0] as ModelChainCallRequest;
-    expect(validate!({ actions: '[{"tool":"finish"}}]' })).toContain(
-      "not a JSON array",
+    const { normalize, formatSchemaError, validate } = call.mock
+      .calls[0]![0] as ModelChainCallRequest;
+    const broken = normalize!({ actions: '[{"tool":"finish"}}]' });
+    expect(validate!(broken)).toContain("not a JSON array");
+    // Valid JSON-array text normalizes into an array and gets branch diagnostics.
+    const unknownObject = normalize!({
+      actions: '[{"tool":"propose","object":"unknown"}]',
+    });
+    expect(formatSchemaError!(unknownObject, "schema error")).toContain(
+      'actions[0] (propose): "object" must be one of note',
     );
-    // Text gets the per-action checks the array form gets from the schema.
-    expect(
-      validate!({ actions: '[{"tool":"propose","object":"unknown"}]' }),
-    ).toContain("does not match the action schema");
-    expect(
-      validate!({ actions: '[{"tool":"finish","summary":"ok"}]' }),
-    ).toBeUndefined();
+    const validText = normalize!({
+      actions: '[{"tool":"finish","summary":"ok"}]',
+    });
+    expect(validate!(validText)).toBeUndefined();
     expect(validate!({ actions: [] })).toBeUndefined();
   });
 
@@ -560,5 +566,136 @@ describe("budget", () => {
   it("estimates tokens as UTF-8 bytes over three", () => {
     expect(estimateTokens("abc")).toBe(1);
     expect(estimateTokens("メモ")).toBe(2);
+  });
+});
+
+describe("small-model step envelope resilience", () => {
+  it("documents the exact action JSON shapes in agentInstructions", () => {
+    const text = agentInstructions(task);
+    expect(text).toContain('{"tool": "<tool name>", "arguments": {...}}');
+    expect(text).toContain(
+      '{"tool": "propose", "object": "<type>", "target": "<path>", "payload": {...}}',
+    );
+    expect(text).toContain(
+      '{"tool": "finish", "summary": "<one-line summary>"}',
+    );
+  });
+
+  it("normalizes harmless wrapper variants without altering payload semantics", () => {
+    const wrapped = normalizeStepOutput(
+      {
+        actions: [
+          { tool: "read", source: "transcript.md" },
+          {
+            tool: "propose",
+            arguments: {
+              target: "n1",
+              payload: { text: "kept intact" },
+            },
+          },
+          { tool: "finish" },
+        ],
+      },
+      task,
+    );
+    expect(wrapped).toEqual({
+      actions: [
+        { tool: "read", arguments: { source: "transcript.md" } },
+        {
+          tool: "propose",
+          object: "note",
+          target: "n1",
+          payload: { text: "kept intact" },
+        },
+        { tool: "finish", summary: "" },
+      ],
+    });
+
+    const wrappedFinish = normalizeStepOutput(
+      {
+        actions: JSON.stringify([
+          { tool: "finish", arguments: { summary: "all done" } },
+        ]),
+      },
+      task,
+    );
+    expect(wrappedFinish).toEqual({
+      actions: [{ tool: "finish", summary: "all done" }],
+    });
+
+    const bareAction = normalizeStepOutput(
+      {
+        tool: "propose",
+        target: "n2",
+        payload: { text: "bare" },
+      },
+      task,
+    );
+    expect(bareAction).toEqual({
+      actions: [
+        {
+          tool: "propose",
+          object: "note",
+          target: "n2",
+          payload: { text: "bare" },
+        },
+      ],
+    });
+
+    // Malformed finish actions with unexpected keys or non-string summary are
+    // left intact so strict schema validation rejects and retries them.
+    const malformedFinishWithPayload = {
+      tool: "finish",
+      target: "sessions/2026-12-11/x.md",
+      payload: { text: "wrong tool" },
+    };
+    const malformedFinishWithArraySummary = {
+      tool: "finish",
+      summary: ["a"],
+    };
+    const malformedFinishWithExtraArg = {
+      tool: "finish",
+      arguments: { summary: "ok", extra: 1 },
+    };
+    expect(
+      normalizeStepOutput(
+        {
+          actions: [
+            malformedFinishWithPayload,
+            malformedFinishWithArraySummary,
+            malformedFinishWithExtraArg,
+          ],
+        },
+        task,
+      ),
+    ).toEqual({
+      actions: [
+        malformedFinishWithPayload,
+        malformedFinishWithArraySummary,
+        malformedFinishWithExtraArg,
+      ],
+    });
+  });
+
+  it("diagnoses schema failures per action branch without anyOf noise", () => {
+    const issue = diagnoseStepOutput(
+      {
+        actions: [
+          {
+            tool: "propose",
+            object: "note",
+            target: "n1",
+            payload: {},
+          },
+          { tool: "unknown_tool", arguments: {} },
+        ],
+      },
+      task,
+    );
+    expect(issue).toContain("actions[0] (propose note):");
+    expect(issue).toContain("text");
+    expect(issue).toContain('actions[1]: unknown tool "unknown_tool"');
+    expect(issue).not.toContain("must be string");
+    expect(issue).not.toContain("anyOf");
   });
 });

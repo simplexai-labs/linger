@@ -381,9 +381,10 @@ export function setupModelsFromDocuments(
     if (!byteCount(model.download_bytes)) continue;
     const availability = record(model.availability);
     const reason = record(availability?.reason);
+    const loaded = model.state === "loaded";
     const tooLarge =
-      model.fit === "none" || availability?.downloadable === false;
-    const fits = !tooLarge && model.fits_now !== false;
+      !loaded && (model.fit === "none" || availability?.downloadable === false);
+    const fits = loaded || (!tooLarge && model.fits_now !== false);
     const needs = byteCount(reason?.need_bytes)
       ? reason.need_bytes
       : byteCount(model.minimum_memory_bytes)
@@ -511,6 +512,44 @@ export function setupModelsFromDocuments(
       : {}),
     models,
   };
+}
+
+/**
+ * Picks the highest-ranked model that fits this host now from the library
+ * catalog, preferring a fitting recommended build, then host/tier picks, then
+ * quality and per-group suitability rank (with fixed total-order positions for
+ * missing fields) while preserving catalog order on ties.
+ */
+export function pickBestFittingSetupModel<
+  T extends Pick<
+    SetupModelOption,
+    | "fits"
+    | "recommended"
+    | "bestForHost"
+    | "bestForTier"
+    | "quality"
+    | "suitabilityRank"
+  >,
+>(models: readonly T[]): T | undefined {
+  const fitting = models.filter((model) => model.fits);
+  if (fitting.length === 0) return undefined;
+  return [...fitting].sort((a, b) => {
+    if (Boolean(a.recommended) !== Boolean(b.recommended)) {
+      return a.recommended ? -1 : 1;
+    }
+    if (Boolean(a.bestForHost) !== Boolean(b.bestForHost)) {
+      return a.bestForHost ? -1 : 1;
+    }
+    if (Boolean(a.bestForTier) !== Boolean(b.bestForTier)) {
+      return a.bestForTier ? -1 : 1;
+    }
+    const qualityDiff = (b.quality ?? -1) - (a.quality ?? -1);
+    if (qualityDiff !== 0) return qualityDiff;
+    const rankA = a.suitabilityRank ?? Number.POSITIVE_INFINITY;
+    const rankB = b.suitabilityRank ?? Number.POSITIVE_INFINITY;
+    if (rankA !== rankB) return rankA < rankB ? -1 : 1;
+    return 0;
+  })[0];
 }
 
 /** Whether one model fits now, priced by an offline install plan. */

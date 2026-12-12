@@ -1,5 +1,6 @@
 import {
   ENTITY_SECTIONS,
+  LEGACY_SESSION_SECTIONS,
   SESSION_SECTIONS,
 } from "@linger/knowledge-format/sections";
 import type { WikiNode } from "openwiki/dist/visualize/graph.js";
@@ -31,7 +32,7 @@ const plainWordPattern = /^[A-Z]?[a-z]+$/u;
  * not a passing remark.
  */
 const keySections = new Set<string>([
-  SESSION_SECTIONS.decisionsAndOutcomes,
+  LEGACY_SESSION_SECTIONS.decisionsAndOutcomes,
   SESSION_SECTIONS.actionItems,
   ENTITY_SECTIONS.projectSummary,
   ENTITY_SECTIONS.projectDirections,

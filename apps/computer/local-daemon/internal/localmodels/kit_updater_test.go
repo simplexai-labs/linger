@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -240,6 +241,11 @@ type kitUpdaterTestEnv struct {
 
 func setupKitUpdaterTestEnv(t *testing.T, bundledVersion string) *kitUpdaterTestEnv {
 	t.Helper()
+	return setupKitUpdaterTestEnvWithConfig(t, bundledVersion, fakeKitPythonConfig{})
+}
+
+func setupKitUpdaterTestEnvWithConfig(t *testing.T, bundledVersion string, bundledCfg fakeKitPythonConfig) *kitUpdaterTestEnv {
+	t.Helper()
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
@@ -251,7 +257,7 @@ func setupKitUpdaterTestEnv(t *testing.T, bundledVersion string) *kitUpdaterTest
 	}
 
 	commit := strings.Repeat("1", 40)
-	bundledArch := buildRunnableKitArchive(t, bundledVersion, commit, fakeKitPythonConfig{})
+	bundledArch := buildRunnableKitArchive(t, bundledVersion, commit, bundledCfg)
 	archivePath := filepath.Join(t.TempDir(), "bundled.tgz")
 	if err := os.WriteFile(archivePath, bundledArch.archiveBytes, 0o600); err != nil {
 		t.Fatal(err)
@@ -2857,4 +2863,648 @@ func TestKitUpdaterCurrentEffectiveRegionReadsInstallerCacheAndIgnoresLocalmodel
 	if got := proxiedUpdater.currentEffectiveRegion(); got != "cn" {
 		t.Fatalf("proxied daemon installer probe -> currentEffectiveRegion() = %q, want cn", got)
 	}
+}
+
+func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *testing.T) {
+	cases := []struct {
+		name        string
+		migrateExit int
+		migrateJSON string
+	}{
+		{
+			name:        "exit_1",
+			migrateExit: 1,
+			migrateJSON: "",
+		},
+		{
+			name:        "ok_false",
+			migrateExit: 0,
+			migrateJSON: `{"schema":"localmodels.kit-migrate/v1","tool_version":"0.1.0.dev132","ok":false,"migrated":[],"skipped_running":[],"errors":[{"kind":"deployment","name":"m1","error":"corrupt state"}]}`,
+		},
+		{
+			name:        "non_empty_errors",
+			migrateExit: 0,
+			migrateJSON: `{"schema":"localmodels.kit-migrate/v1","tool_version":"0.1.0.dev132","ok":true,"migrated":[],"skipped_running":[],"errors":[{"kind":"deployment","name":"m1","error":"permission denied"}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+			lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+			defer lib.Close()
+
+			// Seed an active LLM inference lease + runtime-index healthURL — rollback must preserve them untouched.
+			runtimeIndex, err := json.Marshal(map[string]any{
+				"schema": runtimeIndexSchemaV1,
+				"models": []map[string]any{
+					{
+						"id":         "qwen3-4b:Q4_K_M",
+						"state":      "loaded",
+						"pool":       "system",
+						"engine":     "llama.cpp",
+						"base_url":   "http://127.0.0.1:18080/v1",
+						"health_url": "http://127.0.0.1:18080/health",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(env.stateDir, runtimeIndexFilename), runtimeIndex, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lib.mu.Lock()
+			lib.activity["qwen3-4b:Q4_K_M"] = &modelActivity{activeLeases: 2, lastUsedAt: time.Now()}
+			lib.healthURLs["qwen3-4b:Q4_K_M"] = cachedHealthEndpoint{baseURL: "http://127.0.0.1:18080/v1", healthURL: "http://127.0.0.1:18080/health"}
+			lib.mu.Unlock()
+
+			badArch := buildRunnableKitArchive(t, "0.1.0.dev132", strings.Repeat("c", 40), fakeKitPythonConfig{
+				MigrateExit: tc.migrateExit,
+				MigrateJSON: tc.migrateJSON,
+			})
+			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 132, badArch, nil, nil)
+			target := CurrentKitTarget()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/next/manifest.json":
+					_, _ = w.Write(rawManifest)
+				case "/cli/localmodels/channels/next/manifest.json.sig":
+					_, _ = w.Write([]byte(sig))
+				case "/cli/localmodels/" + badArch.version + "/" + target + ".tgz":
+					_, _ = w.Write(badArch.archiveBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			var configHistory []string
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:     env.handle,
+				BundledTool:    env.bundled,
+				ToolsRoot:      env.toolsRoot,
+				StateDirectory: env.stateDir,
+				BaseDirectory:  env.baseDir,
+				Library:        lib,
+				LingerVersion:  "0.2.5",
+				DaemonVersion:  "0.79.0",
+				PublicKeys:     env.signer.publicKeys(),
+				HTTPClient:     newRoutedTLSClient(ts),
+				UpdateComputerConfig: func(py, _ string) error {
+					configHistory = append(configHistory, py)
+					return nil
+				},
+				DisableNpmFallback: true,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			st, err := updater.Apply(context.Background(), KitApplyOptions{})
+			if err == nil {
+				t.Fatalf("expected kit migrate failure to roll back, got status=%+v", st)
+			}
+			if st.State != KitUpdateStateRolledBack ||
+				st.ErrorCode != "kit_migrate_failed" ||
+				st.RolledBackFrom != "0.1.0.dev132" ||
+				st.RolledBackTo != "0.1.0.dev111" {
+				t.Fatalf("unexpected rollback status: %+v", st)
+			}
+			if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
+				t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
+			}
+			if _, statErr := os.Stat(ActiveKitFilePath(env.toolsRoot)); !os.IsNotExist(statErr) {
+				t.Fatalf("expected active.json cleared after rollback, stat err=%v", statErr)
+			}
+			if len(configHistory) != 2 || configHistory[1] != env.bundled.Python {
+				t.Fatalf("expected computer.json reverted to bundled, got %v", configHistory)
+			}
+			if !IsKitRejected(env.toolsRoot, badArch.version, badArch.sha256) {
+				t.Fatalf("expected failed migrate kit %s recorded in rejected.json", badArch.version)
+			}
+			lib.mu.Lock()
+			act := lib.activity["qwen3-4b:Q4_K_M"]
+			health := lib.healthURLs["qwen3-4b:Q4_K_M"]
+			lib.mu.Unlock()
+			if act == nil || act.activeLeases != 2 || health.healthURL != "http://127.0.0.1:18080/health" {
+				t.Fatalf("active LLM lease or healthURL disturbed by migrate rollback: act=%+v health=%+v", act, health)
+			}
+		})
+	}
+}
+
+func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
+	populatedStatus := func(ver string) string {
+		return fmt.Sprintf(
+			`{"schema":"localmodels.library-status/v1","tool_version":%q,"observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[{"id":"system","total_bytes":17179869184,"used_bytes":0,"holders":[]}],"models":[{"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","quant":"Q4_K_M","fit":"system","pool":"system","state":"loaded","pi_model":"localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M","endpoint":{"base_url":"http://127.0.0.1:18080/v1","model":"qwen3-4b:Q4_K_M"},"pi_spec":{"provider":"localmodels-lib-qwen3-4b","model":"qwen3-4b:Q4_K_M","pi_model":"localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M","name":"Qwen3 4B","api":"openai-completions","base_url":"http://127.0.0.1:18080/v1","context_tokens":32768},"availability":{"downloadable":true}}]}`,
+			ver,
+		)
+	}
+	allRowsInvalidLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[{"id":"qwen3-4b:Q4_K_M","fit":"npu","state":"unknown_future"}]}`
+	literalEmptyLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[]}`
+
+	populatedWipeCases := []struct {
+		name           string
+		liveStatusJSON string
+		wantErrPart    string
+	}{
+		{
+			name:           "populated_library_all_rows_invalid_rolls_back_without_mutating_pi_state",
+			liveStatusJSON: allRowsInvalidLiveStatus,
+			wantErrPart:    "dropped all 1 model rows",
+		},
+		{
+			name:           "populated_library_literal_empty_models_rolls_back_without_mutating_pi_state",
+			liveStatusJSON: literalEmptyLiveStatus,
+			wantErrPart:    "0 models",
+		},
+	}
+
+	for _, tc := range populatedWipeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
+				StatusJSON: populatedStatus("0.1.0.dev111"),
+			})
+			piCatalogDir := t.TempDir()
+			piCatalog := NewPiCatalog(piCatalogDir)
+			modelsJSONPath := filepath.Join(ManagedPiDir(env.stateDir), "models.json")
+			piCatalogPath := filepath.Join(piCatalogDir, piCatalogFileName)
+
+			var (
+				observeMu        sync.Mutex
+				tracking         bool
+				publishedDuring  []wire.LocalModelsSnapshot
+				runtimeChanges   int
+				catalogChanges   int
+				modelsWipedMidOp bool
+			)
+			basePiDiag := []provider.RuntimeDiagnostic{
+				{
+					Type:   "pi",
+					Status: "ready",
+					Models: []provider.RuntimeModel{
+						{
+							ID:                     "localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M",
+							Label:                  "Qwen3 4B",
+							AllowedReasoningEffort: []string{"low", "high"},
+							ContextWindow:          32768,
+						},
+					},
+				},
+			}
+
+			var lib *Library
+			lib = New(Options{
+				ToolHandle:   env.handle,
+				JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+				Publish: func(snap wire.LocalModelsSnapshot) {
+					observeMu.Lock()
+					defer observeMu.Unlock()
+					if tracking {
+						publishedDuring = append(publishedDuring, snap)
+					}
+				},
+				RuntimeChanged: func() {
+					observeMu.Lock()
+					defer observeMu.Unlock()
+					if tracking {
+						runtimeChanges++
+					}
+				},
+				CatalogChanged: func() {
+					observeMu.Lock()
+					isTracking := tracking
+					if isTracking {
+						catalogChanges++
+					}
+					observeMu.Unlock()
+					if isTracking && lib != nil {
+						piCatalog.Merge([]provider.RuntimeDiagnostic{{Type: "pi", Status: "ready"}}, nil, lib.Snapshot())
+					}
+				},
+				WithPiSettingsSync: func(fn func()) {
+					fn()
+					observeMu.Lock()
+					isTracking := tracking
+					observeMu.Unlock()
+					if isTracking {
+						if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+							observeMu.Lock()
+							modelsWipedMidOp = true
+							observeMu.Unlock()
+						}
+					}
+				},
+			})
+			defer lib.Close()
+
+			initial := lib.Refresh(context.Background())
+			if !initial.Available || len(initial.Models) != 1 {
+				t.Fatalf("expected populated pre-swap library with 1 model, got %+v", initial)
+			}
+			// Seed pi-catalog.json with the loaded model and verify models.json exists.
+			piCatalog.Merge(basePiDiag, nil, &initial)
+			if data, err := os.ReadFile(modelsJSONPath); err != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+				t.Fatalf("expected pre-swap models.json to contain localmodels-lib-qwen3-4b, err=%v data=%q", err, string(data))
+			}
+			if data, err := os.ReadFile(piCatalogPath); err != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M") {
+				t.Fatalf("expected pre-swap pi-catalog.json to remember model, err=%v data=%q", err, string(data))
+			}
+
+			lib.mu.Lock()
+			lib.activity["qwen3-4b:Q4_K_M"] = &modelActivity{activeLeases: 1, lastUsedAt: time.Now()}
+			lib.mu.Unlock()
+
+			observeMu.Lock()
+			tracking = true
+			observeMu.Unlock()
+
+			// Isolated smoke test sees a valid populated model, but live state dir wipes the catalog.
+			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("d", 40), fakeKitPythonConfig{
+				StatusJSON:     populatedStatus("0.1.0.dev133"),
+				LiveStateDir:   env.stateDir,
+				LiveStatusJSON: tc.liveStatusJSON,
+			})
+			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
+			target := CurrentKitTarget()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/next/manifest.json":
+					_, _ = w.Write(rawManifest)
+				case "/cli/localmodels/channels/next/manifest.json.sig":
+					_, _ = w.Write([]byte(sig))
+				case "/cli/localmodels/" + wipeArch.version + "/" + target + ".tgz":
+					_, _ = w.Write(wipeArch.archiveBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        env.bundled,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				Library:            lib,
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: true,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			st, err := updater.Apply(context.Background(), KitApplyOptions{})
+			if err == nil {
+				t.Fatalf("expected silent catalog wipeout to trigger rollback, got status=%+v", st)
+			}
+			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
+				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
+				t.Fatalf("unexpected rollback status: %+v", st)
+			}
+			if !strings.Contains(st.ErrorMessage, tc.wantErrPart) {
+				t.Fatalf("expected error message containing %q, got %q", tc.wantErrPart, st.ErrorMessage)
+			}
+			if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
+				t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
+			}
+			if !IsKitRejected(env.toolsRoot, wipeArch.version, wipeArch.sha256) {
+				t.Fatalf("expected catalog-wipeout kit %s recorded in rejected.json", wipeArch.version)
+			}
+
+			// Verify rollback never published an empty/unavailable snapshot or wiped Pi state.
+			observeMu.Lock()
+			gotPublished := slices.Clone(publishedDuring)
+			gotRuntimeChanges := runtimeChanges
+			gotCatalogChanges := catalogChanges
+			gotModelsWiped := modelsWipedMidOp
+			observeMu.Unlock()
+			for i, snap := range gotPublished {
+				if !snap.Available || len(snap.Models) == 0 {
+					t.Fatalf("published[%d] unexpectedly emitted empty/unavailable snapshot before rollback: %+v", i, snap)
+				}
+			}
+			if gotRuntimeChanges != 0 || gotCatalogChanges != 0 {
+				t.Fatalf("expected zero runtime/catalog change callbacks during failed live swap, got runtime=%d catalog=%d", gotRuntimeChanges, gotCatalogChanges)
+			}
+			if gotModelsWiped {
+				t.Fatal("SyncLocalPiProfile wiped localmodels-lib-qwen3-4b from models.json during failed live swap")
+			}
+			if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+				t.Fatalf("expected post-rollback models.json to retain localmodels-lib-qwen3-4b, err=%v data=%q", readErr, string(data))
+			}
+			if data, readErr := os.ReadFile(piCatalogPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b/qwen3-4b:Q4_K_M") {
+				t.Fatalf("expected post-rollback pi-catalog.json to retain remembered model, err=%v data=%q", readErr, string(data))
+			}
+
+			restored := lib.Snapshot()
+			if restored == nil || !restored.Available || len(restored.Models) != 1 || restored.Models[0].ID != "qwen3-4b:Q4_K_M" {
+				t.Fatalf("expected post-rollback snapshot to keep 1 model, got %+v", restored)
+			}
+			lib.mu.Lock()
+			act := lib.activity["qwen3-4b:Q4_K_M"]
+			lib.mu.Unlock()
+			if act == nil || act.activeLeases != 1 {
+				t.Fatalf("active LLM lease disturbed by live-verify rollback: %+v", act)
+			}
+		})
+	}
+
+	coldCases := []struct {
+		name            string
+		seedUnavailable bool
+	}{
+		{name: "cold_library_nil_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: false},
+		{name: "cold_library_unavailable_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: true},
+	}
+	for _, tc := range coldCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
+				StatusJSON: populatedStatus("0.1.0.dev111"),
+			})
+			lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+			defer lib.Close()
+
+			if tc.seedUnavailable {
+				// Seed an unavailable pre-swap snapshot (!Available, 0 models).
+				unavail := unavailable(CodeToolFailed, "prior refresh failed", time.Now())
+				lib.mu.Lock()
+				lib.current = &unavail
+				lib.mu.Unlock()
+				if snap := lib.Snapshot(); snap == nil || snap.Available {
+					t.Fatalf("expected unavailable pre-swap snapshot, got %+v", snap)
+				}
+			} else if snap := lib.Snapshot(); snap != nil {
+				t.Fatalf("expected nil cold pre-swap snapshot, got %+v", snap)
+			}
+
+			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("f", 40), fakeKitPythonConfig{
+				StatusJSON:     populatedStatus("0.1.0.dev133"),
+				LiveStateDir:   env.stateDir,
+				LiveStatusJSON: allRowsInvalidLiveStatus,
+			})
+			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
+			target := CurrentKitTarget()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/next/manifest.json":
+					_, _ = w.Write(rawManifest)
+				case "/cli/localmodels/channels/next/manifest.json.sig":
+					_, _ = w.Write([]byte(sig))
+				case "/cli/localmodels/" + wipeArch.version + "/" + target + ".tgz":
+					_, _ = w.Write(wipeArch.archiveBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        env.bundled,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				Library:            lib,
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: true,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			st, err := updater.Apply(context.Background(), KitApplyOptions{})
+			if err == nil {
+				t.Fatalf("expected cold-library total row drop to trigger rollback, got status=%+v", st)
+			}
+			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
+				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
+				t.Fatalf("unexpected cold-library rollback status: %+v", st)
+			}
+			if !strings.Contains(st.ErrorMessage, "dropped all 1 model rows") {
+				t.Fatalf("expected error mentioning dropped all 1 model rows, got %q", st.ErrorMessage)
+			}
+			if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
+				t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
+			}
+			if !IsKitRejected(env.toolsRoot, wipeArch.version, wipeArch.sha256) {
+				t.Fatalf("expected cold-library wipeout kit %s recorded in rejected.json", wipeArch.version)
+			}
+		})
+	}
+
+	t.Run("healthy_live_swap_invokes_library_status_once", func(t *testing.T) {
+		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
+			StatusJSON: populatedStatus("0.1.0.dev111"),
+		})
+		lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+		defer lib.Close()
+
+		initial := lib.Refresh(context.Background())
+		if !initial.Available || len(initial.Models) != 1 {
+			t.Fatalf("expected populated pre-swap library, got %+v", initial)
+		}
+
+		liveMarker := filepath.Join(t.TempDir(), "live-status-calls.log")
+		goodArch := buildRunnableKitArchive(t, "0.1.0.dev135", strings.Repeat("1", 40), fakeKitPythonConfig{
+			StatusJSON:           populatedStatus("0.1.0.dev135"),
+			LiveStateDir:         env.stateDir,
+			LiveStatusMarkerFile: liveMarker,
+		})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 135, goodArch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + goodArch.version + "/" + target + ".tgz":
+				_, _ = w.Write(goodArch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Library:            lib,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev135" {
+			t.Fatalf("healthy live swap Apply failed: st=%+v err=%v", st, err)
+		}
+		data, readErr := os.ReadFile(liveMarker)
+		if readErr != nil {
+			t.Fatalf("read live status marker: %v", readErr)
+		}
+		if calls := strings.Count(string(data), "started"); calls != 1 {
+			t.Fatalf("expected exactly 1 live library status invocation during verifyLiveSwap, got %d (%q)", calls, string(data))
+		}
+	})
+
+	t.Run("concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", func(t *testing.T) {
+		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
+			StatusJSON: populatedStatus("0.1.0.dev111"),
+		})
+		modelsJSONPath := filepath.Join(ManagedPiDir(env.stateDir), "models.json")
+		lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+		defer lib.Close()
+
+		initial := lib.Refresh(context.Background())
+		if !initial.Available || len(initial.Models) != 1 {
+			t.Fatalf("expected populated pre-swap library, got %+v", initial)
+		}
+
+		syncDir := t.TempDir()
+		migrateMarker := filepath.Join(syncDir, "migrate-started")
+		migrateRelease := filepath.Join(syncDir, "migrate-release")
+		wipeArch := buildRunnableKitArchive(t, "0.1.0.dev136", strings.Repeat("2", 40), fakeKitPythonConfig{
+			StatusJSON:      populatedStatus("0.1.0.dev136"),
+			MigrateLogFile:  migrateMarker,
+			MigrateWaitFile: migrateRelease,
+			LiveStateDir:    env.stateDir,
+			LiveStatusJSON:  literalEmptyLiveStatus,
+		})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 136, wipeArch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + wipeArch.version + "/" + target + ".tgz":
+				_, _ = w.Write(wipeArch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Library:            lib,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		type applyResult struct {
+			st  KitUpdateStatus
+			err error
+		}
+		done := make(chan applyResult, 1)
+		go func() {
+			st, err := updater.Apply(context.Background(), KitApplyOptions{})
+			done <- applyResult{st: st, err: err}
+		}()
+
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(migrateMarker); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := os.Stat(migrateMarker); err != nil {
+			t.Fatalf("kit migrate did not start: %v", err)
+		}
+
+		// A concurrent Refresh during kit migrate must still hit prevTool (not unverified newTool)
+		// and preserve models.json intact.
+		midSnap := lib.Refresh(context.Background())
+		if !midSnap.Available || len(midSnap.Models) != 1 || midSnap.ToolVersion != "0.1.0.dev111" {
+			t.Fatalf("concurrent Refresh during migrate saw unverified kit or lost models: %+v", midSnap)
+		}
+		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+			t.Fatalf("concurrent Refresh during migrate wiped models.json: err=%v data=%q", readErr, string(data))
+		}
+
+		if err := os.WriteFile(migrateRelease, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := <-done
+		if res.err == nil || res.st.State != KitUpdateStateRolledBack || res.st.ErrorCode != "live_verify_failed" {
+			t.Fatalf("expected rollback on literal empty live status, got st=%+v err=%v", res.st, res.err)
+		}
+		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+			t.Fatalf("models.json lost localmodels-lib-qwen3-4b after rollback: err=%v data=%q", readErr, string(data))
+		}
+	})
+
+	t.Run("empty_library_stays_empty_and_upgrades_cleanly", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+		lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+		defer lib.Close()
+
+		initial := lib.Refresh(context.Background())
+		if !initial.Available || len(initial.Models) != 0 {
+			t.Fatalf("expected empty pre-swap library, got %+v", initial)
+		}
+
+		emptyArch := buildRunnableKitArchive(t, "0.1.0.dev134", strings.Repeat("e", 40), fakeKitPythonConfig{})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 134, emptyArch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + emptyArch.version + "/" + target + ".tgz":
+				_, _ = w.Write(emptyArch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Library:            lib,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev134" {
+			t.Fatalf("normal empty library Apply failed: st=%+v err=%v", st, err)
+		}
+	})
 }

@@ -74,9 +74,6 @@ function authoredSections(
       const update = personalWikiSectionUpdate(definition, heading);
       if (update === "generated") return [];
       const format = personalWikiSectionFormat(definition, heading);
-      if (format === "list") return [[heading, [text]]];
-      if (format === "outcomes")
-        return [[heading, [{ kind: "decision", text, evidence: text }]]];
       if (format === "actions") return [[heading, [{ text, evidence: text }]]];
       return [
         [
@@ -93,70 +90,74 @@ function authoredSections(
 }
 
 describe("registry-owned Wiki page JSON schemas", () => {
-  it.each(["Meeting Summary", "Main Topics"])(
-    "requires a bound citation inside every %s topic",
-    (heading) => {
-      const { definition, path, payload } = fixture("session");
-      const valid =
-        "### First\n\nFirst observation. [[source:raw:S2]]\n\n### Second\n\n#### Details\n\nSecond observation. [[source:raw:S2]]";
-      payload.sections[heading] = valid;
-      const markdown = renderWikiPage(path, payload, references);
-      expect(markdown.match(/^## .+$/gm)).toEqual(
-        definition.sections.map((s) => `## ${s}`),
-      );
-      for (const invalid of [
-        "Observation without a citation.",
-        valid.replace(
-          "First observation. [[source:raw:S2]]",
-          "First observation.",
-        ),
-        "### First\n\nObservation.\n\n### Second\n\nBoth topics are covered. [[source:raw:S2]]",
-        "### First\n\nObservation. `[[source:raw:S2]]`",
-        "### First\n\nObservation.\n\n~~~md\n[[source:raw:S2]]\n~~~",
-        "### First\n\nObservation. <!-- [[source:raw:S2]] -->",
-        "### First [[source:raw:S2]]\n\nObservation without a body citation.",
-        "### First\n\nCited. [[source:raw:S2]]\n\n  ### Second\n\nUncited.",
-      ]) {
-        expect(() =>
-          renderWikiPage(
-            path,
-            {
-              ...payload,
-              sections: { ...payload.sections, [heading]: invalid },
-            },
-            references,
-          ),
-        ).toThrow(/missing citation/);
-      }
-      // The persisted-page review must enforce the same rule, not only JSON writes.
+  it("requires a bound citation inside every Meeting Notes block and allows degraded short notes", () => {
+    const { definition, path, payload } = fixture("session");
+    const valid =
+      "### First\n\nFirst observation. [[source:raw:S2]]\n\n### Second\n\nSecond observation. [[source:raw:S2]]";
+    payload.sections["Meeting Notes"] = valid;
+    const markdown = renderWikiPage(path, payload, references);
+    expect(markdown.match(/^## .+$/gm)).toEqual(
+      definition.sections.map((s) => `## ${s}`),
+    );
+    // Degraded fragmentary/short recording without H3 headings is valid when cited.
+    expect(() =>
+      renderWikiPage(
+        path,
+        {
+          ...payload,
+          sections: {
+            ...payload.sections,
+            "Meeting Notes":
+              "Brief mic check with no substantive discussion. [[source:raw:S2]]",
+          },
+        },
+        references,
+      ),
+    ).not.toThrow();
+    for (const invalid of [
+      "Observation without a citation.",
+      valid.replace(
+        "First observation. [[source:raw:S2]]",
+        "First observation.",
+      ),
+      "### First\n\nObservation.\n\n### Second\n\nBoth topics are covered. [[source:raw:S2]]",
+      "### First\n\nObservation. `[[source:raw:S2]]`",
+      "### First\n\nObservation.\n\n~~~md\n[[source:raw:S2]]\n~~~",
+      "### First\n\nObservation. <!-- [[source:raw:S2]] -->",
+      "### First [[source:raw:S2]]\n\nObservation without a body citation.",
+      "### First\n\nCited. [[source:raw:S2]]\n\n  ### Second\n\nUncited.",
+    ]) {
       expect(() =>
-        validateWikiPageTemplate(
+        renderWikiPage(
           path,
-          markdown.replace("Second observation. [R1]", "Second observation."),
+          {
+            ...payload,
+            sections: { ...payload.sections, "Meeting Notes": invalid },
+          },
           references,
         ),
       ).toThrow(/missing citation/);
-    },
-  );
+    }
+    // The persisted-page review must enforce the same rule, not only JSON writes.
+    expect(() =>
+      validateWikiPageTemplate(
+        path,
+        markdown.replace("Second observation. [R1]", "Second observation."),
+        references,
+      ),
+    ).toThrow(/missing citation/);
+  });
 
   it("renders every Session section shape with application-owned labels", () => {
     const { path, payload } = fixture("session");
     payload.sections = {
-      "Objective Summary": "Shipped the plan. [[source:raw:S2]]",
-      Keywords: ["Alpha", "\u9879\u76ee  launch\nplan"],
-      "Meeting Summary": "### Plan\n\nAgreed. [[source:raw:S2]]",
-      "Main Topics": "",
-      "Decisions And Outcomes": [
-        {
-          kind: "decision",
-          text: "Ship Friday",
-          evidence: "Ann, 10:02 [[source:raw:S2]]",
-        },
-        { kind: "completed", text: "Draft\n  done", evidence: "Bob" },
-      ],
+      "Meeting Notes":
+        "### Plan: ship Friday\n\nAgreed to ship Friday. [[source:raw:S2]]",
       "Action Items": [
         {
           text: "Send deck",
+          details:
+            "Share final slides with pilot team; depends on legal sign-off",
           owner: "Ann",
           priority: "high",
           evidence: "Ann, 10:05 [[source:raw:S2]]",
@@ -168,19 +169,13 @@ describe("registry-owned Wiki page JSON schemas", () => {
           evidence: "Bob",
         },
       ],
-      Pattern: [],
     };
     const markdown = renderWikiPage(path, payload, references);
     expect(markdown.slice(markdown.indexOf("# Alpha"))).toBe(
       [
         "# Alpha",
-        "## Objective Summary\n\nShipped the plan. [R1]",
-        "## Keywords\n\n- Alpha\n- \u9879\u76ee launch plan",
-        "## Meeting Summary\n\n### Plan\n\nAgreed. [R1]",
-        "## Main Topics\n\nNone observed.",
-        "## Decisions And Outcomes\n\n- Decision: Ship Friday\n  - Evidence: Ann, 10:02 [R1]\n- Completed: Draft done\n  - Evidence: Bob",
-        "## Action Items\n\n- Action: Send deck\n  - Owner: Ann\n  - Priority: high\n  - Evidence: Ann, 10:05 [R1]\n- Action: Book room\n  - Deadline: Friday\n  - Resources: Calendar\n  - Evidence: Bob",
-        "## Pattern\n\nNone observed.",
+        "## Meeting Notes\n\n### Plan: ship Friday\n\nAgreed to ship Friday. [R1]",
+        "## Action Items\n\n- Action: Send deck\n  - Details: Share final slides with pilot team; depends on legal sign-off\n  - Owner: Ann\n  - Priority: high\n  - Evidence: Ann, 10:05 [R1]\n- Action: Book room\n  - Deadline: Friday\n  - Resources: Calendar\n  - Evidence: Bob",
       ].join("\n\n") + "\n",
     );
     expect(() =>
@@ -190,20 +185,14 @@ describe("registry-owned Wiki page JSON schemas", () => {
 
   it("rejects Session items outside their declared shapes", () => {
     const { path, payload } = fixture("session");
-    const outcome = { kind: "decision", text: "Ship", evidence: "Ann" };
     const action = { text: "Send", evidence: "Ann" };
     for (const sections of [
-      { "Decisions And Outcomes": [{ ...outcome, kind: "proposal" }] },
-      { "Decisions And Outcomes": [{ ...outcome, confidence: "high" }] },
-      { "Decisions And Outcomes": [{ kind: "decision", text: "Ship" }] },
       { "Action Items": [{ ...action, priority: "urgent" }] },
       { "Action Items": [{ ...action, status: "open" }] },
+      { "Action Items": [{ ...action, details: "" }] },
       { "Action Items": [{ ...action, owner: "" }] },
       { "Action Items": [{ text: "Send" }] },
-      { Keywords: ["a", "b", "c", "d", "e", "f"] },
-      { Keywords: "Alpha" },
-      { "Main Topics": [] },
-      { "Objective Summary": "" },
+      { "Meeting Notes": [] },
     ]) {
       expect(() =>
         renderWikiPage(
@@ -273,26 +262,27 @@ describe("registry-owned Wiki page JSON schemas", () => {
 
   it("allows empty Session content and ignores headings inside cited code examples", () => {
     const { path, payload } = fixture("session");
-    payload.sections["Meeting Summary"] = "";
-    payload.sections["Main Topics"] =
+    payload.sections["Meeting Notes"] = "";
+    expect(() => renderWikiPage(path, payload, references)).not.toThrow();
+    payload.sections["Meeting Notes"] =
       "### One topic\n\nExplanation. [[source:raw:S2]]\n\n````md\n### Example heading\n```\n````";
     expect(() => renderWikiPage(path, payload, references)).not.toThrow();
   });
 
   it("normalizes only unambiguous escaped layout without rewriting content or code", () => {
     const { path, payload } = fixture("session");
-    payload.sections["Main Topics"] =
+    payload.sections["Meeting Notes"] =
       "### One\\n\\nUncited first topic.\\n\\n### Two\\n\\nFinding [[source:raw:S2]]";
     expect(() => renderWikiPage(path, payload, references)).toThrow(
       /missing citation/,
     );
-    payload.sections["Main Topics"] =
+    payload.sections["Meeting Notes"] =
       "### One\\n\\nExplain `\\n\\n` as a code example. [[source:raw:S2]]\\n\\n### Two\\n\\nSecond fact. [[source:raw:S2]]";
     const markdown = renderWikiPage(path, payload, references);
     expect(markdown).toContain(
       "### One\n\nExplain `\\n\\n` as a code example. [R1]\n\n### Two\n\nSecond fact. [R1]",
     );
-    expect(payload.sections["Main Topics"]).toContain("### One\\n\\n");
+    expect(payload.sections["Meeting Notes"]).toContain("### One\\n\\n");
     expect(() =>
       validateWikiPageTemplate(path, markdown, references),
     ).not.toThrow();
@@ -303,124 +293,94 @@ describe("registry-owned Wiki page JSON schemas", () => {
         references,
       ),
     ).toThrow(/escaped Markdown line breaks/);
-    payload.sections["Main Topics"] =
+    payload.sections["Meeting Notes"] =
+      "Brief overview before the first heading. [[source:raw:S2]]\\n\\n### One\\n- **Scope**: supported point. [[source:raw:S2]]";
+    const overviewMarkdown = renderWikiPage(path, payload, references);
+    expect(overviewMarkdown).toContain(
+      "Brief overview before the first heading. [R1]\n\n### One\n- **Scope**: supported point. [R1]",
+    );
+    expect(() =>
+      validateWikiPageTemplate(path, overviewMarkdown, references),
+    ).not.toThrow();
+    payload.sections["Meeting Notes"] =
       "### One\n\nCited. [[source:raw:S2]]\\n\\n### Two\\n\\nAmbiguous mixed layout.";
     expect(() => renderWikiPage(path, payload, references)).toThrow(
       /escaped Markdown line breaks/,
     );
   });
 
-  it("supplies original content rules on Session schema fields without limiting body length", async () => {
+  it("supplies v4.6.2 meeting notes rules on Session schema without limiting body length", async () => {
     const { definition, path, payload } = fixture("session");
     const schema = wikiPageSchema(definition, [...references.keys()]);
-    for (const [heading, filename] of [
-      ["Meeting Summary", "summary.md"],
-      ["Main Topics", "discussion.md"],
-    ] as const) {
-      const original = await readFile(
-        new URL(
-          `../../prompts/llm-wiki/personal/session-meeting-note/${filename}`,
-          import.meta.url,
-        ),
-        "utf8",
-      );
-      expect(schema.properties.sections.properties[heading]).toMatchObject({
-        type: "string",
-        description: expect.stringContaining(original.trim()),
-      });
-      expect(schema.properties.sections.properties[heading]).toMatchObject({
-        description: expect.stringContaining("H1/H2 must not appear"),
-      });
-      expect(schema.properties.sections.properties[heading]).toMatchObject({
-        description: expect.stringContaining(
-          "Fact Coverage Before Abstraction",
-        ),
-      });
-      expect(schema.properties.sections.properties[heading]).not.toHaveProperty(
-        "maxLength",
-      );
-      payload.sections[heading] =
-        "- **Concrete detail**: Supported fact. [[source:raw:S2]]\n".repeat(
-          500,
-        );
-    }
+    const original = await readFile(
+      new URL(
+        "../../prompts/llm-wiki/personal/session-meeting-note.md",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(
+      schema.properties.sections.properties["Meeting Notes"],
+    ).toMatchObject({
+      type: "string",
+      description: expect.stringContaining(original.trim()),
+    });
+    expect(
+      schema.properties.sections.properties["Meeting Notes"],
+    ).toMatchObject({
+      description: expect.stringContaining("do not write H1, H2"),
+    });
+    expect(
+      schema.properties.sections.properties["Meeting Notes"],
+    ).toMatchObject({
+      description: expect.stringContaining("Fact Coverage Before Compression"),
+    });
+    expect(
+      schema.properties.sections.properties["Meeting Notes"],
+    ).not.toHaveProperty("maxLength");
+    payload.sections["Meeting Notes"] =
+      "- Concrete detail: supported fact. [[source:raw:S2]]\n".repeat(500);
     const markdown = renderWikiPage(path, payload, references);
-    expect(markdown.match(/Concrete detail/g)).toHaveLength(1000);
+    expect(markdown.match(/Concrete detail/g)).toHaveLength(500);
     expect(
       wikiPageSchema(fixture("topic").definition).properties.sections.properties
         .Overview,
     ).not.toHaveProperty("description");
   });
 
-  it("requires both Session content views and rejects legacy sections on a new write", () => {
+  it("requires the two-section Session schema and rejects legacy sections on a new write", () => {
     const { path, payload, definition } = fixture("session");
-    expect(definition.sections).toEqual([
-      "Objective Summary",
-      "Keywords",
-      "Meeting Summary",
-      "Main Topics",
-      "Decisions And Outcomes",
-      "Action Items",
-      "Pattern",
-    ]);
+    expect(definition.sections).toEqual(["Meeting Notes", "Action Items"]);
     const markdown = renderWikiPage(path, payload, references);
     expect(markdown.match(/^## .+$/gm)).toEqual(
       definition.sections.map((section) => `## ${section}`),
     );
-    const withoutSummary = { ...payload.sections };
-    delete withoutSummary["Meeting Summary"];
+    const withoutNotes = { ...payload.sections };
+    delete withoutNotes["Meeting Notes"];
     expect(() =>
-      renderWikiPage(
-        path,
-        { ...payload, sections: withoutSummary },
-        references,
-      ),
+      renderWikiPage(path, { ...payload, sections: withoutNotes }, references),
     ).toThrow(/schema/);
-    expect(() =>
-      renderWikiPage(
-        path,
-        {
-          ...payload,
-          sections: {
-            ...payload.sections,
-            "Completed Or Resolved": "",
+    for (const legacySection of [
+      "Meeting Summary",
+      "Objective Summary",
+      "Keywords",
+      "Decisions And Outcomes",
+      "Pattern",
+    ]) {
+      expect(() =>
+        renderWikiPage(
+          path,
+          {
+            ...payload,
+            sections: {
+              ...payload.sections,
+              [legacySection]: "",
+            },
           },
-        },
-        references,
-      ),
-    ).toThrow(/schema/);
-  });
-
-  it.each(["session"])("requires and preserves the %s Pattern body", (type) => {
-    const { path, payload, definition } = fixture(type);
-    const sections = {
-      ...payload.sections,
-      Pattern: [
-        "User requested: inspect evidence, compare options, then confirm. [[source:raw:S2]]",
-      ],
-    };
-    const schema = wikiPageSchema(definition, [...references.keys()]);
-    expect(schema.properties.sections.required).toContain("Pattern");
-    expect(schema.properties.sections.properties.Pattern).toMatchObject({
-      description: expect.stringContaining(
-        "Reject local choices and inferred styles",
-      ),
-    });
-    expect(schema.properties.sections.properties.Pattern).toMatchObject({
-      description: expect.stringContaining("Verify authorship"),
-    });
-    const markdown = renderWikiPage(path, { ...payload, sections }, references);
-    expect(markdown).toContain("## Pattern");
-    expect(markdown).toContain(
-      "inspect evidence, compare options, then confirm. [R1]",
-    );
-    expect(() =>
-      renderWikiPage(
-        path,
-        { ...payload, sections: { ...sections, Pattern: [""] } },
-        references,
-      ),
-    ).toThrow(/schema/);
+          references,
+        ),
+      ).toThrow(/schema/);
+    }
   });
 
   it.each([...PERSONAL_WIKI_NODE_TYPES.keys()])(

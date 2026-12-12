@@ -540,6 +540,108 @@ describe("MeetingPage", () => {
     const dialog = screen.getByRole("dialog", { name: "Delete meeting" });
     expect(within(dialog).getByText("Architecture review")).toBeVisible();
   });
+
+  it("renders v4.6.2 overview callout, Next steps with TOC, and formatted summary.md download", async () => {
+    const runtime = await loggedInRuntime();
+    const base = meetingEntry();
+    const entry = meetingEntry(
+      {
+        title: "Pilot sync",
+        meeting: { ...base.meeting!, title: "Pilot sync", summary_ready: true },
+        content: [
+          "---",
+          "type: Session",
+          "---",
+          "",
+          "# Pilot sync",
+          "",
+          "## Meeting Notes",
+          "",
+          "Agreed to ship the pilot to web and desktop on Friday [R1].",
+          "",
+          "### Rollout scope",
+          "",
+          "- **Platforms**: web and desktop only [R1].",
+          "",
+          "## Action Items",
+          "",
+          "- Action: Send pilot checklist",
+          "  - Details: Include rollback steps",
+          "  - Owner: Alex",
+          "  - Deadline: Friday",
+          "  - Evidence: Recording [R1]",
+          "- Action: Confirm launch owner",
+          "  - Evidence: Recording [R1]",
+        ].join("\n"),
+      },
+      true,
+    );
+    serveMeetings(runtime, [entry]);
+    renderPage(runtime, `?entry=${entry.id}&file=summary`);
+
+    const summary = await screen.findByRole("article", {
+      name: "Meeting summary",
+    });
+    await waitFor(() =>
+      expect(summary).toHaveTextContent(
+        "Agreed to ship the pilot to web and desktop on Friday.",
+      ),
+    );
+    const overviewCallout = summary.querySelector(".meeting-lead-overview");
+    expect(overviewCallout).not.toBeNull();
+    expect(overviewCallout).toHaveTextContent(
+      "Agreed to ship the pilot to web and desktop on Friday.",
+    );
+    expect(overviewCallout).not.toHaveTextContent("Rollout scope");
+
+    const nextStepsHeading = within(summary).getByRole("heading", {
+      name: "Next steps",
+    });
+    expect(nextStepsHeading).toBeVisible();
+    expect(within(summary).getByText("Send pilot checklist")).toBeVisible();
+    expect(within(summary).getByText("(Alex, Friday)")).toBeVisible();
+    expect(within(summary).getByText("Include rollback steps")).toBeVisible();
+    expect(within(summary).getByText("Confirm launch owner")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Table of contents" }));
+    const outline = await screen.findByRole("navigation", {
+      name: "Document table of contents",
+    });
+    await waitFor(() =>
+      expect(
+        within(outline)
+          .getAllByRole("button")
+          .map((node) => node.textContent),
+      ).toEqual(["Rollout scope", "Next steps"]),
+    );
+
+    let downloadedBlob: Blob | null = null;
+    const createObjectUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((blob) => {
+        downloadedBlob = blob as Blob;
+        return "blob:summary-download";
+      });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    fireEvent.click(screen.getByRole("button", { name: "Download summary" }));
+    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+    expect(anchorClick).toHaveBeenCalledTimes(1);
+    expect(downloadedBlob).not.toBeNull();
+    const downloadedText = await downloadedBlob!.text();
+    expect(downloadedText).toContain("# Pilot sync");
+    expect(downloadedText).toContain(
+      "Agreed to ship the pilot to web and desktop on Friday.",
+    );
+    expect(downloadedText).toContain("### Rollout scope");
+    expect(downloadedText).toContain(
+      "### Next steps\n\n- **Send pilot checklist** (Alex, Friday)\n  Include rollback steps\n- **Confirm launch owner**",
+    );
+    expect(downloadedText).not.toContain("[R1]");
+  });
 });
 
 async function loggedInRuntime() {

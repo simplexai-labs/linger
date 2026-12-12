@@ -7,12 +7,17 @@
 
 /** Session page H2 sections, in page order. */
 export const SESSION_SECTIONS = {
+  meetingNotes: "Meeting Notes",
+  actionItems: "Action Items",
+} as const;
+
+/** Historical Session H2 sections retained for reading older persisted pages. */
+export const LEGACY_SESSION_SECTIONS = {
   objectiveSummary: "Objective Summary",
   keywords: "Keywords",
   meetingSummary: "Meeting Summary",
   mainTopics: "Main Topics",
   decisionsAndOutcomes: "Decisions And Outcomes",
-  actionItems: "Action Items",
   pattern: "Pattern",
 } as const;
 
@@ -53,6 +58,7 @@ export const SESSION_ITEM_LABELS = {
   decision: "Decision",
   completed: "Completed",
   action: "Action",
+  details: "Details",
   owner: "Owner",
   deadline: "Deadline",
   resources: "Resources",

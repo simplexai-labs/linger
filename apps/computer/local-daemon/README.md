@@ -499,11 +499,16 @@ before a Run, the downloaded model that Run's Agent names.
   and rows are capped to 256 with installed and recommended rows kept first);
   non-legacy Speech engines and empty degraded `quality_rating` values travel
   only when `service_features` names `local_speech_forward_compat`. Per-row
-  decoding in `mapStatusWithSpecs` and `mapSpeechStatus` isolates incompatible
-  rows and unknown pools with structured warnings, honors optional
-  `compat_state` fallbacks (also in direct sidecar HTTP responses), preserves
-  structured refusal metadata on unknown `error.code` values, and reads
-  optional `tool.json` `capabilities` before probing private Python filenames. When
+  decoding in `mapStatusWithSpecs`, `mapSpeechStatus`, and `mapTtsStatus`
+  isolates incompatible rows and unknown pools with structured warnings (while
+  failing the status read if a non-empty raw `models` array drops 100% of rows
+  during mapping so total schema drift surfaces as `TOOL_FAILED` instead of
+  mutating Pi profiles or catalogs), honors
+  optional `compat_state` fallbacks (also in direct sidecar HTTP responses),
+  enforces wire contract bounds (model caps, deduplication, non-empty required
+  strings, sample-rate/language/count limits), preserves structured refusal
+  metadata on unknown `error.code` values, and reads optional `tool.json`
+  `capabilities` before probing private Python filenames. When
   `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
   `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
   concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)

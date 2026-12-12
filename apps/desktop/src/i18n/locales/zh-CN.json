@@ -105,6 +105,7 @@
     "reasonGpuMemory": "其他程序正在占用 GPU 显存{counts}，请关闭使用 GPU 的应用。",
     "reasonGpuMemoryOf": "其他程序正在占用 GPU {gpu} 的显存{counts}，请关闭使用 GPU 的应用。",
     "reasonFreeMemory": "可用内存不足{counts}，请关闭其他应用。",
+    "reasonFreeMemoryModel": "可用内存不足（{model} 需要 {needed}，可用 {free}），请关闭其他应用。",
     "reasonGpuSharing": "其他应用正在使用 GPU。",
     "reasonGpuOwnership": "无法判断哪些应用正在使用 GPU，请关闭使用 GPU 的应用。",
     "reasonGatewayPortInUse": "本地模型网关端口被其他程序占用。",

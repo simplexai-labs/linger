@@ -772,10 +772,276 @@ describe("setup page two-step welcome", () => {
       "welcome",
     );
     expect($("plan-why").textContent).toBe(
-      "Other programs are using GPU 1's memory (3.0 GB free, 9.0 GB needed). Close apps using the GPU. Not enough free memory (2.7 GB free, 12.7 GB needed). Close other apps.",
+      "Other programs are using GPU 1's memory (3.0 GB free, 9.0 GB needed). Close apps using the GPU. Not enough free memory (qwen3-8b needs 12.7 GB, 2.7 GB available). Close other apps and try again.",
     );
     expect($("source-local-about").textContent).toBe("Temporarily unavailable");
     expect(document.body.textContent).not.toContain(TOOL_WORDS);
+
+    // Without a target model name, fall back to the generic free-memory copy.
+    const { model: _omitModel, ...heldWithoutModel } = held;
+    await openPage(
+      welcome({
+        ...heldWithoutModel,
+        freeMemory: {
+          ramAvailableBytes: 2899102924,
+          ramRequiredBytes: 13689304433,
+        },
+        reasons: [
+          reason({
+            code: "free-memory-required",
+            freeBytes: 2899102924,
+            requiredBytes: 13689304433,
+          }),
+        ],
+      }),
+      "welcome",
+    );
+    expect($("plan-why").textContent).toBe(
+      "Not enough free memory (2.7 GB free, 12.7 GB needed). Close other apps.",
+    );
+
+    // Localized zh-CN model-named memory message and fallback.
+    await openPage(
+      welcome({
+        ...held,
+        model: {
+          name: "Spark X2.6 4B",
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          downloadBytes: 3 * GB,
+          diskBytes: 3 * GB,
+          memoryBytes: Math.round(6.2 * GB),
+        },
+        freeMemory: {
+          ramAvailableBytes: Math.round(5.5 * GB),
+          ramRequiredBytes: Math.round(6.2 * GB),
+        },
+        reasons: [
+          reason({
+            code: "free-memory-required",
+            freeBytes: Math.round(5.5 * GB),
+            requiredBytes: Math.round(6.2 * GB),
+          }),
+        ],
+      }),
+      "welcome",
+      "zh-CN",
+    );
+    expect($("plan-why").textContent).toBe(
+      zhCN.setup.reasonFreeMemoryModel
+        .replace("{model}", "Spark X2.6 4B")
+        .replace("{needed}", "6.2 GB")
+        .replace("{free}", "5.5 GB"),
+    );
+    expect($("local-recheck").hidden).toBe(false);
+  });
+
+  it("installs a promoted non-recommended fitting model, drops unfitting pickedModel on recheck, and surfaces why an unfitting option disables Continue", async () => {
+    const promoted: SetupLocalModelsCheck = {
+      state: "checked",
+      eligible: true,
+      memoryBytes: 16 * GB,
+      totalMemoryBytes: 16 * GB,
+      availableMemoryBytes: Math.round(8.3 * GB),
+      diskFreeBytes: 200 * GB,
+      model: {
+        name: "Spark X2.6 4B",
+        library: "spark-x2.6-4b-q4km:Q4_K_M",
+        downloadBytes: Math.round(2.8 * GB),
+        diskBytes: Math.round(2.8 * GB),
+        memoryBytes: Math.round(4.8 * GB),
+      },
+      models: [
+        {
+          library: "ornith-1.5-9b:Q4_K_M",
+          name: "Ornith 1.5 9B (Q4_K_M)",
+          displayName: "Ornith 1.5 9B",
+          quant: "Q4_K_M",
+          downloadBytes: Math.round(5.5 * GB),
+          memoryBytes: Math.round(9.5 * GB),
+          fits: false,
+          needsMemoryBytes: Math.round(12.4 * GB),
+          recommended: true,
+        },
+        {
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark X2.6 4B (Q4_K_M)",
+          displayName: "Spark X2.6 4B",
+          publisher: "XHToken",
+          quant: "Q4_K_M",
+          downloadBytes: Math.round(2.8 * GB),
+          memoryBytes: Math.round(4.8 * GB),
+          fits: true,
+          quality: 44,
+          decodeTokS: 82.4,
+        },
+        {
+          library: "qwen3-4b:Q4_K_M",
+          name: "Qwen3 4B (Q4_K_M)",
+          displayName: "Qwen3 4B",
+          publisher: "Qwen",
+          quant: "Q4_K_M",
+          downloadBytes: Math.round(2.6 * GB),
+          memoryBytes: Math.round(4.5 * GB),
+          fits: true,
+          quality: 40,
+          decodeTokS: 88,
+        },
+      ],
+      recommendation: "local-models",
+    };
+    const base = welcome(promoted);
+    const { run, push } = await openPage(base, "welcome");
+
+    expect(card("local").disabled).toBe(false);
+    expect($("plan-why").hidden).toBe(true);
+    expect($("local-recheck").hidden).toBe(true);
+
+    open("local");
+    expect($("local-model-name").textContent).toBe("Spark X2.6 4B");
+    expect($("local-model-why-row").hidden).toBe(true);
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // Clicking Install on a promoted non-recommended model passes its library id.
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect(installed(run)[0]).toMatchObject({
+        op: "local.start",
+        runtime: "local",
+        model: "spark-x2.6-4b-q4km:Q4_K_M",
+      }),
+    );
+    run.mockClear();
+
+    // Pick Qwen3 4B in the picker, then simulate a recheck where Qwen3 4B no
+    // longer fits and modelCheck was cleared: Step 2 must fall back to Spark.
+    $("model-change").click();
+    const qwenRow = document.querySelector<HTMLButtonElement>(
+      '#model-list .mrow[data-library="qwen3-4b:Q4_K_M"]',
+    )!;
+    qwenRow.click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({
+        op: "local.model.check",
+        model: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    expect($("local-model-name").textContent).toBe("Qwen3 4B");
+
+    const afterRecheck: SetupLocalModelsCheck = {
+      ...promoted,
+      models: promoted.models!.map((option) =>
+        option.library === "qwen3-4b:Q4_K_M"
+          ? { ...option, fits: false, needsMemoryBytes: Math.round(9 * GB) }
+          : option,
+      ),
+    };
+    push({
+      ...welcome(afterRecheck),
+      localServer: {
+        ...welcome(afterRecheck).localServer,
+        modelCheck: undefined,
+      },
+    });
+    expect($("local-model-name").textContent).toBe("Spark X2.6 4B");
+    expect(button("settings-continue").disabled).toBe(false);
+    expect($("local-model-why-row").hidden).toBe(true);
+    run.mockClear();
+    $("local-install").click();
+    await vi.waitFor(() =>
+      expect(installed(run)[0]).toMatchObject({
+        op: "local.start",
+        runtime: "local",
+        model: "spark-x2.6-4b-q4km:Q4_K_M",
+      }),
+    );
+
+    // If eligible: true arrives with zero fitting catalog options, Continue is
+    // disabled AND #local-model-why-row explains the memory shortfall.
+    const stackDisagrees: SetupLocalModelsCheck = {
+      ...promoted,
+      model: {
+        name: "Ornith 1.5 9B",
+        library: "ornith-1.5-9b:Q4_K_M",
+        downloadBytes: Math.round(5.5 * GB),
+        diskBytes: Math.round(5.5 * GB),
+        memoryBytes: Math.round(9.5 * GB),
+      },
+      models: [promoted.models![0]!],
+    };
+    push(welcome(stackDisagrees));
+    expect(button("settings-continue").disabled).toBe(true);
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-model-why").textContent).toContain("12.4 GB");
+  });
+
+  it("shows the hold reason and disables Change on Step 2 when blockedNow arrives without a plan or alongside fitting catalog rows", async () => {
+    const { push } = await openPage(welcome({ state: "checking" }), "welcome");
+    // Enter Step 2 while inspection is still in flight.
+    open("local");
+
+    // 1. Plan-less blocked-now hold (e.g. gateway-port-in-use).
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 16 * GB,
+        diskFreeBytes: 200 * GB,
+        reasons: [reason({ code: "gateway-port-in-use" })],
+        recommendation: "codex",
+      }),
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-model-why").textContent).toContain("gateway port");
+    expect(button("model-change").disabled).toBe(true);
+
+    // 2. blocked-now hold with a model and fitting catalog rows (e.g. pre-fits_now
+    // or non-memory blocker alongside fitting library builds).
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 16 * GB,
+        totalMemoryBytes: 16 * GB,
+        availableMemoryBytes: Math.round(8.3 * GB),
+        diskFreeBytes: 200 * GB,
+        model: {
+          name: "Spark X2.6 4B",
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          downloadBytes: Math.round(2.8 * GB),
+          diskBytes: Math.round(2.8 * GB),
+          memoryBytes: Math.round(4.8 * GB),
+        },
+        models: [
+          {
+            library: "spark-x2.6-4b-q4km:Q4_K_M",
+            name: "Spark X2.6 4B (Q4_K_M)",
+            displayName: "Spark X2.6 4B",
+            quant: "Q4_K_M",
+            downloadBytes: Math.round(2.8 * GB),
+            memoryBytes: Math.round(4.8 * GB),
+            fits: true,
+          },
+          {
+            library: "qwen3-4b:Q4_K_M",
+            name: "Qwen3 4B (Q4_K_M)",
+            displayName: "Qwen3 4B",
+            quant: "Q4_K_M",
+            downloadBytes: Math.round(2.6 * GB),
+            memoryBytes: Math.round(4.5 * GB),
+            fits: true,
+          },
+        ],
+        reasons: [reason({ code: "gateway-port-in-use" })],
+        recommendation: "codex",
+      }),
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+    expect($("local-model-why-row").hidden).toBe(false);
+    expect($("local-model-why").textContent).toContain("gateway port");
+    expect(button("model-change").disabled).toBe(true);
   });
 
   it("holds local models without a plan for gateway-port-in-use, harness-unavailable, port-check-failed and ports-in-use and offers Check again", async () => {

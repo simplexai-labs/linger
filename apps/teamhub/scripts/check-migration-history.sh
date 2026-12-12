@@ -124,14 +124,17 @@ published_files = tree_migrations(published_ref)
 # body failed inside its transaction on every database (leaving no database at
 # its version), or it is an idempotent repair migration whose schema is
 # unchanged and whose in-place fix prevents a lossy data rewrite on databases
-# that have not yet applied it. Each entry pins the corrected blob: a
-# candidate may carry exactly those bytes, or keep the file as it was at
-# merge-base and take the correction from the merge.
+# that have not yet applied it, or it only became idempotent so databases that
+# already hold its schema under another version can apply it. Each entry pins
+# the corrected blob: a candidate may carry exactly those bytes, or keep the
+# file as it was at merge-base and take the correction from the merge.
 corrected_migrations = {
     # The original referenced public.tenants, which no migration creates.
     f"{migration_directory}/00898_voice_settings.sql": "ff49031d69b5f55ea9cb21a6fcd4d626ad9b2a26",
     # Keep figures reintroduced to the gallery so upgrades avoid a lossy rewrite.
     f"{migration_directory}/00907_mobile_preview_handoff_repair.sql": "01ddd5240d4434d600e8da6b5ee2d31599a339a7",
+    # Canary 0.2.5-canary.1 and .2 created this table as version 00922.
+    f"{migration_directory}/00923_mobile_relay_settings.sql": "5a0b84088b49b7845ffca5474d6c2b3004c87dfe",
 }
 
 

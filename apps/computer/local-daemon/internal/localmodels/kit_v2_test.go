@@ -583,27 +583,30 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 	kitV2 := buildRunnableV2ThinKitArchive(t, "0.2.0rc1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
 	kitV1 := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("6", 40), fakeKitPythonConfig{})
 
+	// Pick a deterministic computerID that lands outside a 1% rollout bucket so
+	// partial-rollout exclusion fallback is tested without flakiness.
+	partialExcludedComputerID := "comp-v4-partial-excluded"
+	for i := range 200 {
+		candidate := fmt.Sprintf("comp-v4-partial-%d", i)
+		if !IsInRollout(candidate, KitManifestRollout{Percent: 1, Salt: kitV2.version}) {
+			partialExcludedComputerID = candidate
+			break
+		}
+	}
+
 	cases := []struct {
 		name         string
 		customizeV4  manifestCustomizeFunc
-		preRejectV4  bool
 		v4StatusCode int
 		wantRootHits int32
 		wantState    KitUpdateState
 		wantVersion  string
 	}{
 		{
-			name: "v4 kill-switched (rollout 0) falls back to root v3",
+			name: "v4 partial rollout exclusion falls back to compatible root v3",
 			customizeV4: func(doc map[string]any) {
-				doc["rollout"].(map[string]any)["percent"] = 0
+				doc["rollout"].(map[string]any)["percent"] = 1
 			},
-			wantRootHits: 1,
-			wantState:    KitUpdateStateAvailable,
-			wantVersion:  "0.1.0.dev120",
-		},
-		{
-			name:         "v4 rejected in rejected.json falls back to root v3",
-			preRejectV4:  true,
 			wantRootHits: 1,
 			wantState:    KitUpdateStateAvailable,
 			wantVersion:  "0.1.0.dev120",
@@ -613,6 +616,13 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 			customizeV4: func(doc map[string]any) {
 				doc["compatibility"].(map[string]any)["minLingerVersion"] = "0.9.0"
 			},
+			wantRootHits: 1,
+			wantState:    KitUpdateStateAvailable,
+			wantVersion:  "0.1.0.dev120",
+		},
+		{
+			name:         "v4 HTTP 404 (not published) falls back to root v3",
+			v4StatusCode: http.StatusNotFound,
 			wantRootHits: 1,
 			wantState:    KitUpdateStateAvailable,
 			wantVersion:  "0.1.0.dev120",
@@ -637,16 +647,6 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 			env := setupKitUpdaterTestEnv(t, "0.1.0.dev114")
 			v4Raw, v4Sig := signV2KitManifestForArchive(t, env.signer, KitChannelNext, 200, kitV2, tc.customizeV4)
 			rootRaw, rootSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, kitV1, nil, nil)
-			if tc.preRejectV4 {
-				if err := RecordRejectedKit(env.toolsRoot, RejectedKitEntry{
-					Version:    kitV2.version,
-					SHA256:     kitV2.sha256,
-					Reason:     "rolled_back",
-					RejectedAt: time.Now().UTC().Format(time.RFC3339),
-				}); err != nil {
-					t.Fatalf("RecordRejectedKit: %v", err)
-				}
-			}
 
 			var rootHits atomic.Int32
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -685,7 +685,7 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 				ToolsRoot:          env.toolsRoot,
 				StateDirectory:     env.stateDir,
 				BaseDirectory:      env.baseDir,
-				ComputerID:         "comp-v4-fallback-" + target,
+				ComputerID:         partialExcludedComputerID,
 				LingerVersion:      "0.2.4",
 				DaemonVersion:      "0.77.0",
 				PublicKeys:         env.signer.publicKeys(),
@@ -711,6 +711,182 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 				t.Fatalf("rootFeedHits = %d, want %d", got, tc.wantRootHits)
 			}
 		})
+	}
+	_ = target
+}
+
+func TestKitUpdaterV4RolloutZeroKillSwitchDoesNotFallbackToRoot(t *testing.T) {
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	kitV4Stable := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
+	kitRootStable := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})
+	kitV4Next := buildRunnableV2ThinKitArchive(t, "0.2.0rc1", strings.Repeat("7", 40), rt, fakeKitPythonConfig{})
+	kitRootNext := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("8", 40), fakeKitPythonConfig{})
+
+	cases := []struct {
+		name           string
+		bundledVersion string
+		channel        string
+		v4Kit          builtTestV2Kit
+		rootKit        builtTestKitArchive
+	}{
+		{
+			name:           "stable_v4_rollout_zero_blocks_root_and_npm_fallback",
+			bundledVersion: "0.2.0",
+			channel:        KitChannelStable,
+			v4Kit:          kitV4Stable,
+			rootKit:        kitRootStable,
+		},
+		{
+			name:           "next_v4_rollout_zero_blocks_root_v3_fallback",
+			bundledVersion: "0.1.0.dev114",
+			channel:        KitChannelNext,
+			v4Kit:          kitV4Next,
+			rootKit:        kitRootNext,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, tc.bundledVersion)
+			v4Raw, v4Sig := signV2KitManifestForArchive(t, env.signer, tc.channel, 210, tc.v4Kit, func(doc map[string]any) {
+				doc["rollout"].(map[string]any)["percent"] = 0
+			})
+			rootRaw, rootSig := signKitManifestForArchive(t, env.signer, tc.channel, 200, tc.rootKit, nil, nil)
+
+			var v4Hits atomic.Int32
+			var rootHits atomic.Int32
+			var npmHits atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/v4/" + tc.channel + "/manifest.json":
+					v4Hits.Add(1)
+					_, _ = w.Write(v4Raw)
+				case "/cli/localmodels/channels/v4/" + tc.channel + "/manifest.json.sig":
+					_, _ = w.Write([]byte(v4Sig))
+				case "/cli/localmodels/channels/" + tc.channel + "/manifest.json":
+					rootHits.Add(1)
+					_, _ = w.Write(rootRaw)
+				case "/cli/localmodels/channels/" + tc.channel + "/manifest.json.sig":
+					_, _ = w.Write([]byte(rootSig))
+				default:
+					if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+						npmHits.Add(1)
+					}
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        env.bundled,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				ComputerID:         "comp-v4-killswitch",
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: false,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			st, err := updater.Check(context.Background(), KitCheckOptions{Channel: tc.channel})
+			if err != nil {
+				t.Fatalf("Check(%s): %v", tc.name, err)
+			}
+			if st.State != KitUpdateStateUpToDate || st.AvailableVersion != "" {
+				t.Fatalf("kill-switched v4 track must settle up_to_date without candidate, got %+v", st)
+			}
+			if v4Hits.Load() != 1 || rootHits.Load() != 0 || npmHits.Load() != 0 {
+				t.Fatalf("feed hits = (v4=%d, root=%d, npm=%d), want (1, 0, 0)", v4Hits.Load(), rootHits.Load(), npmHits.Load())
+			}
+		})
+	}
+}
+
+func TestKitUpdaterV4RejectedVersionDoesNotBypassViaRoot(t *testing.T) {
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	kitV4 := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
+	kitRoot := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})
+
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	if err := RecordRejectedKit(env.toolsRoot, RejectedKitEntry{
+		Version:    kitV4.version,
+		SHA256:     kitV4.sha256,
+		Reason:     "live_verify_failed",
+		RejectedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("RecordRejectedKit: %v", err)
+	}
+
+	v4Raw, v4Sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 210, kitV4, nil)
+	rootRaw, rootSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 200, kitRoot, nil, nil)
+
+	var v4Hits atomic.Int32
+	var rootHits atomic.Int32
+	var npmHits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			v4Hits.Add(1)
+			_, _ = w.Write(v4Raw)
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(v4Sig))
+		case "/cli/localmodels/channels/stable/manifest.json":
+			rootHits.Add(1)
+			_, _ = w.Write(rootRaw)
+		case "/cli/localmodels/channels/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(rootSig))
+		default:
+			if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+				npmHits.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-v4-rejected",
+		LingerVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts),
+		DisableNpmFallback: false,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	// Normal Check must honor rejected.json and NOT bypass via root track or npm.
+	st, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelStable})
+	if err != nil {
+		t.Fatalf("Check(normal): %v", err)
+	}
+	if st.State != KitUpdateStateUpToDate || st.AvailableVersion != "" {
+		t.Fatalf("rejected v4 version must stay up_to_date without root bypass, got %+v", st)
+	}
+	if v4Hits.Load() != 1 || rootHits.Load() != 0 || npmHits.Load() != 0 {
+		t.Fatalf("normal check hits = (v4=%d, root=%d, npm=%d), want (1, 0, 0)", v4Hits.Load(), rootHits.Load(), npmHits.Load())
+	}
+
+	// Explicit ForceRetry surfaces the rejected v4 candidate directly, still with zero root hits.
+	st, err = updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelStable, ForceRetry: true})
+	if err != nil {
+		t.Fatalf("Check(ForceRetry): %v", err)
+	}
+	if st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.2.1" {
+		t.Fatalf("ForceRetry should surface v4 candidate, got %+v", st)
+	}
+	if rootHits.Load() != 0 || npmHits.Load() != 0 {
+		t.Fatalf("ForceRetry should not fall back to root/npm: root=%d npm=%d", rootHits.Load(), npmHits.Load())
 	}
 }
 

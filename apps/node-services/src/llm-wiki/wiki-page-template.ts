@@ -47,22 +47,13 @@ const ajv = new Ajv({ allErrors: true });
 const text = { type: "string", minLength: 1, pattern: "\\S" };
 const list = { type: "array", items: text, uniqueItems: true };
 const itemId = { type: "string", pattern: "^i[1-9]\\d*$" };
-const outcomeInput = {
-  type: "object",
-  additionalProperties: false,
-  required: ["kind", "text", "evidence"],
-  properties: {
-    kind: { enum: ["decision", "completed"] },
-    text,
-    evidence: text,
-  },
-};
 const actionInput = {
   type: "object",
   additionalProperties: false,
   required: ["text", "evidence"],
   properties: {
     text,
+    details: text,
     evidence: text,
     owner: text,
     deadline: text,
@@ -137,13 +128,9 @@ const sourceMarker = /\[\[source:([^\]]+)\]\]/gu;
 type SummaryInput =
   | { keep: true }
   | { text: string; reason: string; removed_refs?: string[] };
-interface OutcomeInput {
-  kind: "decision" | "completed";
-  text: string;
-  evidence: string;
-}
 interface ActionInput {
   text: string;
+  details?: string;
   evidence: string;
   owner?: string;
   deadline?: string;
@@ -159,7 +146,7 @@ interface DirectionInput {
   current_state: string;
   source_refs: string[];
 }
-type SessionInput = string | string[] | OutcomeInput[] | ActionInput[];
+type SessionInput = string | ActionInput[];
 type ItemInput =
   | { id?: string; text: string }
   | { id: string }
@@ -293,19 +280,6 @@ function sectionFormatSchema(
   switch (personalWikiSectionFormat(definition, heading)) {
     case "markdown":
       return { type: "string" };
-    case "list": {
-      const limit =
-        definition.kind === "record"
-          ? definition.listLimits[heading]
-          : undefined;
-      return {
-        type: "array",
-        items: text,
-        ...(limit ? { maxItems: limit } : {}),
-      };
-    }
-    case "outcomes":
-      return { type: "array", items: outcomeInput };
     case "actions":
       return { type: "array", items: actionInput };
     default:
@@ -606,22 +580,6 @@ function strictSectionSchema(
   switch (personalWikiSectionFormat(definition, heading)) {
     case "markdown":
       return { type: "string" };
-    case "list": {
-      const limit =
-        definition.kind === "record"
-          ? definition.listLimits[heading]
-          : undefined;
-      return { ...strictList, ...(limit ? { maxItems: limit } : {}) };
-    }
-    case "outcomes":
-      return {
-        type: "array",
-        items: strictObject({
-          kind: { type: "string", enum: ["decision", "completed"] },
-          text: strictText,
-          evidence: strictText,
-        }),
-      };
     case "actions":
       return {
         type: "array",
@@ -633,6 +591,7 @@ function strictSectionSchema(
             type: ["string", "null"],
             enum: [...SESSION_ACTION_PRIORITIES, null],
           },
+          details: strictNullableText,
           text: strictText,
           evidence: strictText,
         }),
@@ -702,7 +661,6 @@ export function wikiPageFromStrictPayload(
       const format = personalWikiSectionFormat(definition, heading);
       if (format === "actions" && Array.isArray(value))
         return [heading, value.map(withoutNulls)];
-      if (format === "list") return [heading, unique(value)];
       return [heading, value];
     }),
   );
@@ -996,12 +954,10 @@ export function validateWikiPageTemplate(
     true,
   );
   if (definition.id === "session") {
-    for (const heading of [
-      SESSION_SECTIONS.meetingSummary,
-      SESSION_SECTIONS.mainTopics,
-    ]) {
-      validateSessionTopicCitations(heading, sections[heading]!);
-    }
+    validateSessionTopicCitations(
+      SESSION_SECTIONS.meetingNotes,
+      sections[SESSION_SECTIONS.meetingNotes]!,
+    );
   }
 }
 
@@ -1588,23 +1544,20 @@ function renderRecordSections(
     const value = sections[heading] as SessionInput;
     let body: string;
     switch (personalWikiSectionFormat(definition, heading)) {
-      case "list":
-        body = (value as string[]).map((item) => `- ${line(item)}`).join("\n");
-        break;
-      case "outcomes":
-        body = (value as OutcomeInput[])
-          .map(
-            (item) =>
-              `- ${SESSION_ITEM_LABELS[item.kind]}: ${line(item.text)}\n  - ${SESSION_ITEM_LABELS.evidence}: ${line(item.evidence)}`,
-          )
-          .join("\n");
-        break;
       case "actions":
         body = (value as ActionInput[])
           .map((item) =>
             [
               `- ${SESSION_ITEM_LABELS.action}: ${line(item.text)}`,
-              ...(["owner", "deadline", "resources", "priority"] as const)
+              ...(
+                [
+                  "details",
+                  "owner",
+                  "deadline",
+                  "resources",
+                  "priority",
+                ] as const
+              )
                 .filter((field) => item[field] !== undefined)
                 .map(
                   (field) =>
@@ -1658,13 +1611,16 @@ function squash(value: string): string {
 }
 
 // Some structured responses double-escape every Markdown line break. Normalize
-// only an unambiguous single-line layout; code and mixed layouts stay untouched.
+// only an unambiguous single-line layout (starting with a heading/list or a
+// plain overview paragraph followed by a double-escaped heading); code and
+// mixed layouts stay untouched.
 function normalizeSessionLineBreaks(body: string): string {
   if (
     /[\r\n]/u.test(body) ||
     /`{2}|~{3}/u.test(body) ||
-    !/^(?:#{1,6}|[-*])[\t ]/u.test(body) ||
-    !/\\n(?:\\n| {0,3}(?:#{1,6}|[-*])[\t ])/u.test(body)
+    !/\\n(?:\\n| {0,3}(?:#{1,6}|[-*])[\t ])/u.test(body) ||
+    (!/^(?:#{1,6}|[-*])[\t ]/u.test(body) &&
+      !/\\n\\n {0,3}#{1,6}[\t ]/u.test(body))
   ) {
     return body;
   }
@@ -1710,7 +1666,7 @@ function validateSessionTopicCitations(heading: string, body: string): void {
   );
   if (!blocks.length || missing.length) {
     throw evidenceError(
-      `Wiki page evidence: missing citation in ${heading} topic(s) ${missing.join(", ") || "1"}. Add a supported selected-source citation inside each missing topic, even for a single-source Session. Copy all other page text verbatim; do not summarize, merge or rewrite it, and do not invent references.`,
+      `Wiki page evidence: missing citation in ${heading} overview/topic(s) ${missing.join(", ") || "1"}. Add a supported selected-source citation inside the opening overview and each missing topic, even for a single-source Session. Copy all other page text verbatim; do not summarize, merge or rewrite it, and do not invent references.`,
     );
   }
 }

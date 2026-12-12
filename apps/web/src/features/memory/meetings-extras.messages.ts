@@ -8,5 +8,8 @@ export const meetingsExtrasMessages = defineMessages("meetingsExtras", {
   meetingSummary: "Meeting Summary",
   // The Action Items section, shown as the meeting's to-do list.
   todoList: "To-do list",
+  nextSteps: "Next steps",
+  nextStepMeta: " ({meta})",
+  nextStepMetaSeparator: ", ",
   noneObserved: "None observed.",
 });

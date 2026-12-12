@@ -2,6 +2,48 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.5",
+      "publishedAt": "2026-12-11",
+      "zh": {
+        "headline": "会议纪要焕新两段式结构与本地小模型稳定性增强",
+        "highlights": [
+          {
+            "icon": "layout",
+            "title": "会议纪要升级为简洁两段式结构与全新阅读体验",
+            "summary": "正式会议纪要精简为「会议纪要」与「待办事项」两部分，阅读页新增顶部概览高亮卡片、对齐的标签与下载栏以及可选的「下一步」卡片，同时保持历史七段式纪要正常阅读与干净的 Markdown 导出。"
+          },
+          {
+            "icon": "cpu",
+            "title": "本地模型与小模型结构化调用更稳健",
+            "summary": "优化记忆整理与结构化输出解析，在兼容的本地模型结构化调用中自动关闭多余思考过程，并在服务端拒绝原生结构化输出时自动回退至提示词约束模式，减少解析失败与超时。"
+          }
+        ],
+        "fixes": [
+          "兼容记忆整理动作返回中的常见包装格式与闭合思考标签，提升本地小模型结构化输出成功率",
+          "修复回顾卡片与知识图谱对新版两段式和旧版七段式会议纪要的兼容展示"
+        ]
+      },
+      "en": {
+        "headline": "Streamlined two-section meeting notes and more reliable local model calls",
+        "highlights": [
+          {
+            "icon": "layout",
+            "title": "Refreshed two-section meeting notes and reader layout",
+            "summary": "Formal meeting notes now use a cleaner two-section structure (Meeting Notes and Action Items), paired with a highlighted top overview callout, an aligned tab and download bar, and optional Next steps cards while keeping older seven-section notes readable and Markdown exports clean."
+          },
+          {
+            "icon": "cpu",
+            "title": "More reliable structured calls for local and small models",
+            "summary": "Hardened memory and structured output parsing with tolerant pre-validation normalization, automatic thinking disable on compatible local structured calls, and automatic fallback to prompt-guided schema instructions when a server rejects native structured output."
+          }
+        ],
+        "fixes": [
+          "Normalized harmless envelope variants and closed reasoning wrappers before strict schema validation to improve structured output reliability on local and small models",
+          "Preserved full compatibility for both new two-section and legacy seven-section meeting notes across Flashback cards and knowledge views"
+        ]
+      }
+    },
+    {
       "version": "0.2.1",
       "publishedAt": "2026-12-04",
       "zh": {

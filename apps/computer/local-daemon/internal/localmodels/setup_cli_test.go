@@ -128,6 +128,146 @@ func TestCheckSetupModelPassesRefusalAndDiskShortfall(t *testing.T) {
 	}
 }
 
+func TestCheckSetupModelUsesLibraryStatusWithoutStackPlan(t *testing.T) {
+	const gib = int64(1 << 30)
+	fake := newFakeTool(t)
+	// Write a failing stack-plan exit so any accidental fallback fails loudly.
+	if err := os.WriteFile(filepath.Join(fake.state, "stack-plan-exit"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spark := model("spark-x2.6-4b-q4km:Q4_K_M", "absent")
+	spark["fit"] = "unified"
+	spark["fits_now"] = true
+	spark["download_bytes"] = float64(3 * gib)
+	spark["memory_bytes"] = float64(5 * gib)
+	spark["minimum_memory_bytes"] = float64(6 * gib)
+
+	ornith := model("ornith-1.5-9b:Q4_K_M", "absent")
+	ornith["fit"] = "unified"
+	ornith["fits_now"] = false
+	ornith["download_bytes"] = float64(6 * gib)
+	ornith["memory_bytes"] = float64(10 * gib)
+	ornith["minimum_memory_bytes"] = float64(12 * gib)
+
+	diskHeavy := model("disk-heavy:Q4_K_M", "absent")
+	diskHeavy["fit"] = "unified"
+	diskHeavy["fits_now"] = true
+	diskHeavy["download_bytes"] = float64(200 * gib)
+	diskHeavy["memory_bytes"] = float64(5 * gib)
+
+	loaded := model("spark-loaded:Q4_K_M", "loaded")
+	loaded["fit"] = "unified"
+	loaded["fits_now"] = true
+	loaded["download_bytes"] = float64(3 * gib)
+	loaded["memory_bytes"] = float64(5 * gib)
+
+	lib := status(spark, ornith, diskHeavy, loaded)
+	host := lib["host"].(map[string]any)
+	host["ram_available_bytes"] = float64(8 * gib)
+	host["disk_free_bytes"] = float64(100 * gib)
+	fake.write("status.json", lib)
+
+	fitDoc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "spark-x2.6-4b-q4km:Q4_K_M", true)
+	if err != nil || !fitDoc.OK || !fitDoc.Fits || fitDoc.Code != "" {
+		t.Fatalf("fit = %+v err=%v", fitDoc, err)
+	}
+	if fitDoc.MemoryBytes == nil || *fitDoc.MemoryBytes != 5*gib || fitDoc.RamAvailableBytes == nil || *fitDoc.RamAvailableBytes != 8*gib || fitDoc.DownloadBytes == nil || *fitDoc.DownloadBytes != 3*gib || fitDoc.DiskBytes == nil || *fitDoc.DiskBytes != 3*gib || fitDoc.DiskFreeBytes == nil || *fitDoc.DiskFreeBytes != 100*gib {
+		t.Fatalf("fit figures = %+v", fitDoc)
+	}
+
+	memDoc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "ornith-1.5-9b:Q4_K_M", true)
+	if err != nil || !memDoc.OK || memDoc.Fits || memDoc.Code != "MEMORY_INSUFFICIENT" || memDoc.MemoryBytes == nil || *memDoc.MemoryBytes != 12*gib {
+		t.Fatalf("mem refusal = %+v err=%v", memDoc, err)
+	}
+
+	diskDoc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "disk-heavy:Q4_K_M", true)
+	if err != nil || !diskDoc.OK || diskDoc.Fits || diskDoc.Code != "DISK_INSUFFICIENT" {
+		t.Fatalf("disk refusal = %+v err=%v", diskDoc, err)
+	}
+
+	loadedDoc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "spark-loaded:Q4_K_M", true)
+	if err != nil || !loadedDoc.OK || !loadedDoc.Fits || loadedDoc.DiskBytes == nil || *loadedDoc.DiskBytes != 0 {
+		t.Fatalf("loaded = %+v err=%v", loadedDoc, err)
+	}
+
+	unknownDoc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "missing-model:Q4_K_M", true)
+	if err != nil || !unknownDoc.OK || unknownDoc.Fits || unknownDoc.Code != "MODEL_UNKNOWN" {
+		t.Fatalf("unknown = %+v err=%v", unknownDoc, err)
+	}
+
+	for _, call := range fake.calls() {
+		if strings.Contains(call, "stack ") {
+			t.Fatalf("unexpected stack plan fallback when library status succeeded: %q", call)
+		}
+	}
+}
+
+func TestCheckSetupModelFallsBackToStackPlanWhenLibraryOmitsFitsNow(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "library-status-dev38.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeTool(t)
+	if err := os.WriteFile(filepath.Join(fake.state, "status.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, "stack-plan-exit"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.write("stack-plan-stdout.json", map[string]any{
+		"code":    "MEMORY_INSUFFICIENT",
+		"message": "need more free memory",
+	})
+
+	// dev38 library-status omits fits_now; CheckSetupModel must fall back to
+	// offline stack plan rather than optimistically reporting fits: true.
+	doc, err := CheckSetupModel(context.Background(), fake.tool, setupEnv(), "qwen3.8-27b:UD-Q4_K_M", true)
+	if err != nil || doc.Fits || doc.Code != "MEMORY_INSUFFICIENT" {
+		t.Fatalf("dev38 fallback = %+v err=%v", doc, err)
+	}
+	joined := strings.Join(fake.calls(), "\n")
+	if !strings.Contains(joined, "stack plan") {
+		t.Fatalf("expected stack plan fallback when fits_now is omitted, calls = %s", joined)
+	}
+
+	// Pre-fits_now rows with definitive states (loaded, fit: none, or
+	// downloadable: false) still decide from library status without stack plan.
+	fake2 := newFakeTool(t)
+	if err := os.WriteFile(filepath.Join(fake2.state, "stack-plan-exit"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := model("spark-loaded:Q4_K_M", "loaded")
+	delete(loaded, "fits_now")
+	tooLarge := model("giant-70b:Q4_K_M", "absent")
+	delete(tooLarge, "fits_now")
+	tooLarge["fit"] = "none"
+	blockedDownload := model("gated-model:Q4_K_M", "absent")
+	delete(blockedDownload, "fits_now")
+	blockedDownload["availability"] = map[string]any{
+		"downloadable": false,
+		"reason":       map[string]any{"code": "DISK_INSUFFICIENT"},
+	}
+	fake2.write("status.json", status(loaded, tooLarge, blockedDownload))
+
+	loadedDoc, err := CheckSetupModel(context.Background(), fake2.tool, setupEnv(), "spark-loaded:Q4_K_M", true)
+	if err != nil || !loadedDoc.Fits {
+		t.Fatalf("loaded pre-fits_now = %+v err=%v", loadedDoc, err)
+	}
+	tooLargeDoc, err := CheckSetupModel(context.Background(), fake2.tool, setupEnv(), "giant-70b:Q4_K_M", true)
+	if err != nil || tooLargeDoc.Fits || tooLargeDoc.Code != "MEMORY_INSUFFICIENT" {
+		t.Fatalf("fit=none pre-fits_now = %+v err=%v", tooLargeDoc, err)
+	}
+	blockedDoc, err := CheckSetupModel(context.Background(), fake2.tool, setupEnv(), "gated-model:Q4_K_M", true)
+	if err != nil || blockedDoc.Fits || blockedDoc.Code != "DISK_INSUFFICIENT" {
+		t.Fatalf("downloadable=false pre-fits_now = %+v err=%v", blockedDoc, err)
+	}
+	for _, call := range fake2.calls() {
+		if strings.Contains(call, "stack ") {
+			t.Fatalf("unexpected stack plan fallback for definitive pre-fits_now row: %q", call)
+		}
+	}
+}
+
 func TestPrepareStreamsProgressAndNeverCreatesOperationSQLite(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))

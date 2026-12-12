@@ -43,11 +43,16 @@ interface FakeModelRow {
   pi_model?: string;
   state: string;
   pool?: string;
+  fit?: string;
   context_tokens?: number;
   download_bytes?: number;
   memory_bytes?: number;
   recommended?: boolean;
-  fits_now?: boolean;
+  fits_now?: boolean | "omit";
+  best_for_host?: boolean;
+  best_for_tier?: boolean;
+  quality_score?: number;
+  suitability_rank?: number;
   availability?: { downloadable: boolean; reason?: { code: string } };
   license?: string;
   error?: {
@@ -76,11 +81,24 @@ function libraryStatusOutput(
       pi_model: m.pi_model ?? PI_MODEL,
       state: m.state,
       pool: m.pool ?? "gpu:0",
+      ...(m.fit !== undefined ? { fit: m.fit } : {}),
       context_tokens: m.context_tokens ?? 131072,
       download_bytes: m.download_bytes ?? 14_000_000_000,
       memory_bytes: m.memory_bytes ?? 18_000_000_000,
       recommended: m.recommended ?? false,
-      fits_now: m.fits_now ?? true,
+      ...(m.fits_now === "omit" ? {} : { fits_now: m.fits_now ?? true }),
+      ...(m.best_for_host !== undefined
+        ? { best_for_host: m.best_for_host }
+        : {}),
+      ...(m.best_for_tier !== undefined
+        ? { best_for_tier: m.best_for_tier }
+        : {}),
+      ...(m.quality_score !== undefined
+        ? { quality_score: m.quality_score }
+        : {}),
+      ...(m.suitability_rank !== undefined
+        ? { suitability_rank: m.suitability_rank }
+        : {}),
       availability: m.availability ?? { downloadable: true },
       ...(m.license ? { license: m.license } : {}),
       ...(m.error ? { error: m.error } : {}),
@@ -250,6 +268,90 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   expect(missing).toMatchObject({
     code: 4,
     details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+});
+
+test("plans pre-fits_now recommended rows, skips explicit fits_now: false, and matches pickBestFittingSetupModel ranking", async () => {
+  // Pre-fits_now kit (omits fits_now): recommended & downloadable still plans cleanly.
+  const preFits = await fixture([
+    {
+      id: MODEL_ID,
+      state: "absent",
+      recommended: true,
+      fits_now: "omit",
+      availability: { downloadable: true },
+    },
+  ]);
+  const preResult = await prepareLocalModels(
+    preFits.instance,
+    preFits.options,
+    {
+      runLocalModelsDaemon: preFits.call,
+    },
+  );
+  expect(preResult).toMatchObject({
+    code: 4,
+    details: {
+      code: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: { llm: MODEL_ID },
+    },
+  });
+
+  // Explicit fits_now: false on the only recommended model: refuses rather than planning an unfitting model.
+  const unfitting = await fixture([
+    {
+      id: MODEL_ID,
+      state: "absent",
+      recommended: true,
+      fits_now: false,
+      availability: { downloadable: true },
+    },
+  ]);
+  const unfittingResult = await prepareLocalModels(
+    unfitting.instance,
+    unfitting.options,
+    { runLocalModelsDaemon: unfitting.call },
+  );
+  expect(unfittingResult).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+
+  // Multiple confirmed fitting fallbacks: matches pickBestFittingSetupModel ranking (higher quality / best_for_tier wins).
+  const ranked = await fixture([
+    {
+      id: "ornith-1.5-9b:Q4_K_M",
+      state: "absent",
+      recommended: true,
+      fits_now: false,
+      quality_score: 52,
+    },
+    {
+      id: "qwen3-4b:Q4_K_M",
+      state: "absent",
+      recommended: false,
+      fits_now: true,
+      quality_score: 40,
+    },
+    {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      state: "absent",
+      recommended: false,
+      fits_now: true,
+      quality_score: 44,
+    },
+  ]);
+  const rankedResult = await prepareLocalModels(
+    ranked.instance,
+    ranked.options,
+    { runLocalModelsDaemon: ranked.call },
+  );
+  expect(rankedResult).toMatchObject({
+    code: 4,
+    details: {
+      code: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: { llm: "spark-x2.6-4b-q4km:Q4_K_M" },
+    },
   });
 });
 
@@ -789,6 +891,36 @@ test("returns LOCAL_MODELS_UNAVAILABLE when no catalog model fits", async () => 
   ).toMatchObject({
     code: 4,
     details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+});
+
+test("falls back to a fitting catalog model when the recommended model does not fit now", async () => {
+  const f = await fixture([
+    {
+      id: "ornith-1.5-9b:Q4_K_M",
+      state: "absent",
+      recommended: true,
+      fits_now: false,
+      availability: { downloadable: true },
+    },
+    {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      state: "absent",
+      recommended: false,
+      fits_now: true,
+      availability: { downloadable: true },
+    },
+  ]);
+  expect(
+    await prepareLocalModels(f.instance, f.options, {
+      runLocalModelsDaemon: f.call,
+    }),
+  ).toMatchObject({
+    code: 4,
+    details: {
+      code: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: { llm: "spark-x2.6-4b-q4km:Q4_K_M" },
+    },
   });
 });
 

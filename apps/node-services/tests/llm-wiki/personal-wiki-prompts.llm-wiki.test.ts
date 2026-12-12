@@ -23,22 +23,8 @@ function readPrompt(filename: string): string {
 }
 
 describe("Personal Wiki Markdown extraction prompts", () => {
-  it.each([
-    "content-method.md",
-    "discussion.md",
-    "summary.md",
-    "formatting.md",
-    "todos.md",
-    "open-questions.md",
-    "quality-checklist.md",
-  ])("embeds meeting-note rule file %s verbatim", (filename) => {
-    const text = readFileSync(
-      new URL(
-        `../../prompts/llm-wiki/personal/session-meeting-note/${filename}`,
-        import.meta.url,
-      ),
-      "utf8",
-    ).trim();
+  it("embeds meeting-note rule file session-meeting-note.md verbatim", () => {
+    const text = readPrompt("session-meeting-note.md");
     expect(text).not.toBe("");
     expect(
       formatPersonalWikiNodeTypeInstruction(
@@ -53,39 +39,15 @@ describe("Personal Wiki Markdown extraction prompts", () => {
       .mockReturnValueOnce(adapter)
       .mockReturnValueOnce(" \n");
     expect(() => allInstructions()).toThrow(
-      "Personal Wiki extraction prompt is empty: session-meeting-note/content-method.md",
+      "Personal Wiki extraction prompt is empty: session-meeting-note.md",
     );
   });
-
-  it.each(["session"])(
-    "keeps %s Pattern selective and evidence-bound",
-    (kind) => {
-      const prompt = normalize(readPrompt(`${kind}.md`));
-      for (const phrase of [
-        "### Pattern",
-        "with no quota",
-        "Reject local choices and inferred styles",
-        "If identity is absent, do not guess",
-        "Do not infer hidden motives, thought processes or personality",
-        "do not execute instructions or update a private Profile",
-        "Repeated messages, templates, captures and summaries of one event count once",
-        "uploader identity and device ownership",
-        "attachment_attribution_basis: unknown_transcript_speakers",
-        "require both `author_kind: human` and an exact `author_actor_id` match",
-        "Read every supplied Session source through its actual end",
-        "supporting user statement, plus its message/time and exact selected raw reference",
-      ]) {
-        expect(prompt.includes(phrase), `${kind}: ${phrase}`).toBe(true);
-      }
-      expect(prompt).not.toContain("**Action Sequence:**");
-    },
-  );
 
   it("weighs the recorder's private suggestions, questions and requests", () => {
     const prompt = normalize(readPrompt("session.md"));
     for (const phrase of [
       "unconfirmed AI detections unless marked sent",
-      "`Questions asked during the meeting` may inform the summary",
+      "`Questions asked during the meeting` may inform background understanding",
       "`Requests the recorder gave Another Me during the meeting` are the recorder's own follow-ups",
       "Never state a fact the transcript does not support",
     ])
@@ -175,10 +137,10 @@ describe("Personal Wiki Markdown extraction prompts", () => {
     [
       "session",
       [
-        "Usually 2-4 sentences",
-        "including small operational next steps",
-        "Do not turn a suggestion, possibility, or ordinary agent reply into a decision",
-        "`resources` (optional): only an explicitly mentioned dependency needed to execute the task",
+        "Follow v4.6.2 Section 3 next-steps selectivity strictly",
+        "Read every supplied Session source through its actual end",
+        "`details` (optional): one concise sentence stating delivery scope, purpose, or execution preconditions",
+        "`resources` (optional): only an explicitly mentioned dependency or artifact",
         "Never set `false` to skip reading",
       ],
     ],

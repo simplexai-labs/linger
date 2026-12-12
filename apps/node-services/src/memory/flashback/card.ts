@@ -1,5 +1,7 @@
 import {
   DAILY_REPORT_SECTIONS,
+  EMPTY_SECTION_TEXT,
+  LEGACY_SESSION_SECTIONS,
   SESSION_ACTION_PRIORITIES,
   SESSION_ITEM_LABELS,
   SESSION_SECTIONS,
@@ -53,19 +55,23 @@ const sourceLink = /\s*\[(?:\\.|[^\]\\])*\]\([^)]*\)/gu;
 const roomCitation = /\]\(teamhub:\/\/rooms\/([^/)\s]+)/gu;
 
 /**
- * Reads a meeting's Session page from the fixed sections every Session page
- * carries: the Objective Summary for the situation, Decisions And Outcomes
- * for decisions and completed work, and Action Items for what was left open.
+ * Reads a meeting's Session page from its fixed sections:
+ * - Current v4.6.2 pages: Meeting Notes top overview (falling back to H3
+ *   headings for v4.3.0 pages without an overview) for the situation, and
+ *   Action Items for what was left open.
+ * - Legacy pages: Objective Summary for the situation, Decisions And Outcomes
+ *   for decisions and completed work, and Action Items for what was left open.
  */
 export function experienceCard(body: string): ExperienceCard {
   const sections = topSections(body);
   const section = (heading: string) =>
     sections.find((item) => item.heading === heading)?.text ?? "";
   const actions = section(SESSION_SECTIONS.actionItems);
-  const outcomes = section(SESSION_SECTIONS.decisionsAndOutcomes);
+  const outcomes = section(LEGACY_SESSION_SECTIONS.decisionsAndOutcomes);
   return {
     situation: clip(
-      firstParagraph(section(SESSION_SECTIONS.objectiveSummary)) ||
+      firstParagraph(section(LEGACY_SESSION_SECTIONS.objectiveSummary)) ||
+        meetingNotesLead(section(SESSION_SECTIONS.meetingNotes)) ||
         firstParagraph(sections[0]?.text ?? ""),
       MAX_TEXT,
     ),
@@ -149,8 +155,55 @@ function firstParagraph(text: string) {
     text
       .split(/\n\s*\n/u)
       .map((paragraph) => clean(paragraph))
-      .find((paragraph) => paragraph && !paragraph.startsWith("#")) ?? ""
+      .find(
+        (paragraph) =>
+          paragraph &&
+          !paragraph.startsWith("#") &&
+          paragraph !== EMPTY_SECTION_TEXT,
+      ) ?? ""
   );
+}
+
+/**
+ * Concise situation lead from a Meeting Notes body:
+ * - Leading overview paragraph (v4.6.2 top summary before the first H3, or a
+ *   degraded plain note): returned directly as the situation.
+ * - Multiple H3 blocks without a leading overview (v4.3.0): joins headings so
+ *   every major topic stays visible in Flashback within the 360-character budget.
+ * - Single H3 block without a leading overview: combines heading and first line.
+ * - Degraded bullet-only note (no H3): uses the first substantive bullet.
+ */
+function meetingNotesLead(text: string) {
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && line !== EMPTY_SECTION_TEXT);
+  if (lines.length === 0) return "";
+  const overviewLines: string[] = [];
+  for (const line of lines) {
+    if (/^(?:#{1,6}\s|(?:[-*+]|\d+[.)])\s)/u.test(line)) break;
+    const plain = clean(line);
+    if (plain) overviewLines.push(plain);
+  }
+  if (overviewLines.length > 0) return overviewLines.join(" ");
+  const headings: string[] = [];
+  let firstDetail = "";
+  for (const line of lines) {
+    const match = /^#{3,6}\s+(.+)$/u.exec(line);
+    if (match) {
+      const cleaned = clean(match[1]!);
+      if (cleaned) headings.push(cleaned);
+      continue;
+    }
+    if (!firstDetail) {
+      const plain = clean(line.replace(/^(?:[-*+]|\d+[.)])\s+/u, ""));
+      if (plain) firstDetail = plain;
+    }
+  }
+  if (headings.length > 1) return headings.join("; ");
+  if (headings.length === 1 && firstDetail)
+    return `${headings[0]} — ${firstDetail}`;
+  return headings[0] || firstDetail;
 }
 
 /** Top-level bullets with their nested lines, so `Priority:` stays visible. */

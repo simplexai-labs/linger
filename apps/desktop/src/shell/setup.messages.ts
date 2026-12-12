@@ -130,6 +130,8 @@ export const setupMessages = defineMessages("setup", {
   reasonGpuMemoryOf:
     "Other programs are using GPU {gpu}'s memory{counts}. Close apps using the GPU.",
   reasonFreeMemory: "Not enough free memory{counts}. Close other apps.",
+  reasonFreeMemoryModel:
+    "Not enough free memory ({model} needs {needed}, {free} available). Close other apps and try again.",
   reasonGpuSharing: "Another app is using the GPU.",
   reasonGpuOwnership:
     "Couldn't check which apps are using the GPU. Close GPU apps.",

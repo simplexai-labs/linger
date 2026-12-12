@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -1028,4 +1029,158 @@ func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *test
 	if m5 == nil || !m5.Availability.Downloadable || m5.Fit != "gpu" || m5.Availability.Reason != nil {
 		t.Fatalf("downloadable fitting model stale MEMORY_INSUFFICIENT should be stripped, got %+v", m5)
 	}
+}
+
+func TestMapStatusGuardsEmptyAndOversizedNameAndQuant(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	rows := document["models"].([]any)
+	cloneRow := func(src any, id string) map[string]any {
+		raw, _ := json.Marshal(src)
+		var cp map[string]any
+		_ = json.Unmarshal(raw, &cp)
+		cp["id"] = id
+		return cp
+	}
+
+	emptyBoth := cloneRow(rows[0], "empty-both:Q4")
+	emptyBoth["name"] = ""
+	emptyBoth["quant"] = ""
+	delete(emptyBoth, "display_name")
+
+	whitespaceWithDisplay := cloneRow(rows[0], "whitespace-display:Q4")
+	whitespaceWithDisplay["name"] = "   \t\n  "
+	whitespaceWithDisplay["display_name"] = "Fallback Display Name"
+	whitespaceWithDisplay["quant"] = "   "
+
+	oversized := cloneRow(rows[0], "oversized-fields:Q8")
+	oversized["name"] = strings.Repeat("N", 240)
+	oversized["quant"] = strings.Repeat("Q", 80)
+
+	document["models"] = []any{emptyBoth, whitespaceWithDisplay, oversized}
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := mapStatus(payload, time.Now())
+	if err != nil {
+		t.Fatalf("mapStatus: %v", err)
+	}
+	if len(snapshot.Models) != 3 {
+		t.Fatalf("len(snapshot.Models) = %d, want 3", len(snapshot.Models))
+	}
+
+	m0 := modelState(snapshot, "empty-both:Q4")
+	if m0 == nil || m0.Name != "empty-both:Q4" || m0.Quant != "unknown" {
+		t.Fatalf("emptyBoth sanitized = %+v", m0)
+	}
+	m1 := modelState(snapshot, "whitespace-display:Q4")
+	if m1 == nil || m1.Name != "Fallback Display Name" || m1.Quant != "unknown" {
+		t.Fatalf("whitespaceWithDisplay sanitized = %+v", m1)
+	}
+	m2 := modelState(snapshot, "oversized-fields:Q8")
+	if m2 == nil || utf8.RuneCountInString(m2.Name) != 200 || utf8.RuneCountInString(m2.Quant) != 64 {
+		t.Fatalf("oversized sanitized = %+v", m2)
+	}
+
+	// checkModel also rejects empty, whitespace-only, or oversized name/quant directly.
+	validBase := wire.LocalModel{
+		ID:    "qwen3-4b:Q4_K_M",
+		Name:  "Qwen3 4B",
+		Quant: "Q4_K_M",
+		Fit:   "gpu",
+		Pool:  "gpu:0",
+		State: "idle",
+	}
+	if err := checkModel(validBase); err != nil {
+		t.Fatalf("checkModel(validBase) = %v, want nil", err)
+	}
+	invalidCases := []struct {
+		name      string
+		mutate    func(*wire.LocalModel)
+		wantField string
+	}{
+		{name: "empty_name", mutate: func(m *wire.LocalModel) { m.Name = "" }, wantField: "name"},
+		{name: "whitespace_name", mutate: func(m *wire.LocalModel) { m.Name = "   " }, wantField: "name"},
+		{name: "oversized_name", mutate: func(m *wire.LocalModel) { m.Name = strings.Repeat("a", 201) }, wantField: "name"},
+		{name: "empty_quant", mutate: func(m *wire.LocalModel) { m.Quant = "" }, wantField: "quant"},
+		{name: "whitespace_quant", mutate: func(m *wire.LocalModel) { m.Quant = "\t " }, wantField: "quant"},
+		{name: "oversized_quant", mutate: func(m *wire.LocalModel) { m.Quant = strings.Repeat("q", 65) }, wantField: "quant"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := validBase
+			tc.mutate(&candidate)
+			err := checkModel(candidate)
+			if err == nil || !strings.Contains(err.Error(), tc.wantField) {
+				t.Fatalf("checkModel(%s) = %v, want error mentioning %q", tc.name, err, tc.wantField)
+			}
+		})
+	}
+}
+
+func TestMapStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	t.Run("all_raw_rows_invalid_returns_error", func(t *testing.T) {
+		raw := []byte(`{
+			"schema": "localmodels.library-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"host": {"platform": "linux", "arch": "x86_64", "os_label": "Linux", "engine_label": "llama.cpp", "ram_total_bytes": 17179869184, "disk_free_bytes": 10737418240, "gpus": []},
+			"pools": [],
+			"models": [
+				{"id": "bad-1", "fit": "npu", "state": "future_unknown"},
+				{"id": "bad-2", "download_bytes": "not-a-number"}
+			]
+		}`)
+		if _, _, err := mapStatusWithSpecs(raw, now); err == nil || !strings.Contains(err.Error(), "dropped all 2 model rows") {
+			t.Fatalf("mapStatusWithSpecs(all invalid) err = %v, want total row-drop error", err)
+		}
+	})
+
+	t.Run("empty_raw_models_array_succeeds", func(t *testing.T) {
+		raw := []byte(`{
+			"schema": "localmodels.library-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"host": {"platform": "linux", "arch": "x86_64", "os_label": "Linux", "engine_label": "llama.cpp", "ram_total_bytes": 17179869184, "disk_free_bytes": 10737418240, "gpus": []},
+			"pools": [],
+			"models": []
+		}`)
+		snap, _, err := mapStatusWithSpecs(raw, now)
+		if err != nil {
+			t.Fatalf("mapStatusWithSpecs(empty) err = %v, want nil", err)
+		}
+		if !snap.Available || len(snap.Models) != 0 {
+			t.Fatalf("mapStatusWithSpecs(empty) = %+v, want Available=true with 0 models", snap)
+		}
+	})
+
+	t.Run("mixed_valid_and_invalid_rows_keeps_valid", func(t *testing.T) {
+		raw := []byte(`{
+			"schema": "localmodels.library-status/v1",
+			"tool_version": "0.2.1",
+			"observed_at": "2026-12-12T00:00:00Z",
+			"host": {"platform": "linux", "arch": "x86_64", "os_label": "Linux", "engine_label": "llama.cpp", "ram_total_bytes": 17179869184, "disk_free_bytes": 10737418240, "gpus": []},
+			"pools": [{"id": "system", "total_bytes": 17179869184, "used_bytes": 0, "holders": []}],
+			"models": [
+				{"id": "bad-1", "fit": "npu", "state": "future_unknown"},
+				{"id": "good-1:Q4", "name": "Good", "quant": "Q4", "fit": "system", "pool": "system", "state": "idle", "availability": {"downloadable": true}}
+			]
+		}`)
+		snap, _, err := mapStatusWithSpecs(raw, now)
+		if err != nil {
+			t.Fatalf("mapStatusWithSpecs(mixed) err = %v, want nil", err)
+		}
+		if len(snap.Models) != 1 || snap.Models[0].ID != "good-1:Q4" {
+			t.Fatalf("mapStatusWithSpecs(mixed) models = %+v, want [good-1:Q4]", snap.Models)
+		}
+	})
 }
