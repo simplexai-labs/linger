@@ -344,7 +344,14 @@ computer` group. An absent model is downloadable unless the Computer refuses
      and Try again (a `load` action), Use another downloaded model, Switch to Cloud
      (selecting Cloud) and Save diagnostics, and that model's row reads Failed to
      load instead of In use. A TTS model that carries its own load error shows it
-     on its row only. An accepted download stays Downloading until its
+     on its row only. Failed local speech and TTS model downloads map
+     `model.error.code` (falling back to generic download-failed copy when the
+     code is absent, `UNKNOWN_ERROR`, or unrecognized) to localized copy via
+     `getVoiceLocalModelErrorMessage` so raw transport or TLS diagnostics never
+     leak onto Settings › Voice or quick-setup rows, while active runtime load
+     failures stay owned by `RuntimeFailureCard` (speech), row-level load
+     diagnostics (TTS), or load retry (quick setup). An accepted download stays
+     Downloading until its
      model leaves the state it was requested from (or 60 seconds pass) and shares
      `steadyModelDownload` (across local speech, local TTS, voice quick setup,
      local LLM rows, and engine upgrade staging) so progress stays monotonic

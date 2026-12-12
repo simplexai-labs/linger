@@ -2331,4 +2331,509 @@ describe("VoiceKeyDialog", () => {
 
     resolveCancel!();
   });
+
+  it("shows friendly download error copy in quick setup without exposing raw Python SSL errors", async () => {
+    const rawSslError =
+      "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>";
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const localPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "none",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: false,
+      xai_key: missing,
+    };
+
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+      () => ({
+        available: true,
+        computer: {
+          computer_id: computerId,
+          display_name: "Studio Mac",
+          status: "online" as const,
+        },
+        models: [
+          {
+            active: false,
+            commercial_notice: null,
+            disk_size_bytes: 459 * 1024 * 1024,
+            engine: "sherpa-onnx" as const,
+            error: {
+              code: "NETWORK_UNAVAILABLE",
+              message: rawSslError,
+            },
+            gpu_supported: false,
+            id: "cohere-transcribe-2.0-nano",
+            language_count: 14,
+            languages: ["en", "zh"],
+            license: "Apache-2.0",
+            license_url: "https://example.com/license",
+            name: "Cohere Transcribe 2 Nano (ONNX)",
+            quality_rating: "high-multilingual" as const,
+            ram_estimate_bytes: 600 * 1024 * 1024,
+            state: "failed" as const,
+            vram_estimate_bytes: 0,
+          },
+        ],
+        observed_at: "2026-12-12T08:00:00Z",
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={localPolicy}
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    const row = (await screen.findByText("Accurate")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    expect(within(row).getByRole("alert")).toHaveTextContent(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+    expect(
+      screen.queryByText(/urlopen|UNEXPECTED_EOF_WHILE_READING|_ssl\.c/i),
+    ).toBeNull();
+  });
+
+  it("reports runtime load failures as load errors and retries with action load in quick setup", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const localPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "none",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: false,
+      xai_key: missing,
+    };
+    const postedSpeechActions: Array<{ action: string; model_id?: string }> =
+      [];
+    const postedTtsActions: Array<{ action: string; model_id?: string }> = [];
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: true,
+              commercial_notice: null,
+              disk_size_bytes: 459 * 1024 * 1024,
+              engine: "sherpa-onnx" as const,
+              error: {
+                code: "RUNTIME_ERROR",
+                message: "worker crashed with exit status 137",
+              },
+              gpu_supported: false,
+              id: "cohere-transcribe-2.0-nano",
+              language_count: 14,
+              languages: ["en", "zh"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/license",
+              name: "Cohere Transcribe 2 Nano (ONNX)",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 600 * 1024 * 1024,
+              state: "failed" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-12T08:05:00Z",
+          runtime: {
+            active_model: "cohere-transcribe-2.0-nano",
+            active_sessions: 0,
+            effective_device: "cpu" as const,
+            keep_loaded_seconds: 900,
+            ram_used_bytes: 0,
+            requested_device: "gpu" as const,
+            running: true,
+            state: "error" as const,
+            vram_used_bytes: 0,
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          const payload = body as { action: string; model_id?: string };
+          postedSpeechActions.push(payload);
+          return Response.json(
+            { action: payload.action, computer_id: computerId },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: true,
+              commercial_notice: null,
+              default_voice: "Yuewen",
+              disk_size_bytes: 210_000_000,
+              engine: "moss-tts" as const,
+              error: {
+                code: "ENGINE_START_FAILED",
+                message: "local TTS worker process exited during startup",
+              },
+              gpu_supported: true,
+              id: "moss-tts-nano-100m",
+              language_count: 2,
+              languages: ["zh", "en"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "MOSS-TTS Nano",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 500_000_000,
+              state: "failed" as const,
+              voices: [{ id: "Yuewen", language: "zh", name: "Yuewen" }],
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-12T08:05:00Z",
+          runtime: {
+            active_model: "moss-tts-nano-100m",
+            active_sessions: 0,
+            default_voice: "Yuewen",
+            effective_device: "cpu" as const,
+            engine: "moss-tts",
+            keep_loaded_seconds: 600,
+            ram_used_bytes: 0,
+            requested_device: "cpu" as const,
+            running: true,
+            state: "error" as const,
+            vram_used_bytes: 0,
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions",
+        ({ body }) => {
+          const payload = body as { action: string; model_id?: string };
+          postedTtsActions.push(payload);
+          return Response.json(
+            { action: payload.action, computer_id: computerId },
+            { status: 202 },
+          );
+        },
+      );
+
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={localPolicy}
+          preferLocal
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    const speechRow = (await screen.findByText("Accurate")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    expect(within(speechRow).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(speechRow).getByRole("alert")).toHaveTextContent(
+      "Could not load this model on this computer. Try again.",
+    );
+    expect(
+      within(speechRow).queryByText(
+        /Could not finish downloading|worker crashed/i,
+      ),
+    ).toBeNull();
+
+    const ttsRow = (await screen.findByText("Tiny")).closest(
+      "[data-quick-tts-model]",
+    ) as HTMLElement;
+    expect(within(ttsRow).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(ttsRow).getByRole("alert")).toHaveTextContent(
+      "The local voice engine could not be prepared on this computer. Try again.",
+    );
+    expect(
+      within(ttsRow).queryByText(
+        /Could not finish downloading|worker process/i,
+      ),
+    ).toBeNull();
+
+    fireEvent.click(
+      within(speechRow).getByRole("button", { name: "Retry Accurate" }),
+    );
+    await waitFor(() =>
+      expect(postedSpeechActions).toEqual([
+        { action: "load", model_id: "cohere-transcribe-2.0-nano" },
+      ]),
+    );
+    expect(within(speechRow).getByText("Loading…")).toBeInTheDocument();
+    expect(within(speechRow).queryByRole("alert")).toBeNull();
+
+    fireEvent.click(within(ttsRow).getByRole("button", { name: "Retry Tiny" }));
+    await waitFor(() =>
+      expect(postedTtsActions).toEqual([
+        { action: "load", model_id: "moss-tts-nano-100m" },
+      ]),
+    );
+    expect(within(ttsRow).getByText("Loading…")).toBeInTheDocument();
+    expect(within(ttsRow).queryByRole("alert")).toBeNull();
+  });
+
+  it("shows idle runtime load failures as load errors rather than ready or in-use in quick setup", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const localPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "local",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: false,
+      xai_key: missing,
+    };
+    const postedSpeechActions: Array<{ action: string; model_id?: string }> =
+      [];
+    const postedTtsActions: Array<{ action: string; model_id?: string }> = [];
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          config: {
+            keep_loaded_seconds: 900,
+            language: "auto",
+            model_id: "cohere-transcribe-2.0-nano",
+            use_gpu: true,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 459 * 1024 * 1024,
+              engine: "sherpa-onnx" as const,
+              error: {
+                code: "RUNTIME_ERROR",
+                message: "onnxruntime worker crashed on startup",
+              },
+              gpu_supported: false,
+              id: "cohere-transcribe-2.0-nano",
+              language_count: 14,
+              languages: ["en", "zh"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/license",
+              name: "Cohere Transcribe 2 Nano (ONNX)",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 600 * 1024 * 1024,
+              state: "idle" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-12T08:10:00Z",
+          runtime: {
+            active_model: "",
+            active_sessions: 0,
+            effective_device: "cpu" as const,
+            keep_loaded_seconds: 900,
+            ram_used_bytes: 0,
+            requested_device: "gpu" as const,
+            running: false,
+            state: "error" as const,
+            vram_used_bytes: 0,
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          const payload = body as { action: string; model_id?: string };
+          postedSpeechActions.push(payload);
+          return Response.json(
+            { action: payload.action, computer_id: computerId },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          config: {
+            keep_loaded_seconds: 600,
+            model_id: "moss-tts-nano-100m",
+            use_gpu: true,
+            voice: "Yuewen",
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              default_voice: "Yuewen",
+              disk_size_bytes: 210_000_000,
+              engine: "moss-tts" as const,
+              error: {
+                code: "ENGINE_START_FAILED",
+                message: "sidecar exited before ready",
+              },
+              gpu_supported: true,
+              id: "moss-tts-nano-100m",
+              language_count: 2,
+              languages: ["zh", "en"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "MOSS-TTS Nano",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 500_000_000,
+              state: "idle" as const,
+              voices: [{ id: "Yuewen", language: "zh", name: "Yuewen" }],
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-12T08:10:00Z",
+          runtime: {
+            active_model: "",
+            active_sessions: 0,
+            default_voice: "Yuewen",
+            effective_device: "cpu" as const,
+            engine: "moss-tts",
+            keep_loaded_seconds: 600,
+            ram_used_bytes: 0,
+            requested_device: "cpu" as const,
+            running: false,
+            state: "error" as const,
+            vram_used_bytes: 0,
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions",
+        ({ body }) => {
+          const payload = body as { action: string; model_id?: string };
+          postedTtsActions.push(payload);
+          return Response.json(
+            { action: payload.action, computer_id: computerId },
+            { status: 202 },
+          );
+        },
+      );
+
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={localPolicy}
+          preferLocal
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    const speechRow = (await screen.findByText("Accurate")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    expect(within(speechRow).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(speechRow).getByRole("radio")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(within(speechRow).getByRole("radio")).toBeDisabled();
+    expect(within(speechRow).getByRole("alert")).toHaveTextContent(
+      "Could not load this model on this computer. Try again.",
+    );
+    expect(
+      within(speechRow).queryByRole("button", { name: "Use model" }),
+    ).toBeNull();
+
+    const ttsRow = (await screen.findByText("Tiny")).closest(
+      "[data-quick-tts-model]",
+    ) as HTMLElement;
+    expect(within(ttsRow).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(ttsRow).getByRole("radio")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(within(ttsRow).getByRole("radio")).toBeDisabled();
+    expect(within(ttsRow).getByRole("alert")).toHaveTextContent(
+      "The local voice engine could not be prepared on this computer. Try again.",
+    );
+    expect(
+      within(ttsRow).queryByRole("button", { name: "Use model" }),
+    ).toBeNull();
+
+    fireEvent.click(
+      within(speechRow).getByRole("button", { name: "Retry Accurate" }),
+    );
+    await waitFor(() =>
+      expect(postedSpeechActions).toEqual([
+        { action: "load", model_id: "cohere-transcribe-2.0-nano" },
+      ]),
+    );
+    expect(within(speechRow).getByText("Loading…")).toBeInTheDocument();
+
+    fireEvent.click(within(ttsRow).getByRole("button", { name: "Retry Tiny" }));
+    await waitFor(() =>
+      expect(postedTtsActions).toEqual([
+        { action: "load", model_id: "moss-tts-nano-100m" },
+      ]),
+    );
+    expect(within(ttsRow).getByText("Loading…")).toBeInTheDocument();
+  });
 });

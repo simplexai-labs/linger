@@ -130,6 +130,31 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "Local speech management is temporarily unavailable. Try again.",
   errorSettingsSave: "Could not save voice settings. Try again.",
 
+  downloadErrorNetworkUnavailable:
+    "Network error while downloading. Check your connection or proxy settings and try again.",
+  downloadErrorDiskInsufficient:
+    "Not enough free disk space on this computer. Free up space and try again.",
+  downloadErrorChecksumMismatch:
+    "Downloaded files failed integrity verification. Try downloading again.",
+  downloadErrorCancelled:
+    "Download was cancelled. Try again when you're ready.",
+  downloadErrorUnsupported: "This model isn't supported on this computer.",
+  downloadErrorMemoryInsufficient:
+    "Not enough free memory on this computer for this model.",
+  downloadErrorFilesMissing:
+    "Some model files are missing. Try downloading again.",
+  downloadErrorEngineUnavailable:
+    "The local voice engine could not be prepared on this computer. Try again.",
+  downloadErrorModelUnknown:
+    "This computer doesn't recognize this model. Refresh and try again.",
+  downloadErrorJobRunning:
+    "Another download or model task is already running on this computer.",
+  downloadErrorInvalidState:
+    "This model is busy with another step. Wait a moment and try again.",
+  downloadErrorFailed: "Could not finish downloading this model. Try again.",
+  modelErrorLoadFailed:
+    "Could not load this model on this computer. Try again.",
+
   languageLabel: "Language",
   languageAuto: "Auto-detect",
   languageZh: "Chinese",

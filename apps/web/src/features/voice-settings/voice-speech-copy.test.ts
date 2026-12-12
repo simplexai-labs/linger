@@ -16,6 +16,9 @@ import {
   applySteadyDownload,
   formatSpeechDownloadPercent,
   formatSpeechSize,
+  getVoiceLocalModelErrorMessage,
+  isVoiceLocalModelCatalogError,
+  isVoiceLocalModelRuntimeError,
   steadyModelDownload,
 } from "./voice-speech-copy";
 
@@ -389,5 +392,294 @@ describe("voiceModelSummary", () => {
         .replace("{first}", zhCN.voiceSettings.languageEn)
         .replace("{second}", zhCN.voiceSettings.languageZh)} · 132 MB`,
     );
+  });
+});
+
+describe("getVoiceLocalModelErrorMessage", () => {
+  const rawSslError =
+    "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>";
+
+  afterEach(() => {
+    resetLanguageForTest();
+  });
+
+  it("maps known download error codes to friendly copy without exposing raw backend text", async () => {
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "NETWORK_UNAVAILABLE", message: rawSslError },
+        translate,
+      ),
+    ).toBe(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "  network_unavailable ", message: rawSslError },
+        translate,
+      ),
+    ).toBe(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "DISK_INSUFFICIENT", message: "OSError: [Errno 28] ENOSPC" },
+        translate,
+      ),
+    ).toBe(
+      "Not enough free disk space on this computer. Free up space and try again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "CHECKSUM_MISMATCH", message: "sha256 mismatch on model.onnx" },
+        translate,
+      ),
+    ).toBe(
+      "Downloaded files failed integrity verification. Try downloading again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "DOWNLOAD_FAILED", message: rawSslError },
+        translate,
+      ),
+    ).toBe("Could not finish downloading this model. Try again.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "CANCELLED", message: "the download was cancelled" },
+        translate,
+      ),
+    ).toBe("Download was cancelled. Try again when you're ready.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "PLATFORM_UNSUPPORTED", message: "unsupported arch" },
+        translate,
+      ),
+    ).toBe("This model isn't supported on this computer.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "UNSUPPORTED", message: "unsupported" },
+        translate,
+      ),
+    ).toBe("This model isn't supported on this computer.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "INSUFFICIENT_MEMORY", message: "oom" },
+        translate,
+      ),
+    ).toBe("Not enough free memory on this computer for this model.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "MEMORY_INSUFFICIENT", message: "oom" },
+        translate,
+      ),
+    ).toBe("Not enough free memory on this computer for this model.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "MODEL_FILES_MISSING", message: "missing file" },
+        translate,
+      ),
+    ).toBe("Some model files are missing. Try downloading again.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "ENGINE_UNAVAILABLE", message: "missing engine" },
+        translate,
+      ),
+    ).toBe(
+      "The local voice engine could not be prepared on this computer. Try again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "MODEL_UNKNOWN", message: "unknown model" },
+        translate,
+      ),
+    ).toBe(
+      "This computer doesn't recognize this model. Refresh and try again.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "JOB_RUNNING", message: "already running" },
+        translate,
+      ),
+    ).toBe(
+      "Another download or model task is already running on this computer.",
+    );
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "INVALID_STATE", message: "busy" },
+        translate,
+      ),
+    ).toBe(
+      "This model is busy with another step. Wait a moment and try again.",
+    );
+
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "RUNTIME_ERROR", message: "worker crashed with exit status 1" },
+        translate,
+      ),
+    ).toBe("Could not load this model on this computer. Try again.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        {
+          code: "LOAD_FAILED",
+          message: "ONNX runtime DLL failed to initialize",
+        },
+        translate,
+      ),
+    ).toBe("Could not load this model on this computer. Try again.");
+    expect(
+      isVoiceLocalModelRuntimeError({ code: "RUNTIME_ERROR", message: "boom" }),
+    ).toBe(true);
+    expect(
+      isVoiceLocalModelRuntimeError({ code: " load_failed ", message: "boom" }),
+    ).toBe(true);
+    expect(
+      isVoiceLocalModelRuntimeError({
+        code: "NETWORK_UNAVAILABLE",
+        message: rawSslError,
+      }),
+    ).toBe(false);
+    expect(
+      isVoiceLocalModelCatalogError({
+        code: "NETWORK_UNAVAILABLE",
+        message: rawSslError,
+      }),
+    ).toBe(true);
+    expect(
+      isVoiceLocalModelCatalogError({
+        code: "  disk_insufficient ",
+        message: "ENOSPC",
+      }),
+    ).toBe(true);
+    expect(
+      isVoiceLocalModelCatalogError({
+        code: "ENGINE_START_FAILED",
+        message: "worker crashed",
+      }),
+    ).toBe(false);
+    expect(
+      isVoiceLocalModelCatalogError({
+        code: "RUNTIME_ERROR",
+        message: "worker crashed",
+      }),
+    ).toBe(false);
+
+    await setLanguage("zh-CN");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "NETWORK_UNAVAILABLE", message: rawSslError },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.downloadErrorNetworkUnavailable);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "DISK_INSUFFICIENT", message: "No space left on device" },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.downloadErrorDiskInsufficient);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "CHECKSUM_MISMATCH", message: "sha256 mismatch" },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.downloadErrorChecksumMismatch);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "DOWNLOAD_FAILED", message: rawSslError },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.downloadErrorFailed);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "RUNTIME_ERROR", message: "worker crashed" },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.modelErrorLoadFailed);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "LOAD_FAILED", message: "worker crashed" },
+        translate,
+      ),
+    ).toBe(zhCN.voiceSettings.modelErrorLoadFailed);
+  });
+
+  it("falls back cleanly by structured code without prose matching or leaking raw backend text", async () => {
+    for (const legacyCode of [
+      undefined,
+      "",
+      "UNKNOWN_ERROR",
+      "PROXY_AUTH_REQUIRED",
+      "LICENSE_DECLINED",
+    ]) {
+      const copy = getVoiceLocalModelErrorMessage(
+        { code: legacyCode, message: rawSslError },
+        translate,
+      );
+      expect(copy).toBe("Could not finish downloading this model. Try again.");
+      expect(copy).not.toContain("urlopen");
+      expect(copy).not.toContain("SSL");
+    }
+
+    // Never drive classification from prose keywords when error.code is absent
+    // or unrecognized (including future codes carrying incidental keywords).
+    for (const error of [
+      {
+        code: "PROXY_AUTH_REQUIRED",
+        message: "407 proxy auth required: SSL handshake timed out",
+      },
+      {
+        code: "LICENSE_DECLINED",
+        message: "license prompt cancelled by user",
+      },
+      {
+        code: "UNKNOWN_ERROR",
+        message:
+          "OSError: [Errno 28] No space left on device: '/tmp/models/model.onnx.sha256'",
+      },
+      { message: "SHA256 mismatch on decoder.onnx" },
+      { message: "the download was cancelled" },
+      {
+        message:
+          "Traceback (most recent call last):\n  File 'download.py', line 42\nRuntimeError: boom",
+      },
+      undefined,
+    ]) {
+      expect(getVoiceLocalModelErrorMessage(error, translate)).toBe(
+        "Could not finish downloading this model. Try again.",
+      );
+    }
+
+    // Load-failure callers get a load-oriented fallback for missing/unrecognized
+    // codes while preserving code-specific copy for known codes.
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "UNSEEN_LOAD_CODE", message: "worker crashed" },
+        translate,
+        { fallback: "load" },
+      ),
+    ).toBe("Could not load this model on this computer. Try again.");
+    expect(
+      getVoiceLocalModelErrorMessage(undefined, translate, {
+        fallback: "load",
+      }),
+    ).toBe("Could not load this model on this computer. Try again.");
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "MEMORY_INSUFFICIENT", message: "oom" },
+        translate,
+        { fallback: "load" },
+      ),
+    ).toBe("Not enough free memory on this computer for this model.");
+
+    await setLanguage("zh-CN");
+    expect(
+      getVoiceLocalModelErrorMessage({ message: rawSslError }, translate),
+    ).toBe(zhCN.voiceSettings.downloadErrorFailed);
+    expect(
+      getVoiceLocalModelErrorMessage(
+        { code: "UNSEEN_LOAD_CODE", message: "worker crashed" },
+        translate,
+        { fallback: "load" },
+      ),
+    ).toBe(zhCN.voiceSettings.modelErrorLoadFailed);
   });
 });

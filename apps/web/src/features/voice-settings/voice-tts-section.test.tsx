@@ -1204,4 +1204,194 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "Yuewen",
     ]);
   });
+
+  it("renders friendly error copy for failed local TTS downloads without leaking raw SSL or checksum strings", async () => {
+    const rawSslError =
+      "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>";
+    const fixture = setupTtsFixture({
+      view: ttsView({
+        models: [
+          mossTtsModel({
+            error: {
+              code: "NETWORK_UNAVAILABLE",
+              message: rawSslError,
+            },
+            state: "failed",
+          }),
+          kokoroModel({
+            error: {
+              code: "UNKNOWN_ERROR",
+              message: "OSError: [Errno 28] No space left on device",
+            },
+            state: "failed",
+          }),
+        ],
+      }),
+    });
+
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    let mossRow: HTMLElement | null = null;
+    let kokoroRow: HTMLElement | null = null;
+    await waitFor(() => {
+      mossRow = section.querySelector('[data-tts-model="moss-tts-nano-100m"]');
+      kokoroRow = section.querySelector('[data-tts-model="kokoro-v1.0-int8"]');
+      expect(mossRow).not.toBeNull();
+      expect(kokoroRow).not.toBeNull();
+    });
+
+    expect(within(mossRow!).getByRole("alert")).toHaveTextContent(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+    expect(within(kokoroRow!).getByRole("alert")).toHaveTextContent(
+      "Could not finish downloading this model. Try again.",
+    );
+    expect(
+      within(section).queryByText(
+        /urlopen|UNEXPECTED_EOF_WHILE_READING|Errno 28/i,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("preserves row-level TTS load diagnostics when the daemon reports state failed with RUNTIME_ERROR", async () => {
+    const detail = "ONNX runtime DLL failed to initialize";
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: "af_heart",
+      },
+      view: ttsView({
+        models: [
+          kokoroModel({
+            active: true,
+            error: {
+              code: "RUNTIME_ERROR",
+              message: detail,
+            },
+            state: "failed",
+          }),
+          mossTtsModel({ state: "idle" }),
+        ],
+        runtime: {
+          active_model: "kokoro-v1.0-int8",
+          active_sessions: 0,
+          default_voice: "af_heart",
+          effective_device: "cpu",
+          engine: "onnxruntime",
+          keep_loaded_seconds: 600,
+          ram_used_bytes: 0,
+          requested_device: "cpu",
+          running: true,
+          state: "error",
+          vram_used_bytes: 0,
+        },
+      }),
+    });
+
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    let kokoroRow: HTMLElement | null = null;
+    await waitFor(() => {
+      kokoroRow = section.querySelector('[data-tts-model="kokoro-v1.0-int8"]');
+      expect(kokoroRow).not.toBeNull();
+    });
+
+    expect(within(kokoroRow!).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(kokoroRow!).getByRole("alert")).toHaveTextContent(detail);
+    expect(
+      within(kokoroRow!).getByRole("button", { name: /^Delete /u }),
+    ).toBeInTheDocument();
+    expect(
+      within(kokoroRow!).queryByRole("button", { name: /^Retry /u }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(section).queryByText(/Could not finish downloading/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("treats active TTS runtime failures with non-RUNTIME_ERROR codes as load failures while keeping sibling download errors", async () => {
+    const engineDetail = "local TTS worker process exited during startup";
+    const rawSslError =
+      "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>";
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: "af_heart",
+      },
+      view: ttsView({
+        models: [
+          kokoroModel({
+            active: true,
+            error: {
+              code: "ENGINE_START_FAILED",
+              message: engineDetail,
+            },
+            state: "failed",
+          }),
+          mossTtsModel({
+            error: {
+              code: "NETWORK_UNAVAILABLE",
+              message: rawSslError,
+            },
+            state: "failed",
+          }),
+        ],
+        runtime: {
+          active_model: "kokoro-v1.0-int8",
+          active_sessions: 0,
+          default_voice: "af_heart",
+          effective_device: "cpu",
+          engine: "onnxruntime",
+          keep_loaded_seconds: 600,
+          ram_used_bytes: 0,
+          requested_device: "cpu",
+          running: true,
+          state: "error",
+          vram_used_bytes: 0,
+        },
+      }),
+    });
+
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    let kokoroRow: HTMLElement | null = null;
+    let mossRow: HTMLElement | null = null;
+    await waitFor(() => {
+      kokoroRow = section.querySelector('[data-tts-model="kokoro-v1.0-int8"]');
+      mossRow = section.querySelector('[data-tts-model="moss-tts-nano-100m"]');
+      expect(kokoroRow).not.toBeNull();
+      expect(mossRow).not.toBeNull();
+    });
+
+    expect(within(kokoroRow!).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(kokoroRow!).getByRole("alert")).toHaveTextContent(
+      engineDetail,
+    );
+    expect(
+      within(kokoroRow!).getByRole("button", { name: /^Delete /u }),
+    ).toBeInTheDocument();
+    expect(
+      within(kokoroRow!).queryByRole("button", { name: /^Retry /u }),
+    ).not.toBeInTheDocument();
+
+    expect(within(mossRow!).getByText("Failed")).toBeInTheDocument();
+    expect(within(mossRow!).getByRole("alert")).toHaveTextContent(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+    expect(
+      within(mossRow!).getByRole("button", { name: /^Retry /u }),
+    ).toBeInTheDocument();
+    expect(
+      within(section).queryByText(/urlopen|UNEXPECTED_EOF_WHILE_READING/i),
+    ).not.toBeInTheDocument();
+  });
 });

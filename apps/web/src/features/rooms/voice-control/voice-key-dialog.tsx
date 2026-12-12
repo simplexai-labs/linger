@@ -60,6 +60,9 @@ import {
 import {
   formatDownloadLiveAnnouncement,
   formatSpeechDownloadPercent,
+  getVoiceLocalModelErrorMessage,
+  isVoiceLocalModelCatalogError,
+  isVoiceLocalModelRuntimeError,
   resolveSelectedSpeechModel,
   speechActionErrorCopy,
   useSteadyModelDownload,
@@ -88,15 +91,62 @@ interface QuickSetupActionContext {
   readonly seq: number;
 }
 
+type QuickSetupActionVariables =
+  | {
+      readonly action: "download";
+      readonly includeGpuEngine: boolean;
+      readonly modelId: string;
+    }
+  | {
+      readonly action: "cancel" | "load";
+      readonly modelId: string;
+    };
+
 interface QuickSetupModelItem {
   readonly disk_size_bytes: number;
   readonly download?: TeamHubLocalSpeechModel["download"];
-  readonly error?: { readonly message?: string | null } | null;
+  readonly error?: {
+    readonly code?: string | null;
+    readonly message?: string | null;
+  } | null;
   readonly id: string;
   readonly language_count: number;
   readonly name: string;
   readonly quality_rating?: string;
   readonly state: string;
+}
+
+function isQuickSetupRuntimeError(
+  model: QuickSetupModelItem,
+  runtimeFailed: boolean,
+): boolean {
+  return (
+    isVoiceLocalModelRuntimeError(model.error) ||
+    (runtimeFailed && !isVoiceLocalModelCatalogError(model.error))
+  );
+}
+
+function isQuickSetupLoadFailed({
+  enablingId,
+  model,
+  pendingAction,
+  runtimeFailed,
+}: {
+  readonly enablingId: string | null;
+  readonly model: QuickSetupModelItem;
+  readonly pendingAction?: "download" | "cancel" | "load";
+  readonly runtimeFailed: boolean;
+}): boolean {
+  return (
+    model.state !== "absent" &&
+    model.state !== "downloading" &&
+    model.state !== "loading" &&
+    pendingAction !== "download" &&
+    pendingAction !== "load" &&
+    pendingAction !== "cancel" &&
+    enablingId !== model.id &&
+    isQuickSetupRuntimeError(model, runtimeFailed)
+  );
 }
 
 /**
@@ -535,7 +585,9 @@ function LocalQuickSetupPanel({
       ? targetComputer.computer_id
       : undefined;
 
-  const speechActionState = useVoiceModelActionState<"download" | "cancel">({
+  const speechActionState = useVoiceModelActionState<
+    "download" | "cancel" | "load"
+  >({
     computerId,
     getLatestView: (targetComputerId) =>
       queryClient.getQueryData(localSpeechQueryKey(tenantId, targetComputerId)),
@@ -545,7 +597,9 @@ function LocalQuickSetupPanel({
     },
   });
 
-  const ttsActionState = useVoiceModelActionState<"download" | "cancel">({
+  const ttsActionState = useVoiceModelActionState<
+    "download" | "cancel" | "load"
+  >({
     computerId,
     getLatestView: (targetComputerId) =>
       queryClient.getQueryData(localTtsQueryKey(tenantId, targetComputerId)),
@@ -718,70 +772,88 @@ function LocalQuickSetupPanel({
     },
   });
 
-  const downloadSpeechMutation = useMutation<
+  const speechActionMutation = useMutation<
     unknown,
     Error,
-    TeamHubLocalSpeechModel,
+    QuickSetupActionVariables,
     QuickSetupActionContext
   >({
-    mutationFn: async (model) => {
+    mutationFn: async (variables) => {
       if (!computerId) throw new Error("No online computer");
+      if (variables.action === "download") {
+        return actOnLocalComputerSpeech(client, tenantId, computerId, {
+          action: "download",
+          include_gpu_engine: variables.includeGpuEngine,
+          model_id: variables.modelId,
+        });
+      }
       return actOnLocalComputerSpeech(client, tenantId, computerId, {
-        action: "download",
-        include_gpu_engine: settings.use_gpu && model.gpu_supported,
-        model_id: model.id,
+        action: variables.action,
+        model_id: variables.modelId,
       });
     },
-    onError: (cause, model, context) => {
+    onError: (cause, variables, context) => {
       if (
         context &&
         !speechActionState.isLatestSeq(
           context.computerId,
-          model.id,
+          variables.modelId,
           context.seq,
         )
       ) {
         return;
       }
       const code = cause instanceof TeamHubError ? cause.code : undefined;
-      if (code === "LOCAL_SPEECH_ACTION_UNCONFIRMED" && context) {
+      if (
+        variables.action !== "cancel" &&
+        code === "LOCAL_SPEECH_ACTION_UNCONFIRMED" &&
+        context
+      ) {
         speechActionState.recordAccepted({
-          action: "download",
+          action: variables.action,
           computerId: context.computerId,
-          modelId: model.id,
+          modelId: variables.modelId,
           requestedFrom: context.requestedFrom,
           seq: context.seq,
           unconfirmed: true,
         });
         return;
       }
-      setEnablingSpeechId(null);
+      if (variables.action === "download") {
+        setEnablingSpeechId(null);
+      }
       setError(speechActionErrorCopy(code, t));
     },
-    onMutate: (model) => {
+    onMutate: (variables) => {
       const targetComputerId = computerId ?? "";
       setError(null);
+      if (variables.action === "cancel") {
+        setEnablingSpeechId(null);
+        sawSpeechDownloadingRef.current = false;
+      }
       const seq = speechActionState.beginAction(
         targetComputerId,
-        model.id,
-        "download",
+        variables.modelId,
+        variables.action,
       );
       const requestedFrom = requestedVoiceModelSnapshot(
         queryClient.getQueryData(
           localSpeechQueryKey(tenantId, targetComputerId),
         ) ?? speechQuery.data,
-        model.id,
+        variables.modelId,
       );
-      requestedSpeechSnapshotRef.current = requestedFrom;
-      sawSpeechDownloadingRef.current = false;
-      setEnablingSpeechId(model.id);
+      if (variables.action === "download") {
+        requestedSpeechSnapshotRef.current = requestedFrom;
+        sawSpeechDownloadingRef.current = false;
+        setEnablingSpeechId(variables.modelId);
+      }
       return { computerId: targetComputerId, requestedFrom, seq };
     },
-    onSettled: (_data, _error, model, context) => {
+    onSettled: (_data, _error, variables, context) => {
       if (context) {
         speechActionState.clearPending(
           context.computerId,
-          model.id,
+          variables.modelId,
           context.seq,
         );
       }
@@ -791,215 +863,113 @@ function LocalQuickSetupPanel({
         });
       }
     },
-    onSuccess: (_accepted, model, context) => {
+    onSuccess: (_accepted, variables, context) => {
       speechActionState.recordAccepted({
-        action: "download",
+        action: variables.action,
         computerId: context.computerId,
-        modelId: model.id,
+        modelId: variables.modelId,
         requestedFrom: context.requestedFrom,
         seq: context.seq,
       });
     },
   });
 
-  const downloadTtsMutation = useMutation<
+  const ttsActionMutation = useMutation<
     unknown,
     Error,
-    TeamHubLocalTtsModel,
+    QuickSetupActionVariables,
     QuickSetupActionContext
   >({
-    mutationFn: async (model) => {
+    mutationFn: async (variables) => {
       if (!computerId) throw new Error("No online computer");
+      if (variables.action === "download") {
+        return actOnLocalComputerTts(client, tenantId, computerId, {
+          action: "download",
+          include_gpu_engine: variables.includeGpuEngine,
+          model_id: variables.modelId,
+        });
+      }
       return actOnLocalComputerTts(client, tenantId, computerId, {
-        action: "download",
-        include_gpu_engine: settings.use_gpu && model.gpu_supported,
-        model_id: model.id,
+        action: variables.action,
+        model_id: variables.modelId,
       });
     },
-    onError: (cause, model, context) => {
+    onError: (cause, variables, context) => {
       if (
         context &&
-        !ttsActionState.isLatestSeq(context.computerId, model.id, context.seq)
+        !ttsActionState.isLatestSeq(
+          context.computerId,
+          variables.modelId,
+          context.seq,
+        )
       ) {
         return;
       }
       const code = cause instanceof TeamHubError ? cause.code : undefined;
-      if (code === "LOCAL_TTS_ACTION_UNCONFIRMED" && context) {
+      if (
+        variables.action !== "cancel" &&
+        code === "LOCAL_TTS_ACTION_UNCONFIRMED" &&
+        context
+      ) {
         ttsActionState.recordAccepted({
-          action: "download",
+          action: variables.action,
           computerId: context.computerId,
-          modelId: model.id,
+          modelId: variables.modelId,
           requestedFrom: context.requestedFrom,
           seq: context.seq,
           unconfirmed: true,
         });
         return;
       }
-      setEnablingTtsId(null);
+      if (variables.action === "download") {
+        setEnablingTtsId(null);
+      }
       setError(ttsActionErrorCopy(code, t));
     },
-    onMutate: (model) => {
+    onMutate: (variables) => {
       const targetComputerId = computerId ?? "";
       setError(null);
+      if (variables.action === "cancel") {
+        setEnablingTtsId(null);
+        sawTtsDownloadingRef.current = false;
+      }
       const seq = ttsActionState.beginAction(
         targetComputerId,
-        model.id,
-        "download",
+        variables.modelId,
+        variables.action,
       );
       const requestedFrom = requestedVoiceModelSnapshot(
         queryClient.getQueryData(
           localTtsQueryKey(tenantId, targetComputerId),
         ) ?? ttsQuery.data,
-        model.id,
+        variables.modelId,
       );
-      requestedTtsSnapshotRef.current = requestedFrom;
-      sawTtsDownloadingRef.current = false;
-      setEnablingTtsId(model.id);
+      if (variables.action === "download") {
+        requestedTtsSnapshotRef.current = requestedFrom;
+        sawTtsDownloadingRef.current = false;
+        setEnablingTtsId(variables.modelId);
+      }
       return { computerId: targetComputerId, requestedFrom, seq };
     },
-    onSettled: (_data, _error, model, context) => {
+    onSettled: (_data, _error, variables, context) => {
       if (context) {
-        ttsActionState.clearPending(context.computerId, model.id, context.seq);
-      }
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localTtsQueryKey(tenantId, computerId),
-        });
-      }
-    },
-    onSuccess: (_accepted, model, context) => {
-      ttsActionState.recordAccepted({
-        action: "download",
-        computerId: context.computerId,
-        modelId: model.id,
-        requestedFrom: context.requestedFrom,
-        seq: context.seq,
-      });
-    },
-  });
-
-  const cancelSpeechMutation = useMutation<
-    unknown,
-    Error,
-    string,
-    QuickSetupActionContext
-  >({
-    mutationFn: async (modelId) => {
-      if (!computerId) throw new Error("No online computer");
-      return actOnLocalComputerSpeech(client, tenantId, computerId, {
-        action: "cancel",
-        model_id: modelId,
-      });
-    },
-    onError: (cause, modelId, context) => {
-      if (
-        context &&
-        !speechActionState.isLatestSeq(context.computerId, modelId, context.seq)
-      ) {
-        return;
-      }
-      const code = cause instanceof TeamHubError ? cause.code : undefined;
-      setError(speechActionErrorCopy(code, t));
-    },
-    onMutate: (modelId) => {
-      const targetComputerId = computerId ?? "";
-      setEnablingSpeechId(null);
-      sawSpeechDownloadingRef.current = false;
-      setError(null);
-      const seq = speechActionState.beginAction(
-        targetComputerId,
-        modelId,
-        "cancel",
-      );
-      const requestedFrom = requestedVoiceModelSnapshot(
-        queryClient.getQueryData(
-          localSpeechQueryKey(tenantId, targetComputerId),
-        ) ?? speechQuery.data,
-        modelId,
-      );
-      return { computerId: targetComputerId, requestedFrom, seq };
-    },
-    onSettled: (_data, _error, modelId, context) => {
-      if (context) {
-        speechActionState.clearPending(
+        ttsActionState.clearPending(
           context.computerId,
-          modelId,
+          variables.modelId,
           context.seq,
         );
       }
       if (computerId) {
         void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
-    },
-    onSuccess: (_accepted, modelId, context) => {
-      speechActionState.recordAccepted({
-        action: "cancel",
-        computerId: context.computerId,
-        modelId,
-        requestedFrom: context.requestedFrom,
-        seq: context.seq,
-      });
-    },
-  });
-
-  const cancelTtsMutation = useMutation<
-    unknown,
-    Error,
-    string,
-    QuickSetupActionContext
-  >({
-    mutationFn: async (modelId) => {
-      if (!computerId) throw new Error("No online computer");
-      return actOnLocalComputerTts(client, tenantId, computerId, {
-        action: "cancel",
-        model_id: modelId,
-      });
-    },
-    onError: (cause, modelId, context) => {
-      if (
-        context &&
-        !ttsActionState.isLatestSeq(context.computerId, modelId, context.seq)
-      ) {
-        return;
-      }
-      const code = cause instanceof TeamHubError ? cause.code : undefined;
-      setError(ttsActionErrorCopy(code, t));
-    },
-    onMutate: (modelId) => {
-      const targetComputerId = computerId ?? "";
-      setEnablingTtsId(null);
-      sawTtsDownloadingRef.current = false;
-      setError(null);
-      const seq = ttsActionState.beginAction(
-        targetComputerId,
-        modelId,
-        "cancel",
-      );
-      const requestedFrom = requestedVoiceModelSnapshot(
-        queryClient.getQueryData(
-          localTtsQueryKey(tenantId, targetComputerId),
-        ) ?? ttsQuery.data,
-        modelId,
-      );
-      return { computerId: targetComputerId, requestedFrom, seq };
-    },
-    onSettled: (_data, _error, modelId, context) => {
-      if (context) {
-        ttsActionState.clearPending(context.computerId, modelId, context.seq);
-      }
-      if (computerId) {
-        void queryClient.invalidateQueries({
           queryKey: localTtsQueryKey(tenantId, computerId),
         });
       }
     },
-    onSuccess: (_accepted, modelId, context) => {
+    onSuccess: (_accepted, variables, context) => {
       ttsActionState.recordAccepted({
-        action: "cancel",
+        action: variables.action,
         computerId: context.computerId,
-        modelId,
+        modelId: variables.modelId,
         requestedFrom: context.requestedFrom,
         seq: context.seq,
       });
@@ -1036,9 +1006,7 @@ function LocalQuickSetupPanel({
     ) {
       sawSpeechDownloadingRef.current = false;
       setEnablingSpeechId(null);
-      setError(
-        watchedSpeech.error?.message || speechActionErrorCopy(undefined, t),
-      );
+      setError(getVoiceLocalModelErrorMessage(watchedSpeech.error, t));
     } else if (
       watchedSpeech.state === "absent" &&
       !activatingSpeechRef.current &&
@@ -1086,7 +1054,7 @@ function LocalQuickSetupPanel({
     ) {
       sawTtsDownloadingRef.current = false;
       setEnablingTtsId(null);
-      setError(watchedTts.error?.message || ttsActionErrorCopy(undefined, t));
+      setError(getVoiceLocalModelErrorMessage(watchedTts.error, t));
     } else if (
       watchedTts.state === "absent" &&
       !activatingTtsRef.current &&
@@ -1105,7 +1073,11 @@ function LocalQuickSetupPanel({
   ]);
 
   function handleSpeechDownloadClick(model: TeamHubLocalSpeechModel) {
-    downloadSpeechMutation.mutate(model);
+    speechActionMutation.mutate({
+      action: "download",
+      includeGpuEngine: settings.use_gpu && model.gpu_supported,
+      modelId: model.id,
+    });
   }
 
   function handleSpeechSelect(modelId: string) {
@@ -1117,7 +1089,11 @@ function LocalQuickSetupPanel({
   }
 
   function handleTtsDownloadClick(model: TeamHubLocalTtsModel) {
-    downloadTtsMutation.mutate(model);
+    ttsActionMutation.mutate({
+      action: "download",
+      includeGpuEngine: settings.use_gpu && model.gpu_supported,
+      modelId: model.id,
+    });
   }
 
   function handleTtsSelect(model: TeamHubLocalTtsModel) {
@@ -1132,6 +1108,22 @@ function LocalQuickSetupPanel({
     effectivePolicy?.voice_media_supported &&
     !effectivePolicy.cascaded_live_supported,
   );
+  const speechRuntime = speechQuery.data?.runtime;
+  const speechRuntimeFailedTarget =
+    speechRuntime?.state === "error"
+      ? speechRuntime.active_model ||
+        speechQuery.data?.config?.model_id ||
+        settings.local_model_id ||
+        undefined
+      : undefined;
+  const ttsRuntime = ttsQuery.data?.runtime;
+  const ttsRuntimeFailedTarget =
+    ttsRuntime?.state === "error"
+      ? ttsRuntime.active_model ||
+        ttsQuery.data?.config?.model_id ||
+        settings.tts_model_id ||
+        undefined
+      : undefined;
 
   return (
     <div className="space-y-4">
@@ -1170,8 +1162,26 @@ function LocalQuickSetupPanel({
               role="radiogroup"
             >
               {speechModels.map((model) => {
+                const pendingAction = speechActionState.getRowPendingAction(
+                  model.id,
+                  speechQuery.data,
+                );
+                const runtimeFailed =
+                  speechRuntime?.state === "error" &&
+                  (speechRuntimeFailedTarget
+                    ? speechRuntimeFailedTarget === model.id
+                    : Boolean(model.active));
+                const isLoadFailed = isQuickSetupLoadFailed({
+                  enablingId: enablingSpeechId,
+                  model,
+                  pendingAction,
+                  runtimeFailed,
+                });
                 const isReady =
-                  model.state === "idle" || model.state === "loaded";
+                  (model.state === "idle" || model.state === "loaded") &&
+                  !isLoadFailed &&
+                  pendingAction !== "load" &&
+                  pendingAction !== "download";
                 const isChecked =
                   isReady &&
                   (activatedSpeechId === model.id ||
@@ -1190,14 +1200,23 @@ function LocalQuickSetupPanel({
                     key={rowKey}
                     label={speechLabels.get(model.id) ?? model.name}
                     model={model}
-                    onCancel={() => cancelSpeechMutation.mutate(model.id)}
+                    onCancel={() =>
+                      speechActionMutation.mutate({
+                        action: "cancel",
+                        modelId: model.id,
+                      })
+                    }
                     onDownload={() => handleSpeechDownloadClick(model)}
+                    onRetryLoad={() =>
+                      speechActionMutation.mutate({
+                        action: "load",
+                        modelId: model.id,
+                      })
+                    }
                     onSelect={() => handleSpeechSelect(model.id)}
-                    pendingAction={speechActionState.getRowPendingAction(
-                      model.id,
-                      speechQuery.data,
-                    )}
+                    pendingAction={pendingAction}
                     rowKey={rowKey}
+                    runtimeFailed={runtimeFailed}
                   />
                 );
               })}
@@ -1215,8 +1234,26 @@ function LocalQuickSetupPanel({
                 role="radiogroup"
               >
                 {ttsModels.map((model) => {
+                  const pendingAction = ttsActionState.getRowPendingAction(
+                    model.id,
+                    ttsQuery.data,
+                  );
+                  const runtimeFailed =
+                    ttsRuntime?.state === "error" &&
+                    (ttsRuntimeFailedTarget
+                      ? ttsRuntimeFailedTarget === model.id
+                      : Boolean(model.active));
+                  const isLoadFailed = isQuickSetupLoadFailed({
+                    enablingId: enablingTtsId,
+                    model,
+                    pendingAction,
+                    runtimeFailed,
+                  });
                   const isReady =
-                    model.state === "idle" || model.state === "loaded";
+                    (model.state === "idle" || model.state === "loaded") &&
+                    !isLoadFailed &&
+                    pendingAction !== "load" &&
+                    pendingAction !== "download";
                   const isChecked =
                     isReady &&
                     (activatedTtsId === model.id ||
@@ -1235,14 +1272,23 @@ function LocalQuickSetupPanel({
                       key={rowKey}
                       label={ttsLabels.get(model.id) ?? model.name}
                       model={model}
-                      onCancel={() => cancelTtsMutation.mutate(model.id)}
+                      onCancel={() =>
+                        ttsActionMutation.mutate({
+                          action: "cancel",
+                          modelId: model.id,
+                        })
+                      }
                       onDownload={() => handleTtsDownloadClick(model)}
+                      onRetryLoad={() =>
+                        ttsActionMutation.mutate({
+                          action: "load",
+                          modelId: model.id,
+                        })
+                      }
                       onSelect={() => handleTtsSelect(model)}
-                      pendingAction={ttsActionState.getRowPendingAction(
-                        model.id,
-                        ttsQuery.data,
-                      )}
+                      pendingAction={pendingAction}
                       rowKey={rowKey}
+                      runtimeFailed={runtimeFailed}
                     />
                   );
                 })}
@@ -1293,9 +1339,11 @@ function QuickSetupModelRow({
   model,
   onCancel,
   onDownload,
+  onRetryLoad,
   onSelect,
   pendingAction,
   rowKey,
+  runtimeFailed = false,
 }: {
   readonly attributes: Readonly<Record<`data-${string}`, string>>;
   readonly checked: boolean;
@@ -1305,9 +1353,11 @@ function QuickSetupModelRow({
   readonly model: QuickSetupModelItem;
   readonly onCancel: () => void;
   readonly onDownload: () => void;
+  readonly onRetryLoad: () => void;
   readonly onSelect: () => void;
-  readonly pendingAction?: "download" | "cancel";
+  readonly pendingAction?: "download" | "cancel" | "load";
   readonly rowKey: string;
+  readonly runtimeFailed?: boolean;
 }) {
   const t = useT();
   const { download } = useSteadyModelDownload(
@@ -1318,13 +1368,28 @@ function QuickSetupModelRow({
 
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
-  const isReady = model.state === "idle" || model.state === "loaded";
   const isCancelling = pendingAction === "cancel";
-  const isFailed =
+  const isRuntimeError = isQuickSetupRuntimeError(model, runtimeFailed);
+  const isLoadFailed = isQuickSetupLoadFailed({
+    enablingId,
+    model,
+    pendingAction,
+    runtimeFailed,
+  });
+  const isLoading =
+    (model.state === "loading" || pendingAction === "load") && !isLoadFailed;
+  const isDownloadFailed =
     model.state === "failed" &&
-    pendingAction !== "download" &&
+    !isRuntimeError &&
+    !isDownloading &&
     !isCancelling &&
+    pendingAction !== "load" &&
     enablingId !== model.id;
+  const isFailed = isLoadFailed || isDownloadFailed;
+  const isReady =
+    (model.state === "idle" || model.state === "loaded") &&
+    !isLoadFailed &&
+    !isLoading;
   const isVerifying = download?.step === "verify";
   const percent = formatSpeechDownloadPercent(download);
   const showingDownloadDetail = !isCancelling && !isActivating && isDownloading;
@@ -1334,10 +1399,14 @@ function QuickSetupModelRow({
     t(vs.quickSetupEnabling)
   ) : isDownloading ? (
     <ModelDownloadingDetail percent={download ? percent : undefined} />
-  ) : model.state === "loading" ? (
+  ) : isLoading ? (
     t(vs.statusLoading)
   ) : undefined;
-  const failedDetail = isFailed ? t(vs.statusFailed) : undefined;
+  const failedDetail = isLoadFailed
+    ? t(vs.statusLoadFailed)
+    : isDownloadFailed
+      ? t(vs.statusFailed)
+      : undefined;
 
   return (
     <ModelChoiceRow
@@ -1353,7 +1422,7 @@ function QuickSetupModelRow({
           >
             {t(vs.actionCancel)}
           </Button>
-        ) : isReady ? (
+        ) : isLoading ? undefined : isReady ? (
           !checked ? (
             <Button
               disabled={Boolean(enablingId)}
@@ -1371,7 +1440,7 @@ function QuickSetupModelRow({
           <Button
             aria-label={`${t(vs.actionRetry)} ${label}`}
             disabled={Boolean(enablingId)}
-            onClick={onDownload}
+            onClick={isLoadFailed ? onRetryLoad : onDownload}
             size="compact"
             tone="secondary"
           >
@@ -1390,7 +1459,13 @@ function QuickSetupModelRow({
           </Button>
         )
       }
-      alert={isFailed ? (model.error?.message ?? undefined) : undefined}
+      alert={
+        isFailed
+          ? getVoiceLocalModelErrorMessage(model.error, t, {
+              fallback: isLoadFailed ? "load" : "download",
+            })
+          : undefined
+      }
       attributes={attributes}
       checked={checked}
       danger={isFailed}
