@@ -27,6 +27,9 @@ import {
   formatDownloadLiveAnnouncement,
   formatSpeechDownloadPercent,
   formatSpeechSize,
+  getVoiceLocalModelErrorMessage,
+  isVoiceLocalModelCatalogError,
+  isVoiceLocalModelRuntimeError,
   useSteadyModelDownload,
 } from "./voice-speech-copy";
 import { ttsUnavailableMessage } from "./voice-tts-copy";
@@ -195,14 +198,24 @@ export function VoiceTtsModelRow({
     );
   } else {
     const runtime = view?.runtime;
+    const activeRuntimeFailedTarget =
+      runtime?.state === "error"
+        ? runtime.active_model || view?.config?.model_id || undefined
+        : undefined;
     const labels = voiceModelCapabilityLabels(models, t);
     localContent = models.map((model) => {
       const isRuntimeFailed =
         runtime?.state === "error" &&
         (!runtime.active_model || runtime.active_model === model.id);
+      const isActiveRuntimeFailed =
+        runtime?.state === "error" &&
+        (activeRuntimeFailedTarget
+          ? activeRuntimeFailedTarget === model.id
+          : selectedModel?.id === model.id || Boolean(model.active));
       const rowKey = voiceModelRowKey(computerId ?? "", model.id);
       return (
         <TtsModelListItem
+          activeRuntimeFailed={isActiveRuntimeFailed}
           canAct={canAct && !computerOffline}
           isOwner={view?.viewer_is_owner !== false}
           isSelected={localEngineActive && selectedModel?.id === model.id}
@@ -241,6 +254,7 @@ export function VoiceTtsModelRow({
 }
 
 function TtsModelListItem({
+  activeRuntimeFailed = false,
   canAct,
   isOwner,
   isSelected,
@@ -255,6 +269,7 @@ function TtsModelListItem({
   runtimeFailed = false,
   savingSettings,
 }: {
+  activeRuntimeFailed?: boolean;
   canAct: boolean;
   isOwner: boolean;
   isSelected: boolean;
@@ -278,21 +293,34 @@ function TtsModelListItem({
 
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
-  const isFailed = model.state === "failed" && pendingAction !== "download";
+  const isRuntimeError =
+    isVoiceLocalModelRuntimeError(model.error) ||
+    (activeRuntimeFailed && !isVoiceLocalModelCatalogError(model.error)) ||
+    (runtimeFailed && !model.error);
+  const isFailed =
+    model.state === "failed" && pendingAction !== "download" && !isRuntimeError;
   const isAbsent = model.state === "absent" && pendingAction !== "download";
   const isLoadFailed =
     !isDownloading &&
     !isAbsent &&
     !isFailed &&
-    (runtimeFailed || Boolean(model.error?.message));
+    (runtimeFailed || isRuntimeError || Boolean(model.error?.message));
   const isLoading =
     (model.state === "loading" || pendingAction === "load") && !isLoadFailed;
   const isDownloaded =
     (model.state === "idle" || model.state === "loaded") && !isLoadFailed;
   const isInUse = !isLoadFailed && isSelected && (isDownloaded || isLoading);
   const hasError = isFailed || isLoadFailed;
-  const errorMessage =
-    model.error?.message ?? (runtimeFailed ? t(m.runtimeError) : undefined);
+  const errorMessage = isFailed
+    ? getVoiceLocalModelErrorMessage(model.error, t)
+    : model.error?.message?.trim() ||
+      (runtimeFailed
+        ? t(m.runtimeError)
+        : isLoadFailed
+          ? getVoiceLocalModelErrorMessage(model.error, t, {
+              fallback: "load",
+            })
+          : undefined);
   const isVerifying = download?.step === "verify";
   const progressPercent = formatSpeechDownloadPercent(download);
 

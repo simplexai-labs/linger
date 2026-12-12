@@ -12,7 +12,10 @@ const VOICE_MODEL_DOWNLOAD_POLL_MS = 1_500;
 const VOICE_MODEL_UNREPORTED_ACTION_LIMIT_MS = 60_000;
 
 interface VoiceModelRowSnapshot {
-  readonly error?: { readonly message?: string | null } | null;
+  readonly error?: {
+    readonly code?: string | null;
+    readonly message?: string | null;
+  } | null;
   readonly id: string;
   readonly state: string;
 }
@@ -64,7 +67,9 @@ export function requestedVoiceModelSnapshot(
 ): RequestedVoiceModelSnapshot {
   const model = view?.models.find((item) => item.id === modelId);
   return {
-    modelError: model?.error?.message ?? undefined,
+    modelError: model?.error
+      ? `${model.error.code ?? ""}\0${model.error.message ?? ""}`
+      : undefined,
     modelState: model?.state,
     observedAt: view?.observed_at ?? undefined,
   };
