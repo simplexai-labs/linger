@@ -1,4 +1,5 @@
 import { parseOkfFrontmatter } from "@linger/knowledge-format";
+import { isRecord } from "@linger/service-kit";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainModule } from "../paths.js";
@@ -49,15 +50,11 @@ import {
   type DailyReportOutput,
 } from "./daily-report.js";
 import { parseReportOutput } from "./report-render.js";
+import type { SessionText as SessionSummaryFile } from "./session-parts.js";
 
 export const DAILY_ATTEMPT_TIMEOUT_MS = 15 * 60_000;
 
 export type DailyOptions = CliOptions & { subject: AnotherMeSubject };
-
-interface SessionSummaryFile {
-  path: string;
-  content: string;
-}
 
 export interface DailyCollection {
   schemaVersion: 4;
@@ -348,10 +345,9 @@ async function collectDaily(
       memoryFilePath(memoryRoot, memorySubjectKey, ...file.split("/").slice(1)),
       "utf8",
     );
-    sessionFiles.push({
-      path: wxy(content) ?? file,
-      content: content.replace(/^Message metadata: .*\n?/gmu, ""),
-    });
+    sessionFiles.push(
+      dailySession(file, content, options.subject.representedHumanActorId),
+    );
   }
   if (pocketNote)
     sessionFiles.push(
@@ -376,16 +372,44 @@ async function collectDaily(
   };
 }
 
-/** Where a Session's evidence opens in TeamHub: its Room or its transcript. */
-function wxy(content: string): string | undefined {
-  const sources = parseOkfFrontmatter(content).fields?.sources;
+/** Keep all speakers in the prompt, but only the Human's own message bodies
+ * can substantiate a memory.md quote. Record offsets before dropping author
+ * metadata. A recording has no verified speaker. */
+function dailySession(
+  file: string,
+  raw: string,
+  actorId: string,
+): SessionSummaryFile {
+  const fields = parseOkfFrontmatter(raw).fields;
+  const quoteRanges: [number, number][] = [];
+  let content = "";
+  // sessionSourceText escapes message headings in bodies and attachments.
+  for (const block of raw.split(/(?=^## |^### Attachment: )/mu)) {
+    const start = content.length;
+    content += block.replace(/^Message metadata: .*\n?/gmu, "");
+    if (fields?.source_kind !== "room") continue;
+    const header = /^(## .*\n\n)Message metadata: (.*)\n/u.exec(block);
+    if (!header) continue;
+    let author: unknown;
+    try {
+      author = JSON.parse(header[2]!);
+    } catch {
+      continue;
+    }
+    if (
+      isRecord(author) &&
+      author.author_kind === "human" &&
+      author.author_actor_id === actorId
+    )
+      quoteRanges.push([start + header[1]!.length, content.length]);
+  }
+  const sources = fields?.sources;
   const first: unknown = Array.isArray(sources) ? sources[0] : undefined;
-  return first &&
-    typeof first === "object" &&
-    "resource" in first &&
-    typeof first.resource === "string"
-    ? first.resource
-    : undefined;
+  const resource =
+    isRecord(first) && typeof first.resource === "string"
+      ? first.resource
+      : file;
+  return { path: resource, content, quoteRanges };
 }
 
 async function readPocketNoteFile(
@@ -398,10 +422,14 @@ async function readPocketNoteFile(
     memorySubjectKey,
     ...pocketNoteSessionPath(date).split("/"),
   );
+  const content = await fs.readFile(filePath, "utf8");
+  const marker = "## Authoritative Raw Evidence\n\n";
+  const body = content.indexOf(marker);
   return {
     // Cite the TeamHub page, like Session sources, not the local staging file.
     path: `teamhub://pocket-notes/${date}`,
-    content: await fs.readFile(filePath, "utf8"),
+    content,
+    quoteRanges: body < 0 ? [] : [[body + marker.length, content.length]],
   };
 }
 

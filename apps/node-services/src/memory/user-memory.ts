@@ -44,6 +44,9 @@ export interface UserMemoryEvidence {
   ref: string;
   kind: "profile" | "session" | "daily" | "weekly";
   content: string;
+  /** A Session without verified spans cannot substantiate an edit. These
+   * ranges stay out of both the model input and the revision. */
+  quoteRanges?: [number, number][];
   /** Where it came from, kept in the version record. */
   source?: string;
 }
@@ -231,7 +234,12 @@ export function applyUserMemoryEdits(
     const source = byRef.get(edit.source_ref);
     if (!source && edit.source_ref !== "memory")
       throw new Error(`${where}: unknown source_ref ${edit.source_ref}`);
-    if (source?.kind === "session" && !quotedIn(edit.quote, source.content))
+    if (
+      source?.kind === "session" &&
+      !source.quoteRanges?.some(([start, end]) =>
+        quotedIn(edit.quote, source.content.slice(start, end)),
+      )
+    )
       return false;
     // The named section is a hint: an exact entry elsewhere is moved.
     let found: ReturnType<typeof findEntry> | undefined;

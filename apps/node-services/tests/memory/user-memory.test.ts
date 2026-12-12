@@ -22,6 +22,10 @@ import {
   dailyEvidenceParts,
   profileEvidence,
 } from "../../src/memory/user-memory-sync.js";
+import {
+  MAX_PART_CHARS,
+  type SessionText,
+} from "../../src/memory/session-parts.js";
 import type { requestMemoryStructuredOutput } from "../../src/memory/llm.js";
 import { ModelCallError } from "../../src/runtime-model-call.js";
 import { modelCallPolicies } from "../../src/model-tasks.js";
@@ -34,10 +38,13 @@ const memory = (): UserMemorySections => ({
     { text: "Shipping ticket routing; blocked on review", date: "2026-10-20" },
   ],
 });
+const heading = "## 2026-11-03T09:00:00Z · Alice\n";
+const message = "ต่อไปรายงานข้อมูล ใช้ตารางเสมอ\n";
 const session: UserMemoryEvidence = {
   ref: "S1",
   kind: "session",
-  content: "## 2026-11-03T09:00:00Z · Alice\nต่อไปรายงานข้อมูล ใช้ตารางเสมอ\n",
+  content: heading + message,
+  quoteRanges: [[heading.length, heading.length + message.length]],
 };
 const daily: UserMemoryEvidence = {
   ref: "daily",
@@ -530,13 +537,46 @@ describe("maintainUserMemory", () => {
     return { store, saves, latest: () => latest };
   };
 
+  it("keeps only the Human's words on both sides of a split message", () => {
+    const start = MAX_PART_CHARS - 5;
+    const parts = dailyEvidenceParts(
+      [
+        {
+          path: "room.md",
+          content: "x".repeat(start) + "firstsecond Bob wrote this",
+          quoteRanges: [[start, start + "firstsecond".length]],
+        },
+      ],
+      "",
+      "2026-11-03",
+    );
+    const accepted = (part: UserMemoryEvidence[]) =>
+      applyUserMemoryEdits(
+        memory(),
+        ["first", "second", "Bob wrote this"].map((quote) =>
+          edit({ text: quote, quote, source_ref: "S1" }),
+        ),
+        "2026-11-03",
+        part,
+      ).applied.map((item) => item.quote);
+    expect(parts.map(accepted)).toEqual([["first"], ["second"]]);
+    expect(
+      accepted([{ ref: "S1", kind: "session", content: "first" }]),
+    ).toEqual([]);
+  });
+
   it("reads a large day in parts and saves one version", async () => {
     const { store, saves, latest } = memoryStore();
-    const sessions = [
-      { path: "evidence/d/sessions/a.md", content: "Alice: likes tea" },
+    const sessions: SessionText[] = [
+      {
+        path: "evidence/d/sessions/a.md",
+        content: "Alice: likes tea",
+        quoteRanges: [[7, 16]],
+      },
       {
         path: "evidence/d/sessions/b.md",
         content: `Alice: plays chess\n${"x".repeat(100_000)}`,
+        quoteRanges: [[7, 18]],
       },
     ];
     const parts = dailyEvidenceParts(sessions, "Daily body", "2026-11-03");

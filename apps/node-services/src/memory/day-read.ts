@@ -83,6 +83,7 @@ export async function runDayRead(
       ref: catalog.find((entry) => entry.resource === file.path)!.sourceRef,
       kind: "session",
       content: file.content,
+      quoteRanges: file.quoteRanges,
       source: file.path,
     }),
   );
@@ -159,7 +160,7 @@ export async function runDayRead(
           }
           return {
             ok: true,
-            content: `accepted ${applied.length} edits; ${edits.length - applied.length} dropped because their quote is not in the cited conversation`,
+            content: `accepted ${applied.length} edits; ${edits.length - applied.length} dropped because their quote is not in the Human's own words`,
           };
         }
         staged.daily = await checkDailyReport(
