@@ -1,3 +1,10 @@
+import { execFileSync } from "node:child_process";
+import {
+  createHash,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  type KeyObject,
+} from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -7,12 +14,19 @@ import {
 } from "node:fs";
 import path from "node:path";
 
+import { tarCommand } from "@linger/local-installation/archive";
 import {
   atomicPrivate,
   composeProject,
   instanceRoot,
   privateDirectory,
 } from "@linger/local-installation/instance";
+import {
+  ACTIVE_KIT_RECORD_SCHEMA,
+  currentKitTarget,
+  writeActiveKitRecord,
+} from "@linger/local-installation/localmodels-active";
+import { BUNDLED_LOCALMODELS_KIT_FILENAME } from "@linger/local-installation/localmodels-tool";
 import { describe, expect, it, vi } from "vitest";
 
 import { NODE_RUNTIME_VERSION } from "../../../../scripts/local-computer-node-distributions.mjs";
@@ -84,6 +98,11 @@ function writeAppliedInstance(home: string, applied = true): void {
 function setupResumeFixture(
   installerScript: string,
   options: {
+    home?: string;
+    version?: string;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    sourceArchive?: { readonly url: string; readonly sha256: string };
     fetch?: typeof fetch;
     serverIdentity?: (
       home: string,
@@ -99,10 +118,17 @@ function setupResumeFixture(
     userEnvironmentPending?: boolean;
     beforeResume?: () => Promise<void>;
     initialConfig?: Parameters<ConfigStore["update"]>[0];
+    runtimeRefreshRetryDelaysMs?: readonly number[];
+    kitPublicKeys?: Readonly<Record<string, KeyObject | string>>;
+    onLog?: (entry: {
+      level: string;
+      event: string;
+      fields?: Record<string, unknown>;
+    }) => void;
   } = {},
 ) {
   const root = tempDirectory();
-  const home = path.join(root, "home");
+  const home = options.home ?? path.join(root, "home");
   const installerDirectory = path.join(root, "installer");
   mkdirSync(installerDirectory, { recursive: true });
   writeFileSync(path.join(installerDirectory, "installer.js"), installerScript);
@@ -110,9 +136,18 @@ function setupResumeFixture(
     path.join(installerDirectory, "package.json"),
     '{"type":"commonjs"}',
   );
+  const platform = options.platform ?? "linux";
+  const arch = options.arch ?? "x64";
   const node = path.join(home, "desktop", "node", `v${NODE_RUNTIME_VERSION}`);
-  mkdirSync(path.join(node, "bin"), { recursive: true });
-  fixtureNode(path.join(node, "bin", "node"));
+  if (platform === "win32") {
+    mkdirSync(node, { recursive: true });
+    const binary = path.join(node, "node.exe");
+    if (!existsSync(binary)) fixtureNode(binary);
+  } else {
+    mkdirSync(path.join(node, "bin"), { recursive: true });
+    const binary = path.join(node, "bin", "node");
+    if (!existsSync(binary)) fixtureNode(binary);
+  }
   if (options.withRecord !== false) {
     mkdirSync(path.join(home, "desktop"), { recursive: true });
     writeFileSync(
@@ -147,11 +182,12 @@ function setupResumeFixture(
 
   const module = new LocalServerModule({
     home,
-    version: "0.16.20",
+    version: options.version ?? "0.16.20",
     installerDirectory,
-    platform: "linux",
-    arch: "x64",
+    platform,
+    arch,
     pollMs: 10,
+    ...(options.sourceArchive ? { sourceArchive: options.sourceArchive } : {}),
     signIn: async () => {},
     ...(options.serverIdentity
       ? { serverIdentity: options.serverIdentity }
@@ -169,6 +205,10 @@ function setupResumeFixture(
       ? { unreachableGraceMs: options.unreachableGraceMs }
       : {}),
     ...(options.beforeResume ? { beforeResume: options.beforeResume } : {}),
+    ...(options.runtimeRefreshRetryDelaysMs !== undefined
+      ? { runtimeRefreshRetryDelaysMs: options.runtimeRefreshRetryDelaysMs }
+      : {}),
+    ...(options.kitPublicKeys ? { kitPublicKeys: options.kitPublicKeys } : {}),
   });
 
   const host = new ModuleHost(
@@ -192,9 +232,21 @@ function setupResumeFixture(
       config,
       bus,
       log: {
-        info: (event, fields) => logs.push({ level: "info", event, fields }),
-        warn: (event, fields) => logs.push({ level: "warn", event, fields }),
-        error: (event, fields) => logs.push({ level: "error", event, fields }),
+        info: (event, fields) => {
+          const entry = { level: "info", event, fields };
+          logs.push(entry);
+          options.onLog?.(entry);
+        },
+        warn: (event, fields) => {
+          const entry = { level: "warn", event, fields };
+          logs.push(entry);
+          options.onLog?.(entry);
+        },
+        error: (event, fields) => {
+          const entry = { level: "error", event, fields };
+          logs.push(entry);
+          options.onLog?.(entry);
+        },
       },
     },
   );
@@ -2919,6 +2971,1931 @@ describe("LocalServerModule warm restart fast path", () => {
       } finally {
         release();
       }
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+});
+
+function sha256Hex(content: string | Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function createSourceArchive(root: string): {
+  bytes: Buffer;
+  sha256: string;
+} {
+  const tree = path.join(root, "source-archive-stage", "linger-0.2.2");
+  mkdirSync(path.join(tree, "scripts"), { recursive: true });
+  writeFileSync(path.join(tree, "scripts", "source-native.mjs"), "");
+  writeFileSync(
+    path.join(tree, "package.json"),
+    JSON.stringify({ name: "linger", version: "0.2.2" }),
+  );
+  const archivePath = path.join(root, "source.tar.gz");
+  execFileSync(tarCommand(), [
+    "-czf",
+    archivePath,
+    "-C",
+    path.join(root, "source-archive-stage"),
+    "linger-0.2.2",
+  ]);
+  const bytes = readFileSync(archivePath);
+  return { bytes, sha256: sha256Hex(bytes) };
+}
+
+function kitRuntimeEnvironment(
+  home: string,
+  sha256: string,
+): {
+  LINGER_LOCALMODELS_PYTHON: string;
+  LINGER_LOCALMODELS_MODULE_DIR: string;
+  LINGER_LOCALMODELS_STATE: string;
+  LINGER_LOCALMODELS_BASE_DIR: string;
+} {
+  const kitDir = path.join(home, "tools", "localmodels", sha256);
+  const pythonRel =
+    process.platform === "win32"
+      ? path.join("python", "python.exe")
+      : path.join("python", "bin", "python3.12");
+  return {
+    LINGER_LOCALMODELS_PYTHON: path.join(kitDir, pythonRel),
+    LINGER_LOCALMODELS_MODULE_DIR: path.join(kitDir, "modules"),
+    LINGER_LOCALMODELS_STATE: path.join(
+      home,
+      "runtime",
+      "localmodels",
+      "state",
+    ),
+    LINGER_LOCALMODELS_BASE_DIR: path.join(
+      home,
+      "runtime",
+      "localmodels",
+      "models",
+    ),
+  };
+}
+
+function writeDistributionTool(
+  installerDirectory: string,
+  tool: {
+    version: string;
+    sha256: string;
+    url?: string;
+    bytes?: number;
+    manifestSha256?: string;
+  },
+): void {
+  writeFileSync(
+    path.join(installerDirectory, "distribution.json"),
+    JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      localmodelsTool: {
+        url: tool.url ?? `https://cdn.example/kits/${tool.version}/kit.tgz`,
+        sha256: tool.sha256,
+        bytes: tool.bytes ?? 1024,
+        version: tool.version,
+        sourceCommit: "a".repeat(40),
+        manifestSha256: tool.manifestSha256 ?? "d".repeat(64),
+      },
+    }),
+  );
+}
+
+function writeGlobalRegion(home: string): void {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    path.join(home, "region.json"),
+    JSON.stringify({
+      schema: 1,
+      region: "global",
+      resolved_at: new Date().toISOString(),
+      method: "probe",
+    }),
+  );
+}
+
+function buildLocalmodelsArchive(
+  root: string,
+  tag = "kit",
+): {
+  bytes: Buffer;
+  sha256: string;
+  manifestSha256: string;
+} {
+  const pkg = path.join(root, `localmodels-${tag}`, "package");
+  mkdirSync(path.join(pkg, "python"), { recursive: true });
+  mkdirSync(path.join(pkg, "modules", "localmodels"), { recursive: true });
+  const pythonBody = `py-${tag}`;
+  const initBody = `kit-${tag}`;
+  writeFileSync(path.join(pkg, "python", "python"), pythonBody, {
+    mode: 0o755,
+  });
+  writeFileSync(
+    path.join(pkg, "modules", "localmodels", "__init__.py"),
+    initBody,
+  );
+  const manifestBody = JSON.stringify({
+    schemaVersion: 1,
+    platform: process.platform,
+    arch: process.arch,
+    sourceCommit: "a".repeat(40),
+    python: "python/python",
+    moduleDir: "modules",
+    assets: {
+      "python/python": sha256Hex(pythonBody),
+      "modules/localmodels/__init__.py": sha256Hex(initBody),
+    },
+  });
+  writeFileSync(path.join(pkg, "tool.json"), manifestBody);
+  const tgz = path.join(root, `localmodels-${tag}.tgz`);
+  execFileSync(
+    tarCommand(),
+    ["-czf", tgz, "-C", path.join(root, `localmodels-${tag}`), "package"],
+    { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+  );
+  const bytes = readFileSync(tgz);
+  return {
+    bytes,
+    sha256: sha256Hex(bytes),
+    manifestSha256: sha256Hex(manifestBody),
+  };
+}
+
+interface SignedActiveKitFixtureOptions {
+  keyId: string;
+  minLingerVersion: string;
+  activeSha?: string;
+}
+
+interface SignedActiveKitFixture {
+  activeSha: string;
+  activeEnv: Record<string, string>;
+  toolsRoot: string;
+  publicKey: KeyObject;
+}
+
+async function writeSignedActiveKitFixture(
+  home: string,
+  options: SignedActiveKitFixtureOptions,
+): Promise<SignedActiveKitFixture> {
+  const activeSha = options.activeSha ?? "c".repeat(64);
+  const activeCommit = "e".repeat(40);
+  const target = currentKitTarget();
+  const toolsRoot = path.join(home, "tools", "localmodels");
+  const activeKitDir = path.join(toolsRoot, activeSha);
+  const pythonRel =
+    process.platform === "win32"
+      ? "python/python.exe"
+      : "python/bin/python3.12";
+  const pythonBody = "#!/bin/sh\necho ok\n";
+  const initBody = "# localmodels\n";
+  mkdirSync(path.dirname(path.join(activeKitDir, ...pythonRel.split("/"))), {
+    recursive: true,
+  });
+  mkdirSync(path.join(activeKitDir, "modules", "localmodels"), {
+    recursive: true,
+  });
+  writeFileSync(path.join(activeKitDir, ...pythonRel.split("/")), pythonBody, {
+    mode: 0o700,
+  });
+  writeFileSync(
+    path.join(activeKitDir, "modules", "localmodels", "__init__.py"),
+    initBody,
+  );
+  const toolJsonRaw = JSON.stringify({
+    schemaVersion: 1,
+    platform: process.platform,
+    arch: process.arch,
+    sourceCommit: activeCommit,
+    python: pythonRel,
+    moduleDir: "modules",
+    assets: {
+      [pythonRel]: sha256Hex(pythonBody),
+      "modules/localmodels/__init__.py": sha256Hex(initBody),
+    },
+  });
+  const manifestSha256 = sha256Hex(toolJsonRaw);
+  writeFileSync(path.join(activeKitDir, "tool.json"), toolJsonRaw, {
+    mode: 0o600,
+  });
+
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const manifestRaw = `${JSON.stringify(
+    {
+      schema: 2,
+      keyId: options.keyId,
+      channel: "next",
+      sequence: 115,
+      publishedAt: "2026-12-06T00:00:00Z",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sourceCommit: activeCommit,
+      compatibility: {
+        cliContract: "3.1",
+        archiveLayout: "npm-package-v1",
+        minLingerVersion: options.minLingerVersion,
+        maxLingerVersion: null,
+        minDaemonVersion: "0.2.0",
+        kitPythonMinor: "3.12",
+        maxCatalogModels: 256,
+        diskSchemas: {
+          runtimeIndex: "localmodels.runtime-index/v1",
+          libraryStatus: "localmodels.library-status/v1",
+          libraryJob: "localmodels.library-job/v1",
+          speechStatus: "localmodels.speech-status/v1",
+          ttsStatus: "localmodels.tts-status/v1",
+        },
+        httpContracts: {
+          speechSidecar: 1,
+          ttsSidecar: 1,
+        },
+      },
+      rollout: { percent: 100, salt: "0.1.0.dev115" },
+      runtimeVersions: {
+        claude: "2.1.290",
+        codex: "0.170.0",
+        pi: "1.3.0",
+      },
+      runtimeBaselines: {
+        claude: "2.1.282",
+        codex: "0.166.0",
+        pi: "1.2.0",
+      },
+      kits: {
+        [target]: {
+          url: `https://downloads.example.com/kits/0.1.0.dev115/${target}.tgz`,
+          sha256: activeSha,
+          bytes: 102400,
+          sourceCommit: activeCommit,
+          manifestSha256,
+        },
+      },
+    },
+    null,
+    2,
+  )}\n`;
+  const signature = cryptoSign(
+    null,
+    Buffer.from(manifestRaw, "utf8"),
+    privateKey,
+  ).toString("base64");
+  await writeActiveKitRecord(toolsRoot, {
+    schema: ACTIVE_KIT_RECORD_SCHEMA,
+    manifestRaw,
+    signature,
+    target,
+    kitDir: activeKitDir,
+    updatedAt: "2026-12-06T00:00:00Z",
+  });
+
+  return {
+    activeSha,
+    activeEnv: kitRuntimeEnvironment(home, activeSha),
+    toolsRoot,
+    publicKey,
+  };
+}
+
+describe("LocalServerModule resume runtime error and localmodels kit refresh", () => {
+  it("logs runtimeError on upgrade, marks runtimeRefreshPending, and recovers via bounded background retry", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const archive = createSourceArchive(root);
+    const oldSha = "a".repeat(64);
+    const newSha = "b".repeat(64);
+    const oldEnv = kitRuntimeEnvironment(home, oldSha);
+    const newEnv = kitRuntimeEnvironment(home, newSha);
+    const gateFile = path.join(root, "allow-retry.flag");
+    const counterFile = path.join(root, "runs.txt");
+
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const args = process.argv.slice(2);
+        const repo = args[args.indexOf("--source-repo") + 1];
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        if (count === 1) {
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000", source: repo },
+            runtimeError: "Download failed for https://cdn.example/kit.tgz?token=secret123#frag",
+          }) + "\\n");
+        } else {
+          const timer = setInterval(() => {
+            if (!fs.existsSync(${JSON.stringify(gateFile)})) return;
+            clearInterval(timer);
+            process.stdout.write(JSON.stringify({
+              code: 0,
+              details: { origin: "http://localhost:3000", source: repo },
+              runtime: {
+                setupChoice: "local-models",
+                environment: ${JSON.stringify(newEnv)},
+              },
+            }) + "\\n");
+          }, 15);
+        }
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        sourceArchive: {
+          url: "https://cdn.example/linger.tar.gz",
+          sha256: archive.sha256,
+        },
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url.startsWith("https://cdn.example/"))
+            return new Response(new Uint8Array(archive.bytes), { status: 200 });
+          return new Response("", { status: 200 });
+        }) as typeof fetch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [30, 100],
+      },
+    );
+    const prevRepo = path.join(home, "desktop", "source", "previous");
+    mkdirSync(path.join(prevRepo, "scripts"), { recursive: true });
+    writeFileSync(path.join(prevRepo, "scripts", "source-native.mjs"), "");
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo: prevRepo,
+        origin: "http://localhost:3000",
+        version: "0.2.1",
+      }),
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+
+    const runtimeEvents = vi.fn();
+    f.bus.on("computer.runtime", runtimeEvents);
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(f.showUpdating).toHaveBeenCalledOnce();
+      expect(f.showStartFailed).not.toHaveBeenCalled();
+
+      const runtimeWarn = f.logs.find(
+        (entry) => entry.event === "local_server.resume_runtime_failed",
+      );
+      expect(runtimeWarn).toEqual({
+        level: "warn",
+        event: "local_server.resume_runtime_failed",
+        fields: {
+          error: "Download failed for https://cdn.example/kit.tgz",
+          expected_kit_sha256: newSha.slice(0, 12),
+          expected_kit_version: "0.1.0.dev113",
+          expected_kit_origin: "bundled",
+          active_kit_sha256: oldSha.slice(0, 12),
+          kit_mismatch: true,
+        },
+      });
+      expect(f.config.get().runtimeEnvironment).toEqual(oldEnv);
+      expect(runtimeEvents).not.toHaveBeenCalled();
+
+      const movedRepo = path.join(
+        home,
+        "desktop",
+        "source",
+        archive.sha256.slice(0, 16),
+      );
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).toEqual({
+        home,
+        repo: movedRepo,
+        origin: "http://localhost:3000",
+        version: "0.2.2",
+        runtimeRefreshPending: true,
+      });
+
+      await waitForInstaller(() =>
+        expect(
+          f.logs.find(
+            (entry) =>
+              entry.event === "local_server.runtime_refresh_retry_scheduled",
+          ),
+        ).toMatchObject({
+          fields: { attempt: 1, max_attempts: 2 },
+        }),
+      );
+
+      // Unblock the bounded retry so the new kit is adopted.
+      writeFileSync(gateFile, "go");
+      await waitForInstaller(() =>
+        expect(f.config.get().runtimeEnvironment).toEqual(newEnv),
+      );
+      expect(runtimeEvents).toHaveBeenCalledTimes(1);
+      await waitForInstaller(() =>
+        expect(
+          JSON.parse(
+            readFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              "utf8",
+            ),
+          ),
+        ).toEqual({
+          home,
+          repo: movedRepo,
+          origin: "http://localhost:3000",
+          version: "0.2.2",
+        }),
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.runtime_refresh_recovered",
+        ),
+      ).toEqual({
+        level: "info",
+        event: "local_server.runtime_refresh_recovered",
+        fields: {
+          kit_sha256: newSha.slice(0, 12),
+          kit_version: "0.1.0.dev113",
+          kit_origin: "bundled",
+        },
+      });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("exhausts bounded retries cleanly and preserves runtimeRefreshPending for the next launch without blocking fast-ready", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const repo = createValidRepo(root);
+    const oldSha = "a".repeat(64);
+    const newSha = "b".repeat(64);
+    const oldEnv = kitRuntimeEnvironment(home, oldSha);
+    const newEnv = kitRuntimeEnvironment(home, newSha);
+    const counterFile = path.join(root, "launch1-runs.txt");
+
+    // Launch 1: initial resume + 2 bounded retries all fail runtime lookup.
+    const first = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtimeError: "network unreachable",
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [15, 15],
+      },
+    );
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.2.2",
+      }),
+    );
+    writeDistributionTool(first.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+
+    await first.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(
+          first.logs.find(
+            (entry) =>
+              entry.event === "local_server.runtime_refresh_retry_exhausted",
+          ),
+        ).toEqual({
+          level: "warn",
+          event: "local_server.runtime_refresh_retry_exhausted",
+          fields: { attempts: 2 },
+        }),
+      );
+      expect(Number(readFileSync(counterFile, "utf8"))).toBe(3);
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).toMatchObject({ runtimeRefreshPending: true });
+    } finally {
+      await first.host.stop("quit");
+    }
+
+    // Launch 2: services already answer (warm fast-ready), background reconcile
+    // adopts the new kit without blocking startup and clears runtimeRefreshPending.
+    const second = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "local-models",
+            environment: ${JSON.stringify(newEnv)},
+          },
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        withRecord: false,
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [15],
+      },
+    );
+    writeDistributionTool(second.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+    const runtimeEvents = vi.fn();
+    second.bus.on("computer.runtime", runtimeEvents);
+
+    await second.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(second.module.status().phase).toBe("ready"),
+      );
+      expect(second.showStarting).not.toHaveBeenCalled();
+      expect(
+        second.logs.find(
+          (entry) => entry.event === "local_server.resume_fast_ready",
+        ),
+      ).toMatchObject({
+        fields: { runtime_refresh_pending: true },
+      });
+      await waitForInstaller(() =>
+        expect(second.config.get().runtimeEnvironment).toEqual(newEnv),
+      );
+      expect(runtimeEvents).toHaveBeenCalledTimes(1);
+      await waitForInstaller(() =>
+        expect(
+          JSON.parse(
+            readFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              "utf8",
+            ),
+          ),
+        ).toEqual({
+          home,
+          repo,
+          origin: "http://localhost:3000",
+          version: "0.2.2",
+        }),
+      );
+      expect(
+        second.logs.find(
+          (entry) => entry.event === "local_server.runtime_refresh_recovered",
+        ),
+      ).toBeDefined();
+    } finally {
+      await second.host.stop("quit");
+    }
+  });
+
+  it("detects a stale localmodels kit even when an older installer omits runtime and runtimeError", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const oldSha = "a".repeat(64);
+    const newSha = "b".repeat(64);
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: {
+          runtimeEnvironment: kitRuntimeEnvironment(home, oldSha),
+        },
+        runtimeRefreshRetryDelaysMs: [],
+      },
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toEqual({
+        level: "warn",
+        event: "local_server.resume_runtime_failed",
+        fields: {
+          error:
+            "Resume omitted runtime environment before adopting the expected localmodels kit.",
+          expected_kit_sha256: newSha.slice(0, 12),
+          expected_kit_version: "0.1.0.dev113",
+          expected_kit_origin: "bundled",
+          active_kit_sha256: oldSha.slice(0, 12),
+          kit_mismatch: true,
+        },
+      });
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).toMatchObject({ runtimeRefreshPending: true });
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("respects a newer signed active.json kit and does not warn, retry, or downgrade it", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const bundledSha = "b".repeat(64);
+    const keyId = "test-ed25519-key";
+    const { activeEnv, toolsRoot, publicKey } =
+      await writeSignedActiveKitFixture(home, {
+        keyId,
+        minLingerVersion: "0.2.0",
+      });
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "local-models",
+            environment: ${JSON.stringify(activeEnv)},
+          },
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: activeEnv },
+        runtimeRefreshRetryDelaysMs: [20],
+        kitPublicKeys: { [keyId]: publicKey },
+      },
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: bundledSha,
+    });
+    const runtimeEvents = vi.fn();
+    f.bus.on("computer.runtime", runtimeEvents);
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+      expect(f.config.get().runtimeEnvironment).toEqual(activeEnv);
+      expect(runtimeEvents).not.toHaveBeenCalled();
+      expect(existsSync(path.join(toolsRoot, "active.json"))).toBe(true);
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("adopts the bundled localmodels kit cleanly on normal resume without warning or pending flag", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const oldSha = "a".repeat(64);
+    const newSha = "b".repeat(64);
+    const oldEnv = kitRuntimeEnvironment(home, oldSha);
+    const newEnv = kitRuntimeEnvironment(home, newSha);
+
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "local-models",
+            environment: ${JSON.stringify(newEnv)},
+          },
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [20],
+      },
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+    const runtimeEvents = vi.fn();
+    f.bus.on("computer.runtime", runtimeEvents);
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(f.config.get().runtimeEnvironment).toEqual(newEnv);
+      expect(runtimeEvents).toHaveBeenCalledTimes(1);
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("skips localmodels kit mismatch checks when LINGER_LOCALMODELS_DEV_* override is active", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const devPython = path.join(root, "dev-python");
+    const devModules = path.join(root, "dev-modules");
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_PYTHON", devPython);
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_MODULE_DIR", devModules);
+    try {
+      const devEnv = {
+        LINGER_LOCALMODELS_PYTHON: devPython,
+        LINGER_LOCALMODELS_MODULE_DIR: devModules,
+      };
+      const f = setupResumeFixture(
+        `
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+            runtime: { environment: ${JSON.stringify(devEnv)} },
+          }) + "\\n");
+        `,
+        {
+          home,
+          version: "0.2.2",
+          platform: process.platform,
+          arch: process.arch,
+          initialConfig: { runtimeEnvironment: devEnv },
+          runtimeRefreshRetryDelaysMs: [20],
+        },
+      );
+      writeDistributionTool(f.installerDirectory, {
+        version: "0.1.0.dev113",
+        sha256: "b".repeat(64),
+      });
+
+      await f.host.start();
+      try {
+        await waitForInstaller(() =>
+          expect(f.module.status().phase).toBe("ready"),
+        );
+        expect(
+          f.logs.find(
+            (entry) => entry.event === "local_server.resume_runtime_failed",
+          ),
+        ).toBeUndefined();
+        expect(
+          JSON.parse(
+            readFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              "utf8",
+            ),
+          ),
+        ).not.toHaveProperty("runtimeRefreshPending");
+      } finally {
+        await f.host.stop("quit");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("pauses a scheduled runtime refresh retry across suspendRecovery and runs it once resumed", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const oldSha = "a".repeat(64);
+    const newSha = "b".repeat(64);
+    const oldEnv = kitRuntimeEnvironment(home, oldSha);
+    const newEnv = kitRuntimeEnvironment(home, newSha);
+    const counterFile = path.join(root, "suspend-runs.txt");
+    let resolveScheduled!: () => void;
+    const retryScheduled = new Promise<void>((resolve) => {
+      resolveScheduled = resolve;
+    });
+
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        if (count === 1) {
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+            runtimeError: "temporary kit error",
+          }) + "\\n");
+        } else {
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+            runtime: {
+              setupChoice: "local-models",
+              environment: ${JSON.stringify(newEnv)},
+            },
+          }) + "\\n");
+        }
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [200],
+        onLog: (entry) => {
+          if (entry.event === "local_server.runtime_refresh_retry_scheduled") {
+            resolveScheduled();
+          }
+        },
+      },
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: newSha,
+    });
+
+    await f.host.start();
+    try {
+      await retryScheduled;
+      const release = await f.module.suspendRecovery("apply:0.2.3");
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 260));
+        expect(Number(readFileSync(counterFile, "utf8"))).toBe(1);
+      } finally {
+        release();
+      }
+      await waitForInstaller(() =>
+        expect(f.config.get().runtimeEnvironment).toEqual(newEnv),
+      );
+      expect(Number(readFileSync(counterFile, "utf8"))).toBe(2);
+      await waitForInstaller(() =>
+        expect(
+          JSON.parse(
+            readFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              "utf8",
+            ),
+          ),
+        ).not.toHaveProperty("runtimeRefreshPending"),
+      );
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("clears pending reconcile flag when an in-flight runtime-refresh reconcile is cancelled", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const repo = createValidRepo(root);
+    const oldSha = "a".repeat(64);
+    const oldEnv = kitRuntimeEnvironment(home, oldSha);
+    const startedFile = path.join(root, "reconcile-started.flag");
+    const gateFile = path.join(root, "reconcile-gate.flag");
+
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        fs.writeFileSync(${JSON.stringify(startedFile)}, "1");
+        const timer = setInterval(() => {
+          if (!fs.existsSync(${JSON.stringify(gateFile)})) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+          }) + "\\n");
+        }, 20);
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [20],
+      },
+    );
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.2.2",
+        runtimeRefreshPending: true,
+      }),
+    );
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() => expect(existsSync(startedFile)).toBe(true));
+      // Switch to a remote server while the runtime-refresh reconcile is in flight.
+      f.bus.emit("server.changed", "https://team.example.com");
+      const release = await f.module.suspendRecovery("check");
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("honors LINGER_APP_VERSION environment overrides when checking active.json compatibility", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const bundledSha = "b".repeat(64);
+    const keyId = "test-ed25519-env-override";
+    const { activeEnv, publicKey } = await writeSignedActiveKitFixture(home, {
+      keyId,
+      minLingerVersion: "0.2.5",
+    });
+
+    vi.stubEnv("LINGER_APP_VERSION", "0.2.6");
+    try {
+      const f = setupResumeFixture(
+        `
+          process.stdout.write(JSON.stringify({
+            code: 0,
+            details: { origin: "http://localhost:3000" },
+            runtime: {
+              setupChoice: "local-models",
+              environment: ${JSON.stringify(activeEnv)},
+            },
+          }) + "\\n");
+        `,
+        {
+          home,
+          version: "0.2.0",
+          platform: process.platform,
+          arch: process.arch,
+          initialConfig: { runtimeEnvironment: activeEnv },
+          runtimeRefreshRetryDelaysMs: [20],
+          kitPublicKeys: { [keyId]: publicKey },
+        },
+      );
+      writeDistributionTool(f.installerDirectory, {
+        version: "0.1.0.dev113",
+        sha256: bundledSha,
+      });
+
+      await f.host.start();
+      try {
+        await waitForInstaller(() =>
+          expect(f.module.status().phase).toBe("ready"),
+        );
+        expect(
+          f.logs.find(
+            (entry) => entry.event === "local_server.resume_runtime_failed",
+          ),
+        ).toBeUndefined();
+        expect(
+          JSON.parse(
+            readFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              "utf8",
+            ),
+          ),
+        ).not.toHaveProperty("runtimeRefreshPending");
+      } finally {
+        await f.host.stop("quit");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not warn or retry --resume on intentional BYOK deferral and stages the kit in the background", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const tool = buildLocalmodelsArchive(root, "byok-fresh");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/byok-fresh.tgz";
+    const counterFile = path.join(root, "byok-runs.txt");
+    let downloadStartedResolve!: () => void;
+    const downloadStarted = new Promise<void>((resolve) => {
+      downloadStartedResolve = resolve;
+    });
+    let downloadGateResolve!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      downloadGateResolve = resolve;
+    });
+    let fetchCalls = 0;
+
+    const piEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: path.join(
+        home,
+        "runtime",
+        "localmodels",
+        "state",
+      ),
+    };
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(piEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: piEnv },
+        runtimeRefreshRetryDelaysMs: [15, 15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            fetchCalls += 1;
+            downloadStartedResolve();
+            await downloadGate;
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+
+    const runtimeEvents = vi.fn();
+    f.bus.on("computer.runtime", runtimeEvents);
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await downloadStarted;
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+
+      downloadGateResolve();
+      await waitForInstaller(() =>
+        expect(
+          f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules")),
+      );
+      expect(f.config.get().runtimeEnvironment?.LINGER_PI_PATH).toBe(
+        piEnv.LINGER_PI_PATH,
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.background_tool_ready",
+        ),
+      ).toMatchObject({
+        fields: {
+          sha256: tool.sha256.slice(0, 12),
+          version: "0.1.0.dev113",
+          origin: "bundled",
+        },
+      });
+      expect(runtimeEvents).toHaveBeenCalledTimes(1);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(Number(readFileSync(counterFile, "utf8"))).toBe(1);
+      expect(fetchCalls).toBe(1);
+    } finally {
+      downloadGateResolve();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("stages the environment-pinned localmodels kit instead of a mismatched bundled archive", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const distributionTool = buildLocalmodelsArchive(root, "distribution-kit");
+    const pinnedTool = buildLocalmodelsArchive(root, "env-override-kit");
+    const pinnedUrl =
+      "https://cdn.example/kits/0.1.0.dev116/env-override-kit.tgz";
+    const counterFile = path.join(root, "env-override-runs.txt");
+    let fetchCalls = 0;
+    const piEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: path.join(
+        home,
+        "runtime",
+        "localmodels",
+        "state",
+      ),
+    };
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(piEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: piEnv },
+        runtimeRefreshRetryDelaysMs: [15, 15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === pinnedUrl) {
+            fetchCalls += 1;
+            return new Response(new Uint8Array(pinnedTool.bytes), {
+              status: 200,
+              headers: { "content-length": String(pinnedTool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: distributionTool.sha256,
+      url: "https://cdn.example/kits/0.1.0.dev113/kit.tgz",
+      bytes: distributionTool.bytes.length,
+      manifestSha256: distributionTool.manifestSha256,
+    });
+    // Packaged Windows and Linux builds ship this archive beside
+    // distribution.json; it only matches the distribution-pinned tool.
+    writeFileSync(
+      path.join(f.installerDirectory, BUNDLED_LOCALMODELS_KIT_FILENAME),
+      distributionTool.bytes,
+    );
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_PYTHON", undefined);
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_MODULE_DIR", undefined);
+    vi.stubEnv("LINGER_LOCALMODELS_TOOL_ARCHIVE", undefined);
+    vi.stubEnv(
+      "LINGER_LOCALMODELS_TOOL_JSON",
+      JSON.stringify({
+        url: pinnedUrl,
+        sha256: pinnedTool.sha256,
+        bytes: pinnedTool.bytes.length,
+        version: "0.1.0.dev116",
+        sourceCommit: "a".repeat(40),
+        manifestSha256: pinnedTool.manifestSha256,
+      }),
+    );
+
+    try {
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await waitForInstaller(() =>
+        expect(
+          f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(
+          path.join(home, "tools", "localmodels", pinnedTool.sha256, "modules"),
+        ),
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.background_tool_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.background_tool_ready",
+        ),
+      ).toMatchObject({
+        fields: {
+          sha256: pinnedTool.sha256.slice(0, 12),
+          version: "0.1.0.dev116",
+          origin: "bundled",
+        },
+      });
+      expect(fetchCalls).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("detects BYOK deferral from model-source.json for older installers that omit localmodelsToolDeferred", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const tool = buildLocalmodelsArchive(root, "byok-legacy-installer");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/legacy-byok.tgz";
+    const counterFile = path.join(root, "legacy-byok-runs.txt");
+    const piEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: path.join(
+        home,
+        "runtime",
+        "localmodels",
+        "state",
+      ),
+    };
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(counterFile)})
+          ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(counterFile)}, String(count));
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "local-models",
+            environment: ${JSON.stringify(piEnv)},
+          },
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: piEnv },
+        runtimeRefreshRetryDelaysMs: [15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    mkdirSync(path.join(home, "runtime", "localmodels", "state"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(home, "runtime", "localmodels", "state", "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+        runtime_model: "openai/gpt-5",
+      }),
+      { mode: 0o600 },
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(
+          f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules")),
+      );
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(Number(readFileSync(counterFile, "utf8"))).toBe(1);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("preserves an older kit across a deferred BYOK upgrade, stays clean offline, and upgrades in the background once online", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const repo = createValidRepo(root);
+    const oldSha = "a".repeat(64);
+    const tool = buildLocalmodelsArchive(root, "byok-upgrade");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/byok-upgrade.tgz";
+    const signedRedirectUrl =
+      "https://cdn.example/signed/byok-upgrade.tgz?token=secret123";
+    const oldEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      ...kitRuntimeEnvironment(home, oldSha),
+    };
+    const deferredResumeEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: oldEnv.LINGER_LOCALMODELS_STATE,
+    };
+    const launch1Counter = path.join(root, "byok-upgrade-l1.txt");
+    let launch1FetchCalls = 0;
+
+    // Launch 1 (offline): BYOK upgrade preserves the working older kit, logs
+    // a redacted background_tool_failed warning, and does not loop or set
+    // runtimeRefreshPending.
+    const first = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const count = fs.existsSync(${JSON.stringify(launch1Counter)})
+          ? Number(fs.readFileSync(${JSON.stringify(launch1Counter)}, "utf8")) + 1
+          : 1;
+        fs.writeFileSync(${JSON.stringify(launch1Counter)}, String(count));
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(deferredResumeEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [15, 15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            launch1FetchCalls += 1;
+            return new Response(null, {
+              status: 302,
+              headers: { location: signedRedirectUrl },
+            });
+          }
+          if (url === signedRedirectUrl) {
+            return new Response("not found", { status: 404 });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.2.2",
+      }),
+    );
+    writeDistributionTool(first.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+    const firstRuntimeEvents = vi.fn();
+    first.bus.on("computer.runtime", firstRuntimeEvents);
+
+    await first.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(first.module.status().phase).toBe("ready"),
+      );
+      await waitForInstaller(() =>
+        expect(
+          first.logs.find(
+            (entry) => entry.event === "local_server.background_tool_failed",
+          ),
+        ).toBeDefined(),
+      );
+      const bgFailed = first.logs.find(
+        (entry) => entry.event === "local_server.background_tool_failed",
+      );
+      expect(String(bgFailed?.fields?.error ?? "")).not.toContain("secret123");
+      expect(String(bgFailed?.fields?.error ?? "")).not.toContain("#frag");
+      expect(first.config.get().runtimeEnvironment).toEqual(oldEnv);
+      expect(firstRuntimeEvents).not.toHaveBeenCalled();
+      expect(
+        first.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        first.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(Number(readFileSync(launch1Counter, "utf8"))).toBe(1);
+      expect(launch1FetchCalls).toBe(1);
+    } finally {
+      await first.host.stop("quit");
+    }
+
+    // Launch 2 (online): fast-ready returns immediately while background
+    // reconcile triggers background staging, which upgrades oldSha to tool.sha256
+    // and emits computer.runtime once.
+    const second = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(deferredResumeEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        withRecord: false,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response("", { status: 200 });
+        }) as typeof fetch,
+        serverIdentity: async () => ({
+          origin: "http://localhost:3000",
+          teamhub: "http://127.0.0.1:8080",
+          key: new Uint8Array(32),
+        }),
+        proveServer: async () => {},
+      },
+    );
+    writeDistributionTool(second.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+    const secondRuntimeEvents = vi.fn();
+    second.bus.on("computer.runtime", secondRuntimeEvents);
+
+    await second.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(second.module.status().phase).toBe("ready"),
+      );
+      expect(second.showStarting).not.toHaveBeenCalled();
+      await waitForInstaller(() =>
+        expect(
+          second.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules")),
+      );
+      expect(second.config.get().runtimeEnvironment?.LINGER_PI_PATH).toBe(
+        oldEnv.LINGER_PI_PATH,
+      );
+      expect(secondRuntimeEvents).toHaveBeenCalledTimes(1);
+      expect(
+        second.logs.find(
+          (entry) => entry.event === "local_server.background_tool_ready",
+        ),
+      ).toMatchObject({
+        fields: {
+          sha256: tool.sha256.slice(0, 12),
+          version: "0.1.0.dev113",
+          origin: "bundled",
+        },
+      });
+      expect(
+        second.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+    } finally {
+      await second.host.stop("quit");
+    }
+  });
+
+  it("repairs a missing expected kit on BYOK deferral instead of preserving broken expected-kit paths", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const tool = buildLocalmodelsArchive(root, "byok-repair");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/byok-repair.tgz";
+    // Config still points to tool.sha256, but the kit is missing on disk so
+    // instanceRuntime deferred it.
+    const staleMatchingEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      ...kitRuntimeEnvironment(home, tool.sha256),
+    };
+    const deferredEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: staleMatchingEnv.LINGER_LOCALMODELS_STATE,
+    };
+    let fetchCalls = 0;
+
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(deferredEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: staleMatchingEnv },
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            fetchCalls += 1;
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(
+          f.logs.find(
+            (entry) => entry.event === "local_server.background_tool_ready",
+          ),
+        ).toBeDefined(),
+      );
+      expect(fetchCalls).toBe(1);
+      expect(
+        f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+      ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules"));
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("clears stale runtimeRefreshPending without logging recovery when a local-models install switches to BYOK", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const repo = createValidRepo(root);
+    const oldSha = "a".repeat(64);
+    const tool = buildLocalmodelsArchive(root, "switch-to-byok");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/switch-byok.tgz";
+    const oldEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      ...kitRuntimeEnvironment(home, oldSha),
+    };
+    const deferredEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: oldEnv.LINGER_LOCALMODELS_STATE,
+    };
+
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(deferredEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: oldEnv },
+        runtimeRefreshRetryDelaysMs: [15],
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.2.2",
+        runtimeRefreshPending: true,
+      }),
+    );
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(
+          f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules")),
+      );
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "desktop", "local-server.json"), "utf8"),
+        ),
+      ).not.toHaveProperty("runtimeRefreshPending");
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.runtime_refresh_recovered",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.resume_runtime_failed",
+        ),
+      ).toBeUndefined();
+      expect(
+        f.logs.find(
+          (entry) =>
+            entry.event === "local_server.runtime_refresh_retry_scheduled",
+        ),
+      ).toBeUndefined();
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("pauses in-flight background localmodelsTool staging across suspendRecovery and resumes it once released", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const tool = buildLocalmodelsArchive(root, "suspend-bg");
+    const toolUrl = "https://cdn.example/kits/0.1.0.dev113/suspend-bg.tgz";
+    const piEnv = {
+      LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+      LINGER_LOCALMODELS_STATE: path.join(
+        home,
+        "runtime",
+        "localmodels",
+        "state",
+      ),
+    };
+    let firstDownloadStartedResolve!: () => void;
+    const firstDownloadStarted = new Promise<void>((resolve) => {
+      firstDownloadStartedResolve = resolve;
+    });
+    const observedSignals: AbortSignal[] = [];
+    let fetchCalls = 0;
+
+    const f = setupResumeFixture(
+      `
+        process.stdout.write(JSON.stringify({
+          code: 0,
+          details: { origin: "http://localhost:3000" },
+          runtime: {
+            setupChoice: "pi",
+            environment: ${JSON.stringify(piEnv)},
+          },
+          localmodelsToolDeferred: true,
+        }) + "\\n");
+      `,
+      {
+        home,
+        version: "0.2.2",
+        platform: process.platform,
+        arch: process.arch,
+        initialConfig: { runtimeEnvironment: piEnv },
+        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolUrl) {
+            fetchCalls += 1;
+            const signal = init?.signal;
+            if (signal) observedSignals.push(signal);
+            if (fetchCalls === 1) {
+              firstDownloadStartedResolve();
+              await new Promise<never>((_resolve, reject) => {
+                if (signal?.aborted) {
+                  reject(signal.reason ?? new Error("aborted"));
+                  return;
+                }
+                signal?.addEventListener(
+                  "abort",
+                  () => reject(signal.reason ?? new Error("aborted")),
+                  { once: true },
+                );
+              });
+            }
+            return new Response(new Uint8Array(tool.bytes), {
+              status: 200,
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    writeGlobalRegion(home);
+    writeDistributionTool(f.installerDirectory, {
+      version: "0.1.0.dev113",
+      sha256: tool.sha256,
+      url: toolUrl,
+      bytes: tool.bytes.length,
+      manifestSha256: tool.manifestSha256,
+    });
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await firstDownloadStarted;
+      expect(observedSignals[0]?.aborted).toBe(false);
+
+      const release = await f.module.suspendRecovery("apply:0.2.3");
+      try {
+        expect(observedSignals[0]?.aborted).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(fetchCalls).toBe(1);
+      } finally {
+        release();
+      }
+
+      await waitForInstaller(() =>
+        expect(
+          f.config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(path.join(home, "tools", "localmodels", tool.sha256, "modules")),
+      );
+      expect(fetchCalls).toBe(2);
+      expect(
+        f.logs.find(
+          (entry) => entry.event === "local_server.background_tool_ready",
+        ),
+      ).toBeDefined();
     } finally {
       await f.host.stop("quit");
     }

@@ -38,12 +38,21 @@ import {
   localmodelsComputerTool,
   localmodelsToolEnvironment,
 } from "@linger/local-installation/localmodels-computer";
+import { pinnedToolSource } from "@linger/local-installation/localmodels-tool";
 import {
   formatRuntimeLookupTimings,
   RUNTIME_LOOKUP_TIMINGS_EVENT,
   instanceRuntime,
   type RuntimeLookupTimings,
 } from "./instance-runtime.js";
+
+const pinnedSource = {
+  url: "https://cdn.example/kits/0.1.0.dev116/kit.tgz",
+  sha256: "e".repeat(64),
+  bytes: 2048,
+  sourceCommit: "a".repeat(40),
+  manifestSha256: "f".repeat(64),
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -60,6 +69,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // vi.restoreAllMocks() leaves plain vi.fn() implementations in place, so the
+  // default of an unpinned tool source is restored explicitly.
+  vi.mocked(pinnedToolSource).mockReturnValue(undefined);
   vi.restoreAllMocks();
 });
 
@@ -329,6 +341,7 @@ test("formats runtime lookup timings as one JSON line", () => {
 });
 
 test("skips synchronous localmodels tool download for BYOK and subscription installs while reusing an installed kit", async () => {
+  vi.mocked(pinnedToolSource).mockReturnValue(pinnedSource);
   vi.mocked(readByokEnvironment).mockResolvedValueOnce({
     mode: "byok",
     runtime: "pi",
@@ -338,7 +351,10 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   });
   vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
 
-  const byokMissing = await instanceRuntime("/home", "local");
+  const byokDeferred = vi.fn();
+  const byokMissing = await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: byokDeferred,
+  });
   expect(byokMissing).toEqual({
     setupChoice: "pi",
     environment: {
@@ -346,8 +362,9 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
       PI_CODING_AGENT_DIR: "/home/runtime/localmodels/state/pi",
     },
   });
+  expect(byokDeferred).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
-  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", pinnedSource, {
     installIfMissing: false,
   });
 
@@ -362,9 +379,13 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
     gatewayUrl: undefined,
   });
   vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
-  await instanceRuntime("/home", "local");
+  const switchedDeferred = vi.fn();
+  await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: switchedDeferred,
+  });
+  expect(switchedDeferred).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
-  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", pinnedSource, {
     installIfMissing: false,
   });
 
@@ -379,9 +400,13 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
     gatewayUrl: undefined,
   });
   vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
-  await instanceRuntime("/home", "local");
+  const subDeferred = vi.fn();
+  await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: subDeferred,
+  });
+  expect(subDeferred).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
-  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", pinnedSource, {
     installIfMissing: false,
   });
 
@@ -404,11 +429,42 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   vi.mocked(localmodelsToolEnvironment).mockReturnValueOnce({
     LINGER_LOCALMODELS_PYTHON: cachedTool.python,
   });
-  const byokCached = await instanceRuntime("/home", "local");
+  const cachedDeferred = vi.fn();
+  const byokCached = await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: cachedDeferred,
+  });
   expect(byokCached?.environment.LINGER_LOCALMODELS_PYTHON).toBe(
     cachedTool.python,
   );
+  expect(cachedDeferred).not.toHaveBeenCalled();
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+});
+
+test("does not defer localmodels tool staging when no tool source is pinned", async () => {
+  // A checkout or distribution without a pinned tool has nothing to stage
+  // later, so reporting a deferral would only preserve stale tool paths.
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "byok",
+    runtime: "pi",
+    runtimeModel: "openai/gpt-5",
+    environment: {},
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
+
+  const deferred = vi.fn();
+  const result = await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: deferred,
+  });
+  expect(result).toEqual({
+    setupChoice: "pi",
+    environment: { LINGER_PI_PATH: "/probed/pi" },
+  });
+  expect(deferred).not.toHaveBeenCalled();
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+    installIfMissing: false,
+  });
 });
 
 test("downloads missing localmodels tool synchronously only for local-models installations", async () => {
@@ -433,10 +489,14 @@ test("downloads missing localmodels tool synchronously only for local-models ins
   vi.mocked(localmodelsToolEnvironment).mockReturnValueOnce({
     LINGER_LOCALMODELS_PYTHON: downloadedTool.python,
   });
-  const localResult = await instanceRuntime("/home", "local");
+  const localDeferred = vi.fn();
+  const localResult = await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: localDeferred,
+  });
   expect(localResult?.environment.LINGER_LOCALMODELS_PYTHON).toBe(
     downloadedTool.python,
   );
+  expect(localDeferred).not.toHaveBeenCalled();
   expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
     1,
     "/home",
@@ -458,7 +518,11 @@ test("downloads missing localmodels tool synchronously only for local-models ins
   vi.mocked(localmodelsComputerTool)
     .mockResolvedValueOnce(undefined)
     .mockResolvedValueOnce(downloadedTool);
-  await instanceRuntime("/home", "local");
+  const legacyDeferred = vi.fn();
+  await instanceRuntime("/home", "local", {
+    onLocalmodelsToolDeferred: legacyDeferred,
+  });
+  expect(legacyDeferred).not.toHaveBeenCalled();
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(2);
   expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
     2,

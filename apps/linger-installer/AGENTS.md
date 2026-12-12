@@ -100,10 +100,18 @@ A failed job's `errorCode` is the runtime's cause when it
 has one (`RUNTIME_PLAN_REFUSED`, a harness plan refused before anything
 changed, such as an unusable `SIMPLEX_PI_PATH` or a Windows runtime root too
 long for Pi without long paths; `RUNTIME_ACTION_FAILED`;
-`RUNTIME_EXTENSIONS_FAILED`), otherwise `INSTALL_FAILED`. With
-`--external-computer`, a successful outcome carries `runtime`, the same instance runtime as
+`RUNTIME_EXTENSIONS_FAILED`), otherwise `INSTALL_FAILED`. With `--external-computer`, a successful outcome carries `runtime`, the same instance runtime as
 `GET /api/instances/{name}/runtime` (runtime and localmodels tool paths), so
-the desktop's Computer follows them. The HTTP lookup writes one JSON line to
+the desktop's Computer follows them; when `instanceRuntime` intentionally defers
+downloading a missing `localmodels` kit for a non-local (BYOK / subscription)
+install during `--resume` and a pinned tool source exists to stage it later, the
+stdout JSON outcome sets `localmodelsToolDeferred: true` so Desktop lets
+background warm-staging handle it without flagging a resume runtime failure;
+without a pinned tool source nothing could be staged later, so the outcome omits
+it and the stale tool paths are not preserved; when `instanceRuntime` throws
+during `--resume`, the installer logs the redacted error to both `resume.log`
+and `stderr` and includes it as `runtimeError` in the stdout JSON outcome while
+still exiting `0` so the resumed services remain usable. The HTTP lookup writes one JSON line to
 stderr, `{"event":"installer.runtime_lookup_timings","instance",...,"timings"}`,
 whose `timings` holds `config`, `runtime`, `localModels`, `tool` and `total`
 in ms; the `--resume` outcome carries the same object as

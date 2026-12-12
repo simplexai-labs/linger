@@ -619,6 +619,268 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
   }
 });
 
+it("logs and surfaces redacted runtimeError in --resume stdout JSON while preserving exit 0 when instanceRuntime rejects", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "installer-resume-err-"));
+  const migrate = vi.fn().mockResolvedValue([]);
+  const resumeTimings = {
+    path: "warm" as const,
+    probeMs: 8,
+    totalMs: 14,
+  };
+  const runtimeLookupTimings = {
+    config: 1,
+    runtime: 2,
+    localModels: 1,
+    tool: 250,
+    total: 254,
+  };
+  vi.doMock("@linger/local-installation/legacy-migration", () => ({
+    migrateLegacyInstallation: migrate,
+  }));
+  vi.doMock("./server/resume.js", () => ({
+    resumeSourceInstance: vi.fn(
+      async (opts: { onTimings?: (t: typeof resumeTimings) => void }) => {
+        opts.onTimings?.(resumeTimings);
+        return {
+          code: 0,
+          state: "ready",
+          message: "Services are already running.",
+        };
+      },
+    ),
+  }));
+  vi.doMock("./server/instance-runtime.js", () => ({
+    instanceRuntime: vi.fn(
+      async (
+        _home: string,
+        _name: string,
+        opts?: { onTimings?: (t: typeof runtimeLookupTimings) => void },
+      ) => {
+        opts?.onTimings?.(runtimeLookupTimings);
+        throw new Error(
+          "Download failed for https://cdn.example/kit.tgz?token=secret123#frag with Bearer top-secret-token",
+        );
+      },
+    ),
+  }));
+  const argv = process.argv;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const exit = vi
+    .spyOn(process, "exit")
+    .mockImplementation((() => undefined) as never);
+  try {
+    process.argv = [
+      process.execPath,
+      fileURLToPath(new URL("./main.ts", import.meta.url)),
+      "--home",
+      home,
+      "--source-repo",
+      "resume-repo",
+      "--instance",
+      "desktop",
+      "--external-computer",
+      "--resume",
+    ];
+    vi.resetModules();
+    await import("./main.js");
+    const line = stdout.mock.calls.at(-1)?.[0];
+    expect(typeof line).toBe("string");
+    const parsed = JSON.parse(String(line)) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      code: 0,
+      state: "ready",
+      message: "Services are already running.",
+      runtimeError:
+        "Download failed for https://cdn.example/kit.tgz with Bearer [REDACTED]",
+      runtimeLookupTimings,
+      resumeTimings,
+    });
+    expect(parsed).not.toHaveProperty("runtime");
+    const stderrText = stderr.mock.calls
+      .map(([chunk]) => String(chunk))
+      .join("");
+    expect(stderrText).toContain(
+      "Runtime lookup failed: Download failed for https://cdn.example/kit.tgz with Bearer [REDACTED]\n",
+    );
+    expect(stderrText).not.toContain("secret123");
+    expect(stderrText).not.toContain("top-secret-token");
+    const resumeLog = readFileSync(
+      path.join(home, "installer", "resume.log"),
+      "utf8",
+    );
+    expect(resumeLog).toContain(
+      "Runtime lookup failed: Download failed for https://cdn.example/kit.tgz with Bearer [REDACTED]",
+    );
+    expect(resumeLog).not.toContain("secret123");
+    expect(resumeLog).not.toContain("top-secret-token");
+    const done = stdout.mock.calls.at(-1)?.[1] as unknown;
+    if (typeof done === "function") done();
+    expect(exit).toHaveBeenCalledWith(0);
+  } finally {
+    process.argv = argv;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    exit.mockRestore();
+    vi.doUnmock("@linger/local-installation/legacy-migration");
+    vi.doUnmock("./server/resume.js");
+    vi.doUnmock("./server/instance-runtime.js");
+    vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("surfaces a fallback runtimeError when instanceRuntime rejects with an empty message", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "installer-resume-empty-"));
+  vi.doMock("@linger/local-installation/legacy-migration", () => ({
+    migrateLegacyInstallation: vi.fn().mockResolvedValue([]),
+  }));
+  vi.doMock("./server/resume.js", () => ({
+    resumeSourceInstance: vi.fn(async () => ({
+      code: 0,
+      state: "ready",
+      message: "Services are already running.",
+    })),
+  }));
+  vi.doMock("./server/instance-runtime.js", () => ({
+    instanceRuntime: vi.fn(async () => {
+      throw new Error("");
+    }),
+  }));
+  const argv = process.argv;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const exit = vi
+    .spyOn(process, "exit")
+    .mockImplementation((() => undefined) as never);
+  try {
+    process.argv = [
+      process.execPath,
+      fileURLToPath(new URL("./main.ts", import.meta.url)),
+      "--home",
+      home,
+      "--source-repo",
+      "resume-repo",
+      "--instance",
+      "desktop",
+      "--external-computer",
+      "--resume",
+    ];
+    vi.resetModules();
+    await import("./main.js");
+    const parsed = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])) as Record<
+      string,
+      unknown
+    >;
+    expect(parsed.code).toBe(0);
+    expect(parsed.runtimeError).toBe("Failed to resolve instance runtime.");
+    expect(
+      readFileSync(path.join(home, "installer", "resume.log"), "utf8"),
+    ).toContain("Runtime lookup failed: Failed to resolve instance runtime.");
+    const done = stdout.mock.calls.at(-1)?.[1] as unknown;
+    if (typeof done === "function") done();
+    expect(exit).toHaveBeenCalledWith(0);
+  } finally {
+    process.argv = argv;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    exit.mockRestore();
+    vi.doUnmock("@linger/local-installation/legacy-migration");
+    vi.doUnmock("./server/resume.js");
+    vi.doUnmock("./server/instance-runtime.js");
+    vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("emits localmodelsToolDeferred without runtimeError when --resume defers a BYOK kit download", async () => {
+  const home = mkdtempSync(
+    path.join(os.tmpdir(), "installer-resume-deferred-"),
+  );
+  const runtime = {
+    setupChoice: "pi" as const,
+    environment: { LINGER_PI_PATH: "/probed/pi" },
+  };
+  vi.doMock("@linger/local-installation/legacy-migration", () => ({
+    migrateLegacyInstallation: vi.fn().mockResolvedValue([]),
+  }));
+  vi.doMock("./server/resume.js", () => ({
+    resumeSourceInstance: vi.fn(async () => ({
+      code: 0,
+      state: "ready",
+      message: "Services are already running.",
+    })),
+  }));
+  vi.doMock("./server/instance-runtime.js", () => ({
+    instanceRuntime: vi.fn(
+      async (
+        _home: string,
+        _name: string,
+        opts?: { onLocalmodelsToolDeferred?: () => void },
+      ) => {
+        opts?.onLocalmodelsToolDeferred?.();
+        return runtime;
+      },
+    ),
+  }));
+  const argv = process.argv;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const exit = vi
+    .spyOn(process, "exit")
+    .mockImplementation((() => undefined) as never);
+  try {
+    process.argv = [
+      process.execPath,
+      fileURLToPath(new URL("./main.ts", import.meta.url)),
+      "--home",
+      home,
+      "--source-repo",
+      "resume-repo",
+      "--instance",
+      "desktop",
+      "--external-computer",
+      "--resume",
+    ];
+    vi.resetModules();
+    await import("./main.js");
+    const parsed = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])) as Record<
+      string,
+      unknown
+    >;
+    expect(parsed).toEqual({
+      code: 0,
+      state: "ready",
+      message: "Services are already running.",
+      runtime,
+      localmodelsToolDeferred: true,
+    });
+    expect(parsed).not.toHaveProperty("runtimeError");
+    const stderrText = stderr.mock.calls
+      .map(([chunk]) => String(chunk))
+      .join("");
+    expect(stderrText).not.toContain("Runtime lookup failed");
+    const resumeLog = readFileSync(
+      path.join(home, "installer", "resume.log"),
+      "utf8",
+    );
+    expect(resumeLog).not.toContain("Runtime lookup failed");
+    const done = stdout.mock.calls.at(-1)?.[1] as unknown;
+    if (typeof done === "function") done();
+    expect(exit).toHaveBeenCalledWith(0);
+  } finally {
+    process.argv = argv;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    exit.mockRestore();
+    vi.doUnmock("@linger/local-installation/legacy-migration");
+    vi.doUnmock("./server/resume.js");
+    vi.doUnmock("./server/instance-runtime.js");
+    vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("aborts --inspect gracefully on SIGTERM and removes the listener", async () => {
   let inspectSignal: AbortSignal | undefined;
   let inspectStarted!: () => void;

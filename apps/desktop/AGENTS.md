@@ -544,7 +544,28 @@ Gateway and runs Agents. The daemon exits with the app.
   asynchronously after signaling `resume_ready` so removing the previous
   checkout never delays opening the window; otherwise the older services keep
   running from their folder, the record keeps naming it, and the start failure
-  page's Retry moves them again. `LocalServer` marks `localServer: true` in
+  page's Retry moves them again. When `--resume` starts services cleanly but
+  reports `runtimeError`, or on a local-models install leaves `config.json`
+  without the expected `localmodels` kit (resolved read-only via
+  `resolveEffectiveToolSource` so a newer verified
+  `<home>/tools/localmodels/active.json` kit is respected and never downgraded,
+  and skipped under `LINGER_LOCALMODELS_DEV_*` overrides), `LocalServer` logs
+  `local_server.resume_runtime_failed` naming the error and expected vs active
+  kit hashes, keeps `runtimeRefreshPending: true` in `desktop/local-server.json`,
+  skips duplicate background kit staging while pending, and schedules bounded
+  background `--resume` retries (`local_server.runtime_refresh_retry_scheduled` /
+  `local_server.runtime_refresh_retry_exhausted`, abortable on stop,
+  `stopLocalModelsOnQuit`, reset, `server.changed`, `blockForManualRecovery`, or
+  `suspendRecovery`) without blocking startup, clearing `runtimeRefreshPending`
+  and logging `local_server.runtime_refresh_recovered` once adoption succeeds.
+  When `--resume` intentionally defers downloading a missing or upgraded
+  `localmodels` kit for a BYOK or subscription install
+  (`localmodelsToolDeferred: true`, or detected via `model-source.json` /
+  `setup-choice.json` for older installers), `LocalServer` does not log
+  `local_server.resume_runtime_failed` or set `runtimeRefreshPending`; it
+  preserves any older working kit across the deferred resume (dropping paths
+  only when they already point at the missing expected kit) and hands off to
+  background warm-staging after Ready. `LocalServer` marks `localServer: true` in
   `config.json` when it owns the active server (explicitly set to `false` on
   `server.changed` to another origin, preserved on `server.moved`, and cleared
   with `serverUrl` on reset while keeping `preferredRuntime`/`runtimeEnvironment`);
@@ -1473,14 +1494,22 @@ building a package.
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
   the daemon knew the tool gains it. Non-local installs (BYOK / subscription)
-  skip downloading a missing `localmodels` kit during setup and resume; once
-  Ready (or post-fast-ready port-move reconcile) completes with no complete
-  `LINGER_LOCALMODELS_*` tool set in `runtimeEnvironment`, `LocalServerModule`
-  stages the effective kit asynchronously (aborting on `stopLocalModelsOnQuit`,
-  `stop`, `#reset`, `server.changed`, and a new `#install`), merges its four
+  skip downloading a missing or upgraded `localmodels` kit during setup and
+  resume (`localmodelsToolDeferred: true` on `--resume`); once Ready (or
+  post-fast-ready reconcile without `runtimeRefreshPending`) completes with no
+  complete `LINGER_LOCALMODELS_*` tool set matching the expected kit in
+  `runtimeEnvironment` (skipping under `LINGER_LOCALMODELS_DEV_*` and checking
+  read-only before retiring stale `active.json` records), `LocalServerModule`
+  stages the effective kit asynchronously (honoring a pinned
+  `LINGER_LOCALMODELS_TOOL_JSON` source and its `LINGER_LOCALMODELS_TOOL_ARCHIVE`
+  over the archive shipped beside `distribution.json`, which only matches the
+  tool that `distribution.json` pins; aborting on `stopLocalModelsOnQuit`,
+  `stop`, `#reset`, `server.changed`, `blockForManualRecovery`, `suspendRecovery`
+  with resume on release, `#resumeInner`, and a new `#install`), merges its four
   paths into `runtimeEnvironment`, logs `local_server.background_tool_ready`
-  (or `local_server.background_tool_failed` on error without leaving Ready),
-  and emits `computer.runtime`. Local model startup restore runs inside
+  (or redacted `local_server.background_tool_failed` on error without leaving
+  Ready or setting `runtimeRefreshPending`), and emits `computer.runtime`.
+  Local model startup restore runs inside
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory

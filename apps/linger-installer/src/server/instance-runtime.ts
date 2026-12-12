@@ -53,6 +53,7 @@ export async function instanceRuntime(
   options: {
     runtimeDescriptors?: RuntimeDescriptor[];
     onTimings?: (timings: RuntimeLookupTimings) => void;
+    onLocalmodelsToolDeferred?: () => void;
   } = {},
 ): Promise<components["schemas"]["InstanceRuntime"] | undefined> {
   const started = performance.now();
@@ -74,6 +75,7 @@ export async function instanceRuntime(
   try {
     const value = await timed("config", () => loadInstance({ name, home }));
     if (!value) return undefined;
+    const toolSource = pinnedToolSource();
     const [
       setupChoiceResult,
       byokResult,
@@ -90,7 +92,7 @@ export async function instanceRuntime(
       ),
       timed("localModels", () => localModelsEnvironment(value)),
       timed("tool", () =>
-        localmodelsComputerTool(home, pinnedToolSource(), {
+        localmodelsComputerTool(home, toolSource, {
           installIfMissing: false,
         }),
       ),
@@ -114,8 +116,12 @@ export async function instanceRuntime(
       : setupChoice === "local-models";
     if (!tool && requiresLocalModelsTool) {
       tool = await timed("tool", () =>
-        localmodelsComputerTool(home, pinnedToolSource()),
+        localmodelsComputerTool(home, toolSource),
       );
+    } else if (toolSource && !tool && !requiresLocalModelsTool) {
+      // Without a pinned tool source there is nothing to stage later, so a
+      // deferral would only preserve stale localmodels paths in config.json.
+      options.onLocalmodelsToolDeferred?.();
     }
     const found: Record<string, string | undefined> = {
       ...managedEnv,

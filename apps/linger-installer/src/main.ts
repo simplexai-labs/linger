@@ -296,10 +296,12 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
     { resumeSourceInstance },
     { withLocalmodelsToolCache },
     { openResumeLog },
+    { redactWithUrlStrip },
   ] = await Promise.all([
     import("./server/resume.js"),
     import("@linger/local-installation/localmodels-tool"),
     import("./server/resume-log.js"),
+    import("@linger/local-installation/redaction"),
   ]);
   const resumeLog = await openResumeLog(options.home);
   const controller = new AbortController();
@@ -307,61 +309,87 @@ async function resume(options: ReturnType<typeof parseInstallerArguments>) {
   let runtimeDescriptors: RuntimeDescriptor[] | undefined;
   let resumeTimings: ResumeTimings | undefined;
   let runtimeLookupTimings: RuntimeLookupTimings | undefined;
-  const { outcome, runtime } = await (async () => {
-    try {
-      return await withLocalmodelsToolCache(async () => {
-        const resumeOutcome = await resumeSourceInstance({
-          home: options.home,
-          sourceRepo: options.sourceRepo!,
-          instanceName: options.instanceName!,
-          externalComputer: options.externalComputer,
-          onRuntimeDescriptors: (descriptors) => {
-            runtimeDescriptors = descriptors;
-          },
-          onTimings: (timings) => {
-            resumeTimings = timings;
-          },
-          signal: controller.signal,
-          log: (message) => {
-            process.stderr.write(message.replace(/\n?$/, "\n"));
-            resumeLog.write(message);
-          },
-        }).catch((error: unknown) => ({
-          code: 1,
-          state: "failed",
-          message: error instanceof Error ? error.message : String(error),
-          details: undefined,
-        }));
-        resumeLog.write(
-          `outcome code=${resumeOutcome.code} state=${resumeOutcome.state}: ${resumeOutcome.message}`,
-        );
-        // The desktop's own Computer takes the runtime and localmodels tool paths
-        // from every resume, so an install from before it knew one gains it.
-        // The desktop does not read resume stderr, so timings ride in the outcome.
-        const instanceRuntimeResult =
-          resumeOutcome.code === 0 && options.externalComputer
-            ? await import("./server/instance-runtime.js")
-                .then(({ instanceRuntime }) =>
-                  instanceRuntime(options.home, options.instanceName!, {
-                    runtimeDescriptors,
-                    onTimings: (timings) => {
-                      runtimeLookupTimings = timings;
-                    },
-                  }),
-                )
-                .catch(() => undefined)
-            : undefined;
-        return { outcome: resumeOutcome, runtime: instanceRuntimeResult };
-      });
-    } finally {
-      resumeLog.close();
-    }
-  })();
+  const { outcome, runtime, localmodelsToolDeferred, runtimeError } =
+    await (async () => {
+      try {
+        return await withLocalmodelsToolCache(async () => {
+          const resumeOutcome = await resumeSourceInstance({
+            home: options.home,
+            sourceRepo: options.sourceRepo!,
+            instanceName: options.instanceName!,
+            externalComputer: options.externalComputer,
+            onRuntimeDescriptors: (descriptors) => {
+              runtimeDescriptors = descriptors;
+            },
+            onTimings: (timings) => {
+              resumeTimings = timings;
+            },
+            signal: controller.signal,
+            log: (message) => {
+              process.stderr.write(message.replace(/\n?$/, "\n"));
+              resumeLog.write(message);
+            },
+          }).catch((error: unknown) => ({
+            code: 1,
+            state: "failed",
+            message: error instanceof Error ? error.message : String(error),
+            details: undefined,
+          }));
+          resumeLog.write(
+            `outcome code=${resumeOutcome.code} state=${resumeOutcome.state}: ${resumeOutcome.message}`,
+          );
+          // The desktop's own Computer takes the runtime and localmodels tool paths
+          // from every resume, so an install from before it knew one gains it.
+          // The desktop does not read resume stderr, so timings, deferred kit
+          // staging, and any runtime lookup error ride in the outcome.
+          let runtimeLookupError: string | undefined;
+          let toolDeferred = false;
+          const instanceRuntimeResult =
+            resumeOutcome.code === 0 && options.externalComputer
+              ? await import("./server/instance-runtime.js")
+                  .then(({ instanceRuntime }) =>
+                    instanceRuntime(options.home, options.instanceName!, {
+                      runtimeDescriptors,
+                      onTimings: (timings) => {
+                        runtimeLookupTimings = timings;
+                      },
+                      onLocalmodelsToolDeferred: () => {
+                        toolDeferred = true;
+                      },
+                    }),
+                  )
+                  .catch((error: unknown) => {
+                    const rawMessage =
+                      error instanceof Error ? error.message : String(error);
+                    const sanitized = redactWithUrlStrip(rawMessage)
+                      .trim()
+                      .slice(0, 1500);
+                    runtimeLookupError =
+                      sanitized || "Failed to resolve instance runtime.";
+                    const line = `Runtime lookup failed: ${runtimeLookupError}`;
+                    process.stderr.write(`${line}\n`);
+                    resumeLog.write(line);
+                    return undefined;
+                  })
+              : undefined;
+          return {
+            outcome: resumeOutcome,
+            runtime: instanceRuntimeResult,
+            localmodelsToolDeferred: toolDeferred,
+            runtimeError: runtimeLookupError,
+          };
+        });
+      } finally {
+        resumeLog.close();
+      }
+    })();
   // Detached service processes may keep handles open; exit once flushed.
   process.stdout.write(
     `${JSON.stringify({
       ...outcome,
       ...(runtime ? { runtime } : {}),
+      ...(localmodelsToolDeferred ? { localmodelsToolDeferred: true } : {}),
+      ...(runtimeError ? { runtimeError } : {}),
       ...(runtimeLookupTimings ? { runtimeLookupTimings } : {}),
       ...(resumeTimings ? { resumeTimings } : {}),
     })}\n`,
