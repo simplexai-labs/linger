@@ -9,7 +9,6 @@ import { startTeamHubSessionActivity } from "@/app/teamhub-session-activity";
 import { startTeamHubAuthenticationRuntime } from "@/app/teamhub-authentication-runtime";
 import { createAppQueryClient } from "@/app/query-client";
 import { markDesktopShell } from "@/app/desktop-shell";
-import { restoreTheme } from "@/app/theme";
 import { preloadFullPageRouteErrorView } from "@/app/route-error-content";
 // Fonts load from JS so Vite fingerprints their files; a CSS @import is inlined
 // by Tailwind without rewriting the relative font URLs.
@@ -30,7 +29,6 @@ import { useT } from "@/i18n/use-translation";
 
 installVitePreloadRecovery({ buildId: import.meta.url });
 markDesktopShell();
-restoreTheme();
 loadHanFont(navigator.languages);
 
 const rootElement = document.getElementById("root");
