@@ -10,6 +10,7 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 import { chatMessages } from "../chat/chat.messages";
 import {
   roomMembersQueryOptions,
+  teamHubIdentityQueryOptions,
   tenantAgentsQueryOptions,
   tenantRoomsQueryOptions,
 } from "../room-queries";
@@ -35,6 +36,10 @@ export function RoomAddMembersDialog({
   // members can be added later instead of losing the step silently.
   const [confirmSkip, setConfirmSkip] = useState(false);
   const members = useQuery(roomMembersQueryOptions(client, tenantId, roomId));
+  const identity = useQuery(teamHubIdentityQueryOptions(client));
+  const currentActorId = identity.data?.actors.find(
+    (actor) => actor.tenant_id === tenantId,
+  )?.id;
   const agents = useQuery({
     ...tenantAgentsQueryOptions(client, tenantId),
     enabled: selected.length > 0,
@@ -133,6 +138,7 @@ export function RoomAddMembersDialog({
                 <RoomAgentConfiguration
                   agent={agent}
                   client={client}
+                  editable={agent.created_by.id === currentActorId}
                   key={agent.actor.id}
                   tenantId={tenantId}
                 />

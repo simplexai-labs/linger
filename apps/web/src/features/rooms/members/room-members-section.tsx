@@ -39,7 +39,10 @@ import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
 import { availabilityLabel } from "./agent-availability-text";
 import { AgentStatus, AgentStatusDot } from "./agent-status";
-import { RoomAgentConfiguration } from "./room-agent-configuration";
+import {
+  AgentRuntimeSummary,
+  ConfigureAgentRuntimeButton,
+} from "./room-agent-configuration";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
 
@@ -220,21 +223,21 @@ export function RoomMembersSection({
                     ) : null}
                   </span>
                   {agent ? (
-                    <RoomAgentConfiguration
+                    <AgentRuntimeSummary
                       agent={agent}
                       client={client}
-                      compact
                       tenantId={tenantId}
                     />
                   ) : null}
                 </span>
               </button>
               {agent && agent.created_by.id === currentActorId ? (
-                <RoomAgentConfiguration
+                <ConfigureAgentRuntimeButton
                   agent={agent}
+                  busy={(status?.active_task_count ?? 0) > 0}
+                  className="mr-1"
                   client={client}
                   tenantId={tenantId}
-                  variant="button"
                 />
               ) : null}
               {isOwner && member.actor.id !== currentActorId ? (

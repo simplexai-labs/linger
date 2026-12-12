@@ -45,7 +45,7 @@ describe("RoomMembersSection", () => {
     });
     expect(await within(row).findByText(/gpt-5\.4/i)).toBeVisible();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Configure" })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Configure Codex" }));
     expect(
       await screen.findByRole("dialog", { name: "Runtime settings" }),
     ).toBeVisible();
