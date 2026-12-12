@@ -536,6 +536,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `AutoHeight` timing as Voice Mode, preserving the expanded height, transcript
   scroll and Ask draft through collapse. A floated window has no handles: the
   desktop app resizes it.
+- A maximized Desktop panel keeps only the visible primary rail width; the
+  hidden secondary list must not reserve space in its navigation wrapper.
+  Restore returns the existing navigation width without changing preferences.
 - The compact primary rail reveals labels on hover and keyboard focus without
   moving link hit areas or neighbouring links. A stationary pointer at an edge
   must not trigger repeated hover enter/leave; sidebar expansion and Chat list
