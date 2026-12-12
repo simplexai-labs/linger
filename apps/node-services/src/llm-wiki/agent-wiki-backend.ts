@@ -1230,6 +1230,20 @@ ${renderExcerpts(
         });
       issues = await this.#inspect();
     }
+    const isCoverageWarning = (issue: WikiCandidateIssue) =>
+      !issue.page && issue.code === "missing_source_coverage";
+    const coverageWarnings = issues.filter(isCoverageWarning);
+    if (coverageWarnings.length) {
+      writeWikiLog("wiki_candidate_quality_warning", {
+        run_id: this.runId,
+        warning_count: coverageWarnings.length,
+        codes: [...new Set(coverageWarnings.map((issue) => issue.code))],
+        sample_details: coverageWarnings
+          .slice(0, 5)
+          .map((issue) => issue.detail.slice(0, 200)),
+      });
+      issues = issues.filter((issue) => !isCoverageWarning(issue));
+    }
     if (issues.length)
       writeWikiLog(
         "wiki_candidate_rejected",

@@ -17,8 +17,10 @@ import type {
   LlmWikiGenerateRequest,
   WikiInput,
 } from "../../src/llm-wiki/backend.js";
+import { wikiLogger } from "../../src/llm-wiki/log.js";
 import { PERSONAL_WIKI_NODE_TYPES } from "../../src/llm-wiki/personal-wiki-node-types.js";
 import { rawSourceReference } from "../../src/llm-wiki/personal-wiki-policy.js";
+import { WikiCandidateValidationError } from "../../src/llm-wiki/wiki-candidate-validation.js";
 import {
   renderWikiPage,
   strictWikiPageSchema,
@@ -610,6 +612,154 @@ describe("AgentWikiBackend", () => {
       code: "WIKI_COMPUTER_OFFLINE",
       disposition: "retryable",
     });
+  });
+
+  it("publishes and logs a quality warning when a refresh drops historical baseline provenance", async () => {
+    const priorUrl = "teamhub://rooms/room0/messages/m0";
+    const priorRef = rawSourceReference(priorUrl);
+    const priorPayload = clientPayload(priorRef);
+    const existingClient = renderWikiPage(
+      "clients/acme-robotics.md",
+      wikiPageFromStrictPayload(PERSONAL_WIKI_NODE_TYPES.get("client")!, {
+        ...priorPayload,
+        sections: {
+          ...priorPayload.sections,
+          "Open Items": [],
+          "Closed Items": [],
+        },
+      }),
+      new Map([[priorRef, priorUrl]]),
+    );
+    const requests: ModelChainCallRequest[] = [];
+    const call = vi.fn(async (request: ModelChainCallRequest) => {
+      requests.push(request);
+      const refs = [
+        ...request.input.matchAll(/\[\[source:(raw:S[0-9a-f]+)\]\]/gu),
+      ].map((match) => match[1]!);
+      if (request.instructions!.includes("Write the durable Wiki pages")) {
+        const newRef = refs.find((ref) => ref !== priorRef)!;
+        const base = clientPayload(newRef);
+        return {
+          model: "test",
+          output: {
+            actions: [
+              {
+                tool: "propose",
+                object: "wiki.client",
+                target: "clients/acme-robotics.md",
+                payload: {
+                  ...base,
+                  sections: {
+                    ...base.sections,
+                    "Basic Info": {
+                      text: `Signed as a client. [[source:${newRef}]]`,
+                      reason: "Superseded by newer room chat.",
+                      removed_refs: [priorRef],
+                    },
+                  },
+                },
+              },
+              { tool: "finish", summary: "written" },
+            ],
+          },
+        };
+      }
+      return {
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "add_todo",
+              arguments: {
+                type: "client",
+                page: "clients/acme-robotics.md",
+                name: "Acme Robotics",
+                slug: null,
+                refs: [refs[0]!],
+                note: "Updated client details from newer room chat.",
+              },
+            },
+            { tool: "finish", summary: "routed" },
+          ],
+        },
+      };
+    });
+    const modelCall = stubModelCall({
+      chain: (_spec, body) =>
+        body({
+          signal: new AbortController().signal,
+          call,
+          text: () => Promise.reject(new Error("unused")),
+          workspace: () => Promise.reject(new Error("unused")),
+        }),
+    });
+    const logSpy = vi.spyOn(wikiLogger(), "log");
+    try {
+      const { files, request } = await generate(
+        async (directory) => [await chatInput(directory)],
+        { modelCall, requests, tasks: [] },
+        {
+          "index.md": "# Index\n",
+          "clients/acme-robotics.md": existingClient,
+        },
+      );
+      expect(files).toContain("clients/acme-robotics.md");
+      const page = await readFile(
+        join(request.outputDirectory, "clients/acme-robotics.md"),
+        "utf8",
+      );
+      expect(page).toContain("teamhub://rooms/room1/messages/m1");
+      expect(page).not.toContain(priorUrl);
+      expect(logSpy).toHaveBeenCalledWith(
+        "info",
+        "wiki_candidate_quality_warning",
+        expect.objectContaining({
+          warning_count: 1,
+          codes: ["missing_source_coverage"],
+          sample_details: [expect.stringContaining(priorUrl)],
+        }),
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it("still rejects blocking validation errors such as missing_target_page and no_content_changes", async () => {
+    const requests: ModelChainCallRequest[] = [];
+    const call = vi.fn(async (request: ModelChainCallRequest) => {
+      requests.push(request);
+      return {
+        model: "test",
+        output: {
+          actions: [{ tool: "finish", summary: "done" }],
+        },
+      };
+    });
+    const modelCall = stubModelCall({
+      chain: (_spec, body) =>
+        body({
+          signal: new AbortController().signal,
+          call,
+          text: () => Promise.reject(new Error("unused")),
+          workspace: () => Promise.reject(new Error("unused")),
+        }),
+    });
+    const failure = await generate(
+      async (directory) => [await meetingInput(directory)],
+      { modelCall, requests, tasks: [] },
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WikiCandidateValidationError);
+    expect((failure as WikiCandidateValidationError).issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "missing_target_page",
+          page: "sessions/2026-11-03/rec1.md",
+        }),
+        expect.objectContaining({
+          code: "no_content_changes",
+        }),
+      ]),
+    );
   });
 });
 
