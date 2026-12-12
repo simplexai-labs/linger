@@ -408,3 +408,10 @@ button.agent-mention:focus-visible {
   .agent-mention {
   color: color-mix(in srgb, var(--agent-mention-color) 45%, white);
 }
+
+/* Use the existing Chinese reading preference; do not infer a message's
+   language from its content. Code blocks and headings retain their scale. */
+:root[data-han-font="sc"] .message-markdown:not([data-variant]),
+:root[data-han-font="sc"] .message-markdown:not([data-variant]) :is(p, li) {
+  line-height: 26px;
+}

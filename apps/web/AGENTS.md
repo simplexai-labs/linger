@@ -639,6 +639,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.
+- Simplified Chinese reading mode uses 26px message body and list line height;
+  font sizes, code blocks and headings retain their existing typography.
+  Activity thought/output variants keep their own typography and line heights.
+  This follows the reading preference, not per-message language detection.
+  Switching to a non-Chinese preference clears the mode immediately unless
+  the browser still lists Simplified Chinese among its preferred languages.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
 - The Room and Thread composers keep the last 50 sent messages of up to
