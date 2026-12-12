@@ -116,9 +116,11 @@ published_files = tree_migrations(published_ref)
 # fails closed.
 # A published migration is editable only when pinned here: either its original
 # body failed inside its transaction on every database (leaving no database at
-# its version), or it is an idempotent repair migration whose schema is
-# unchanged and whose in-place fix prevents a lossy data rewrite on databases
-# that have not yet applied it. Each entry pins the corrected blob: a
+# its version), it is an idempotent repair migration whose schema is unchanged
+# and whose in-place fix prevents a lossy data rewrite on databases that have
+# not yet applied it, or it adds an IF NOT EXISTS guard whose schema is
+# unchanged and unblocks upgrades from prerelease databases that created the
+# object under an earlier version. Each entry pins the corrected blob: a
 # candidate may carry exactly those bytes, or keep the file as it was at
 # merge-base and take the correction from the merge.
 corrected_migrations = {
@@ -126,6 +128,8 @@ corrected_migrations = {
     f"{migration_directory}/00898_voice_settings.sql": "ff49031d69b5f55ea9cb21a6fcd4d626ad9b2a26",
     # Keep figures reintroduced to the gallery so upgrades avoid a lossy rewrite.
     f"{migration_directory}/00907_mobile_preview_handoff_repair.sql": "01ddd5240d4434d600e8da6b5ee2d31599a339a7",
+    # Add IF NOT EXISTS so 0.2.5-canary.1/2 databases that created this table under 00922 upgrade cleanly.
+    f"{migration_directory}/00923_mobile_relay_settings.sql": "64009351ba458ecc2dcedb938354020e0239c088",
 }
 
 

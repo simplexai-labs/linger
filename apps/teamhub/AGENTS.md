@@ -337,9 +337,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Target migration filenames, versions and SQL are immutable; add a
   forward migration above the target's latest version instead of rewriting or
   deleting an existing file. The only exceptions are a migration whose published
-  body failed on every database (so no database recorded its version) or an
+  body failed on every database (so no database recorded its version), an
   idempotent repair migration whose schema is unchanged and whose in-place fix
-  prevents a lossy data rewrite on databases that have not yet applied it;
+  prevents a lossy data rewrite on databases that have not yet applied it, or an
+  in-place `IF NOT EXISTS` idempotency guard whose schema is unchanged and
+  unblocks upgrades from prerelease databases that already created the object
+  under an earlier version;
   `corrected_migrations` in the checker pins the corrected bytes. Renumber only
   unpublished branch migrations and update their test fixtures and release
   references.

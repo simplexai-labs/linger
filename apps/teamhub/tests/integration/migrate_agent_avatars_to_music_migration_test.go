@@ -95,4 +95,32 @@ func TestMigrateAgentAvatarsToMusic(t *testing.T) {
 			}
 		}
 	}
+
+	if _, err := pool.Exec(t.Context(), `
+		UPDATE agent_registrations SET avatar_key = 'figure:panther:698470' WHERE actor_id = 'actor_music_chosen';
+		UPDATE agent_registrations SET avatar_key = 'figure:band_04:112233' WHERE actor_id = 'actor_music_kept';
+	`); err != nil {
+		t.Fatal(err)
+	}
+	repair, err := migrations.Files.ReadFile("00924_canary_025_avatar_migration_repair.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairUp, _, found := strings.Cut(string(repair), "-- +goose Down")
+	if !found {
+		t.Fatal("canary repair migration has no Down boundary")
+	}
+	if _, err := pool.Exec(t.Context(), repairUp); err != nil {
+		t.Fatal(err)
+	}
+	var remapped, customMusic, uploadedImage string
+	if err := pool.QueryRow(t.Context(), `SELECT avatar_key FROM agent_registrations WHERE actor_id = 'actor_music_chosen'`).Scan(&remapped); err != nil || remapped != "figure:band_04:698470" {
+		t.Fatalf("canary repair did not remap retired animal avatar: %q, err=%v", remapped, err)
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT avatar_key FROM agent_registrations WHERE actor_id = 'actor_music_kept'`).Scan(&customMusic); err != nil || customMusic != "figure:band_04:112233" {
+		t.Fatalf("canary repair overwrote custom-colored music avatar: %q, err=%v", customMusic, err)
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT avatar_key FROM agent_registrations WHERE actor_id = 'actor_music_image'`).Scan(&uploadedImage); err != nil || uploadedImage != "image:FFFFFF" {
+		t.Fatalf("canary repair overwrote uploaded image avatar: %q, err=%v", uploadedImage, err)
+	}
 }
