@@ -226,15 +226,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
   bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
   online owners when a supported Computer reports an actionable state
   (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
-  `activating`, `rolled_back`, `failed`), using a recessed single-row strip with
-  human-readable copy (no raw build string or engine hash list on the main
-  surface) and a restrained light `Update` pill; `AdvancedDialog` (the
-  Computer's details) shows only its hardware and `LocalModelsKitDetailsSection`,
-  which offers `Check for updates` until a check in that opening of the dialog
-  finds an update, then `Update`, and says when it is up to date. A check or
-  update the Computer accepted stays under way until a snapshot newer than the
-  one it was sent against (`observed_at`) settles, so a stale snapshot never
-  reads as the result. There is no rollback. Its
+  `activating`, `rolled_back`, `failed`) or an unacknowledged silent auto-update
+  (`auto_updated` on `up_to_date`/`idle`, offering `Release notes` when signed
+  in the manifest, `Roll back` when `rollback_available`, and `Dismiss`), using
+  a recessed single-row strip with human-readable copy; `LocalModelsKitAutoUpdateSection`
+  mounts below the model sections as a restrained `Local runtime` settings card
+  (hiding cleanly when an older Daemon omits `auto_update_enabled`) with an
+  `Automatic runtime updates` switch, transparent zero-upload privacy copy, and
+  manual `Check for updates`/`Update`/`Roll back` controls when applicable;
+  `AdvancedDialog` (the Computer's details) shows only its hardware and
+  `LocalModelsKitDetailsSection`, which offers `Check for updates` until a check
+  in that opening of the dialog finds an update, then `Update`, and says when it
+  is up to date. A check or update the Computer accepted stays under way until a
+  snapshot newer than the one it was sent against (`observed_at`) settles, so a
+  stale snapshot never reads as the result. Its
   query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
   `local-models` and `computers` SSE hints refresh it automatically. Per-model
   in-place inference engine upgrades live in lazy-loaded

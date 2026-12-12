@@ -14,6 +14,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import {
+  LocalModelsKitAutoUpdateSection,
   LocalModelsKitDetailsSection,
   LocalModelsKitUpdateBanner,
   type LocalModelsKitUpdateView,
@@ -741,5 +742,338 @@ describe("LocalModelsKitDetailsSection", () => {
     expect(
       screen.getByRole("button", { name: "Check for updates" }),
     ).toBeVisible();
+  });
+});
+
+describe("LocalModelsKitUpdateBanner post-auto-update transparency", () => {
+  afterEach(() => {
+    cleanup();
+    resetLanguageForTest();
+    vi.restoreAllMocks();
+  });
+
+  it("shows transparent post-auto-update notice with Release notes link, Roll back, and Dismiss", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const receivedActions: unknown[] = [];
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: true,
+          auto_updated: true,
+          auto_updated_at: "2026-12-12T08:00:00Z",
+          current_origin: "active",
+          current_version: "0.2.1",
+          previous_version: "0.2.0",
+          release_notes: {
+            en: ["Faster local model startup and stability fixes"],
+          },
+          release_notes_url:
+            "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+          rollback_available: true,
+          state: "up_to_date",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+    runtime.server.on("POST", kitActionsPath, ({ body }) => {
+      receivedActions.push(body);
+      return {
+        accepted: true,
+        action: (body as { action: "dismiss" | "rollback" }).action,
+        computer_id: computerId,
+      };
+    });
+
+    renderWithRuntime(
+      <LocalModelsKitUpdateBanner
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText("Automatically updated to v0.2.1"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("from v0.2.0")).toBeInTheDocument();
+    const notesLink = screen.getByRole("link", { name: "Release notes" });
+    expect(notesLink).toHaveAttribute(
+      "href",
+      "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+    );
+    expect(notesLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() =>
+      expect(receivedActions).toEqual([{ action: "rollback" }]),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(receivedActions).toEqual([
+        { action: "rollback" },
+        { action: "dismiss" },
+      ]),
+    );
+  });
+
+  it("drops unsafe non-HTTPS release_notes_url links", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: true,
+          auto_updated: true,
+          current_origin: "active",
+          current_version: "0.2.1",
+          release_notes_url: "javascript:alert(1)",
+          rollback_available: false,
+          state: "up_to_date",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitUpdateBanner
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText("Automatically updated to v0.2.1"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Release notes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Roll back" })).toBeNull();
+  });
+});
+
+describe("LocalModelsKitAutoUpdateSection", () => {
+  afterEach(() => {
+    cleanup();
+    resetLanguageForTest();
+    vi.restoreAllMocks();
+  });
+
+  it("renders zero-upload privacy copy, toggles automatic updates, and offers rollback when available", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const receivedActions: unknown[] = [];
+    let autoUpdateEnabled = true;
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: autoUpdateEnabled,
+          current_origin: "active",
+          current_version: "0.2.1",
+          previous_version: "0.2.0",
+          rollback_available: true,
+          state: "up_to_date",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+    runtime.server.on("POST", kitActionsPath, ({ body }) => {
+      receivedActions.push(body);
+      const req = body as {
+        action: "rollback" | "set_auto_update";
+        auto_update_enabled?: boolean;
+      };
+      if (
+        req.action === "set_auto_update" &&
+        req.auto_update_enabled !== undefined
+      ) {
+        autoUpdateEnabled = req.auto_update_enabled;
+      }
+      return {
+        accepted: true,
+        action: req.action,
+        computer_id: computerId,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: autoUpdateEnabled,
+          current_origin: "active" as const,
+          current_version: "0.2.1",
+          previous_version: "0.2.0",
+          rollback_available: true,
+          state: "up_to_date" as const,
+        },
+      };
+    });
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText("Automatic runtime updates"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Installs signed open-source runtime updates/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/never uploads local data/)).toBeInTheDocument();
+
+    const toggle = screen.getByRole("switch", {
+      name: "Automatic runtime updates",
+    });
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(receivedActions).toEqual([
+        { action: "set_auto_update", auto_update_enabled: false },
+      ]),
+    );
+    await waitFor(() => expect(toggle).not.toBeChecked());
+
+    fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() =>
+      expect(receivedActions).toEqual([
+        { action: "set_auto_update", auto_update_enabled: false },
+        { action: "rollback" },
+      ]),
+    );
+  });
+
+  it("disables toggle with clear notice when locked by environment variable", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: false,
+          auto_update_env_forced: true,
+          auto_update_skip_reason: "env_disabled",
+          current_origin: "bundled",
+          current_version: "0.2.0",
+          state: "available",
+          available_version: "0.2.1",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Automatic runtime updates",
+    });
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Managed by LINGER_LOCALMODELS_KIT_AUTO_UPDATE on this computer.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update" })).toBeVisible();
+  });
+
+  it("explains anti-loop backoff and failure suppression clearly", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: true,
+          auto_update_skip_reason: "failure_suppressed",
+          current_origin: "bundled",
+          current_version: "0.2.0",
+          available_version: "0.2.1",
+          state: "available",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText(
+        "Automatic update skipped this version after a failed check. You can still update manually.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("degrades gracefully and renders nothing when connected to an older daemon without auto_update_enabled", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let fetched = false;
+    runtime.server.on("GET", kitUpdatePath, (): LocalModelsKitUpdateView => {
+      fetched = true;
+      return {
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          current_origin: "bundled",
+          current_version: "0.1.0",
+          state: "idle",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      };
+    });
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    await waitFor(() => expect(fetched).toBe(true));
+    expect(
+      screen.queryByRole("switch", { name: "Automatic runtime updates" }),
+    ).toBeNull();
   });
 });

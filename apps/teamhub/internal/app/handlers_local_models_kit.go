@@ -95,23 +95,29 @@ func localModelsKitUpdateView(record agentruntimestate.LocalModelsKitRecord, vie
 }
 
 func sanitizeLocalModelsKitStatusForViewer(status *httpapi.LocalModelsKitUpdateStatus, viewerIsOwner bool) {
-	if status == nil || status.ErrorMessage == nil {
+	if status == nil {
 		return
+	}
+	status.ErrorMessage = scrubKitMessageForViewer(status.ErrorMessage, viewerIsOwner, 512)
+	status.AutoUpdateLastError = scrubKitMessageForViewer(status.AutoUpdateLastError, viewerIsOwner, 500)
+}
+
+func scrubKitMessageForViewer(value *string, viewerIsOwner bool, maxRunes int) *string {
+	if value == nil {
+		return nil
 	}
 	if !viewerIsOwner {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	scrubbed := safeComputerMessage(*status.ErrorMessage)
+	scrubbed := safeComputerMessage(*value)
 	if scrubbed == "" {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	if utf8.RuneCountInString(scrubbed) > 512 {
+	if utf8.RuneCountInString(scrubbed) > maxRunes {
 		runes := []rune(scrubbed)
-		scrubbed = string(runes[:512])
+		scrubbed = string(runes[:maxRunes])
 	}
-	status.ErrorMessage = &scrubbed
+	return &scrubbed
 }
 
 // actOnLocalComputerModelsKitUpdate forwards an owner-triggered decoupled
@@ -159,14 +165,15 @@ func (a *App) actOnLocalComputerModelsKitUpdate(c *gin.Context) {
 		channel = string(*request.Channel)
 	}
 	command := roomagent.LocalModelsKitActionCommand{
-		TenantID:     tenantID,
-		OwnerActorID: viewerID,
-		ComputerID:   computerID,
-		RequestID:    ids.New("local_models_kit_action"),
-		Action:       string(request.Action),
-		ForceRetry:   request.ForceRetry,
-		Channel:      channel,
-		ExpiresAt:    time.Now().UTC().Add(localModelActionLifetime),
+		TenantID:          tenantID,
+		OwnerActorID:      viewerID,
+		ComputerID:        computerID,
+		RequestID:         ids.New("local_models_kit_action"),
+		Action:            string(request.Action),
+		ForceRetry:        request.ForceRetry,
+		Channel:           channel,
+		AutoUpdateEnabled: request.AutoUpdateEnabled,
+		ExpiresAt:         time.Now().UTC().Add(localModelActionLifetime),
 	}
 	result, err := management.ActOnLocalModelsKit(c.Request.Context(), command)
 	switch {
@@ -247,6 +254,13 @@ func validLocalModelsKitActionRequest(request httpapi.LocalModelsKitUpdateAction
 			return false
 		}
 	}
+	isSetAutoUpdate := request.Action == httpapi.LocalModelsKitUpdateActionSetAutoUpdate
+	if isSetAutoUpdate && request.AutoUpdateEnabled == nil {
+		return false
+	}
+	if !isSetAutoUpdate && request.AutoUpdateEnabled != nil {
+		return false
+	}
 	return true
 }
 
@@ -265,7 +279,11 @@ func validLocalModelsKitStatus(status teamhubinternal.LocalModelsKitUpdateStatus
 		!validOptionalBoundedString(status.ErrorCode, 128) ||
 		!validOptionalBoundedString(status.ErrorMessage, 1000) ||
 		!validOptionalBoundedString(status.RolledBackFrom, 64) ||
-		!validOptionalBoundedString(status.RolledBackTo, 64) {
+		!validOptionalBoundedString(status.RolledBackTo, 64) ||
+		!validOptionalBoundedString(status.PreviousVersion, 64) ||
+		!validOptionalBoundedString(status.ReleaseNotesUrl, 512) ||
+		!validOptionalBoundedString(status.AutoUpdateSkipReason, 64) ||
+		!validOptionalBoundedString(status.AutoUpdateLastError, 500) {
 		return false
 	}
 	if !validOptionalNonNegativeInt64(status.DownloadBytes) ||

@@ -62,8 +62,8 @@ func TestLocalModelsKitUpdateViewProjection(t *testing.T) {
 		}
 	})
 
-	t.Run("redacts raw error_message for non-owners and scrubs paths/URLs for owners", func(t *testing.T) {
-		raw := json.RawMessage(`{"state":"failed","current_version":"0.1.0","current_origin":"bundled","error_code":"download_failed","error_message":"open /Users/alice/.linger/tools/kit.tgz: GET https://user:pass@cdn.example.com/kit.tgz?token=secret failed","auto_check_enabled":true}`)
+	t.Run("redacts raw error_message and auto_update_last_error for non-owners and scrubs paths/URLs for owners", func(t *testing.T) {
+		raw := json.RawMessage(`{"state":"failed","current_version":"0.1.0","current_origin":"bundled","error_code":"download_failed","error_message":"open /Users/alice/.linger/tools/kit.tgz: GET https://user:pass@cdn.example.com/kit.tgz?token=secret failed","auto_check_enabled":true,"auto_update_enabled":true,"auto_update_skip_reason":"retry_backoff","auto_update_last_error":"open /Users/alice/.linger/tools/auto.tgz: GET https://user:pass@cdn.example.com/auto.tgz?token=secret failed"}`)
 		record := agentruntimestate.LocalModelsKitRecord{
 			ComputerID: "computer_1",
 			Status:     "online",
@@ -77,31 +77,33 @@ func TestLocalModelsKitUpdateViewProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if nonOwnerView.ViewerIsOwner || nonOwnerView.Status == nil || nonOwnerView.Status.ErrorMessage != nil {
-			t.Fatalf("expected non-owner error_message omitted, got %+v", nonOwnerView.Status)
+		if nonOwnerView.ViewerIsOwner || nonOwnerView.Status == nil || nonOwnerView.Status.ErrorMessage != nil || nonOwnerView.Status.AutoUpdateLastError != nil {
+			t.Fatalf("expected non-owner error_message and auto_update_last_error omitted, got %+v", nonOwnerView.Status)
 		}
 
 		ownerView, err := localModelsKitUpdateView(record, "actor_owner", now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ownerView.ViewerIsOwner || ownerView.Status == nil || ownerView.Status.ErrorMessage == nil {
-			t.Fatalf("expected scrubbed owner error_message, got %+v", ownerView.Status)
+		if !ownerView.ViewerIsOwner || ownerView.Status == nil || ownerView.Status.ErrorMessage == nil || ownerView.Status.AutoUpdateLastError == nil {
+			t.Fatalf("expected scrubbed owner error_message and auto_update_last_error, got %+v", ownerView.Status)
 		}
-		got := *ownerView.Status.ErrorMessage
-		for _, forbidden := range []string{"/Users/alice", "user:pass", "token=secret"} {
-			if strings.Contains(got, forbidden) {
-				t.Fatalf("owner error_message leaked %q: %q", forbidden, got)
+		for _, field := range []string{*ownerView.Status.ErrorMessage, *ownerView.Status.AutoUpdateLastError} {
+			for _, forbidden := range []string{"/Users/alice", "user:pass", "token=secret"} {
+				if strings.Contains(field, forbidden) {
+					t.Fatalf("owner error leaked %q: %q", forbidden, field)
+				}
 			}
-		}
-		if !strings.Contains(got, "[REDACTED PATH]") || !strings.Contains(got, "?[REDACTED]") {
-			t.Fatalf("expected redaction markers in owner error_message, got %q", got)
+			if !strings.Contains(field, "[REDACTED PATH]") || !strings.Contains(field, "?[REDACTED]") {
+				t.Fatalf("expected redaction markers in owner error, got %q", field)
+			}
 		}
 	})
 }
 
 func TestValidLocalModelsKitActionRequest(t *testing.T) {
 	truth := true
+	falsy := false
 	stable := httpapi.LocalModelsKitChannelStable
 	badChannel := httpapi.LocalModelsKitChannel("nightly")
 
@@ -111,6 +113,8 @@ func TestValidLocalModelsKitActionRequest(t *testing.T) {
 		{Action: httpapi.LocalModelsKitUpdateActionApply, ForceRetry: &truth, Channel: &stable},
 		{Action: httpapi.LocalModelsKitUpdateActionRollback},
 		{Action: httpapi.LocalModelsKitUpdateActionDismiss},
+		{Action: httpapi.LocalModelsKitUpdateActionSetAutoUpdate, AutoUpdateEnabled: &truth},
+		{Action: httpapi.LocalModelsKitUpdateActionSetAutoUpdate, AutoUpdateEnabled: &falsy},
 	} {
 		if !validLocalModelsKitActionRequest(valid) {
 			t.Fatalf("expected valid request: %+v", valid)
@@ -120,8 +124,12 @@ func TestValidLocalModelsKitActionRequest(t *testing.T) {
 	for _, invalid := range []httpapi.LocalModelsKitUpdateActionRequest{
 		{Action: httpapi.LocalModelsKitUpdateActionKind("upgrade")},
 		{Action: httpapi.LocalModelsKitUpdateActionCheck, Channel: &badChannel},
+		{Action: httpapi.LocalModelsKitUpdateActionCheck, AutoUpdateEnabled: &truth},
 		{Action: httpapi.LocalModelsKitUpdateActionRollback, ForceRetry: &truth},
 		{Action: httpapi.LocalModelsKitUpdateActionDismiss, Channel: &stable},
+		{Action: httpapi.LocalModelsKitUpdateActionSetAutoUpdate},
+		{Action: httpapi.LocalModelsKitUpdateActionSetAutoUpdate, AutoUpdateEnabled: &truth, ForceRetry: &truth},
+		{Action: httpapi.LocalModelsKitUpdateActionSetAutoUpdate, AutoUpdateEnabled: &truth, Channel: &stable},
 	} {
 		if validLocalModelsKitActionRequest(invalid) {
 			t.Fatalf("expected invalid request: %+v", invalid)
@@ -134,15 +142,48 @@ func TestValidLocalModelsKitStatus(t *testing.T) {
 	origin := teamhubinternal.LocalModelsKitOriginActive
 	ver := "0.2.0"
 	tooLong := strings.Repeat("a", 65)
+	tooLongURL := "https://github.com/" + strings.Repeat("a", 500)
+	validURL := "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.0"
+	validSkip := "retry_backoff"
+	tooLongErr := strings.Repeat("e", 501)
+	truth := true
 
 	valid := teamhubinternal.LocalModelsKitUpdateStatus{
-		State:            teamhubinternal.LocalModelsKitUpdateStateAvailable,
-		CurrentVersion:   &ver,
-		CurrentOrigin:    &origin,
-		AutoCheckEnabled: true,
+		State:                teamhubinternal.LocalModelsKitUpdateStateAvailable,
+		CurrentVersion:       &ver,
+		CurrentOrigin:        &origin,
+		AutoCheckEnabled:     true,
+		AutoUpdateEnabled:    &truth,
+		PreviousVersion:      &ver,
+		ReleaseNotesUrl:      &validURL,
+		AutoUpdateSkipReason: &validSkip,
 	}
 	if !validLocalModelsKitStatus(valid) {
 		t.Fatalf("expected valid status")
+	}
+
+	badSkipStatus := valid
+	badSkipStatus.AutoUpdateSkipReason = &tooLong
+	if validLocalModelsKitStatus(badSkipStatus) {
+		t.Fatalf("expected oversize auto_update_skip_reason rejected")
+	}
+
+	badLastErrStatus := valid
+	badLastErrStatus.AutoUpdateLastError = &tooLongErr
+	if validLocalModelsKitStatus(badLastErrStatus) {
+		t.Fatalf("expected oversize auto_update_last_error rejected")
+	}
+
+	badURLStatus := valid
+	badURLStatus.ReleaseNotesUrl = &tooLongURL
+	if validLocalModelsKitStatus(badURLStatus) {
+		t.Fatalf("expected oversize release_notes_url rejected")
+	}
+
+	badPrevStatus := valid
+	badPrevStatus.PreviousVersion = &tooLong
+	if validLocalModelsKitStatus(badPrevStatus) {
+		t.Fatalf("expected oversize previous_version rejected")
 	}
 
 	badState := valid

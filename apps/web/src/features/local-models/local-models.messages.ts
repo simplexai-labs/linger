@@ -538,6 +538,31 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateActionChecking: "Checking…",
   kitUpdateActionRetry: "Retry",
   kitUpdateActionDismiss: "Dismiss",
+  kitUpdateActionRollback: "Roll back",
+  kitUpdateActionRollingBack: "Rolling back…",
+  kitUpdateActionReleaseNotes: "Release notes",
+  kitUpdateAutoUpdatedTitle: "Automatically updated to v{version}",
+  kitUpdateAutoUpdatedTitleGeneric: "Local runtime automatically updated",
+  kitUpdateAutoUpdatedFrom: "from v{previousVersion}",
+  kitUpdateAutoUpdatedBodyFallback:
+    "Signed open-source runtime update applied with no restart.",
+  kitAutoUpdateSectionTitle: "Local runtime",
+  kitAutoUpdateTitle: "Automatic runtime updates",
+  kitAutoUpdateVersion: "v{version}",
+  kitAutoUpdatePrivacyNote:
+    "Installs signed open-source runtime updates in the background without restarting Linger. Only fetches public release files — never uploads local data.",
+  kitAutoUpdateEnvForcedNote:
+    "Managed by LINGER_LOCALMODELS_KIT_AUTO_UPDATE on this computer.",
+  kitAutoUpdateManualHint:
+    "Manual updates only — Linger checks for updates and lets you install them.",
+  kitAutoUpdateRollbackHint:
+    "Previous version v{version} is ready if you need to roll back.",
+  kitAutoUpdateRollbackHintGeneric:
+    "The previous runtime version is ready if you need to roll back.",
+  kitAutoUpdateSkipBackoff:
+    "Automatic update paused after a download error and will retry later.",
+  kitAutoUpdateSkipSuppressed:
+    "Automatic update skipped this version after a failed check. You can still update manually.",
   kitUpdateIncompatibleTitle: "Engine update requires a newer Linger",
   kitUpdateIncompatibleBody:
     "Update Linger to {minVersion} or newer to install this update.",
