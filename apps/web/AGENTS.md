@@ -636,6 +636,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `--color-app-*` roles such as `text-app-ink`) instead of hex arbitrary values;
   when no token fits, add one to `src/app/visual-theme.css` and the
   `@theme inline` block in `src/app/globals.css`.
+- Desktop navigation icons retain full opacity for readable contrast; inactive
+  icons inherit the link color, including the contrasting hover/focus pill color.
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.

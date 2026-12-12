@@ -18,6 +18,24 @@ beforeEach(() => {
 });
 
 describe("collapsed navigation hover targets", () => {
+  it("keeps desktop icons opaque and inherits link state colors and motion", () => {
+    const rules = styleRules(stylesheet.sheet!.cssRules).filter((rule) => {
+      const selector = rule.selectorText.replace(/\s+/g, " ");
+      return (
+        selector.includes("[data-desktop-shell]") &&
+        selector.includes(".room-rail-link") &&
+        selector.endsWith("> svg")
+      );
+    });
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) {
+      const opacity = rule.style.getPropertyValue("opacity");
+      expect(opacity === "" || Number(opacity) >= 1).toBe(true);
+      expect(rule.style.getPropertyValue("color")).toBe("");
+      expect(rule.style.getPropertyValue("transition")).toBe("");
+    }
+  });
+
   it.each([
     ".room-rail-link:hover",
     ".room-rail-link:has(~ .room-rail-link:hover)",
