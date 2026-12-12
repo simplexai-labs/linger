@@ -378,7 +378,15 @@ describe("RunLoop", () => {
       input: Message = message("introduce yourself"),
       finalResponse = "I could not deliver the reply: TeamHub returned 404.",
       steered?: Message,
-      hasLocalRunReplied?: ContextRuntimeStatePort["hasLocalRunReplied"],
+      getLocalRunReplyStatus?: ContextRuntimeStatePort["getLocalRunReplyStatus"],
+      stopHook?: {
+        readonly onRunBeforeStop: NonNullable<
+          ConstructorParameters<typeof RunLoop>[0]["onRunBeforeStop"]
+        >;
+        readonly drive: (
+          onStopHook: NonNullable<ExecutionSpec["onStopHook"]>,
+        ) => Promise<void>;
+      },
     ) => {
       const harness = createHarness(
         undefined,
@@ -386,9 +394,11 @@ describe("RunLoop", () => {
         undefined,
         undefined,
         executionContextRef,
+        undefined,
+        stopHook ? { onRunBeforeStop: stopHook.onRunBeforeStop } : undefined,
       );
-      if (hasLocalRunReplied) {
-        Object.assign(harness.state, { hasLocalRunReplied });
+      if (getLocalRunReplyStatus) {
+        Object.assign(harness.state, { getLocalRunReplyStatus });
       }
       const run = new FakeRun(events);
       harness.provider.runs.push(run);
@@ -403,6 +413,11 @@ describe("RunLoop", () => {
             steer.messages,
             new AbortController().signal,
           );
+        }
+        if (stopHook) {
+          const onStopHook = harness.provider.starts[0]?.spec.onStopHook;
+          if (!onStopHook) throw new Error("Expected RunLoop onStopHook");
+          await stopHook.drive(onStopHook);
         }
         run.complete(finalResponse);
         await vi.waitFor(() =>
@@ -427,11 +442,12 @@ describe("RunLoop", () => {
         readonly messageKind: string;
         readonly mentioned: boolean;
       },
+      inboxId = "room:room-1",
     ): Message =>
       ({
-        ...message(inputId, "room:room-1"),
+        ...message(inputId, inboxId),
         acceptedNotification: {
-          inboxId: "room:room-1",
+          inboxId,
           after: "0",
           through: "1",
           targeted: queued.mentioned,
@@ -446,12 +462,16 @@ describe("RunLoop", () => {
           ],
         },
       }) as Message;
-    const humanMention = (inputId: string) =>
-      inboxInput(inputId, {
-        authorType: "user",
-        messageKind: "conversation",
-        mentioned: true,
-      });
+    const humanMention = (inputId: string, inboxId = "room:room-1") =>
+      inboxInput(
+        inputId,
+        {
+          authorType: "user",
+          messageKind: "conversation",
+          mentioned: true,
+        },
+        inboxId,
+      );
 
     it("fails a Room Run whose every message write failed while a Human waits as reply_undelivered", async () => {
       const { log, run } = await finishRun(
@@ -624,33 +644,33 @@ describe("RunLoop", () => {
     });
 
     it("keeps a Room Run succeeded when it answered a Human mention with a message", async () => {
-      const hasLocalRunReplied = vi.fn(async () => false);
+      const getLocalRunReplyStatus = vi.fn(async () => ({ replied: false }));
       const { run } = await finishRun(
         messageWrite("send-1", "succeeded"),
         undefined,
         humanMention("mention"),
         "",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run?.terminal).toMatchObject({ type: "succeeded" });
-      expect(hasLocalRunReplied).not.toHaveBeenCalled();
+      expect(getLocalRunReplyStatus).not.toHaveBeenCalled();
     });
 
     it("keeps a Room Run succeeded when TeamHub confirms a reply that activity tracking missed", async () => {
-      const hasLocalRunReplied = vi.fn(async () => true);
+      const getLocalRunReplyStatus = vi.fn(async () => ({ replied: true }));
       const { log, run } = await finishRun(
         [],
         undefined,
         humanMention("mention"),
         "Sent via compound command.",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run?.terminal).toMatchObject({ type: "succeeded" });
-      expect(hasLocalRunReplied).toHaveBeenCalledExactlyOnceWith(
+      expect(getLocalRunReplyStatus).toHaveBeenCalledExactlyOnceWith(
         run?.runId,
         expect.any(AbortSignal),
       );
@@ -662,14 +682,14 @@ describe("RunLoop", () => {
     });
 
     it("fails a Room Run as reply_not_sent when TeamHub confirms no reply landed", async () => {
-      const hasLocalRunReplied = vi.fn(async () => false);
+      const getLocalRunReplyStatus = vi.fn(async () => ({ replied: false }));
       const { log, run } = await finishRun(
         [],
         undefined,
         humanMention("mention"),
         "Private scratch.",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run).toMatchObject({
@@ -679,7 +699,7 @@ describe("RunLoop", () => {
           failure: { code: "reply_not_sent", runtime_type: "pi" },
         },
       });
-      expect(hasLocalRunReplied).toHaveBeenCalledOnce();
+      expect(getLocalRunReplyStatus).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
         "warn",
         "local_run.reply_not_sent",
@@ -688,7 +708,7 @@ describe("RunLoop", () => {
     });
 
     it("falls back to reply_not_sent when the TeamHub reply check fails", async () => {
-      const hasLocalRunReplied = vi.fn(async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => {
         throw new Error("teamhub unreachable");
       });
       const { log, run } = await finishRun(
@@ -697,7 +717,7 @@ describe("RunLoop", () => {
         humanMention("mention"),
         "Done.",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run).toMatchObject({
@@ -720,18 +740,18 @@ describe("RunLoop", () => {
     });
 
     it("keeps a Room Run succeeded when TeamHub confirms a reply despite a failed message activity", async () => {
-      const hasLocalRunReplied = vi.fn(async () => true);
+      const getLocalRunReplyStatus = vi.fn(async () => ({ replied: true }));
       const { log, run } = await finishRun(
         messageWrite("send-1", "failed"),
         undefined,
         humanMention("mention"),
         "",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run?.terminal).toMatchObject({ type: "succeeded" });
-      expect(hasLocalRunReplied).toHaveBeenCalledOnce();
+      expect(getLocalRunReplyStatus).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
         "warn",
         "local_run.teamhub_messages_failed",
@@ -744,7 +764,7 @@ describe("RunLoop", () => {
     });
 
     it("still fails as reply_undelivered when message writes failed and TeamHub reply check errors", async () => {
-      const hasLocalRunReplied = vi.fn(async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => {
         throw new Error("teamhub unreachable");
       });
       const { log, run } = await finishRun(
@@ -753,7 +773,7 @@ describe("RunLoop", () => {
         humanMention("mention"),
         "",
         undefined,
-        hasLocalRunReplied,
+        getLocalRunReplyStatus,
       );
 
       expect(run).toMatchObject({
@@ -796,6 +816,185 @@ describe("RunLoop", () => {
         expect(run?.terminal).toMatchObject({ type: "succeeded" });
       },
     );
+
+    it("fails a Room Run as reply_not_sent when a thread is waiting and only the parent Room received a reply", async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => ({
+        replied: true,
+        repliedInboxIds: ["room:room-1"],
+      }));
+      const onRunBeforeStop = vi
+        .fn()
+        .mockResolvedValueOnce({
+          decision: { action: "block", reason: "Reply in thread:thread-1." },
+          blockedBy: "room-reply-guard",
+        })
+        .mockResolvedValueOnce({
+          decision: { action: "allow" },
+        });
+      const { log, run } = await finishRun(
+        messageWrite("send-1", "succeeded"),
+        undefined,
+        humanMention("mention", "thread:thread-1"),
+        "",
+        undefined,
+        getLocalRunReplyStatus,
+        {
+          onRunBeforeStop,
+          drive: async (onStopHook) => {
+            const first = await onStopHook(
+              { runtime: "pi", attempt: 0, stopHookActive: false },
+              new AbortController().signal,
+            );
+            expect(first.action).toBe("block");
+            const second = await onStopHook(
+              { runtime: "pi", attempt: 1, stopHookActive: true },
+              new AbortController().signal,
+            );
+            expect(second.action).toBe("allow");
+          },
+        },
+      );
+
+      expect(run).toMatchObject({
+        status: "failed",
+        terminal: {
+          type: "failed",
+          failure: { code: "reply_not_sent", runtime_type: "pi" },
+        },
+      });
+      expect(log).not.toHaveBeenCalledWith(
+        "info",
+        "local_run.stop_hook_recovered",
+        expect.anything(),
+      );
+      expect(log).toHaveBeenCalledWith(
+        "warn",
+        "local_run.reply_not_sent",
+        expect.objectContaining({
+          runId: run?.runId,
+          unansweredInboxIds: ["thread:thread-1"],
+        }),
+      );
+    });
+
+    it("keeps a Room Run succeeded when TeamHub confirms the waiting thread received a reply", async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => ({
+        replied: true,
+        repliedInboxIds: ["room:room-1", "thread:thread-1"],
+      }));
+      const onRunBeforeStop = vi
+        .fn()
+        .mockResolvedValueOnce({
+          decision: { action: "block", reason: "Reply in thread:thread-1." },
+          blockedBy: "room-reply-guard",
+        })
+        .mockResolvedValueOnce({
+          decision: { action: "allow" },
+        });
+      const { log, run } = await finishRun(
+        messageWrite("send-1", "succeeded"),
+        undefined,
+        humanMention("mention", "thread:thread-1"),
+        "",
+        undefined,
+        getLocalRunReplyStatus,
+        {
+          onRunBeforeStop,
+          drive: async (onStopHook) => {
+            await onStopHook(
+              { runtime: "pi", attempt: 0, stopHookActive: false },
+              new AbortController().signal,
+            );
+            await onStopHook(
+              { runtime: "pi", attempt: 1, stopHookActive: true },
+              new AbortController().signal,
+            );
+          },
+        },
+      );
+
+      expect(run?.terminal).toMatchObject({ type: "succeeded" });
+      expect(log).toHaveBeenCalledWith(
+        "info",
+        "local_run.stop_hook_recovered",
+        expect.objectContaining({ runId: run?.runId }),
+      );
+      expect(log).not.toHaveBeenCalledWith(
+        "warn",
+        "local_run.reply_not_sent",
+        expect.anything(),
+      );
+    });
+
+    it("keeps a Room Run succeeded when TeamHub reports replied without per-Inbox attribution", async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => ({
+        replied: true,
+      }));
+      const onRunBeforeStop = vi
+        .fn()
+        .mockResolvedValueOnce({
+          decision: { action: "block", reason: "Reply in thread:thread-1." },
+          blockedBy: "room-reply-guard",
+        })
+        .mockResolvedValueOnce({
+          decision: { action: "allow" },
+        });
+      const { run } = await finishRun(
+        messageWrite("send-1", "succeeded"),
+        undefined,
+        humanMention("mention", "thread:thread-1"),
+        "",
+        undefined,
+        getLocalRunReplyStatus,
+        {
+          onRunBeforeStop,
+          drive: async (onStopHook) => {
+            await onStopHook(
+              { runtime: "pi", attempt: 0, stopHookActive: false },
+              new AbortController().signal,
+            );
+            await onStopHook(
+              { runtime: "pi", attempt: 1, stopHookActive: true },
+              new AbortController().signal,
+            );
+          },
+        },
+      );
+
+      expect(run?.terminal).toMatchObject({ type: "succeeded" });
+    });
+
+    it("keeps a Room Run succeeded without consulting TeamHub when the Stop hook confirmed delivery", async () => {
+      const getLocalRunReplyStatus = vi.fn(async () => ({
+        replied: true,
+        repliedInboxIds: ["room:room-1"],
+      }));
+      const onRunBeforeStop = vi.fn().mockResolvedValueOnce({
+        decision: { action: "allow" },
+        replyConfirmed: true,
+      });
+      const { run } = await finishRun(
+        [],
+        undefined,
+        humanMention("mention", "thread:thread-1"),
+        "",
+        undefined,
+        getLocalRunReplyStatus,
+        {
+          onRunBeforeStop,
+          drive: async (onStopHook) => {
+            const decision = await onStopHook(
+              { runtime: "pi", attempt: 0, stopHookActive: false },
+              new AbortController().signal,
+            );
+            expect(decision.action).toBe("allow");
+          },
+        },
+      );
+
+      expect(run?.terminal).toMatchObject({ type: "succeeded" });
+      expect(getLocalRunReplyStatus).not.toHaveBeenCalled();
+    });
 
     it("leaves a Task Run, which reports through its final response, succeeded", async () => {
       const { run } = await finishRun(messageWrite("send-1", "failed"), {
@@ -5441,6 +5640,9 @@ const createHarness = (
     readonly declarations?: readonly FeatureDeclaration[];
     readonly prepareInput?: ExecutorFeaturePorts["prepareInput"];
     readonly onRunEvent?: ExecutorFeaturePorts["onRunEvent"];
+    readonly onRunBeforeStop?: ConstructorParameters<
+      typeof RunLoop
+    >[0]["onRunBeforeStop"];
     readonly replyRhythmSettings?: ReplyRhythmSettings;
     readonly taskSkills?: readonly TaskSkill[];
   },
@@ -5481,6 +5683,9 @@ const createHarness = (
     runtimeSession,
     ...(runtimeStatusPublisher ? { runtimeStatusPublisher } : {}),
     ...(activationFinishedAtMs ? { activationFinishedAtMs } : {}),
+    ...(features?.onRunBeforeStop
+      ? { onRunBeforeStop: features.onRunBeforeStop }
+      : {}),
     state,
     ...(activeContexts
       ? {

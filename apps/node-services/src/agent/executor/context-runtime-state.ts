@@ -102,6 +102,12 @@ export interface QueuedLocalRunPreview {
   readonly sourceInboxIds: readonly string[];
 }
 
+/** TeamHub's persisted visible-reply status and per-Inbox attribution for a Run. */
+export interface LocalRunReplyStatus {
+  readonly replied: boolean;
+  readonly repliedInboxIds?: readonly string[];
+}
+
 export interface ContextRuntimeStatePort {
   /** The Agent Service epoch a Runner execution checkpoint names. */
   executionEpoch?(): string;
@@ -148,14 +154,15 @@ export interface ContextRuntimeStatePort {
   cancelLocalRun(runId: string): RuntimeStateAwaitable<RunCancellationStatus>;
   getLocalRun(runId: string): RuntimeStateAwaitable<LocalRun | null>;
   /**
-   * Reports whether TeamHub persisted a visible reply for the Run, so an
-   * apparent missing reply from activity classification can be confirmed
-   * before failing the Run.
+   * Surfaces TeamHub's persisted visible-reply status and per-Inbox reply
+   * attribution for the Run, so an apparent missing reply from activity
+   * classification or a reply sent to the wrong Inbox can be verified before
+   * finishing the Run.
    */
-  hasLocalRunReplied(
+  getLocalRunReplyStatus(
     runId: string,
     signal?: AbortSignal,
-  ): RuntimeStateAwaitable<boolean>;
+  ): RuntimeStateAwaitable<LocalRunReplyStatus>;
   enqueueSteer(
     groupId: string,
     messages: NonEmptyReadonlyArray<Message>,
@@ -849,17 +856,22 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     };
   }
 
-  async hasLocalRunReplied(
+  async getLocalRunReplyStatus(
     runId: string,
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<LocalRunReplyStatus> {
     this.#assertOpen();
     const result = await this.#client.getRunReplyStatus(
       this.#contextKey,
       runId,
       signal,
     );
-    return result.replied;
+    return {
+      replied: result.replied,
+      ...(result.replied_inbox_ids !== undefined
+        ? { repliedInboxIds: result.replied_inbox_ids }
+        : {}),
+    };
   }
 
   async enqueueSteer(
