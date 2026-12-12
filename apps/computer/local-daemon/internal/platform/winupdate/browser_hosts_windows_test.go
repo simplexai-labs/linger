@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/winprocess"
+	"golang.org/x/sys/windows"
 )
 
 const testExtensionOrigin = "chrome-extension://iimfdanpgnpccnaobfpiiofkegjeckjh/"
@@ -109,4 +110,31 @@ func TestApplyReleasesInstalledBrowserHost(t *testing.T) {
 	if err != nil || string(gotExe) != "new-linger" {
 		t.Fatalf("expected staged executable, got %q (err=%v)", gotExe, err)
 	}
+}
+
+func TestApplyReleasesBrowserHostThatReconnects(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	executable := installTestHost(t, installDir)
+
+	deps := defaultApplyDeps()
+	reconnectedPID := 0
+	deps.renameFn = func(from, to string) error {
+		if from == installDir && reconnectedPID == 0 {
+			// Simulate a browser reconnect after the initial cleanup but
+			// before the first attempt to move the installation aside.
+			reconnectedPID = startTestHost(t, executable, testExtensionOrigin)
+			return windows.ERROR_SHARING_VIOLATION
+		}
+		return os.Rename(from, to)
+	}
+	if err := apply(context.Background(), Request{
+		InstallDir: installDir, StagedDir: stagedDir, Version: "0.17.0",
+		SkipRegistry: true, Relaunch: boolPtr(false),
+	}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if reconnectedPID == 0 {
+		t.Fatal("the browser did not reconnect during the first move")
+	}
+	assertTestHostRunning(t, reconnectedPID, false)
 }
