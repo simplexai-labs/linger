@@ -134,6 +134,7 @@ describe("Voice Mode session engine live mode", () => {
       soundOff: false,
       thinking: false,
       transcript: [],
+      voiceSessionId: "live-session",
       waking: false,
     });
 
@@ -159,12 +160,17 @@ describe("Voice Mode session engine live mode", () => {
     await vi.waitFor(() =>
       expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledOnce(),
     );
-    // An ordinary Message the Agent answers: no live marker.
+    // Fallback marks the turn with fallback: true so TeamHub resolves ownership
+    // authoritatively (waking Room Agents if unanswered, fencing late tools).
     expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledWith(
       expect.objectContaining({
         eventId: "lt_1",
         text: "Summarize it for me",
-        voiceLiveTurn: undefined,
+        voiceLiveTurn: {
+          voice_session_id: "live-session",
+          turn_id: "lt_1",
+          fallback: true,
+        },
       }),
     );
     // The words still being spoken carry over into dictation.
@@ -197,6 +203,7 @@ describe("Voice Mode session engine live mode", () => {
           soundOff: true,
           thinking: false,
           transcript: [],
+          voiceSessionId: "live-session",
           waking: false,
         },
         muted: false,
@@ -208,6 +215,43 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setMuted).toHaveBeenCalledWith(true);
     expect(session()?.live?.soundOff).toBe(true);
     expect(live.connection.setSoundOff).toHaveBeenCalledOnce();
+    engine.dispose();
+  });
+
+  it("opens the current thinking turn even when an older tool finishes late", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+    const tool = {
+      turn_id: "lt_1",
+      call_id: "call-1",
+      tool_name: "list_tasks",
+    };
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_1",
+      text: "Check tasks",
+      endOffsetMs: 1,
+    });
+    live.opened!.runtime!({ type: "tool_started", ...tool });
+    live.opened!.runtime!({
+      type: "reply_done",
+      turn_id: "lt_1",
+      text: "Done",
+    });
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_2",
+      text: "Say hello",
+      endOffsetMs: 2,
+    });
+    live.opened!.runtime!({ type: "tool_finished", ...tool });
+    expect(session()?.live?.activeTurnId).toBe("lt_2");
+    live.opened!.runtime!({
+      type: "reply_done",
+      turn_id: "lt_2",
+      text: "Hello",
+    });
+    expect(session()?.live?.activeTurnId).toBeUndefined();
     engine.dispose();
   });
 

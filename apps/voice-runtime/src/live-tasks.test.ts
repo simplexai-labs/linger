@@ -133,6 +133,63 @@ describe("TaskTracker", () => {
     ).toMatchObject([{ taskId: "t1", kind: "report" }]);
   });
 
+  it("still tells waiting_for_approval and failed on first snapshot after worker restart", () => {
+    const restartedApproval = new TaskTracker();
+    expect(
+      restartedApproval.apply([task("waiting_for_approval")]).updates,
+    ).toMatchObject([{ taskId: "t1", kind: "approval" }]);
+    expect(
+      restartedApproval.apply([task("waiting_for_approval")]).updates,
+    ).toEqual([]);
+
+    const restartedFailed = new TaskTracker();
+    expect(
+      restartedFailed.apply([task("failed", ["Browser crashed"])]).updates,
+    ).toMatchObject([
+      { taskId: "t1", kind: "failed", replies: ["Browser crashed"] },
+    ]);
+    expect(
+      restartedFailed.apply([task("failed", ["Browser crashed"])]).updates,
+    ).toEqual([]);
+  });
+
+  it("announces a report observed while working once the task transitions to reported", () => {
+    const tracker = new TaskTracker();
+    tracker.started("t1");
+    // Report message lands in snapshot before task status flips from working -> reported.
+    expect(
+      tracker.apply([task("working", ["Draft ready to share"])]).updates,
+    ).toEqual([]);
+    // Once state flips to reported, the previously observed but unannounced report MUST be announced.
+    expect(
+      tracker.apply([task("reported", ["Draft ready to share"])]).updates,
+    ).toMatchObject([
+      { taskId: "t1", kind: "report", replies: ["Draft ready to share"] },
+    ]);
+    // Subsequent identical snapshot does not re-announce.
+    expect(
+      tracker.apply([task("reported", ["Draft ready to share"])]).updates,
+    ).toEqual([]);
+  });
+
+  it("does not re-announce replies already marked delivered on restart", () => {
+    const restarted = new TaskTracker();
+    const res = restarted.apply([
+      {
+        ...task("reported", ["Already delivered"]),
+        replies: [
+          {
+            message_id: "r0",
+            text: "Already delivered",
+            delivered: true,
+          },
+        ],
+      },
+    ]);
+    expect(res.updates).toEqual([]);
+    expect(res.notes.map((n) => n.replies)).toEqual([["Already delivered"]]);
+  });
+
   it("tells an urgent app event once", () => {
     const tracker = new TaskTracker();
     const alert = { alert_id: "a1", text: "Lisa asks about the quote" };

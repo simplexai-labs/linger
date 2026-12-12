@@ -277,6 +277,9 @@ func (s *Service) startVoiceLiveTask(ctx context.Context, session voicelive.Sess
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
+	// Trigger voice_live_task_foreground() marked running Meta Runs in
+	// homeRoomID for cancellation; deliver the abort signal actively too.
+	s.CancelLiveTakeoverMetaRuns(ctx, session.TenantID, session.Agent.ID, homeRoomID, "")
 	// Task creation publishes its wake transactionally.
 	return voicelive.Output(map[string]string{"status": "started", "task_id": voicelive.TaskID(ordinal), "next": voicelive.StartedNext}), nil
 }

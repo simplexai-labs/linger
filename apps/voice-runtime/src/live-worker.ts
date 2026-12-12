@@ -269,6 +269,11 @@ const newInputMetrics = (): InputMetrics => ({
   maxPublishMs: 0,
 });
 
+interface TextAudioCheckpoint {
+  charEnd: number;
+  audioSamples: number;
+}
+
 interface Turn {
   id: string;
   /** Prior latestTurn before this provisional turn opened, restored if it ends empty and unanswered. */
@@ -277,6 +282,12 @@ interface Turn {
   inputMetrics: InputMetrics;
   speechEndedAt?: number;
   text: string;
+  /** Best-known heard text frozen at barge-in playout cutoff. */
+  spokenText?: string;
+  /** Audio played to the user before interruption, in milliseconds. */
+  playedMs?: number;
+  /** Correlation points linking accumulated text length to received audio samples. */
+  textCheckpoints: TextAudioCheckpoint[];
   /** What the user said this turn, as recognized. */
   heard?: string;
   /** Non-empty user_turn text has already been published to the browser. */
@@ -314,6 +325,8 @@ interface Reply {
   spokenText?: string;
   /** Spoken task report update was already queued for TeamHub persistence. */
   speechReported?: boolean;
+  speechPlayedMs?: number;
+  speechTextCheckpoints?: TextAudioCheckpoint[];
   finished?: boolean;
   /** Forced termination ends the reply without completing its report. */
   generationCompleted?: boolean;
@@ -322,6 +335,14 @@ interface Reply {
   streamingAudio?: boolean;
   /** `playout_done` has already been published for this reply. */
   playoutDone?: boolean;
+  /** `ack_room_reports` has already been sent after playout completed. */
+  roomReportsAcked?: boolean;
+  /** Audio track playback threw before playout drained. */
+  playbackFailed?: boolean;
+  /** Unheard updates for this reply were already requeued once. */
+  updatesRequeued?: boolean;
+  /** Total 24 kHz audio samples received from the provider for this reply. */
+  receivedAudioSamples: number;
   endRequested?: boolean;
   /** Tool results not yet returned; the reply continues after them. */
   toolsPending: number;
@@ -717,6 +738,196 @@ export function sentenceEnded(text: string) {
   return /[\p{Sentence_Terminal}\u2026~\uff5e][\p{Pe}\p{Pf}"']*\s*$/u.test(
     text.trim(),
   );
+}
+
+/**
+ * Estimates the heard prefix of a reply when barge-in interrupts playback.
+ * Uses audio/text correlation checkpoints when audio advanced alongside text,
+ * falling back to proportional playout ratio when text arrived ahead of TTS.
+ * Never cuts inside an ASCII word or UTF-16 surrogate pair.
+ */
+export function sliceSpokenTextAtPlayout(
+  text: string,
+  playedSamples: number,
+  totalAudioSamples: number,
+  checkpoints: ReadonlyArray<TextAudioCheckpoint> = [],
+): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (totalAudioSamples <= 0) return trimmed;
+  if (playedSamples <= 0) return "";
+  if (playedSamples >= totalAudioSamples) return trimmed;
+
+  let targetChars: number | undefined;
+  const maxCheckpointAudio = checkpoints.at(-1)?.audioSamples ?? 0;
+  if (checkpoints.length > 0 && maxCheckpointAudio > 0) {
+    let previous: TextAudioCheckpoint = { charEnd: 0, audioSamples: 0 };
+    for (const checkpoint of checkpoints) {
+      if (checkpoint.audioSamples >= playedSamples) {
+        const audioSpan = checkpoint.audioSamples - previous.audioSamples;
+        const charSpan = checkpoint.charEnd - previous.charEnd;
+        if (audioSpan <= 0) {
+          targetChars = checkpoint.charEnd;
+        } else {
+          const ratio = (playedSamples - previous.audioSamples) / audioSpan;
+          targetChars = Math.round(previous.charEnd + charSpan * ratio);
+        }
+        break;
+      }
+      previous = checkpoint;
+    }
+    if (targetChars === undefined) {
+      const remainingAudio = totalAudioSamples - previous.audioSamples;
+      const remainingChars = text.length - previous.charEnd;
+      if (remainingAudio > 0) {
+        const ratio = (playedSamples - previous.audioSamples) / remainingAudio;
+        targetChars = Math.round(previous.charEnd + remainingChars * ratio);
+      } else {
+        targetChars = text.length;
+      }
+    }
+  } else {
+    targetChars = Math.round((playedSamples / totalAudioSamples) * text.length);
+  }
+
+  let cut = Math.max(0, Math.min(text.length, targetChars));
+  if (cut === 0) return "";
+  if (cut >= text.length) return trimmed;
+  // Never split a UTF-16 surrogate pair.
+  const prevCode = text.charCodeAt(cut - 1);
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff) cut -= 1;
+  // Avoid cutting mid-ASCII word; step back to the nearest whitespace/punctuation.
+  if (
+    cut > 0 &&
+    cut < text.length &&
+    /[A-Za-z0-9]/.test(text[cut - 1]!) &&
+    /[A-Za-z0-9]/.test(text[cut]!)
+  ) {
+    let boundary = cut;
+    while (boundary > 0 && /[A-Za-z0-9]/.test(text[boundary - 1]!)) {
+      boundary -= 1;
+    }
+    if (boundary > 0) cut = boundary;
+  }
+  return text.slice(0, cut).trim();
+}
+
+function summarizeLiveToolStart(call: LiveFunctionCall): string {
+  if (call.name === "page_action") {
+    const args = parseArguments(call);
+    const action =
+      typeof args?.action === "string" ? args.action.trim() : undefined;
+    return action ? `page_action (${action})` : "page_action";
+  }
+  return call.name;
+}
+
+function liveToolFinishStatus(
+  output: string,
+): "completed" | "failed" | "unknown" {
+  try {
+    const parsed = JSON.parse(output) as { status?: string; error?: string };
+    if (
+      parsed.status === "outcome_unknown" ||
+      parsed.error === "outcome_unknown"
+    )
+      return "unknown";
+    if (
+      parsed.status === "failed" ||
+      parsed.error === "tool_failed" ||
+      parsed.error === "timeout" ||
+      parsed.error === "invalid_tool_call"
+    )
+      return "failed";
+    return "completed";
+  } catch {
+    return "completed";
+  }
+}
+
+function summarizeLiveToolFinish(
+  call: LiveFunctionCall,
+  output: string,
+  status: "completed" | "failed" | "unknown",
+): string {
+  const base = summarizeLiveToolStart(call);
+  const rawStatus = outputStatus(output);
+  if (rawStatus) return `${base} · ${rawStatus}`.slice(0, 200);
+  return `${base} · ${status}`.slice(0, 200);
+}
+
+type SpeechSourceMetaEntry = NonNullable<
+  VoiceLiveRuntimeEvent["sources"]
+>[number];
+
+function speechSourceMeta(
+  updates: readonly TaskUpdate[],
+): Pick<
+  VoiceLiveRuntimeEvent,
+  | "source_kind"
+  | "task_id"
+  | "source_room_id"
+  | "source_message_id"
+  | "source_label"
+  | "sources"
+> {
+  const sources: SpeechSourceMetaEntry[] = [];
+  const seen = new Set<string>();
+  const add = (key: string, entry: SpeechSourceMetaEntry) => {
+    if (seen.has(key) || sources.length >= 20) return;
+    seen.add(key);
+    sources.push(entry);
+  };
+  for (const update of updates) {
+    if (update.roomReport) {
+      add(`handoff:${update.roomReport.message_id}`, {
+        source_kind: "handoff",
+        source_room_id: update.roomReport.room_id,
+        source_message_id: update.roomReport.message_id,
+        ...(update.roomReport.room_name
+          ? { source_label: update.roomReport.room_name.slice(0, 200) }
+          : {}),
+      });
+      continue;
+    }
+    if (
+      update.kind === "report" ||
+      update.kind === "approval" ||
+      update.kind === "failed"
+    ) {
+      add(`task:${update.taskId ?? update.goal ?? update.kind}`, {
+        source_kind: "task",
+        ...(update.taskId ? { task_id: update.taskId } : {}),
+        ...(update.goal ? { source_label: update.goal.slice(0, 200) } : {}),
+      });
+      continue;
+    }
+    if (update.kind === "alert") {
+      add(`alert:${update.replies[0] ?? ""}`, {
+        source_kind: "alert",
+        ...(update.replies[0]
+          ? { source_label: update.replies[0].slice(0, 200) }
+          : {}),
+      });
+    }
+  }
+  const primary =
+    sources.find((entry) => entry.source_kind === "handoff") ??
+    sources.find((entry) => entry.source_kind === "task") ??
+    sources[0];
+  if (!primary) return {};
+  return {
+    source_kind: primary.source_kind,
+    ...(primary.task_id ? { task_id: primary.task_id } : {}),
+    ...(primary.source_room_id
+      ? { source_room_id: primary.source_room_id }
+      : {}),
+    ...(primary.source_message_id
+      ? { source_message_id: primary.source_message_id }
+      : {}),
+    ...(primary.source_label ? { source_label: primary.source_label } : {}),
+    sources,
+  };
 }
 
 export class LiveVoiceWorker {
@@ -1469,6 +1680,7 @@ export class LiveVoiceWorker {
       previousTurn: this.latestTurn,
       inputMetrics: this.inputMetrics,
       text: "",
+      textCheckpoints: [],
       answered: false,
       replyDone: false,
       interrupted: false,
@@ -1587,6 +1799,7 @@ export class LiveVoiceWorker {
           id: speech.turnId,
           inputMetrics: newInputMetrics(),
           text: "",
+          textCheckpoints: [],
           answered: true,
           replyDone: false,
           interrupted: false,
@@ -1598,6 +1811,7 @@ export class LiveVoiceWorker {
         speech,
         spokenText: "",
         toolsPending: 0,
+        receivedAudioSamples: 0,
         interrupted,
       };
       return this.reply;
@@ -1610,6 +1824,7 @@ export class LiveVoiceWorker {
     this.reply = {
       turn,
       toolsPending: 0,
+      receivedAudioSamples: 0,
       interrupted: false,
     };
     return this.reply;
@@ -1630,8 +1845,12 @@ export class LiveVoiceWorker {
     if (!force && !reply.interrupted && this.prebufferTimer)
       this.flushPlaybackPrebuffer();
     this.wakePlayQueue();
+    const drained =
+      !this.playing &&
+      !this.playQueue.length &&
+      (this.source?.queuedDuration ?? 0) === 0;
     this.requeueUnheardUpdates(reply);
-    this.reportSpokenText(reply);
+    this.reportSpokenText(reply, drained);
     if (!reply.speech) {
       const turn = reply.turn;
       turn.replyDone = true;
@@ -1641,14 +1860,10 @@ export class LiveVoiceWorker {
       // reply_done/playout_done when the turn itself was interrupted.
       if (!turn.interrupted)
         this.publish({ type: "reply_done", turn_id: turn.id, text: turn.text });
-      const drained =
-        !this.playing &&
-        !this.playQueue.length &&
-        (this.source?.queuedDuration ?? 0) === 0;
       if (this.playingReply === reply && drained) {
         if (!turn.interrupted && !reply.playoutDone) {
           reply.playoutDone = true;
-          this.publish({ type: "playout_done", turn_id: turn.id });
+          this.publish({ type: "playout_done", turn_id: reply.turn.id });
         }
         this.playingReply = undefined;
         this.playedSamples = 0;
@@ -1663,38 +1878,32 @@ export class LiveVoiceWorker {
   }
 
   private requeueUnheardUpdates(reply: Reply) {
-    if (reply.interrupted && reply.speech && !reply.speechStarted)
+    if (
+      (!reply.interrupted && !reply.playbackFailed) ||
+      !reply.speech ||
+      reply.updatesRequeued
+    )
+      return;
+    reply.updatesRequeued = true;
+    if (!reply.speechStarted) {
       this.queuedUpdates.unshift(...reply.speech.updates);
+      return;
+    }
+    // A room handoff report interrupted or failed before full playout was
+    // never acked; keep it eligible for retry rather than dropping it silently.
+    if (!reply.roomReportsAcked) {
+      const unackedRoomReports = reply.speech.updates.filter(
+        (update) => update.roomReport !== undefined,
+      );
+      if (unackedRoomReports.length > 0) {
+        this.queuedUpdates.unshift(...unackedRoomReports);
+      }
+    }
   }
 
-  private reportSpokenText(reply: Reply) {
+  private reportSpokenText(reply: Reply, drained: boolean) {
     if (reply.speech && reply.speechStarted) {
-      const messageIds = reply.speech.updates.flatMap((update) =>
-        update.roomReport ? [update.roomReport.message_id] : [],
-      );
-      if (
-        reply.generationCompleted &&
-        !reply.interrupted &&
-        messageIds.length &&
-        reply.spokenText?.trim()
-      ) {
-        this.track(
-          this.client
-            .executeLiveToolCall({
-              voice_session_id: this.voiceSessionId,
-              turn_id: reply.speech.turnId,
-              call_id: `ack_${reply.speech.speechId}`,
-              name: "ack_room_reports",
-              arguments: JSON.stringify({ message_ids: messageIds }),
-            })
-            .catch(() => {
-              log().warn(
-                { voiceSessionId: this.voiceSessionId },
-                "Room report speech acknowledgement failed",
-              );
-            }),
-        );
-      }
+      this.maybeAckRoomReports(reply, drained);
       this.publish({
         type: "reply_done",
         turn_id: reply.speech.turnId,
@@ -1705,9 +1914,72 @@ export class LiveVoiceWorker {
     }
   }
 
+  // Acknowledge room handoff reports only once generation AND actual audio
+  // playout finish without interruption or playback failure so barge-in or a
+  // broken audio sink never marks an unheard report told.
+  private maybeAckRoomReports(reply: Reply, drained: boolean) {
+    if (
+      !reply.speech ||
+      !reply.speechStarted ||
+      !reply.finished ||
+      !reply.generationCompleted ||
+      reply.interrupted ||
+      reply.playbackFailed ||
+      !drained ||
+      reply.roomReportsAcked ||
+      !reply.spokenText?.trim()
+    )
+      return;
+    const messageIds = reply.speech.updates.flatMap((update) =>
+      update.roomReport ? [update.roomReport.message_id] : [],
+    );
+    if (!messageIds.length) return;
+    reply.roomReportsAcked = true;
+    this.track(
+      this.client
+        .executeLiveToolCall({
+          voice_session_id: this.voiceSessionId,
+          turn_id: reply.speech.turnId,
+          call_id: `ack_${reply.speech.speechId}`,
+          name: "ack_room_reports",
+          arguments: JSON.stringify({ message_ids: messageIds }),
+        })
+        .catch(() => {
+          reply.roomReportsAcked = false;
+          log().warn(
+            { voiceSessionId: this.voiceSessionId },
+            "Room report speech acknowledgement failed",
+          );
+        }),
+    );
+  }
+
   private cancelReply(reply: Reply) {
     if (reply.interrupted) return;
     reply.interrupted = true;
+    // If barge-in cancels a turn that already streamed text deltas before ANY
+    // audio ever reached playback, mark the turn interrupted with playedMs=0
+    // and empty spokenText so unheard words are neither persisted nor kept on
+    // the timeline. (A silent post-tool follow-up round after earlier audio
+    // played keeps turn.firstAudioAt defined and preserves what was heard.)
+    if (
+      !reply.speech &&
+      !reply.turn.interrupted &&
+      reply.receivedAudioSamples === 0 &&
+      reply.turn.firstAudioAt === undefined &&
+      reply.turn.text.trim().length > 0
+    ) {
+      reply.turn.interrupted = true;
+      reply.turn.playedMs = 0;
+      reply.turn.spokenText = "";
+      this.publish({
+        type: "reply_interrupted",
+        turn_id: reply.turn.id,
+        interrupted: true,
+        played_ms: 0,
+        text: "",
+      });
+    }
     this.session?.cancel();
   }
 
@@ -1727,6 +1999,24 @@ export class LiveVoiceWorker {
     const turn = reply.turn;
     if (!reply.speech) turn.firstAudioAt ??= Date.now();
     reply.streamingAudio = true;
+    reply.receivedAudioSamples += pcm.length;
+    const charEnd = reply.speech
+      ? (reply.spokenText?.length ?? 0)
+      : turn.text.length;
+    if (charEnd > 0) {
+      const checkpoints = reply.speech
+        ? (reply.speechTextCheckpoints ??= [])
+        : turn.textCheckpoints;
+      const last = checkpoints.at(-1);
+      if (last && last.charEnd === charEnd) {
+        last.audioSamples = reply.receivedAudioSamples;
+      } else {
+        checkpoints.push({
+          charEnd,
+          audioSamples: reply.receivedAudioSamples,
+        });
+      }
+    }
     this.enqueuePlayback(reply, pcm);
     // A pending update may be waiting for a pause in this audio.
     if (this.queuedUpdates.length) this.flushUpdates();
@@ -1798,6 +2088,7 @@ export class LiveVoiceWorker {
     this.playing = true;
     let playout: Promise<void> | undefined;
     let playoutSettled = false;
+    let playbackFailed = false;
     try {
       for (;;) {
         if (this.stopped || !this.source) return;
@@ -1874,14 +2165,20 @@ export class LiveVoiceWorker {
             turn_id: speech.turnId,
             speech_id: speech.speechId,
             text: next.reply.spokenText ?? "",
+            ...speechSourceMeta(speech.updates),
           });
-          if (next.reply.finished) this.reportSpokenText(next.reply);
+          if (next.reply.finished) this.reportSpokenText(next.reply, false);
         }
       }
     } catch {
+      playbackFailed = true;
       clearTimeout(this.prebufferTimer);
       this.prebufferTimer = undefined;
       this.playQueue = [];
+      if (this.playingReply) {
+        this.playingReply.playbackFailed = true;
+        this.requeueUnheardUpdates(this.playingReply);
+      }
       log().warn(
         { voiceSessionId: this.voiceSessionId, failureCode: "live_playback" },
         "Voice live reply playback failed",
@@ -1892,8 +2189,15 @@ export class LiveVoiceWorker {
       this.logStalls();
       const reply = this.playingReply;
       const drained =
-        !this.playQueue.length && (this.source?.queuedDuration ?? 0) === 0;
-      if (this.stopped || !this.source || (drained && reply !== this.reply)) {
+        !playbackFailed &&
+        !this.playQueue.length &&
+        (this.source?.queuedDuration ?? 0) === 0;
+      if (
+        this.stopped ||
+        !this.source ||
+        playbackFailed ||
+        (drained && reply !== this.reply)
+      ) {
         this.playingReply = undefined;
         this.playedSamples = 0;
         this.playoutEndsAt = undefined;
@@ -1905,12 +2209,16 @@ export class LiveVoiceWorker {
       }
       if (!this.playQueue.length) this.lastSpokeAt = Date.now();
       if (!this.stopped) {
+        if (reply && reply.speech && drained) {
+          this.maybeAckRoomReports(reply, true);
+        }
         // Publish playout_done only once the reply has finished all tool rounds
         // and its final audio has drained from the reply track.
         if (
           reply &&
           !reply.speech &&
           !reply.interrupted &&
+          !playbackFailed &&
           !reply.playoutDone &&
           reply.finished &&
           !this.playQueue.length
@@ -2176,28 +2484,65 @@ export class LiveVoiceWorker {
     if (this.pendingSpeech) this.pendingSpeechInterrupted = true;
     if (this.reply) this.reply.interrupted = true;
     if (playingReply) playingReply.interrupted = true;
+    const actualPlayedMs = playingReply
+      ? Math.max(0, Math.round(this.playedMs() - unheardMs))
+      : 0;
+    const actualPlayedSamples = Math.round(
+      (actualPlayedMs / 1_000) * replySampleRate,
+    );
     if (shouldCancel)
       this.session?.cancel({
-        playedMs: playingReply
-          ? Math.max(0, this.playedMs() - unheardMs)
-          : undefined,
+        playedMs: playingReply ? actualPlayedMs : undefined,
         localSpeech: source === "local",
       });
     if (playingReply?.speech) {
       this.requeueUnheardUpdates(playingReply);
-      if (playingReply.speechStarted)
+      if (playingReply.speechStarted) {
+        playingReply.spokenText = sliceSpokenTextAtPlayout(
+          playingReply.spokenText ?? "",
+          actualPlayedSamples,
+          playingReply.receivedAudioSamples,
+          playingReply.speechTextCheckpoints,
+        );
+        playingReply.speechPlayedMs = actualPlayedMs;
         this.publish({
           type: "reply_interrupted",
           turn_id: playingReply.speech.turnId,
           speech_id: playingReply.speech.speechId,
+          interrupted: true,
+          played_ms: actualPlayedMs,
+          text: playingReply.spokenText,
         });
+      }
       this.maybeReportUpdateSpeech(playingReply);
     }
     this.playingReply = undefined;
     for (const turn of turns) {
       if (turn.interrupted) continue;
       turn.interrupted = true;
-      this.publish({ type: "reply_interrupted", turn_id: turn.id });
+      const totalAudioSamples = Math.max(
+        playingReply?.turn === turn ? playingReply.receivedAudioSamples : 0,
+        this.reply?.turn === turn ? this.reply.receivedAudioSamples : 0,
+      );
+      if (totalAudioSamples > 0) {
+        turn.playedMs = actualPlayedMs;
+        turn.spokenText = sliceSpokenTextAtPlayout(
+          turn.text,
+          actualPlayedSamples,
+          totalAudioSamples,
+          turn.textCheckpoints,
+        );
+      } else {
+        turn.playedMs = 0;
+        turn.spokenText = "";
+      }
+      this.publish({
+        type: "reply_interrupted",
+        turn_id: turn.id,
+        interrupted: true,
+        ...(turn.playedMs !== undefined ? { played_ms: turn.playedMs } : {}),
+        ...(turn.spokenText !== undefined ? { text: turn.spokenText } : {}),
+      });
       this.maybeReport(turn);
     }
   }
@@ -2227,7 +2572,11 @@ export class LiveVoiceWorker {
       return;
     turn.reported = true;
     this.logMetrics(turn);
-    const text = turn.text.trim();
+    const rawText =
+      turn.interrupted && turn.spokenText !== undefined
+        ? turn.spokenText
+        : turn.text;
+    const text = rawText.trim();
     if (!text) return;
     this.enqueueReplyReport({
       event_id: liveReplyEventId(this.voiceSessionId, turn.id),
@@ -2235,6 +2584,7 @@ export class LiveVoiceWorker {
       turn_id: turn.id,
       text,
       ...(turn.interrupted ? { interrupted: true } : {}),
+      ...(turn.playedMs !== undefined ? { played_ms: turn.playedMs } : {}),
     });
   }
 
@@ -2251,7 +2601,13 @@ export class LiveVoiceWorker {
 
   private maybeReportUpdateSpeech(reply: Reply) {
     const speech = reply.speech;
-    if (!speech || !reply.speechStarted || reply.speechReported) return;
+    if (
+      !speech ||
+      !reply.speechStarted ||
+      reply.speechReported ||
+      reply.playbackFailed
+    )
+      return;
     if (
       !speech.updates.some(
         (update) => update.kind === "report" || update.kind === "failed",
@@ -2269,10 +2625,16 @@ export class LiveVoiceWorker {
     reply.speechReported = true;
     this.enqueueReplyReport({
       event_id: liveReplyEventId(this.voiceSessionId, speech.speechId),
+      update: {
+        speech_id: speech.speechId,
+        sources: speechSourceMeta(speech.updates).sources ?? [],
+      },
       voice_session_id: this.voiceSessionId,
       turn_id: turn.id,
       text,
-      ...(reply.interrupted ? { interrupted: true } : {}),
+      ...(reply.interrupted
+        ? { interrupted: true, played_ms: reply.speechPlayedMs }
+        : {}),
     });
   }
 
@@ -2304,7 +2666,9 @@ export class LiveVoiceWorker {
     );
   }
 
-  // 409 means the Human's turn message has not reached TeamHub yet.
+  // TeamHub durably stages replies when the Human turn has not committed yet
+  // (status="pending") and reconciles them atomically once the Human message
+  // lands. Propagate receipt/failure events to the browser for ID settlement.
   private async reportReply(
     reply: Parameters<LiveClient["reportLiveReply"]>[0],
     budgetMs = this.options.replyRetryBudgetMs ?? 30_000,
@@ -2312,23 +2676,43 @@ export class LiveVoiceWorker {
     const budget = AbortSignal.timeout(budgetMs);
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await this.client.reportLiveReply(
+        const receipt = await this.client.reportLiveReply(
           reply,
           AbortSignal.any([budget, AbortSignal.timeout(5_000)]),
         );
+        if (!this.stopped) {
+          this.publish({
+            type: "reply_saved",
+            turn_id: reply.turn_id,
+            event_id: reply.event_id,
+            ...(reply.update ? { speech_id: reply.update.speech_id } : {}),
+            ...(receipt?.status ? { save_status: receipt.status } : {}),
+            ...(receipt?.message_id ? { message_id: receipt.message_id } : {}),
+          });
+        }
         return;
       } catch (error) {
         if (!retryable(error) || budget.aborted) {
+          const failureCode =
+            error instanceof TeamHubVoiceRuntimeError
+              ? `teamhub_http_${error.status}`
+              : "live_reply_report";
           log().warn(
             {
               voiceSessionId: this.voiceSessionId,
-              failureCode:
-                error instanceof TeamHubVoiceRuntimeError
-                  ? `teamhub_http_${error.status}`
-                  : "live_reply_report",
+              failureCode,
             },
             "Voice live reply was not saved",
           );
+          if (!this.stopped) {
+            this.publish({
+              type: "reply_save_failed",
+              turn_id: reply.turn_id,
+              event_id: reply.event_id,
+              ...(reply.update ? { speech_id: reply.update.speech_id } : {}),
+              code: failureCode,
+            });
+          }
           return;
         }
         const delay =
@@ -2435,6 +2819,32 @@ export class LiveVoiceWorker {
     // turn it asked is still not.
     const turn = this.latestTurn ?? replyTurn;
     if (call.name === "set_speed") return this.setSpeed(call);
+    const trackProgress =
+      !isUpdateReply && call.name !== "end_voice_mode" && Boolean(call.callId);
+    if (trackProgress) {
+      this.publish({
+        type: "tool_started",
+        turn_id: turn.id,
+        call_id: call.callId,
+        tool_name: call.name,
+        tool_status: "running",
+        summary: summarizeLiveToolStart(call),
+      });
+    }
+    const finishProgress = (output: string) => {
+      if (trackProgress && !this.stopped) {
+        const status = liveToolFinishStatus(output);
+        this.publish({
+          type: "tool_finished",
+          turn_id: turn.id,
+          call_id: call.callId,
+          tool_name: call.name,
+          tool_status: status,
+          summary: summarizeLiveToolFinish(call, output, status),
+        });
+      }
+      return output;
+    };
     if (browserToolNames.has(call.name)) {
       const args = parseArguments(call);
       const text =
@@ -2457,7 +2867,7 @@ export class LiveVoiceWorker {
         this.pendingTools.has(call.callId) ||
         this.pendingTools.size >= maximumPendingToolCalls
       )
-        return JSON.stringify({ error: "invalid_tool_call" });
+        return finishProgress(JSON.stringify({ error: "invalid_tool_call" }));
       if (call.name === "page_action") {
         const admitted = await this.client.executeLiveToolCall(
           {
@@ -2470,7 +2880,7 @@ export class LiveVoiceWorker {
           AbortSignal.timeout(5_000),
         );
         if (outputStatus(admitted.output) !== "admitted")
-          return admitted.output;
+          return finishProgress(admitted.output);
       }
       const result = new Promise<string>((resolve) => {
         const timer = setTimeout(
@@ -2500,6 +2910,27 @@ export class LiveVoiceWorker {
             });
         });
       const output = await result;
+      if (call.name === "read_page") {
+        // Record a sanitized non-blocking receipt so direct page reads appear in
+        // Voice Live turn activity history without adding latency to live speech.
+        this.track(
+          this.client
+            .executeLiveToolCall(
+              {
+                voice_session_id: this.voiceSessionId,
+                turn_id: turn.id,
+                call_id: call.callId,
+                name: "record_page_read",
+                arguments: JSON.stringify({
+                  focus: text.slice(0, 200),
+                  status: outputStatus(output) ?? "ok",
+                }),
+              },
+              AbortSignal.timeout(5_000),
+            )
+            .catch(() => undefined),
+        );
+      }
       if (call.name === "page_action") {
         try {
           await this.client.executeLiveToolCall(
@@ -2516,7 +2947,7 @@ export class LiveVoiceWorker {
           /* Pending admission remains visibly uncertain for handover. */
         }
       }
-      return output;
+      return finishProgress(output);
     }
     const request = {
       voice_session_id: this.voiceSessionId,
@@ -2525,20 +2956,35 @@ export class LiveVoiceWorker {
       name: call.name,
       arguments: call.arguments,
     };
-    if (call.name === "computer_browser") return this.browserStep(request);
-    const result = await this.client.executeLiveToolCall(
-      request,
-      AbortSignal.timeout(
-        call.name === "send_card" ||
-          call.name === "insert_document_image" ||
-          call.name === "create_document"
-          ? sendCardTimeoutMs
-          : parseArguments(call)?.confirmed === true
-            ? confirmedWriteTimeoutMs
-            : (this.options.toolTimeoutMs ?? 15_000),
-      ),
-    );
-    return result.output;
+    if (call.name === "computer_browser")
+      return finishProgress(await this.browserStep(request));
+    try {
+      const result = await this.client.executeLiveToolCall(
+        request,
+        AbortSignal.timeout(
+          call.name === "send_card" ||
+            call.name === "insert_document_image" ||
+            call.name === "create_document"
+            ? sendCardTimeoutMs
+            : parseArguments(call)?.confirmed === true
+              ? confirmedWriteTimeoutMs
+              : (this.options.toolTimeoutMs ?? 15_000),
+        ),
+      );
+      return finishProgress(result.output);
+    } catch (error) {
+      if (trackProgress && !this.stopped) {
+        this.publish({
+          type: "tool_finished",
+          turn_id: turn.id,
+          call_id: call.callId,
+          tool_name: call.name,
+          tool_status: "failed",
+          summary: `${summarizeLiveToolStart(call)} · failed`.slice(0, 200),
+        });
+      }
+      throw error;
+    }
   }
 
   /**

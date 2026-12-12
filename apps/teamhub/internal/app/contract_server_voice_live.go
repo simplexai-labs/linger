@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicelive"
 	teamhubinternal "github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
@@ -31,12 +32,49 @@ func (a *App) reportVoiceLiveReply(c *gin.Context) {
 		return
 	}
 	status := teamhubinternal.VoiceLiveReplyReceiptStatusAccepted
-	if result.Replayed {
+	var messageID *teamhubinternal.VoiceId
+	switch {
+	case result.Pending:
+		status = teamhubinternal.VoiceLiveReplyReceiptStatusPending
+	case result.Replayed:
 		status = teamhubinternal.VoiceLiveReplyReceiptStatusReplayed
+		id := result.MessageID
+		messageID = &id
+	default:
+		id := result.MessageID
+		messageID = &id
 	}
 	c.JSON(http.StatusAccepted, teamhubinternal.VoiceLiveReplyReceipt{
-		EventId: request.EventId, MessageId: &result.MessageID, Status: status,
+		EventId: request.EventId, MessageId: messageID, Status: status,
 	})
+}
+
+func (a *App) getRoomVoiceLiveTurnActivity(c *gin.Context) {
+	if a.voice == nil {
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "resource was not found")
+		return
+	}
+	activity, err := a.voice.RoomVoiceLiveTurnActivity(
+		c.Request.Context(),
+		currentPrincipal(c).Session.AccountID,
+		c.Param("roomId"),
+		c.Query("voice_session_id"),
+		c.Query("turn_id"),
+		c.Query("call_id"),
+	)
+	switch {
+	case errors.Is(err, voicelive.ErrInvalid):
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Voice live activity query parameters are invalid")
+		return
+	case errors.Is(err, pgx.ErrNoRows):
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "resource was not found")
+		return
+	case err != nil:
+		a.internalError(c, "read Voice live turn activity", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, activity)
 }
 
 func (a *App) executeVoiceLiveToolCall(c *gin.Context) {
