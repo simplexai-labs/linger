@@ -282,6 +282,7 @@ export interface AgentManagerApplicationOptions {
   readonly contextViewSessions: ContextViewSessions;
   readonly teamhubFiles?: import("./local-backend.js").TeamHubCliConfigurationSource;
   readonly localMcpRelay?: LocalMcpRelayRegistrar;
+  readonly compactExternalPrompts?: boolean;
   readonly mcpContextResolver?: McpContextResolver;
   readonly agentResourcesResolver?: AgentResourcesResolver;
   readonly runtimeStatusPublisher?: RuntimeStatusPublisher;
@@ -633,6 +634,7 @@ export const createAgentManagerApplication = (
           contextViewContent,
           mcpRelay: options.localMcpRelay,
           teamhubFiles: options.teamhubFiles,
+          compactExternalPrompts: options.compactExternalPrompts,
         })
       : undefined;
   const runtimeActivator = createContextRuntimeActivator<LocalRuntimeSettings>({

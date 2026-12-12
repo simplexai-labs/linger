@@ -457,6 +457,11 @@ take precedence.
   `ActivatedContextRuntime.prepareNextRun()` re-checks `instructionTier` across
   `meta`, `alter_ego`, and `document` Contexts and recycles the Runtime if the
   active tier shifts.
+- With `AGENT_EXTERNAL_PROMPT_MODE=compact`, both activation and
+  `prepareNextRun` cap the instruction tier at compact for Codex, Claude,
+  Antigravity, and Pi BYOK. The minimal tier still applies at 32K or below.
+  Library-managed Pi models continue to size to the effective context window
+  so their prompt prefix matches warmup.
 - `previous_session` on `operation.start` goes only to Computer 0.63.0 or later
   (`FIRST_PREVIOUS_SESSION_COMPUTER_VERSION`), because older Computers reject
   unknown envelope fields and close the connection. On `session_not_found` or

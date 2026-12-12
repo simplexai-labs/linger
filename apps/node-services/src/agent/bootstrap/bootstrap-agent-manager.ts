@@ -75,6 +75,7 @@ export interface BootstrapAgentManagerOptions {
   runnerGateway?: RunnerGateway;
   localContextRuntime?: {
     readonly publicOrigin: string;
+    readonly compactExternalPrompts?: boolean;
   };
   mcpContextFetch?: TeamHubMcpContextResolverOptions["fetch"];
   runtimeStateClient?: TeamHubRuntimeStateClient;
@@ -172,6 +173,7 @@ export const bootstrapAgentManager = async (
     runnerGateway: options.runnerGateway,
     contextViewSessions,
     localMcpRelay,
+    compactExternalPrompts: options.localContextRuntime?.compactExternalPrompts,
     teamhubFiles: {
       baseUrl: options.roomBaseUrl,
       serviceToken: options.serviceToken,
