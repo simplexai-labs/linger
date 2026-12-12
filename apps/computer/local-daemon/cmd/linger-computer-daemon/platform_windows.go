@@ -222,6 +222,11 @@ func platformEntry(args []string) (bool, error) {
 		return true, localprocess.SuperviseManagedService(os.Stdin, os.Stdout)
 	case len(args) == 2 && args[0] == "apply-windows-update":
 		return true, winupdate.ApplyConfigFile(context.Background(), args[1])
+	case len(args) == 2 && args[0] == "stop-windows-browser-hosts":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := winupdate.StopBrowserHosts(ctx, args[1])
+		return true, err
 	}
 	return false, nil
 }

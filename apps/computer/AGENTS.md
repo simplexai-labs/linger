@@ -335,7 +335,10 @@
   atomically with bounded retries and rollback, updating HKCU `DisplayVersion`
   when `InstallLocation` matches, removing the empty `.Linger-update-*`
   wrapper, and relaunching `Linger.exe` detached with that same folder as
-  its cwd; nothing else calls either.
+  its cwd. Before the first move and on lock retries, it stops only
+  current-user browser native messaging hosts whose actual image is the
+  daemon in that installation. Windows setup uses the same scoped cleanup
+  through the incoming daemon's `stop-windows-browser-hosts` command.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket

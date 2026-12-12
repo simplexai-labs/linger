@@ -55,6 +55,10 @@ Gateway and runs Agents. The daemon exits with the app.
   `apply-windows-update`) and fall back to running the `win32-x64` setup
   program with `/update /relaunch` (a progress page only; Retry/Cancel prompts
   stay visible); a standalone portable folder only links to the release page.
+  Before replacing a locked bundled daemon executable, setup uses the
+  incoming daemon to stop that installation's browser native messaging hosts.
+  The incoming daemon is extracted once into the plugin directory and copied
+  into the installed payload.
 - `python3 packaging/linux/package.py`: build
   `out/Linger-<version>-linux-x64.tar.gz` (one folder with the `linger`
   executable) after `node build.mjs` with the `linux-x64` daemon target.
