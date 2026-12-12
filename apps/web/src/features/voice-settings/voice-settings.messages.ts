@@ -5,6 +5,8 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   voiceModeLabel: "Voice mode",
   sourceCloud: "Cloud",
   sourceLocal: "Local",
+  customProviderLabel: "Custom endpoint",
+  customProviderDetail: "This deployment's custom cloud speech API",
   liveVoiceHeading: "Live voice calls",
   meetingRecordingHeading: "Meeting recording",
   listeningHeading: "Speech to text",

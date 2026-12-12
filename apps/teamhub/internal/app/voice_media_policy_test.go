@@ -24,6 +24,7 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 		sonioxNone,
 		xaiStored,
 		"",
+		false,
 	)
 	if localPolicy.SpeechProvider == nil || *localPolicy.SpeechProvider != httpapi.VoiceSpeechProviderLocal {
 		t.Fatalf("SpeechProvider = %v, want %q", localPolicy.SpeechProvider, httpapi.VoiceSpeechProviderLocal)
@@ -45,6 +46,7 @@ func TestBuildVoiceMediaPolicyResponseGatesLiveForLocalMode(t *testing.T) {
 		sonioxNone,
 		xaiStored,
 		"",
+		false,
 	)
 	if cloudPolicy.SpeechProvider == nil || *cloudPolicy.SpeechProvider != httpapi.VoiceSpeechProviderCloud {
 		t.Fatalf("SpeechProvider = %v, want %q", cloudPolicy.SpeechProvider, httpapi.VoiceSpeechProviderCloud)

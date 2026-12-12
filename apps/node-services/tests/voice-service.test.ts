@@ -203,6 +203,43 @@ describe("voice worker reconcile", () => {
     await shutdown();
   });
 
+  it("passes the custom cloud endpoint only to the ASR worker and strips inherited ones", async () => {
+    const custom = {
+      soniox_api_key: "soniox-key",
+      custom_asr_url: "https://asr.example.com/v1",
+      custom_asr_api_key: "custom-secret",
+      custom_asr_model: "deepseek-flash-asr",
+    };
+    const { spawned, of, teamHub, service, shutdown } = await harness({
+      env: {
+        VOICE_ASR_CLOUD_URL: "https://inherited.example/v1",
+        VOICE_ASR_CLOUD_API_KEY: "inherited",
+        VOICE_ASR_CLOUD_MODEL: "inherited-model",
+      },
+    });
+    teamHub.keys = { ...custom };
+    await service.reconcile();
+    // Soniox backs the recorder (and the Live worker), so the stripping test
+    // has a recorder child to inspect.
+    expect(spawned.map(({ worker }) => worker)).toEqual([
+      "asr",
+      "recorder",
+      "live",
+    ]);
+    const asr = of("asr")[0]!.spec.env;
+    expect(asr.VOICE_ASR_CLOUD_URL).toBe(custom.custom_asr_url);
+    expect(asr.VOICE_ASR_CLOUD_API_KEY).toBe(custom.custom_asr_api_key);
+    expect(asr.VOICE_ASR_CLOUD_MODEL).toBe(custom.custom_asr_model);
+    // The recorder records audio and must never carry the endpoint: the
+    // inherited variables are overridden with empty strings, so a shared
+    // .env cannot leak the key into a sibling worker.
+    const recorder = of("recorder")[0]!.spec.env;
+    expect(recorder.VOICE_ASR_CLOUD_URL).toBe("");
+    expect(recorder.VOICE_ASR_CLOUD_API_KEY).toBe("");
+    expect(recorder.VOICE_ASR_CLOUD_MODEL).toBe("");
+    await shutdown();
+  });
+
   it("restarts nothing for unchanged keys and only the worker whose key changed", async () => {
     const { spawned, of, teamHub, service, shutdown } = await harness({
       keys: { soniox_api_key: SONIOX, xai_api_key: XAI },

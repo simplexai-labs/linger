@@ -67,6 +67,13 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 	a.voiceMedia = media
 	a.voiceLocalASRURL = cfg.Voice.LocalASRURL
 	a.voiceLocalSpeech = media != nil && cfg.Voice.LocalSpeechEnabled
+	if cfg.Voice.CustomASRURL != "" && cfg.Voice.CustomASRAPIKey != "" && cfg.Voice.CustomASRModel != "" {
+		a.voiceCustomASR = &VoiceCustomASRConfig{
+			URL:    cfg.Voice.CustomASRURL,
+			APIKey: cfg.Voice.CustomASRAPIKey,
+			Model:  cfg.Voice.CustomASRModel,
+		}
+	}
 	a.voiceKeys = voicekey.New(a.queries, checker, voicekey.Config{
 		Enabled: media != nil,
 		Environment: map[voicekey.Provider]string{
@@ -75,6 +82,20 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 		Box: box,
 	}, a.logger)
 	return nil
+}
+
+// VoiceCustomASRConfig is the deployment's custom cloud ASR endpoint
+// configuration; every field is required (config validation enforces it).
+type VoiceCustomASRConfig struct {
+	URL    string
+	APIKey string
+	Model  string
+}
+
+// customASRConfigured reports whether the deployment offers the custom cloud
+// ASR endpoint to dictation.
+func (a *App) customASRConfigured() bool {
+	return a.voiceMedia != nil && a.voiceKeys != nil && a.voiceKeys.Enabled() && a.voiceCustomASR != nil
 }
 
 // newVoiceMediaPlane builds the production plane; a test replaces it to

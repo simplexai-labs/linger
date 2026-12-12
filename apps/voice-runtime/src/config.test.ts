@@ -34,6 +34,32 @@ describe("loadConfig", () => {
       ).toThrow("VOICE_LOCAL_ASR_TURN_END_MS must be an integer");
   });
 
+  it("reads the custom cloud ASR endpoint only when all three variables are set", () => {
+    expect(loadConfig(base).customAsrUrl).toBeUndefined();
+    const all = {
+      VOICE_ASR_CLOUD_URL: " https://asr.example.com/v1 ",
+      VOICE_ASR_CLOUD_API_KEY: " key ",
+      VOICE_ASR_CLOUD_MODEL: " deepseek-flash-asr ",
+    };
+    expect(loadConfig({ ...base, ...all })).toMatchObject({
+      customAsrUrl: "https://asr.example.com/v1",
+      customAsrApiKey: "key",
+      customAsrModel: "deepseek-flash-asr",
+    });
+    for (const missing of ["VOICE_ASR_CLOUD_API_KEY", "VOICE_ASR_CLOUD_MODEL"])
+      expect(() =>
+        loadConfig({ ...base, ...all, [missing]: undefined }),
+      ).toThrow("must be set together");
+    expect(() =>
+      loadConfig({
+        ...base,
+        VOICE_ASR_CLOUD_URL: "ftp://asr.example.com/v1",
+        VOICE_ASR_CLOUD_API_KEY: "key",
+        VOICE_ASR_CLOUD_MODEL: "m",
+      }),
+    ).toThrow("VOICE_ASR_CLOUD_URL is invalid");
+  });
+
   it("reads the provider proxy from HTTPS_PROXY or https_proxy", () => {
     expect(loadConfig(base).providerProxy).toBeUndefined();
     expect(

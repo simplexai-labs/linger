@@ -60,25 +60,50 @@ export function workerKeys(
   const xai = keys.xai_api_key?.trim() ?? "";
   const localAsrEnabled = keys.local_asr_enabled === true;
   const localAsrUrl = keys.local_asr_url?.trim() ?? "";
+  const customAsrUrl = keys.custom_asr_url?.trim() ?? "";
+  const customAsrApiKey = keys.custom_asr_api_key?.trim() ?? "";
+  const customAsrModel = keys.custom_asr_model?.trim() ?? "";
+  // TeamHub only sends the three custom fields together; a lone field would
+  // break dictation at its first request, so it starts no worker.
+  const customAsrConfigured =
+    customAsrUrl !== "" && customAsrApiKey !== "" && customAsrModel !== "";
   const workers = new Map<VoiceWorker, VoiceWorkerActivation>();
-  if (soniox || localAsrEnabled) {
+  if (soniox || localAsrEnabled || customAsrConfigured) {
     const asrEnv: Record<string, string> = {
       SONIOX_API_KEY: soniox,
       XAI_API_KEY: "",
       VOICE_LOCAL_ASR_URL: localAsrUrl,
+      VOICE_ASR_CLOUD_URL: customAsrConfigured ? customAsrUrl : "",
+      VOICE_ASR_CLOUD_API_KEY: customAsrConfigured ? customAsrApiKey : "",
+      VOICE_ASR_CLOUD_MODEL: customAsrConfigured ? customAsrModel : "",
     };
     workers.set("asr", {
       env: asrEnv,
-      digest: sha256Hex(JSON.stringify([soniox, localAsrUrl])),
+      // Hash the values as they reach the child, so a lone partial field that
+      // starts no endpoint does not flip the digest on every reconcile.
+      digest: sha256Hex(
+        JSON.stringify([
+          soniox,
+          localAsrUrl,
+          asrEnv.VOICE_ASR_CLOUD_URL,
+          asrEnv.VOICE_ASR_CLOUD_API_KEY,
+          asrEnv.VOICE_ASR_CLOUD_MODEL,
+        ]),
+      ),
     });
-    const recorderEnv: Record<string, string> = {
-      SONIOX_API_KEY: soniox,
-      XAI_API_KEY: "",
-    };
-    workers.set("recorder", {
-      env: recorderEnv,
-      digest: sha256Hex(JSON.stringify([soniox])),
-    });
+    // The recorder archives Capture media on Soniox or local speech; a
+    // custom-only deployment records nothing (TeamHub keeps recording on
+    // auto), so it starts no idle recorder child.
+    if (soniox || localAsrEnabled) {
+      const recorderEnv: Record<string, string> = {
+        SONIOX_API_KEY: soniox,
+        XAI_API_KEY: "",
+      };
+      workers.set("recorder", {
+        env: recorderEnv,
+        digest: sha256Hex(JSON.stringify([soniox])),
+      });
+    }
   }
   if (xai || soniox || localAsrEnabled) {
     workers.set("live", {
@@ -131,12 +156,18 @@ async function fetchProviderKeys(
     xai_api_key: xai,
     local_asr_enabled: localAsrEnabled,
     local_asr_url: localAsrUrl,
+    custom_asr_url: customAsrUrl,
+    custom_asr_api_key: customAsrApiKey,
+    custom_asr_model: customAsrModel,
   } = body;
   if (
     (soniox !== undefined && typeof soniox !== "string") ||
     (xai !== undefined && typeof xai !== "string") ||
     (localAsrEnabled !== undefined && typeof localAsrEnabled !== "boolean") ||
-    (localAsrUrl !== undefined && typeof localAsrUrl !== "string")
+    (localAsrUrl !== undefined && typeof localAsrUrl !== "string") ||
+    (customAsrUrl !== undefined && typeof customAsrUrl !== "string") ||
+    (customAsrApiKey !== undefined && typeof customAsrApiKey !== "string") ||
+    (customAsrModel !== undefined && typeof customAsrModel !== "string")
   )
     return { ok: false, reason: "invalid_response" };
   return {
@@ -148,6 +179,9 @@ async function fetchProviderKeys(
         ? { local_asr_enabled: localAsrEnabled }
         : {}),
       ...(localAsrUrl ? { local_asr_url: localAsrUrl } : {}),
+      ...(customAsrUrl ? { custom_asr_url: customAsrUrl } : {}),
+      ...(customAsrApiKey ? { custom_asr_api_key: customAsrApiKey } : {}),
+      ...(customAsrModel ? { custom_asr_model: customAsrModel } : {}),
     },
   };
 }
@@ -349,6 +383,14 @@ export async function startVoiceService(options: {
               ...modelPath,
               SONIOX_API_KEY: "",
               XAI_API_KEY: "",
+              // Provider variables are set explicitly per worker above, so a
+              // variable inherited by node-services (a shared .env) never
+              // reaches a worker that must not carry it — and never reaches
+              // recorder/live partially, which their loadConfig rejects.
+              VOICE_LOCAL_ASR_URL: "",
+              VOICE_ASR_CLOUD_URL: "",
+              VOICE_ASR_CLOUD_API_KEY: "",
+              VOICE_ASR_CLOUD_MODEL: "",
               ...localRelayEnv,
               ...activation.env,
               TEAMHUB_BASE_URL: config.teamHubBaseUrl,

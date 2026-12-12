@@ -117,5 +117,11 @@ func (a *App) getVoiceProviderKeys(c *gin.Context) {
 			keys.LocalAsrUrl = &url
 		}
 	}
+	if a.customASRConfigured() {
+		url, apiKey, model := a.voiceCustomASR.URL, a.voiceCustomASR.APIKey, a.voiceCustomASR.Model
+		keys.CustomAsrUrl = &url
+		keys.CustomAsrApiKey = &apiKey
+		keys.CustomAsrModel = &model
+	}
 	c.JSON(http.StatusOK, keys)
 }

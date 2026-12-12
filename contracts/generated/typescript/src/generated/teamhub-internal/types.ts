@@ -1701,6 +1701,12 @@ export interface components {
       local_asr_enabled?: boolean;
       /** @description Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer. */
       local_asr_url?: string;
+      /** @description Base URL of the deployment's custom cloud ASR endpoint; the worker appends /audio/transcriptions. */
+      custom_asr_url?: string;
+      /** @description Bearer key the worker presents to the custom cloud ASR endpoint. */
+      custom_asr_api_key?: string;
+      /** @description Model name the worker sends with every custom cloud ASR transcription request. */
+      custom_asr_model?: string;
     };
     VoiceObservationReceipt: {
       event_id: components["schemas"]["VoiceId"];

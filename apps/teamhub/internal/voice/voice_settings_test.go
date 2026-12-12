@@ -22,7 +22,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("auto keeps cloud soniox when local model is downloaded but not explicitly selected", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("expected cloud until a local model is selected, got: %+v", res)
 		}
@@ -34,7 +34,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("auto uses ready local model when no soniox key is configured", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", false, true, "", now)
+		}, "ten_1", "act_1", false, true, "", false, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -55,7 +55,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		settings.LocalModelID = &modelID
 		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("expected selected local model to replace cloud, got: %+v", res)
 		}
@@ -66,7 +66,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		settings.SpeechProvider = SpeechProviderLocal
 		res = evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if res.ActiveSpeechProvider != "local" || res.Dispatch == nil || res.Dispatch.ModelID != "sensevoice-small" {
 			t.Fatalf("expected explicit local mode to replace cloud, got: %+v", res)
 		}
@@ -75,7 +75,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("auto falls back to cloud when no local model downloaded", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: absentSnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if !res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -90,7 +90,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_offline", Status: "online", LastSeenAt: stale, SpeechSnapshot: readySnap},
 			{ComputerID: "comp_unsup", Status: "online", LastSeenAt: fresh, SpeechSnapshot: unsupportedSnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
 			t.Fatalf("expected none, got %+v", res)
 		}
@@ -102,7 +102,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		settings.Language = "ja"
 		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, true, "", now)
+		}, "ten_1", "act_1", true, true, "", false, "", now)
 		if !res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -111,10 +111,66 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		}
 	})
 
+	t.Run("custom provider serves dictation on a configured deployment", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderCustom
+		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, false, "", true, "chat_dictation", now)
+		if res.ActiveSpeechProvider != "custom" || res.Dispatch == nil || res.Dispatch.Provider != "custom" {
+			t.Fatalf("expected custom dispatch for dictation, got: %+v", res)
+		}
+	})
+
+	t.Run("custom provider stays custom for chat_live on a configured deployment", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderCustom
+		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", false, true, "", true, voicemedia.PurposeChatLive, now)
+		if res.ActiveSpeechProvider != "custom" {
+			t.Fatalf("expected chat_live to keep custom even with local speech ready and no Soniox key, got: %+v", res)
+		}
+	})
+
+	t.Run("custom provider falls back to auto for unconfigured chat_live", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderCustom
+		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", false, true, "", false, voicemedia.PurposeChatLive, now)
+		if res.ActiveSpeechProvider != "local" {
+			t.Fatalf("expected unconfigured custom to fall back to auto/local for chat_live, got: %+v", res)
+		}
+	})
+
+	t.Run("custom provider falls back to auto for recording", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderCustom
+		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", true, false, "", true, "hardware_control", now)
+		if res.ActiveSpeechProvider != "cloud" || res.Dispatch == nil || res.Dispatch.Provider != "cloud" {
+			t.Fatalf("expected recording to stay on cloud, got: %+v", res)
+		}
+	})
+
+	t.Run("custom provider falls back to auto when the endpoint is not configured", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderCustom
+		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, false, "", false, "chat_dictation", now)
+		if res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
+			t.Fatalf("expected unconfigured custom to resolve none, got: %+v", res)
+		}
+	})
+
+	t.Run("auto does not select custom implicitly", func(t *testing.T) {
+		res := evaluateSpeechResolution(defaultVoiceSettings(), nil, "ten_1", "act_1", false, false, "", true, "chat_dictation", now)
+		if res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
+			t.Fatalf("expected auto to ignore the custom endpoint, got: %+v", res)
+		}
+	})
+
 	t.Run("headless local ASR URL satisfies local readiness without computer", func(t *testing.T) {
 		settings := defaultVoiceSettings()
 		settings.SpeechProvider = SpeechProviderLocal
-		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, true, "http://speech:8080", now)
+		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, true, "http://speech:8080", false, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("unexpected headless resolution: %+v", res)
 		}
@@ -129,14 +185,14 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		computers := []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
 		}
-		res := evaluateSpeechResolution(settings, computers, "ten_1", "act_1", true, false, "http://speech:8080", now)
+		res := evaluateSpeechResolution(settings, computers, "ten_1", "act_1", true, false, "http://speech:8080", false, "", now)
 		if res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("unexpected resolution with local speech off: %+v", res)
 		}
 		if res.Dispatch == nil || res.Dispatch.Provider != "cloud" || res.Dispatch.ComputerID != "" {
 			t.Fatalf("expected cloud dispatch, got %+v", res.Dispatch)
 		}
-		res = evaluateSpeechResolution(defaultVoiceSettings(), computers, "ten_1", "act_1", false, false, "", now)
+		res = evaluateSpeechResolution(defaultVoiceSettings(), computers, "ten_1", "act_1", false, false, "", false, "", now)
 		if res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
 			t.Fatalf("expected no transcription without Soniox while local speech is off, got %+v", res)
 		}
@@ -161,7 +217,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 			KeepLoadedSeconds:     0,
 		}, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", false, true, "", now)
+		}, "ten_1", "act_1", false, true, "", false, "", now)
 		if res.Dispatch == nil || res.Dispatch.KeepLoadedSeconds == nil || *res.Dispatch.KeepLoadedSeconds != DefaultVoiceKeepLoadedSeconds {
 			t.Fatalf("expected dispatch keep_loaded_seconds=%d, got %+v", DefaultVoiceKeepLoadedSeconds, res.Dispatch)
 		}
@@ -443,7 +499,7 @@ func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
 	both := json.RawMessage(`{"available":true,"config":{"model_id":"whisper-large-v3-turbo"},"models":[{"id":"whisper-large-v3-turbo","state":"loaded"},{"id":"sensevoice-small","state":"idle"}]}`)
 	res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: both},
-	}, "ten_1", "act_1", false, true, "", now)
+	}, "ten_1", "act_1", false, true, "", false, "", now)
 	if res.Dispatch == nil || res.Dispatch.Provider != "local" || res.Dispatch.ModelID != "sensevoice-small" {
 		t.Fatalf("expected fallback to sensevoice-small, got %+v", res.Dispatch)
 	}
@@ -452,7 +508,7 @@ func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
 	onlyWhisper := json.RawMessage(`{"available":true,"models":[{"id":"whisper-large-v3-turbo","state":"idle"}]}`)
 	res = evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: onlyWhisper},
-	}, "ten_1", "act_1", false, true, "", now)
+	}, "ten_1", "act_1", false, true, "", false, "", now)
 	if res.LocalSpeechReady || res.ActiveSpeechProvider != "none" {
 		t.Fatalf("expected no local dispatch to Whisper, got %+v", res)
 	}

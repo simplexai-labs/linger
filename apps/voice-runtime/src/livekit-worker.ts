@@ -1129,6 +1129,11 @@ const terminalCloudAsrFailureCodes = new Set([
   "asr_auth_rejected",
   "asr_balance_exhausted",
   "asr_permission_denied",
+  // The custom cloud endpoint's own account refusals: same retry policy, but
+  // the codes stay custom-prefixed so the Web never word them as Soniox.
+  "asr_custom_auth_rejected",
+  "asr_custom_balance_exhausted",
+  "asr_custom_permission_denied",
 ]);
 
 /**
@@ -1426,7 +1431,7 @@ export interface VoiceTtsDispatchMetadata {
 }
 
 export interface VoiceSpeechDispatchMetadata {
-  readonly provider: "local" | "cloud";
+  readonly provider: "local" | "cloud" | "custom";
   readonly liveEngine?: "xai" | "cascaded";
   readonly computerId?: string;
   readonly modelId?: string;
@@ -1452,7 +1457,11 @@ export function voiceSpeechFromMetadata(
     throw new Error("Voice Runtime dispatch speech metadata is invalid");
   }
   const record = speech as Record<string, unknown>;
-  if (record.provider !== "local" && record.provider !== "cloud") {
+  if (
+    record.provider !== "local" &&
+    record.provider !== "cloud" &&
+    record.provider !== "custom"
+  ) {
     throw new Error("Voice Runtime dispatch speech provider is invalid");
   }
   const optionalString = (value: unknown): string | undefined =>

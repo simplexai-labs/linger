@@ -13,6 +13,10 @@ export interface VoiceRuntimeConfig {
   localAsrUrl?: string;
   /** The pause, in ms, that ends a dictation turn on local speech. */
   localAsrTurnEndMs?: number;
+  /** The deployment's custom cloud ASR endpoint; set together or not at all. */
+  customAsrUrl?: string;
+  customAsrApiKey?: string;
+  customAsrModel?: string;
   sonioxApiKey: string;
   xaiApiKey: string;
   xaiLiveWebSocketUrl: string;
@@ -67,6 +71,20 @@ export const loadConfig = (
     400,
     10_000,
   );
+  // TeamHub only sends the three together; an empty value stays undefined so
+  // the custom endpoint is either fully configured or absent.
+  const customAsrUrl = env.VOICE_ASR_CLOUD_URL?.trim() || undefined;
+  const customAsrApiKey = env.VOICE_ASR_CLOUD_API_KEY?.trim() || undefined;
+  const customAsrModel = env.VOICE_ASR_CLOUD_MODEL?.trim() || undefined;
+  if (
+    (customAsrUrl === undefined) !==
+      (customAsrApiKey === undefined || customAsrModel === undefined) ||
+    (customAsrApiKey === undefined) !== (customAsrModel === undefined)
+  ) {
+    throw new Error(
+      "VOICE_ASR_CLOUD_URL, VOICE_ASR_CLOUD_API_KEY and VOICE_ASR_CLOUD_MODEL must be set together",
+    );
+  }
   const config: VoiceRuntimeConfig = {
     livekitUrl: withDefault("LIVEKIT_URL"),
     livekitApiKey: withDefault("LIVEKIT_API_KEY"),
@@ -82,6 +100,7 @@ export const loadConfig = (
       "",
     ...(localAsrUrl ? { localAsrUrl } : {}),
     ...(localAsrTurnEndMs === undefined ? {} : { localAsrTurnEndMs }),
+    ...(customAsrUrl ? { customAsrUrl, customAsrApiKey, customAsrModel } : {}),
     // Each provider key turns on only its own workers: Soniox or local speech
     // transcribes, xAI runs Live.
     sonioxApiKey: env.SONIOX_API_KEY?.trim() ?? "",
@@ -111,6 +130,16 @@ export const loadConfig = (
   );
   if (config.localAsrUrl) {
     validateUrl(config.localAsrUrl, ["http:", "https:"], "VOICE_LOCAL_ASR_URL");
+  }
+  if (config.customAsrUrl) {
+    // Unlike LIVEKIT_URL the endpoint keeps its path: it is an API base such
+    // as https://provider.example/v1, and the worker appends
+    // /audio/transcriptions.
+    validateUrl(
+      config.customAsrUrl,
+      ["http:", "https:"],
+      "VOICE_ASR_CLOUD_URL",
+    );
   }
   validateUrl(
     config.xaiLiveWebSocketUrl,

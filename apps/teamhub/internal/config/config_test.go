@@ -30,6 +30,9 @@ var teamhubEnvironment = []string{
 	"SONIOX_API_KEY",
 	"XAI_API_KEY",
 	"TEAMHUB_COMPOSIO_BASE_URL",
+	"VOICE_ASR_CLOUD_URL",
+	"VOICE_ASR_CLOUD_API_KEY",
+	"VOICE_ASR_CLOUD_MODEL",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
 	"LINGER_LOCAL_SPEECH",
@@ -241,6 +244,36 @@ func TestLoadComposioBaseURLPointsAtACompatibleOrigin(t *testing.T) {
 		c.ExternalApps.ComposioBaseURL = "ftp://composio.selfhosted.example"
 	}); err == nil || !strings.Contains(err.Error(), "TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL") {
 		t.Fatalf("expected an invalid edit to be refused, got %v", err)
+	}
+}
+
+func TestLoadCustomASREndpointStandsTogether(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Voice.CustomASRURL != "" || cfg.Voice.CustomASRAPIKey != "" || cfg.Voice.CustomASRModel != "" {
+		t.Fatalf("unset custom endpoint must stay empty: %+v", cfg.Voice)
+	}
+	t.Setenv("VOICE_ASR_CLOUD_URL", "https://asr.example.com/v1")
+	t.Setenv("VOICE_ASR_CLOUD_API_KEY", "custom-secret")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "must be set together") {
+		t.Fatalf("expected the partial custom endpoint to be refused, got %v", err)
+	}
+	t.Setenv("VOICE_ASR_CLOUD_MODEL", "deepseek-flash-asr")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Voice.CustomASRURL != "https://asr.example.com/v1" || cfg.Voice.CustomASRAPIKey != "custom-secret" || cfg.Voice.CustomASRModel != "deepseek-flash-asr" {
+		t.Fatalf("unexpected custom endpoint config: %+v", cfg.Voice)
+	}
+	t.Setenv("VOICE_ASR_CLOUD_URL", "ftp://asr.example.com/v1")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "VOICE_ASR_CLOUD_URL must be an absolute http or https URL") {
+		t.Fatalf("expected a non-http custom endpoint to be refused, got %v", err)
 	}
 }
 

@@ -6355,6 +6355,15 @@ type VoiceRecordingReportState string
 
 // VoiceRuntimeProviderKeys defines model for VoiceRuntimeProviderKeys.
 type VoiceRuntimeProviderKeys struct {
+	// CustomAsrApiKey Bearer key the worker presents to the custom cloud ASR endpoint.
+	CustomAsrApiKey *string `json:"custom_asr_api_key,omitempty"`
+
+	// CustomAsrModel Model name the worker sends with every custom cloud ASR transcription request.
+	CustomAsrModel *string `json:"custom_asr_model,omitempty"`
+
+	// CustomAsrUrl Base URL of the deployment's custom cloud ASR endpoint; the worker appends /audio/transcriptions.
+	CustomAsrUrl *string `json:"custom_asr_url,omitempty"`
+
 	// LocalAsrEnabled True when local speech transcription is enabled for at least one enrolled Computer or via deployment override, so node-services starts ASR and recorder workers without a Soniox key.
 	LocalAsrEnabled *bool `json:"local_asr_enabled,omitempty"`
 

@@ -1640,6 +1640,20 @@ components:
           minLength: 1
           maxLength: 2048
           description: Optional direct OpenAI-compatible speech transcription base URL for headless deployments without an enrolled Computer.
+        custom_asr_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Base URL of the deployment's custom cloud ASR endpoint; the worker appends /audio/transcriptions.
+        custom_asr_api_key:
+          type: string
+          minLength: 1
+          description: Bearer key the worker presents to the custom cloud ASR endpoint.
+        custom_asr_model:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Model name the worker sends with every custom cloud ASR transcription request.
     VoiceObservationReceipt:
       type: object
       additionalProperties: false

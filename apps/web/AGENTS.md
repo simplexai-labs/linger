@@ -272,18 +272,21 @@ computer` group. An absent model is downloadable unless the Computer refuses
   (`[data-voice-source-panel]`) after waiting for
   both `voice-settings` and `voice-media-policy` so Local users see a loading
   skeleton instead of a Cloud panel flash. The choice is `speech_provider`
-  (`cloud` or `local`, saved with `local_computer_id`; `auto` reads as what
-  TeamHub dispatches to, preferring Local on cold start when an online Computer
-  is available and no cloud key is active). TeamHub's `VoiceMediaPolicy` is the
-  single source of truth for Voice Mode routing (no browser `localStorage`
-  live-mode flag): Cloud uses xAI Live when `live_supported` is true (else
-  cascaded Live or dictation), while Local (`speech_provider === "local"` or
-  `active_speech_provider === "local"`) never starts xAI Live and uses cascaded
-  Live or dictation. Local is offered only when the Voice media policy reports
-  `local_speech_enabled: true`; otherwise the page is Cloud only and reads no
-  Computers. Switching to Local waits for the Computers list and forwards
-  `configure` to local speech and local TTS. Sections are labelled regions built
-  from `voice-settings-layout.tsx`:
+  (`cloud`, `local`, `custom`, or `auto`; `custom` selects the
+  deployment-configured custom cloud ASR endpoint for dictation, `cloud` and
+  `custom` read as Cloud source, `local` saves `local_computer_id`, and `auto`
+  reads as what TeamHub dispatches to, preferring Local on cold start when an
+  online Computer is available and no cloud key is active). TeamHub's
+  `VoiceMediaPolicy` is the single source of truth for Voice Mode routing (no
+  browser `localStorage` live-mode flag): Cloud uses xAI Live when
+  `live_supported` is true (else cascaded Live or dictation); `custom` is not
+  local-only and does not itself disable xAI Live. Local
+  (`speech_provider === "local"` or `active_speech_provider === "local"`) never
+  starts xAI Live and uses cascaded Live or dictation. Local is offered only
+  when the Voice media policy reports `local_speech_enabled: true`; otherwise
+  the page is Cloud only and reads no Computers. Switching to Local waits for
+  the Computers list and forwards `configure` to local speech and local TTS.
+  Sections are labelled regions built from `voice-settings-layout.tsx`:
   1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
      `Meeting recording` (`Soniox`) — each with its own card using the same
      `ProviderKeySettingRow` (`api-keys-settings.tsx`) pattern as Composio on
@@ -298,10 +301,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
      here from `VoiceKeyDialog` through `?provider=xai` or `?provider=soniox`,
      which shows the Cloud panel and opens that provider's key dialog when
      editable even if `speech_provider` is `local`, without a banner and
-     without mutating the saved source on navigation. `ApiKeysSettings` manages only Composio; voice keys have no
-     second form there or in the setup dialog. Cloud shows `Language` and
-     microphone `Input` together in one card below the provider sections,
-     without a `Text to speech` section.
+     without mutating the saved source on navigation. `ApiKeysSettings`
+     manages only Composio; voice keys have no second form there or in the
+     setup dialog. When `policy.custom_asr_available` is true, a
+     `SettingsCard` adds a `Custom endpoint` `Select` (`w-full sm:w-52`
+     container) choosing `cloud` (Soniox) versus `custom`; saving `custom`
+     writes `speech_provider: "custom"`, and `active_speech_provider:`
+     `"custom"` or `speech_provider: "custom"` keeps the Cloud panel
+     active. The custom endpoint requires the deployment
+     `VOICE_ASR_CLOUD_URL`, `VOICE_ASR_CLOUD_API_KEY`, and
+     `VOICE_ASR_CLOUD_MODEL`. Cloud shows `Language` and microphone `Input`
+     together in one card below the provider sections, without a `Text to
+     speech` section. Cascaded Live is offered only when
+     `cascaded_live_supported` is true, which requires supported local or
+     Soniox ASR plus ready local TTS, not `custom`.
   2. Local: `Speech to text` (`VoiceLocalModelsSection` listed inline, then one
      card with `Language` and microphone `Input`) and `Text to speech`
      (`VoiceTtsSection`:

@@ -207,6 +207,15 @@ type VoiceConfig struct {
 	// speech transcription base URL for headless deployments without an
 	// enrolled Computer.
 	LocalASRURL string
+	// CustomASRURL, CustomASRAPIKey and CustomASRModel configure the
+	// deployment's custom cloud ASR endpoint (VOICE_ASR_CLOUD_URL,
+	// VOICE_ASR_CLOUD_API_KEY, VOICE_ASR_CLOUD_MODEL): an OpenAI-compatible
+	// transcription API that dictation may use instead of Soniox or local
+	// speech. All three are required together; URL and key reach the ASR
+	// worker through Node Services, never through the browser.
+	CustomASRURL    string
+	CustomASRAPIKey string
+	CustomASRModel  string
 	// LiveKitURL is the ws(s) origin browsers dial. LiveKitAPIURL is where
 	// TeamHub calls the LiveKit API: LIVEKIT_API_URL when TeamHub reaches
 	// LiveKit at another address (the root docker-compose.yml), otherwise the
@@ -394,6 +403,9 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.Voice.SonioxAPIKey, "SONIOX_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.XaiAPIKey, "XAI_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
+	setNonemptyEnvironment(&cfg.Voice.CustomASRURL, "VOICE_ASR_CLOUD_URL")
+	setNonemptyEnvironment(&cfg.Voice.CustomASRAPIKey, "VOICE_ASR_CLOUD_API_KEY")
+	setNonemptyEnvironment(&cfg.Voice.CustomASRModel, "VOICE_ASR_CLOUD_MODEL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_RELAY_URL"); ok {
 		trimmed := strings.TrimSpace(value)
@@ -449,6 +461,23 @@ func validate(cfg *Config) error {
 		// the variable name.
 		if err := composio.ValidateBaseURL(cfg.ExternalApps.ComposioBaseURL); err != nil {
 			return errors.New("TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL without credentials, query, or fragment")
+		}
+	}
+	customASRParts := 0
+	for _, part := range []string{cfg.Voice.CustomASRURL, cfg.Voice.CustomASRAPIKey, cfg.Voice.CustomASRModel} {
+		if part != "" {
+			customASRParts++
+		}
+	}
+	// A partial configuration would silently break dictation at the first
+	// transcription request, so the three variables stand or fall together.
+	if customASRParts != 0 && customASRParts != 3 {
+		return errors.New("VOICE_ASR_CLOUD_URL, VOICE_ASR_CLOUD_API_KEY and VOICE_ASR_CLOUD_MODEL must be set together")
+	}
+	if cfg.Voice.CustomASRURL != "" {
+		customASRURL, err := url.Parse(cfg.Voice.CustomASRURL)
+		if err != nil || customASRURL.Host == "" || customASRURL.User != nil || customASRURL.RawQuery != "" || customASRURL.Fragment != "" || (customASRURL.Scheme != "http" && customASRURL.Scheme != "https") {
+			return errors.New("VOICE_ASR_CLOUD_URL must be an absolute http or https URL without credentials, query, or fragment")
 		}
 	}
 	if cfg.ShutdownTimeout <= 0 || cfg.ShutdownHTTPTimeout <= 0 || cfg.ShutdownHTTPTimeout >= cfg.ShutdownTimeout {

@@ -351,6 +351,20 @@ func TestBuildVoiceMediaPolicyCascadedLiveSupported(t *testing.T) {
 			wantSpeechProvider: httpapi.VoiceSpeechProviderAuto,
 		},
 		{
+			name:               "custom ASR disables cascaded live but not xAI live",
+			available:          true,
+			localSpeechEnabled: true,
+			xai:                hasKey,
+			speech: voice.SpeechResolution{
+				Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderCustom},
+				ActiveSpeechProvider: "custom",
+				Dispatch:             localTts,
+			},
+			wantCascadedLive:   false,
+			wantLive:           true,
+			wantSpeechProvider: httpapi.VoiceSpeechProviderCustom,
+		},
+		{
 			name:               "unavailable voice plane disables both cascaded and xAI live",
 			available:          false,
 			localSpeechEnabled: true,
@@ -366,7 +380,7 @@ func TestBuildVoiceMediaPolicyCascadedLiveSupported(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, tc.speech, noKey, tc.xai, "")
+			policy := buildVoiceMediaPolicyResponse(tc.available, tc.localSpeechEnabled, tc.speech, noKey, tc.xai, "", false)
 			if policy.CascadedLiveSupported == nil || *policy.CascadedLiveSupported != tc.wantCascadedLive {
 				t.Fatalf("CascadedLiveSupported = %v, want %t", policy.CascadedLiveSupported, tc.wantCascadedLive)
 			}
@@ -380,6 +394,82 @@ func TestBuildVoiceMediaPolicyCascadedLiveSupported(t *testing.T) {
 				t.Fatalf("SpeechProvider = %v, want %q", policy.SpeechProvider, tc.wantSpeechProvider)
 			}
 		})
+	}
+}
+
+func TestVoiceSessionCreateXAILiveCustomSpeechProvider(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	plane := &recordingVoicePlane{}
+	a := &App{
+		voiceMedia: plane,
+		voiceKeys: voicekey.New(nil, nil, voicekey.Config{
+			Enabled:     true,
+			Environment: map[voicekey.Provider]string{voicekey.XAI: "xai-key"},
+		}, nil),
+		resolveRoomSpeech: func(_ context.Context, _, _ string, _ bool) (voice.SpeechResolution, error) {
+			return voice.SpeechResolution{
+				Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderCustom},
+				ActiveSpeechProvider: "custom",
+			}, nil
+		},
+	}
+	engine := gin.New()
+	engine.POST("/v0/rooms/:roomId/voice-sessions", func(c *gin.Context) {
+		c.Set("request_id", "req-xai-custom")
+		c.Set(principalKey, principal{})
+		a.createVoiceSession(c)
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/voice-sessions", strings.NewReader(`{"purpose":"chat_live"}`))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	if len(plane.created) != 1 {
+		t.Fatalf("created sessions = %d, want 1", len(plane.created))
+	}
+}
+
+func TestVoiceSessionCreateCascadedLiveRejectsCustomSpeechProvider(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	plane := &recordingVoicePlane{}
+	a := &App{
+		voiceMedia: plane,
+		voiceKeys: voicekey.New(nil, nil, voicekey.Config{
+			Enabled:     true,
+			Environment: map[voicekey.Provider]string{voicekey.XAI: "xai-key"},
+		}, nil),
+		resolveRoomSpeech: func(_ context.Context, _, _ string, _ bool) (voice.SpeechResolution, error) {
+			return voice.SpeechResolution{
+				Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderCustom},
+				ActiveSpeechProvider: "custom",
+				Dispatch: &voicemedia.SpeechDispatchConfig{
+					Provider: "custom",
+					Tts:      &voicemedia.TtsDispatchConfig{Engine: voice.TtsEngineLocal, ModelID: "kokoro-v1.0-int8"},
+				},
+			}, nil
+		},
+	}
+	engine := gin.New()
+	engine.POST("/v0/rooms/:roomId/voice-sessions", func(c *gin.Context) {
+		c.Set("request_id", "req-cascaded-custom")
+		c.Set(principalKey, principal{})
+		a.createVoiceSession(c)
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/voice-sessions", strings.NewReader(`{"purpose":"chat_live","live_engine":"cascaded"}`))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d; body = %s", rec.Code, http.StatusServiceUnavailable, rec.Body.String())
+	}
+	if len(plane.created) != 0 {
+		t.Fatalf("unexpected voice session created: %+v", plane.created)
 	}
 }
 
@@ -431,6 +521,17 @@ func TestVoiceSessionCreateXAILiveRespectsLocalSpeechPolicy(t *testing.T) {
 				ActiveSpeechProvider: "none",
 			},
 			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:                 "custom speech provider allows Cloud xAI Live with local speech ready",
+			sonioxKey:            "",
+			wantSonioxConfigured: false,
+			resolution: voice.SpeechResolution{
+				Settings:             voice.Settings{SpeechProvider: voice.SpeechProviderCustom},
+				ActiveSpeechProvider: "custom",
+				LocalSpeechReady:     true,
+			},
+			wantStatus: http.StatusCreated,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

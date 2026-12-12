@@ -91,9 +91,18 @@ function resolveVoiceSource(
 ): VoiceSource {
   if (!localSpeech) return "cloud";
   if (settings.speech_provider === "local") return "local";
-  if (settings.speech_provider === "cloud") return "cloud";
+  if (
+    settings.speech_provider === "cloud" ||
+    settings.speech_provider === "custom"
+  ) {
+    return "cloud";
+  }
   if (policy?.active_speech_provider === "local") return "local";
-  if (policy?.active_speech_provider === "cloud" || policy?.live_supported) {
+  if (
+    policy?.active_speech_provider === "cloud" ||
+    policy?.active_speech_provider === "custom" ||
+    policy?.live_supported
+  ) {
     return "cloud";
   }
   return policy?.local_speech_available ? "local" : "cloud";
@@ -349,6 +358,42 @@ export function VoiceSettingsPage() {
                 tenantId={tenantId}
                 title={t(m.meetingRecordingHeading)}
               />
+
+              {policy?.custom_asr_available === true ? (
+                <SettingsCard>
+                  <SettingRow
+                    description={t(m.customProviderDetail)}
+                    label={t(m.customProviderLabel)}
+                  >
+                    <div className="w-full sm:w-52">
+                      <Select
+                        aria-label={t(m.customProviderLabel)}
+                        className="w-full"
+                        disabled={settingsMutation.isPending}
+                        onValueChange={(next) => {
+                          settingsMutation.mutate({
+                            patch:
+                              next === "custom"
+                                ? { speech_provider: "custom" }
+                                : { speech_provider: "cloud" },
+                          });
+                        }}
+                        value={
+                          settings.speech_provider === "custom" ||
+                          policy?.active_speech_provider === "custom"
+                            ? "custom"
+                            : "cloud"
+                        }
+                      >
+                        <SelectItem value="cloud">Soniox</SelectItem>
+                        <SelectItem value="custom">
+                          {t(m.customProviderLabel)}
+                        </SelectItem>
+                      </Select>
+                    </div>
+                  </SettingRow>
+                </SettingsCard>
+              ) : null}
 
               {languageAndInputCard}
 

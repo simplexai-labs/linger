@@ -403,6 +403,117 @@ describe("VoiceSettingsPage", () => {
     );
   });
 
+  it("renders Custom endpoint in the Cloud panel only when configured", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        custom_asr_available: true,
+      },
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(fixture);
+
+    await waitFor(() => expect(sourcePanel("cloud")).not.toBeNull());
+    const cloudPanel = sourcePanel("cloud")!;
+    const selector = await within(cloudPanel).findByRole("combobox", {
+      name: "Custom endpoint",
+    });
+    expect(selector).toBeInTheDocument();
+    expect(selector.parentElement?.className).toContain("w-full");
+    expect(selector.parentElement?.className).toContain("sm:w-52");
+    expect(selector.className).toContain("w-full");
+
+    fireEvent.click(selector);
+    expect(
+      await screen.findByRole("option", { name: "Custom endpoint" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Soniox" })).toBeInTheDocument();
+
+    cleanup();
+    const unconfigured = setupFixture({
+      policy: { custom_asr_available: undefined },
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(unconfigured);
+    await waitFor(() => expect(sourcePanel("cloud")).not.toBeNull());
+    expect(
+      screen.queryByRole("combobox", { name: "Custom endpoint" }),
+    ).toBeNull();
+  });
+
+  it("saves speech_provider: custom from the Cloud panel", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        custom_asr_available: true,
+      },
+      settings: { speech_provider: "cloud" },
+    });
+    renderVoicePage(fixture);
+
+    await waitFor(() => expect(sourcePanel("cloud")).not.toBeNull());
+    const cloudPanel = sourcePanel("cloud")!;
+    const selector = await within(cloudPanel).findByRole("combobox", {
+      name: "Custom endpoint",
+    });
+    fireEvent.click(selector);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Custom endpoint" }),
+    );
+
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        speech_provider: "custom",
+      }),
+    );
+  });
+
+  it("keeps a saved custom selection on the Cloud panel", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "custom",
+        custom_asr_available: true,
+        local_speech_available: true,
+        local_speech_enabled: true,
+        live_supported: false,
+      },
+      settings: { speech_provider: "custom" },
+    });
+    renderVoicePage(fixture);
+
+    await waitFor(() => expect(sourcePanel("cloud")).not.toBeNull());
+    expect(sourcePanel("local")).toBeNull();
+    expect(sourceTab("cloud")).toHaveAttribute("aria-selected", "true");
+    expect(sourceTab("local")).toHaveAttribute("aria-selected", "false");
+    const cloudPanel = sourcePanel("cloud")!;
+    const selector = within(cloudPanel).getByRole("combobox", {
+      name: "Custom endpoint",
+    });
+    expect(selector).toHaveTextContent("Custom endpoint");
+    expect(selector).not.toHaveTextContent("Soniox");
+
+    // Re-entering Cloud while already custom does not overwrite the choice.
+    fireEvent.click(sourceTab("cloud"));
+    await waitFor(() => expect(sourceTab("cloud")).toBeEnabled());
+    expect(fixture.settingsUpdates).toEqual([]);
+    expect(sourcePanel("cloud")).not.toBeNull();
+  });
+
+  it("keeps a saved custom selection when active provider is custom and local speech is ready", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "custom",
+        custom_asr_available: true,
+        local_speech_available: true,
+        local_speech_ready: true,
+      },
+      settings: { speech_provider: "custom" },
+    });
+    renderVoicePage(fixture);
+    await waitFor(() => expect(sourcePanel("cloud")).not.toBeNull());
+    expect(sourcePanel("local")).toBeNull();
+  });
+
   it.each(["xai", "soniox"] as const)(
     "deep-links ?provider=%s directly to the Cloud provider panel even when saved source is Local, without mutating speech_provider",
     async (provider) => {

@@ -4400,6 +4400,8 @@
     "voiceModeLabel": "语音模式",
     "sourceCloud": "云端",
     "sourceLocal": "本地",
+    "customProviderLabel": "自定义端点",
+    "customProviderDetail": "本部署配置的自定义云端语音 API",
     "liveVoiceHeading": "实时语音通话",
     "meetingRecordingHeading": "会议录音",
     "listeningHeading": "语音转文字",

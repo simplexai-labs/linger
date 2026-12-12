@@ -19,10 +19,11 @@ components:
           description: Speech transcription is ready (either local speech or cloud Soniox), so Recording, Pocket notes dictation and Voice Mode dictation are available.
         active_speech_provider:
           type: string
-          enum: [local, cloud, none]
+          enum: [local, cloud, custom, none]
           x-enum-varnames:
             - VoiceMediaActiveSpeechProviderLocal
             - VoiceMediaActiveSpeechProviderCloud
+            - VoiceMediaActiveSpeechProviderCustom
             - VoiceMediaActiveSpeechProviderNone
           description: Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
         speech_provider:
@@ -55,13 +56,17 @@ components:
           $ref: "#/components/schemas/VoiceProviderKeyStatus"
         xai_key:
           $ref: "#/components/schemas/VoiceProviderKeyStatus"
+        custom_asr_available:
+          type: boolean
+          description: The deployment configured a custom cloud ASR endpoint (VOICE_ASR_CLOUD_URL with API key and model), so clients offer it as a speech provider selection. Absent means unavailable.
     VoiceSpeechProvider:
       type: string
-      enum: [auto, local, cloud]
+      enum: [auto, local, cloud, custom]
       x-enum-varnames:
         - VoiceSpeechProviderAuto
         - VoiceSpeechProviderLocal
         - VoiceSpeechProviderCloud
+        - VoiceSpeechProviderCustom
     VoiceTtsEngine:
       type: string
       enum: [local, system, cloud]

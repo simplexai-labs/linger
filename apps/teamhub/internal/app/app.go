@@ -137,6 +137,9 @@ type App struct {
 	// voiceLocalSpeech is LINGER_LOCAL_SPEECH: off, transcription is cloud
 	// Soniox alone and the local speech routes answer unavailable.
 	voiceLocalSpeech bool
+	// voiceCustomASR is the deployment's custom cloud ASR endpoint; nil when
+	// the three VOICE_ASR_CLOUD_* variables are not set together.
+	voiceCustomASR *VoiceCustomASRConfig
 	// webSearch runs the Agents' web searches with the saved keys.
 	webSearch *websearch.Service
 	// urlPreview reads sites' framing rules for the Web link preview panel.

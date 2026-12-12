@@ -8400,7 +8400,7 @@ export interface components {
       live_engine?: components["schemas"]["VoiceLiveEngine"];
     };
     /** @enum {string} */
-    VoiceSpeechProvider: "auto" | "local" | "cloud";
+    VoiceSpeechProvider: "auto" | "local" | "cloud" | "custom";
     VoiceProviderKeyStatus: {
       /**
        * @description Where the effective key comes from; the environment wins over a stored key.
@@ -8417,7 +8417,7 @@ export interface components {
        * @description Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
        * @enum {string}
        */
-      active_speech_provider?: "local" | "cloud" | "none";
+      active_speech_provider?: "local" | "cloud" | "custom" | "none";
       /** @description Saved voice source preference (auto, local, or cloud) for this account in this tenant. */
       speech_provider?: components["schemas"]["VoiceSpeechProvider"];
       /** @description The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off. */
@@ -8437,6 +8437,8 @@ export interface components {
       voice_available?: boolean;
       soniox_key?: components["schemas"]["VoiceProviderKeyStatus"];
       xai_key?: components["schemas"]["VoiceProviderKeyStatus"];
+      /** @description The deployment configured a custom cloud ASR endpoint (VOICE_ASR_CLOUD_URL with API key and model), so clients offer it as a speech provider selection. Absent means unavailable. */
+      custom_asr_available?: boolean;
     };
     /** @enum {string} */
     VoiceTtsEngine: "local" | "system" | "cloud";

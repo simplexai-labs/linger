@@ -273,6 +273,27 @@ func TestGetVoiceProviderKeysReturnsEffectiveKeysToTheVoiceRuntime(t *testing.T)
 	}
 }
 
+func TestGetVoiceProviderKeysCarriesTheCustomEndpoint(t *testing.T) {
+	a, _ := newVoiceKeyTestApp(t, voicekey.Config{
+		Enabled: true, Box: testSecretBox(t), Environment: map[voicekey.Provider]string{},
+	}, nil)
+	if response := getRuntimeVoiceKeys(a, "Bearer voice-token"); response.Body.String() != `{}` {
+		t.Fatalf("unconfigured custom endpoint leaked: %s", response.Body.String())
+	}
+	a.voiceCustomASR = &VoiceCustomASRConfig{
+		URL: "https://asr.example.com/v1", APIKey: "custom-secret", Model: "deepseek-flash-asr",
+	}
+	response := getRuntimeVoiceKeys(a, "Bearer voice-token")
+	if response.Code != http.StatusOK || response.Body.String() != `{"custom_asr_api_key":"custom-secret","custom_asr_model":"deepseek-flash-asr","custom_asr_url":"https://asr.example.com/v1"}` {
+		t.Fatalf("custom endpoint keys = %d %s", response.Code, response.Body)
+	}
+	// With voice media off the deployment offers no endpoint at all.
+	a.voiceMedia = nil
+	if response := getRuntimeVoiceKeys(a, "Bearer voice-token"); response.Body.String() != `{}` {
+		t.Fatalf("custom endpoint survived voice off: %s", response.Body.String())
+	}
+}
+
 // With voice media off the read still answers, without any key, so Node
 // Services stops its voice workers instead of retrying a missing route.
 func TestGetVoiceProviderKeysWithVoiceOff(t *testing.T) {

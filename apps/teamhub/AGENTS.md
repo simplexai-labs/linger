@@ -473,8 +473,18 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (`VOICE_KEY_REJECTED`, `VOICE_KEY_NO_BALANCE`,
   `VOICE_KEY_NO_REALTIME_PERMISSION`, else `VOICE_PROVIDER_UNAVAILABLE`).
   Per-account voice transcription and read-aloud preferences live in
-  `voice_settings` (`GET/PUT /v0/tenants/{tenantId}/voice-settings`),
-  per-Computer local speech snapshots live in `local_computer_speech_snapshots`
+  `voice_settings` (`GET/PUT /v0/tenants/{tenantId}/voice-settings`); the
+  migration `00922_voice_custom_speech_provider.sql` admits
+  `speech_provider = "custom"`, which selects the deployment-configured custom
+  cloud ASR endpoint for dictation. The custom endpoint requires the
+  deployment's `VOICE_ASR_CLOUD_URL`, `VOICE_ASR_CLOUD_API_KEY`, and
+  `VOICE_ASR_CLOUD_MODEL` (all or none); `VoiceMediaPolicy` reports
+  `custom_asr_available` when they are configured, `active_speech_provider` may
+  be `custom`, and a `custom` choice is not local-only, so cloud xAI Live
+  remains supported. `cascaded_live_supported` requires an actually supported
+  Cascaded Live ASR provider (`local` or `cloud`, not `custom`) plus ready local
+  TTS. Recording and other purposes retain their existing provider resolution.
+  Per-Computer local speech snapshots live in `local_computer_speech_snapshots`
   (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-speech`,
   `POST .../local-speech/actions`, and internal
   `POST /v0/agent-runtime/local-computers/local-speech` publishing
