@@ -10,9 +10,12 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 import { chatMessages } from "../chat/chat.messages";
 import {
   roomMembersQueryOptions,
+  teamHubIdentityQueryOptions,
+  tenantAgentsQueryOptions,
   tenantRoomsQueryOptions,
 } from "../room-queries";
 import { roomSettingsMessages as m } from "../room-settings.messages";
+import { RoomAgentConfiguration } from "./room-agent-configuration";
 import { RoomCreateMembers } from "./room-create-members";
 import { RoomMemberAvatars } from "./room-member-avatars";
 
@@ -33,6 +36,21 @@ export function RoomAddMembersDialog({
   // members can be added later instead of losing the step silently.
   const [confirmSkip, setConfirmSkip] = useState(false);
   const members = useQuery(roomMembersQueryOptions(client, tenantId, roomId));
+  const identity = useQuery(teamHubIdentityQueryOptions(client));
+  const currentActorId = identity.data?.actors.find(
+    (actor) => actor.tenant_id === tenantId,
+  )?.id;
+  const agents = useQuery({
+    ...tenantAgentsQueryOptions(client, tenantId),
+    enabled: selected.length > 0,
+    retry: false,
+  });
+  const selectedAgents = selected.flatMap((actor) => {
+    const agent = agents.data?.items.find(
+      (candidate) => candidate.actor.id === actor.id,
+    );
+    return agent ? [agent] : [];
+  });
   const submit = useMutation({
     // Each member is independent: whatever succeeds stays applied and only the
     // failures remain queued for a retry.
@@ -111,6 +129,22 @@ export function RoomAddMembersDialog({
             onChange={setSelected}
             tenantId={tenantId}
           />
+          {selectedAgents.length ? (
+            <section aria-label={t(m.agentSetup)} className="space-y-2">
+              <h3 className="px-2 text-xs font-medium leading-5 text-muted-foreground">
+                {t(m.agentSetup)}
+              </h3>
+              {selectedAgents.map((agent) => (
+                <RoomAgentConfiguration
+                  agent={agent}
+                  client={client}
+                  editable={agent.created_by.id === currentActorId}
+                  key={agent.actor.id}
+                  tenantId={tenantId}
+                />
+              ))}
+            </section>
+          ) : null}
           {submit.data?.failedActors.length ? (
             <p role="alert" className="text-sm text-app-danger">
               {t(m.addFailed, {

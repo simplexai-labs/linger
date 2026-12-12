@@ -163,7 +163,12 @@ export function ModalDialog({
       className={`app-dialog ${standard ? "app-dialog-standard" : ""} ${className}`}
       data-size={size}
       onCancel={(event) => {
+        // React bubbles a nested dialog's cancel event through the React tree
+        // even when the native event does not bubble. Only the dialog that
+        // owns this event may close itself.
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       ref={dialogRef}
