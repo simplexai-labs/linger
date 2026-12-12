@@ -68,6 +68,37 @@ func TestParseProfileMarkdownRoundTripsEmploymentAndEducation(t *testing.T) {
 	}
 }
 
+func TestParseProfileMarkdownKeepsDescriptionWithoutRole(t *testing.T) {
+	doc := markdownTestDocument()
+	doc.Background.Timeline = []TimelineEntry{
+		{Organization: "Studio", Description: "Freelance work."},
+		{Organization: "Example Lab", Description: strings.Repeat("Research. ", 30), Details: []string{"Published results"}},
+	}
+	want, err := NormalizeDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseProfileMarkdown(renderProfileMarkdown(want), want.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = NormalizeDocument(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Background.Timeline, want.Background.Timeline) {
+		t.Fatalf("timeline changed on edit: %+v", got.Background.Timeline)
+	}
+}
+
+func TestLegacyDescriptionOnlyTimelineCanBeEdited(t *testing.T) {
+	revision := Revision{Profile: testDocument(), Markdown: "# Lin Zhou\n\n## Background\n\n### Timeline\n\n- 2018 · Studio\n  Freelance work."}
+	sanitizeLegacyRevision(&revision)
+	if !strings.Contains(revision.Markdown, "- 2018 · Studio\n  | Freelance work.") {
+		t.Fatalf("missing empty role marker: %q", revision.Markdown)
+	}
+}
+
 func TestParseProfileMarkdownKeepsExperienceAndWorkAsBackgroundPoints(t *testing.T) {
 	markdown := strings.Join([]string{
 		"## Background",
