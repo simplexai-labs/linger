@@ -363,11 +363,16 @@ func sanitizeLegacyDocument(doc *Document) bool {
 	return changed
 }
 
-// sanitizeLegacyRevision strips legacy upper-bound date markers across the
-// entire Profile when reading stored revisions, re-rendering Markdown only
-// when a field or rendered date bound actually changed.
+// sanitizeLegacyRevision also restores the empty role marker on read for
+// stored timelines whose Markdown cannot distinguish a description from a role.
 func sanitizeLegacyRevision(revision *Revision) {
 	changed := sanitizeLegacyDocument(&revision.Profile)
+	for _, entry := range revision.Profile.Background.Timeline {
+		if entry.Role == "" && entry.Description != "" {
+			changed = true
+			break
+		}
+	}
 	if changed || proseYearUpperBoundRe.MatchString(revision.Markdown) {
 		revision.Markdown = renderProfileMarkdown(revision.Profile)
 	}
@@ -472,9 +477,9 @@ func writeTimelineSection(b *strings.Builder, heading string, entries []Timeline
 		second := entry.Role
 		if entry.Description != "" {
 			if second != "" {
-				second += " | "
+				second += " "
 			}
-			second += entry.Description
+			second += "| " + entry.Description
 		}
 		if second != "" {
 			b.WriteString("  " + second + "\n")

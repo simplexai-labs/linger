@@ -30,7 +30,8 @@ var markdownModules = map[string]string{
 // writes back into a Document named name: "## " starts a module, "### Employment",
 // "### Education" and "### Timeline" under Background list
 // "- years · organization · place" entries with an indented "role | description"
-// line and indented "- " highlights, and any other "### " starts a point whose
+// line ("| description" for an empty role) and indented "- " highlights,
+// and any other "### " starts a point whose
 // "- " lines are its items. The leading "# " name line is optional and ignored;
 // the name comes from the account.
 func ParseProfileMarkdown(markdown, name string) (Document, error) {
@@ -175,6 +176,10 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 			case strings.HasPrefix(trimmed, "- "):
 				entry.Details = append(entry.Details, strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
 			case entry.Role == "" && entry.Description == "":
+				if description, ok := strings.CutPrefix(trimmed, "| "); ok {
+					entry.Description = strings.TrimSpace(description)
+					continue
+				}
 				role, description, found := strings.Cut(trimmed, " | ")
 				if found {
 					entry.Role, entry.Description = strings.TrimSpace(role), strings.TrimSpace(description)

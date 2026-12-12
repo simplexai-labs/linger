@@ -653,6 +653,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   header, and defers River background workers until the fence file is cleared so
   pre-commit rollbacks can restore a consistent database snapshot with zero
   lost writes.
+- Personal Profile timeline Markdown uses `role | description` on the
+  indented second line. A description without a role starts with `| `
+  so that editing the Profile preserves the field. A bare line is a role.
 - Temporary legacy Personal Profile timeline backfill
   (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
   online Another Me owners whose current revision has untyped timeline entries
