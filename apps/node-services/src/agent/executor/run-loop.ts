@@ -2421,13 +2421,16 @@ export class RunLoop {
       !suspectedUndelivered &&
       !suspectedNotSent;
     let confirmedReplied = false;
+    let repliedInboxIds: readonly string[] | undefined;
     let checkedNotReplied = false;
     if (suspectedUndelivered || suspectedNotSent || blockedUnconfirmed) {
       try {
-        confirmedReplied = await this.#state.hasLocalRunReplied(
+        const status = await this.#state.getLocalRunReplyStatus(
           runId,
           this.#terminalRecoveryStop.signal,
         );
+        confirmedReplied = status.replied;
+        repliedInboxIds = status.repliedInboxIds;
         checkedNotReplied = !confirmedReplied;
       } catch (error) {
         this.#logger.log("warn", "local_run.reply_check_failed", {
@@ -2436,12 +2439,20 @@ export class RunLoop {
         });
       }
     }
+    const awaitedInboxIds = replyDelivery.awaitedInboxIds;
+    const unansweredInboxIds =
+      !stopHook.replyConfirmed && repliedInboxIds !== undefined
+        ? awaitedInboxIds.filter(
+            (inboxId) => !repliedInboxIds.includes(inboxId),
+          )
+        : [];
     if (
       stopHook.blocked &&
       (stopHook.replyConfirmed ||
         confirmedReplied ||
         replyDelivery.counts().deliveredMessageWrites > 0) &&
-      !checkedNotReplied
+      !checkedNotReplied &&
+      unansweredInboxIds.length === 0
     ) {
       this.#logger.log("info", "local_run.stop_hook_recovered", { runId });
     }
@@ -2474,6 +2485,20 @@ export class RunLoop {
       return {
         type: "failed",
         error: "Agent ended its turn without sending a reply to the Room",
+        failure: runFailure("reply_not_sent", this.#runtimeType),
+      };
+    }
+    if (unansweredInboxIds.length > 0) {
+      this.#logger.log("warn", "local_run.reply_not_sent", {
+        runId,
+        ...replyDelivery.counts(),
+        stopHookBlocked: stopHook.blocked,
+        unansweredInboxIds,
+        finalResponseLength: finalResponse.length,
+      });
+      return {
+        type: "failed",
+        error: "Agent reply did not reach the Inbox waiting for it",
         failure: runFailure("reply_not_sent", this.#runtimeType),
       };
     }
