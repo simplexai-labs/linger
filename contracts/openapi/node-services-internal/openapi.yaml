@@ -52,9 +52,8 @@ paths:
       description:
         "Another Me judges the event in its own Run with the same rules as
         its conversation review: tell the Human now, track it for later, or stay
-        silent. TeamHub keeps dedupe, daily limits, quiet hours and the wake
-        queue; this only renders the rules with the Human's learned rules and
-        open items."
+        silent. TeamHub keeps dedupe and the wake queue; this only renders the
+        rules with the Human's learned rules and open items."
       operationId: judgeProactiveEvent
       requestBody:
         required: true
