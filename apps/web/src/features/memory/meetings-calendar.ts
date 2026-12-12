@@ -10,6 +10,7 @@ export interface CalendarMeeting {
   time: string;
   title?: string;
   recordingFilename: string;
+  summary: string;
   summaryReady: boolean;
 }
 
@@ -50,6 +51,7 @@ export function meetingsByDate(
       time: `${hour}:${minute}:${second}`,
       ...(title ? { title } : {}),
       recordingFilename: entry.meeting.recording_filename,
+      summary: entry.summary,
       summaryReady: entry.meeting.summary_ready,
     });
     days.set(date, meetings);

@@ -25,6 +25,7 @@ function meeting(
   path: string,
   filename: string,
   summaryReady = false,
+  summary = "",
   title?: string,
 ): TeamHubMemoryEntry {
   return {
@@ -34,7 +35,7 @@ function meeting(
     title: title ?? path.split("/").at(-1)!,
     path,
     content: "",
-    summary: "",
+    summary,
     updated_at: "2026-10-01T08:00:00Z",
     meeting: {
       capture_id: `capture_${id}`,
@@ -86,6 +87,7 @@ function renderPanel(search = "", empty = false) {
       "Meetings/2026/10/01/Meeting 17-41-02",
       "afternoon.m4a",
       true,
+      "We agreed on the launch plan.",
     ),
     meeting(
       "meeting_000000000000000000000001",
@@ -246,6 +248,20 @@ describe("Meetings panel", () => {
     ).toBeInTheDocument();
   });
 
+  it("finds a meeting by the summary text the server sends", async () => {
+    renderPanel();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search meetings",
+    });
+    fireEvent.change(search, { target: { value: "launch plan" } });
+    expect(
+      await screen.findByRole("link", { name: "Meeting Oct 1, 17:41" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "Meeting Oct 1, 09:05" }),
+    ).toBeNull();
+  });
+
   it("groups All meetings by month under a month strip, and searches", async () => {
     const scrollIntoView = vi
       .spyOn(HTMLElement.prototype, "scrollIntoView")
@@ -366,6 +382,7 @@ describe("Meetings panel", () => {
                 "Meetings/2026/10/01/Meeting 17-41-02",
                 "afternoon.m4a",
                 true,
+                undefined,
                 "Q4 launch review",
               ),
               meeting(
