@@ -44,6 +44,188 @@
       }
     },
     {
+      "version": "0.2.4",
+      "publishedAt": "2026-12-11",
+      "zh": {
+        "headline": "iMessage / 微信频道、默认开启手机配对与本地模型 0.2.0",
+        "highlights": [
+          {
+            "icon": "message",
+            "title": "外部消息频道与默认开启手机配对",
+            "summary": "新增 macOS iMessage 与微信扫码配对频道，在设置 → 频道中将外部会话直接桥接到专属房间；默认开启设置 → 手机配对并简化同一 Wi-Fi / 远离 Wi-Fi（Tailscale）与中继开关布局，手机端支持查看房间活动、置顶或删除聊天、创建房间及上传 Agent 头像。"
+          },
+          {
+            "icon": "layout",
+            "title": "Antigravity 接入、全新设置分区与级联实时语音",
+            "summary": "新增 Antigravity 订阅运行时及应用内授权登录、就绪态更新与 BYOK 引导期连通测试；设置页重构为通用、电脑、手机、频道、模型、语音与第三方分区，模型页拆分为我的模型与模型市场；新增全双工级联实时语音与打断处理、轻量与高精度本地语音转文字档位及全新英文音色预览。"
+          },
+          {
+            "icon": "cpu",
+            "title": "本地模型运行时 0.2.0、应用内更新面板与桌面体验升级",
+            "summary": "内置本地模型运行时升级至 0.2.0（PolyStrata v0.2.20-poly.12 与 llama.cpp b13056），48–96 GiB 苹果芯片默认推荐更轻量的 Qwen4 35B-A3B，8–16 GiB NVIDIA 显卡默认推荐 Inkling 2 Mini，并新增多卡调度与 Windows 运行环境预检；同时上线应用内断点续传更新面板、聊天文件夹卡片、活动流改版、音乐风头像与 macOS 桌面操控悬浮指示器。"
+          }
+        ],
+        "fixes": [
+          "桌面应用更新支持断点续传与实时下载进度，已有待安装更新时仍继续检测更新版本",
+          "修复模型下载进度跨阶段回退，新增 NVIDIA 显卡算力与 Windows 运行库预检，并避免换型升级时显存超用",
+          "修复实时语音时间线闪烁、降低语音会话上下文压缩抖动，并优化打断与静音检测表现",
+          "修复 Safari 输入法确认回车误发消息、发送前取消不生效与侧边栏行内重命名高度跳动",
+          "修复 PPTX 预览黑底、CSV 预览 UTF-8 分块与混合目录拖放丢文件问题，提升侧边栏与活动视图同步恢复能力",
+          "规范 macOS 录屏权限注册与窗口红绿灯避让、支持受信任站点视频全屏，并提升 macOS 辅助功能定位与保存弹窗稳定性",
+          "修复日历导入本地时区处理，增强 Notion、GitHub、Slack、ZIP 与飞书导入及消息稳定性"
+        ]
+      },
+      "en": {
+        "headline": "iMessage and WeChat channels, default-on phone pairing, and local models 0.2.0",
+        "highlights": [
+          {
+            "icon": "message",
+            "title": "External messaging channels and default-on phone pairing",
+            "summary": "Chat with Another Me directly from iMessage on macOS or WeChat via QR pairing in Settings → Channels, each bridged to its own Room. Settings → Phones is now enabled out of the box with a streamlined Same Wi-Fi / Away from Wi-Fi (Tailscale) layout and persistent Relay toggle, letting paired phones view live Room activity, pin or delete chats, create Rooms, and upload Agent avatars."
+          },
+          {
+            "icon": "layout",
+            "title": "Antigravity support, redesigned Settings, and cascaded Live voice",
+            "summary": "Adds Antigravity alongside Claude Code and Codex with in-app sign-in, ready-state runtime updates, and inline BYOK model testing during setup. Reorganizes Settings into cleaner groups with My Models and Model Market tabs, and introduces full-duplex cascaded Live voice with barge-in, Accurate and Tiny local speech-to-text tiers, and refreshed English voice previews."
+          },
+          {
+            "icon": "cpu",
+            "title": "Local models 0.2.0, in-app update sheet, and richer Room & Computer Use UX",
+            "summary": "Upgrades the bundled local models runtime to 0.2.0 (PolyStrata v0.2.20-poly.12 and llama.cpp b13056), promotes Qwen4 35B-A3B with lighter vision weights on 48–96 GiB Apple Silicon Macs and Inkling 2 Mini on 8–16 GiB NVIDIA GPUs, and adds multi-GPU placement and Windows preflight checks. Also adds a resumable in-app update sheet, interactive folder cards, a cleaner Activity panel, music starter avatars, and a macOS floating Computer Use indicator."
+          }
+        ],
+        "fixes": [
+          "Resumes interrupted desktop update downloads with live byte progress and keeps checking for newer releases while an update is staged",
+          "Keeps model download progress monotonic across retries, checks NVIDIA GPU capability and Windows runtime prerequisites early, and prevents VRAM oversubscription during swaps",
+          "Prevents live voice timeline flicker, reduces compaction thrash during voice sessions, and refines barge-in and silence handling",
+          "Prevents Safari IME confirmation Enter presses from sending early, honors cancellation before sending, and removes sidebar inline-rename height jumps",
+          "Repairs dark backgrounds on PPTX previews, preserves UTF-8 across CSV chunks and mixed folder drops, and improves Sidebar, Dock, and Activity sync recovery",
+          "Registers macOS Screen Recording permission cleanly, keeps panel toolbars clear of macOS window controls, enables HTML5 video fullscreen, and stabilizes macOS Accessibility and Save dialogs",
+          "Imports Calendar times with explicit local time zones and hardens Notion, GitHub, Slack, ZIP, and Feishu import and messaging flows"
+        ]
+      }
+    },
+    {
+      "version": "0.2.3",
+      "publishedAt": "2026-12-08",
+      "zh": {
+        "headline": "Windows 与 BYOK 首次安装提速、设置页精简与桌面操控增强",
+        "highlights": [
+          {
+            "icon": "zap",
+            "title": "更顺畅的 Windows 与纯 BYOK 首次安装",
+            "summary": "通过 Windows 作业对象在权限切换时干净停止数据库进程树，解除安装与重试阻塞；纯 BYOK 安装跳过本地模型运行时下载以秒级完成引导，明确提示不支持的显卡品牌，并准确归因运行时安装失败原因。"
+          },
+          {
+            "icon": "layout",
+            "title": "设置页、房间对话与个人档案体验精简",
+            "summary": "本地模型下载源默认自动选择，引擎更新横幅改为简洁折叠版本详情，修复 720p 屏幕下语音高级选项折叠与设置页滚动问题；对齐聊天卡片操作菜单并内联回复入口，优化个人档案与会议卡片排版，并在报错重试时保持浏览器连接弹窗不闪退。"
+          },
+          {
+            "icon": "sparkles",
+            "title": "桌面操控、语音转写与记忆同步可靠性增强",
+            "summary": "桌面与浏览器操控新增紧凑交互视图、点击前遮挡检测、区域放大标注与视口快照裁剪，并加固 macOS 保存面板与 Linux 文件选择器交互；保存 Soniox 密钥后立即生效，修正非 Pi 运行时模型展示，并提升语音下载期间服务就绪度与记忆/知识库同步韧性。"
+          }
+        ],
+        "fixes": [
+          "通过作业对象干净停止提权后的 Windows 数据库子进程，解除停止与重试阻塞，并在纯 BYOK 模式下跳过本地模型运行时下载",
+          "新保存的 Soniox API 密钥立即生效，并在后台下载语音模型包期间保持本地服务健康就绪",
+          "修复 720p 分辨率下设置 → 语音高级与硬件区域折叠以及设置页纵向滚动异常",
+          "准确过滤已缓存的本地模型状态与 Pi 模型匹配，并在恢复不匹配的 Codex 会话时给出清晰重试反馈",
+          "加固 macOS 保存面板、悬浮窗与 Linux GTK 文件选择器保存流程，并在错误刷新时保持浏览器连接弹窗开启",
+          "单窗口同步失败时继续推进记忆事实同步、过滤非法日期条目，并避免重复执行停滞的知识库整理任务"
+        ]
+      },
+      "en": {
+        "headline": "Faster Windows and BYOK setup, streamlined Settings, and stronger Computer Use",
+        "highlights": [
+          {
+            "icon": "zap",
+            "title": "Faster, unblocked Windows and BYOK first-run setup",
+            "summary": "Cleanly stops elevated Windows database process trees during session transitions to prevent install deadlocks, skips downloading the local models runtime during pure-BYOK installs so setup finishes in seconds, clearly reports unsupported GPU vendors, and attributes runtime setup failures accurately."
+          },
+          {
+            "icon": "layout",
+            "title": "Streamlined Settings, Room chat, and Profile views",
+            "summary": "Defaults local model download sources to automatic selection, compacts the engine update banner with collapsible version details, keeps Voice advanced controls visible on 720p screens, aligns Room action menus with inline Reply, refines Profile and meeting-card layouts, and keeps the browser connection dialog open across transient errors."
+          },
+          {
+            "icon": "sparkles",
+            "title": "Stronger Computer Use, voice transcription, and Memory reliability",
+            "summary": "Adds compact interactive views, pre-click occlusion detection, region zoom with Set-of-Mark overlays, viewport-scoped browser snapshots, and hardened macOS Save sheets and Linux GTK file choosers. Activates saved Soniox keys immediately, keeps Agent model displays accurate, keeps services healthy while voice models download, and improves Memory and Wiki sync resilience."
+          }
+        ],
+        "fixes": [
+          "Terminates elevated Windows database child processes cleanly on stop and retry transitions and skips local model runtime downloads during pure-BYOK setup",
+          "Activates newly saved Soniox API keys immediately and keeps background services healthy while voice model packages download",
+          "Prevents Voice settings advanced and hardware sections from collapsing on 720p screens and fixes vertical scrolling across Settings pages",
+          "Gates cached local models accurately, requires non-empty Pi model matches, and rejects mismatched Codex session resumes while surfacing retry status",
+          "Hardens macOS Save sheets, floating panels, and Linux GTK file-chooser saves, and keeps the browser connection dialog mounted across error refetches",
+          "Keeps Memory fact sync running when one window fails, drops invalid fact dates, and avoids repeating stalled Wiki consolidations"
+        ]
+      }
+    },
+    {
+      "version": "0.2.2",
+      "publishedAt": "2026-12-07",
+      "zh": {
+        "headline": "本地模型引擎热更与备用下载、Windows 内置 Git 及 0.1.0.dev113 升级",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "本地模型引擎独立热更、备用下载与运行时 0.1.0.dev113",
+            "summary": "在设置 → 模型中新增经签名校验的本地模型引擎热更新与四阶段就地升级，自动复用已有权重、等待当前回复完成后再切换并在失败时回滚；支持将当前显存或内存暂放不下的模型仅下载为备用。内置本地模型升级至 0.1.0.dev113，修复 Windows 下 Inkling 2 Mini 加载问题，支持苹果芯片 Qwen4 35B-A3B 并统一升级至 llama.cpp b12977。"
+          },
+          {
+            "icon": "plug",
+            "title": "Windows 内置 PortableGit 与更平滑的跨平台更新",
+            "summary": "Windows 客户端内置经校验的 PortableGit 运行时，无需 WSL 或额外安装 Git 即可同时可靠运行 Git Bash 与 PowerShell；本地模型生命周期、引擎指标与模型搜索迁入原生本地电脑守护进程，并新增紧凑下载源选择器、更干净的 macOS 同卷更新暂存与更快的原生窗口查询。"
+          },
+          {
+            "icon": "shield",
+            "title": "更快的桌面操控与更可靠的 Agent 防护",
+            "summary": "将本地电脑工具直接暴露给内置 Pi 以减少额外工具检索轮次，新增跨显示语言的 Windows 常见应用识别与 WinUI 3 输入支持，并在脚本错误后保留运行态；清晰区分 BYOK 密钥鉴权失败与订阅登录提示，同时防止 Agent 在单次运行中向同一房间或话题重复发送可见消息。"
+          }
+        ],
+        "fixes": [
+          "在 Windows 显式退出时彻底停止后台服务与本地模型进程，避免残留孤儿进程",
+          "修复 Linux 解压本地模型套件后的写入权限问题，并在最小化到托盘前确认系统存在可用托盘宿主",
+          "在本地守护进程、服务端与网页端清晰区分 BYOK 401/403 密钥错误与订阅登录提示",
+          "防止 Agent 在单次运行中向同一房间或话题重复发送可见消息，同时保留正常幂等重放",
+          "支持跨任意 Windows 显示语言定位常见系统应用，并修复 WinUI 3 快捷键与文件弹窗交互",
+          "增强对新版 localmodels 套件的前向兼容，修复下载源选择器提示与无障碍标签，并优化断点续传重试流程"
+        ]
+      },
+      "en": {
+        "headline": "Decoupled local models engine upgrades, standby downloads, and Windows PortableGit",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "Decoupled engine updates, standby downloads, and runtime 0.1.0.dev113",
+            "summary": "Adds a signed updater in Settings → Models with 4-phase in-place inference engine upgrades that reuse downloaded weights, defer cleanly during active replies, and roll back automatically on failure, plus Download only to stage models to standby even when live VRAM or RAM is full. Upgrades the bundled runtime to 0.1.0.dev113 with a Windows CUDA fix for Inkling 2 Mini, Apple silicon Qwen4 35B-A3B support, and unified llama.cpp b12977."
+          },
+          {
+            "icon": "plug",
+            "title": "Bundled PortableGit on Windows and smoother cross-platform updates",
+            "summary": "Ships a verified PortableGit runtime inside the Windows desktop package so Agents can run both Git Bash and PowerShell reliably without WSL or a separate Git install. Moves local model lifecycle management, live engine telemetry, and Hub search into the native Local Computer Daemon with a compact Source selector, cleaner macOS update staging, and faster native macOS window queries."
+          },
+          {
+            "icon": "shield",
+            "title": "Faster Computer Use and stronger Agent reliability guards",
+            "summary": "Exposes managed Computer tools directly to built-in Pi to avoid an extra tool-search round trip, adds language-agnostic Windows app resolution and WinUI 3 input support, and preserves script VM state across settled errors. Clearly separates rejected BYOK API keys from subscription sign-in prompts and prevents duplicate visible Agent replies within a single Run."
+          }
+        ],
+        "fixes": [
+          "Cleanly stops background services and local models on Windows explicit Quit without leaving orphaned processes behind",
+          "Preserves owner write permissions when unpacking the local models kit on Linux and requires a registered Linux tray host before hiding to tray",
+          "Distinguishes upstream BYOK 401/403 authentication errors from subscription sign-in prompts across the daemon, backend, and Web UI",
+          "Prevents an Agent from posting duplicate visible messages to the same Room or Thread within a single Run while preserving idempotent replays",
+          "Resolves built-in Windows desktop apps across any display language and fixes WinUI 3 hotkey and file-dialog handling",
+          "Hardens forward compatibility with newer local models kits, fixes Source selector attribution and accessibility labels, and drains resumable download retries before starting over"
+        ]
+      }
+    },
+    {
       "version": "0.2.1",
       "publishedAt": "2026-12-04",
       "zh": {

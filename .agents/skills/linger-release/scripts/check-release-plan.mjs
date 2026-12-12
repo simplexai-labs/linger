@@ -22,6 +22,7 @@ import {
 import {
   baseSemverOf,
   compareSemver,
+  validateChangelogData,
 } from "../../../../scripts/ci/changelog.mjs";
 import { SOURCE_SKELETON_FILES } from "../../../../scripts/prepare-source-archive.mjs";
 
@@ -260,23 +261,40 @@ function listLocalReleaseTags(cwd, gitExec) {
     .filter(Boolean);
 }
 
-function readChangelogVersions(cwd, ref, gitExec) {
-  const fromRef = gitExec(["show", `${ref}:docs/changelog/releases.json`], {
+function readChangelogState(cwd, ref, gitExec) {
+  let raw = gitExec(["show", `${ref}:docs/changelog/releases.json`], {
     cwd,
     allowFailure: true,
   });
-  if (fromRef) {
-    try {
-      const data = JSON.parse(fromRef);
-      return (data.releases ?? []).map((r) => r.version).filter(Boolean);
-    } catch {
-      // Fall back to worktree file if ref content could not be parsed.
+  if (!raw) {
+    const p = path.join(cwd, "docs/changelog/releases.json");
+    if (!existsSync(p)) {
+      return {
+        versions: [],
+        valid: false,
+        errors: ["docs/changelog/releases.json not found"],
+      };
     }
+    raw = readFileSync(p, "utf8");
   }
-  const p = path.join(cwd, "docs/changelog/releases.json");
-  if (!existsSync(p)) return [];
-  const data = JSON.parse(readFileSync(p, "utf8"));
-  return (data.releases ?? []).map((r) => r.version).filter(Boolean);
+  try {
+    const data = JSON.parse(raw);
+    const validation = validateChangelogData(data);
+    const versions = Array.isArray(data?.releases)
+      ? data.releases
+          .map((r) => r?.version)
+          .filter((v) => typeof v === "string")
+      : [];
+    return { versions, valid: validation.valid, errors: validation.errors };
+  } catch (error) {
+    return {
+      versions: [],
+      valid: false,
+      errors: [
+        `invalid JSON in docs/changelog/releases.json: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
 }
 
 function readNodeMajorAtRef(cwd, ref, gitExec) {
@@ -528,8 +546,9 @@ export function evaluateReleasePlan({
   }
 
   const localTags = listLocalReleaseTags(repoRoot, gitExec);
-  const changelogVersions =
-    providedChangelogVersions ?? readChangelogVersions(repoRoot, ref, gitExec);
+  const changelogState = providedChangelogVersions
+    ? { versions: providedChangelogVersions, valid: true, errors: [] }
+    : readChangelogState(repoRoot, ref, gitExec);
   const ghState =
     providedGhState ?? probeGithubState({ repo, channel, offline });
   const channelStatus = resolveChannelStatus(ghState);
@@ -685,10 +704,25 @@ export function evaluateReleasePlan({
       `Potentially irreversible SQL migration(s) detected (${riskyMigrations.join(", ")}); review and set rollback_safe=false if not backward-compatible.`,
     );
   }
-  const hasChangelogEntry = changelogVersions.includes(nextVersion);
+  const hasChangelogEntry =
+    changelogState.versions.includes(nextVersion) ||
+    (nextVersion.includes("-") &&
+      changelogState.versions.includes(baseSemverOf(nextVersion)));
+  const changelogValid = changelogState.valid;
+  const changelogErrors = changelogState.errors;
+  const changelogReady = changelogValid && hasChangelogEntry;
+  const missingChangelogVersion = hasChangelogEntry ? null : nextVersion;
+  const validateSuffix = nextVersion.includes("-")
+    ? " --allow-base-version"
+    : "";
+  if (!changelogValid) {
+    warnings.push(
+      `docs/changelog/releases.json failed validation (${changelogErrors.join("; ")}); fix it before tagging.`,
+    );
+  }
   if (!hasChangelogEntry && nextTag) {
     warnings.push(
-      `Add version ${nextVersion} to docs/changelog/releases.json and run 'node scripts/ci/changelog.mjs validate --require-version ${nextVersion}' before tagging.`,
+      `Version ${nextVersion} is missing from docs/changelog/releases.json. Run 'node scripts/ci/changelog.mjs scaffold --version ${nextVersion} --since ${sinceTag} --write', polish zh/en copy, validate with 'node scripts/ci/changelog.mjs validate --require-version ${nextVersion}${validateSuffix}', and merge a small changelog PR before tagging.`,
     );
   }
 
@@ -704,6 +738,10 @@ export function evaluateReleasePlan({
     channelMinShellVersion:
       ghState.channelManifest?.compat?.minShellVersion ?? null,
     hasChangelogEntry,
+    changelogValid,
+    changelogErrors,
+    changelogReady,
+    missingChangelogVersion,
     changedFileCount: changedFiles.length,
     mode,
     recommendedVersion: nextVersion,
@@ -735,12 +773,19 @@ export function formatReleasePlan(result) {
           ? `unavailable (${result.channelError ?? "fetch failed"})`
           : "skipped (--offline or gh unavailable)";
 
+  const changelogSummary = result.changelogReady
+    ? `ready (${result.recommendedVersion} present and valid in docs/changelog/releases.json)`
+    : !result.changelogValid
+      ? `INVALID (${result.changelogErrors.length} error(s) in docs/changelog/releases.json${result.missingChangelogVersion ? `; missing ${result.missingChangelogVersion}` : ""})`
+      : `MISSING ${result.missingChangelogVersion} (existing entries valid; scaffold & merge changelog PR before tagging)`;
+
   const lines = [
     `=== Linger Release Plan (${result.sinceTag}..${result.ref}) ===`,
     `Mode:                ${result.mode === "desktop" ? "FULL DESKTOP SHELL (desktop-v*)" : result.mode === "app" ? "2+1 INCREMENTAL APP BUNDLE (app-v*)" : "NO RUNTIME RELEASE NEEDED (docs/tests/CI only)"}`,
     `Recommended Version: ${result.recommendedVersion}${result.recommendedTag ? `  (tag: ${result.recommendedTag})` : ""}`,
     `Latest Desktop Tag:  ${result.latestDesktopTag ?? "(unknown)"}`,
     `Channel (${result.channel}):    ${channelSummary}`,
+    `Changelog:           ${changelogSummary}`,
     `Changed Files:       ${result.changedFileCount} total (shell=${result.shellRequiredFiles.length}, web=${result.changedByBundlePath.web}, backend=${result.changedByBundlePath.backend}, nativeDeps=${result.changedByBundlePath["node-native-deps"]})`,
     `2+1 Plan toBuild:    ${result.exactBundlePlan.toBuild.join(", ") || "none"} (reused: ${result.exactBundlePlan.reused.join(", ") || "none"})`,
   ];
@@ -760,12 +805,41 @@ export function formatReleasePlan(result) {
     for (const w of result.warnings) lines.push(`  ! ${w}`);
   }
 
+  const validateFlags = result.recommendedVersion.includes("-")
+    ? " --allow-base-version"
+    : "";
+  const changelogStepLines = result.changelogReady
+    ? [
+        `  1. Changelog "${result.recommendedVersion}" is ready in docs/changelog/releases.json:`,
+        `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
+      ]
+    : !result.changelogValid
+      ? [
+          `  1. Fix validation errors in docs/changelog/releases.json first:`,
+          `     node scripts/ci/changelog.mjs validate`,
+          ...(result.missingChangelogVersion
+            ? [
+                `     # Then scaffold "${result.missingChangelogVersion}", polish zh + en, and open a small changelog PR:`,
+                `     node scripts/ci/changelog.mjs scaffold --version ${result.missingChangelogVersion} --since ${result.sinceTag} --ref ${result.ref} --write`,
+              ]
+            : []),
+          `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
+        ]
+      : [
+          `  1. Scaffold, polish (zh + en), validate, and merge a small changelog PR to main:`,
+          `     git checkout -b docs/changelog-${result.recommendedVersion} origin/main`,
+          `     node scripts/ci/changelog.mjs scaffold --version ${result.recommendedVersion} --since ${result.sinceTag} --ref ${result.ref} --write`,
+          `     # Polish en/zh highlights and fixes in docs/changelog/releases.json`,
+          `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}${validateFlags}`,
+          `     git add docs/changelog/releases.json && git commit -m "docs(changelog): add ${result.recommendedVersion} release notes"`,
+          `     gh pr create --base main --title "docs(changelog): add ${result.recommendedVersion} release notes" --body "Adds bilingual release notes for ${result.recommendedVersion}."`,
+        ];
+
   if (result.mode === "desktop") {
     lines.push(
       "",
       "Next commands (Full Desktop Shell):",
-      `  1. Add "${result.recommendedVersion}" to docs/changelog/releases.json and merge to main`,
-      `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
+      ...changelogStepLines,
       `  2. git checkout main && git pull --ff-only origin main`,
       `     git tag desktop-v${result.recommendedVersion} && git push origin desktop-v${result.recommendedVersion}`,
       `  3. After Draft Release passes 3-OS smoke & upgrade verification:`,
@@ -775,8 +849,7 @@ export function formatReleasePlan(result) {
     lines.push(
       "",
       "Next commands (2+1 Incremental App Bundle):",
-      `  1. Add "${result.recommendedVersion}" to docs/changelog/releases.json and merge to main`,
-      `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
+      ...changelogStepLines,
       `  2. Standard publish:`,
       `     git checkout main && git pull --ff-only origin main`,
       `     git tag app-v${result.recommendedVersion} && git push origin app-v${result.recommendedVersion}`,

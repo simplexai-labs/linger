@@ -74,3 +74,39 @@ export declare function renderReleaseNotes(
     readonly fallbackSha?: string | null;
   },
 ): string;
+
+export interface LocalmodelsBump {
+  readonly from: string | null;
+  readonly to: string;
+}
+
+export type ChangelogGitExec = (
+  args: readonly string[],
+  opts?: { readonly cwd?: string; readonly allowFailure?: boolean },
+) => string;
+
+export declare function sanitizeCommitSubject(subject: string): string | null;
+export declare function scaffoldChangelogEntry(options: {
+  readonly version: string;
+  readonly publishedAt?: string;
+  readonly commits?: readonly string[];
+  readonly localmodelsBump?: LocalmodelsBump | null;
+}): ChangelogReleaseEntry;
+export declare function prependChangelogEntry(
+  data: ChangelogSourceFile,
+  entry: ChangelogReleaseEntry,
+): ChangelogSourceFile;
+export declare function scaffoldChangelogFromGit(options: {
+  readonly version: string;
+  readonly since?: string;
+  readonly ref?: string;
+  readonly date?: string;
+  readonly cwd?: string;
+  readonly gitExec?: ChangelogGitExec;
+}): {
+  readonly entry: ChangelogReleaseEntry;
+  readonly sinceTag: string | null;
+  readonly ref: string;
+  readonly commitCount: number;
+  readonly localmodelsBump: LocalmodelsBump | null;
+};
