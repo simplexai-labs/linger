@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,23 +97,32 @@ func localModelsKitUpdateView(record agentruntimestate.LocalModelsKitRecord, vie
 }
 
 func sanitizeLocalModelsKitStatusForViewer(status *httpapi.LocalModelsKitUpdateStatus, viewerIsOwner bool) {
-	if status == nil || status.ErrorMessage == nil {
+	if status == nil {
 		return
+	}
+	status.ErrorMessage = scrubKitMessageForViewer(status.ErrorMessage, viewerIsOwner, 512)
+	status.AutoUpdateLastError = scrubKitMessageForViewer(status.AutoUpdateLastError, viewerIsOwner, 500)
+	if status.ReleaseNotesUrl != nil && !validPublicReleaseNotesURL(*status.ReleaseNotesUrl) {
+		status.ReleaseNotesUrl = nil
+	}
+}
+
+func scrubKitMessageForViewer(value *string, viewerIsOwner bool, maxRunes int) *string {
+	if value == nil {
+		return nil
 	}
 	if !viewerIsOwner {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	scrubbed := safeComputerMessage(*status.ErrorMessage)
+	scrubbed := safeComputerMessage(*value)
 	if scrubbed == "" {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	if utf8.RuneCountInString(scrubbed) > 512 {
+	if utf8.RuneCountInString(scrubbed) > maxRunes {
 		runes := []rune(scrubbed)
-		scrubbed = string(runes[:512])
+		scrubbed = string(runes[:maxRunes])
 	}
-	status.ErrorMessage = &scrubbed
+	return &scrubbed
 }
 
 // actOnLocalComputerModelsKitUpdate forwards an owner-triggered decoupled
@@ -159,14 +170,15 @@ func (a *App) actOnLocalComputerModelsKitUpdate(c *gin.Context) {
 		channel = string(*request.Channel)
 	}
 	command := roomagent.LocalModelsKitActionCommand{
-		TenantID:     tenantID,
-		OwnerActorID: viewerID,
-		ComputerID:   computerID,
-		RequestID:    ids.New("local_models_kit_action"),
-		Action:       string(request.Action),
-		ForceRetry:   request.ForceRetry,
-		Channel:      channel,
-		ExpiresAt:    time.Now().UTC().Add(localModelActionLifetime),
+		TenantID:          tenantID,
+		OwnerActorID:      viewerID,
+		ComputerID:        computerID,
+		RequestID:         ids.New("local_models_kit_action"),
+		Action:            string(request.Action),
+		ForceRetry:        request.ForceRetry,
+		Channel:           channel,
+		AutoUpdateEnabled: request.AutoUpdateEnabled,
+		ExpiresAt:         time.Now().UTC().Add(localModelActionLifetime),
 	}
 	result, err := management.ActOnLocalModelsKit(c.Request.Context(), command)
 	switch {
@@ -247,6 +259,13 @@ func validLocalModelsKitActionRequest(request httpapi.LocalModelsKitUpdateAction
 			return false
 		}
 	}
+	isSetAutoUpdate := request.Action == httpapi.LocalModelsKitUpdateActionSetAutoUpdate
+	if isSetAutoUpdate && request.AutoUpdateEnabled == nil {
+		return false
+	}
+	if !isSetAutoUpdate && request.AutoUpdateEnabled != nil {
+		return false
+	}
 	return true
 }
 
@@ -265,7 +284,11 @@ func validLocalModelsKitStatus(status teamhubinternal.LocalModelsKitUpdateStatus
 		!validOptionalBoundedString(status.ErrorCode, 128) ||
 		!validOptionalBoundedString(status.ErrorMessage, 1000) ||
 		!validOptionalBoundedString(status.RolledBackFrom, 64) ||
-		!validOptionalBoundedString(status.RolledBackTo, 64) {
+		!validOptionalBoundedString(status.RolledBackTo, 64) ||
+		!validOptionalBoundedString(status.PreviousVersion, 64) ||
+		!validOptionalPublicReleaseNotesURL(status.ReleaseNotesUrl) ||
+		!validOptionalBoundedString(status.AutoUpdateSkipReason, 64) ||
+		!validOptionalBoundedString(status.AutoUpdateLastError, 500) {
 		return false
 	}
 	if !validOptionalNonNegativeInt64(status.DownloadBytes) ||
@@ -300,6 +323,84 @@ func validOptionalBoundedString(value *string, maxRunes int) bool {
 		return true
 	}
 	return validBoundedString(*value, maxRunes)
+}
+
+var (
+	releaseNotesDisallowedIPv4Prefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("224.0.0.0/4"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+	releaseNotesIPv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
+	releaseNotesIPv6DocPrefix     = netip.MustParsePrefix("2001:db8::/32")
+	releaseNotesInternalSuffixes  = []string{
+		".localhost",
+		".local",
+		".lan",
+		".internal",
+		".intranet",
+		".corp",
+		".home.arpa",
+		".localdomain",
+		".localnet",
+		".private",
+	}
+)
+
+func validOptionalPublicReleaseNotesURL(value *string) bool {
+	if value == nil {
+		return true
+	}
+	return validPublicReleaseNotesURL(*value)
+}
+
+func validPublicReleaseNotesURL(raw string) bool {
+	if !validBoundedString(raw, 512) || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimRight(parsed.Hostname(), "."))
+	if host == "" || host == "localhost" {
+		return false
+	}
+	for _, suffix := range releaseNotesInternalSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.IsValid() || addr.Zone() != "" {
+			return false
+		}
+		addr = addr.Unmap()
+		if addr.Is4() {
+			for _, prefix := range releaseNotesDisallowedIPv4Prefixes {
+				if prefix.Contains(addr) {
+					return false
+				}
+			}
+			return true
+		}
+		return releaseNotesIPv6GlobalUnicast.Contains(addr) && !releaseNotesIPv6DocPrefix.Contains(addr)
+	}
+	return strings.Contains(host, ".")
 }
 
 func validBoundedString(value string, maxRunes int) bool {

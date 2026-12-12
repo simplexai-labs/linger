@@ -4,6 +4,7 @@ import {
   ArrowUp02Icon,
   Cancel01Icon,
   RefreshIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import {
@@ -18,6 +19,10 @@ import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  settingsCardClassName,
+  SettingsSection,
+} from "@/features/settings/settings-ui";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -169,9 +174,129 @@ function selectReleaseNotes(
   return [];
 }
 
+const RELEASE_NOTES_INTERNAL_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".lan",
+  ".internal",
+  ".intranet",
+  ".corp",
+  ".home.arpa",
+  ".localdomain",
+  ".localnet",
+  ".private",
+] as const;
+
+function isNonPublicIpv4Host(host: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function isPublicIpv6Host(bracketedHost: string): boolean {
+  const inner = bracketedHost.slice(1, -1).toLowerCase();
+  if (!inner || inner.includes("%")) return false;
+  // Only global unicast 2000::/3 (first hextet 2000–3fff) excluding 2001:db8::/32.
+  const firstHextet = inner.split(":")[0];
+  if (!firstHextet || !/^[0-9a-f]{1,4}$/.test(firstHextet)) return false;
+  const firstVal = Number.parseInt(firstHextet, 16);
+  if (firstVal < 0x2000 || firstVal > 0x3fff) return false;
+  if (inner.startsWith("2001:db8:") || inner.startsWith("2001:0db8:")) {
+    return false;
+  }
+  return true;
+}
+
+function safeHttpsUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 512 ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return undefined;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if (!host || host === "localhost") return undefined;
+    if (
+      RELEASE_NOTES_INTERNAL_HOST_SUFFIXES.some((suffix) =>
+        host.endsWith(suffix),
+      )
+    ) {
+      return undefined;
+    }
+    if (host.startsWith("[") && host.endsWith("]")) {
+      if (!isPublicIpv6Host(host)) return undefined;
+    } else if (/^\d+(?:\.\d+){3}$/.test(host)) {
+      if (isNonPublicIpv4Host(host)) return undefined;
+    } else if (!host.includes(".")) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function formatVersionNumber(raw: string): string {
+  return raw.trim().replace(/^v/i, "");
+}
+
+function failedRetryRequiresForceApply(
+  status: LocalModelsKitUpdateStatus,
+): boolean {
+  return (
+    status.error_code === "smoke_test_failed" ||
+    status.error_code === "unpack_verify_failed" ||
+    status.auto_update_skip_reason === "failure_suppressed"
+  );
+}
+
+function isAutoUpdatedNotice(status: LocalModelsKitUpdateStatus): boolean {
+  return (
+    status.auto_updated === true &&
+    (status.state === "up_to_date" || status.state === "idle")
+  );
+}
+
 function bannerSummaryCopy(notes: readonly string[], t: Translate): string {
   const firstNote = notes[0]?.replace(/^[\s•*-]+/u, "").trim();
   return firstNote || t(m.kitUpdateAvailableSummaryFallback);
+}
+
+function autoUpdatedSummaryCopy(
+  notes: readonly string[],
+  t: Translate,
+): string {
+  const firstNote = notes[0]?.replace(/^[\s•*-]+/u, "").trim();
+  return firstNote || t(m.kitUpdateAutoUpdatedBodyFallback);
 }
 
 function kitStateSummary(
@@ -232,7 +357,11 @@ function useLocalModelsKitAction(tenantId: string, computerId: string) {
       return undefined;
     },
     onSuccess: (response) => {
-      if (response.action === "dismiss" && response.status) {
+      if (
+        (response.action === "dismiss" ||
+          response.action === "set_auto_update") &&
+        response.status
+      ) {
         queryClient.setQueryData<LocalModelsKitUpdateView>(
           localModelsKitUpdateQueryKey(tenantId, computerId),
           (previous) =>
@@ -437,6 +566,34 @@ function KitUpdateBannerBody({
           </p>
         </>
       );
+    case "up_to_date":
+    case "idle":
+      if (!isAutoUpdatedNotice(status)) return null;
+      return (
+        <>
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
+              {status.current_version
+                ? t(m.kitUpdateAutoUpdatedTitle, {
+                    version: formatVersionNumber(status.current_version),
+                  })
+                : t(m.kitUpdateAutoUpdatedTitleGeneric)}
+            </p>
+            {status.previous_version &&
+            formatVersionNumber(status.previous_version) !==
+              formatVersionNumber(status.current_version ?? "") ? (
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {t(m.kitUpdateAutoUpdatedFrom, {
+                  previousVersion: formatVersionNumber(status.previous_version),
+                })}
+              </span>
+            ) : null}
+          </div>
+          <p className="truncate text-xs text-muted-foreground">
+            {autoUpdatedSummaryCopy(notes, t)}
+          </p>
+        </>
+      );
     default:
       return null;
   }
@@ -461,6 +618,7 @@ export function LocalModelsKitUpdateBanner({
 
   const view = query.data;
   const status = view?.status;
+  const showAutoUpdatedBanner = status ? isAutoUpdatedNotice(status) : false;
   if (
     offline ||
     !view ||
@@ -468,7 +626,7 @@ export function LocalModelsKitUpdateBanner({
     !view.online ||
     !view.supported ||
     !status ||
-    !BANNER_STATES.has(status.state)
+    (!BANNER_STATES.has(status.state) && !showAutoUpdatedBanner)
   ) {
     return null;
   }
@@ -484,6 +642,7 @@ export function LocalModelsKitUpdateBanner({
   const isWarning = status.state === "incompatible" || isAutoRollback;
   const isFailure = status.state === "failed";
   const isTransferring = TRANSFER_STATES.has(status.state);
+  const releaseNotesUrl = safeHttpsUrl(status.release_notes_url);
 
   const notes = selectReleaseNotes(status.release_notes, translation.language);
 
@@ -500,7 +659,9 @@ export function LocalModelsKitUpdateBanner({
             ? "bg-[var(--app-status-warning-surface)] ring-[var(--app-status-warning-border)]"
             : "bg-muted/50 ring-border/80",
       )}
-      data-kit-update-banner={status.state}
+      data-kit-update-banner={
+        showAutoUpdatedBanner ? "auto_updated" : status.state
+      }
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -512,7 +673,9 @@ export function LocalModelsKitUpdateBanner({
                 ? "text-destructive"
                 : isWarning
                   ? "text-app-warning"
-                  : "text-foreground/70",
+                  : showAutoUpdatedBanner
+                    ? "text-app-success"
+                    : "text-foreground/70",
             )}
           >
             {isTransferring ? (
@@ -524,7 +687,9 @@ export function LocalModelsKitUpdateBanner({
                     ? AlertCircleIcon
                     : isWarning
                       ? Alert02Icon
-                      : ArrowUp02Icon
+                      : showAutoUpdatedBanner
+                        ? Tick02Icon
+                        : ArrowUp02Icon
                 }
                 size={20}
               />
@@ -541,7 +706,19 @@ export function LocalModelsKitUpdateBanner({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:justify-start">
+          {releaseNotesUrl &&
+          (status.state === "available" || showAutoUpdatedBanner) ? (
+            <a
+              className="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              href={releaseNotesUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t(m.kitUpdateActionReleaseNotes)}
+            </a>
+          ) : null}
+
           {status.state === "available" ? (
             <Button
               disabled={action.isPending}
@@ -553,6 +730,20 @@ export function LocalModelsKitUpdateBanner({
               {pendingAction === "apply"
                 ? t(m.kitUpdateActionUpdating)
                 : t(m.kitUpdateActionUpdate)}
+            </Button>
+          ) : null}
+
+          {showAutoUpdatedBanner && status.rollback_available ? (
+            <Button
+              disabled={action.isPending}
+              loading={pendingAction === "rollback"}
+              onClick={() => action.mutate({ action: "rollback" })}
+              size="compact"
+              tone="subtle"
+            >
+              {pendingAction === "rollback"
+                ? t(m.kitUpdateActionRollingBack)
+                : t(m.kitUpdateActionRollback)}
             </Button>
           ) : null}
 
@@ -573,8 +764,18 @@ export function LocalModelsKitUpdateBanner({
           {status.state === "failed" ? (
             <Button
               disabled={action.isPending}
-              loading={pendingAction === "check"}
-              onClick={() => action.mutate({ action: "check" })}
+              loading={
+                failedRetryRequiresForceApply(status)
+                  ? pendingAction === "apply"
+                  : pendingAction === "check"
+              }
+              onClick={() =>
+                action.mutate(
+                  failedRetryRequiresForceApply(status)
+                    ? { action: "apply", force_retry: true }
+                    : { action: "check" },
+                )
+              }
               size="compact"
               tone="subtle"
             >
@@ -585,7 +786,8 @@ export function LocalModelsKitUpdateBanner({
           {status.state === "available" ||
           status.state === "incompatible" ||
           status.state === "rolled_back" ||
-          status.state === "failed" ? (
+          status.state === "failed" ||
+          showAutoUpdatedBanner ? (
             <button
               aria-label={t(m.kitUpdateActionDismiss)}
               className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
@@ -608,6 +810,206 @@ export function LocalModelsKitUpdateBanner({
         </div>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Restrained Settings › Models card giving the owner direct control over silent
+ * signed localmodels runtime updates with transparent zero-upload privacy copy.
+ * Gracefully hides on older Daemons that do not report `auto_update_enabled`.
+ */
+export function LocalModelsKitAutoUpdateSection({
+  computerId,
+  offline,
+  tenantId,
+}: {
+  computerId: string;
+  offline: boolean;
+  tenantId: string;
+}) {
+  const t = useTranslation().t;
+  const { client } = useTeamHubRuntime();
+  const query = useQuery(
+    localModelsKitUpdateQueryOptions(client, tenantId, computerId),
+  );
+  const action = useLocalModelsKitAction(tenantId, computerId);
+
+  const view = query.data;
+  const status = view?.status;
+  if (
+    offline ||
+    !view ||
+    !view.viewer_is_owner ||
+    !view.online ||
+    !view.supported ||
+    !status ||
+    status.state === "disabled" ||
+    status.auto_update_enabled === undefined
+  ) {
+    return null;
+  }
+
+  const autoUpdateEnabled = status.auto_update_enabled;
+  const envForced = status.auto_update_env_forced === true;
+  const isBusy = BUSY_STATES.has(status.state);
+  const pendingAction = action.isPending ? action.variables?.action : undefined;
+  const errorCode = action.isError
+    ? action.error instanceof TeamHubError
+      ? action.error.code
+      : undefined
+    : undefined;
+  const releaseNotesUrl = safeHttpsUrl(status.release_notes_url);
+  const showSkipNotice =
+    autoUpdateEnabled &&
+    (status.auto_update_skip_reason === "retry_backoff" ||
+      status.auto_update_skip_reason === "failure_suppressed");
+  const showFooter =
+    !autoUpdateEnabled ||
+    status.rollback_available === true ||
+    Boolean(releaseNotesUrl && status.auto_updated);
+
+  return (
+    <SettingsSection title={t(m.kitAutoUpdateSectionTitle)}>
+      <div
+        className={cn(settingsCardClassName, "overflow-hidden")}
+        data-kit-auto-update-card=""
+      >
+        <label
+          className={cn(
+            "flex min-h-14 w-full items-center gap-4 px-4 py-3.5 transition-colors duration-150 motion-reduce:transition-none",
+            envForced || isBusy || action.isPending
+              ? "cursor-default"
+              : "cursor-pointer hover:bg-muted/35",
+          )}
+        >
+          <span className="min-w-0 flex-1 text-left">
+            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-sm font-medium text-foreground">
+                {t(m.kitAutoUpdateTitle)}
+              </span>
+              {status.current_version ? (
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {t(m.kitAutoUpdateVersion, {
+                    version: formatVersionNumber(status.current_version),
+                  })}
+                </span>
+              ) : null}
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+              {t(m.kitAutoUpdatePrivacyNote)}
+            </span>
+            {envForced ? (
+              <span className="mt-1 block text-xs text-muted-foreground/80">
+                {t(m.kitAutoUpdateEnvForcedNote)}
+              </span>
+            ) : null}
+            {showSkipNotice ? (
+              <span className="mt-1 block text-xs text-app-warning">
+                {status.auto_update_skip_reason === "retry_backoff"
+                  ? t(m.kitAutoUpdateSkipBackoff)
+                  : t(m.kitAutoUpdateSkipSuppressed)}
+              </span>
+            ) : null}
+          </span>
+          <input
+            aria-label={t(m.kitAutoUpdateTitle)}
+            checked={autoUpdateEnabled}
+            className="agent-connector-switch shrink-0"
+            disabled={action.isPending || isBusy || envForced}
+            onChange={(event) =>
+              action.mutate({
+                action: "set_auto_update",
+                auto_update_enabled: event.target.checked,
+              })
+            }
+            role="switch"
+            type="checkbox"
+          />
+        </label>
+
+        {showFooter ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-4 py-2.5">
+            <p className="min-w-0 text-xs text-muted-foreground">
+              {status.rollback_available
+                ? status.previous_version
+                  ? t(m.kitAutoUpdateRollbackHint, {
+                      version: formatVersionNumber(status.previous_version),
+                    })
+                  : t(m.kitAutoUpdateRollbackHintGeneric)
+                : !autoUpdateEnabled
+                  ? t(m.kitAutoUpdateManualHint)
+                  : t(m.kitUpdateAutoUpdatedBodyFallback)}
+            </p>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {releaseNotesUrl && status.auto_updated ? (
+                <a
+                  className="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  href={releaseNotesUrl}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {t(m.kitUpdateActionReleaseNotes)}
+                </a>
+              ) : null}
+              {!autoUpdateEnabled && status.state !== "available" ? (
+                <Button
+                  disabled={action.isPending || isBusy}
+                  loading={
+                    pendingAction === "check" || status.state === "checking"
+                  }
+                  onClick={() => action.mutate({ action: "check" })}
+                  size="compact"
+                  tone="subtle"
+                >
+                  {pendingAction === "check" || status.state === "checking" ? (
+                    t(m.kitUpdateActionChecking)
+                  ) : (
+                    <>
+                      <Icon icon={RefreshIcon} size={14} />
+                      {t(m.kitUpdateActionCheck)}
+                    </>
+                  )}
+                </Button>
+              ) : null}
+              {!autoUpdateEnabled && status.state === "available" ? (
+                <Button
+                  disabled={action.isPending || isBusy}
+                  loading={pendingAction === "apply"}
+                  onClick={() => action.mutate({ action: "apply" })}
+                  size="compact"
+                  tone="primary"
+                >
+                  {pendingAction === "apply"
+                    ? t(m.kitUpdateActionUpdating)
+                    : t(m.kitUpdateActionUpdate)}
+                </Button>
+              ) : null}
+              {status.rollback_available ? (
+                <Button
+                  disabled={action.isPending || isBusy}
+                  loading={pendingAction === "rollback"}
+                  onClick={() => action.mutate({ action: "rollback" })}
+                  size="compact"
+                  tone="subtle"
+                >
+                  {pendingAction === "rollback"
+                    ? t(m.kitUpdateActionRollingBack)
+                    : t(m.kitUpdateActionRollback)}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {action.isError ? (
+          <div className="border-t border-border/60 px-4 py-2.5">
+            <FormFeedback tone="danger">
+              {kitActionErrorCopy(errorCode, t)}
+            </FormFeedback>
+          </div>
+        ) : null}
+      </div>
+    </SettingsSection>
   );
 }
 
