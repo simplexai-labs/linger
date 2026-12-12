@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { restoreTheme } from "@/app/theme";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
   LANGUAGE_STORAGE_KEY,
@@ -79,6 +80,45 @@ describe("Language settings in General preferences", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: chinese.general }),
     ).toBeVisible();
+  });
+});
+
+describe("Theme settings in General preferences", () => {
+  it("applies Black immediately, restores it on startup and switches back to Light", async () => {
+    localStorage.setItem("linger.theme", "invalid");
+    restoreTheme();
+    renderGeneralSettings();
+    const group = within(
+      await screen.findByRole("radiogroup", { name: "Theme" }),
+    );
+    const light = group.getByRole("radio", { name: "Light" });
+    const black = group.getByRole("radio", { name: "Black" });
+    expect(light).toBeChecked();
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    fireEvent.click(black);
+    expect(black).toBeChecked();
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("linger.theme")).toBe("dark");
+
+    delete document.documentElement.dataset.theme;
+    restoreTheme();
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    fireEvent.click(light);
+    expect(light).toBeChecked();
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("linger.theme")).toBe("light");
+  });
+
+  it("keeps the switch usable when storage is blocked", async () => {
+    renderGeneralSettings();
+    const black = await screen.findByRole("radio", { name: "Black" });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage unavailable");
+    });
+    fireEvent.click(black);
+    expect(black).toBeChecked();
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });
 
