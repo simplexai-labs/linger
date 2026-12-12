@@ -192,3 +192,83 @@ describe("ModelRow download progress", () => {
     ).toHaveAttribute("aria-valuenow", "10");
   });
 });
+
+describe("ModelRow collapsed speed readout", () => {
+  it("prioritizes measured speed when loaded, falls back to estimated speed, and updates cleanly across variant/model changes", () => {
+    const firstVariant = makeModel({
+      estimated_tokens_per_second: 95.6,
+      id: "inkling:iq3_s",
+      name: "Inkling 2 Mini",
+      state: "absent",
+      tokens_per_second: 42.3,
+    });
+    const { container, rerender } = render(renderRow(firstVariant));
+    expect(container.querySelector("[data-status-line]")).toHaveTextContent(
+      "~96 tok/s",
+    );
+    expect(container.querySelector("[data-row-speed]")).toHaveClass(
+      "whitespace-nowrap",
+    );
+
+    // Switching to another variant with a different estimated speed updates cleanly.
+    rerender(
+      renderRow(
+        makeModel({
+          estimated_tokens_per_second: 51.2,
+          id: "inkling:q4_k_m",
+          name: "Inkling 2 Mini",
+          state: "absent",
+        }),
+      ),
+    );
+    expect(container.querySelector("[data-status-line]")).toHaveTextContent(
+      "~51 tok/s",
+    );
+
+    // Switching to a variant without speed removes the status line cleanly.
+    rerender(
+      renderRow(
+        makeModel({
+          id: "inkling:q8_0",
+          name: "Inkling 2 Mini",
+          state: "absent",
+        }),
+      ),
+    );
+    expect(container.querySelector("[data-status-line]")).toBeNull();
+    expect(container.querySelector("[data-row-speed]")).toBeNull();
+
+    // When loaded, measured tokens_per_second takes priority over estimated_tokens_per_second.
+    rerender(
+      renderRow(
+        makeModel({
+          estimated_tokens_per_second: 51.2,
+          id: "inkling:q4_k_m",
+          name: "Inkling 2 Mini",
+          state: "loaded",
+          tokens_per_second: 34.4,
+        }),
+      ),
+    );
+    expect(container.querySelector("[data-status-line]")).toHaveTextContent(
+      "Running · 34 tok/s",
+    );
+
+    // Sub-0.5 values that round to 0, zero, negative, and non-finite speeds render nothing.
+    rerender(
+      renderRow(
+        makeModel({
+          estimated_tokens_per_second: 0.4,
+          id: "inkling:tiny",
+          name: "Inkling 2 Mini",
+          state: "loaded",
+          tokens_per_second: Number.NaN,
+        }),
+      ),
+    );
+    expect(container.querySelector("[data-status-line]")).toHaveTextContent(
+      "Running",
+    );
+    expect(container.querySelector("[data-row-speed]")).toBeNull();
+  });
+});
