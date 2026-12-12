@@ -536,6 +536,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `AutoHeight` timing as Voice Mode, preserving the expanded height, transcript
   scroll and Ask draft through collapse. A floated window has no handles: the
   desktop app resizes it.
+- The right panel reserves at least 440px for chat after navigation. Below
+  712px of Room space, it uses a single-panel view; Hide sidebar returns to
+  chat without changing navigation preferences. Drag, keyboard resize and
+  reset share the same integer-pixel bound. Resizing and reopening in a narrow
+  window preserve the saved preference; only the rendered width is constrained.
 - The compact primary rail reveals labels on hover and keyboard focus without
   moving link hit areas or neighbouring links. A stationary pointer at an edge
   must not trigger repeated hover enter/leave; sidebar expansion and Chat list

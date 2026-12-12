@@ -1620,6 +1620,82 @@ describe("TaskSidebar", () => {
     expect(onRestoreClosed).toHaveBeenCalled();
   });
 
+  it("bounds resize interactions by the observed container and recovers the saved preference", () => {
+    let deliver: (width: number) => void = () => {
+      throw new Error("Layout was not observed");
+    };
+    const disconnect = vi.fn();
+    defineGlobalProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      value: class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          if (!target.matches(".app-room-layout")) return;
+          deliver = (width) =>
+            this.callback(
+              [{ target, contentRect: { width } } as ResizeObserverEntry],
+              this,
+            );
+        }
+        unobserve() {}
+        disconnect = disconnect;
+      },
+    });
+    defineGlobalProperty(window, "innerWidth", {
+      configurable: true,
+      value: 768,
+    });
+    localStorage.setItem("linger.panel-sidebar.width:v2:account-1", "500");
+    const { unmount } = renderSidebar({
+      activeTabId: panelTabKey("thread", { anchorMessageId: "msg-a" }),
+      tabs: [threadTab("msg-a", "Alpha task", 1)],
+    });
+    const sidebar = screen.getByRole("complementary", {
+      name: "Panel sidebar",
+    });
+    const handle = screen.getByRole("separator", {
+      hidden: true,
+      name: "Resize sidebar",
+    });
+    const expectWidth = (width: number, max: number) => {
+      expect(handle).toHaveAttribute("aria-valuemax", String(max));
+      expect(handle).toHaveAttribute("aria-valuenow", String(width));
+      expect(sidebar.style.getPropertyValue("--panel-sidebar-width")).toBe(
+        `${width}px`,
+      );
+    };
+    act(() => deliver(958));
+    expectWidth(500, 518);
+    act(() => deliver(778));
+    expectWidth(338, 338);
+    expect(readPanelSidebarWidth("account-1")).toBe(500);
+    act(() => deliver(958));
+    expectWidth(500, 518);
+    act(() => deliver(778));
+    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
+    expectWidth(338, 338);
+    fireEvent.doubleClick(handle);
+    expectWidth(338, 338);
+    fireEvent.pointerDown(handle, { clientX: 1000, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 0, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 0, pointerId: 1 });
+    expectWidth(338, 338);
+    expect(readPanelSidebarWidth("account-1")).toBe(338);
+    act(() => deliver(958));
+    fireEvent.doubleClick(handle);
+    expectWidth(430, 518);
+    fireEvent.pointerDown(handle, { clientX: 1000, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientX: 0, pointerId: 2 });
+    fireEvent.pointerUp(window, { clientX: 0, pointerId: 2 });
+    expectWidth(518, 518);
+    act(() => deliver(957.6));
+    expectWidth(517, 517);
+    act(() => deliver(958));
+    expectWidth(518, 518);
+    unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it("lets the user drag the left edge to resize the sidebar width", () => {
     renderSidebar({
       activeTabId: panelTabKey("thread", { anchorMessageId: "msg-a" }),
@@ -1643,7 +1719,7 @@ describe("TaskSidebar", () => {
     expect(handle).toHaveAttribute("aria-valuemin", "272");
     expect(handle).toHaveAttribute(
       "aria-valuemax",
-      String(Math.max(540, Math.round(window.innerWidth * 0.6))),
+      String(window.innerWidth - 440),
     );
     fireEvent.pointerMove(window, { clientX: 940, pointerId: 1 });
     fireEvent.pointerUp(window, { clientX: 940, pointerId: 1 });
@@ -1667,7 +1743,7 @@ describe("TaskSidebar", () => {
     const draggedWidth = Number.parseFloat(
       sidebar.style.getPropertyValue("--panel-sidebar-width"),
     );
-    expect(draggedWidth).toBeGreaterThanOrEqual(window.innerWidth / 2);
+    expect(draggedWidth).toBe(window.innerWidth - 440);
     expect(readPanelSidebarWidth("account-1")).toBe(draggedWidth);
 
     fireEvent.doubleClick(handle);
@@ -1947,7 +2023,9 @@ function wrapSidebar(
   return (
     <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter>
+          <div className="app-room-layout">{ui}</div>
+        </MemoryRouter>
       </TeamHubRuntimeProvider>
     </QueryClientProvider>
   );

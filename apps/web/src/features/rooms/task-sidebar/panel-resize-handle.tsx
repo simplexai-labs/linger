@@ -5,7 +5,6 @@ import { useT } from "@/i18n/use-translation";
 import {
   clampPanelSidebarWidth,
   PANEL_SIDEBAR_DEFAULT_WIDTH,
-  panelSidebarMaxWidth,
   PANEL_SIDEBAR_MIN_WIDTH,
   writePanelSidebarWidth,
 } from "./panel-width";
@@ -13,11 +12,13 @@ import { sidePanelMessages as m } from "./side-panel.messages";
 
 export function PanelResizeHandle({
   accountId,
+  maxWidth,
   onDraggingChange,
   onWidthChange,
   width,
 }: {
   accountId: string;
+  maxWidth: number;
   onDraggingChange?: (dragging: boolean) => void;
   onWidthChange: (width: number) => void;
   width: number;
@@ -50,6 +51,7 @@ export function PanelResizeHandle({
       // Handle sits on the left edge; dragging left widens the sidebar.
       const next = clampPanelSidebarWidth(
         drag.originWidth + (drag.originX - event.clientX),
+        maxWidth,
       );
       widthRef.current = next;
       onWidthChangeRef.current(next);
@@ -60,7 +62,7 @@ export function PanelResizeHandle({
       dragRef.current = null;
       setDragging(false);
       onDraggingChangeRef.current?.(false);
-      writePanelSidebarWidth(widthRef.current, accountId);
+      writePanelSidebarWidth(widthRef.current, accountId, maxWidth);
     }
 
     window.addEventListener("pointermove", handlePointerMove);
@@ -77,14 +79,14 @@ export function PanelResizeHandle({
       window.removeEventListener("lostpointercapture", finishResize);
       window.removeEventListener("blur", finishResize);
     };
-  }, [accountId, dragging]);
+  }, [accountId, dragging, maxWidth]);
 
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pointer dragging for the resize separator; keyboard input is handled by onKeyDown
     <div
       aria-label={t(m.resizeSidebar)}
       aria-orientation="vertical"
-      aria-valuemax={panelSidebarMaxWidth()}
+      aria-valuemax={maxWidth}
       aria-valuemin={PANEL_SIDEBAR_MIN_WIDTH}
       aria-valuenow={width}
       className="group absolute inset-y-0 left-0 z-20 w-3 -translate-x-1/2 cursor-col-resize touch-none"
@@ -93,6 +95,7 @@ export function PanelResizeHandle({
         const next = writePanelSidebarWidth(
           PANEL_SIDEBAR_DEFAULT_WIDTH,
           accountId,
+          maxWidth,
         );
         widthRef.current = next;
         onWidthChange(next);
@@ -103,6 +106,7 @@ export function PanelResizeHandle({
           const next = writePanelSidebarWidth(
             width + (event.shiftKey ? 32 : 8),
             accountId,
+            maxWidth,
           );
           widthRef.current = next;
           onWidthChange(next);
@@ -111,6 +115,7 @@ export function PanelResizeHandle({
           const next = writePanelSidebarWidth(
             width - (event.shiftKey ? 32 : 8),
             accountId,
+            maxWidth,
           );
           widthRef.current = next;
           onWidthChange(next);

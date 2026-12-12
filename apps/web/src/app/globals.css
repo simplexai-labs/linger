@@ -2474,8 +2474,12 @@ a[href][aria-disabled="true"],
    duration and curve, so the panel leaves the way it arrived. The percentages in the clamp
    resolve against the same containing block in both properties, so the parked
    offset always matches the width the panel actually renders at. */
+.app-room-layout {
+  container: room-layout / inline-size;
+}
+
 .panel-sidebar {
-  --panel-sidebar-clamp: min(100%, max(50vw, calc(100% - min(22.5rem, 45%))));
+  --panel-sidebar-clamp: max(272px, calc(100% - 440px));
   width: var(--panel-sidebar-width);
   max-width: var(--panel-sidebar-clamp);
   transition:
@@ -4709,6 +4713,29 @@ button.question-choice:focus-visible {
 /* The open Reaction picker replaces its trigger's hint. */
 [data-reaction-picker-open] .message-action-tooltip {
   display: none;
+}
+
+/* Match the 440px chat + 272px panel minimum, using the space left after
+   navigation rather than the viewport. Hide sidebar returns to the chat. */
+@container room-layout (width < 712px) {
+  .app-room-surface:has(~ .panel-sidebar[data-open="true"]) {
+    display: none;
+  }
+
+  .panel-sidebar {
+    --panel-sidebar-clamp: 100%;
+    width: 100%;
+    max-width: none;
+  }
+
+  .panel-sidebar[data-open="false"] {
+    margin-right: -100%;
+  }
+
+  .panel-sidebar [data-panel-resize-handle],
+  .panel-maximize-control {
+    display: none;
+  }
 }
 
 @media (pointer: coarse), (max-width: 47.999rem) {
