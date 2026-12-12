@@ -1,9 +1,11 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type auditedOutboundRequest struct {
@@ -919,5 +922,515 @@ func TestKitManifestReleaseNotesURLValidation(t *testing.T) {
 		if _, _, err := VerifyAndValidateKitManifest(rawBad, sigBad, opts); err == nil {
 			t.Fatalf("expected invalid releaseNotesUrl %q rejected", bad)
 		}
+	}
+}
+
+func TestKitUpdaterAutoUpdatePrefsSerializationConcurrency(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("6", 40), rt, fakeKitPythonConfig{})
+	cand := &verifiedKitCandidate{
+		manifest: KitManifestV2{
+			Version:         kit.version,
+			Channel:         KitChannelStable,
+			ReleaseNotes:    map[string][]string{"en": {"Concurrent prefs serialization"}},
+			ReleaseNotesURL: "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+		},
+		kit: KitManifestTarget{SHA256: kit.sha256},
+	}
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-prefs-race",
+		LingerVersion:      "0.2.4",
+		DaemonVersion:      "0.77.0",
+		PublicKeys:         env.signer.publicKeys(),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	// Repeatedly race SetAutoUpdateEnabled(false) against recordAutoUpdateFailure
+	// and recordAutoUpdateSuccess. Neither the persisted opt-out nor the metadata
+	// update may be clobbered.
+	for i := range 20 {
+		_ = os.Remove(AutoUpdatePrefsFilePath(env.toolsRoot))
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
+				t.Errorf("iter %d SetAutoUpdateEnabled(false): %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			updater.recordAutoUpdateFailure(cand, "download_http_error", "HTTP 503")
+		}()
+		go func() {
+			defer wg.Done()
+			_ = updater.Status()
+		}()
+		wg.Wait()
+
+		prefs, err := ReadAutoUpdatePrefs(env.toolsRoot)
+		if err != nil {
+			t.Fatalf("iter %d ReadAutoUpdatePrefs: %v", i, err)
+		}
+		if prefs.Enabled == nil || *prefs.Enabled {
+			t.Fatalf("iter %d lost opt-out toggle in auto-update.json: %+v", i, prefs)
+		}
+		if len(prefs.Failures) != 1 || prefs.Failures[0].Version != kit.version {
+			t.Fatalf("iter %d lost failure record in auto-update.json: %+v", i, prefs)
+		}
+
+		// Also race SetAutoUpdateEnabled(false) against recordAutoUpdateSuccess.
+		_ = os.Remove(AutoUpdatePrefsFilePath(env.toolsRoot))
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
+				t.Errorf("iter %d SetAutoUpdateEnabled(false) vs success: %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			updater.recordAutoUpdateSuccess(cand, "0.2.0", "2026-12-12T09:00:00Z")
+		}()
+		wg.Wait()
+
+		prefsAfterSuccess, err := ReadAutoUpdatePrefs(env.toolsRoot)
+		if err != nil {
+			t.Fatalf("iter %d ReadAutoUpdatePrefs after success: %v", i, err)
+		}
+		if prefsAfterSuccess.Enabled == nil || *prefsAfterSuccess.Enabled {
+			t.Fatalf("iter %d lost opt-out toggle vs recordAutoUpdateSuccess: %+v", i, prefsAfterSuccess)
+		}
+		if prefsAfterSuccess.LastAutoUpdate == nil || prefsAfterSuccess.LastAutoUpdate.Version != kit.version {
+			t.Fatalf("iter %d lost LastAutoUpdate vs SetAutoUpdateEnabled: %+v", i, prefsAfterSuccess)
+		}
+	}
+}
+
+func TestKitUpdaterSetAutoUpdateFalseAbortsMidFlightAutoApply(t *testing.T) {
+	t.Run("aborts cleanly while waiting_for_jobs without activating or recording failure", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.2.0")
+		lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
+		defer lib.Close()
+		lib.mu.Lock()
+		lib.jobs["qwen3-8b:Q4_K_M"] = &job{action: Action{Name: ActionDownload, Model: "qwen3-8b:Q4_K_M"}}
+		lib.mu.Unlock()
+
+		target := CurrentKitTarget()
+		rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+		kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("7", 40), rt, fakeKitPythonConfig{})
+		rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 410, kit, nil)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/v4/stable/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+				_, _ = w.Write(rt.archiveBytes)
+			case "/cli/localmodels/" + kit.version + "/" + target + ".tgz":
+				_, _ = w.Write(kit.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Library:            lib,
+			ComputerID:         "comp-abort-wait",
+			LingerVersion:      "0.2.4",
+			DaemonVersion:      "0.77.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+			JobPollInterval:    20 * time.Millisecond,
+			JobWaitTimeout:     5 * time.Second,
+		})
+		defer updater.Close()
+
+		waitingCh := make(chan struct{}, 1)
+		updater.OnStatus(func(st KitUpdateStatus) {
+			if st.State == KitUpdateStateWaitingForJobs {
+				select {
+				case waitingCh <- struct{}{}:
+				default:
+				}
+			}
+		})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			updater.runBackgroundCycle(context.Background())
+		}()
+
+		select {
+		case <-waitingCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for waiting_for_jobs")
+		}
+
+		if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
+			t.Fatalf("SetAutoUpdateEnabled(false): %v", err)
+		}
+
+		// Release active job: activation MUST NOT proceed after user opted out.
+		lib.mu.Lock()
+		delete(lib.jobs, "qwen3-8b:Q4_K_M")
+		lib.mu.Unlock()
+
+		<-done
+
+		if env.handle.Generation() != 1 {
+			t.Fatalf("expected ToolHandle generation to stay 1 after opt-out abort, got %d", env.handle.Generation())
+		}
+		st := updater.Status()
+		if st.State != KitUpdateStateAvailable || st.AutoUpdated || st.AutoUpdateEnabled || st.AutoUpdateSkipReason != KitAutoUpdateSkipDisabled {
+			t.Fatalf("expected clean available(disabled) after opt-out abort, got %+v", st)
+		}
+		prefs, err := ReadAutoUpdatePrefs(env.toolsRoot)
+		if err != nil {
+			t.Fatalf("ReadAutoUpdatePrefs: %v", err)
+		}
+		if len(prefs.Failures) != 0 {
+			t.Fatalf("opt-out abort must not record failure backoff, got %+v", prefs.Failures)
+		}
+	})
+
+	t.Run("aborts cleanly while downloading tarball without activating or failing", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.2.0")
+		target := CurrentKitTarget()
+		rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+		kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("8", 40), rt, fakeKitPythonConfig{})
+		rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 415, kit, nil)
+
+		dlStarted := make(chan struct{}, 1)
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/v4/stable/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+				_, _ = w.Write(rt.archiveBytes)
+			case "/cli/localmodels/" + kit.version + "/" + target + ".tgz":
+				select {
+				case dlStarted <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-abort-dl",
+			LingerVersion:      "0.2.4",
+			DaemonVersion:      "0.77.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			updater.runBackgroundCycle(context.Background())
+		}()
+
+		select {
+		case <-dlStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for kit download start")
+		}
+
+		if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
+			t.Fatalf("SetAutoUpdateEnabled(false): %v", err)
+		}
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("background cycle did not abort after SetAutoUpdateEnabled(false)")
+		}
+
+		if env.handle.Generation() != 1 {
+			t.Fatalf("expected ToolHandle generation 1 after download opt-out abort, got %d", env.handle.Generation())
+		}
+		st := updater.Status()
+		if st.State != KitUpdateStateAvailable || st.AutoUpdated || st.AutoUpdateSkipReason != KitAutoUpdateSkipDisabled {
+			t.Fatalf("expected available(disabled) after download opt-out abort, got %+v", st)
+		}
+		prefs, err := ReadAutoUpdatePrefs(env.toolsRoot)
+		if err != nil {
+			t.Fatalf("ReadAutoUpdatePrefs: %v", err)
+		}
+		if len(prefs.Failures) != 0 {
+			t.Fatalf("download opt-out abort must not record failure backoff, got %+v", prefs.Failures)
+		}
+	})
+}
+
+func TestKitUpdaterManualForceRetryRecoversAndClearsRejected(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	target := CurrentKitTarget()
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	goodKit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("9", 40), rt, fakeKitPythonConfig{})
+	rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 420, goodKit, nil)
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			_, _ = w.Write(rawManifest)
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+			_, _ = w.Write(rt.archiveBytes)
+		case "/cli/localmodels/" + goodKit.version + "/" + target + ".tgz":
+			_, _ = w.Write(goodKit.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// Seed rejected.json as if an earlier smoke test had failed for this exact (version, sha256).
+	if err := RecordRejectedKit(env.toolsRoot, RejectedKitEntry{
+		Version:    goodKit.version,
+		SHA256:     goodKit.sha256,
+		Reason:     "smoke_test_failed: transient environment glitch",
+		RejectedAt: "2026-12-12T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-force-retry",
+		LingerVersion:      "0.2.4",
+		DaemonVersion:      "0.77.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	// Non-forced Check skips rejected build.
+	stSkip, err := updater.Check(context.Background(), KitCheckOptions{})
+	if err != nil || stSkip.State != KitUpdateStateUpToDate {
+		t.Fatalf("expected non-forced Check to skip rejected build, got st=%+v err=%v", stSkip, err)
+	}
+
+	// Manual force_retry Apply recovers cleanly and clears rejected.json.
+	stApplied, err := updater.Apply(context.Background(), KitApplyOptions{ForceRetry: true})
+	if err != nil || stApplied.State != KitUpdateStateUpToDate || stApplied.CurrentVersion != goodKit.version {
+		t.Fatalf("expected force_retry Apply to recover, got st=%+v err=%v", stApplied, err)
+	}
+	if IsKitRejected(env.toolsRoot, goodKit.version, goodKit.sha256) {
+		t.Fatal("expected successful activation to clear rejected.json entry")
+	}
+
+	// Also verify unconditional ClearRejectedKit even when ForceRetry is false on a cached candidate.
+	kitNext := buildRunnableV2ThinKitArchive(t, "0.2.2", strings.Repeat("a", 40), rt, fakeKitPythonConfig{})
+	rawNext, sigNext := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 421, kitNext, nil)
+	ts2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			_, _ = w.Write(rawNext)
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(sigNext))
+		case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+			_, _ = w.Write(rt.archiveBytes)
+		case "/cli/localmodels/" + kitNext.version + "/" + target + ".tgz":
+			_, _ = w.Write(kitNext.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts2.Close()
+
+	updater2 := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-force-retry",
+		LingerVersion:      "0.2.4",
+		DaemonVersion:      "0.77.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts2),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater2.Close()
+
+	if _, err := updater2.Check(context.Background(), KitCheckOptions{}); err != nil {
+		t.Fatalf("Check 0.2.2: %v", err)
+	}
+	// Inject stale rejected entry after candidate was cached.
+	if err := RecordRejectedKit(env.toolsRoot, RejectedKitEntry{
+		Version:    kitNext.version,
+		SHA256:     kitNext.sha256,
+		Reason:     "stale",
+		RejectedAt: "2026-12-12T08:05:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := updater2.Apply(context.Background(), KitApplyOptions{ForceRetry: false}); err != nil || st.CurrentVersion != kitNext.version {
+		t.Fatalf("Apply 0.2.2 failed: st=%+v err=%v", st, err)
+	}
+	if IsKitRejected(env.toolsRoot, kitNext.version, kitNext.sha256) {
+		t.Fatal("expected unconditional ClearRejectedKit even when ForceRetry=false")
+	}
+}
+
+func TestKitUpdaterDismissAndCheckClearStaleAutoUpdateMetadata(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	target := CurrentKitTarget()
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	kit1 := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("b", 40), rt, fakeKitPythonConfig{})
+	kit2 := buildRunnableV2ThinKitArchive(t, "0.2.2", strings.Repeat("c", 40), rt, fakeKitPythonConfig{})
+	manifest1, sig1 := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 430, kit1, func(doc map[string]any) {
+		doc["releaseNotes"] = map[string][]string{"en": {"First auto update"}}
+	})
+	manifest2, sig2 := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 431, kit2, func(doc map[string]any) {
+		doc["releaseNotes"] = map[string][]string{"en": {"Newer available update"}}
+	})
+
+	var serveSecond atomic.Bool
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			if serveSecond.Load() {
+				_, _ = w.Write(manifest2)
+			} else {
+				_, _ = w.Write(manifest1)
+			}
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			if serveSecond.Load() {
+				_, _ = w.Write([]byte(sig2))
+			} else {
+				_, _ = w.Write([]byte(sig1))
+			}
+		case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+			_, _ = w.Write(rt.archiveBytes)
+		case "/cli/localmodels/" + kit1.version + "/" + target + ".tgz":
+			_, _ = w.Write(kit1.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-stale-clear",
+		LingerVersion:      "0.2.4",
+		DaemonVersion:      "0.77.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	updater.runBackgroundCycle(context.Background())
+	if !updater.Status().AutoUpdated {
+		t.Fatalf("expected AutoUpdated=true after 0.2.1 auto-apply, got %+v", updater.Status())
+	}
+
+	// Seed a stale AutoUpdateLastError, then check for newer 0.2.2.
+	updater.updateStatus(func(s *KitUpdateStatus) {
+		s.AutoUpdateLastError = "stale previous error"
+	})
+	serveSecond.Store(true)
+	stAvail, err := updater.Check(context.Background(), KitCheckOptions{})
+	if err != nil || stAvail.State != KitUpdateStateAvailable || stAvail.AvailableVersion != "0.2.2" {
+		t.Fatalf("expected available 0.2.2, got st=%+v err=%v", stAvail, err)
+	}
+	if stAvail.AutoUpdated || stAvail.AutoUpdateLastError != "" {
+		t.Fatalf("expected Check(available) to clear stale AutoUpdated and AutoUpdateLastError, got %+v", stAvail)
+	}
+
+	// Dismissing available 0.2.2 must NEVER resurrect the old 0.2.1 AutoUpdated banner.
+	stDismissed := updater.Dismiss()
+	if stDismissed.State != KitUpdateStateIdle || stDismissed.AutoUpdated {
+		t.Fatalf("expected clean idle with AutoUpdated=false after Dismiss, got %+v", stDismissed)
+	}
+}
+
+func TestClampUTF8RunesAndInvalidAutoUpdateEnvWarning(t *testing.T) {
+	// 450 3-byte runes (1350 bytes) clamped to 400 runes must stay valid UTF-8.
+	multibyte := strings.Repeat("\u3042", 450)
+	clamped := clampUTF8Runes(multibyte, 400)
+	if !utf8.ValidString(clamped) {
+		t.Fatal("clampUTF8Runes split a multi-byte UTF-8 rune")
+	}
+	if got := utf8.RuneCountInString(clamped); got != 400 {
+		t.Fatalf("clampUTF8Runes rune count = %d, want 400", got)
+	}
+
+	if got := UnrecognizedKitAutoUpdateEnv(map[string]string{KitAutoUpdateEnvVar: "maybe"}); got != "maybe" {
+		t.Fatalf("UnrecognizedKitAutoUpdateEnv = %q, want %q", got, "maybe")
+	}
+	if got := UnrecognizedKitAutoUpdateEnv(map[string]string{KitAutoUpdateEnvVar: "false"}); got != "" {
+		t.Fatalf("UnrecognizedKitAutoUpdateEnv(false) = %q, want empty", got)
+	}
+
+	var logBuf bytes.Buffer
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:       env.handle,
+		BundledTool:      env.bundled,
+		ToolsRoot:        env.toolsRoot,
+		StateDirectory:   env.stateDir,
+		BaseDirectory:    env.baseDir,
+		Environment:      map[string]string{KitAutoUpdateEnvVar: "invalid-token"},
+		DisableAutoCheck: true,
+		Logger:           slog.New(slog.NewTextHandler(&logBuf, nil)),
+	})
+	defer updater.Close()
+
+	if !updater.Status().AutoUpdateEnabled || updater.Status().AutoUpdateEnvForced {
+		t.Fatalf("expected unrecognized env value to fall back to default enabled, got %+v", updater.Status())
+	}
+	if !strings.Contains(logBuf.String(), "localmodels.kit_update.invalid_auto_update_env") {
+		t.Fatalf("expected warning log for invalid %s, got %q", KitAutoUpdateEnvVar, logBuf.String())
 	}
 }

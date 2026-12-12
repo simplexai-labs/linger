@@ -174,19 +174,109 @@ function selectReleaseNotes(
   return [];
 }
 
+const RELEASE_NOTES_INTERNAL_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".lan",
+  ".internal",
+  ".intranet",
+  ".corp",
+  ".home.arpa",
+  ".localdomain",
+  ".localnet",
+  ".private",
+] as const;
+
+function isNonPublicIpv4Host(host: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function isPublicIpv6Host(bracketedHost: string): boolean {
+  const inner = bracketedHost.slice(1, -1).toLowerCase();
+  if (!inner || inner.includes("%")) return false;
+  // Only global unicast 2000::/3 (first hextet 2000–3fff) excluding 2001:db8::/32.
+  const firstHextet = inner.split(":")[0];
+  if (!firstHextet || !/^[0-9a-f]{1,4}$/.test(firstHextet)) return false;
+  const firstVal = Number.parseInt(firstHextet, 16);
+  if (firstVal < 0x2000 || firstVal > 0x3fff) return false;
+  if (inner.startsWith("2001:db8:") || inner.startsWith("2001:0db8:")) {
+    return false;
+  }
+  return true;
+}
+
 function safeHttpsUrl(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
+  if (
+    !trimmed ||
+    trimmed.length > 512 ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    return undefined;
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return undefined;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if (!host || host === "localhost") return undefined;
+    if (
+      RELEASE_NOTES_INTERNAL_HOST_SUFFIXES.some((suffix) =>
+        host.endsWith(suffix),
+      )
+    ) {
+      return undefined;
+    }
+    if (host.startsWith("[") && host.endsWith("]")) {
+      if (!isPublicIpv6Host(host)) return undefined;
+    } else if (/^\d+(?:\.\d+){3}$/.test(host)) {
+      if (isNonPublicIpv4Host(host)) return undefined;
+    } else if (!host.includes(".")) {
       return undefined;
     }
     return parsed.toString();
   } catch {
     return undefined;
   }
+}
+
+function formatVersionNumber(raw: string): string {
+  return raw.trim().replace(/^v/i, "");
+}
+
+function failedRetryRequiresForceApply(
+  status: LocalModelsKitUpdateStatus,
+): boolean {
+  return (
+    status.error_code === "smoke_test_failed" ||
+    status.error_code === "unpack_verify_failed" ||
+    status.auto_update_skip_reason === "failure_suppressed"
+  );
 }
 
 function isAutoUpdatedNotice(status: LocalModelsKitUpdateStatus): boolean {
@@ -485,15 +575,16 @@ function KitUpdateBannerBody({
             <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
               {status.current_version
                 ? t(m.kitUpdateAutoUpdatedTitle, {
-                    version: status.current_version,
+                    version: formatVersionNumber(status.current_version),
                   })
                 : t(m.kitUpdateAutoUpdatedTitleGeneric)}
             </p>
             {status.previous_version &&
-            status.previous_version !== status.current_version ? (
+            formatVersionNumber(status.previous_version) !==
+              formatVersionNumber(status.current_version ?? "") ? (
               <span className="text-xs tabular-nums text-muted-foreground">
                 {t(m.kitUpdateAutoUpdatedFrom, {
-                  previousVersion: status.previous_version,
+                  previousVersion: formatVersionNumber(status.previous_version),
                 })}
               </span>
             ) : null}
@@ -673,8 +764,18 @@ export function LocalModelsKitUpdateBanner({
           {status.state === "failed" ? (
             <Button
               disabled={action.isPending}
-              loading={pendingAction === "check"}
-              onClick={() => action.mutate({ action: "check" })}
+              loading={
+                failedRetryRequiresForceApply(status)
+                  ? pendingAction === "apply"
+                  : pendingAction === "check"
+              }
+              onClick={() =>
+                action.mutate(
+                  failedRetryRequiresForceApply(status)
+                    ? { action: "apply", force_retry: true }
+                    : { action: "check" },
+                )
+              }
               size="compact"
               tone="subtle"
             >
@@ -759,7 +860,7 @@ export function LocalModelsKitAutoUpdateSection({
     : undefined;
   const releaseNotesUrl = safeHttpsUrl(status.release_notes_url);
   const showSkipNotice =
-    !envForced &&
+    autoUpdateEnabled &&
     (status.auto_update_skip_reason === "retry_backoff" ||
       status.auto_update_skip_reason === "failure_suppressed");
   const showFooter =
@@ -776,7 +877,7 @@ export function LocalModelsKitAutoUpdateSection({
         <label
           className={cn(
             "flex min-h-14 w-full items-center gap-4 px-4 py-3.5 transition-colors duration-150 motion-reduce:transition-none",
-            envForced || isBusy
+            envForced || isBusy || action.isPending
               ? "cursor-default"
               : "cursor-pointer hover:bg-muted/35",
           )}
@@ -789,7 +890,7 @@ export function LocalModelsKitAutoUpdateSection({
               {status.current_version ? (
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {t(m.kitAutoUpdateVersion, {
-                    version: status.current_version,
+                    version: formatVersionNumber(status.current_version),
                   })}
                 </span>
               ) : null}
@@ -832,10 +933,12 @@ export function LocalModelsKitAutoUpdateSection({
               {status.rollback_available
                 ? status.previous_version
                   ? t(m.kitAutoUpdateRollbackHint, {
-                      version: status.previous_version,
+                      version: formatVersionNumber(status.previous_version),
                     })
                   : t(m.kitAutoUpdateRollbackHintGeneric)
-                : t(m.kitAutoUpdateManualHint)}
+                : !autoUpdateEnabled
+                  ? t(m.kitAutoUpdateManualHint)
+                  : t(m.kitUpdateAutoUpdatedBodyFallback)}
             </p>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {releaseNotesUrl && status.auto_updated ? (

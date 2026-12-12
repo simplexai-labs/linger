@@ -50,6 +50,8 @@ const (
 // locks automatic updates so the persisted user toggle cannot override it.
 var ErrKitAutoUpdateEnvForced = errors.New("automatic localmodels kit updates are locked by LINGER_LOCALMODELS_KIT_AUTO_UPDATE")
 
+var errAutoUpdateDisabledByUser = errors.New("automatic localmodels kit update canceled after opt-out")
+
 // AutoUpdateFailureRecord tracks per-version silent auto-update failures and
 // deterministic retry backoff so broken or unreachable releases never loop.
 type AutoUpdateFailureRecord struct {
@@ -97,19 +99,35 @@ func AutoUpdatePrefsFilePath(toolsRoot string) string {
 
 // ParseKitAutoUpdateEnv reads LINGER_LOCALMODELS_KIT_AUTO_UPDATE from env.
 // Returns (value, true) when set to a recognized boolean token, or (true, false)
-// when unset or empty.
+// when unset, empty, or unrecognized.
 func ParseKitAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool) {
+	enabled, forced, _ = parseKitAutoUpdateEnv(environment)
+	return enabled, forced
+}
+
+// UnrecognizedKitAutoUpdateEnv returns the trimmed non-empty value of
+// LINGER_LOCALMODELS_KIT_AUTO_UPDATE when it is set to an unrecognized token.
+func UnrecognizedKitAutoUpdateEnv(environment map[string]string) string {
+	_, _, invalidRaw := parseKitAutoUpdateEnv(environment)
+	return invalidRaw
+}
+
+func parseKitAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool, invalidRaw string) {
 	raw, ok := lookupEnvCaseInsensitive(environment, KitAutoUpdateEnvVar)
 	if !ok {
-		return true, false
+		return true, false, ""
 	}
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true, false, ""
+	}
+	switch strings.ToLower(trimmed) {
 	case "0", "false", "off", "no", "disabled":
-		return false, true
+		return false, true, ""
 	case "1", "true", "on", "yes", "enabled":
-		return true, true
+		return true, true, ""
 	default:
-		return true, false
+		return true, false, trimmed
 	}
 }
 
@@ -180,7 +198,8 @@ func WriteAutoUpdatePrefs(toolsRoot string, doc AutoUpdatePrefsRecord) error {
 }
 
 // SetAutoUpdateEnabled persists the owner's silent auto-update toggle and
-// immediately publishes an updated KitUpdateStatus snapshot.
+// immediately publishes an updated KitUpdateStatus snapshot. Disabling while a
+// silent background auto-update is in flight cancels it before activation.
 func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error) {
 	if u == nil || u.disabled {
 		return KitUpdateStatus{State: KitUpdateStateDisabled}, ErrKitUpdateDisabled
@@ -192,11 +211,15 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 		return u.Status(), ErrKitUpdateDisabled
 	}
 
+	u.prefsMu.Lock()
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
+		u.prefsMu.Unlock()
 		return KitUpdateStatus{State: KitUpdateStateDisabled}, context.Canceled
 	}
+	u.mu.Unlock()
+
 	doc, err := ReadAutoUpdatePrefs(u.toolsRoot)
 	if err != nil {
 		doc = AutoUpdatePrefsRecord{Schema: AutoUpdatePrefsSchema}
@@ -205,14 +228,23 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 	doc.Enabled = &val
 	doc.UpdatedAt = u.now().UTC().Format(time.RFC3339)
 	if err := WriteAutoUpdatePrefs(u.toolsRoot, doc); err != nil {
-		u.mu.Unlock()
+		u.prefsMu.Unlock()
 		return u.Status(), err
+	}
+
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		u.prefsMu.Unlock()
+		return KitUpdateStatus{State: KitUpdateStateDisabled}, context.Canceled
 	}
 	u.autoUpdatePrefEnabled = enabled
 	effective, envForced := u.effectiveAutoUpdateEnabledLocked()
 	u.status.AutoUpdateEnabled = effective
 	u.status.AutoUpdateEnvForced = envForced
+	var cancelAutoApply context.CancelFunc
 	if !effective {
+		cancelAutoApply = u.autoApplyCancel
 		if u.status.State == KitUpdateStateAvailable && u.status.AutoUpdateSkipReason == "" {
 			u.status.AutoUpdateSkipReason = KitAutoUpdateSkipDisabled
 		}
@@ -221,8 +253,20 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 	}
 	snap := cloneKitUpdateStatus(u.status)
 	u.mu.Unlock()
+	u.prefsMu.Unlock()
+
+	if cancelAutoApply != nil {
+		cancelAutoApply()
+	}
 	u.notify(snap)
 	return snap, nil
+}
+
+func (u *KitUpdater) isAutoApplyDisabled() (disabled bool, envForced bool) {
+	u.mu.Lock()
+	enabled, forced := u.effectiveAutoUpdateEnabledLocked()
+	u.mu.Unlock()
+	return !enabled, forced
 }
 
 func (u *KitUpdater) effectiveAutoUpdateEnabledLocked() (enabled bool, envForced bool) {
@@ -359,7 +403,9 @@ func (u *KitUpdater) autoApplySkipReason(cand *verifiedKitCandidate, now time.Ti
 	if IsKitRejected(u.toolsRoot, cand.manifest.Version, cand.kit.SHA256) {
 		return KitAutoUpdateSkipFailureSuppressed, ""
 	}
+	u.prefsMu.Lock()
 	prefs, err := ReadAutoUpdatePrefs(u.toolsRoot)
+	u.prefsMu.Unlock()
 	if err != nil {
 		return "", ""
 	}
@@ -394,6 +440,20 @@ func isDeterministicKitAutoUpdateFailure(code string) bool {
 	}
 }
 
+func clampUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for idx := range s {
+		if count == maxRunes {
+			return s[:idx]
+		}
+		count++
+	}
+	return s
+}
+
 func (u *KitUpdater) recordAutoUpdateFailure(cand *verifiedKitCandidate, code, message string) (skipReason string) {
 	if u == nil || cand == nil || u.toolsRoot == "" {
 		return ""
@@ -404,10 +464,7 @@ func (u *KitUpdater) recordAutoUpdateFailure(cand *verifiedKitCandidate, code, m
 	now := u.now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	key := RejectedKitKey(cand.manifest.Version, cand.kit.SHA256)
-	cleanMessage := strings.TrimSpace(message)
-	if len(cleanMessage) > 400 {
-		cleanMessage = cleanMessage[:400]
-	}
+	cleanMessage := clampUTF8Runes(strings.TrimSpace(message), 400)
 
 	// Deterministic package/verification failures also record in rejected.json so
 	// broken builds are never retried until a new version/sha256 is published or
@@ -422,6 +479,9 @@ func (u *KitUpdater) recordAutoUpdateFailure(cand *verifiedKitCandidate, code, m
 			u.logger.Warn("localmodels.kit_update.record_rejected_failed", "error", rejErr)
 		}
 	}
+
+	u.prefsMu.Lock()
+	defer u.prefsMu.Unlock()
 
 	doc, err := ReadAutoUpdatePrefs(u.toolsRoot)
 	if err != nil {
@@ -488,6 +548,9 @@ func (u *KitUpdater) recordAutoUpdateSuccess(cand *verifiedKitCandidate, prevVer
 	if u == nil || cand == nil || u.toolsRoot == "" {
 		return
 	}
+	u.prefsMu.Lock()
+	defer u.prefsMu.Unlock()
+
 	doc, err := ReadAutoUpdatePrefs(u.toolsRoot)
 	if err != nil {
 		doc = AutoUpdatePrefsRecord{Schema: AutoUpdatePrefsSchema}
@@ -519,6 +582,9 @@ func (u *KitUpdater) clearAutoUpdateAfterManualAction(clearVersion, clearSHA str
 	if u == nil || u.toolsRoot == "" {
 		return
 	}
+	u.prefsMu.Lock()
+	defer u.prefsMu.Unlock()
+
 	doc, err := ReadAutoUpdatePrefs(u.toolsRoot)
 	if err != nil {
 		return
@@ -553,6 +619,9 @@ func (u *KitUpdater) acknowledgeAutoUpdateNotice() {
 	if u == nil || u.toolsRoot == "" {
 		return
 	}
+	u.prefsMu.Lock()
+	defer u.prefsMu.Unlock()
+
 	doc, err := ReadAutoUpdatePrefs(u.toolsRoot)
 	if err != nil || doc.LastAutoUpdate == nil || doc.LastAutoUpdate.Acknowledged {
 		return
@@ -562,6 +631,30 @@ func (u *KitUpdater) acknowledgeAutoUpdateNotice() {
 	if writeErr := WriteAutoUpdatePrefs(u.toolsRoot, doc); writeErr != nil {
 		u.logger.Warn("localmodels.kit_update.prefs_write_failed", "error", writeErr)
 	}
+}
+
+func (u *KitUpdater) restoreAvailableAfterAutoOptOut(cand *verifiedKitCandidate, curVer string, curOrig KitOrigin, envForced bool) {
+	skipReason := KitAutoUpdateSkipDisabled
+	if envForced {
+		skipReason = KitAutoUpdateSkipEnvDisabled
+	}
+	u.logger.Info("localmodels.kit_update.auto_apply_canceled_by_opt_out",
+		"version", cand.manifest.Version,
+		"reason", skipReason,
+	)
+	u.updateStatus(func(s *KitUpdateStatus) {
+		s.State = KitUpdateStateAvailable
+		s.Channel = cand.manifest.Channel
+		s.CurrentVersion = curVer
+		s.CurrentOrigin = curOrig
+		s.AvailableVersion = cand.manifest.Version
+		s.DownloadedBytes = 0
+		s.SpeedBps = 0
+		s.ErrorCode = ""
+		s.ErrorMessage = ""
+		s.AutoUpdateSkipReason = skipReason
+		s.AutoUpdateLastError = ""
+	})
 }
 
 func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
@@ -612,6 +705,25 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		return
 	}
 
+	autoApplyCtx, autoApplyCancel := context.WithCancel(opCtx)
+	u.mu.Lock()
+	enabled, envForced := u.effectiveAutoUpdateEnabledLocked()
+	if !enabled {
+		u.mu.Unlock()
+		autoApplyCancel()
+		curVer, curOrig, _, _ := u.inspectCurrentKit()
+		u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envForced)
+		return
+	}
+	u.autoApplyCancel = autoApplyCancel
+	u.mu.Unlock()
+	defer func() {
+		u.mu.Lock()
+		u.autoApplyCancel = nil
+		u.mu.Unlock()
+		autoApplyCancel()
+	}()
+
 	u.logger.Info("localmodels.kit_update.auto_apply_started",
 		"version", cand.manifest.Version,
 		"channel", cand.manifest.Channel,
@@ -619,8 +731,12 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 	)
 
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
-	staged, stageErr := u.stageAndVerifyCandidate(opCtx, cand, curVer, curOrig)
+	staged, stageErr := u.stageAndVerifyCandidate(autoApplyCtx, cand, curVer, curOrig)
 	if stageErr != nil {
+		if disabled, envDisabled := u.isAutoApplyDisabled(); disabled {
+			u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envDisabled)
+			return
+		}
 		code := errorCodeFor(stageErr, "stage_failed")
 		recordedSkip := u.recordAutoUpdateFailure(cand, code, stageErr.Error())
 		if !errors.Is(stageErr, context.Canceled) {
@@ -646,8 +762,22 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		return
 	}
 
-	appliedStatus, activateErr := u.activateStagedKit(opCtx, cand, staged, false, true)
+	if disabled, envDisabled := u.isAutoApplyDisabled(); disabled {
+		u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envDisabled)
+		return
+	}
+
+	appliedStatus, activateErr := u.activateStagedKit(autoApplyCtx, cand, staged, false, true)
 	if activateErr != nil {
+		if errors.Is(activateErr, errAutoUpdateDisabledByUser) {
+			_, envDisabled := u.isAutoApplyDisabled()
+			u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envDisabled)
+			return
+		}
+		if disabled, envDisabled := u.isAutoApplyDisabled(); disabled && appliedStatus.State != KitUpdateStateRolledBack {
+			u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envDisabled)
+			return
+		}
 		code := errorCodeFor(activateErr, "activate_failed")
 		if appliedStatus.State == KitUpdateStateRolledBack {
 			code = "live_verify_failed"

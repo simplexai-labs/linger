@@ -99,6 +99,61 @@ func TestLocalModelsKitUpdateViewProjection(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("scrubs invalid or non-public release_notes_url while preserving valid public HTTPS links", func(t *testing.T) {
+		for _, badURL := range []string{
+			"javascript:alert(1)",
+			"http://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+			"https://127.0.0.1/notes",
+			"https://192.168.1.1/notes",
+			"https://localhost/notes",
+			"https://intranet.local/notes",
+			"https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1?track=1",
+			"https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1#frag",
+		} {
+			raw, err := json.Marshal(map[string]any{
+				"state":              "up_to_date",
+				"current_version":    "0.2.1",
+				"current_origin":     "active",
+				"auto_check_enabled": true,
+				"release_notes_url":  badURL,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := agentruntimestate.LocalModelsKitRecord{
+				ComputerID: "computer_1",
+				Status:     "online",
+				LastSeenAt: &seen,
+				ObservedAt: &observed,
+				Snapshot:   raw,
+				Owner:      agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+			}
+			view, err := localModelsKitUpdateView(record, "actor_owner", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.Status == nil || view.Status.ReleaseNotesUrl != nil {
+				t.Fatalf("expected invalid release_notes_url %q scrubbed to nil, got %v", badURL, view.Status.ReleaseNotesUrl)
+			}
+		}
+
+		validRaw := json.RawMessage(`{"state":"up_to_date","current_version":"0.2.1","current_origin":"active","auto_check_enabled":true,"release_notes_url":"https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1"}`)
+		validView, err := localModelsKitUpdateView(agentruntimestate.LocalModelsKitRecord{
+			ComputerID: "computer_1",
+			Status:     "online",
+			LastSeenAt: &seen,
+			ObservedAt: &observed,
+			Snapshot:   validRaw,
+			Owner:      agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		}, "actor_owner", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if validView.Status == nil || validView.Status.ReleaseNotesUrl == nil || *validView.Status.ReleaseNotesUrl != "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1" {
+			t.Fatalf("expected valid release_notes_url preserved, got %+v", validView.Status)
+		}
+	})
 }
 
 func TestValidLocalModelsKitActionRequest(t *testing.T) {
@@ -178,6 +233,30 @@ func TestValidLocalModelsKitStatus(t *testing.T) {
 	badURLStatus.ReleaseNotesUrl = &tooLongURL
 	if validLocalModelsKitStatus(badURLStatus) {
 		t.Fatalf("expected oversize release_notes_url rejected")
+	}
+
+	for _, badURL := range []string{
+		"javascript:alert(1)",
+		"http://github.com/simplexai-labs/localmodels/releases/tag/v0.2.0",
+		"https://127.0.0.1/notes",
+		"https://192.168.1.1/notes",
+		"https://10.0.0.1/notes",
+		"https://100.64.0.1/notes",
+		"https://[::1]/notes",
+		"https://[fe80::1]/notes",
+		"https://localhost/notes",
+		"https://intranet.local/notes",
+		"https://intranet/notes",
+		"https://user:pass@github.com/notes",
+		"https://example.com/notes?track=1",
+		"https://example.com/notes#frag",
+	} {
+		u := badURL
+		st := valid
+		st.ReleaseNotesUrl = &u
+		if validLocalModelsKitStatus(st) {
+			t.Fatalf("expected invalid release_notes_url %q rejected by validLocalModelsKitStatus", badURL)
+		}
 	}
 
 	badPrevStatus := valid

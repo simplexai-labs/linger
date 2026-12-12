@@ -1186,6 +1186,12 @@ func resolveKitFeedURL(environment map[string]string) string {
 func resolveKitAutoUpdateOverride(environment map[string]string) *bool {
 	enabled, forced := localmodels.ParseKitAutoUpdateEnv(environment)
 	if !forced {
+		if invalidVal := localmodels.UnrecognizedKitAutoUpdateEnv(environment); invalidVal != "" {
+			slog.Warn("localmodels.kit_update.invalid_auto_update_env",
+				"env", localmodels.KitAutoUpdateEnvVar,
+				"value", invalidVal,
+			)
+		}
 		return nil
 	}
 	return &enabled

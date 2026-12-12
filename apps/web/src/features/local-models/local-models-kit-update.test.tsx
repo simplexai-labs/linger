@@ -824,7 +824,119 @@ describe("LocalModelsKitUpdateBanner post-auto-update transparency", () => {
     );
   });
 
-  it("drops unsafe non-HTTPS release_notes_url links", async () => {
+  it("drops unsafe, private-host, and query/fragment release_notes_url links", async () => {
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "http://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+      "https://127.0.0.1/notes",
+      "https://192.168.1.1/notes",
+      "https://10.0.0.1/notes",
+      "https://100.64.0.1/notes",
+      "https://[::1]/notes",
+      "https://[fe80::1]/notes",
+      "https://localhost/notes",
+      "https://intranet.local/notes",
+      "https://intranet/notes",
+      "https://example.com/notes?track=1",
+      "https://example.com/notes#frag",
+    ]) {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            auto_update_enabled: true,
+            auto_updated: true,
+            current_origin: "active",
+            current_version: "0.2.1",
+            release_notes_url: badUrl,
+            rollback_available: false,
+            state: "up_to_date",
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+
+      renderWithRuntime(
+        <LocalModelsKitUpdateBanner
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />,
+        runtime,
+      );
+
+      expect(
+        await screen.findByText("Automatically updated to v0.2.1"),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Release notes" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("sends force_retry apply on Retry when failed due to smoke_test_failed, unpack_verify_failed, or failure_suppressed", async () => {
+    for (const statusPatch of [
+      { error_code: "smoke_test_failed" },
+      { error_code: "unpack_verify_failed" },
+      {
+        error_code: "download_failed",
+        auto_update_skip_reason: "failure_suppressed" as const,
+      },
+    ]) {
+      const runtime = createTestTeamHubRuntime();
+      const receivedActions: unknown[] = [];
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            auto_update_enabled: true,
+            current_origin: "bundled",
+            current_version: "0.2.0",
+            state: "failed",
+            ...statusPatch,
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+      runtime.server.on("POST", kitActionsPath, ({ body }) => {
+        receivedActions.push(body);
+        return {
+          accepted: true,
+          action: "apply" as const,
+          computer_id: computerId,
+        };
+      });
+
+      renderWithRuntime(
+        <LocalModelsKitUpdateBanner
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />,
+        runtime,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(receivedActions).toEqual([
+          { action: "apply", force_retry: true },
+        ]),
+      );
+      cleanup();
+    }
+  });
+
+  it("avoids double-v formatting when version strings already carry a v prefix", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.server.on(
       "GET",
@@ -837,9 +949,9 @@ describe("LocalModelsKitUpdateBanner post-auto-update transparency", () => {
           auto_update_enabled: true,
           auto_updated: true,
           current_origin: "active",
-          current_version: "0.2.1",
-          release_notes_url: "javascript:alert(1)",
-          rollback_available: false,
+          current_version: "v0.2.1",
+          previous_version: "V0.2.0",
+          rollback_available: true,
           state: "up_to_date",
         },
         supported: true,
@@ -848,19 +960,32 @@ describe("LocalModelsKitUpdateBanner post-auto-update transparency", () => {
     );
 
     renderWithRuntime(
-      <LocalModelsKitUpdateBanner
-        computerId={computerId}
-        offline={false}
-        tenantId={tenantId}
-      />,
+      <>
+        <LocalModelsKitUpdateBanner
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />
+        <LocalModelsKitAutoUpdateSection
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />
+      </>,
       runtime,
     );
 
     expect(
       await screen.findByText("Automatically updated to v0.2.1"),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Release notes" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Roll back" })).toBeNull();
+    expect(screen.getByText("from v0.2.0")).toBeInTheDocument();
+    expect(screen.getByText("v0.2.1")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Previous version v0.2.0 is ready if you need to roll back.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/vv0\./i)).toBeNull();
   });
 });
 
@@ -1039,6 +1164,89 @@ describe("LocalModelsKitAutoUpdateSection", () => {
     expect(
       await screen.findByText(
         "Automatic update skipped this version after a failed check. You can still update manually.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("does not show Manual updates only in footer when auto-update is ON with release notes and no rollback target", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: true,
+          auto_updated: true,
+          current_origin: "active",
+          current_version: "0.2.1",
+          release_notes_url:
+            "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1",
+          rollback_available: false,
+          state: "up_to_date",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText(
+        "Signed open-source runtime update applied with no restart.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Release notes" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Manual updates only/)).toBeNull();
+  });
+
+  it("still shows retry_backoff warning when environment variable forces auto-updates ON", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          auto_update_enabled: true,
+          auto_update_env_forced: true,
+          auto_update_skip_reason: "retry_backoff",
+          current_origin: "bundled",
+          current_version: "0.2.0",
+          available_version: "0.2.1",
+          state: "available",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitAutoUpdateSection
+        computerId={computerId}
+        offline={false}
+        tenantId={tenantId}
+      />,
+      runtime,
+    );
+
+    expect(
+      await screen.findByText(
+        "Automatic update paused after a download error and will retry later.",
       ),
     ).toBeInTheDocument();
   });
