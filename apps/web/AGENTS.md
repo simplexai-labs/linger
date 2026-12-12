@@ -34,7 +34,9 @@ tool completions and the next call, until a narrative beat or Run stop.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
 - Settings › General › Preferences offers Light (default) and Black. The Web
-  client restores `localStorage["linger.theme"]` before rendering. Use the
+  client restores `localStorage["linger.theme"]` in the HTML head before
+  first paint. Sandboxed chat fragments receive palette changes through
+  parent messages so inputs and running scripts survive a switch. Use the
   semantic tokens in `visual-theme.css` for both themes and `useTheme()` for
   components that require an explicit light or dark mode.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb and centered luminous porcelain macOS-style single-version Software Update sheet (plus `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` bridge for `AccountMenu`). Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.

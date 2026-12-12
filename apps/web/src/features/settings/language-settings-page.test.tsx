@@ -3,7 +3,6 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import { restoreTheme } from "@/app/theme";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
   LANGUAGE_STORAGE_KEY,
@@ -84,9 +83,7 @@ describe("Language settings in General preferences", () => {
 });
 
 describe("Theme settings in General preferences", () => {
-  it("applies Black immediately, restores it on startup and switches back to Light", async () => {
-    localStorage.setItem("linger.theme", "invalid");
-    restoreTheme();
+  it("applies Black immediately and switches back to Light", async () => {
     renderGeneralSettings();
     const group = within(
       await screen.findByRole("radiogroup", { name: "Theme" }),
@@ -94,16 +91,13 @@ describe("Theme settings in General preferences", () => {
     const light = group.getByRole("radio", { name: "Light" });
     const black = group.getByRole("radio", { name: "Black" });
     expect(light).toBeChecked();
-    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("linger.theme")).toBeNull();
 
     fireEvent.click(black);
     expect(black).toBeChecked();
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem("linger.theme")).toBe("dark");
 
-    delete document.documentElement.dataset.theme;
-    restoreTheme();
-    expect(document.documentElement.dataset.theme).toBe("dark");
     fireEvent.click(light);
     expect(light).toBeChecked();
     expect(document.documentElement.dataset.theme).toBe("light");
