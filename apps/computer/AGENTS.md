@@ -182,9 +182,11 @@
     ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits through the
     same verification, smoke-test, job-quiesced hot-swap, and automatic-rollback
     pipeline, with deterministic per-`<version>:<sha256>` retry backoff and
-    failure suppression to prevent retry loops; turning the toggle off falls
-    back strictly to metadata-only checks plus manual apply. On apply, it reuses
-    any already-verified shared Python runtime for `npm-package-v2` kits
+    failure suppression to prevent retry loops. Turning the toggle off cancels
+    in-flight automatic updates and engine staging, limits periodic polls to
+    metadata checks, and skips Desktop app prefetch entirely. On apply, the
+    updater reuses any already-verified shared
+    Python runtime for `npm-package-v2` kits
     (downloading only the thin kit on cache hit) or downloads via region-ordered
     mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
     unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
@@ -233,6 +235,21 @@
     `previous_version`, `rollback_available`, `release_notes_url`,
     `auto_update_skip_reason`, `auto_update_last_error`) only when
     `local_models_kit_auto_update` is advertised.
+  - When a Desktop app download starts, the daemon receives
+    `localmodels.app_update_prefetch` on stdin with the target app version and
+    source (`desktop_shell` or `app_bundle`). `KitUpdater.TriggerAppUpdatePrefetch`
+    in `internal/localmodels/kit_prefetch.go` keeps both fields local and runs
+    only when automatic runtime updates are enabled. A periodic poll and
+    prefetch exclude each other. The five-minute per-version cooldown starts
+    only when prefetch can proceed past any manual kit operation. Prefetch
+    shares the read-only GET policy, `minLingerVersion` check, job quiescence,
+    update notice, and rollback support with periodic updates. Only signed,
+    non-prerelease `channels/v4/stable` thin kits qualify.
+    `internal/localmodels/library_engine_prefetch.go` stages pending engine
+    upgrades sequentially with `--stage-only`, leaving loaded servers running
+    and yielding immediately to user Library actions, Apply, and Rollback.
+    On Windows with `engineUpgrade < 1.1`, any loaded PolyStrata or Strata
+    model defers staging for both engines.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

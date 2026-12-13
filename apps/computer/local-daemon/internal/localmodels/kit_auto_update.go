@@ -240,16 +240,10 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 	}
 	u.autoUpdatePrefEnabled = enabled
 	effective, envForced := u.effectiveAutoUpdateEnabledLocked()
-	u.status.AutoUpdateEnabled = effective
-	u.status.AutoUpdateEnvForced = envForced
+	u.status.setAutoUpdatePreference(effective, envForced)
 	var cancelAutoApply context.CancelFunc
 	if !effective {
 		cancelAutoApply = u.autoApplyCancel
-		if u.status.State == KitUpdateStateAvailable && u.status.AutoUpdateSkipReason == "" {
-			u.status.AutoUpdateSkipReason = KitAutoUpdateSkipDisabled
-		}
-	} else if u.status.AutoUpdateSkipReason == KitAutoUpdateSkipDisabled {
-		u.status.AutoUpdateSkipReason = ""
 	}
 	u.statusSeq++
 	seq := u.statusSeq
@@ -257,11 +251,24 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 	u.mu.Unlock()
 	u.prefsMu.Unlock()
 
-	u.notifySeq(seq, snap)
 	if cancelAutoApply != nil {
 		cancelAutoApply()
 	}
+	u.notifySeq(seq, snap)
 	return snap, nil
+}
+
+func (s *KitUpdateStatus) setAutoUpdatePreference(enabled, forced bool) {
+	s.AutoUpdateEnabled = enabled
+	s.AutoUpdateEnvForced = forced
+	if !enabled && s.State == KitUpdateStateAvailable && s.AutoUpdateSkipReason == "" {
+		s.AutoUpdateSkipReason = KitAutoUpdateSkipDisabled
+		if forced {
+			s.AutoUpdateSkipReason = KitAutoUpdateSkipEnvDisabled
+		}
+	} else if enabled && s.AutoUpdateSkipReason == KitAutoUpdateSkipDisabled {
+		s.AutoUpdateSkipReason = ""
+	}
 }
 
 func (u *KitUpdater) isAutoApplyDisabled() (disabled bool, envForced bool) {
@@ -269,6 +276,24 @@ func (u *KitUpdater) isAutoApplyDisabled() (disabled bool, envForced bool) {
 	enabled, forced := u.effectiveAutoUpdateEnabledLocked()
 	u.mu.Unlock()
 	return !enabled, forced
+}
+
+// Both callers hold backgroundMu until unregisterAutoApply. Register under mu
+// so an opt-out either prevents the operation or cancels it.
+func (u *KitUpdater) registerAutoApply(cancel context.CancelFunc) (enabled, envForced bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	enabled, envForced = u.effectiveAutoUpdateEnabledLocked()
+	if enabled {
+		u.autoApplyCancel = cancel
+	}
+	return enabled, envForced
+}
+
+func (u *KitUpdater) unregisterAutoApply() {
+	u.mu.Lock()
+	u.autoApplyCancel = nil
+	u.mu.Unlock()
 }
 
 func (u *KitUpdater) effectiveAutoUpdateEnabledLocked() (enabled bool, envForced bool) {
@@ -647,9 +672,10 @@ func (u *KitUpdater) restoreAvailableAfterAutoOptOut(cand *verifiedKitCandidate,
 }
 
 func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
-	if u == nil {
+	if u == nil || !u.backgroundMu.TryLock() {
 		return
 	}
+	defer u.backgroundMu.Unlock()
 	if err := u.acquireOp(); err != nil {
 		if !errors.Is(err, ErrKitUpdateInProgress) && !errors.Is(err, context.Canceled) {
 			u.logger.Debug("localmodels.kit_update.background_check_skipped", "error", err)
@@ -695,23 +721,13 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 	}
 
 	autoApplyCtx, autoApplyCancel := context.WithCancel(opCtx)
-	u.mu.Lock()
-	enabled, envForced := u.effectiveAutoUpdateEnabledLocked()
-	if !enabled {
-		u.mu.Unlock()
-		autoApplyCancel()
+	defer autoApplyCancel()
+	if enabled, envForced := u.registerAutoApply(autoApplyCancel); !enabled {
 		curVer, curOrig, _, _ := u.inspectCurrentKit()
 		u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envForced)
 		return
 	}
-	u.autoApplyCancel = autoApplyCancel
-	u.mu.Unlock()
-	defer func() {
-		u.mu.Lock()
-		u.autoApplyCancel = nil
-		u.mu.Unlock()
-		autoApplyCancel()
-	}()
+	defer u.unregisterAutoApply()
 
 	u.logger.Info("localmodels.kit_update.auto_apply_started",
 		"version", cand.manifest.Version,
@@ -761,7 +777,7 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		return
 	}
 
-	appliedStatus, activateErr := u.activateStagedKit(autoApplyCtx, cand, staged, false, true)
+	appliedStatus, activateErr := u.activateStagedKit(autoApplyCtx, cand, staged, true)
 	if activateErr != nil {
 		if errors.Is(activateErr, errAutoUpdateDisabledByUser) {
 			_, envDisabled := u.isAutoApplyDisabled()
