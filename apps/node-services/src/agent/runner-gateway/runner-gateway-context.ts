@@ -18,6 +18,7 @@ import type {
   ModelInvoked,
   RunTokenCounts,
   RunnerCapability,
+  PluginInventory,
   RunnerHello,
   SessionCompact,
   SessionCompacted,
@@ -288,6 +289,7 @@ export interface ConnectedRunner {
   phase: "reconciling" | "ready";
   operationReconciled: boolean;
   runtimeDiagnosticsRevision: number;
+  pluginInventory?: PluginInventory;
   /** Whether the Windows Computer reported a usable non-WSL Git Bash runtime post-welcome. */
   windowsGitBash: boolean;
   /**
