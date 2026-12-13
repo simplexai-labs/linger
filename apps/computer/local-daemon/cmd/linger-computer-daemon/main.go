@@ -1626,7 +1626,8 @@ func withPluginInventory(result provider.DiscoveryResult, snapshot provider.Runt
 	})) {
 		return provider.MergeRuntimeDiagnostics(result.Diagnostics, []provider.RuntimeDiagnostic{snapshot})
 	}
-	if len(result.Diagnostics) > 0 && (len(snapshot.Plugins) > 0 || snapshot.AllowUnverified != nil && *snapshot.AllowUnverified) {
+	// A false policy distinguishes an empty inventory from a legacy Computer.
+	if len(result.Diagnostics) > 0 && (len(snapshot.Plugins) > 0 || snapshot.AllowUnverified != nil) {
 		// Discovery orders Antigravity last, so the first row survives GatewayDiagnostics.
 		result.Diagnostics = slices.Clone(result.Diagnostics)
 		result.Diagnostics[0].Plugins = snapshot.Plugins
