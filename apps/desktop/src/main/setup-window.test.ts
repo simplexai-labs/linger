@@ -353,6 +353,17 @@ describe("SetupWindowModule", () => {
         new Request("app://setup/model-logo/thinkingmachines.png"),
       );
       expect(png.headers.get("content-type")).toBe("image/png");
+      for (const [file, contentType] of [
+        ["liquidai.svg", "image/svg+xml"],
+        ["nanbeige.svg", "image/svg+xml"],
+        ["openbmb.svg", "image/svg+xml"],
+        ["prismml.png", "image/png"],
+        ["recursivesi.svg", "image/svg+xml"],
+      ] as const) {
+        const res = serve(new Request(`app://setup/model-logo/${file}`));
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe(contentType);
+      }
       // Nothing else under the folder, and no prototype keys.
       expect(
         serve(new Request("app://setup/model-logo/other.svg")).headers.get(

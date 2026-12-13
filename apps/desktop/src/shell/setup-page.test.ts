@@ -3192,6 +3192,232 @@ describe("setup page model picker", () => {
     expect(icons[3]!.querySelector("svg path")).not.toBeNull();
   });
 
+  it("matches PrismML before family for Ternary Bonsai while keeping Qwen models on Qwen", async () => {
+    const row = (library: string, fields: Partial<SetupModelOption> = {}) =>
+      option({ library, name: library, featured: undefined, ...fields });
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            row("ternary-bonsai-2.5-27b:PTQ1_0", {
+              family: "other",
+              sourceOrg: "prism-ml",
+            }),
+            row("ternary-bonsai-2.5-27b:Q4_K_M", {
+              family: "qwen",
+              sourceOrg: "prism-ml",
+            }),
+            row("ternary-bonsai-2.5-27b:IQ2_XXS", {
+              family: "qwen",
+            }),
+            row("bonsai-2-8b:PTQ1_0", {
+              family: "qwen",
+              sourceOrg: "prism-ml",
+            }),
+            row("prism-ml/Bonsai-2-8B-GGUF:PTQ1_0", {
+              family: "qwen",
+            }),
+            row("qwen4-35b-a3b:UD-Q4_K_XL", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("qwen3.8-27b:UD-Q4_K_M", {
+              family: "qwen",
+              sourceOrg: "ISTA-DASLab",
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    $("model-change").click();
+    const icons = [
+      ...document.querySelectorAll<HTMLElement>("#model-list .mrow .m-ico"),
+    ];
+    expect(icons.map((icon) => icon.dataset.brand)).toEqual([
+      "prismml",
+      "prismml",
+      "prismml",
+      "prismml",
+      "prismml",
+      "qwen",
+      "qwen",
+    ]);
+    expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(
+      icons.map((icon) => icon.querySelector("img")!.getAttribute("src")),
+    ).toEqual([
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/qwen.svg",
+      "model-logo/qwen.svg",
+    ]);
+  });
+
+  it("resolves all third-party publisher logos by org and ID prefix in parity with Web", async () => {
+    const row = (library: string, fields: Partial<SetupModelOption> = {}) =>
+      option({ library, name: library, featured: undefined, ...fields });
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            row("minicpm5-15b-a2.5b:IQ4_XS", {
+              family: "other",
+              sourceOrg: "bartowski",
+            }),
+            row("custom-openbmb:Q4_K_M", {
+              family: "qwen",
+              sourceOrg: "openbmb",
+            }),
+            row("nanbeige4.3-3b:Q4_K_M", {
+              family: "other",
+              sourceOrg: "Nanbeige",
+            }),
+            row("nanbeige4.3-3b-q6k:Q6_K", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("lfm2.5-24b-a2b-q4kxl-poly:UD-Q4_K_XL", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-liquidai:Q4_0", {
+              family: "llama",
+              sourceOrg: "LiquidAI",
+            }),
+            row("flint-40b-a2.5b-q3kxl-poly:UD-Q3_K_XL", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-recursivesi:UD-Q3_K_XL", {
+              family: "other",
+              sourceOrg: "RecursiveSI",
+            }),
+            row("ornith-1.5-35b-a3b-apexicompact-poly:ApexICompact", {
+              family: "other",
+              sourceOrg: "mudler",
+            }),
+            row("gemma-4-26b-a4b:UD-Q4_K_M", {
+              family: "gemma",
+              sourceOrg: "unsloth",
+            }),
+            row("qwen3.8-27b-q8:Q8_0", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("inkling-2-mini-q4-poly:UD-Q4_K_XL", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    $("model-change").click();
+    const icons = [
+      ...document.querySelectorAll<HTMLElement>("#model-list .mrow .m-ico"),
+    ];
+    expect(icons.map((icon) => icon.dataset.brand)).toEqual([
+      "openbmb",
+      "openbmb",
+      "nanbeige",
+      "nanbeige",
+      "liquidai",
+      "liquidai",
+      "recursivesi",
+      "recursivesi",
+      "ornith",
+      "gemma",
+      "qwen",
+      "thinkingmachines",
+    ]);
+    expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
+      "false",
+      "false",
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "false",
+      "false",
+      "true",
+    ]);
+    expect(
+      icons.map((icon) => icon.querySelector("img")!.getAttribute("src")),
+    ).toEqual([
+      "model-logo/openbmb.svg",
+      "model-logo/openbmb.svg",
+      "model-logo/nanbeige.svg",
+      "model-logo/nanbeige.svg",
+      "model-logo/liquidai.svg",
+      "model-logo/liquidai.svg",
+      "model-logo/recursivesi.svg",
+      "model-logo/recursivesi.svg",
+      "model-logo/ornith.png",
+      "model-logo/gemma.svg",
+      "model-logo/qwen.svg",
+      "model-logo/thinkingmachines.png",
+    ]);
+  });
+
+  it("ignores prototype keys on family and sourceOrg lookups", async () => {
+    const row = (library: string, fields: Partial<SetupModelOption> = {}) =>
+      option({ library, name: library, featured: undefined, ...fields });
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            row("unknown-proto-1:Q4_K_M", {
+              family: "constructor",
+              sourceOrg: "constructor",
+            }),
+            row("unknown-proto-2:Q4_K_M", {
+              family: "__proto__",
+              sourceOrg: "toString",
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    $("model-change").click();
+    const icons = [
+      ...document.querySelectorAll<HTMLElement>("#model-list .mrow .m-ico"),
+    ];
+    expect(icons.map((icon) => icon.dataset.brand)).toEqual([
+      "default",
+      "default",
+    ]);
+    for (const icon of icons) {
+      expect(icon.querySelector("img")).toBeNull();
+      expect(icon.querySelector("svg path")).not.toBeNull();
+    }
+  });
+
   it("changes the card to a picked model, checks it fits, and installs it", async () => {
     const { run, push } = await openPage(onMac(), "welcome");
     open("local");

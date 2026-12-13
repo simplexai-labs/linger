@@ -10,12 +10,17 @@ import glmSvg from "../../../web/src/features/local-models/logos/glm.svg";
 import grokSvg from "../../../web/src/features/local-models/logos/grok.svg";
 import inclusionAiPng from "../../../web/src/features/local-models/logos/inclusionai.png";
 import kimiSvg from "../../../web/src/features/local-models/logos/kimi.svg";
+import liquidAiSvg from "../../../web/src/features/local-models/logos/liquidai.svg";
 import metaSvg from "../../../web/src/features/local-models/logos/meta.svg";
 import mistralSvg from "../../../web/src/features/local-models/logos/mistral.svg";
+import nanbeigeSvg from "../../../web/src/features/local-models/logos/nanbeige.svg";
 import openaiSvg from "../../../web/src/features/local-models/logos/openai.svg";
+import openbmbSvg from "../../../web/src/features/local-models/logos/openbmb.svg";
 import ornithPng from "../../../web/src/features/local-models/logos/ornith.png";
 import phiSvg from "../../../web/src/features/local-models/logos/phi.svg";
+import prismMlPng from "../../../web/src/features/local-models/logos/prismml.png";
 import qwenSvg from "../../../web/src/features/local-models/logos/qwen.svg";
+import recursiveSiSvg from "../../../web/src/features/local-models/logos/recursivesi.svg";
 import thinkingMachinesPng from "../../../web/src/features/local-models/logos/thinkingmachines.png";
 import xhtokenPng from "../../../web/src/features/local-models/logos/xhtoken.png";
 
@@ -32,12 +37,17 @@ export const MODEL_LOGOS: Readonly<
   "/model-logo/grok.svg": svg(grokSvg),
   "/model-logo/inclusionai.png": png(inclusionAiPng),
   "/model-logo/kimi.svg": svg(kimiSvg),
+  "/model-logo/liquidai.svg": svg(liquidAiSvg),
   "/model-logo/meta.svg": svg(metaSvg),
   "/model-logo/mistral.svg": svg(mistralSvg),
+  "/model-logo/nanbeige.svg": svg(nanbeigeSvg),
   "/model-logo/openai.svg": svg(openaiSvg),
+  "/model-logo/openbmb.svg": svg(openbmbSvg),
   "/model-logo/ornith.png": png(ornithPng),
   "/model-logo/phi.svg": svg(phiSvg),
+  "/model-logo/prismml.png": png(prismMlPng),
   "/model-logo/qwen.svg": svg(qwenSvg),
+  "/model-logo/recursivesi.svg": svg(recursiveSiSvg),
   "/model-logo/thinkingmachines.png": png(thinkingMachinesPng),
   "/model-logo/xhtoken.png": png(xhtokenPng),
 };

@@ -11,13 +11,18 @@ import grokLogo from "./logos/grok.svg";
 import inclusionAiLogo from "./logos/inclusionai.png";
 import kimiLogo from "./logos/kimi.svg";
 import kokoroLogo from "./logos/kokoro.webp";
+import liquidAiLogo from "./logos/liquidai.svg";
 import metaLogo from "./logos/meta.svg";
 import mistralLogo from "./logos/mistral.svg";
 import mossLogo from "./logos/moss.webp";
+import nanbeigeLogo from "./logos/nanbeige.svg";
 import openaiLogo from "./logos/openai.svg";
+import openbmbLogo from "./logos/openbmb.svg";
 import ornithLogo from "./logos/ornith.png";
 import phiLogo from "./logos/phi.svg";
+import prismMlLogo from "./logos/prismml.png";
 import qwenLogo from "./logos/qwen.svg";
+import recursiveSiLogo from "./logos/recursivesi.svg";
 import senseVoiceLogo from "./logos/sensevoice.svg";
 import thinkingMachinesLogo from "./logos/thinkingmachines.png";
 import xhtokenLogo from "./logos/xhtoken.png";
@@ -45,6 +50,12 @@ const familyBrands: Partial<
   qwen: { id: "qwen", src: qwenLogo },
 };
 
+const prismMlBrand: ModelBrandAsset = {
+  fullBleed: true,
+  id: "prismml",
+  src: prismMlLogo,
+};
+
 const thinkingMachinesBrand: ModelBrandAsset = {
   fullBleed: true,
   id: "thinkingmachines",
@@ -53,7 +64,12 @@ const thinkingMachinesBrand: ModelBrandAsset = {
 
 const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
   inclusionai: { fullBleed: true, id: "inclusionai", src: inclusionAiLogo },
+  liquidai: { fullBleed: true, id: "liquidai", src: liquidAiLogo },
+  nanbeige: { fullBleed: true, id: "nanbeige", src: nanbeigeLogo },
+  openbmb: { id: "openbmb", src: openbmbLogo },
   "ornith-ai": { fullBleed: true, id: "ornith", src: ornithLogo },
+  "prism-ml": prismMlBrand,
+  recursivesi: { fullBleed: true, id: "recursivesi", src: recursiveSiLogo },
   thinkingmachines: thinkingMachinesBrand,
   xhtoken: { id: "xhtoken", src: xhtokenLogo },
 };
@@ -62,6 +78,12 @@ const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ornith-", sourceOrgBrands["ornith-ai"]!],
   ["spark-", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
+  ["ternary-bonsai-", prismMlBrand],
+  ["prism-ml/", prismMlBrand],
+  ["minicpm", sourceOrgBrands.openbmb!],
+  ["nanbeige", sourceOrgBrands.nanbeige!],
+  ["lfm2", sourceOrgBrands.liquidai!],
+  ["flint", sourceOrgBrands.recursivesi!],
 ];
 
 const senseVoiceBrand: ModelBrandAsset = {
@@ -111,9 +133,8 @@ function huggingFaceOrgSlug(sourceUrl: string | undefined): string | undefined {
 
 function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
   if (isInkling2MiniModelId(model.id)) return thinkingMachinesBrand;
-  if (model.family && model.family !== "other") {
-    return familyBrands[model.family];
-  }
+  // Resolve publisher org and model-ID prefixes before architecture family so
+  // third-party publishers keep their own mark across mixed catalog metadata.
   const org = huggingFaceOrgSlug(model.source_url);
   if (org && Object.hasOwn(sourceOrgBrands, org)) {
     return sourceOrgBrands[org];
@@ -121,6 +142,11 @@ function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
   const lowerId = model.id.toLowerCase();
   for (const [prefix, brand] of modelIdPrefixBrands) {
     if (lowerId.startsWith(prefix)) return brand;
+  }
+  if (model.family && model.family !== "other") {
+    return Object.hasOwn(familyBrands, model.family)
+      ? familyBrands[model.family]
+      : undefined;
   }
   return undefined;
 }
