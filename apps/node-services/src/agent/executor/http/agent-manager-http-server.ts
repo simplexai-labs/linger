@@ -36,6 +36,7 @@ import {
   registerLocalComputerModelsKitRoutes,
   registerLocalComputerDownloadSourceRoutes,
   registerLocalComputerModelSourceRoutes,
+  registerLocalComputerPluginRoutes,
   registerLocalComputerPermissionRoutes,
   registerLocalComputerRuntimeSetupRoutes,
   registerLocalComputerSpeechRoutes,
@@ -709,6 +710,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerModelSourceRoutes(app, handlers);
   registerLocalComputerDownloadSourceRoutes(app, handlers);
   registerLocalComputerStaticMetricsRoutes(app, handlers);
+  registerLocalComputerPluginRoutes(app, handlers);
 
   app.notFound((context) =>
     writeProtocolError(context, 404, "not_found", "Not found"),

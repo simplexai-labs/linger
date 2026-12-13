@@ -147,6 +147,7 @@ const (
 	CommandOperationStart                     = wire.TypeOperationStart
 	CommandOperationInput                     = wire.TypeOperationInput
 	CommandOperationAck                       = wire.TypeOperationAck
+	CommandCapabilityPlugin                   = wire.TypeExecute + ":" + wire.KindLocalPlugin
 )
 
 // Event routes, one per Daemon frame shape.
@@ -208,4 +209,6 @@ const (
 	EventOperationCompleted                          = wire.TypeOperationCompleted
 	EventOperationFailed                             = wire.TypeOperationFailed
 	EventOperationCancelled                          = wire.TypeOperationCancelled
+	EventCapabilityPluginSucceeded                   = wire.TypeExecuted + ":" + wire.KindLocalPlugin + ":" + wire.OutcomeSucceeded
+	EventCapabilityPluginFailed                      = wire.TypeExecuted + ":" + wire.KindLocalPlugin + ":" + wire.OutcomeFailed
 )

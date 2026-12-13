@@ -11,6 +11,7 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
 import {
+  type LocalPluginConfigureCommand,
   type LocalAgentRunnerManagement,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
@@ -420,7 +421,7 @@ export class RunnerGateway
 
   canReadDetachedHistory(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     return this.#debug.canReadDetachedHistory(computerId, runtimeType);
   }
@@ -515,6 +516,10 @@ export class RunnerGateway
     command: LocalRuntimeSetupCommand,
   ): Promise<LocalRuntimeSetupStatus> {
     return this.#capabilities.runtimeSetup(command);
+  }
+
+  async configurePlugin(command: LocalPluginConfigureCommand) {
+    return this.#capabilities.configurePlugin(command);
   }
 
   async runLocalComputerMutation<T>(
@@ -613,7 +618,7 @@ export class RunnerGateway
 
   supportsSessionCompaction(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     return this.#connections.supportsSessionCompaction(computerId, runtimeType);
   }
@@ -652,7 +657,7 @@ export class RunnerGateway
 
   supportsModelInvoke(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     return this.#connections.supportsModelInvoke(computerId, runtimeType);
   }

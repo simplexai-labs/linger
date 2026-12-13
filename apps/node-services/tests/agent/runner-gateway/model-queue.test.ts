@@ -3924,6 +3924,7 @@ describe("ModelQueue BYOK scheduling", () => {
       codex: [],
       claude: [],
       antigravity: [],
+      acp: [],
       pi: [
         {
           id: modelA,

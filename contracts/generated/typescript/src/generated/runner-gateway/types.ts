@@ -25,6 +25,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityDownloadSource
   | CapabilityLocalModelsStaticMetrics
   | CapabilityRuntimeSetup
+  | CapabilityPlugin
   | OperationPrepare
   | ProviderPrepare
   | SessionCompact
@@ -85,7 +86,8 @@ export type ServiceFeature =
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
-  | "activity_progress";
+  | "activity_progress"
+  | "local_plugins";
 export type JsonValue =
   | null
   | boolean
@@ -351,6 +353,295 @@ export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
   method?: "browser" | "device";
   code?: string;
 };
+export type CapabilityPlugin = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_plugin";
+  action: "configure";
+  fingerprint?: string;
+  plugin_id: PluginId;
+  enabled?: boolean;
+  allow_unverified?: boolean;
+  uninstall?: boolean;
+  /**
+   * @maxItems 16
+   */
+  env_entries?:
+    | []
+    | [PluginEnvEntry]
+    | [PluginEnvEntry, PluginEnvEntry]
+    | [PluginEnvEntry, PluginEnvEntry, PluginEnvEntry]
+    | [PluginEnvEntry, PluginEnvEntry, PluginEnvEntry, PluginEnvEntry]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ]
+    | [
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+        PluginEnvEntry,
+      ];
+  /**
+   * @maxItems 16
+   */
+  clear_env_keys?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+};
+export type PluginId = string;
 export type OperationPrepare = OperationIdentity & {
   type: "prepare";
   command_id: Id;
@@ -382,7 +673,7 @@ export type OperationIdentity = OperationScope & {
   generation: PositiveInteger;
   execution_lease_id: Id;
   workspace_grant_id: Id;
-  runtime_type: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
 };
 export type OperationStart = OperationScope & {
   type: "operation.start";
@@ -402,7 +693,7 @@ export type OperationStart = OperationScope & {
   generation: PositiveInteger;
   execution_lease_id: Id;
   workspace_grant_id: Id;
-  runtime_type: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   host_access?: "trusted";
   request: RuntimeOperationRequest;
 };
@@ -469,6 +760,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalModelsStaticMetricsFailed
   | CapabilityRuntimeSetupSucceeded
   | CapabilityRuntimeSetupFailed
+  | CapabilityPluginSucceeded
+  | CapabilityPluginFailed
   | OperationPrepared
   | ProviderPrepared
   | SessionCompacted
@@ -485,13 +778,15 @@ export type DaemonToAgentEnvelope =
   | ComputerToolResult;
 /**
  * @minItems 1
- * @maxItems 4
+ * @maxItems 5
  */
 export type RuntimeDiagnostics =
   | [RuntimeDiagnostic]
   | [RuntimeDiagnostic, RuntimeDiagnostic]
   | [RuntimeDiagnostic, RuntimeDiagnostic, RuntimeDiagnostic]
+  | [RuntimeDiagnostic, RuntimeDiagnostic, RuntimeDiagnostic, RuntimeDiagnostic]
   | [
+      RuntimeDiagnostic,
       RuntimeDiagnostic,
       RuntimeDiagnostic,
       RuntimeDiagnostic,
@@ -556,7 +851,7 @@ export type ActiveOperation = OperationScope & {
   generation: PositiveInteger;
   execution_lease_id: Id;
   workspace_grant_id: Id;
-  runtime_type: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   kind: "run.start";
   last_emitted_seq: NonNegativeInteger;
   last_acked_seq: NonNegativeInteger;
@@ -1180,6 +1475,20 @@ export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
   error: AgentRunnerError;
   outcome: "failed";
 };
+export type CapabilityPluginSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_plugin";
+  action: "configure";
+  outcome: "succeeded";
+  plugin: PluginDiagnostic;
+};
+export type CapabilityPluginFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_plugin";
+  action: "configure";
+  error: AgentRunnerError;
+  outcome: "failed";
+};
 export type OperationPrepared = OperationIdentity & {
   type: "prepared";
   command_id: Id;
@@ -1549,7 +1858,7 @@ export interface RuntimeRegistration {
 export interface RuntimeRegistrationObservation {
   tenant_id: Id;
   owner_actor_id: Id;
-  provider_type: "codex" | "claude" | "pi" | "antigravity";
+  provider_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   status: "online" | "offline" | "unavailable";
   revision: PositiveInteger;
   capabilities: Id[];
@@ -1569,7 +1878,7 @@ export interface AgentRunnerWireIdentity {
   runner_revision: PositiveInteger;
 }
 export interface RuntimeConfig {
-  type: "codex" | "claude" | "pi" | "antigravity";
+  type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   model?: string;
   reasoning_effort?: ReasoningEffort;
 }
@@ -1632,6 +1941,10 @@ export interface ByokConfigInput {
   concurrency?: number;
   reuse_saved_key?: boolean;
 }
+export interface PluginEnvEntry {
+  key: string;
+  value: string;
+}
 export interface OperationScope {
   protocol_version: ProtocolVersion;
   host_access: "trusted";
@@ -1674,7 +1987,7 @@ export interface ProviderPrepare {
   connection_epoch: PositiveInteger;
   agent_id: Id;
   workspace_grant_id: Id;
-  runtime_type: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   execution_context_key: ExecutionContextKey;
   runtime_instance_id: ExecutionContextKey;
   context_view_ref: ContextViewRef;
@@ -1779,7 +2092,7 @@ export interface ContextRunStartRequest {
  * Identifies the superseded native session of this Context so a fresh run.start can export its local transcript (current Daemon builds write ./playground/.previous-context/<idx>.md) and inject the exported path into the turn's <system-reminder>.
  */
 export interface PreviousRuntimeSession {
-  provider_type: "codex" | "claude" | "pi" | "antigravity";
+  provider_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   session_id: string;
 }
 export interface AgentInput {
@@ -1890,7 +2203,7 @@ export interface RunnerHello {
   /**
    * @minItems 0
    */
-  runtimes: ("codex" | "claude" | "pi" | "antigravity")[];
+  runtimes: ("codex" | "claude" | "pi" | "antigravity" | "acp")[];
   runtime_diagnostics: RuntimeDiagnostics;
   capabilities: RunnerCapability[];
   workspace_grants: WorkspaceGrant[];
@@ -1898,7 +2211,7 @@ export interface RunnerHello {
   active_operations: ActiveOperation[];
 }
 export interface RuntimeDiagnostic {
-  type: "codex" | "claude" | "pi" | "antigravity";
+  type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   status:
     | "not_installed"
     | "authentication_required"
@@ -1927,6 +2240,13 @@ export interface RuntimeDiagnostic {
     message: string;
   };
   managed_services?: ManagedServices;
+  /**
+   * Computer-wide plugin inventory on one diagnostic after runner.welcome advertises local_plugins. The carrier runtime does not own the plugins. Excludes secrets and executable commands.
+   *
+   * @maxItems 32
+   */
+  plugins?: PluginDiagnostic[];
+  allow_unverified?: boolean;
 }
 export interface RuntimeModel {
   id: string;
@@ -1970,6 +2290,522 @@ export interface ManagedService {
     http_status?: number;
     checked_at: Timestamp;
   };
+}
+export interface PluginDiagnostic {
+  id: PluginId;
+  name: string;
+  description?: string;
+  source: "builtin" | "local";
+  enabled: boolean;
+  installed: boolean;
+  status:
+    | "not_installed"
+    | "authentication_required"
+    | "ready"
+    | "incompatible"
+    | "error";
+  version?: string;
+  fingerprint?: string;
+  plugin_version?: string;
+  icon_svg?: string;
+  uninstalled?: boolean;
+  allow_unverified?: boolean;
+  install_hint?: string;
+  docs_url?: string;
+  /**
+   * @maxItems 16
+   */
+  allowed_env:
+    | []
+    | [PluginEnvKeySpec]
+    | [PluginEnvKeySpec, PluginEnvKeySpec]
+    | [PluginEnvKeySpec, PluginEnvKeySpec, PluginEnvKeySpec]
+    | [PluginEnvKeySpec, PluginEnvKeySpec, PluginEnvKeySpec, PluginEnvKeySpec]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ]
+    | [
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+        PluginEnvKeySpec,
+      ];
+  /**
+   * @maxItems 16
+   */
+  configured_env_keys:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+  /**
+   * @maxItems 100
+   */
+  models: RuntimeModel[];
+  /**
+   * @maxItems 3
+   */
+  capabilities?:
+    | []
+    | ["runtime" | "connector" | "skill"]
+    | ["runtime" | "connector" | "skill", "runtime" | "connector" | "skill"]
+    | [
+        "runtime" | "connector" | "skill",
+        "runtime" | "connector" | "skill",
+        "runtime" | "connector" | "skill",
+      ];
+  /**
+   * @maxItems 32
+   */
+  skills?: PluginSkill[];
+  /**
+   * @maxItems 16
+   */
+  connectors?:
+    | []
+    | [PluginConnector]
+    | [PluginConnector, PluginConnector]
+    | [PluginConnector, PluginConnector, PluginConnector]
+    | [PluginConnector, PluginConnector, PluginConnector, PluginConnector]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ]
+    | [
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+        PluginConnector,
+      ];
+  error?: {
+    code:
+      | "RUNTIME_NOT_INSTALLED"
+      | "RUNTIME_AUTHENTICATION_REQUIRED"
+      | "RUNTIME_INCOMPATIBLE"
+      | "RUNTIME_DIAGNOSTIC_FAILED";
+    message: string;
+  };
+}
+export interface PluginEnvKeySpec {
+  key: string;
+  label: string;
+  secret: boolean;
+  required?: boolean;
+  placeholder?: string;
+}
+export interface PluginSkill {
+  name: string;
+  description: string;
+  has_scripts?: boolean;
+}
+export interface PluginConnector {
+  id: PluginId;
+  name: string;
+  description?: string;
+  transport: "stdio" | "http";
+  status:
+    | "not_installed"
+    | "authentication_required"
+    | "ready"
+    | "incompatible"
+    | "error";
+  /**
+   * @maxItems 128
+   */
+  tool_names: string[];
+  message?: string;
 }
 export interface WorkspaceGrant {
   grant_id: Id;
@@ -3857,7 +4693,7 @@ export interface RuntimeExecutionFailure {
     | "model_service_error"
     | "timeout"
     | "execution_failed";
-  runtime_type: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   runtime_version?: string;
   detail?: string;
 }

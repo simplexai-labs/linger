@@ -43,10 +43,12 @@ import {
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
+  LOCAL_RUNTIME_TRAITS,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import { computerTargetRelease } from "./computer-release.js";
 import { runtimeRegistrationId } from "./local-computer-registry.js";
@@ -367,11 +369,22 @@ export class RunnerConnections {
         connection_epoch: connection.connectionEpoch,
         registrations,
       });
+      const resolvedPlacements = this.owners
+        .lifecycle()
+        .connectionPlacements(connection.runnerId, placements);
+      const deferredAcpIdentities = !hello.runtimes.includes("acp")
+        ? placements
+            .filter((placement) => placement.runtimeType === "acp")
+            .map((placement) => ({
+              computerId: connection.runnerId,
+              tenantId: placement.tenantId,
+              agentId: placement.agentId,
+            }))
+        : undefined;
       await connection.agentRunnerReconciliation.start(
-        this.owners
-          .lifecycle()
-          .connectionPlacements(connection.runnerId, placements),
+        resolvedPlacements,
         hello.agent_runners,
+        deferredAcpIdentities,
       );
       if (
         connection.connected &&
@@ -619,6 +632,7 @@ export class RunnerConnections {
               "model_invoke_delta",
               "antigravity_model_source",
               "activity_progress",
+              "local_plugins",
             ],
           }
         : {}),
@@ -902,6 +916,10 @@ export class RunnerConnections {
         .receiveRuntimeSetupOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "executed" && envelope.kind === "local_plugin") {
+      this.owners.capabilities().receivePluginOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {
       this.owners.computerTools().receive(connection, envelope);
       return;
@@ -1072,10 +1090,11 @@ export class RunnerConnections {
   /** Whether the Computer can compact a parked session of this Runtime now. */
   supportsSessionCompaction(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsIdleCompaction &&
       isServingConnection(connection) &&
       (runtimeType === "codex" ||
         runtimeType === "claude" ||
@@ -1188,10 +1207,11 @@ export class RunnerConnections {
   /** Whether the Computer can run a model invocation on this Runtime now. */
   supportsModelInvoke(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsModelInvoke &&
       isServingConnection(connection) &&
       (runtimeType !== "pi" ||
         isComputerVersionAtLeast(
