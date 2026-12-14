@@ -64,6 +64,7 @@ const COMPUTER_GO_PATHS = [
   "apps/desktop/scripts/build-daemon.mjs",
   "apps/computer/package.json",
   "apps/computer/local-daemon/",
+  "packages/plugin-catalog/",
   "apps/computer/run-test.sh",
   "contracts/fixtures/localmodels-manifest-vectors.json",
   "contracts/generated/go/runnergateway/",
@@ -141,6 +142,7 @@ export const TARGETS = [
     wireContracts: ["teamhub-public"],
     paths: [
       "apps/computer/local-daemon/internal/linger/localtools/mac_cg_query_darwin.swift",
+      "packages/plugin-catalog/",
     ],
   },
   {
@@ -233,6 +235,7 @@ export const TARGETS = [
     ],
     paths: [
       "apps/computer/local-daemon/",
+      "packages/plugin-catalog/",
       "apps/computer/tools/pi-mcp.mjs",
       "apps/teamhub/internal/permissionreview/",
       "apps/teamhub/internal/typedcard/",
