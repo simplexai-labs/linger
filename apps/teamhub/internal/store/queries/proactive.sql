@@ -23,7 +23,7 @@ message_refs AS MATERIALIZED (
   CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
   ) AS invocation(value)
-  -- The original containment operand is a JSON string, even for numeric-looking IDs.
+  -- Message IDs are JSON string elements even when they contain only digits.
   WHERE jsonb_typeof(invocation.value)='string'
 )
 SELECT wake.source

@@ -141,10 +141,16 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 		t.Fatal("a mixed Human/wake initial input was recorded as proactive")
 	}
 	interruptedRun := run("interrupted-wake-run", "initial", wakeMessageID)
-	attachInput(interruptedRun, "steer", &human)
+	run(interruptedRun, "steer", human)
 	interrupted := postRecordedReply(t, pool, agentID, roomID, "answering the Human before any reminder", interruptedRun)
 	if outputs(interrupted, "review") != 0 {
-		t.Fatal("a Human-steered wake Run was recorded as proactive")
+		t.Fatal("a wake Run steered by a Human message in an Inbox notification was recorded as proactive")
+	}
+	directSteerRun := run("direct-steered-wake-run", "initial", wakeMessageID)
+	attachInput(directSteerRun, "steer", &human)
+	directSteered := postRecordedReply(t, pool, agentID, roomID, "answering a directly attached Human message", directSteerRun)
+	if outputs(directSteered, "review") != 0 {
+		t.Fatal("a wake Run steered by a directly attached Human message was recorded as proactive")
 	}
 	unattributed := postRecordedReply(t, pool, agentID, roomID, "ordinary reply without a Run claim", "")
 	assertQuietClock(unattributed)
