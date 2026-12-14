@@ -117,6 +117,15 @@ const resolveExpectedCatalog = async (
   return { featureNames, output: renderFeatureCatalog(featureNames) };
 };
 
+// A Windows checkout can change generated line endings without changing the catalog.
+async function readCatalogText(target: string): Promise<string> {
+  try {
+    return (await readFile(target, "utf8")).replaceAll("\r\n", "\n");
+  } catch {
+    return "";
+  }
+}
+
 export interface CatalogGenerationResult {
   readonly featureNames: string[];
   /** Whether the target file differed and was rewritten. */
@@ -128,7 +137,7 @@ export const generateFeatureCatalog = async (
   layout: FeatureCatalogLayout = defaultCatalogLayout(),
 ): Promise<CatalogGenerationResult> => {
   const { featureNames, output } = await resolveExpectedCatalog(layout);
-  const current = await readFile(layout.target, "utf8").catch(() => "");
+  const current = await readCatalogText(layout.target);
   if (current === output) return { featureNames, changed: false };
   await writeFile(layout.target, output);
   return { featureNames, changed: true };
@@ -144,7 +153,7 @@ export const checkFeatureCatalog = async (
   layout: FeatureCatalogLayout = defaultCatalogLayout(),
 ): Promise<CatalogCheckResult> => {
   const { featureNames, output } = await resolveExpectedCatalog(layout);
-  const current = await readFile(layout.target, "utf8").catch(() => "");
+  const current = await readCatalogText(layout.target);
   return { featureNames, upToDate: current === output };
 };
 

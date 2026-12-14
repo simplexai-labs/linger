@@ -141,6 +141,32 @@ describe("generateFeatureCatalog", () => {
 });
 
 describe("checkFeatureCatalog", () => {
+  it("accepts a CRLF checkout without rewriting it or masking new features", async () => {
+    const layout = await makeFixture(["alpha-feature"]);
+    const crlf = renderFeatureCatalog(["alpha-feature"]).replaceAll(
+      "\n",
+      "\r\n",
+    );
+    await writeFile(layout.target, crlf);
+
+    await expect(checkFeatureCatalog(layout)).resolves.toMatchObject({
+      upToDate: true,
+    });
+    await expect(generateFeatureCatalog(layout)).resolves.toMatchObject({
+      changed: false,
+    });
+    await expect(readFile(layout.target, "utf8")).resolves.toBe(crlf);
+
+    await mkdir(path.join(layout.featuresRoot, "beta-feature"));
+    await writeFile(
+      path.join(layout.featuresRoot, "beta-feature/feature.ts"),
+      "",
+    );
+    await expect(checkFeatureCatalog(layout)).resolves.toMatchObject({
+      upToDate: false,
+    });
+  });
+
   it("detects stale and missing manifests without writing", async () => {
     const layout = await makeFixture(["alpha-feature"]);
 
