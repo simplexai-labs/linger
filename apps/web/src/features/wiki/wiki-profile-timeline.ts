@@ -27,6 +27,7 @@ const PERIOD_RANGE_START =
   /^\d{4}(?:[./-]\d{1,2})?\s*[–—-]\s*(?:\d{4}|[A-Za-z])/;
 const SAME_YEAR_RANGE = /^(\d{4})\s*[–—-]\s*\1$/;
 const ONGOING_PERIOD = /\bpresent\b/i;
+const TIMELINE_DATE = /(\d{4})(?:[./-](0?[1-9]|1[0-2])\b)?/g;
 const PROSE_RANGE_UPPER_BOUND =
   /\b((?:19|20)\d{2}(?:[./-]\d{1,2})?)\s*[–—-]\s*(?:[≤≦]|<=)\s*((?:19|20)\d{2})\b/g;
 const PROSE_YEAR_UPPER_BOUND = /(?:[≤≦]|<=)\s*((?:19|20)\d{2})\b/g;
@@ -69,29 +70,30 @@ export function newestFirst(
 ): TeamHubPersonalProfileTimelineEntry[] {
   const rank = (period: string): TimelineSortKey => {
     const normalized = formatTimelinePeriod(period).trim();
-    const years = [...normalized.matchAll(/\d{4}/g)].map((match) =>
-      Number(match[0]),
+    // Zero keeps year-only dates behind dated months within the same year.
+    const dates = [...normalized.matchAll(TIMELINE_DATE)].map(
+      ([, year, month]) => Number(year) * 100 + Number(month ?? 0),
     );
-    const firstYear = years[0];
-    const lastYear = years[years.length - 1];
+    const firstDate = dates[0];
+    const lastDate = dates[dates.length - 1];
     if (ONGOING_PERIOD.test(normalized)) {
       return {
         tier: 2,
-        primary: firstYear ?? Infinity,
+        primary: firstDate ?? Infinity,
         secondary: 0,
       };
     }
-    if (firstYear === undefined || lastYear === undefined) {
+    if (firstDate === undefined || lastDate === undefined) {
       return { tier: 0, primary: -Infinity, secondary: -Infinity };
     }
     const endsHere = /^[–—-]\s*\d{4}/.test(normalized);
-    if (years.length >= 2) {
-      return { tier: 1, primary: lastYear, secondary: firstYear * 10 + 1 };
+    if (dates.length >= 2) {
+      return { tier: 1, primary: lastDate, secondary: firstDate * 10 + 1 };
     }
     return {
       tier: 1,
-      primary: firstYear,
-      secondary: firstYear * 10 + (endsHere ? 0 : 1),
+      primary: firstDate,
+      secondary: firstDate * 10 + (endsHere ? 0 : 1),
     };
   };
   return entries

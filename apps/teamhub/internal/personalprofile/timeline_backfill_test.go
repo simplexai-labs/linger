@@ -132,13 +132,23 @@ func TestSortTimelineNewestFirstMatchesWebOrder(t *testing.T) {
 		{Kind: TimelineKindEmployment, Period: "–2024", Organization: "End Only 2024"},
 		{Kind: TimelineKindEmployment, Period: "Present", Organization: "Bare Current"},
 		{Kind: TimelineKindEmployment, Period: "2019–Present", Organization: "Earlier Current"},
+		{Kind: TimelineKindEmployment, Period: "2024-1–2024-02", Organization: "February Labs"},
+		{Kind: TimelineKindEmployment, Period: "2024.10–Present", Organization: "Autumn Studio"},
+		{Kind: TimelineKindEmployment, Period: "2024-03–2024/10", Organization: "October Labs"},
+		{Kind: TimelineKindEmployment, Period: "2024-2025", Organization: "Next Year"},
+		{Kind: TimelineKindEmployment, Period: "2024-02–Present", Organization: "Winter Studio"},
+		{Kind: TimelineKindEmployment, Period: "2024-06–2024/10", Organization: "Summer Labs"},
 	}
 	got := sortTimelineNewestFirst(input)
 	periods := make([]string, len(got))
 	for i, e := range got {
 		periods[i] = e.Period
 	}
-	want := []string{"Present", "2021–Present", "2019–Present", "–2024", "2019–≤2024", "2020", "≤2020", "–2018", "", "Undated"}
+	want := []string{
+		"Present", "2024.10–Present", "2024-02–Present", "2021–Present", "2019–Present",
+		"2024-2025", "2024-06–2024/10", "2024-03–2024/10", "2024-1–2024-02",
+		"–2024", "2019–≤2024", "2020", "≤2020", "–2018", "", "Undated",
+	}
 	if !reflect.DeepEqual(periods, want) {
 		t.Fatalf("sorted periods=%v, want %v", periods, want)
 	}
