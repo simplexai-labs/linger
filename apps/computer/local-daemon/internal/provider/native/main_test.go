@@ -66,6 +66,8 @@ func runFixture(name string, args []string) int {
 		return claudeModelSessionFixture(args)
 	case "pi-model-session":
 		return piModelSessionFixture(args)
+	case "antigravity-model-invoke-multistep-usage":
+		return antigravityModelInvokeMultistepUsageFixture(args)
 	}
 	fmt.Fprintf(os.Stderr, "unknown fixture %q\n", name)
 	return 2

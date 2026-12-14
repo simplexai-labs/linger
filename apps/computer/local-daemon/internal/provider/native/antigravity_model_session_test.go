@@ -111,6 +111,33 @@ func TestAntigravityModelSessionsReuseProcessAndSubtractDeltaUsage(t *testing.T)
 	}
 }
 
+func TestAntigravitySessionTurnUsageUsesMoreCompleteTelemetry(t *testing.T) {
+	first := antigravityPrintUsage{InputTokens: 20, OutputTokens: 8, ThinkingTokens: 2, CacheReadTokens: 5, CacheWriteTokens: 3, TotalTokens: 28}
+	last := antigravityPrintUsage{InputTokens: 4, OutputTokens: 6, ThinkingTokens: 1, CacheReadTokens: 25, TotalTokens: 10}
+	stepSum := first.add(last)
+	prevLow := antigravityPrintUsage{InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+	partial := antigravityPrintUsage{InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+	cumulative := stepSum
+	for _, tc := range []struct {
+		name          string
+		result        *antigravityPrintResult
+		prev, stepSum antigravityPrintUsage
+		want          antigravityPrintUsage
+	}{
+		{name: "first turn final-only result", result: &antigravityPrintResult{Usage: &last}, stepSum: stepSum, want: stepSum},
+		{name: "later monotonic result with incomplete delta", result: &antigravityPrintResult{Usage: &last}, prev: prevLow, stepSum: stepSum, want: stepSum},
+		{name: "result-only fallback", result: &antigravityPrintResult{Usage: &last}, want: last},
+		{name: "cumulative delta more complete than steps", result: &antigravityPrintResult{Usage: &cumulative}, prev: first, stepSum: partial, want: last},
+		{name: "missing result uses steps", stepSum: stepSum, want: stepSum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := antigravitySessionTurnUsage(tc.result, tc.prev, tc.stepSum); got != tc.want {
+				t.Fatalf("usage = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testing.T) {
 	program, err := os.Executable()
 	if err != nil {

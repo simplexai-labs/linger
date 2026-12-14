@@ -454,24 +454,24 @@ func (s *antigravityModelSession) failureError(ctx context.Context, resultErr st
 }
 
 // antigravitySessionTurnUsage computes per-turn token usage. In stream-json
-// multi-turn mode, result.usage is cumulative across turns; subtracting prev
-// recovers this turn's delta, falling back to the turn's step_update sum when
-// result.usage is absent or non-monotonic.
+// multi-turn mode, result.usage is normally cumulative across turns; subtracting
+// prev recovers this turn's delta. Per-step telemetry can instead retain internal
+// steps omitted by result.usage, so use whichever representation is more complete.
 func antigravitySessionTurnUsage(
 	finalResult *antigravityPrintResult,
 	prev, stepSum antigravityPrintUsage,
 ) antigravityPrintUsage {
+	var delta antigravityPrintUsage
 	if finalResult != nil && finalResult.Usage != nil && finalResult.Usage.nonzero() {
 		cur := *finalResult.Usage
 		if !prev.nonzero() {
-			return cur
-		}
-		if cur.InputTokens >= prev.InputTokens &&
+			delta = cur
+		} else if cur.InputTokens >= prev.InputTokens &&
 			cur.OutputTokens >= prev.OutputTokens &&
 			cur.CacheReadTokens >= prev.CacheReadTokens &&
 			cur.CacheWriteTokens >= prev.CacheWriteTokens &&
 			cur.ThinkingTokens >= prev.ThinkingTokens {
-			delta := antigravityPrintUsage{
+			delta = antigravityPrintUsage{
 				InputTokens:      cur.InputTokens - prev.InputTokens,
 				OutputTokens:     cur.OutputTokens - prev.OutputTokens,
 				ThinkingTokens:   cur.ThinkingTokens - prev.ThinkingTokens,
@@ -479,10 +479,10 @@ func antigravitySessionTurnUsage(
 				CacheWriteTokens: cur.CacheWriteTokens - prev.CacheWriteTokens,
 				TotalTokens:      max(cur.TotalTokens-prev.TotalTokens, 0),
 			}
-			if delta.nonzero() || !stepSum.nonzero() {
-				return delta
-			}
 		}
+	}
+	if preferAntigravityResultUsage(stepSum, delta) {
+		return delta
 	}
 	return stepSum
 }

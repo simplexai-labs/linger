@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,6 +125,83 @@ func TestInvokeAntigravityModelIsolatedAndStructured(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Fatalf("user ~/.gemini/antigravity-cli was polluted: %v", entries)
+	}
+}
+
+func TestInvokeAntigravityModelAggregatesInternalStepUsage(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userHome := seedFakeAntigravityHome(t, t.TempDir())
+	outcome, _, err := InvokeAntigravityModel(
+		t.Context(),
+		Profile{Program: program, Env: map[string]string{
+			"HOME":        userHome,
+			fixtureEnvKey: "antigravity-model-invoke-multistep-usage",
+		}},
+		AntigravityModelInvokeOptions{
+			WorkDir:      t.TempDir(),
+			ScratchDir:   t.TempDir(),
+			Input:        "use internal steps",
+			Model:        "gemini-flash",
+			OutputSchema: json.RawMessage(`{"type":"object"}`),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Status != statusCompleted || !outcome.ExitConfirmed {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	want := TokenCount{Input: 24, Output: 14, CacheRead: 30, CacheWrite: 3, Reasoning: 3}
+	if got := outcome.Usage["gemini-flash"]; got != want {
+		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+	wantLast := TokenCount{Input: 4, Output: 6, CacheRead: 25, CacheWrite: 0, Reasoning: 1}
+	if got := outcome.LastUsage["gemini-flash"]; got != wantLast {
+		t.Fatalf("last usage = %+v, want %+v", got, wantLast)
+	}
+}
+
+func antigravityModelInvokeMultistepUsageFixture(_ []string) int {
+	// The final result reports only the last step. Earlier internal tool steps
+	// are visible only in their step_update usage records.
+	for _, event := range []string{
+		`{"event":"step_update","step_update":{"usage":{"input_tokens":20,"output_tokens":8,"thinking_tokens":2,"cache_read_tokens":5,"cache_write_tokens":3,"total_tokens":28}}}`,
+		`{"event":"step_update","step_update":{"usage":{"input_tokens":4,"output_tokens":6,"thinking_tokens":1,"cache_read_tokens":25,"cache_write_tokens":0,"total_tokens":10}}}`,
+		`{"event":"result","result":{"status":"SUCCESS","structured_output":{"ok":true},"usage":{"input_tokens":4,"output_tokens":6,"thinking_tokens":1,"cache_read_tokens":25,"cache_write_tokens":0,"total_tokens":10}}}`,
+	} {
+		fmt.Println(event)
+	}
+	return 0
+}
+
+func TestAntigravityOneShotUsageCompletenessAndLastStep(t *testing.T) {
+	first := antigravityPrintUsage{InputTokens: 20, OutputTokens: 8, ThinkingTokens: 2, CacheReadTokens: 5, CacheWriteTokens: 3, TotalTokens: 28}
+	last := antigravityPrintUsage{InputTokens: 4, OutputTokens: 6, ThinkingTokens: 1, CacheReadTokens: 25, TotalTokens: 10}
+	sum := first.add(last)
+	greater := antigravityPrintUsage{InputTokens: 30, OutputTokens: 20, ThinkingTokens: 4, CacheReadTokens: 35, CacheWriteTokens: 3, TotalTokens: 50}
+	moreReasoning := sum
+	moreReasoning.ThinkingTokens++
+	for _, tc := range []struct {
+		name                string
+		stepSum, lastStep   antigravityPrintUsage
+		result              *antigravityPrintUsage
+		wantTotal, wantLast antigravityPrintUsage
+	}{
+		{name: "final result only describes last step", stepSum: sum, lastStep: last, result: &last, wantTotal: sum, wantLast: last},
+		{name: "result fallback without step telemetry", result: &last, wantTotal: last, wantLast: last},
+		{name: "result adds usage missing from steps", stepSum: first, lastStep: first, result: &greater, wantTotal: greater, wantLast: greater},
+		{name: "equal totals prefer step sum and last step", stepSum: sum, lastStep: last, result: &sum, wantTotal: sum, wantLast: last},
+		{name: "reasoning breaks an equal-token tie", stepSum: sum, lastStep: last, result: &moreReasoning, wantTotal: moreReasoning, wantLast: moreReasoning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			total, last := antigravityOneShotUsage(tc.stepSum, tc.lastStep, tc.result)
+			if total != tc.wantTotal || last != tc.wantLast {
+				t.Fatalf("total=%+v last=%+v, want total=%+v last=%+v", total, last, tc.wantTotal, tc.wantLast)
+			}
+		})
 	}
 }
 

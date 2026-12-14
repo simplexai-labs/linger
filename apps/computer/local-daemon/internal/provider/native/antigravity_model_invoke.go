@@ -102,6 +102,39 @@ func (u antigravityPrintUsage) totalInputTokens() int64 {
 	return max(u.InputTokens, 0) + max(u.CacheReadTokens, 0) + max(u.CacheWriteTokens, 0)
 }
 
+// preferAntigravityResultUsage reports whether result contains more complete
+// telemetry than the per-step sum. Ties keep the sum, except when result has
+// additional reasoning tokens. This also accommodates a missing step's usage
+// when result carries the cumulative total.
+func preferAntigravityResultUsage(stepSum, result antigravityPrintUsage) bool {
+	if !result.nonzero() {
+		return false
+	}
+	if !stepSum.nonzero() {
+		return true
+	}
+	stepTotal := stepSum.totalInputTokens() + max(stepSum.OutputTokens, 0)
+	resultTotal := result.totalInputTokens() + max(result.OutputTokens, 0)
+	return resultTotal > stepTotal ||
+		(resultTotal == stepTotal && result.ThinkingTokens > stepSum.ThinkingTokens)
+}
+
+func antigravityOneShotUsage(
+	stepSum, lastStep antigravityPrintUsage,
+	result *antigravityPrintUsage,
+) (total, last antigravityPrintUsage) {
+	total = stepSum
+	preferResult := result != nil && preferAntigravityResultUsage(stepSum, *result)
+	if preferResult {
+		total = *result
+	}
+	last = lastStep
+	if preferResult || !last.nonzero() {
+		last = total
+	}
+	return total, last
+}
+
 type antigravityPrintStep struct {
 	StepIndex int                    `json:"step_index"`
 	State     string                 `json:"state"`
@@ -546,11 +579,12 @@ func extractAntigravityResultOutput(result *antigravityPrintResult, structured b
 }
 
 type antigravityTurnStream struct {
-	model       string
-	streamed    string
-	overflowed  bool
-	stepUsage   antigravityPrintUsage
-	finalResult *antigravityPrintResult
+	model         string
+	streamed      string
+	overflowed    bool
+	stepUsage     antigravityPrintUsage
+	lastStepUsage antigravityPrintUsage
+	finalResult   *antigravityPrintResult
 }
 
 func readAntigravityTurnStream(
@@ -582,7 +616,11 @@ func readAntigravityTurnStream(
 				case "step_update":
 					if ev.StepUpdate != nil {
 						if ev.StepUpdate.Usage != nil {
-							out.stepUsage = out.stepUsage.add(*ev.StepUpdate.Usage)
+							usage := *ev.StepUpdate.Usage
+							out.stepUsage = out.stepUsage.add(usage)
+							if usage.nonzero() {
+								out.lastStepUsage = usage
+							}
 						}
 						if delta := ev.StepUpdate.TextDelta; delta != "" {
 							if tracker.observe(delta) {
@@ -758,16 +796,10 @@ func invokeAntigravityModelAttempt(
 		usageModelKey = antigravityDefaultModel
 	}
 	attachUsage := func(out *Outcome, u *antigravityPrintUsage) {
-		var chosen antigravityPrintUsage
-		if u != nil && u.nonzero() {
-			chosen = *u
-		} else if stepUsage.nonzero() {
-			chosen = stepUsage
-		}
+		chosen, last := antigravityOneShotUsage(stepUsage, turnStream.lastStepUsage, u)
 		if chosen.nonzero() {
-			count := chosen.count()
-			out.Usage = map[string]TokenCount{usageModelKey: count}
-			out.LastUsage = map[string]TokenCount{usageModelKey: count}
+			out.Usage = map[string]TokenCount{usageModelKey: chosen.count()}
+			out.LastUsage = map[string]TokenCount{usageModelKey: last.count()}
 		}
 	}
 
