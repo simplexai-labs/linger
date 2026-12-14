@@ -634,6 +634,12 @@ describe("reviewed Connector command boundaries", () => {
       {},
       { errors: [{ reason: "notFound" }], busy: [] },
       { busy: [{ start: "invalid", end: "invalid" }] },
+      {
+        busy: [{ start: "2026-02-30T08:00:00Z", end: "2026-02-30T09:00:00Z" }],
+      },
+      {
+        busy: [{ start: "2026-10-18T24:00:00Z", end: "2026-10-19T01:00:00Z" }],
+      },
     ]) {
       response = {
         calendars: {
