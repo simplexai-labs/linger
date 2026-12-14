@@ -79,7 +79,10 @@ describe("Room history share dialog", () => {
     const legacyCopy = vi
       .fn()
       .mockImplementationOnce(() => {
-        fallbackValues.push(document.querySelector("textarea")?.value);
+        fallbackValues.push(
+          document.querySelector<HTMLTextAreaElement>("dialog[open] textarea")
+            ?.value,
+        );
         return true;
       })
       .mockReturnValue(false);
@@ -97,10 +100,13 @@ describe("Room history share dialog", () => {
       screen.getByLabelText<HTMLInputElement>("Conversation link").value,
     ]);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Copy conversation link" }),
-    );
+    const copyButton = screen.getByRole("button", {
+      name: "Copy conversation link",
+    });
+    copyButton.focus();
+    fireEvent.click(copyButton);
     expect(await screen.findByText(/Select the link/)).toBeVisible();
+    expect(copyButton).toHaveFocus();
     expect(screen.queryByText("Copied")).not.toBeInTheDocument();
     expect(legacyCopy).toHaveBeenCalledTimes(2);
   });

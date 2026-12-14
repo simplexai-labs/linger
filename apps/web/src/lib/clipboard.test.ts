@@ -50,6 +50,29 @@ describe("clipboard fallback", () => {
     expect(document.querySelector("textarea")).toBeNull();
   });
 
+  it("uses the supplied modal container even with no focused control", async () => {
+    defineGlobalProperty(Navigator.prototype, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    const content = document.createElement("div");
+    dialog.append(content);
+    document.body.append(dialog);
+    expect(document.activeElement).toBe(document.body);
+    document.execCommand = vi.fn(
+      () => content.querySelector("textarea") !== null,
+    );
+
+    await expect(
+      writeClipboardText("copy me", content),
+    ).resolves.toBeUndefined();
+
+    expect(document.execCommand).toHaveBeenCalledWith("copy");
+    expect(document.querySelector("textarea")).toBeNull();
+  });
+
   it.each([
     ["returns false", vi.fn(() => false)],
     [

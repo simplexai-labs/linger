@@ -12,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Icon } from "@/components/ui/icon";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -46,13 +46,19 @@ export function RoomHistoryShareDialog({
   const [copyStatus, setCopyStatus] = useState<
     "idle" | "copying" | "copied" | "failed"
   >("idle");
+  const dialogContent = useRef<HTMLDivElement>(null);
+  const copying = useRef(false);
   async function copy(value: string) {
+    if (copying.current) return;
+    copying.current = true;
     setCopyStatus("copying");
     try {
-      await writeClipboardText(value);
+      await writeClipboardText(value, dialogContent.current);
       setCopyStatus("copied");
     } catch {
       setCopyStatus("failed");
+    } finally {
+      copying.current = false;
     }
   }
   const create = useMutation({
@@ -98,7 +104,7 @@ export function RoomHistoryShareDialog({
       size="md"
       title={t(m.shareConversation)}
     >
-      <div className="px-5 py-4">
+      <div className="px-5 py-4" ref={dialogContent}>
         <div className="rounded-xl border border-app-border bg-app-surface-soft p-4">
           <div className="flex items-start gap-3">
             <Icon
@@ -136,7 +142,6 @@ export function RoomHistoryShareDialog({
               />
               <Button
                 aria-label={t(m.copyConversationLink)}
-                disabled={copyStatus === "copying"}
                 size="compactIcon"
                 tone="secondary"
                 onClick={() => void copy(link)}

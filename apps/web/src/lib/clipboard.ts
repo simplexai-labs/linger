@@ -1,4 +1,8 @@
-export async function writeClipboardText(value: string): Promise<void> {
+/** A supplied modal container keeps the fallback usable even after focus is lost. */
+export async function writeClipboardText(
+  value: string,
+  modalContainer?: HTMLElement | null,
+): Promise<void> {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
@@ -32,8 +36,9 @@ export async function writeClipboardText(value: string): Promise<void> {
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
   try {
-    const fallbackContainer =
-      activeElement?.closest("dialog[open]") ?? document.body;
+    const fallbackContainer = modalContainer?.isConnected
+      ? modalContainer
+      : (activeElement?.closest("dialog[open]") ?? document.body);
     fallbackContainer.append(textarea);
     textarea.select();
     if (!document.execCommand("copy")) {
