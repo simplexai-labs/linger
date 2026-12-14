@@ -102,6 +102,103 @@ function makeBinding(
 }
 
 describe("ChannelSupervisor", () => {
+  it.each([
+    { resumeSafe: true as const, expected: ["bbbbbbb", "ccccccc"] },
+    { resumeSafe: undefined, expected: ["ccccccc"] },
+  ])(
+    "restarts a partial WeChat send (safe to resume current chunk: $resumeSafe)",
+    async ({ resumeSafe, expected }) => {
+      let binding = makeBinding();
+      const failed = vi.fn();
+      const storedMessage = {
+        room_seq: 11,
+        event_type: "message_created" as const,
+        message_id: "msg_long",
+        author_actor_id: "act_am",
+        author_kind: "agent" as const,
+        message_kind: "conversation" as const,
+        raw_message: "aaaaaaa bbbbbbb ccccccc",
+      };
+      const teamHub: ChannelsTeamHubClient = {
+        async listEnabledBindings() {
+          return [binding];
+        },
+        async reportStatus(_id, report) {
+          binding = {
+            ...binding,
+            outbound_room_seq:
+              report.outbound_room_seq ?? binding.outbound_room_seq,
+            adapter_state: {
+              ...binding.adapter_state,
+              ...report.adapter_state_patch,
+            },
+          };
+          if (report.runtime_error_code) failed(report.runtime_error_code);
+          return true;
+        },
+        async ingestInbound() {
+          throw new Error("Unexpected inbound request");
+        },
+        async listOutbound(_id, afterSeq) {
+          return {
+            room_id: "room_1",
+            another_me_actor_id: "act_am",
+            human_actor_id: "act_human",
+            latest_room_seq: 11,
+            has_more: false,
+            items: afterSeq < 11 ? [storedMessage] : [],
+          };
+        },
+      };
+
+      const adapter = new FakeAdapter();
+      adapter.capabilities.maxTextChars = 8;
+      vi.spyOn(adapter, "sendText")
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({
+          ok: false,
+          errorCode: "WECHAT_TEST_FAILURE",
+          retryable: true,
+          ...(resumeSafe ? { resumeSafe } : {}),
+        });
+      const first = new ChannelSupervisor({
+        teamHub,
+        logger: silentLogger(),
+        createAdapter: () => adapter,
+      });
+      try {
+        await first.reconcile();
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+        expect(
+          vi.mocked(adapter.sendText).mock.calls.map(([m]) => m.text),
+        ).toEqual(["aaaaaaa", "bbbbbbb"]);
+        expect(binding.outbound_room_seq).toBe(11);
+      } finally {
+        await first.stop();
+      }
+
+      const restarted = new FakeAdapter();
+      restarted.capabilities.maxTextChars = 8;
+      const second = new ChannelSupervisor({
+        teamHub,
+        logger: silentLogger(),
+        createAdapter: () => restarted,
+      });
+      try {
+        await second.reconcile();
+        await vi.waitFor(() =>
+          expect(binding.adapter_state.wechat_text_delivery).toBeNull(),
+        );
+        expect(restarted.sent.map((m) => m.text)).toEqual(expected);
+        second.wakeRoom("room_1");
+        await second.stop();
+        expect(restarted.sent.map((m) => m.text)).toEqual(expected);
+      } finally {
+        await second.stop();
+      }
+    },
+  );
+
   it("preserves an active pending card across follow-up text and steps multi-question cards through channel-bridge", async () => {
     const adapter = new FakeAdapter();
     const reports: InternalIMChannelStatusReport[] = [];

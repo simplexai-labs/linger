@@ -458,7 +458,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     }
     const preflight = this.canSend();
     if (!preflight.ok) {
-      return { ...preflight, retryable: false };
+      return { ...preflight, retryable: false, resumeSafe: true };
     }
     try {
       return await this.#postMessageItem({
@@ -590,6 +590,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       return {
         ok: false,
         retryable: false,
+        resumeSafe: true,
         errorCode: "WECHAT_SESSION_COOLDOWN",
         runtimeStatus: "cooldown",
         cooldownSec: Math.ceil(COOLDOWN_DURATION_MS / 1000),
@@ -625,6 +626,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       return {
         ok: false,
         retryable: false,
+        resumeSafe: true,
         errorCode: "WECHAT_CONFLICT",
         runtimeStatus: "conflict",
       };

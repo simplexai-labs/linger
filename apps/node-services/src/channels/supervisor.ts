@@ -15,7 +15,9 @@ import type {
 } from "./adapter.js";
 import {
   deliverChannelEvent,
+  readWeChatTextProgress,
   sendTextWithRetry,
+  WECHAT_TEXT_PROGRESS_KEY,
   type OutboundRunnerState,
 } from "./outbound-delivery.js";
 import {
@@ -288,6 +290,13 @@ export class ChannelSupervisor {
           runner.pendingCard = hasMatchingPersistedWatermark
             ? parsePendingCardState(next.pending_card)
             : undefined;
+          runner.wechatTextProgress = hasMatchingPersistedWatermark
+            ? readWeChatTextProgress(
+                next.adapter_state,
+                nextRoomId,
+                runner.outboundSeq,
+              )
+            : undefined;
           runner.anotherMeActorId = next.another_me_actor_id;
           runner.humanActorId = next.human_actor_id;
           void this.#drainOutbound(runner);
@@ -297,6 +306,11 @@ export class ChannelSupervisor {
             next.outbound_room_seq > runner.outboundSeq
           ) {
             runner.outboundSeq = next.outbound_room_seq;
+            runner.wechatTextProgress = readWeChatTextProgress(
+              next.adapter_state,
+              nextRoomId,
+              runner.outboundSeq,
+            );
           }
           runner.roomId = nextRoomId;
           runner.anotherMeActorId = next.another_me_actor_id;
@@ -359,6 +373,15 @@ export class ChannelSupervisor {
       humanActorId: binding.human_actor_id,
       outboundSeq: initialRoomState.outboundSeq,
       pendingCard: initialRoomState.pendingCard,
+      wechatTextProgress:
+        binding.provider === "wechat" &&
+        binding.outbound_room_id === initialRoomState.roomId
+          ? readWeChatTextProgress(
+              binding.adapter_state,
+              initialRoomState.roomId,
+              initialRoomState.outboundSeq,
+            )
+          : undefined,
       handledCardExternalIds: new Set<string>(),
       inboundChain: Promise.resolve(),
       drainPromise: undefined,
@@ -839,6 +862,7 @@ export class ChannelSupervisor {
     runner.roomId = newRoomId;
     runner.outboundSeq = 0;
     runner.pendingCard = undefined;
+    runner.wechatTextProgress = undefined;
   }
 
   async #runDrainLoop(runner: ActiveRunner): Promise<void> {
@@ -854,9 +878,12 @@ export class ChannelSupervisor {
       let hasMore = true;
       while (hasMore && !this.#stopped && !runner.controller.signal.aborted) {
         const previousSeq = runner.outboundSeq;
+        const resumeText =
+          runner.wechatTextProgress?.roomId === runner.roomId &&
+          runner.wechatTextProgress?.roomSeq === previousSeq;
         const page = await this.#teamHub.listOutbound(
           runner.bindingId,
-          runner.outboundSeq,
+          resumeText ? previousSeq - 1 : previousSeq,
           50,
         );
         if (!page) break;
@@ -880,6 +907,17 @@ export class ChannelSupervisor {
           runner.persistedOutboundRoomId !== eventRoomId;
 
         if (page.items.length === 0) {
+          if (
+            resumeText &&
+            !switchedDuringFetch &&
+            page.latest_room_seq >= previousSeq
+          ) {
+            const cleared = await this.#teamHub.reportStatus(runner.bindingId, {
+              adapter_state_patch: { [WECHAT_TEXT_PROGRESS_KEY]: null },
+            });
+            if (!cleared || runner.roomId !== eventRoomId) break;
+            runner.wechatTextProgress = undefined;
+          }
           if (
             page.latest_room_seq > runner.outboundSeq ||
             roomWatermarkNeedsSync

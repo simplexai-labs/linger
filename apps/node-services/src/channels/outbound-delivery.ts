@@ -7,7 +7,8 @@ import {
   type DecisionCardLike,
   type PendingCardState,
 } from "@linger/service-kit/channel-bridge";
-import type { JsonLogger } from "@linger/service-kit/node";
+import { isRecord } from "@linger/service-kit";
+import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
 
 import type {
   ChannelAdapter,
@@ -26,6 +27,37 @@ import type {
 
 const MAX_SEND_ATTEMPTS = 2;
 const MAX_OUTBOUND_DOCUMENT_BYTES = 50 * 1024 * 1024;
+export const WECHAT_TEXT_PROGRESS_KEY = "wechat_text_delivery";
+
+export interface WeChatTextProgress {
+  readonly roomId: string;
+  readonly roomSeq: number;
+  readonly digest: string;
+  readonly nextChunk: number;
+}
+
+/** Restores progress only for the Room event reserved by the durable watermark. */
+export function readWeChatTextProgress(
+  state: Record<string, unknown>,
+  roomId: string | undefined,
+  roomSeq: number,
+): WeChatTextProgress | undefined {
+  const saved = state[WECHAT_TEXT_PROGRESS_KEY];
+  if (
+    !isRecord(saved) ||
+    typeof roomId !== "string" ||
+    saved.roomId !== roomId ||
+    saved.roomSeq !== roomSeq ||
+    typeof saved.digest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(saved.digest) ||
+    typeof saved.nextChunk !== "number" ||
+    !Number.isSafeInteger(saved.nextChunk) ||
+    saved.nextChunk < 0
+  ) {
+    return undefined;
+  }
+  return { roomId, roomSeq, digest: saved.digest, nextChunk: saved.nextChunk };
+}
 
 export interface OutboundRunnerState {
   readonly bindingId: string;
@@ -35,6 +67,7 @@ export interface OutboundRunnerState {
   humanActorId: string;
   outboundSeq: number;
   pendingCard: PendingCardState | undefined;
+  wechatTextProgress: WeChatTextProgress | undefined;
 }
 
 export interface OutboundDeliveryContext {
@@ -246,6 +279,86 @@ async function reconcileConcurrentPendingCardChange(
   });
 }
 
+async function deliverWeChatTextChunks(
+  runner: OutboundRunnerState,
+  event: InternalIMChannelOutboundEvent,
+  ctx: OutboundDeliveryContext,
+  roomId: string,
+  chunks: readonly string[],
+  saved: WeChatTextProgress | undefined,
+): Promise<boolean> {
+  const roomSeq = event.room_seq;
+  const digest = sha256Hex(JSON.stringify([event.message_id ?? "", chunks]));
+  let patch: Record<string, unknown> | undefined;
+  let delivered = false;
+  const planChanged =
+    saved && (saved.digest !== digest || saved.nextChunk > chunks.length);
+  if (planChanged) {
+    ctx.logger.log("warn", "channels.outbound_text_plan_changed", {
+      binding_id: runner.bindingId,
+      room_seq: roomSeq,
+    });
+  }
+  for (
+    let index = saved?.nextChunk ?? 0;
+    !planChanged && index < chunks.length;
+    index++
+  ) {
+    if (runner.roomId !== roomId) return false;
+    const readiness = runner.adapter.canSend?.();
+    if (readiness && !readiness.ok) {
+      await reportSendFailure(ctx, runner.bindingId, readiness, patch);
+      return false;
+    }
+
+    // Fence one provider call at a time. After a crash only an in-flight
+    // chunk may be skipped; later chunks have not been attempted.
+    const fenced = { roomId, roomSeq, digest, nextChunk: index + 1 };
+    const committed = await ctx.teamHub.reportStatus(runner.bindingId, {
+      ...(runner.outboundSeq < roomSeq
+        ? { outbound_room_id: roomId, outbound_room_seq: roomSeq }
+        : {}),
+      ...(delivered ? { touch_outbound: true } : {}),
+      adapter_state_patch: { ...patch, [WECHAT_TEXT_PROGRESS_KEY]: fenced },
+    });
+    if (!committed || runner.roomId !== roomId) return false;
+    runner.outboundSeq = Math.max(runner.outboundSeq, roomSeq);
+    runner.wechatTextProgress = fenced;
+    if (index === (saved?.nextChunk ?? 0))
+      ctx.setTypingBestEffort(runner, false);
+
+    const outcome = await runner.adapter.sendText({
+      text: chunks[index]!,
+      roomSeq,
+      ...(event.message_id ? { teamHubMessageId: event.message_id } : {}),
+    });
+    if (runner.roomId !== roomId) return false;
+    if (!outcome.ok) {
+      const resume = outcome.resumeSafe
+        ? { ...fenced, nextChunk: index }
+        : undefined;
+      if (resume) runner.wechatTextProgress = resume;
+      await reportSendFailure(
+        ctx,
+        runner.bindingId,
+        outcome,
+        resume ? { [WECHAT_TEXT_PROGRESS_KEY]: resume } : undefined,
+      );
+      return false;
+    }
+    delivered = true;
+    patch = outcome.adapterStatePatch;
+  }
+
+  const finished = await ctx.teamHub.reportStatus(runner.bindingId, {
+    ...(delivered ? { touch_outbound: true } : {}),
+    adapter_state_patch: { ...patch, [WECHAT_TEXT_PROGRESS_KEY]: null },
+  });
+  if (!finished || runner.roomId !== roomId) return false;
+  runner.wechatTextProgress = undefined;
+  return true;
+}
+
 /**
  * Projects and delivers a single outbound Channel Room event with at-most-once
  * watermark semantics and CAS pending-card tracking.
@@ -257,7 +370,12 @@ export async function deliverChannelEvent(
   eventRoomId: string = runner.roomId ?? "",
 ): Promise<boolean> {
   if (runner.roomId !== eventRoomId) return false;
-  if (event.room_seq <= runner.outboundSeq) return true;
+  const savedText =
+    runner.wechatTextProgress?.roomId === eventRoomId &&
+    runner.wechatTextProgress.roomSeq === event.room_seq
+      ? runner.wechatTextProgress
+      : undefined;
+  if (event.room_seq <= runner.outboundSeq && !savedText) return true;
 
   if (event.event_type === "card_changed") {
     return deliverCardChanged(runner, event, ctx, eventRoomId);
@@ -317,6 +435,23 @@ export async function deliverChannelEvent(
     event.has_html_fragment
   ) {
     chunks.push("Interactive content is available in Linger.");
+  }
+
+  if (
+    savedText ||
+    (runner.adapter.provider === "wechat" &&
+      !card &&
+      documents.length === 0 &&
+      chunks.length > 1)
+  ) {
+    return deliverWeChatTextChunks(
+      runner,
+      event,
+      ctx,
+      eventRoomId,
+      !card && documents.length === 0 ? chunks : [],
+      savedText,
+    );
   }
 
   if (chunks.length === 0 && documents.length === 0) {
