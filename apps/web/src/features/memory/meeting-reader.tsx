@@ -237,7 +237,11 @@ export function MeetingReader({
                     ) : block.kind === "topics" ? (
                       <MeetingOverviewCard key={index} topics={block.topics} />
                     ) : block.kind === "nextSteps" ? (
-                      <MeetingNextSteps key={index} steps={block.steps} />
+                      <MeetingNextSteps
+                        key="next-steps"
+                        resolveLink={resolveLink}
+                        steps={block.steps}
+                      />
                     ) : (
                       <MeetingOutcomes
                         key={index}

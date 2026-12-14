@@ -1,7 +1,10 @@
 import { cn } from "@/lib/cn";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { Fragment } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+} from "react-markdown";
 import { Icon } from "@/components/ui/icon";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
@@ -12,6 +15,7 @@ import type {
   MeetingTopic,
 } from "./meeting-overview";
 import { meetingsExtrasMessages } from "./meetings-extras.messages";
+import { resolveMemoryDocumentLink } from "./memory-document-links";
 import { meetingsMessages as m } from "./meetings.messages";
 
 /**
@@ -218,12 +222,36 @@ export function MeetingOutcomes({
   );
 }
 
+// Keep the renderer type stable so an update to the reader preserves focus.
+const nextStepMarkdownComponents: Components = {
+  a: ({ href, children }) => {
+    if (!href) return children;
+    const external = /^(?:https?:|\/\/)/iu.test(href);
+    return (
+      <a
+        className="underline underline-offset-2"
+        href={href}
+        rel={external ? "noopener noreferrer" : undefined}
+        target={external ? "_blank" : undefined}
+      >
+        {children}
+      </a>
+    );
+  },
+};
+
 /**
  * Focused post-meeting commitments for v4.6.2 Meeting Notes pages: a flat H3
  * heading and bold action titles with lightweight parenthetical ownership or
  * deadline only when explicit, plus an indented scope line.
  */
-export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
+export function MeetingNextSteps({
+  steps,
+  resolveLink,
+}: {
+  steps: MeetingNextStep[];
+  resolveLink?: (reference: string) => string | null | undefined;
+}) {
   const t = useT();
   const title = t(meetingsExtrasMessages.nextSteps);
   const separator = t(meetingsExtrasMessages.nextStepMetaSeparator);
@@ -258,21 +286,17 @@ export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
                 <div className="mt-0.5 text-[14px] leading-[1.65] text-app-muted">
                   <ReactMarkdown
                     allowedElements={["p", "a", "strong", "em", "code"]}
-                    components={{
-                      a: ({ href, children }) =>
-                        href ? (
-                          <a
-                            className="underline underline-offset-2"
-                            href={href}
-                          >
-                            {children}
-                          </a>
-                        ) : (
-                          children
-                        ),
-                    }}
+                    components={nextStepMarkdownComponents}
                     skipHtml
                     unwrapDisallowed
+                    urlTransform={(url) => {
+                      const resolved = resolveLink?.(url);
+                      if (resolved === null) return undefined;
+                      const href = resolved ?? url;
+                      if (resolveMemoryDocumentLink(href) === null)
+                        return undefined;
+                      return defaultUrlTransform(href);
+                    }}
                   >
                     {step.details}
                   </ReactMarkdown>
