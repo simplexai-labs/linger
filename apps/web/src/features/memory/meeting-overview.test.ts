@@ -403,7 +403,8 @@ describe("parseMeetingSummary", () => {
       "## Action Items",
       "",
       "- Action: Send pilot checklist",
-      "  - Details: Include rollback steps for ops",
+      "  - Details: Include [rollback steps](https://example.test/rollback) for ops",
+      "  - Resources: [Pilot draft](https://example.test/pilot_(draft))",
       "  - Owner: Lin",
       "  - Deadline: Thursday",
       "  - Evidence: Recording [R1]",
@@ -434,7 +435,7 @@ describe("parseMeetingSummary", () => {
         [
           "### Next steps",
           "",
-          "- **Send pilot checklist** (Lin, Thursday)\n  Include rollback steps for ops",
+          "- **Send pilot checklist** (Lin, Thursday)\n  Include [rollback steps](https://example.test/rollback) for ops · [Pilot draft](https://example.test/pilot_(draft))",
           "- **Verify rollback alerts** (Friday)",
           "- **Confirm launch owner**",
         ].join("\n"),

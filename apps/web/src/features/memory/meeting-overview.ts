@@ -30,6 +30,7 @@ export interface MeetingNextStep {
   title: string;
   owner: string | null;
   deadline: string | null;
+  /** Inline Markdown, including resource links for the reader and export. */
   details: string | null;
 }
 
@@ -215,7 +216,7 @@ function sectionBody(lines: string[]): string {
 }
 
 function parseNextSteps(body: string[]): MeetingNextStep[] {
-  const items = listItems(body).concat(
+  const items = listItems(body, { preserveChildMarkdown: true }).concat(
     paragraphs(body).map((text) => ({ text, children: [] })),
   );
   const actionPrefix = `${SESSION_ITEM_LABELS.action}: `;
@@ -238,9 +239,9 @@ function parseNextSteps(body: string[]): MeetingNextStep[] {
     const detailParts: string[] = [];
     for (const child of item.children) {
       if (child.startsWith(ownerPrefix)) {
-        owner = child.slice(ownerPrefix.length).trim() || null;
+        owner = inline(child.slice(ownerPrefix.length)) || null;
       } else if (child.startsWith(deadlinePrefix)) {
-        deadline = child.slice(deadlinePrefix.length).trim() || null;
+        deadline = inline(child.slice(deadlinePrefix.length)) || null;
       } else if (child.startsWith(detailsPrefix)) {
         const value = child.slice(detailsPrefix.length).trim();
         if (value) detailParts.push(value);
@@ -404,7 +405,10 @@ const timeRange =
  * Top-level list items; deeper items become children of the item above.
  * Evidence and None observed items are dropped with their children.
  */
-function listItems(lines: string[]): MeetingTopic["points"] {
+function listItems(
+  lines: string[],
+  { preserveChildMarkdown = false }: { preserveChildMarkdown?: boolean } = {},
+): MeetingTopic["points"] {
   const matches = lines.map((line) =>
     /^(\s*)(?:[-+*]|\d+[.)])\s+(.*)$/u.exec(line),
   );
@@ -422,7 +426,9 @@ function listItems(lines: string[]): MeetingTopic["points"] {
     if (match[1]!.replace(/\t/gu, "    ").length === top) {
       parent = kept ? { text, children: [] } : undefined;
       if (parent) items.push(parent);
-    } else if (kept) parent?.children.push(text);
+    } else if (kept) {
+      parent?.children.push(preserveChildMarkdown ? match[2]!.trim() : text);
+    }
   });
   return items;
 }

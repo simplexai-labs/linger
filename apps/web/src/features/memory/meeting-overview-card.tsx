@@ -1,6 +1,7 @@
 import { cn } from "@/lib/cn";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { Fragment } from "react";
+import ReactMarkdown from "react-markdown";
 import { Icon } from "@/components/ui/icon";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
@@ -254,9 +255,28 @@ export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
                 {meta ? <span className="text-app-muted">{meta}</span> : null}
               </div>
               {step.details ? (
-                <p className="mt-0.5 text-[14px] leading-[1.65] text-app-muted">
-                  <RichText text={step.details} />
-                </p>
+                <div className="mt-0.5 text-[14px] leading-[1.65] text-app-muted">
+                  <ReactMarkdown
+                    allowedElements={["p", "a", "strong", "em", "code"]}
+                    components={{
+                      a: ({ href, children }) =>
+                        href ? (
+                          <a
+                            className="underline underline-offset-2"
+                            href={href}
+                          >
+                            {children}
+                          </a>
+                        ) : (
+                          children
+                        ),
+                    }}
+                    skipHtml
+                    unwrapDisallowed
+                  >
+                    {step.details}
+                  </ReactMarkdown>
+                </div>
               ) : null}
             </li>
           );

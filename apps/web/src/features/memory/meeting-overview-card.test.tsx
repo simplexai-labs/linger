@@ -132,7 +132,8 @@ describe("MeetingOverviewCard", () => {
             title: "Run latency benchmark",
             owner: "Alex",
             deadline: "Friday",
-            details: "Cover macOS and Windows; depends on QA clips",
+            details:
+              "Cover macOS and Windows; depends on [QA clips](https://example.test/qa_(clips)) and [unsafe](javascript:alert(1))",
           },
           {
             title: "Confirm launch checklist",
@@ -159,6 +160,10 @@ describe("MeetingOverviewCard", () => {
     expect(section).toHaveTextContent(
       "Run latency benchmark (Alex, Friday)Cover macOS and Windows; depends on QA clips",
     );
+    expect(
+      within(section).getByRole("link", { name: "QA clips" }),
+    ).toHaveAttribute("href", "https://example.test/qa_(clips)");
+    expect(within(section).queryByRole("link", { name: "unsafe" })).toBeNull();
     expect(section).toHaveTextContent("Confirm launch checklist (Monday)");
     expect(section).toHaveTextContent("Check MR-rate taxonomy");
     expect(section).not.toHaveTextContent("Owner unassigned");
