@@ -434,17 +434,18 @@ func (u *uiExecution) validateHumanSession(ctx context.Context, op *operation, s
 
 func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
 	return map[string]bool{
-		"guide_v2":      f.GuideV2,
-		"settle_v2":     f.SettleV2,
-		"save_v2":       f.SaveV2,
-		"ax_boost":      f.AXBoost,
-		"browser_fast":  f.BrowserFast,
-		"mask":          f.Mask,
-		"think_gears":   f.ThinkGears,
-		"micro_prefix":  f.MicroPrefix,
-		"app_hints":     f.AppHints,
-		"pip":           f.PiP,
-		"human_page_bg": f.HumanPageBG,
+		"guide_v2":       f.GuideV2,
+		"settle_v2":      f.SettleV2,
+		"save_v2":        f.SaveV2,
+		"ax_boost":       f.AXBoost,
+		"browser_fast":   f.BrowserFast,
+		"mask":           f.Mask,
+		"think_gears":    f.ThinkGears,
+		"micro_prefix":   f.MicroPrefix,
+		"app_hints":      f.AppHints,
+		"pip":            f.PiP,
+		"human_page_bg":  f.HumanPageBG,
+		"window_binding": f.WindowBinding,
 	}
 }
 
@@ -452,7 +453,7 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2WithAppHintsForSession(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints, u.phoneBrowser)
+		return buildUIPlaybookV2ForSession(u.targetOS(), hasBrowser, hasComputer, u.features, u.phoneBrowser)
 	}
 	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser)
 }
@@ -490,16 +491,16 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 		}
 		u.guideBrowserInjected = wantBrowser
 		u.guideComputerInjected = wantComputer
-		return buildUIPlaybookV2WithAppHintsForSession(u.targetOS(), wantBrowser, wantComputer, u.features.AppHints, u.phoneBrowser)
+		return buildUIPlaybookV2ForSession(u.targetOS(), wantBrowser, wantComputer, u.features, u.phoneBrowser)
 	}
 	var extra []string
 	if usedBrowser && hasBrowser && !u.guideBrowserInjected {
 		u.guideBrowserInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features.AppHints, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features, u.phoneBrowser))
 	}
 	if usedComputer && hasComputer && !u.guideComputerInjected {
 		u.guideComputerInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features.AppHints, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features, u.phoneBrowser))
 	}
 	return strings.Join(extra, "\n\n")
 }
