@@ -4,6 +4,7 @@ import {
   mkdir,
   readdir,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -173,7 +174,18 @@ it("repairs a damaged snapshot when the first page is fetched again", async () =
     expect(JSON.parse(result.output.join("")).thread.nextCursor).toBe(cursor);
   }
 
-  const continued = await readThread(root, 0, { cursor });
+  // A retry must keep a healthy snapshot pinned for concurrent readers.
+  const snapshotPath = path.join(snapshots, snapshot);
+  const before = await stat(snapshotPath, { bigint: true });
+  const [continued, repeated] = await Promise.all([
+    readThread(root, 0, { cursor }),
+    readThread(root, 3),
+  ]);
+  const after = await stat(snapshotPath, { bigint: true });
+  expect(after.ino).toBe(before.ino);
+  expect(after.mtimeNs).toBe(before.mtimeNs);
+  expect(repeated.errors).toEqual([]);
+  expect(repeated.code).toBe(0);
   expect(continued.errors).toEqual([]);
   expect(continued.code).toBe(0);
   expect(continued.threadArguments).toEqual([]);
@@ -181,7 +193,7 @@ it("repairs a damaged snapshot when the first page is fetched again", async () =
     thread: { hasMore: false, messages: [{ messageId: "message_2" }] },
   });
   expect(await readdir(snapshots)).toEqual([snapshot]);
-});
+}, 15_000);
 
 it.skipIf(process.platform === "win32")(
   "continues a provider page without writing private thread storage",
