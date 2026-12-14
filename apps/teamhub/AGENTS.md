@@ -687,8 +687,9 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   omitted in rendered Markdown and on the Web Profile page, while the Agent
   full-replace JSON API still requires all five module keys explicitly),
   instructs the model to retain the language of existing Profile content and
-  use the main language of activity evidence for a blank Profile when clear,
-  publishes with `ActivitySyncPromptVersion` (`activity-sync-v1`) and
+  use the main language of activity evidence for a blank Profile when clear.
+  Ongoing timeline periods keep the literal `Present` marker used by sorting.
+  It publishes with `ActivitySyncPromptVersion` (`activity-sync-v1`) and
   `syncMemory = false`, persists durable watermarks in
   `personal_profile_activity_sync_state` even on cold-start `changed = false`
   or name-only seed runs, and advances
