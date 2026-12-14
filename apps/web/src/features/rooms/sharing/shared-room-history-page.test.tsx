@@ -160,11 +160,16 @@ describe("shared Room history", () => {
   );
 
   it("keeps loaded pages during a failed focus refresh after a page error", async () => {
-    const refresh = Promise.withResolvers<never>();
+    let rejectRefresh: () => void;
     read
       .mockResolvedValueOnce(firstPage)
       .mockRejectedValueOnce(new TeamHubTransportError())
-      .mockReturnValueOnce(refresh.promise)
+      .mockImplementationOnce(
+        () =>
+          new Promise<never>((_, reject) => {
+            rejectRefresh = () => reject(new TeamHubTransportError());
+          }),
+      )
       .mockResolvedValueOnce(lastPage);
     open();
 
@@ -187,7 +192,7 @@ describe("shared Room history", () => {
     );
     expect(screen.getByText("Snapshot")).toBeVisible();
 
-    await act(async () => refresh.reject(new TeamHubTransportError()));
+    await act(async () => rejectRefresh());
     expect(screen.getByText("Snapshot")).toBeVisible();
     const retry = screen.getByRole("button", { name: "Load more messages" });
     await waitFor(() => expect(retry).toBeEnabled());
