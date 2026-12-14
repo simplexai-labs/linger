@@ -1,8 +1,4 @@
-/** A supplied modal container keeps the fallback usable even after focus is lost. */
-export async function writeClipboardText(
-  value: string,
-  modalContainer?: HTMLElement | null,
-): Promise<void> {
+export async function writeClipboardText(value: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
@@ -36,10 +32,8 @@ export async function writeClipboardText(
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
   try {
-    const fallbackContainer = modalContainer?.isConnected
-      ? modalContainer
-      : (activeElement?.closest("dialog[open]") ?? document.body);
-    fallbackContainer.append(textarea);
+    const activeDialog = activeElement?.closest("dialog[open]");
+    (activeDialog ?? findOpenModal() ?? document.body).append(textarea);
     textarea.select();
     if (!document.execCommand("copy")) {
       throw new Error("Clipboard is unavailable");
@@ -70,4 +64,15 @@ export async function writeClipboardText(
       // Focus restoration is best-effort and must not hide the copy result.
     }
   }
+}
+
+function findOpenModal(): HTMLDialogElement | null {
+  let dialogs: NodeListOf<HTMLDialogElement>;
+  try {
+    dialogs = document.querySelectorAll<HTMLDialogElement>("dialog:modal");
+  } catch {
+    // Browsers without :modal can still keep the fallback inside an open dialog.
+    dialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+  }
+  return dialogs.item(dialogs.length - 1);
 }

@@ -50,28 +50,43 @@ describe("clipboard fallback", () => {
     expect(document.querySelector("textarea")).toBeNull();
   });
 
-  it("uses the supplied modal container even with no focused control", async () => {
-    defineGlobalProperty(Navigator.prototype, "clipboard", {
-      configurable: true,
-      value: undefined,
-    });
-    const dialog = document.createElement("dialog");
-    dialog.setAttribute("open", "");
-    const content = document.createElement("div");
-    dialog.append(content);
-    document.body.append(dialog);
-    expect(document.activeElement).toBe(document.body);
-    document.execCommand = vi.fn(
-      () => content.querySelector("textarea") !== null,
-    );
+  it.each(["supports", "does not support"])(
+    "finds the dialog without focus when the browser %s :modal",
+    async (support) => {
+      defineGlobalProperty(Navigator.prototype, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+      const modal = document.createElement("dialog");
+      modal.setAttribute("open", "");
+      modal.dataset.fixtureModal = "";
+      const laterOpen = document.createElement("dialog");
+      laterOpen.setAttribute("open", "");
+      document.body.append(modal, laterOpen);
+      expect(document.activeElement).toBe(document.body);
+      const supportsModal = support === "supports";
+      const supportedResult = document.querySelectorAll(
+        "dialog[data-fixture-modal]",
+      );
+      const query = vi
+        .spyOn(document, "querySelectorAll")
+        .mockImplementationOnce(() => {
+          if (!supportsModal)
+            throw new DOMException("Unsupported selector", "SyntaxError");
+          return supportedResult;
+        });
+      const expectedDialog = supportsModal ? modal : laterOpen;
+      document.execCommand = vi.fn(
+        () => expectedDialog.querySelector("textarea") !== null,
+      );
 
-    await expect(
-      writeClipboardText("copy me", content),
-    ).resolves.toBeUndefined();
+      await expect(writeClipboardText("copy me")).resolves.toBeUndefined();
 
-    expect(document.execCommand).toHaveBeenCalledWith("copy");
-    expect(document.querySelector("textarea")).toBeNull();
-  });
+      expect(query).toHaveBeenCalledWith("dialog:modal");
+      expect(document.execCommand).toHaveBeenCalledWith("copy");
+      expect(document.querySelector("textarea")).toBeNull();
+    },
+  );
 
   it.each([
     ["returns false", vi.fn(() => false)],

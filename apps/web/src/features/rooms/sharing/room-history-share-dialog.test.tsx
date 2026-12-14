@@ -75,6 +75,11 @@ describe("Room history share dialog", () => {
     defineGlobalProperty(navigator, "clipboard", {
       value: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) },
     });
+    // The modal fixture sets open but does not enter the native top layer.
+    const queryAll = document.querySelectorAll.bind(document);
+    vi.spyOn(document, "querySelectorAll").mockImplementation((selector) =>
+      queryAll(selector === "dialog:modal" ? "dialog[open]" : selector),
+    );
     const fallbackValues: (string | undefined)[] = [];
     const legacyCopy = vi
       .fn()

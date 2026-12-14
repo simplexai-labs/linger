@@ -46,14 +46,13 @@ export function RoomHistoryShareDialog({
   const [copyStatus, setCopyStatus] = useState<
     "idle" | "copying" | "copied" | "failed"
   >("idle");
-  const dialogContent = useRef<HTMLDivElement>(null);
   const copying = useRef(false);
   async function copy(value: string) {
     if (copying.current) return;
     copying.current = true;
     setCopyStatus("copying");
     try {
-      await writeClipboardText(value, dialogContent.current);
+      await writeClipboardText(value);
       setCopyStatus("copied");
     } catch {
       setCopyStatus("failed");
@@ -104,7 +103,7 @@ export function RoomHistoryShareDialog({
       size="md"
       title={t(m.shareConversation)}
     >
-      <div className="px-5 py-4" ref={dialogContent}>
+      <div className="px-5 py-4">
         <div className="rounded-xl border border-app-border bg-app-surface-soft p-4">
           <div className="flex items-start gap-3">
             <Icon
