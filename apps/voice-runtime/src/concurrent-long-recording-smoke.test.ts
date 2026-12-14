@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -87,13 +87,11 @@ function runConcurrentSmoke(
   overrides: NodeJS.ProcessEnv = {},
   mode: "compiled" | "source" = "compiled",
 ) {
-  // Source fixtures must be inside the package to resolve its tsx loader.
-  const fixtureRoot =
-    mode === "source"
-      ? fileURLToPath(new URL("../", import.meta.url))
-      : tmpdir();
-  const binDirectory = mkdtempSync(join(fixtureRoot, ".voice-soak-bin-"));
+  const binDirectory = mkdtempSync(join(tmpdir(), "voice-soak-bin-"));
   temporaryDirectories.push(binDirectory);
+  if (mode === "source") {
+    writeFileSync(join(binDirectory, "package.json"), '{"type":"module"}');
+  }
   // Exercise the actual direct-Node launch shape; a fake pnpm executable hid
   // that killing pnpm did not deliver SIGTERM to its recording descendant.
   const extension = mode === "source" ? "ts" : "mjs";
@@ -157,6 +155,17 @@ console.log(JSON.stringify({status:'barrier-ready', phase:'start'}));
     encoding: "utf8",
     env: {
       ...process.env,
+      ...(mode === "source"
+        ? {
+            // createRequire in the copied runner still resolves the real loader.
+            NODE_PATH: [
+              fileURLToPath(new URL("../node_modules", import.meta.url)),
+              process.env.NODE_PATH,
+            ]
+              .filter(Boolean)
+              .join(delimiter),
+          }
+        : {}),
       FAKE_GAP_COUNT: "0",
       FAKE_GAP_DURATION_MS: "0",
       FAKE_OMIT_GAP_DURATION: "",
