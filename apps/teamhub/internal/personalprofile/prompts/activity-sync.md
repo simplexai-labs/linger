@@ -113,6 +113,8 @@ Return one JSON object matching the schema:
      the eligible activity evidence when it is clear; otherwise use English.
      Write Profile text in name-based third person and preserve proper names in
      their original spelling. Keep all JSON keys and enum values as defined.
+     Use the literal `Present` in timeline periods for ongoing roles, such as
+     `2020 - Present`, so those periods remain sortable.
    - Every field is plain text: no Markdown headings (`#`), HTML, `<script`, or
      image syntax (`![`).
    - Never retain raw message quotes, verbatim chat excerpts, message IDs,

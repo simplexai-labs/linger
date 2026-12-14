@@ -284,6 +284,9 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	if !strings.Contains(gotInstructions, "Preserve the language of existing Profile text") {
 		t.Fatal("activity sync must instruct the provider to retain the baseline language")
 	}
+	if !strings.Contains(gotInstructions, "literal `Present`") {
+		t.Fatal("activity sync must retain the sortable ongoing timeline marker")
+	}
 	var parsedInput struct {
 		Capacity ActivitySyncCapacity `json:"capacity"`
 		Baseline Document             `json:"baseline_profile"`

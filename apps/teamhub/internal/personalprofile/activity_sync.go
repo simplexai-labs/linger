@@ -22,8 +22,9 @@ import (
 )
 
 // ActivitySyncPromptVersion identifies Profile Revisions published by
-// dual-channel activity sync (memory.md deltas + Human style message samples).
-const ActivitySyncPromptVersion = "activity-sync-v2"
+// the activity sync. Keep it stable because Profile-to-Memory catch-up uses
+// it to distinguish activity sync revisions from explicit Profile edits.
+const ActivitySyncPromptVersion = "activity-sync-v1"
 
 // Dual-channel activity sync thresholds and bounds.
 const (
