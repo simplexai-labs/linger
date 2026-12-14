@@ -298,6 +298,65 @@ describe("WeChatPairingManager", () => {
 });
 
 describe("WeChatClawBotAdapter", () => {
+  it("evicts quote bodies independently of the longer ID window", async () => {
+    let sentCount = 0;
+    const received: unknown[] = [];
+    const controller = new AbortController();
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: silentLogger(),
+      fetchImpl: vi.fn(async (input) => {
+        const url = String(input);
+        if (url.includes("sendmessage")) {
+          return Response.json({ ret: 0, message_id: `wx_${sentCount++}` });
+        }
+        if (url.includes("getupdates")) {
+          return Response.json({
+            ret: 0,
+            // Observe the retained body before the reply itself adds a new body.
+            msgs: [1, 0].map((reference) => ({
+              message_id: `quoted_${reference}`,
+              from_user_id: "u1@im.wechat",
+              message_type: 1,
+              item_list: [
+                {
+                  type: 1,
+                  text_item: { text: "Follow up" },
+                  ref_msg: { svr_id: `wx_${reference}` },
+                },
+              ],
+            })),
+          });
+        }
+        return Response.json({ ret: 0 });
+      }),
+    });
+    for (let i = 0; i <= 60; i++) {
+      const outcome = await adapter.sendText({
+        text: `Quote body ${i}`,
+        roomSeq: i + 1,
+        teamHubMessageId: `msg_room_${i}`,
+      });
+      expect(outcome.ok).toBe(true);
+    }
+    await adapter.start({
+      signal: controller.signal,
+      onInbound: async ({ contextMessageIds, quotedText }) => {
+        received.push({ contextMessageIds, quotedText });
+        if (received.length === 2) controller.abort();
+        return true;
+      },
+      onStatus: async () => {},
+    });
+
+    expect(received).toEqual([
+      { contextMessageIds: ["msg_room_1"], quotedText: "Quote body 1" },
+      { contextMessageIds: ["msg_room_0"], quotedText: undefined },
+    ]);
+  });
+
   it("resolves ID-only quotes after restart beyond the body window", async () => {
     const options = {
       bindingId: "imc_1",
