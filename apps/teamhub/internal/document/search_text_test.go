@@ -25,6 +25,16 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "Quarterly report Growth chart approved",
 		},
 		{
+			name:     "linked images and inline images inside link labels",
+			markdown: `[![Build status](assets/build(main).svg)](https://ci.test/main(2026)) [See ![icon](assets/icon.png) docs](https://example.test/docs) [![](assets/badge.png)](https://example.test/badge)`,
+			want:     "Build status See icon docs",
+		},
+		{
+			name:     "literal open bracket before an image",
+			markdown: `[Note: see ![diagram](assets/board(v2).png) here`,
+			want:     "[Note: see diagram here",
+		},
+		{
 			name:     "angle destinations escaped parentheses and titles",
 			markdown: `[one](<assets/chart(.png> "Title with )") [two](assets/chart\(backup.pdf 'Another (title)') [three](  x (title) ) then`,
 			want:     "one two three then",

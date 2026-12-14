@@ -11,7 +11,8 @@ import (
 
 var (
 	fenceLine          = regexp.MustCompile("(?m)^[ \t]*(```|~~~)[^\n]*$")
-	inlineLinkOpener   = regexp.MustCompile(`!?\[([^\]\n]*)\]\(`)
+	inlineImageOpener  = regexp.MustCompile(`!\[([^\[\]\n]*)\]\(`)
+	inlineLinkOpener   = regexp.MustCompile(`\[([^\[\]\n]*)\]\(`)
 	inlineLinkTail     = regexp.MustCompile(`^[ \t]*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*)?\)`)
 	htmlTag            = regexp.MustCompile(`</?[A-Za-z][^>\n]{0,200}>`)
 	tableSeparator     = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*$`)
@@ -31,7 +32,9 @@ func MarkdownToSearchText(markdown string) string {
 	markdown = strings.ReplaceAll(markdown, "\x00", " ")
 	markdown, escapes := protectSearchLiterals(markdown)
 	text := fenceLine.ReplaceAllString(markdown, "")
-	text = stripSearchLinkDestinations(text)
+	// Flatten image alt text first so an enclosing link can still be matched.
+	text = stripSearchLinkDestinations(text, inlineImageOpener, true)
+	text = stripSearchLinkDestinations(text, inlineLinkOpener, false)
 	text = htmlTag.ReplaceAllString(text, " ")
 	text = tableSeparator.ReplaceAllString(text, "")
 	// Nested prefixes such as "> - [ ] item" or "- ## heading" need one pass per level.
@@ -50,8 +53,8 @@ func MarkdownToSearchText(markdown string) string {
 	return strings.TrimSpace(whitespace.ReplaceAllString(text, " "))
 }
 
-func stripSearchLinkDestinations(text string) string {
-	openers := inlineLinkOpener.FindAllStringSubmatchIndex(text, -1)
+func stripSearchLinkDestinations(text string, opener *regexp.Regexp, image bool) string {
+	openers := opener.FindAllStringSubmatchIndex(text, -1)
 	var plain strings.Builder
 	offset := 0
 	for _, match := range openers {
@@ -65,12 +68,12 @@ func stripSearchLinkDestinations(text string) string {
 		}
 		plain.WriteString(text[offset:start])
 		// An image's alt text is a separate snippet word, even without surrounding spaces.
-		if text[start] == '!' {
+		if image {
 			plain.WriteByte(' ')
-			plain.WriteString(text[labelStart:labelEnd])
+		}
+		plain.WriteString(text[labelStart:labelEnd])
+		if image {
 			plain.WriteByte(' ')
-		} else {
-			plain.WriteString(text[labelStart:labelEnd])
 		}
 		offset = destination + end
 	}
