@@ -151,7 +151,6 @@ type uiExecution struct {
 	guideInjected         bool
 	guideBrowserInjected  bool
 	guideComputerInjected bool
-	prewarmDone           chan struct{}
 	injectedAppHints      map[string]bool
 	lastAppHintKey        string
 	pendingAppHints       []string
@@ -241,18 +240,6 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout, WaitingForHuman: u.waitingForPhone.Load}); err != nil {
 		return errors.Join(err, u.close())
-	}
-	if u.features.BrowserFast {
-		if _, hasBrowser := u.endpoints["browser"]; hasBrowser {
-			if op := m.operationForIdentity(identity); op != nil {
-				done := make(chan struct{})
-				u.prewarmDone = done
-				go func() {
-					defer close(done)
-					op.prewarmAgentBrowser(ctx)
-				}()
-			}
-		}
 	}
 	return nil
 }
@@ -3657,9 +3644,6 @@ func (u *uiExecution) close() error {
 	u.closeOnce.Do(func() {
 		u.progressPublisher.Close()
 		u.cancel()
-		if u.prewarmDone != nil {
-			<-u.prewarmDone
-		}
 		if u.server != nil {
 			_ = u.server.server.Close()
 		}
