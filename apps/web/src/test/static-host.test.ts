@@ -1,3 +1,5 @@
+import { randomInt } from "node:crypto";
+import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
@@ -49,16 +51,7 @@ beforeEach(async () => {
   );
   await writeFile(join(fixtureRoot, "brand", "logo.png"), "brand");
   server = serveHost(createStaticHost({ root: fixtureRoot }));
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Static host did not bind to a TCP port.");
-  }
-  baseUrl = `http://127.0.0.1:${address.port}`;
+  baseUrl = `http://127.0.0.1:${await listen(server)}`;
 });
 
 afterEach(async () => {
@@ -392,11 +385,7 @@ describe("Web static host cache policy", () => {
     };
     const serve = async (root: string) => {
       const host = serveHost(createStaticHost({ root }));
-      await new Promise<void>((resolve) =>
-        host.listen(0, "127.0.0.1", resolve),
-      );
-      const address = host.address() as { port: number };
-      return { host, url: `http://127.0.0.1:${address.port}/` };
+      return { host, url: `http://127.0.0.1:${await listen(host)}/` };
     };
     const older = await release("old111");
     const newer = await release("new222");
@@ -669,15 +658,24 @@ describe("Web service proxy", () => {
 });
 
 async function listen(target: Server) {
-  await new Promise<void>((resolve, reject) => {
-    target.once("error", reject);
-    target.listen(0, "127.0.0.1", resolve);
-  });
-  const address = target.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Server did not bind to a TCP port.");
+  // The OS can assign a port blocked by Fetch. The IANA dynamic range has none.
+  for (let attempt = 1; ; attempt++) {
+    const port = randomInt(49_152, 65_536);
+    try {
+      await once(target.listen(port, "127.0.0.1"), "listening");
+      return port;
+    } catch (error) {
+      // Other listeners and Windows port reservations can take a chosen port.
+      if (
+        attempt === 10 ||
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        (error.code !== "EADDRINUSE" && error.code !== "EACCES")
+      ) {
+        throw error;
+      }
+    }
   }
-  return address.port;
 }
 
 function close(target: Server) {
