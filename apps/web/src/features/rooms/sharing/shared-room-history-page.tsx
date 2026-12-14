@@ -6,6 +6,10 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  TeamHubError,
+  TeamHubTransportError,
+} from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { RoomHistoryMessage } from "@/features/teamhub/teamhub-room-history";
 import { MessageMarkdown } from "../chat/message-markdown";
@@ -37,7 +41,16 @@ function SharedHistory({ token }: { token: string }) {
     staleTime: 0,
     gcTime: 0,
   });
-  const share = query.data?.pages[0]?.share;
+  // Keep loaded pages for transient failures. A rejected link must hide the snapshot.
+  const pageError =
+    query.isFetchNextPageError &&
+    (query.error instanceof TeamHubTransportError ||
+      (query.error instanceof TeamHubError &&
+        (query.error.status >= 500 ||
+          query.error.status === 408 ||
+          query.error.status === 429)));
+  const unavailable = !valid || (query.isError && !pageError);
+  const share = unavailable ? undefined : query.data?.pages[0]?.share;
   return (
     <main className="min-h-dvh bg-app-surface text-app-body">
       <header className="px-6 py-5">
@@ -59,7 +72,7 @@ function SharedHistory({ token }: { token: string }) {
         </div>
       </header>
       <div className="mx-auto max-w-3xl px-6 py-6">
-        {!valid || query.error ? (
+        {unavailable ? (
           <p role="alert">{t(sharedConversationMessages.unavailable)}</p>
         ) : query.isPending ? (
           <p
@@ -77,7 +90,7 @@ function SharedHistory({ token }: { token: string }) {
               </p>
             ) : null}
             <div className="space-y-7">
-              {query.data.pages.flatMap((page) =>
+              {query.data?.pages.flatMap((page) =>
                 page.items.map((message) => (
                   <SnapshotMessage
                     key={message.id}
@@ -87,6 +100,11 @@ function SharedHistory({ token }: { token: string }) {
                 )),
               )}
             </div>
+            {pageError ? (
+              <p className="mt-6 text-sm text-app-muted" role="alert">
+                {t(sharedConversationMessages.pageUnavailable)}
+              </p>
+            ) : null}
             {query.hasNextPage ? (
               <Button
                 className="mt-6"

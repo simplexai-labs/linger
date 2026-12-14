@@ -10,6 +10,7 @@ export const sharedConversationMessages = defineMessages("sharedConversation", {
   loading: "Loading conversation…",
   empty: "No messages had been sent when this snapshot was created.",
   loadMore: "Load more messages",
+  pageUnavailable: "Could not load more messages. Please try again.",
   messageFrom: "Message from {name}",
   imageUnavailable: "Image unavailable: {filename}",
   loadingImage: "Loading image...",

@@ -2,6 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, it, expect, vi, type Mock } from "vitest";
+import {
+  TeamHubError,
+  TeamHubTransportError,
+} from "@/features/teamhub/teamhub-error";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
   createTestTeamHubRuntime,
@@ -38,6 +42,28 @@ const message = {
   ],
   card: { title: "Approval", description: "Details", status: "pending" },
 };
+const firstPage = {
+  share: {
+    room_name: "Snapshot Room",
+    message_count: 2,
+    created_at: message.created_at,
+  },
+  items: [message],
+  next_after: 1,
+};
+const lastPage = {
+  share: firstPage.share,
+  items: [
+    {
+      ...message,
+      id: "message_2",
+      body: "Later in snapshot",
+      attachments: [],
+      card: undefined,
+    },
+  ],
+  next_after: 0,
+};
 function open() {
   return render(
     <QueryClientProvider
@@ -55,33 +81,7 @@ function open() {
 }
 describe("shared Room history", () => {
   it("renders frozen Markdown and attachments without Room actions or internal links, and pages history", async () => {
-    read
-      .mockResolvedValueOnce({
-        share: {
-          room_name: "Snapshot Room",
-          message_count: 2,
-          created_at: message.created_at,
-        },
-        items: [message],
-        next_after: 1,
-      })
-      .mockResolvedValueOnce({
-        share: {
-          room_name: "Snapshot Room",
-          message_count: 2,
-          created_at: message.created_at,
-        },
-        items: [
-          {
-            ...message,
-            id: "message_2",
-            body: "Later in snapshot",
-            attachments: [],
-            card: undefined,
-          },
-        ],
-        next_after: 0,
-      });
+    read.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(lastPage);
     open();
     expect(await screen.findByText("Snapshot")).toHaveProperty(
       "tagName",
@@ -104,6 +104,50 @@ describe("shared Room history", () => {
       expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal)),
     );
   });
+  it("keeps loaded messages visible and allows retrying the next page", async () => {
+    read
+      .mockResolvedValueOnce(firstPage)
+      .mockRejectedValueOnce(new TeamHubTransportError())
+      .mockResolvedValueOnce(lastPage);
+    open();
+
+    const load = await screen.findByRole("button", {
+      name: "Load more messages",
+    });
+    fireEvent.click(load);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load more messages",
+    );
+    expect(screen.getByText("Snapshot")).toBeVisible();
+
+    fireEvent.click(load);
+    expect(await screen.findByText("Later in snapshot")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal));
+  });
+
+  it("hides loaded snapshot content when the link is revoked during paging", async () => {
+    read.mockResolvedValueOnce(firstPage).mockRejectedValueOnce(
+      new TeamHubError({
+        status: 404,
+        code: "NOT_FOUND",
+        message: "Not found",
+      }),
+    );
+    open();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more messages" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "unavailable or has been revoked",
+    );
+    expect(screen.queryByText("Snapshot")).toBeNull();
+    expect(screen.queryByText("Snapshot Room")).toBeNull();
+  });
+
   it("shows a friendly unavailable state without revealing private errors", async () => {
     read.mockRejectedValue(new Error("secret database error"));
     open();
