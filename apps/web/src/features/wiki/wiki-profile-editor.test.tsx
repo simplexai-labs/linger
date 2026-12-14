@@ -10,7 +10,7 @@ function renderEditor(error?: string) {
   render(
     <WikiProfileEditor
       error={error}
-      markdown={markdown}
+      revision={{ id: "revision_1", markdown }}
       onCancel={onCancel}
       onSave={onSave}
       pending={false}
@@ -29,7 +29,35 @@ describe("WikiProfileEditor", () => {
     const edited = markdown.replace("research", "research and hiring");
     fireEvent.change(text, { target: { value: edited } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(onSave).toHaveBeenCalledWith(edited);
+    expect(onSave).toHaveBeenCalledWith({
+      base_revision_id: "revision_1",
+      markdown: edited,
+    });
+  });
+
+  it("saves against the revision that was open when editing began", () => {
+    const onSave = vi.fn();
+    const view = (id: string, content: string) => (
+      <WikiProfileEditor
+        revision={{ id, markdown: content }}
+        onCancel={vi.fn()}
+        onSave={onSave}
+        pending={false}
+      />
+    );
+    const { rerender } = render(view("revision_1", markdown));
+    const text = screen.getByRole("textbox", { name: "Profile Markdown" });
+    const edited = markdown.replace("research", "hiring");
+    fireEvent.change(text, { target: { value: edited } });
+
+    rerender(view("revision_2", markdown.replace("research", "operations")));
+
+    expect(text).toHaveValue(edited);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave).toHaveBeenCalledWith({
+      base_revision_id: "revision_1",
+      markdown: edited,
+    });
   });
 
   it("cancels and shows the save error", () => {
