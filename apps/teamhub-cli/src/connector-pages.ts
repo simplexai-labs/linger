@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, lstat, open } from "node:fs/promises";
+import { mkdir, lstat, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { readExactHostFile } from "./files/host-file-reader.js";
 import {
-  syncHostDirectory,
   protectWindowsDirectories,
+  replaceHostFile,
+  syncHostDirectory,
 } from "./files/host-file-system.js";
 import { CliError } from "./errors.js";
 import {
@@ -112,24 +113,28 @@ export async function sliceConnectorPage(
       );
     page = createHash("sha256").update(bytes).digest("hex");
     const dir = await directory(runtime);
+    // Publish only complete bytes. A fresh page can replace a damaged snapshot
+    // from an interrupted legacy writer without changing the cursor's hash.
+    const temporary = path.join(dir, randomUUID() + ".tmp");
+    const file = await open(
+      temporary,
+      constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        constants.O_NOFOLLOW,
+      0o600,
+    );
     try {
-      const file = await open(
-        path.join(dir, page + ".json"),
-        constants.O_CREAT |
-          constants.O_EXCL |
-          constants.O_WRONLY |
-          constants.O_NOFOLLOW,
-        0o600,
-      );
       try {
         await file.writeFile(bytes);
         await file.sync();
       } finally {
         await file.close();
       }
+      await replaceHostFile(temporary, path.join(dir, page + ".json"));
       await syncHostDirectory(dir);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    } finally {
+      await unlink(temporary).catch(() => undefined);
     }
   }
   const selected = rows.slice(offset, offset + limit);
