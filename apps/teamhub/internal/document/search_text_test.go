@@ -40,6 +40,16 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "Path a*b in foo__bar and a\\*b.",
 		},
 		{
+			name:     "character references in visible prose",
+			markdown: "[AT&amp;T](https://example.test/a&amp;b) &lt;ready&gt;&nbsp;&#x2603; &#169; &amp;copy;",
+			want:     "AT&T <ready> \u2603 \u00A9 &copy;",
+		},
+		{
+			name:     "literal code escaped references and invalid names",
+			markdown: "Use `AT&amp;T` and \\&copy; &copyextra; &#0;.",
+			want:     "Use AT&amp;T and &copy; &copyextra; \uFFFD.",
+		},
+		{
 			name:     "tables",
 			markdown: "| Field | Meaning |\n| --- | :---: |\n| status | index state |\n",
 			want:     "Field Meaning status index state",
