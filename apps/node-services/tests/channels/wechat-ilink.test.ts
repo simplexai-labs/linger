@@ -599,6 +599,77 @@ describe("WeChatClawBotAdapter", () => {
     expect(adapter.canSend().ok).toBe(false);
   });
 
+  it("logs upload URL and CDN failures using only numeric diagnostics", async () => {
+    const logger = silentLogger();
+    const log = vi.spyOn(logger, "log");
+    let rejectUploadUrl = true;
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger,
+      fetchImpl: vi.fn(async (input) => {
+        if (String(input).includes("getuploadurl")) {
+          return rejectUploadUrl
+            ? Response.json({ ret: 5, errcode: 21, errmsg: "private details" })
+            : Response.json({
+                upload_full_url: "https://novac2c.cdn.weixin.qq.com/c2c/upload",
+              });
+        }
+        if (String(input).includes("novac2c.cdn.weixin.qq.com/c2c/upload")) {
+          return new Response("private upload response", { status: 413 });
+        }
+        throw new Error("Unexpected WeChat request");
+      }),
+    });
+    const media = {
+      filename: "report.md",
+      bytes: new TextEncoder().encode("# Notes"),
+    };
+
+    await expect(adapter.sendMedia({ ...media, roomSeq: 11 })).resolves.toEqual(
+      {
+        ok: false,
+        retryable: false,
+        errorCode: "WECHAT_UPLOAD_URL_REJECTED",
+      },
+    );
+    rejectUploadUrl = false;
+    await expect(adapter.sendMedia({ ...media, roomSeq: 12 })).resolves.toEqual(
+      {
+        ok: false,
+        retryable: false,
+        errorCode: "WECHAT_CDN_UPLOAD_FAILED",
+      },
+    );
+
+    expect(log.mock.calls).toEqual([
+      [
+        "warn",
+        "channels.wechat_upload_failed",
+        {
+          binding_id: "imc_1",
+          room_seq: 11,
+          stage: "upload_url",
+          error_code: "WECHAT_UPLOAD_URL_REJECTED",
+          ilink_ret: 5,
+          ilink_errcode: 21,
+        },
+      ],
+      [
+        "warn",
+        "channels.wechat_upload_failed",
+        {
+          binding_id: "imc_1",
+          room_seq: 12,
+          stage: "cdn_upload",
+          error_code: "WECHAT_CDN_UPLOAD_FAILED",
+          http_status: 413,
+        },
+      ],
+    ]);
+  });
+
   it("blocks blob: URL origin bypass, query/hash redirect_host, 403 conflict sends, and preserves remote_user_id on 503 retry", async () => {
     expect(() =>
       assertSafeWeChatUrl(

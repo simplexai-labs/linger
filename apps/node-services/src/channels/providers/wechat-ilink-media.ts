@@ -282,26 +282,42 @@ export async function uploadWeChatMediaToCdn(
   });
   const uploadResp = JSON.parse(uploadUrlRaw) as GetUploadUrlResp;
   if (
-    uploadResp.errcode === STALE_TOKEN_ERRCODE ||
-    uploadResp.ret === STALE_TOKEN_ERRCODE
-  ) {
-    return {
-      ok: false,
-      retryable: false,
-      staleToken: true,
-      errorCode: "WECHAT_SESSION_COOLDOWN",
-      runtimeStatus: "cooldown",
-      cooldownSec: Math.ceil(COOLDOWN_DURATION_MS / 1000),
-    };
-  }
-  if (
     (uploadResp.ret !== undefined && uploadResp.ret !== 0) ||
     (uploadResp.errcode !== undefined && uploadResp.errcode !== 0)
   ) {
+    const staleToken =
+      uploadResp.errcode === STALE_TOKEN_ERRCODE ||
+      uploadResp.ret === STALE_TOKEN_ERRCODE;
+    const errorCode = staleToken
+      ? "WECHAT_SESSION_COOLDOWN"
+      : "WECHAT_UPLOAD_URL_REJECTED";
+    // Retain numeric diagnostics without exposing the provider's response text.
+    options.logger.log("warn", "channels.wechat_upload_failed", {
+      binding_id: options.bindingId,
+      room_seq: media.roomSeq,
+      stage: "upload_url",
+      error_code: errorCode,
+      ilink_ret: Number.isSafeInteger(uploadResp.ret)
+        ? uploadResp.ret
+        : undefined,
+      ilink_errcode: Number.isSafeInteger(uploadResp.errcode)
+        ? uploadResp.errcode
+        : undefined,
+    });
+    if (staleToken) {
+      return {
+        ok: false,
+        retryable: false,
+        staleToken: true,
+        errorCode,
+        runtimeStatus: "cooldown",
+        cooldownSec: Math.ceil(COOLDOWN_DURATION_MS / 1000),
+      };
+    }
     return {
       ok: false,
       retryable: false,
-      errorCode: "WECHAT_UPLOAD_URL_REJECTED",
+      errorCode,
     };
   }
   const rawCdnUrl =
@@ -339,11 +355,19 @@ export async function uploadWeChatMediaToCdn(
     signal: AbortSignal.timeout(DEFAULT_CDN_TIMEOUT_MS),
   });
   if (!cdnRes.ok) {
+    const errorCode = "WECHAT_CDN_UPLOAD_FAILED";
     await cdnRes.body?.cancel().catch(() => undefined);
+    options.logger.log("warn", "channels.wechat_upload_failed", {
+      binding_id: options.bindingId,
+      room_seq: media.roomSeq,
+      stage: "cdn_upload",
+      error_code: errorCode,
+      http_status: cdnRes.status,
+    });
     return {
       ok: false,
       retryable: cdnRes.status >= 500,
-      errorCode: "WECHAT_CDN_UPLOAD_FAILED",
+      errorCode,
     };
   }
   const downloadParam = cdnRes.headers.get("x-encrypted-param")?.trim();
