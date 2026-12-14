@@ -298,6 +298,61 @@ describe("WeChatPairingManager", () => {
 });
 
 describe("WeChatClawBotAdapter", () => {
+  it("resolves ID-only quotes after restart beyond the body window", async () => {
+    const options = {
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: silentLogger(),
+    };
+    const live = new WeChatClawBotAdapter(options);
+    let saved: Record<string, unknown> | undefined;
+    for (let i = 0; i <= 256; i++) {
+      saved = live.recordInboundMessageId(`wx_${i}`, `msg_room_${i}`);
+    }
+    expect(saved?.quote_cache).toHaveLength(256);
+    expect(saved?.quote_cache).toContainEqual({
+      id: "wx_1",
+      messageId: "msg_room_1",
+    });
+
+    const controller = new AbortController();
+    const received: unknown[] = [];
+    const restarted = new WeChatClawBotAdapter({
+      ...options,
+      initialState: saved,
+      fetchImpl: vi.fn(async (input) =>
+        String(input).includes("getupdates")
+          ? Response.json({
+              ret: 0,
+              msgs: [0, 1].map((reference) => ({
+                message_id: `new_${reference}`,
+                from_user_id: "u1@im.wechat",
+                message_type: 1,
+                item_list: [
+                  {
+                    type: 1,
+                    text_item: { text: "Follow up" },
+                    ref_msg: { svr_id: `wx_${reference}` },
+                  },
+                ],
+              })),
+            })
+          : Response.json({ ret: 0 }),
+      ),
+    });
+    await restarted.start({
+      signal: controller.signal,
+      onInbound: async (message) => {
+        received.push(message.contextMessageIds);
+        if (received.length === 2) controller.abort();
+        return true;
+      },
+      onStatus: async () => {},
+    });
+    expect(received).toEqual([undefined, ["msg_room_1"]]);
+  });
+
   it("avoids idle DB writes on empty polls and commits get_updates_buf only after inbound batch succeeds", async () => {
     const controller = new AbortController();
     let pollCount = 0;

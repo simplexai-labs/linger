@@ -59,7 +59,9 @@
   horizontally); TeamHub itself seals pairing tokens statelessly with
   `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
   matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`
-  as the single source of truth across server and desktop channels. Meta
+  as the single source of truth across server and desktop channels. WeChat
+  stores up to 256 compact quoted-message ID mappings per binding in TeamHub;
+  only the 60 most recent quote bodies reside in the adapter's memory. Meta
   contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms.
