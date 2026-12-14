@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 interface Target {
   roomId: string;
@@ -191,7 +191,7 @@ function runTarget(repoRoot: string, target: Target) {
           ]
         : [
             "--import",
-            createRequire(import.meta.url).resolve("tsx"),
+            pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
             fileURLToPath(
               new URL("./long-recording-smoke.ts", import.meta.url),
             ),
