@@ -215,27 +215,39 @@ function normalizeForQuoteMatch(text: string): string {
 /**
  * Matches quoted IM text against a Room's chronological message window
  * (oldest to newest), preferring the most recent exact match before falling
- * back to substring matches for multi-chunk or partial quotes.
+ * back to substring matches for multi-chunk or partial quotes. An outbound
+ * formatter adds a second representation without changing that ranking.
  */
 export function matchQuotedRoomMessage(
   messages: readonly QuotedRoomMessageCandidate[],
   quotedText: string | undefined,
+  formatText?: (markdown: string) => string,
 ): string | undefined {
   const needle = quotedText ? normalizeForQuoteMatch(quotedText) : "";
   if (!needle) return undefined;
 
-  const normalized = messages.map((message) => ({
-    id: message.id,
-    body: normalizeForQuoteMatch(message.rawMessage),
-    attachments: (message.attachmentFilenames ?? [])
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0),
-  }));
+  const normalized = messages.map((message) => {
+    const rawBody = normalizeForQuoteMatch(message.rawMessage);
+    const rendered = formatText?.(message.rawMessage);
+    return {
+      id: message.id,
+      bodies:
+        rendered && rendered !== message.rawMessage
+          ? [rawBody, normalizeForQuoteMatch(rendered)]
+          : [rawBody],
+      attachments: (message.attachmentFilenames ?? [])
+        .map((name) => name.trim())
+        .filter((name) => name.length > 0),
+    };
+  });
 
   // Pass 1: exact normalized body or attachment filename match (newest first).
   for (let index = normalized.length - 1; index >= 0; index -= 1) {
     const candidate = normalized[index]!;
-    if (candidate.body === needle || candidate.attachments.includes(needle)) {
+    if (
+      candidate.bodies.includes(needle) ||
+      candidate.attachments.includes(needle)
+    ) {
       return candidate.id;
     }
   }
@@ -243,10 +255,11 @@ export function matchQuotedRoomMessage(
   // Pass 2: substring match for chunked replies, partial quotes, or previews.
   for (let index = normalized.length - 1; index >= 0; index -= 1) {
     const candidate = normalized[index]!;
-    if (!candidate.body) continue;
     if (
-      candidate.body.includes(needle) ||
-      (candidate.body.length >= 4 && needle.includes(candidate.body))
+      candidate.bodies.some(
+        (body) =>
+          body.includes(needle) || (body.length >= 4 && needle.includes(body)),
+      )
     ) {
       return candidate.id;
     }

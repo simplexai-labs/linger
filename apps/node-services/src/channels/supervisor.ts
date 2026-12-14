@@ -498,18 +498,11 @@ export class ChannelSupervisor {
         50,
       );
       if (recent && recent.length > 0) {
-        let matched = matchQuotedRoomMessage(recent, msg.quotedText);
-        if (!matched && runner.adapter.formatText) {
-          const formatText = runner.adapter.formatText.bind(runner.adapter);
-          // An inline quote may contain the version rendered for the channel.
-          matched = matchQuotedRoomMessage(
-            recent.map((message) => ({
-              ...message,
-              rawMessage: formatText(message.rawMessage),
-            })),
-            msg.quotedText,
-          );
-        }
+        const matched = matchQuotedRoomMessage(
+          recent,
+          msg.quotedText,
+          runner.adapter.formatText?.bind(runner.adapter),
+        );
         if (matched) contextMessageIds = [matched];
       }
     }

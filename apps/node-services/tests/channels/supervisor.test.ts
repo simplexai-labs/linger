@@ -433,7 +433,7 @@ describe("ChannelSupervisor", () => {
   it("matches quotedText against recent Room messages, throws on failed ingest, queues concurrent reconciles, and restarts crashed runners", async () => {
     const withImage = "See ![diagram](https://example.com/diagram.png) below.";
     const listRecentMessages = vi.fn(async () => [
-      { id: "msg_old", rawMessage: "Alpha" },
+      { id: "msg_old", rawMessage: "below." },
       { id: "msg_target", rawMessage: "**Weekly priorities** ready" },
       { id: "msg_image", rawMessage: withImage },
     ]);

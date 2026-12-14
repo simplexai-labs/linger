@@ -28,7 +28,8 @@ installation core.
   `isCardPlaceholderMessage`, `isReachableExternalUrl`,
   `formatChannelPairedGreeting`, `channelIdempotencyKey`, `readBoundedBytes`),
   exported as `@linger/service-kit/channel-bridge` for Desktop and Node
-  Services.
+  Services. Quote matching ranks the original and optional outbound-rendered
+  forms together. The newest exact match takes precedence over substrings.
 - `src/featured-models.ts`: isomorphic featured partner model constants and
   structured model-ID matching (`INKLING_2_MINI_ANNOUNCEMENT_URL`,
   `INKLING_2_MINI_HF_URL`, `isInkling2MiniModelId`), exported as
