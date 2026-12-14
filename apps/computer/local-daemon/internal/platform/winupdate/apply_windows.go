@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -57,6 +58,7 @@ type applyDeps struct {
 	renameFn          func(oldpath, newpath string) error
 	chdirFn           func(dir string) error
 	relaunchFn        func(exePath, dir string) error
+	retryBlockedMove  func(installDir string) bool
 	nowFn             func() time.Time
 	parentWaitTimeout time.Duration
 	preserveTimeout   time.Duration
@@ -90,7 +92,69 @@ func defaultApplyDeps() applyDeps {
 // ApplyConfigFile reads a JSON Request from configPath, deletes configPath
 // best-effort, and applies the update.
 func ApplyConfigFile(ctx context.Context, configPath string) error {
-	return applyConfigFile(ctx, configPath, defaultApplyDeps())
+	deps := defaultApplyDeps()
+	deps.retryBlockedMove = askToReleaseInstall
+	err := applyConfigFile(ctx, configPath, deps)
+	reportMoveAsideFailure(err, showUpdateWarning)
+	return err
+}
+
+// errRetryFilesChanged marks a stopped retry that the detached helper must report.
+var errRetryFilesChanged = errors.New("installation or staging changed while waiting to retry")
+
+type moveAsideError struct {
+	err             error
+	relaunch        bool
+	relaunchStarted bool
+	cancelled       bool
+}
+
+func (e *moveAsideError) Error() string { return "move existing installation aside: " + e.err.Error() }
+func (e *moveAsideError) Unwrap() error { return e.err }
+
+func reportMoveAsideFailure(err error, warn func(string)) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if errors.Is(err, errRetryFilesChanged) {
+		warn("Linger did not install this update because the installation or staged files changed while waiting to retry. Reopen Linger and check for updates again.")
+		return
+	}
+	var failure *moveAsideError
+	if !errors.As(err, &failure) || !failure.relaunch || failure.cancelled {
+		return
+	}
+	message := "Linger could not replace its installation folder. This update was not installed."
+	if failure.relaunchStarted {
+		message += " The previous version is reopening."
+	} else {
+		message += " The previous version remains installed but could not be reopened."
+	}
+	warn(message + "\n\nTo update, close Linger and run the Windows setup installer from the official release page.")
+}
+
+// The detached helper can report the failure even when the previous Desktop
+// does not know how to display the result of an update after it exits.
+func showUpdateWarning(message string) {
+	const mbWarningForeground = 0x30 | 0x10000 // MB_ICONWARNING | MB_SETFOREGROUND
+	updateMessageBox("Linger update failed", message, mbWarningForeground)
+}
+
+func updateMessageBox(caption, message string, flags uintptr) uintptr {
+	proc := windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW")
+	if proc.Find() != nil {
+		return 0
+	}
+	title, err := windows.UTF16PtrFromString(caption)
+	if err != nil {
+		return 0
+	}
+	body, err := windows.UTF16PtrFromString(message)
+	if err != nil {
+		return 0
+	}
+	result, _, _ := proc.Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), flags)
+	return result
 }
 
 func applyConfigFile(ctx context.Context, configPath string, deps applyDeps) error {
@@ -150,13 +214,15 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		relaunchDir = ""
 	}
 
-	relaunchExisting := func(reason string) {
+	relaunchExisting := func(reason string) bool {
 		if !validated.relaunch {
-			return
+			return false
 		}
 		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
 			logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
+			return false
 		}
+		return true
 	}
 
 	// Preserve NSIS metadata before waiting for Electron to exit: running
@@ -186,10 +252,55 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	}
 
 	// Move current installDir aside so stagedDir can take its place.
-	if err := renameWithRetry(ctx, deps.renameFn, validated.installDir, oldDir, deps.rename1Timeout, deps.retryInterval); err != nil {
+	moveAside := func() error {
+		return renameWithRetry(ctx, deps.renameFn, validated.installDir, oldDir, deps.rename1Timeout, deps.retryInterval)
+	}
+	err = moveAside()
+	cancelled := false
+	canPrompt := isTransientLockError(err) && validated.relaunch && req.ParentPID > 0 && deps.retryBlockedMove != nil && ctx.Err() == nil
+	var beforePrompt retrySnapshot
+	if canPrompt {
+		var snapshotErr error
+		beforePrompt, snapshotErr = captureRetrySnapshot(validated.installDir, validated.stagedDir)
+		canPrompt = snapshotErr == nil
+		if snapshotErr != nil {
+			logger.printf("could not snapshot installation for retry: %v", snapshotErr)
+		}
+	}
+	if canPrompt {
+		logger.printf("first move-aside attempt blocked: %v", err)
+		// Keep the verified staging and do not reopen Desktop while the user
+		// can release a blocker; restarting it would take the files back in use.
+		if deps.retryBlockedMove(validated.installDir) {
+			// Setup can replace files in place while the prompt is open. Check
+			// the executables as well as the directories before retrying.
+			if _, validationErr := validateRequest(req); validationErr != nil {
+				logger.printf("cancelled move-aside retry: %v", validationErr)
+				return fmt.Errorf("%w: %w", errRetryFilesChanged, validationErr)
+			}
+			afterPrompt, snapshotErr := captureRetrySnapshot(validated.installDir, validated.stagedDir)
+			if snapshotErr != nil {
+				logger.printf("cancelled move-aside retry: %v", snapshotErr)
+				return fmt.Errorf("%w: %w", errRetryFilesChanged, snapshotErr)
+			}
+			if !beforePrompt.matches(afterPrompt) {
+				logger.printf("cancelled move-aside retry: %v", errRetryFilesChanged)
+				return errRetryFilesChanged
+			}
+			if nextDir, chooseErr := chooseOldDir(validated.parentDir, deps.nowFn()); chooseErr == nil {
+				oldDir = nextDir
+				err = moveAside()
+			} else {
+				err = chooseErr
+			}
+		} else {
+			cancelled = true
+		}
+	}
+	if err != nil {
 		logger.printf("rename installDir -> oldDir failed: %v", err)
-		relaunchExisting("rename1 failure")
-		return fmt.Errorf("move existing installation aside: %w", err)
+		started := relaunchExisting("rename1 failure")
+		return &moveAsideError{err: err, relaunch: validated.relaunch, relaunchStarted: started, cancelled: cancelled}
 	}
 
 	// Promote stagedDir into installDir; roll back immediately on error.
