@@ -59,14 +59,21 @@ func MarkdownToSearchText(markdown string) string {
 func decodeSearchReference(reference string) string {
 	var decoded string
 	if reference[1] == '#' {
-		decoded = string(util.ResolveNumericReferences([]byte(reference)))
+		digits := reference[2 : len(reference)-1]
+		base := 10
+		if digits[0] == 'x' || digits[0] == 'X' {
+			base = 16
+			digits = digits[1:]
+		}
+		// The reference pattern bounds the digits. Explicit base 10 preserves
+		// leading-zero decimal entities such as &#039;.
+		codePoint, _ := strconv.ParseUint(digits, base, 32)
+		decoded = string(util.ToValidRune(rune(codePoint)))
 	} else if entity, ok := util.LookUpHTML5EntityByName(reference[1 : len(reference)-1]); ok {
 		decoded = string(entity.Characters)
 	} else {
 		return reference
 	}
-	// A numeric reference can decode to NUL, which PostgreSQL text rejects.
-	decoded = strings.ReplaceAll(decoded, "\x00", "\uFFFD")
 	return strings.ReplaceAll(decoded, "\u00A0", " ")
 }
 

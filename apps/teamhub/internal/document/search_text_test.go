@@ -45,6 +45,11 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "AT&T <ready> \u2603 \u00A9 &copy;",
 		},
 		{
+			name:     "leading-zero decimal references and invalid code points",
+			markdown: "don&#039;t AT&#038;T &#034;yes&#034; &#0169; &#xD800; &#9999999;",
+			want:     "don't AT&T \"yes\" \u00A9 \uFFFD \uFFFD",
+		},
+		{
 			name:     "literal code escaped references and invalid names",
 			markdown: "Use `AT&amp;T` and \\&copy; &copyextra; &#0;.",
 			want:     "Use AT&amp;T and &copy; &copyextra; \uFFFD.",
