@@ -20,6 +20,21 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "See Voice Call v2 plan architecture inline a < b",
 		},
 		{
+			name:     "balanced parentheses in adjacent links and image destinations",
+			markdown: `[Quarterly report](https://example.test/work/report(v2(draft)).pdf)![Growth chart](assets/chart(2026).png) approved`,
+			want:     "Quarterly report Growth chart approved",
+		},
+		{
+			name:     "angle destinations escaped parentheses and titles",
+			markdown: `[one](<assets/chart(.png> "Title with )") [two](assets/chart\(backup.pdf 'Another (title)') [three](  x (title) ) then`,
+			want:     "one two three then",
+		},
+		{
+			name:     "unclosed destinations preserve surrounding text",
+			markdown: `[unclosed](assets/chart(2026).png and [working](valid).`,
+			want:     "[unclosed](assets/chart(2026).png and working.",
+		},
+		{
 			name:     "code fences keep content and identifiers",
 			markdown: "```sql\nSELECT room_id FROM messages;\n```\nUse `strpos` on `body_text`.",
 			want:     "SELECT room_id FROM messages; Use strpos on body_text.",

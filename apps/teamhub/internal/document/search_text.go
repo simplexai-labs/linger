@@ -11,8 +11,8 @@ import (
 
 var (
 	fenceLine          = regexp.MustCompile("(?m)^[ \t]*(```|~~~)[^\n]*$")
-	image              = regexp.MustCompile(`!\[([^\]]*)\]\([^)\n]*\)`)
-	link               = regexp.MustCompile(`\[([^\]\n]+)\]\([^)\n]*\)`)
+	inlineLinkOpener   = regexp.MustCompile(`!?\[([^\]\n]*)\]\(`)
+	inlineLinkTail     = regexp.MustCompile(`^[ \t]*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*)?\)`)
 	htmlTag            = regexp.MustCompile(`</?[A-Za-z][^>\n]{0,200}>`)
 	tableSeparator     = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*$`)
 	linePrefix         = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
@@ -31,8 +31,7 @@ func MarkdownToSearchText(markdown string) string {
 	markdown = strings.ReplaceAll(markdown, "\x00", " ")
 	markdown, escapes := protectSearchLiterals(markdown)
 	text := fenceLine.ReplaceAllString(markdown, "")
-	text = image.ReplaceAllString(text, " $1 ")
-	text = link.ReplaceAllString(text, "$1")
+	text = stripSearchLinkDestinations(text)
 	text = htmlTag.ReplaceAllString(text, " ")
 	text = tableSeparator.ReplaceAllString(text, "")
 	// Nested prefixes such as "> - [ ] item" or "- ## heading" need one pass per level.
@@ -49,6 +48,81 @@ func MarkdownToSearchText(markdown string) string {
 		text = escapes.Replace(text)
 	}
 	return strings.TrimSpace(whitespace.ReplaceAllString(text, " "))
+}
+
+func stripSearchLinkDestinations(text string) string {
+	openers := inlineLinkOpener.FindAllStringSubmatchIndex(text, -1)
+	var plain strings.Builder
+	offset := 0
+	for _, match := range openers {
+		start, destination, labelStart, labelEnd := match[0], match[1], match[2], match[3]
+		if start < offset {
+			continue
+		}
+		end := searchLinkEnd(text[destination:])
+		if end == 0 {
+			continue
+		}
+		plain.WriteString(text[offset:start])
+		// An image's alt text is a separate snippet word, even without surrounding spaces.
+		if text[start] == '!' {
+			plain.WriteByte(' ')
+			plain.WriteString(text[labelStart:labelEnd])
+			plain.WriteByte(' ')
+		} else {
+			plain.WriteString(text[labelStart:labelEnd])
+		}
+		offset = destination + end
+	}
+	if offset == 0 {
+		return text
+	}
+	plain.WriteString(text[offset:])
+	return plain.String()
+}
+
+func searchLinkEnd(text string) int {
+	// Escaped punctuation is already protected. An angle-wrapped destination
+	// may contain literal parentheses, while an ordinary path must balance them.
+	rest := strings.TrimLeft(text, " \t")
+	offset := len(text) - len(rest)
+	if strings.HasPrefix(rest, "<") {
+		end := strings.IndexAny(rest[1:], "<>\n")
+		if end < 0 || rest[end+1] != '>' {
+			return 0
+		}
+		tailStart := end + 2
+		if tail := inlineLinkTail.FindStringIndex(rest[tailStart:]); tail != nil {
+			return offset + tailStart + tail[1]
+		}
+		return 0
+	}
+	depth := 0
+	for i := offset; i < len(text); i++ {
+		switch text[i] {
+		case '(':
+			depth++
+			// CommonMark allows bounded nesting. This also bounds rescans of malformed links.
+			if depth > 32 {
+				return 0
+			}
+		case ')':
+			if depth == 0 {
+				return i + 1
+			}
+			depth--
+		case '\n':
+			return 0
+		case ' ', '\t':
+			if depth == 0 {
+				if tail := inlineLinkTail.FindStringIndex(text[i:]); tail != nil {
+					return i + tail[1]
+				}
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 func protectSearchLiterals(content string) (string, *strings.Replacer) {
