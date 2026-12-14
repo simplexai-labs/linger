@@ -1,7 +1,26 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, it, expect, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  vi,
+  type Mock,
+} from "vitest";
 import {
   TeamHubError,
   TeamHubTransportError,
@@ -19,6 +38,11 @@ beforeEach(() => {
   runtime = createTestTeamHubRuntime();
   read = vi.spyOn(runtime.client.roomHistory, "read") as unknown as typeof read;
 });
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+});
+
 const token = `room_share_${"a".repeat(43)}`;
 const message = {
   id: "message_1",
@@ -104,26 +128,72 @@ describe("shared Room history", () => {
       expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal)),
     );
   });
-  it("keeps loaded messages visible and allows retrying the next page", async () => {
+  it.each([
+    new TeamHubTransportError(),
+    ...[408, 429, 503].map(
+      (status) => new TeamHubError({ status, code: "RETRY", message: "Retry" }),
+    ),
+  ])(
+    "keeps loaded messages visible and retries the cursor after $name $status",
+    async (error) => {
+      read
+        .mockResolvedValueOnce(firstPage)
+        .mockRejectedValueOnce(error)
+        .mockResolvedValueOnce(lastPage);
+      open();
+
+      const load = await screen.findByRole("button", {
+        name: "Load more messages",
+      });
+      fireEvent.click(load);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Could not load more messages",
+      );
+      expect(screen.getByText("Snapshot")).toBeVisible();
+
+      fireEvent.click(load);
+      expect(await screen.findByText("Later in snapshot")).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal));
+    },
+  );
+
+  it("keeps loaded pages during a failed focus refresh after a page error", async () => {
+    const refresh = Promise.withResolvers<never>();
     read
       .mockResolvedValueOnce(firstPage)
       .mockRejectedValueOnce(new TeamHubTransportError())
+      .mockReturnValueOnce(refresh.promise)
       .mockResolvedValueOnce(lastPage);
     open();
 
-    const load = await screen.findByRole("button", {
-      name: "Load more messages",
-    });
-    fireEvent.click(load);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more messages" }),
+    );
+    await screen.findByRole("alert");
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not load more messages",
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(read).toHaveBeenNthCalledWith(
+        3,
+        token,
+        0,
+        expect.any(AbortSignal),
+      ),
     );
     expect(screen.getByText("Snapshot")).toBeVisible();
 
-    fireEvent.click(load);
+    await act(async () => refresh.reject(new TeamHubTransportError()));
+    expect(screen.getByText("Snapshot")).toBeVisible();
+    const retry = screen.getByRole("button", { name: "Load more messages" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+
     expect(await screen.findByText("Later in snapshot")).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal));
   });
 
@@ -146,6 +216,13 @@ describe("shared Room history", () => {
     );
     expect(screen.queryByText("Snapshot")).toBeNull();
     expect(screen.queryByText("Snapshot Room")).toBeNull();
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Snapshot")).toBeNull();
   });
 
   it("shows a friendly unavailable state without revealing private errors", async () => {

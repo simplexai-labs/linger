@@ -26,6 +26,14 @@ export function SharedRoomHistoryPage() {
   const token = useLocation().hash.slice(1);
   return <SharedHistory key={token} token={token} />;
 }
+function isTransientHistoryError(error: unknown) {
+  return (
+    error instanceof TeamHubTransportError ||
+    (error instanceof TeamHubError &&
+      (error.status >= 500 || error.status === 408 || error.status === 429))
+  );
+}
+
 function SharedHistory({ token }: { token: string }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -36,20 +44,20 @@ function SharedHistory({ token }: { token: string }) {
     queryFn: ({ pageParam, signal }) =>
       client.roomHistory.read(token, pageParam, signal),
     getNextPageParam: (page) => page.next_after || undefined,
-    enabled: valid,
+    // Keep a rejected link closed until it is opened again. An automatic
+    // refresh followed by a transient error could otherwise reveal cached data.
+    enabled: ({ state }) =>
+      valid && (state.error === null || isTransientHistoryError(state.error)),
     retry: false,
     staleTime: 0,
     gcTime: 0,
   });
-  // Keep loaded pages for transient failures. A rejected link must hide the snapshot.
-  const pageError =
-    query.isFetchNextPageError &&
-    (query.error instanceof TeamHubTransportError ||
-      (query.error instanceof TeamHubError &&
-        (query.error.status >= 500 ||
-          query.error.status === 408 ||
-          query.error.status === 429)));
-  const unavailable = !valid || (query.isError && !pageError);
+  // The query can refresh on focus after a page request fails. Keep the
+  // snapshot visible across either kind of transient error.
+  const keepLoadedPages =
+    !!query.data?.pages.length && isTransientHistoryError(query.error);
+  const pageError = keepLoadedPages && query.hasNextPage;
+  const unavailable = !valid || (query.isError && !keepLoadedPages);
   const share = unavailable ? undefined : query.data?.pages[0]?.share;
   return (
     <main className="min-h-dvh bg-app-surface text-app-body">
@@ -108,7 +116,7 @@ function SharedHistory({ token }: { token: string }) {
             {query.hasNextPage ? (
               <Button
                 className="mt-6"
-                loading={query.isFetchingNextPage}
+                loading={query.isFetching}
                 onClick={() => void query.fetchNextPage()}
               >
                 {t(sharedConversationMessages.loadMore)}
