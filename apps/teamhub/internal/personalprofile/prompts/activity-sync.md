@@ -105,8 +105,14 @@ Return one JSON object matching the schema:
      `max(capacity.max_bytes, capacity.current_bytes)`.
 
 5. **Profile publication constraints.**
-   - Write all Profile text in English in name-based third person (never "you"
-     or "your"), preserving proper names in their original spelling.
+   - Preserve the language of existing Profile text. Keep an edited field in
+     its existing language. For new text, use the language of the surrounding
+     module, then the established language of the rest of `baseline_profile`.
+     Do not translate existing text to match the language of incoming evidence.
+   - If the baseline has no substantive Profile text, use the main language of
+     the eligible activity evidence when it is clear; otherwise use English.
+     Write Profile text in name-based third person and preserve proper names in
+     their original spelling. Keep all JSON keys and enum values as defined.
    - Every field is plain text: no Markdown headings (`#`), HTML, `<script`, or
      image syntax (`![`).
    - Never retain raw message quotes, verbatim chat excerpts, message IDs,
