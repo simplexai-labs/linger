@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/date-format";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -42,15 +43,16 @@ export function RoomHistoryShareDialog({
   const [snapshotLinks, setSnapshotLinks] = useState<Record<string, string>>(
     {},
   );
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<
+    "idle" | "copying" | "copied" | "failed"
+  >("idle");
   async function copy(value: string) {
+    setCopyStatus("copying");
     try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setCopyError(false);
+      await writeClipboardText(value);
+      setCopyStatus("copied");
     } catch {
-      setCopyError(true);
+      setCopyStatus("failed");
     }
   }
   const create = useMutation({
@@ -117,7 +119,7 @@ export function RoomHistoryShareDialog({
               >
                 {t(m.conversationLink)}
               </label>
-              {copied ? (
+              {copyStatus === "copied" ? (
                 <span className="flex items-center gap-1 text-xs text-app-info">
                   <Icon icon={Tick02Icon} size={14} />{" "}
                   {t(commonMessages.copied)}
@@ -134,6 +136,7 @@ export function RoomHistoryShareDialog({
               />
               <Button
                 aria-label={t(m.copyConversationLink)}
+                disabled={copyStatus === "copying"}
                 size="compactIcon"
                 tone="secondary"
                 onClick={() => void copy(link)}
@@ -141,7 +144,7 @@ export function RoomHistoryShareDialog({
                 <Icon icon={Copy01Icon} />
               </Button>
             </div>
-            {copyError ? (
+            {copyStatus === "failed" ? (
               <p role="status" className="mt-2 text-xs text-app-muted">
                 {t(m.selectToCopy)}
               </p>

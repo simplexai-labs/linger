@@ -71,6 +71,40 @@ describe("Room history share dialog", () => {
     expect(client.roomHistory.link).not.toHaveBeenCalled();
   });
 
+  it("falls back to browser copy and clears stale success when a retry fails", async () => {
+    defineGlobalProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) },
+    });
+    const fallbackValues: (string | undefined)[] = [];
+    const legacyCopy = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        fallbackValues.push(document.querySelector("textarea")?.value);
+        return true;
+      })
+      .mockReturnValue(false);
+    defineGlobalProperty(document, "execCommand", { value: legacyCopy });
+    renderDialog({
+      create: vi
+        .fn()
+        .mockResolvedValue({ ...share, token: "room_share_first" }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Create/ }));
+    expect(await screen.findByText("Copied")).toBeVisible();
+    expect(legacyCopy).toHaveBeenCalledWith("copy");
+    expect(fallbackValues).toEqual([
+      screen.getByLabelText<HTMLInputElement>("Conversation link").value,
+    ]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy conversation link" }),
+    );
+    expect(await screen.findByText(/Select the link/)).toBeVisible();
+    expect(screen.queryByText("Copied")).not.toBeInTheDocument();
+    expect(legacyCopy).toHaveBeenCalledTimes(2);
+  });
+
   it("issues a link only for a snapshot this session has no token for", async () => {
     const client = renderDialog({
       link: vi.fn().mockResolvedValue({ ...share, token: "room_share_issued" }),
