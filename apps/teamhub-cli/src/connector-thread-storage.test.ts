@@ -1,15 +1,19 @@
 import {
   chmod,
+  copyFile,
   mkdtemp,
   mkdir,
+  open,
   readdir,
+  rename,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "./cli.js";
 import { displayText } from "./display-text.js";
 import { requestUrlText } from "./test-support/fetch-text.js";
@@ -149,19 +153,26 @@ it("keeps an oversized thread in private storage for continuation", async () => 
   expect(await readdir(root)).toContain(".teamhub");
 });
 
-it("repairs a damaged snapshot when the first page is fetched again", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "teamhub-thread-"));
-  roots.push(root);
+async function createThreadSnapshot(root: string) {
   const first = await readThread(root, 3);
   expect(first.errors).toEqual([]);
   expect(first.code).toBe(0);
-  const cursor = JSON.parse(first.output.join("")).thread.nextCursor;
+  const cursor: unknown = JSON.parse(first.output.join("")).thread.nextCursor;
+  if (typeof cursor !== "string")
+    throw new Error("Missing continuation cursor");
   const pages = path.join(root, ".teamhub", "connector-pages");
   const [identity] = await readdir(pages);
   if (!identity) throw new Error("Missing pagination identity directory");
   const snapshots = path.join(pages, identity);
   const [snapshot] = await readdir(snapshots);
   if (!snapshot) throw new Error("Missing pagination snapshot");
+  return { cursor, snapshots, snapshot };
+}
+
+it("repairs a damaged snapshot when the first page is fetched again", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamhub-thread-"));
+  roots.push(root);
+  const { cursor, snapshots, snapshot } = await createThreadSnapshot(root);
   await writeFile(path.join(snapshots, snapshot), "{");
 
   const refreshed = await Promise.all([
@@ -194,6 +205,53 @@ it("repairs a damaged snapshot when the first page is fetched again", async () =
   });
   expect(await readdir(snapshots)).toEqual([snapshot]);
 }, 15_000);
+
+it("retries a continuation whose open snapshot has been unlinked", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamhub-thread-"));
+  roots.push(root);
+  const { cursor, snapshots, snapshot } = await createThreadSnapshot(root);
+  const filePath = path.join(snapshots, snapshot);
+  const repair = path.join(snapshots, "repair.tmp");
+  await copyFile(filePath, repair);
+  const probe = await open(filePath, "r");
+  const fileHandlePrototype = Object.getPrototypeOf(probe) as {
+    read: FileHandle["read"];
+  };
+  await probe.close();
+
+  const originalRead = fileHandlePrototype.read;
+  let replaced = false;
+  fileHandlePrototype.read = async function (
+    this: FileHandle,
+    ...args: unknown[]
+  ) {
+    if (!replaced) {
+      replaced = true;
+      if (process.platform === "win32") {
+        // Simulate the descriptor metadata POSIX returns after replacement.
+        const unlinked = await this.stat({ bigint: true });
+        unlinked.nlink = 0n;
+        vi.spyOn(this, "stat").mockResolvedValueOnce(unlinked);
+      } else {
+        await rename(repair, filePath);
+      }
+    }
+    return Reflect.apply(originalRead, this, args);
+  } as FileHandle["read"];
+
+  try {
+    const continued = await readThread(root, 0, { cursor });
+    expect(continued.errors).toEqual([]);
+    expect(continued.code).toBe(0);
+    expect(continued.threadArguments).toEqual([]);
+    expect(JSON.parse(continued.output.join(""))).toMatchObject({
+      thread: { hasMore: false, messages: [{ messageId: "message_2" }] },
+    });
+  } finally {
+    fileHandlePrototype.read = originalRead;
+  }
+  expect(replaced).toBe(true);
+});
 
 it.skipIf(process.platform === "win32")(
   "continues a provider page without writing private thread storage",

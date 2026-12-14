@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -94,7 +94,7 @@ export const readExactHostFile = async (
     try {
       signal.throwIfAborted();
       const before = await handle.stat({ bigint: true });
-      assertUnaliasedFile(before);
+      assertPinnedUnaliasedFile(before);
       if (before.size > BigInt(maxSizeBytes)) {
         throw new ContextRuntimeFileError(
           "too_large",
@@ -107,7 +107,7 @@ export const readExactHostFile = async (
         throw changed();
       }
       const after = await handle.stat({ bigint: true });
-      assertUnaliasedFile(after);
+      assertPinnedUnaliasedFile(after);
       if (
         !sameIdentity(before, after) ||
         before.size !== after.size ||
@@ -182,6 +182,13 @@ const assertUnaliasedFile = (metadata: {
     );
   }
 };
+
+function assertPinnedUnaliasedFile(metadata: BigIntStats): void {
+  // An atomic replacement can unlink a descriptor while its read is in
+  // progress. Cue the caller to resolve the path again.
+  if (metadata.isFile() && metadata.nlink === 0n) throw changed();
+  assertUnaliasedFile(metadata);
+}
 
 interface PathWitnessEntry extends BigIntFileIdentity {
   readonly path: string;
