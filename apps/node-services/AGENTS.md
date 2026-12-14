@@ -60,7 +60,9 @@
   outbound Room watermark reserves the event and TeamHub records the next
   chunk index before each network send. A subsequent drain retries a chunk
   the provider definitively did not accept and moves past any send with an
-  unknown outcome. Progress stores a content digest and no message bodies.
+  unknown outcome. Progress belongs to the current binding ID and stores a
+  content digest and chunk index. Re-enabling the binding starts from its
+  new Room watermark.
   TeamHub seals pairing tokens statelessly with
   `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
   matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`

@@ -293,6 +293,7 @@ export class ChannelSupervisor {
           runner.wechatTextProgress = hasMatchingPersistedWatermark
             ? readWeChatTextProgress(
                 next.adapter_state,
+                next.id,
                 nextRoomId,
                 runner.outboundSeq,
               )
@@ -308,6 +309,7 @@ export class ChannelSupervisor {
             runner.outboundSeq = next.outbound_room_seq;
             runner.wechatTextProgress = readWeChatTextProgress(
               next.adapter_state,
+              next.id,
               nextRoomId,
               runner.outboundSeq,
             );
@@ -378,6 +380,7 @@ export class ChannelSupervisor {
         binding.outbound_room_id === initialRoomState.roomId
           ? readWeChatTextProgress(
               binding.adapter_state,
+              binding.id,
               initialRoomState.roomId,
               initialRoomState.outboundSeq,
             )

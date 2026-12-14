@@ -103,13 +103,22 @@ function makeBinding(
 
 describe("ChannelSupervisor", () => {
   it.each([
-    { resumeSafe: true as const, expected: ["bbbbbbb", "ccccccc"] },
-    { resumeSafe: undefined, expected: ["ccccccc"] },
+    {
+      scenario: "known rejection",
+      resumeSafe: true,
+      expected: ["bbbbbbb", "ccccccc"],
+    },
+    { scenario: "unknown outcome", resumeSafe: false, expected: ["ccccccc"] },
+    { scenario: "edited message", resumeSafe: true, expected: [] },
+    { scenario: "missing event", resumeSafe: true, expected: [] },
+    { scenario: "new binding", resumeSafe: true, expected: [] },
   ])(
-    "restarts a partial WeChat send (safe to resume current chunk: $resumeSafe)",
-    async ({ resumeSafe, expected }) => {
+    "handles a partial WeChat send after restart: $scenario",
+    async ({ scenario, resumeSafe, expected }) => {
       let binding = makeBinding();
+      let eventAvailable = true;
       const failed = vi.fn();
+      const listed = vi.fn();
       const storedMessage = {
         room_seq: 11,
         event_type: "message_created" as const,
@@ -139,14 +148,15 @@ describe("ChannelSupervisor", () => {
         async ingestInbound() {
           throw new Error("Unexpected inbound request");
         },
-        async listOutbound(_id, afterSeq) {
+        async listOutbound(id, afterSeq) {
+          listed(id, afterSeq);
           return {
             room_id: "room_1",
             another_me_actor_id: "act_am",
             human_actor_id: "act_human",
             latest_room_seq: 11,
             has_more: false,
-            items: afterSeq < 11 ? [storedMessage] : [],
+            items: eventAvailable && afterSeq < 11 ? [storedMessage] : [],
           };
         },
       };
@@ -159,7 +169,7 @@ describe("ChannelSupervisor", () => {
           ok: false,
           errorCode: "WECHAT_TEST_FAILURE",
           retryable: true,
-          ...(resumeSafe ? { resumeSafe } : {}),
+          ...(resumeSafe ? { resumeSafe: true } : {}),
         });
       const first = new ChannelSupervisor({
         teamHub,
@@ -177,6 +187,14 @@ describe("ChannelSupervisor", () => {
         await first.stop();
       }
 
+      if (scenario === "edited message")
+        storedMessage.raw_message = "xxxxxxx yyyyyyy zzzzzzz";
+      if (scenario === "missing event") eventAvailable = false;
+      if (scenario === "new binding") {
+        // Re-enabling rotates the ID and sets the watermark to the latest event.
+        binding = { ...binding, id: "imc_reenabled", outbound_room_seq: 11 };
+      }
+
       const restarted = new FakeAdapter();
       restarted.capabilities.maxTextChars = 8;
       const second = new ChannelSupervisor({
@@ -186,9 +204,15 @@ describe("ChannelSupervisor", () => {
       });
       try {
         await second.reconcile();
-        await vi.waitFor(() =>
-          expect(binding.adapter_state.wechat_text_delivery).toBeNull(),
-        );
+        if (scenario === "new binding") {
+          await vi.waitFor(() =>
+            expect(listed).toHaveBeenCalledWith(binding.id, 11),
+          );
+        } else {
+          await vi.waitFor(() =>
+            expect(binding.adapter_state.wechat_text_delivery).toBeNull(),
+          );
+        }
         expect(restarted.sent.map((m) => m.text)).toEqual(expected);
         second.wakeRoom("room_1");
         await second.stop();

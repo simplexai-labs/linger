@@ -30,21 +30,24 @@ const MAX_OUTBOUND_DOCUMENT_BYTES = 50 * 1024 * 1024;
 export const WECHAT_TEXT_PROGRESS_KEY = "wechat_text_delivery";
 
 export interface WeChatTextProgress {
+  readonly bindingId: string;
   readonly roomId: string;
   readonly roomSeq: number;
   readonly digest: string;
   readonly nextChunk: number;
 }
 
-/** Restores progress only for the Room event reserved by the durable watermark. */
+/** Restores only progress reserved by this binding's current Room watermark. */
 export function readWeChatTextProgress(
   state: Record<string, unknown>,
+  bindingId: string,
   roomId: string | undefined,
   roomSeq: number,
 ): WeChatTextProgress | undefined {
   const saved = state[WECHAT_TEXT_PROGRESS_KEY];
   if (
     !isRecord(saved) ||
+    saved.bindingId !== bindingId ||
     typeof roomId !== "string" ||
     saved.roomId !== roomId ||
     saved.roomSeq !== roomSeq ||
@@ -56,7 +59,13 @@ export function readWeChatTextProgress(
   ) {
     return undefined;
   }
-  return { roomId, roomSeq, digest: saved.digest, nextChunk: saved.nextChunk };
+  return {
+    bindingId,
+    roomId,
+    roomSeq,
+    digest: saved.digest,
+    nextChunk: saved.nextChunk,
+  };
 }
 
 export interface OutboundRunnerState {
@@ -313,7 +322,13 @@ async function deliverWeChatTextChunks(
 
     // Fence one provider call at a time. After a crash only an in-flight
     // chunk may be skipped; later chunks have not been attempted.
-    const fenced = { roomId, roomSeq, digest, nextChunk: index + 1 };
+    const fenced = {
+      bindingId: runner.bindingId,
+      roomId,
+      roomSeq,
+      digest,
+      nextChunk: index + 1,
+    };
     const committed = await ctx.teamHub.reportStatus(runner.bindingId, {
       ...(runner.outboundSeq < roomSeq
         ? { outbound_room_id: roomId, outbound_room_seq: roomSeq }
