@@ -193,6 +193,43 @@ describe("connector-outlook-calendar helpers", () => {
     ).toThrow(/availability is unknown/);
   });
 
+  it.each([
+    { dateTime: "2026-02-30T08:00:00.0000000", timeZone: "UTC" },
+    { dateTime: "2026-10-18T24:00:00+08:00" },
+    { dateTime: "2026-02-30T08:00:00", timeZone: "China Standard Time" },
+  ])("rejects impossible busy timestamps ($dateTime)", (invalidStart) => {
+    const windowStart = Date.parse("2026-01-01T00:00:00Z");
+    const windowEnd = Date.parse("2027-01-01T00:00:00Z");
+    const address = "alice@example.test";
+    const interval = {
+      start: invalidStart,
+      end: { dateTime: "2026-12-01T10:00:00", timeZone: "UTC" },
+    };
+
+    expect(() =>
+      outlookBusyFromEvents(
+        [{ showAs: "busy", ...interval }],
+        windowStart,
+        windowEnd,
+      ),
+    ).toThrow(expect.objectContaining({ code: "incomplete_response" }));
+    expect(() =>
+      outlookBusyFromSchedule(
+        {
+          value: [
+            {
+              scheduleId: address,
+              scheduleItems: [{ status: "busy", ...interval }],
+            },
+          ],
+        },
+        [address],
+        windowStart,
+        windowEnd,
+      ),
+    ).toThrow(expect.objectContaining({ code: "incomplete_response" }));
+  });
+
   it("defines all 7 subcommands and exact bindings", () => {
     expect(
       outlookCalendarCommandDefinitions.map((d) => d.command.join(" ")),
