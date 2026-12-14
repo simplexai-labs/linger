@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import {
   IPC,
@@ -186,6 +186,12 @@ const api: LingerDesktopApi = {
   plugins: {
     importZip: (computerId) =>
       ipcRenderer.invoke(IPC.pluginImportZip, computerId),
+    importDroppedZip: (computerId, file) =>
+      ipcRenderer.invoke(
+        IPC.pluginImportZip,
+        computerId,
+        webUtils.getPathForFile(file),
+      ),
   },
   ...(process.platform === "darwin"
     ? {

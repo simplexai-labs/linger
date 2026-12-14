@@ -2347,6 +2347,7 @@ export interface PluginDiagnostic {
   uninstalled?: boolean;
   allow_unverified?: boolean;
   install_hint?: string;
+  subscription_url?: string;
   docs_url?: string;
   /**
    * @maxItems 16
