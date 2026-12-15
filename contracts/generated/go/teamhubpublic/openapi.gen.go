@@ -5477,6 +5477,7 @@ func (e VoiceEventKind) Valid() bool {
 // Defines values for VoiceLiveEngine.
 const (
 	VoiceLiveEngineCascaded VoiceLiveEngine = "cascaded"
+	VoiceLiveEngineOpenAI   VoiceLiveEngine = "openai"
 	VoiceLiveEngineXai      VoiceLiveEngine = "xai"
 )
 
@@ -5484,6 +5485,8 @@ const (
 func (e VoiceLiveEngine) Valid() bool {
 	switch e {
 	case VoiceLiveEngineCascaded:
+		return true
+	case VoiceLiveEngineOpenAI:
 		return true
 	case VoiceLiveEngineXai:
 		return true
@@ -5515,6 +5518,7 @@ func (e VoiceMediaPolicyActiveSpeechProvider) Valid() bool {
 
 // Defines values for VoiceProvider.
 const (
+	Openai VoiceProvider = "openai"
 	Soniox VoiceProvider = "soniox"
 	Xai    VoiceProvider = "xai"
 )
@@ -5522,6 +5526,8 @@ const (
 // Valid indicates whether the value is a known member of the VoiceProvider enum.
 func (e VoiceProvider) Valid() bool {
 	switch e {
+	case Openai:
+		return true
 	case Soniox:
 		return true
 	case Xai:
@@ -5540,6 +5546,7 @@ const (
 	VoiceProviderKeyErrorCodeVoiceKeyRejected             VoiceProviderKeyErrorCode = "VOICE_KEY_REJECTED"
 	VoiceProviderKeyErrorCodeVoiceKeyStorageUnavailable   VoiceProviderKeyErrorCode = "VOICE_KEY_STORAGE_UNAVAILABLE"
 	VoiceProviderKeyErrorCodeVoiceMediaOff                VoiceProviderKeyErrorCode = "VOICE_MEDIA_OFF"
+	VoiceProviderKeyErrorCodeVoiceProviderRateLimited     VoiceProviderKeyErrorCode = "VOICE_PROVIDER_RATE_LIMITED"
 	VoiceProviderKeyErrorCodeVoiceProviderUnavailable     VoiceProviderKeyErrorCode = "VOICE_PROVIDER_UNAVAILABLE"
 )
 
@@ -5559,6 +5566,8 @@ func (e VoiceProviderKeyErrorCode) Valid() bool {
 	case VoiceProviderKeyErrorCodeVoiceKeyStorageUnavailable:
 		return true
 	case VoiceProviderKeyErrorCodeVoiceMediaOff:
+		return true
+	case VoiceProviderKeyErrorCodeVoiceProviderRateLimited:
 		return true
 	case VoiceProviderKeyErrorCodeVoiceProviderUnavailable:
 		return true
@@ -12370,7 +12379,7 @@ type VoiceEventPage struct {
 	NextCursor string       `json:"next_cursor"`
 }
 
-// VoiceLiveEngine Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+// VoiceLiveEngine Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
 type VoiceLiveEngine string
 
 // VoiceLiveTurnMarker Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
@@ -12396,7 +12405,7 @@ type VoiceMediaPolicy struct {
 	// LiveEnabled Whether this tenant may enter live voice mode.
 	LiveEnabled *bool `json:"live_enabled,omitempty"`
 
-	// LiveSupported Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox.
+	// LiveSupported Whether a cloud Live provider is configured and permitted by the caller's voice source choice. Live does not need Soniox.
 	LiveSupported *bool `json:"live_supported,omitempty"`
 
 	// LocalSpeechAvailable At least one owned online Local Computer reports local speech support.
@@ -12407,6 +12416,7 @@ type VoiceMediaPolicy struct {
 
 	// LocalSpeechReady The selected or default owned online Local Computer has a downloaded local speech model ready for transcription.
 	LocalSpeechReady *bool                   `json:"local_speech_ready,omitempty"`
+	OpenaiKey        *VoiceProviderKeyStatus `json:"openai_key,omitempty"`
 	SonioxKey        *VoiceProviderKeyStatus `json:"soniox_key,omitempty"`
 	SpeechProvider   *VoiceSpeechProvider    `json:"speech_provider,omitempty"`
 
@@ -12426,7 +12436,7 @@ type VoiceProvider string
 
 // VoiceProviderKeyError The common error body with error.code narrowed to VoiceProviderKeyErrorCode.
 type VoiceProviderKeyError struct {
-	// Code error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
+	// Code error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 429: VOICE_PROVIDER_RATE_LIMITED (retry later). 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
 	Code    VoiceProviderKeyErrorCode `json:"code"`
 	Details *[]ErrorDetail            `json:"details,omitempty"`
 
@@ -12436,7 +12446,7 @@ type VoiceProviderKeyError struct {
 	Retryable *bool  `json:"retryable,omitempty"`
 }
 
-// VoiceProviderKeyErrorCode error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
+// VoiceProviderKeyErrorCode error.code of a refused voice provider key save. 400: INVALID_REQUEST (malformed request or key); VOICE_KEY_REJECTED (the provider refused the key); VOICE_KEY_NO_BALANCE (the provider account's balance or monthly budget is used up); VOICE_KEY_NO_REALTIME_PERMISSION (the Soniox key may not use realtime transcription). 409: VOICE_KEY_FROM_ENVIRONMENT. 429: VOICE_PROVIDER_RATE_LIMITED (retry later). 503: VOICE_KEY_STORAGE_UNAVAILABLE, VOICE_MEDIA_OFF, or VOICE_PROVIDER_UNAVAILABLE (the provider could not be reached or did not answer in time).
 type VoiceProviderKeyErrorCode string
 
 // VoiceProviderKeyErrorResponse defines model for VoiceProviderKeyErrorResponse.
@@ -12513,7 +12523,7 @@ type VoiceSessionCreateRequest struct {
 	// Client The client that publishes the microphone. A mobile Live session has no page, so the live voice offers no page tools.
 	Client *VoiceSessionClient `json:"client,omitempty"`
 
-	// LiveEngine Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+	// LiveEngine Cloud Live uses xAI Realtime or GPT-Live. The cascaded engine uses streaming ASR, an LLM and streaming TTS.
 	LiveEngine *VoiceLiveEngine    `json:"live_engine,omitempty"`
 	Purpose    VoiceSessionPurpose `json:"purpose"`
 }
