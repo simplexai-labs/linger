@@ -9929,6 +9929,9 @@ export const runnerGatewayEnvelopeSchema = {
             plugin_id: {
               $ref: "#/$defs/PluginId",
             },
+            disconnect_connector: {
+              $ref: "#/$defs/PluginId",
+            },
             authorize_connector: {
               $ref: "#/$defs/PluginId",
             },
