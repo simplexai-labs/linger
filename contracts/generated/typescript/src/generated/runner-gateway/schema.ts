@@ -9737,6 +9737,9 @@ export const runnerGatewayEnvelopeSchema = {
             "error",
           ],
         },
+        authorization: {
+          enum: ["required", "partial", "ready", "pending", "failed"],
+        },
         tool_names: {
           type: "array",
           maxItems: 128,
@@ -9924,6 +9927,9 @@ export const runnerGatewayEnvelopeSchema = {
               pattern: "^[a-f0-9]{64}$",
             },
             plugin_id: {
+              $ref: "#/$defs/PluginId",
+            },
+            authorize_connector: {
               $ref: "#/$defs/PluginId",
             },
             enabled: {

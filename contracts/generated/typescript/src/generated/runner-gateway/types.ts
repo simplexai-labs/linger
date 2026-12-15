@@ -359,6 +359,7 @@ export type CapabilityPlugin = LocalSkillCommandIdentity & {
   action: "configure";
   fingerprint?: string;
   plugin_id: PluginId;
+  authorize_connector?: PluginId;
   enabled?: boolean;
   allow_unverified?: boolean;
   uninstall?: boolean;
@@ -2838,6 +2839,7 @@ export interface PluginConnector {
     | "ready"
     | "incompatible"
     | "error";
+  authorization?: "required" | "partial" | "ready" | "pending" | "failed";
   /**
    * @maxItems 128
    */

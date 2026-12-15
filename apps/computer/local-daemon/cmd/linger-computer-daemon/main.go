@@ -353,6 +353,7 @@ func run(args []string) (resultErr error) {
 			}
 		},
 	})
+	defer localPlugins.Close()
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
 		result.Diagnostics = localModels.WithRemoteCapabilities(result.Diagnostics)
 		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
