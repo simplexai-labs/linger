@@ -325,6 +325,55 @@ func TestComputerPermissionsWaitsForTheGrantFlow(t *testing.T) {
 	}
 }
 
+func TestComputerPermissionsWaitsForTheGrantFlowWhenLingerGrantAppears(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		prompt            bool
+		grantStaysVisible bool
+	}{
+		{"prompt/grant_stays_visible", true, true},
+		{"prompt/grant_reading_disappears", true, false},
+		{"no_prompt/grant_stays_visible", false, true},
+		{"no_prompt/grant_reading_disappears", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newPermissionFixture("darwin", true, true)
+			fixture.cua.reading = CuaPermissionReading{Accessibility: true}
+			fixture.cua.grantRunning = true
+			if test.prompt {
+				if _, err := fixture.service.ComputerPermission(t.Context(), "prompt", "computer_use", "screen_recording"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture.linger.granted[PermissionScreenRecording] = true
+			for range 3 {
+				if _, err := fixture.service.ComputerPermission(t.Context(), "status", "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if fixture.cua.restarts != 0 {
+					t.Fatalf("an appearing Linger grant restarted CuaDriver during the grant flow: restarts=%d", fixture.cua.restarts)
+				}
+			}
+			fixture.linger.granted[PermissionScreenRecording] = test.grantStaysVisible
+			if _, err := fixture.service.ComputerPermission(t.Context(), "status", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if fixture.cua.restarts != 0 {
+				t.Fatal("the shared service restarted before the grant flow exited")
+			}
+			fixture.cua.grantRunning = false
+			for range 3 {
+				if _, err := fixture.service.ComputerPermission(t.Context(), "status", "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if fixture.cua.restarts != 1 {
+					t.Fatalf("the deferred grant did not restart exactly once after the grant flow exited: restarts=%d", fixture.cua.restarts)
+				}
+			}
+		})
+	}
+}
+
 func TestComputerPermissionsDoesNotRestartCuaWhenGranted(t *testing.T) {
 	fixture := newPermissionFixture("darwin", true, true)
 	fixture.cua.reading = CuaPermissionReading{Accessibility: true, ScreenRecording: true}

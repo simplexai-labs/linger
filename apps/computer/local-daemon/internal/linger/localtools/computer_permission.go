@@ -142,13 +142,13 @@ type ComputerPermissions struct {
 	// for. check_permissions reports only granted or not, and macOS shows each
 	// prompt once, so a permission still missing after its prompt is denied.
 	cuaPrompted map[string]bool
-	// cuaRestartPending records that this process asked CuaDriver for Screen
-	// Recording. It stays armed until the grant flow exits, then the next
+	// cuaRestartPending records a Screen Recording prompt or an observed
+	// Desktop grant. It stays armed until the grant flow exits, then the next
 	// denied read restarts the service once, so a polled permission card
 	// cannot keep killing another Run's CuaDriver calls.
 	cuaRestartPending bool
 	// cuaLingerGranted is the Desktop app's Screen Recording state last read,
-	// so only the transition to granted restarts CuaDriver.
+	// so only the transition to granted queues a CuaDriver restart.
 	cuaLingerGranted bool
 }
 
@@ -380,10 +380,10 @@ func (p *ComputerPermissions) cuaStatus(ctx context.Context, linger []LingerPerm
 	return &reading
 }
 
-// cuaRestartDue consumes one stale-grant trigger: a prompt this process asked
-// for, or the Desktop app's Screen Recording grant appearing since the last
-// read. A prompt stays pending while CuaDriver's grant flow runs, so the
-// owner's later grant is seen by the restart that follows the flow's exit.
+// cuaRestartDue waits for CuaDriver's grant flow to exit before consuming a
+// stale-grant trigger: a prompt this process asked for, or the Desktop app's
+// Screen Recording grant appearing since the last read. Either trigger stays
+// pending while the flow runs so a status poll cannot interrupt it.
 func (p *ComputerPermissions) cuaRestartDue(linger []LingerPermission, lingerAnswered bool) bool {
 	granted := false
 	if lingerAnswered {
@@ -398,8 +398,7 @@ func (p *ComputerPermissions) cuaRestartDue(linger []LingerPermission, lingerAns
 	newGrant := granted && !p.cuaLingerGranted
 	p.cuaLingerGranted = granted
 	if newGrant {
-		p.cuaRestartPending = false
-		return true
+		p.cuaRestartPending = true
 	}
 	if !p.cuaRestartPending {
 		return false

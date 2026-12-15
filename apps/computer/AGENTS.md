@@ -361,6 +361,9 @@
 
 ## Runtime And Safety
 
+- A stale Screen Recording grant queues one CuaDriver restart. Permission
+  polling waits for the grant flow to exit before consuming that restart,
+  including when the Desktop app's grant first appears during the flow.
 - Antigravity publishes non-terminal tool updates as redacted progress on the
   open activity. The adapter caps detail at 200 Unicode characters and skips
   empty and repeated detail. Terminal updates finish the activity once.
