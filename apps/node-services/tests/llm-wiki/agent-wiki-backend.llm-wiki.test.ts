@@ -494,12 +494,20 @@ describe("AgentWikiBackend", () => {
       "batch:1:write:0/1",
       "batch:1:write:0/2",
     ]);
-    // Every step is one stateless call in a session of its own that
-    // carries the task input again.
+    // The two steps of one batch share a Runtime session; the route task
+    // has its own. Later steps send only the previous step's results, while
+    // their retryInput keeps the whole prompt.
     const sessions = requests.map((entry) => entry.sessionKey);
     expect(sessions.every(Boolean)).toBe(true);
-    expect(new Set(sessions).size).toBe(sessions.length);
-    expect(requests[2]!.input).toContain("# Evidence");
+    const shared = requests[1]!.sessionKey === requests[2]!.sessionKey;
+    expect(new Set(sessions).size).toBe(shared ? 2 : 3);
+    if (shared) {
+      expect(requests[2]!.input).not.toContain("# Evidence");
+    } else {
+      // The thread budget rotated this step, so it starts with the whole task.
+      expect(requests[2]!.input).toContain("# Evidence");
+    }
+    expect(requests[2]!.retryInput).toContain("# Evidence");
     // Both pages are in the one task; its finish waits for the topic.
     expect(requests[1]!.input).toContain("topics/pilot-program.md (new page");
     expect(requests[2]!.input).toContain(
