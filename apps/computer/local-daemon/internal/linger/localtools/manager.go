@@ -293,12 +293,15 @@ type operation struct {
 	cuaUnconfirmed bool
 	pauseGate      *pauseGate
 	unknown        bool
-	// chromeInputs counts the inputs this task sent the Computer's own
-	// Chrome, chromeBlocked names the check it reported there, and
+	// chromeInputs and chromeScrolls count task actions and direct scrolling.
+	// chromeDayUsed snapshots their shared day total at the last input.
+	// chromeBlocked names the check the task reported, and
 	// chromeSites are the sites it opened there; see paceAgentChrome.
 	// linuxAgentBrowser marks a Linux Operation running in paced agent-browser
 	// mode. Guarded by mu.
 	chromeInputs      int
+	chromeScrolls     int
+	chromeDayUsed     int
 	chromeBlocked     string
 	chromeSites       map[string]bool
 	linuxAgentBrowser bool

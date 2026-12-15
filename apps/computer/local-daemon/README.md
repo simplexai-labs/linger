@@ -1263,7 +1263,14 @@ everyday Chrome `type`/`setValue` directly through `set_value`, refusing
 synthetic keys on everyday Chrome with `COMPUTER_KEYS_REFUSED`, supporting
 Windows background UIA and Linux active-window `click_element`/`set_value`/`scroll`,
 exposing `reportBlocker(kind, url?)` on both `ui.page` and `ui.humanPage` views,
-and pre-validating non-empty input before submit in `fillAndSubmit(...)`;
+and allowing `await v.clickAndWait(target, newText, opts?)` to click once on a full
+view and poll locally for new text without replaying the click. Windows
+`v.fill(target, text)` replaces a writable non-sensitive Edit via background UIA
+and checks the exact value in the returned view. Windows `fillAndSubmit(...)`
+requires nonblank text, that same verification, and a stable, enabled named
+Button before clicking. Observe uncertain results without repeating the input.
+Windows `type` uses direct replacement only on explicitly empty writable Edits.
+On other platforms `fillAndSubmit(...)` retains its nonempty input check;
 `await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `waitFor(targetOrPredicate, opts?)`, `expect(target, opts?)`, `click`, `clickAt`, `clickMany`, `type`, `setValue`, `paste`, `press`,
@@ -1818,8 +1825,12 @@ box, menus and links, as a person does.
 Input to that browser is paced after each action completes: 650 to 1800 ms
 between inputs (plus an automatic 3 to 6 s reading breather once 10 inputs land
 within 60 s; 600 to 1500 ms inside a script; typed text 45 ms per character;
-one script `cua.sleep` at most 1.5 s), at most 120 inputs per task and 600 per
-day, and at most 10 inputs per `run_script`.
+one script `cua.sleep` at most 1.5 s), at most 120 actions and 120 direct scrolls
+(including unmodified PageUp/PageDown) per task, 600 combined inputs per day,
+and at most 10 inputs per `run_script`. Clicks and scripted inputs always count
+as actions. After the first paced input, `ui_exec` includes `browser_input_budget`
+with remaining task actions, scrolls and the daily balance at the last input.
+The persisted daily count is checked again before delivery.
 `report_blocker` with the page URL stops
 the task; `rate_limited` also puts the site (its registrable domain) in a
 60-minute cooldown. The record lives in `computer-tools/agent-chrome-pace.json`.

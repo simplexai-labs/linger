@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+const humanPageGuide = `- Batch known steps in one ui_exec. On a full humanPage view use v = await v.clickAndWait(target, "new visible text") to click once and wait locally. On timeout observe without repeating the click. Track browser_input_budget and report verified progress before exhaustion.`
+
+const windowsFillGuide = `- On Windows ui.humanPage use v = await v.fill(editIndex, text) to replace and verify a writable Edit in the background. Only for authorized submissions use v = await v.fillAndSubmit(editIndex, text, buttonIndex). If verification fails, observe without replaying.`
+
 // uiExecDescription returns the concise, always-on ui_exec tool description
 // tailored to targetOS. Detailed OS-specific mechanics are injected lazily on
 // the first ui_exec call (and reloaded on demand via ui.help('guide')) to keep
@@ -49,6 +53,7 @@ Core ui_exec workflow:
 	if hasBrowser {
 		sections = append(sections, strings.TrimSpace(`
 Browser surface (ui.page / ui.browser):
+`+humanPageGuide+`
 - Use ui.page(url) whenever the user explicitly asks to browse or search in a browser or their local browser (instead of bypassing the browser with web search). Open a URL with let v = await ui.page(url), or read the already-open page without navigating using let v = await ui.page(). Calling ui.page(url) when already at url reuses the live page instead of reloading (pass {reload: true} only when a hard reload is intentionally required). Read v.text and chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot().
 - Returned browser page views show only the elements inside the viewport by default, followed by a - Viewport: line counting off-viewport elements, while v.text inside the script keeps the whole page. On very long pages, pass {scope: 'viewport'} to ui.page(url, {scope: 'viewport'}) / v.observe({scope: 'viewport'}) / v.snapshot({scope: 'viewport'}) for fast in-page viewport pruning; call await v.full() for the whole page, and off-viewport locator misses automatically escalate once to a full-page snapshot.
 - Watched/signed-in sites (humanlike-browse): use let v = await ui.humanPage(homeURL) from step 1 (zero-CDP; start at the site home URL or an explicit user-supplied direct non-search URL, reuse via await ui.humanPage(), navigate in-page via v.fillAndSubmit/v.type/v.click/v.observe/v.scroll rather than constructing search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED, and never probe social/marketplace accounts with ui.page first).
@@ -64,6 +69,7 @@ Browser surface (ui.page / ui.browser):
 		case "windows":
 			sections = append(sections, strings.TrimSpace(`
 Windows desktop surface (ui.app / ui.window / ui.computer, background-only):
+`+windowsFillGuide+`
 - Preferred: const app = await ui.app(name) reuses a running window or launches the app in the background (e.g. 'Calculator', 'Notepad', 'File Explorer', 'Settings', 'Paint'); never launch GUI apps via PowerShell/cmd. Run let v = await app.observe() to read the UIA tree and follow owned modal dialogs automatically. When matching a custom window title (such as WinForms, Electron, or PowerShell), call ui.computer.list_windows({}) without an app filter, match w.title, and run let v = await ui.window(match.pid, match.window_id).observe().
 - Copy the exact UIA role and name shown in v.text (e.g. Button, Edit, Document), address a control by its numeric [N] index (v.click(n), v.type(n, text), v.setValue(n, value)), click logical coordinates (v.click({x, y}) or v.click([x, y])), or paste multi-line/accented text via v.paste(text). For multi-click sequences on one window (such as calculator keys or repeated taps), batch them in one call with v = await v.clickMany([['Button', '1'], ['Button', '2'], ...]) (or numeric indices / {x, y} targets) instead of a slow per-click loop. Delta readbacks merge into the window view automatically.
 - Background-only invariant: every input targets one window by pid and window_id in the background without stealing focus or moving the user's pointer. Never retry refused calls with foreground delivery or desktop scope.
@@ -135,6 +141,7 @@ Core ui_exec workflow:
 	if hasBrowser {
 		sections = append(sections, strings.TrimSpace(`
 Browser surface (ui.page / ui.humanPage):
+`+humanPageGuide+`
 - Open a live page with let v = await ui.page(url) (reuses the page if already at url; {reload: true} forces reload) or read current page with let v = await ui.page(). Chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot() using ref 'e4' or exact (role, name).
 - On long pages pass {scope: 'viewport'} for fast in-page pruning; call await v.full() for full text. Open workspace HTML directly via ui.page('file:///...').
 - Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).
@@ -147,6 +154,7 @@ Browser surface (ui.page / ui.humanPage):
 		case "windows":
 			sections = append(sections, strings.TrimSpace(`
 Windows desktop surface (background-only):
+`+windowsFillGuide+`
 - Use const app = await ui.app(name); let v = await app.observe() (or ui.computer.list_windows({}) for custom titles). Address controls by numeric [N] index, exact UIA (role, name), or logical {x, y}; batch repeated taps with v.clickMany([...]).
 - Keep all input strictly background; never retry with foreground/desktop scope. For Save As dialogs prefer await app.saveSheet(targetPath). Use ui.computer.open_url({url}) for user-visible URLs.
 - Visual click readback returns visual_status: 'unavailable' on Windows; keep confirmed click receipts and observe without replaying.

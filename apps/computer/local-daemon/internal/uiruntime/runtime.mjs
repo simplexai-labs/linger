@@ -546,6 +546,8 @@ function extractCompactAttrs(tail) {
             tok === "AXDefaultButton"
           ) {
             out.isDefault = true;
+          } else if (tok.startsWith("actions=[") && tok.endsWith("]")) {
+            out.canSetValue = tok.slice(9, -1).split(",").includes("set_value");
           } else if (tok.startsWith("value=")) {
             out.attrValue = tok.slice(6).trim();
           } else if (tok.startsWith("url=")) {
@@ -760,7 +762,8 @@ function hostParseWindowRows(sourceText, isDiffView, includeRawLine) {
       (labelOnlySafe ? 128 : 0) |
       (attrs.checked ? 256 : 0) |
       (attrs.checkedFalse ? 512 : 0) |
-      (attrs.checkedMixed ? 1024 : 0);
+      (attrs.checkedMixed ? 1024 : 0) |
+      (attrs.canSetValue ? 2048 : 0);
     // Compact positional tuple keeps QuickJS JSON.parse payload tiny on 500+ row trees.
     const tuple = [
       match[3],
@@ -2673,6 +2676,7 @@ const bridgeBytecode =
           sensitive: (flags & 32) !== 0,
           outsideRootWindow: (flags & 64) !== 0,
           sensitiveLabelOnly: (flags & 128) !== 0,
+          canSetValue: (flags & 2048) !== 0,
           subTexts: t[10] || null,
           subLines: t[11] || null,
           rawLine: t[12] || '',
@@ -5883,7 +5887,7 @@ const bridgeBytecode =
           return obs();
         };
         const rowsOf = () => sess.linuxActive ? (linRows || new Map()) : (baseInfo?.rows || new Map());
-        const findEntryForRedaction = (r, n) => {
+        const findTargetEntry = (r, n) => {
           const rows = rowsOf();
           if (!rows.size) return null;
           try {
@@ -5895,9 +5899,10 @@ const bridgeBytecode =
             return null;
           }
         };
+        const editable = row => row?.role === 'Edit' && row.canSetValue && !row.disabled && !row.sensitive;
         const setText = async (method, a, bArg, cArg) => {
           const p = parseTypeCall(a, bArg, cArg);
-          const entry = findEntryForRedaction(p.r, p.n);
+          const entry = findTargetEntry(p.r, p.n);
           try {
             if (sess.linuxActive) {
               const tok = resolveWindowTarget('linux', rowsOf(), p.r, p.n, undefined);
@@ -5906,7 +5911,9 @@ const bridgeBytecode =
             }
             // On macOS everyday Chrome, c.set_value (baseView.setValue) is directly
             // permitted in the background, avoiding run_script double-pacing and extra rereads.
-            const targetMethod = everyday ? 'setValue' : method;
+            // Preserve append semantics unless the control explicitly reports an empty value.
+            const emptyEdit = platform === 'windows' && editable(entry) && entry.quotedValue === '""';
+            const targetMethod = everyday || emptyEdit ? 'setValue' : method;
             const nextWin = p.n === undefined ? await baseView[targetMethod](p.r, p.t) : await baseView[targetMethod](p.r, p.n, p.t);
             return rewrap(nextWin);
           } catch (err) {
@@ -5966,8 +5973,37 @@ const bridgeBytecode =
           return rewrap(await baseView.hotkey(...args));
         };
         const reportBlocker = (kind, blockerUrl) => c.report_blocker({kind: String(kind || '').trim(), url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : sess.url});
+        const fill = async (target, value) => {
+          const p = parseTypeCall(target, value);
+          const before = findTargetEntry(p.r, p.n);
+          if (!editable(before)) throw new Error('Expected an enabled, non-sensitive Edit with set_value. No input sent.');
+          const next = await setText('setValue', target, value);
+          const rows = wmGet(viewParsedInfo, next)?.rows;
+          const after = rows?.get(before.id);
+          // A nonempty value could still be the old draft. Never repeat the write on uncertain delivery.
+          if (!editable(after) || after.quotedName !== before.quotedName || after.elemId !== before.elemId ||
+              !after.quotedValue || unquoteRowField(after.quotedValue) !== p.t) {
+            throw new Error('Could not verify the exact field value. Observe before continuing. No submit click sent.');
+          }
+          return next;
+        };
         const fillAndSubmit = async (fieldTarget, value, submitTarget) => {
           const valStr = String(value ?? '');
+          if (platform === 'windows') {
+            if (!valStr.trim()) throw new Error('Empty submission refused. No input sent.');
+            const named = Array.isArray(submitTarget) ? submitTarget : [submitTarget?.role, submitTarget?.name];
+            const button = findTargetEntry(named[0] ?? submitTarget, named[1]);
+            if (!button || button.role !== 'Button' || (!button.quotedName && !button.elemId)) {
+              throw new Error('Expected a named submit button. No input sent.');
+            }
+            const next = await fill(fieldTarget, valStr);
+            const current = wmGet(viewParsedInfo, next)?.rows?.get(button.id);
+            if (current?.role !== button.role || current.quotedName !== button.quotedName ||
+                current.elemId !== button.elemId || current.disabled) {
+              throw new Error('Submit button changed or disabled. No submit click sent.');
+            }
+            return next.click(button.id);
+          }
           const isArr = Array.isArray(fieldTarget) && fieldTarget.length === 2;
           const fRole = isArr ? fieldTarget[0] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.role : '');
           const fName = isArr ? fieldTarget[1] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.name : '');
@@ -5993,6 +6029,14 @@ const bridgeBytecode =
             }
           }
           return Array.isArray(submitTarget) && submitTarget.length === 2 ? afterType.click(submitTarget[0], submitTarget[1]) : afterType.click(submitTarget);
+        };
+        const clickAndWait = async (target, expectedText, opts) => {
+          if (typeof expectedText !== 'string' || !expectedText.trim() || isFiltered ||
+              (baseInfo?.fullText || baseView.text || '').toLowerCase().includes(expectedText.trim().toLowerCase())) {
+            throw new Error('Use a full view and new, non-empty expected text. No click sent.');
+          }
+          const next = await click(target);
+          return next.waitFor(expectedText, opts);
         };
         const hvRevision = sess.linuxActive ? revisions.computer : (baseInfo?.revision ?? revisions.computer);
         let hv;
@@ -6060,7 +6104,8 @@ const bridgeBytecode =
           click,
           type: (a, bArg, cArg) => setText('type', a, bArg, cArg),
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
-          scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
+          ...(platform === 'windows' ? { fill } : {}),
+          clickAndWait, scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
         const appendAdvisory = txt => advisoryNote ? (txt ? txt + '\\n' + advisoryNote : advisoryNote) : txt;
         if (baseView && typeof baseView === 'object' && wmHas(viewWireText, baseView)) {

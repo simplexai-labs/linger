@@ -27,6 +27,8 @@ import (
 const (
 	// agentChromeTaskInputs bounds the inputs one task sends to that Chrome.
 	agentChromeTaskInputs = 120
+	// Clicks, non-paging keys and opaque scripts can submit data and stay in the input budget.
+	agentChromeTaskScrolls = 120
 	// agentChromeDailyInputs bounds the inputs of all tasks in one local day.
 	agentChromeDailyInputs = 600
 	// agentChromeScriptInputs bounds the inputs one script sends, so the
@@ -353,37 +355,72 @@ func (op *operation) claimAgentChrome() error {
 // budgets. It returns how many inputs the call may still send. A script
 // reserves none up front; countScriptInputs adds what it sent.
 func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
+	return op.paceBrowserAction(ctx, reserve, false)
+}
+
+type browserInputBudget struct {
+	Actions int `json:"actions_remaining"`
+	Scrolls int `json:"scrolls_remaining"`
+	Daily   int `json:"daily_remaining_at_last_input"`
+}
+
+// The snapshot is advisory. Admission always checks the persisted day count.
+func (op *operation) browserBudget() *browserInputBudget {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.chromeInputs == 0 && op.chromeScrolls == 0 {
+		return nil
+	}
+	return &browserInputBudget{
+		Actions: max(0, agentChromeTaskInputs-op.chromeInputs),
+		Scrolls: max(0, agentChromeTaskScrolls-op.chromeScrolls),
+		Daily:   max(0, agentChromeDailyInputs-op.chromeDayUsed),
+	}
+}
+
+// Windows humanPage uses unmodified PageUp/PageDown for window scrolling.
+func browserScroll(name string, args map[string]any) bool {
+	if name == "scroll" {
+		return true
+	}
+	key, _ := args["key"].(string)
+	return name == "press_key" && args["modifiers"] == nil && (key == "pageup" || key == "pagedown")
+}
+
+func (op *operation) paceBrowserAction(ctx context.Context, reserve int, scroll bool) (int, error) {
 	m := op.manager
-	checkBlocked := func() (int, []string, error) {
+	// Run under paceMu on both sides of the pause. Another call may have
+	// consumed the last slot or reported a blocker while this call waited.
+	check := func(now time.Time, record paceRecord) (int, error) {
 		op.mu.Lock()
-		blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
+		blocked, sites := op.chromeBlocked, slices.Collect(maps.Keys(op.chromeSites))
+		left, kind := agentChromeTaskInputs-op.chromeInputs, "action"
+		if scroll {
+			left, kind = agentChromeTaskScrolls-op.chromeScrolls, "scroll"
+		}
 		op.mu.Unlock()
 		if blocked != "" {
-			return 0, nil, fmt.Errorf("COMPUTER_SITE_BLOCKED: this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
+			return 0, fmt.Errorf("COMPUTER_SITE_BLOCKED: this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
 		}
-		return sent, sites, nil
-	}
-	sent, sites, err := checkBlocked()
-	if err != nil {
-		return 0, err
+		if len(sites) == 0 {
+			sites = slices.Collect(maps.Keys(record.Cooldowns))
+		}
+		if err := record.coolingError(sites, now); err != nil {
+			return 0, err
+		}
+		if agentChromeDailyInputs-record.Inputs < max(reserve, 1) {
+			return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: daily browser input limit (%d) reached or insufficient for this batch; report progress and stop: %w", agentChromeDailyInputs, errNotSent)
+		}
+		if left < max(reserve, 1) {
+			return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: task %s budget insufficient (%d left); report progress and stop: %w", kind, max(0, left), errNotSent)
+		}
+		return min(left, agentChromeDailyInputs-record.Inputs), nil
 	}
 	m.paceMu.Lock()
 	now := time.Now()
-	record := m.loadPace(now)
-	checkSites := sites
-	if len(checkSites) == 0 {
-		// A task that opened no URL may be on any page of that browser, so
-		// every cooldown holds it.
-		checkSites = slices.Collect(maps.Keys(record.Cooldowns))
-	}
-	if err := record.coolingError(checkSites, now); err != nil {
+	if _, err := check(now, m.loadPace(now)); err != nil {
 		m.paceMu.Unlock()
 		return 0, err
-	}
-	left := min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
-	if left < max(reserve, 1) {
-		m.paceMu.Unlock()
-		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
 	}
 	cutoff := now.Add(-agentChromeBurstWindow)
 	m.paceWindow = slices.DeleteFunc(m.paceWindow, func(ts time.Time) bool { return ts.Before(cutoff) })
@@ -400,25 +437,14 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 		if err := paceSleep(ctx, wait); err != nil {
 			return 0, err
 		}
-		sent, sites, err = checkBlocked()
-		if err != nil {
-			return 0, err
-		}
 	}
 	m.paceMu.Lock()
 	defer m.paceMu.Unlock()
 	now = time.Now()
-	record = m.loadPace(now)
-	checkSites = sites
-	if len(checkSites) == 0 {
-		checkSites = slices.Collect(maps.Keys(record.Cooldowns))
-	}
-	if err := record.coolingError(checkSites, now); err != nil {
+	record := m.loadPace(now)
+	left, err := check(now, record)
+	if err != nil {
 		return 0, err
-	}
-	left = min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
-	if left < max(reserve, 1) {
-		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
 	}
 	if reserve > 0 {
 		record.Inputs += reserve
@@ -426,7 +452,12 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 			return 0, err
 		}
 		op.mu.Lock()
-		op.chromeInputs += reserve
+		if scroll {
+			op.chromeScrolls += reserve
+		} else {
+			op.chromeInputs += reserve
+		}
+		op.chromeDayUsed = record.Inputs
 		op.mu.Unlock()
 		stamp := time.Now()
 		m.paceLast = stamp
@@ -482,14 +513,15 @@ func (c *cuaSession) countScriptInputs(result json.RawMessage) {
 		return
 	}
 	op, m := c.op, c.op.manager
-	op.mu.Lock()
-	op.chromeInputs += sent
-	op.mu.Unlock()
 	m.paceMu.Lock()
 	defer m.paceMu.Unlock()
 	now := time.Now()
 	record := m.loadPace(now)
 	record.Inputs += sent
+	op.mu.Lock()
+	op.chromeInputs += sent
+	op.chromeDayUsed = record.Inputs
+	op.mu.Unlock()
 	_ = m.savePace(record)
 	m.paceLast = now
 	cutoff := now.Add(-agentChromeBurstWindow)

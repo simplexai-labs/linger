@@ -806,7 +806,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if name == "run_script" {
 			reserve = 0
 		}
-		left, err := c.paceAgentChrome(ctx, reserve)
+		left, err := c.op.paceBrowserAction(ctx, reserve, browserScroll(name, arguments))
 		if err != nil {
 			return nil, err
 		}

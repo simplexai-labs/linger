@@ -98,6 +98,9 @@ type uiExecution struct {
 	sequence  uint64
 	blocked   map[string]bool
 	receipts  []uiDispatchReceipt
+
+	// browserBudget is absent for sessions without a live operation.
+	browserBudget func() *browserInputBudget
 	// driverFailed records that a driver call of this execution failed.
 	driverFailed       bool
 	lastDriverErr      error
@@ -163,9 +166,12 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
-	if op := m.operationForIdentity(identity); op != nil && op.pauseGate != nil {
-		u.pauseGate = op.pauseGate
-		u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
+	if op := m.operationForIdentity(identity); op != nil {
+		u.browserBudget = op.browserBudget
+		if op.pauseGate != nil {
+			u.pauseGate = op.pauseGate
+			u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
+		}
 	}
 	for _, endpoint := range endpoints {
 		if endpoint.Name != "computer" && endpoint.Name != "browser" {
@@ -411,6 +417,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.lastNoActionHash = ""
 	}
 	summary := map[string]any{"generation": result.Generation, "value": result.Value, "receipts": u.receipts}
+	if u.browserBudget != nil {
+		if budget := u.browserBudget(); budget != nil {
+			summary["browser_input_budget"] = budget
+		}
+	}
 	if isZeroAction && err == nil {
 		summary["note"] = "This script ran 0 browser/desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly in chat."
 	}

@@ -655,3 +655,45 @@ func TestSiteOfTakesTheRegistrableDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentChromePaceScrollsShareOnlyDailyBudget(t *testing.T) {
+	m, c := paceFixture(t)
+	if c.op.browserBudget() != nil {
+		t.Fatal("unexpected budget before first input")
+	}
+	if !browserScroll("scroll", nil) || !browserScroll("press_key", map[string]any{"key": "pagedown"}) ||
+		browserScroll("press_key", map[string]any{"key": "pageup", "modifiers": []string{"control"}}) ||
+		browserScroll("press_key", map[string]any{"key": "return"}) || browserScroll("click", nil) || browserScroll("run_script", nil) {
+		t.Fatal("unexpected browser scroll classification")
+	}
+	if _, err := c.op.paceBrowserAction(t.Context(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.op.browserBudget(); got == nil || got.Actions != agentChromeTaskInputs || got.Scrolls != agentChromeTaskScrolls-1 || got.Daily != agentChromeDailyInputs-1 {
+		t.Fatalf("after scrolling: %+v", got)
+	}
+	c.op.chromeScrolls = agentChromeTaskScrolls
+	if _, err := c.op.paceBrowserAction(t.Context(), 1, true); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "task scroll") {
+		t.Fatalf("scroll error: %v", err)
+	}
+	if _, err := c.paceAgentChrome(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.op.browserBudget(); got.Actions != agentChromeTaskInputs-1 || got.Scrolls != 0 || got.Daily != agentChromeDailyInputs-2 {
+		t.Fatalf("after click: %+v", got)
+	}
+	c.op.chromeScrolls = 1
+	c.op.chromeInputs = agentChromeTaskInputs
+	if err := m.savePace(paceRecord{Day: time.Now().Format(time.DateOnly), Inputs: agentChromeDailyInputs - 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.op.paceBrowserAction(t.Context(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	c.op.chromeInputs = 1
+	for _, scroll := range []bool{false, true} {
+		if _, err := c.op.paceBrowserAction(t.Context(), 1, scroll); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "daily") {
+			t.Fatalf("daily error: %v", err)
+		}
+	}
+}
