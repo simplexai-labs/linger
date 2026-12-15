@@ -13,7 +13,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -987,5 +989,118 @@ func TestConcurrentDiscoverDoesNotRevertConfigureUninstallOrPolicy(t *testing.T)
 	activeSkill := filepath.Join(root, ".linger", "active-skills", "slow-skill", "SKILL.md")
 	if _, err := os.Stat(activeSkill); !os.IsNotExist(err) {
 		t.Fatalf("stale in-flight Discover recreated uninstalled skill at %s (err=%v)", activeSkill, err)
+	}
+}
+
+func TestConfigureProbeUnlocksDiscoverAndSerializesConfigure(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	harnessesDir := filepath.Join(root, ".linger", "harnesses")
+	pluginDir := filepath.Join(harnessesDir, "slow-plugin")
+	for _, dir := range []string{stateDir, harnessesDir, pluginDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseProbe) }) }
+	t.Cleanup(release)
+	var startedOnce sync.Once
+	slowMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(probeStarted) })
+		<-releaseProbe
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"tools":[{"name":"slow_tool","description":"Slow"}]}}`)
+	}))
+	defer slowMCP.Close()
+
+	manifest := `{"id":"slow-plugin","name":"Slow Plugin","default_enabled":false,"connectors":[{"id":"slow-http","name":"Slow HTTP","transport":"http","url":"` + slowMCP.URL + `"}]}`
+	manifestPath := filepath.Join(pluginDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(manifestPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostEnv := map[string]string{
+		"HOME":                  root,
+		"PATH":                  "/usr/bin:/bin",
+		"LINGER_WORKBUDDY_PATH": filepath.Join(root, "missing-codebuddy"),
+	}
+	mgr := NewManager(Options{
+		StateDirectory:     stateDir,
+		HarnessesDirectory: harnessesDir,
+		TempBase:           root,
+		ProbeTimeout:       5 * time.Second,
+		Environment:        func() map[string]string { return hostEnv },
+	})
+
+	enabled := true
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := mgr.Configure(t.Context(), ConfigureInput{HarnessID: "slow-plugin", Enabled: &enabled})
+		firstDone <- err
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("forced Configure probe did not start")
+	}
+
+	discoverDone := make(chan struct{})
+	go func() {
+		_ = mgr.Discover(t.Context(), hostEnv)
+		close(discoverDone)
+	}()
+	select {
+	case <-discoverDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Discover remained blocked behind Configure's live probe")
+	}
+
+	allowUnverified := true
+	secondStarted := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		close(secondStarted)
+		_, err := mgr.Configure(t.Context(), ConfigureInput{HarnessID: LocalPolicyHarnessID, AllowUnverified: &allowUnverified})
+		secondDone <- err
+	}()
+	<-secondStarted
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Configure completed while first probe was still blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first Configure failed: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second Configure failed: %v", err)
+	}
+	state := mgr.readStore()
+	if !state.AllowUnverified {
+		t.Fatal("second Configure's policy was overwritten by the first Configure's stale snapshot")
+	}
+	entry := state.Harnesses["slow-plugin"]
+	if entry.Enabled == nil || !*entry.Enabled {
+		t.Fatalf("first Configure's enabled entry was lost: %+v", entry)
+	}
+	if got := mgr.mutationSeq.Load(); got != 2 {
+		t.Fatalf("mutation sequence = %d, want exactly two successful commits", got)
+	}
+	mgr.cacheMu.Lock()
+	active, ok := mgr.active["slow-plugin"]
+	mgr.cacheMu.Unlock()
+	if !ok || !active.enabled {
+		t.Fatalf("active cache does not match committed harness state: %+v, ok=%v", active, ok)
 	}
 }

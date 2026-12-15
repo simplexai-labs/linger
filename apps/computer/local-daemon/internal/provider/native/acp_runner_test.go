@@ -38,6 +38,8 @@ func runStdACPFake(mode string, _ []string) int {
 
 	currentModel := `["deepseek-official","deepseek-flash"]`
 	currentEffort := "high"
+	authenticated := !strings.HasPrefix(mode, "workbuddy")
+	var pendingCancelID json.RawMessage
 	optionsFor := func() []map[string]any {
 		return []map[string]any{
 			{
@@ -86,21 +88,45 @@ func runStdACPFake(mode string, _ []string) int {
 		}
 		switch frame.Method {
 		case "initialize":
+			capabilities := map[string]any{
+				"mcpCapabilities":     map[string]any{"http": true},
+				"sessionCapabilities": map[string]any{"close": map[string]any{}, "list": map[string]any{}, "resume": map[string]any{}},
+			}
+			authMethods := []any{}
+			if strings.HasPrefix(mode, "workbuddy") {
+				capabilities = map[string]any{"loadSession": true, "mcpCapabilities": map[string]any{"http": true, "sse": true}}
+				authMethods = []any{map[string]any{"id": "external", "name": "Login with Google/Github"}}
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      frame.ID,
 				"result": map[string]any{
-					"protocolVersion": 1,
-					"agentInfo":       map[string]any{"name": "fake-dsh-acp", "version": "0.2.2"},
-					"agentCapabilities": map[string]any{
-						"mcpCapabilities":     map[string]any{"http": true},
-						"sessionCapabilities": map[string]any{"close": map[string]any{}, "list": map[string]any{}, "resume": map[string]any{}},
-					},
-					"authMethods": []any{},
+					"protocolVersion":   1,
+					"agentInfo":         map[string]any{"name": "fake-acp", "version": "2.176.0"},
+					"agentCapabilities": capabilities,
+					"authMethods":       authMethods,
 				},
 			})
+		case "authenticate":
+			var req struct {
+				MethodID string `json:"methodId"`
+			}
+			_ = json.Unmarshal(frame.Params, &req)
+			if !strings.HasPrefix(mode, "workbuddy") || req.MethodID != "external" || mode == "workbuddy-auth-error" {
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": acpAuthRequired, "message": "Authentication required"}})
+				continue
+			}
+			if mode != "workbuddy-silent" {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "_codebuddy.ai/authUrl",
+					"params":  map[string]any{"authUrl": "https://www.workbuddy.cn/login?platform=workbuddy&state=test-state&version=2.176.0", "provider": "external"},
+				})
+			}
+			authenticated = true
+			send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{}})
 		case "session/new":
-			if mode == "auth-required" {
+			if mode == "auth-required" || (strings.HasPrefix(mode, "workbuddy") && !authenticated) {
 				send(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      frame.ID,
@@ -127,6 +153,24 @@ func runStdACPFake(mode string, _ []string) int {
 						"size":          1048576,
 					},
 				},
+			})
+		case "session/load":
+			if !authenticated {
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": acpAuthRequired, "message": "Authentication required"}})
+				continue
+			}
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "std-sess-1",
+					"update":    map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "earlier prompt"}},
+				},
+			})
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      frame.ID,
+				"result":  map[string]any{"configOptions": optionsFor()},
 			})
 		case "session/resume":
 			send(map[string]any{
@@ -177,6 +221,27 @@ func runStdACPFake(mode string, _ []string) int {
 				"result":  map[string]any{"configOptions": optionsFor()},
 			})
 		case "session/prompt":
+			if !authenticated {
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": acpAuthRequired, "message": "Authentication required"}})
+				continue
+			}
+			var promptReq struct {
+				Prompt []struct {
+					Text string `json:"text"`
+				} `json:"prompt"`
+			}
+			_ = json.Unmarshal(frame.Params, &promptReq)
+			if len(promptReq.Prompt) > 0 && strings.Contains(promptReq.Prompt[0].Text, "cancel-me") {
+				pendingCancelID = frame.ID
+				if recordPath != "" {
+					f, err := os.OpenFile(recordPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+					if err == nil {
+						_, _ = f.Write(append(line, '\n'))
+						_ = f.Close()
+					}
+				}
+				continue
+			}
 			if mode == "send-cli" {
 				send(map[string]any{
 					"jsonrpc": "2.0",
@@ -229,6 +294,15 @@ func runStdACPFake(mode string, _ []string) int {
 					"usage":      map[string]any{"inputTokens": 42, "outputTokens": 7},
 				},
 			})
+		case "session/cancel":
+			if len(pendingCancelID) > 0 {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      pendingCancelID,
+					"result":  map[string]any{"stopReason": "cancelled"},
+				})
+				pendingCancelID = nil
+			}
 		case "session/close":
 			send(map[string]any{
 				"jsonrpc": "2.0",

@@ -88,6 +88,9 @@ type acpConn struct {
 	pending map[string]chan acpFrame
 	closed  chan struct{}
 	readErr error
+
+	observerMu sync.RWMutex
+	observer   func(acpFrame)
 }
 
 func newACPConn(writer io.Writer, handle func(acpFrame)) *acpConn {
@@ -114,8 +117,16 @@ func (c *acpConn) serve(reader io.Reader) {
 			}
 			continue
 		}
-		if frame.Method != "" && c.handle != nil {
-			c.handle(frame)
+		if frame.Method != "" {
+			c.observerMu.RLock()
+			observer := c.observer
+			c.observerMu.RUnlock()
+			if observer != nil {
+				observer(frame)
+			}
+			if c.handle != nil {
+				c.handle(frame)
+			}
 		}
 	}
 	c.readErr = scanner.Err()
@@ -142,6 +153,28 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 		return nil, err
 	}
 	return c.awaitReply(ctx, reply, release)
+}
+
+// callObserved sends one request while also observing notifications and agent
+// requests needed to complete it. Only one authentication observer may be
+// active per connection; normal session traffic continues to the usual handler.
+func (c *acpConn) callObserved(ctx context.Context, method string, params any, observer func(acpFrame)) (json.RawMessage, error) {
+	if observer == nil {
+		return c.call(ctx, method, params)
+	}
+	c.observerMu.Lock()
+	if c.observer != nil {
+		c.observerMu.Unlock()
+		return nil, errors.New("ACP notification observation is already active")
+	}
+	c.observer = observer
+	c.observerMu.Unlock()
+	defer func() {
+		c.observerMu.Lock()
+		c.observer = nil
+		c.observerMu.Unlock()
+	}()
+	return c.call(ctx, method, params)
 }
 
 // sendRequest writes one request synchronously and returns its single-reply
@@ -208,10 +241,6 @@ type acpCapabilities struct {
 	SessionList   bool
 	SessionResume bool
 	SessionClose  bool
-}
-
-func (c acpCapabilities) supportsResidency() bool {
-	return c.SessionList && c.SessionResume
 }
 
 func acpCapabilityPresent(raw json.RawMessage) bool {

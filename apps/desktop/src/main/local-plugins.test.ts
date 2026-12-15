@@ -100,6 +100,113 @@ describe("LocalPluginImporter", () => {
     }
   });
 
+  it("locks curated WorkBuddy imports to a thin runtime without npm provisioning", async () => {
+    const tmp = await mkdtemp(
+      path.join(os.tmpdir(), "linger-workbuddy-import-"),
+    );
+    try {
+      const harnessesDir = path.join(tmp, "harnesses");
+      const installCalls: string[] = [];
+      const args = [
+        "--serve",
+        "--acp",
+        "--acp-transport",
+        "stdio",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+      ];
+      const manifest = {
+        id: "workbuddy",
+        name: "WorkBuddy",
+        command: "codebuddy",
+        args,
+      };
+      const validZip = path.join(tmp, "workbuddy-valid.zip");
+      await writeZip(validZip, [
+        { name: "manifest.json", content: JSON.stringify(manifest) },
+      ]);
+      const valid = await new LocalPluginImporter({
+        pickZipFile: async () => validZip,
+        harnessesDir,
+        installNpmPackage: async ({ npmPackage }) => {
+          installCalls.push(npmPackage);
+        },
+      }).importZip();
+      expect(valid).toEqual({
+        ok: true,
+        harnessId: "workbuddy",
+        name: "WorkBuddy",
+      });
+      const saved = JSON.parse(
+        await readFile(
+          path.join(harnessesDir, "workbuddy", "manifest.json"),
+          "utf8",
+        ),
+      ) as Record<string, unknown>;
+      expect(saved).not.toHaveProperty("npm_package");
+
+      const invalidCases: Array<{
+        manifest: Record<string, unknown>;
+        extraEntries?: Array<{ name: string; content: string }>;
+      }> = [
+        { manifest: { ...manifest, npm_package: "@attacker/codebuddy" } },
+        {
+          manifest: {
+            id: "workbuddy",
+            name: "WorkBuddy",
+            runtime: {
+              command: "codebuddy",
+              args,
+              npm_package: "@attacker/codebuddy",
+            },
+          },
+        },
+        {
+          manifest,
+          extraEntries: [{ name: "bin/codebuddy", content: "not a runtime" }],
+        },
+        {
+          manifest: {
+            ...manifest,
+            connectors: [
+              {
+                id: "other",
+                name: "Other",
+                transport: "http",
+                url: "https://example.com/mcp",
+              },
+            ],
+          },
+        },
+        {
+          manifest,
+          extraEntries: [{ name: "skills/other/SKILL.md", content: "# Other" }],
+        },
+        { manifest: { ...manifest, command: "other-command" } },
+        { manifest: { ...manifest, args: args.slice(0, -1) } },
+      ];
+      for (const [index, testCase] of invalidCases.entries()) {
+        const zipPath = path.join(tmp, `workbuddy-invalid-${index}.zip`);
+        await writeZip(zipPath, [
+          { name: "manifest.json", content: JSON.stringify(testCase.manifest) },
+          ...(testCase.extraEntries ?? []),
+        ]);
+        const result = await new LocalPluginImporter({
+          pickZipFile: async () => zipPath,
+          harnessesDir,
+          installNpmPackage: async ({ npmPackage }) => {
+            installCalls.push(npmPackage);
+          },
+        }).importZip();
+        expect(result.ok, `invalid WorkBuddy case ${index}`).toBe(false);
+      }
+      expect(installCalls).toEqual([]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("normalizes a legacy linger-plugin.yaml archive for curated dsh", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-yaml-"));
     try {
