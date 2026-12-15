@@ -95,6 +95,16 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		case "/saved":
 			submits.Add(1)
 			_, _ = fmt.Fprint(w, "ok")
+		case "/delayed-result":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Delayed result</title>
+<button>Search</button><output>Idle</output>
+<script>
+let count = 0;
+document.querySelector("button").onclick = () => {
+  count++;
+  setTimeout(() => { document.querySelector("output").textContent = "Results ready " + count }, 250);
+};
+</script>`)
 		case "/grid":
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Grid Page</title><body style="margin:0"><div tabindex="0" style="cursor:pointer;width:max-content" onclick="this.textContent='Pointer Ready'">Launch Grid</div><canvas width="120" height="120" style="position:absolute;left:16px;top:64px;background:#00ff00"></canvas><output id="cell">none</output><script>document.querySelector('canvas').onclick=async e=>{await fetch('/grid-hit',{method:'POST'});document.getElementById('cell').textContent=Math.floor(e.offsetX/40)+','+Math.floor(e.offsetY/40);e.target.style.background='#00ffff';};</script></body>`)
 		case "/grid-hit":
@@ -310,6 +320,17 @@ return { ok: true, missDiffLen: softMiss.diff.length };
 			results["browser_expect_post_write_ok"] = !expectErr && submits.Load() == 1 && strings.Contains(string(rawExpect), `"ok":true`)
 			if expectErr {
 				results["browser_expect_post_write_err"] = truncateBench(string(rawExpect), 300)
+			}
+
+			rawDelayed, delayedErr, delayedMs := execTimed(f1, fmt.Sprintf(`
+const page = await ui.page(%q);
+const updated = await page.click("button", "Search", {waitForText: "Results ready"});
+return {ready: updated.text.includes("Results ready 1")};
+`, fixture.URL+"/delayed-result"))
+			results["browser_click_condition_ms"] = delayedMs
+			results["browser_click_condition_ok"] = !delayedErr && strings.Contains(string(rawDelayed), `"ready":true`)
+			if delayedErr {
+				results["browser_click_condition_err"] = truncateBench(string(rawDelayed), 300)
 			}
 
 			rawSkipFlow, skipFlowErr, skipFlowMs := execTimed(f1, fmt.Sprintf(`
@@ -564,6 +585,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 			"browser_nav_reuse_snapshot_ok",
 			"browser_op1_flow_ok",
 			"browser_expect_post_write_ok",
+			"browser_click_condition_ok",
 			"browser_page_screenshot_ok",
 			"browser_local_file_ok",
 			"browser_generic_pointer_ok",

@@ -1421,6 +1421,18 @@ receipts. Cancellation stops scheduling actions; an already dispatched action
 can still complete within its hard deadline. After a script error, inspect the
 returned receipts and current state before taking another action.
 
+For a click with a known new result, use
+`v = await v.click(ref, {waitForText: newText, timeoutMs: 3000})` in the same
+`ui_exec`. Supply a distinctive substring absent from the current full page.
+The view rejects an already matching, skipped or incomplete snapshot before
+dispatch. The pinned driver omits its fixed settle delays for this click when
+`browser_fast` is enabled. Request and navigation handling still apply. The
+runtime checks the returned snapshot first, then uses the bounded read-only
+`v.waitFor` loop. A timeout does not undo the click. Inspect the current state
+before continuing and never replay a write on timeout. Ordinary clicks retain
+the driver default. Older drivers and the rollback mode keep the postcondition
+check with normal settling.
+
 After actions such as click and type, Playwright
 writes the page snapshot to a file and returns only a link; the Daemon reads the
 file, puts the snapshot back into the result and deletes the file, so the model

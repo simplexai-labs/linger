@@ -3,6 +3,7 @@ package uiruntime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -163,5 +164,87 @@ return { m, humanRejected };
 	}
 	if !strings.Contains(strings.Join(seenNamespaces, ","), "memo.set") {
 		t.Fatalf("expected real QuickJS runtime to dispatch memo.set, got %v", seenNamespaces)
+	}
+}
+
+// The click is a write. Only observations may repeat after dispatch.
+func TestClickWaitForText(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		immediate bool
+		timeout   bool
+	}{
+		{name: "immediate", enabled: true, immediate: true},
+		{name: "delayed", enabled: true},
+		{name: "rollback"},
+		{name: "timeout", enabled: true, timeout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := func(text string) json.RawMessage {
+				data, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.com/form\n### Snapshot\n```yaml\n- button \"Save\" [ref=e4]\n- status: " + text + "\n```"}}})
+				return data
+			}
+			var clicks, reads int
+			r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+				switch c.Method {
+				case "navigate":
+					return page("Draft"), nil
+				case "click":
+					clicks++
+					if strings.Contains(string(c.Arguments), `"deferSettle":true`) != tc.enabled {
+						t.Errorf("unexpected click arguments: %s", c.Arguments)
+					}
+					if tc.immediate {
+						return page("Changes saved"), nil
+					}
+					return page("Saving"), nil
+				case "snapshot":
+					reads++
+					if tc.timeout {
+						return page("Saving"), nil
+					}
+					return page("Changes saved"), nil
+				}
+				return nil, fmt.Errorf("unexpected method: %s", c.Method)
+			}, Limits{})
+			r.opts.Features = map[string]bool{"browser_fast": tc.enabled}
+			got := execute(t, r, `
+const v = await ui.page("https://example.com/form");
+try {
+  const updated = await v.click("button", "Save", {waitForText: "changes saved", timeoutMs: 300});
+  return updated.text.includes("Changes saved");
+} catch (err) { return err.message; }`)
+			if clicks != 1 || (reads == 0) != tc.immediate {
+				t.Fatalf("expected one click and reads only while pending, got clicks=%d reads=%d", clicks, reads)
+			}
+			if tc.timeout && !strings.Contains(string(got.Value), "waitFor timed out") || !tc.timeout && string(got.Value) != "true" {
+				t.Fatalf("clicks=%d reads=%d result=%s", clicks, reads, got.Value)
+			}
+		})
+	}
+}
+
+func TestClickWaitForTextRejectsAmbiguousResultBeforeDispatch(t *testing.T) {
+	r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method != "navigate" && c.Method != "snapshot" {
+			t.Errorf("unexpected dispatch: %s", c.Method)
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/form\n### Snapshot\n- button \"Save\" [ref=e4]\n- status: Saved"}]}`), nil
+	}, Limits{})
+	got := execute(t, r, `
+const v = await ui.page("https://example.com/form");
+for (const opts of [
+  {waitForText: " saved "},
+  {waitForText: ""},
+  {waitForText: "Done", observe: false},
+  {waitForText: "Done", timeoutMs: -1}
+]) {
+  try { await v.click("e4", opts); return false; }
+  catch (e) { if (!e.message.includes("waitForText")) throw e; }
+}
+return true;`)
+	if string(got.Value) != "true" {
+		t.Fatalf("unexpected result: %s", got.Value)
 	}
 }

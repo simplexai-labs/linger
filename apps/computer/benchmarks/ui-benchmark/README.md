@@ -33,6 +33,60 @@ LINGER_3OS_BENCH=1 LINGER_BENCH_STRICT=1 \
 
 Pass `LINGER_3OS_BENCH_OUT=/path/to/report.json` to emit a machine-readable JSON report.
 
+### Windows Chrome extension after idle
+
+Use a disposable profile paired with the [Linger extension](../../../chrome-extension/README.md)
+and a test Computer. The ordinary `TestUIBenchmarkHost` forces the isolated Agent
+browser. Verify `user_chrome=true` in the daemon's `browser.call.timing` log.
+
+Serve the [click fixture](./extension-idle/index.html) from the repository root:
+
+```sh
+python -m http.server 45190 --bind 127.0.0.1 --directory apps/computer/benchmarks/ui-benchmark/extension-idle
+```
+
+1. Record the first `ui.page()` round trip and the daemon's `reused` flag separately
+   from click latency. In `computer.ui_exec`, open each URL with
+   `await ui.page("http://127.0.0.1:45190/?case=immediate", { reload: true })`,
+   substituting the case below. Check for **Ready** and zero clicks. Save a screenshot.
+2. Leave the tab and tool session idle for 35 seconds outside the script. Run this
+   in one new call, substituting the expected text and timeout. Time the read and
+   the click through the observed result separately.
+
+   ```js
+   const start = Date.now();
+   const page = await ui.page();
+   const dispatch = Date.now();
+   const result = await page.click("button", "Run action", {
+     waitForText: "Update complete",
+     timeoutMs: 3000,
+   });
+   return {
+     readMs: dispatch - start,
+     clickMs: Date.now() - dispatch,
+     text: result.text,
+   };
+   ```
+
+3. Check the `browser_click` receipt count and take another screenshot with
+   `return await (await ui.page()).screenshot({ type: "png" })`. The counter
+   increments in the page's click handler and survives navigation in the same tab.
+   On timeout, observe again without clicking.
+
+| Case         | Expected text       | Timeout | Expected outcome                                     |
+| ------------ | ------------------- | ------: | ---------------------------------------------------- |
+| `immediate`  | Update complete     | 3000 ms | One click, synchronous update                        |
+| `delayed`    | Update complete     | 3000 ms | One click, update after 250 ms                       |
+| `navigation` | Destination reached | 3000 ms | One click, new document with `&arrived`              |
+| `late`       | Update complete     |  300 ms | Result timeout, still one click after the 2 s update |
+| `immediate`  | Ready               | 3000 ms | Rejected before dispatch, zero clicks                |
+
+For a click as the **first** browser call after idle, save the observed button
+ref in `state` before step 2. On the unchanged fixture only, call
+`await ui.browser.click({ target: state.ref, deferSettle: true })` first, then
+`await (await ui.page()).waitFor(expected, { timeoutMs: 3000 })`. Record this
+driver control separately from the page helper above.
+
 ### Tier 1: Deterministic 9-Case 3-OS Suite
 
 Start one fresh fixture trial (macOS builds `Linger UI Benchmark.app` automatically

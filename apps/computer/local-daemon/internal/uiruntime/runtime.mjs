@@ -5437,11 +5437,32 @@ const bridgeBytecode =
           if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
             throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
           }
-          return act('click', snap => {
+          const waitForText = opts?.waitForText;
+          const timeoutMs = waitForText === undefined ? undefined : opts.timeoutMs;
+          if (waitForText !== undefined) {
+            checkRevision();
+            if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+              throw new Error('click waitForText requires a positive timeoutMs');
+            }
+            if (typeof waitForText !== 'string' || !waitForText.trim() || opts.observe === false) {
+              throw new Error('click waitForText requires non-empty text and an observed result');
+            }
+            if (isSkippedSnapshot || isViewportIncomplete || !countSnapshotElementLines(snapshotText)) {
+              throw new Error('Read a full page before using click waitForText');
+            }
+            if (snapshotText.toLowerCase().includes(waitForText.trim().toLowerCase())) {
+              throw new Error('click waitForText already matches the current page; choose a new result');
+            }
+          }
+          const clicked = act('click', snap => {
             const args = {target: resolveTarget(snap, roleOrRef, name)};
             if (opts?.force === true) args.force = true;
+            if (waitForText !== undefined && uiFeatures.browser_fast !== false) args.deferSettle = true;
             return args;
           }, opts);
+          // Poll the returned view, never the write. Older drivers still settle normally.
+          if (waitForText === undefined) return clicked;
+          return clicked.then(view => view.waitFor(waitForText, { timeoutMs }));
         },
         hover: (roleOrRef, name) => act('hover', snap => ({target: resolveTarget(snap, roleOrRef, name)})),
         type: (roleOrRef, nameOrText, maybeText, maybeOpts) => {

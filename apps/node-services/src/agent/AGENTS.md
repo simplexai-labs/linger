@@ -551,5 +551,8 @@ take precedence.
   Runner, MCP, or WebSocket deadlines.
 - Runtime secrets stay in process environment and must not be logged.
 
+- The full Meta turn instructions group predictable tool work where supported.
+  Parallelism is for independent reads. Write order, approvals, and standalone
+  progress messages remain separate concerns.
 - The connected-apps prompt routes new Gmail, Outlook and Feishu Mail emails
   to the canvas Skill and the Human's Send card; replies keep the reply command.

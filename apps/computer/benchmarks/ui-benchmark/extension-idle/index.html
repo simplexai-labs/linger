@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>Extension click probe</title>
+  <style>
+    body {
+      margin: 12vh auto;
+      max-width: 36rem;
+      padding: 0 2rem;
+      background: #f6f6fa;
+      color: #29253d;
+      font: 18px/1.5 system-ui;
+    }
+    main {
+      background: white;
+      border: 1px solid #dfdeeb;
+      border-radius: 18px;
+      padding: 2rem;
+    }
+    header {
+      color: #6847b6;
+      font-weight: 600;
+    }
+    h1 {
+      margin: 0.4rem 0 1.5rem;
+    }
+    button {
+      font: inherit;
+      background: #603bbc;
+      color: white;
+      border: none;
+      border-radius: 10px;
+      padding: 0.65rem 1.25rem;
+      cursor: pointer;
+    }
+    output {
+      display: block;
+      margin: 1rem 0;
+      font-size: 1.35rem;
+    }
+  </style>
+  <main>
+    <header>Chrome extension · Click probe</header>
+    <h1></h1>
+    <button>Run action</button>
+    <output></output>
+    <div></div>
+  </main>
+  <script>
+    const cases = new Map([
+      ["immediate", "Immediate update"],
+      ["delayed", "Delayed update · 250 ms"],
+      ["navigation", "Page navigation"],
+      ["late", "Late update · 2 seconds"],
+    ]);
+    const params = new URLSearchParams(location.search);
+    const mode = params.get("case") || "immediate";
+    if (!cases.has(mode)) throw new Error("Unknown test case");
+    const arrived = mode === "navigation" && params.has("arrived");
+    const result = document.querySelector("output");
+    const counter = document.querySelector("div");
+    const key = "extension-probe-clicks";
+    if (!arrived) sessionStorage.setItem(key, "0");
+    function showCount() {
+      counter.textContent = "Clicks recorded: " + sessionStorage.getItem(key);
+    }
+    document.querySelector("h1").textContent = cases.get(mode);
+    result.textContent = arrived ? "Destination reached" : "Ready";
+    showCount();
+    document.querySelector("button").onclick = () => {
+      sessionStorage.setItem(
+        key,
+        String(Number(sessionStorage.getItem(key)) + 1),
+      );
+      showCount();
+      result.textContent = "Waiting for result";
+      const finish = () => {
+        result.textContent = "Update complete";
+      };
+      if (mode === "navigation") location.assign("?case=navigation&arrived");
+      else if (mode === "immediate") finish();
+      else setTimeout(finish, mode === "late" ? 2000 : 250);
+    };
+  </script>
+</html>

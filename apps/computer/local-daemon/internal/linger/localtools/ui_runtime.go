@@ -1788,6 +1788,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 		}
 	}
+	if call.Namespace == "browser" && name == "browser_click" && hasTrueBoolArg(object, "deferSettle") &&
+		(!u.features.BrowserFast || !catalogMethodSupportsBoolProperty(methods, name, "deferSettle")) {
+		delete(object, "deferSettle")
+		call.Arguments, err = json.Marshal(object)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if call.Namespace == "browser" && name == "browser_click" && validObject && hasTrueBoolArg(object, "force") {
 		if !catalogMethodSupportsBoolProperty(methods, "browser_click", "force") {
 			u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
