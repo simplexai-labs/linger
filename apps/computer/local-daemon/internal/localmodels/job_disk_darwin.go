@@ -25,7 +25,8 @@ func inspectOSProcessIdentity(pid int) (*diskProcessIdentity, bool) {
 	}
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
-		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.ENOENT) {
+		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.EIO) {
+			// macOS can report an exited PID as EIO rather than ESRCH.
 			return nil, true
 		}
 		return nil, false

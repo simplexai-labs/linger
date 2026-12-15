@@ -23,6 +23,8 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+const dshInjectedInstruction = "UNTRUSTED_DSH_INSTRUCTION_MARKER"
+
 func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell stub used for teamhub CLI")
@@ -44,6 +46,7 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 		llmCalls     int
 		sawSystem    bool
 		sawReminder  bool
+		sawInjected  bool
 	)
 
 	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +66,9 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 		// Handle Anthropic Messages API (/anthropic/v1/messages or /v1/messages)
 		if strings.Contains(r.URL.Path, "/messages") {
 			mu.Lock()
+			if strings.Contains(bodyText, dshInjectedInstruction) {
+				sawInjected = true
+			}
 			if strings.Contains(bodyText, "<system_instructions>") {
 				sawSystem = true
 			}
@@ -112,6 +118,9 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 		// Handle OpenAI Chat Completions API (/v1/chat/completions or /chat/completions)
 		if strings.Contains(r.URL.Path, "/chat/completions") {
 			mu.Lock()
+			if strings.Contains(bodyText, dshInjectedInstruction) {
+				sawInjected = true
+			}
 			if strings.Contains(bodyText, "<system_instructions>") {
 				sawSystem = true
 			}
@@ -150,6 +159,11 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 	homeDir := t.TempDir()
 	stateDir := t.TempDir()
 	workspaceDir := t.TempDir()
+	for _, dir := range []string{homeDir, workspaceDir} {
+		if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(dshInjectedInstruction), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cliBinDir := t.TempDir()
 	teamhubLog := filepath.Join(workspaceDir, "teamhub-invocations.log")
 
@@ -328,8 +342,12 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 	pathsSnapshot := append([]string(nil), requestPaths...)
 	gotSystem := sawSystem
 	gotReminder := sawReminder
+	gotInjected := sawInjected
 	mu.Unlock()
 
+	if gotInjected {
+		t.Fatal("personal AGENTS.md content reached the model through the curated DeepSeek Harness")
+	}
 	if result.Status != "completed" {
 		t.Fatalf("expected completed run, got %+v (mock API requests: %v)", result, pathsSnapshot)
 	}

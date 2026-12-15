@@ -721,6 +721,10 @@ Computer user's own instruction files:
   seeded from the user's `antigravity-oauth-token` and `settings.json`, without
   personal `~/.gemini/config/mcp_config.json`, rules, or global skills copied
   into that home; workspace-level rules and skills still load normally.
+- Curated DeepSeek Harness launches add a private 0600 ACP profile overlay in a
+  0700 temporary directory. It disables `agent-instructions`, personal Skills,
+  commands, goals, and plan mode while leaving account credentials available.
+  The overlay is removed only after the process tree is confirmed gone.
 
 The user's own Claude Skills and the Skills of plugins they installed are still
 offered to Agents (`internal/workspace/claude_skills.go`).

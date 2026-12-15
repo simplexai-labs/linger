@@ -57,6 +57,7 @@ type acpProcess struct {
 	hookEP      *AntigravityHookEndpoint
 	storeRoot   string
 	releaseTemp func() error
+	launchDir   string
 	releaseOnce sync.Once
 	fixedHandle func(acpFrame)
 
@@ -85,6 +86,7 @@ func startACPProcess(
 	displayName string,
 	logger *slog.Logger,
 	handle func(acpFrame),
+	tempBase string,
 ) (*acpProcess, error) {
 	if strings.TrimSpace(providerID) == "" {
 		providerID = "acp"
@@ -92,14 +94,20 @@ func startACPProcess(
 	if strings.TrimSpace(displayName) == "" {
 		displayName = "ACP"
 	}
+	launchDir, args, err := prepareACPProfileOverlay(providerID, inv.Program, tempBase, args)
+	if err != nil {
+		return nil, err
+	}
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
+		_ = os.RemoveAll(launchDir)
 		return nil, err
 	}
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		_ = stdinRead.Close()
 		_ = stdinWrite.Close()
+		_ = os.RemoveAll(launchDir)
 		return nil, err
 	}
 	procCtx, cancel := context.WithCancel(context.Background())
@@ -114,6 +122,7 @@ func startACPProcess(
 		cancel()
 		_ = stdinWrite.Close()
 		_ = stdoutRead.Close()
+		_ = os.RemoveAll(launchDir)
 		return nil, fmt.Errorf("%s could not be started: %w", displayName, ExplainExecError(startErr))
 	}
 	if logger != nil {
@@ -127,6 +136,7 @@ func startACPProcess(
 		pipeReader:  newACPPipeReader(stdoutRead),
 		exited:      make(chan struct{}),
 		cancel:      cancel,
+		launchDir:   launchDir,
 		fixedHandle: handle,
 	}
 	p.conn = newACPConn(stdinWrite, p.handleFrame)
@@ -256,6 +266,9 @@ func (p *acpProcess) release() {
 			p.cancel()
 		}
 		process.Release(p.cmd)
+		if p.launchDir != "" {
+			_ = os.RemoveAll(p.launchDir)
+		}
 		if p.releaseTemp != nil {
 			_ = p.releaseTemp()
 		}

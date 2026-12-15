@@ -114,7 +114,7 @@ func antigravityResolveProgram(program string) (string, error) {
 
 func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFrame), extraArgs ...string) (*acpProcess, error) {
 	args := append([]string{"acp"}, extraArgs...)
-	return startACPProcess(inv, args, dir, "antigravity", "Antigravity", logger, handle)
+	return startACPProcess(inv, args, dir, "antigravity", "Antigravity", logger, handle, "")
 }
 
 var antigravityACPDialect = &acpDialect{

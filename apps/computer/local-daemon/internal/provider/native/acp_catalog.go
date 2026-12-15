@@ -463,7 +463,7 @@ func withACPProcessArgs(
 	handle func(acpFrame),
 	exchange func(*acpConn) error,
 ) error {
-	proc, err := startACPProcess(inv, args, dir, providerID, displayName, nil, handle)
+	proc, err := startACPProcess(inv, args, dir, providerID, displayName, nil, handle, "")
 	if err != nil {
 		return err
 	}

@@ -205,7 +205,7 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 		}
 	}
 	runCtx, cancel := budgetContext(ctx, spec.Budget)
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil)
+	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil, r.profile.TempBase)
 	if err != nil {
 		cancel()
 		front.Close()
@@ -287,7 +287,7 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 			return nil, fmt.Errorf("%s process temp directory could not be retained: %w", name, err)
 		}
 	}
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil)
+	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil, r.profile.TempBase)
 	if err != nil {
 		if releaseTemp != nil {
 			_ = releaseTemp()
