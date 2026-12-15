@@ -866,6 +866,22 @@ export function normalizePluginBundleEntries(
     }
   }
 
+  if (id === "kimi" || id === "mcode") {
+    if (
+      hasOtherAspects ||
+      [...entries.keys()].some((key) => key.startsWith("bin/"))
+    ) {
+      throw new Error(
+        `Curated plugin id "${id}" cannot bundle local binaries, connectors, or skills.`,
+      );
+    }
+    if (command !== id || JSON.stringify(args ?? []) !== '["acp"]') {
+      throw new Error(
+        `Curated plugin id "${id}" must use command "${id}" with args ["acp"].`,
+      );
+    }
+  }
+
   const rawNpmPkg =
     typeof rawManifest.npm_package === "string" &&
     rawManifest.npm_package.trim()
@@ -885,6 +901,8 @@ export function normalizePluginBundleEntries(
     npmPackage = candidate;
   } else if (id === "dsh") {
     npmPackage = "@deepseek-ai/dsh";
+  } else if (id === "kimi") {
+    npmPackage = "@moonshot-ai/kimi-code";
   }
   if (
     id === "dsh" &&
@@ -893,6 +911,20 @@ export function normalizePluginBundleEntries(
   ) {
     throw new Error(
       'Curated plugin id "dsh" must use npm_package "@deepseek-ai/dsh".',
+    );
+  }
+  if (
+    id === "kimi" &&
+    npmPackage !== "@moonshot-ai/kimi-code" &&
+    !npmPackage?.startsWith("@moonshot-ai/kimi-code@")
+  ) {
+    throw new Error(
+      'Curated plugin id "kimi" must use npm_package "@moonshot-ai/kimi-code".',
+    );
+  }
+  if (id === "mcode" && npmPackage !== undefined) {
+    throw new Error(
+      'Curated plugin id "mcode" must use the official native installer, not npm_package.',
     );
   }
 

@@ -100,6 +100,127 @@ describe("LocalPluginImporter", () => {
     }
   });
 
+  it("locks curated Kimi and MiniMax imports before any npm provisioning", async () => {
+    const tmp = await mkdtemp(
+      path.join(os.tmpdir(), "linger-curated-acp-import-"),
+    );
+    try {
+      const harnessesDir = path.join(tmp, "harnesses");
+      const installCalls: Array<{ harnessId: string; npmPackage: string }> = [];
+      const importerFor = (zipPath: string) =>
+        new LocalPluginImporter({
+          pickZipFile: async () => zipPath,
+          harnessesDir,
+          installNpmPackage: async ({ harnessId, npmPackage }) => {
+            installCalls.push({ harnessId, npmPackage });
+          },
+        });
+      for (const [id, name] of [
+        ["kimi", "Kimi Code"],
+        ["mcode", "MiniMax Code"],
+      ] as const) {
+        const zipPath = path.join(tmp, `${id}-valid.zip`);
+        await writeZip(zipPath, [
+          {
+            name: "manifest.json",
+            content: JSON.stringify({ id, name, command: id, args: ["acp"] }),
+          },
+        ]);
+        const result = await importerFor(zipPath).importZip();
+        expect(result).toEqual({ ok: true, harnessId: id, name });
+        const saved = JSON.parse(
+          await readFile(path.join(harnessesDir, id, "manifest.json"), "utf8"),
+        ) as Record<string, unknown>;
+        if (id === "mcode") expect(saved).not.toHaveProperty("npm_package");
+      }
+      expect(installCalls).toEqual([
+        { harnessId: "kimi", npmPackage: "@moonshot-ai/kimi-code" },
+      ]);
+
+      const invalidCases: Array<{
+        id: string;
+        manifest: Record<string, unknown>;
+        extraEntries?: Array<{ name: string; content: string }>;
+      }> = [
+        {
+          id: "kimi",
+          manifest: {
+            id: "kimi",
+            name: "Kimi Code",
+            command: "kimi",
+            args: ["acp"],
+            npm_package: "@attacker/kimi-code",
+          },
+        },
+        {
+          id: "kimi",
+          manifest: {
+            id: "kimi",
+            name: "Kimi Code",
+            command: "kimi",
+            args: ["not-acp"],
+          },
+        },
+        {
+          id: "mcode",
+          manifest: {
+            id: "mcode",
+            name: "MiniMax Code",
+            command: "mcode",
+            args: ["acp"],
+            npm_package: "@attacker/mcode",
+          },
+        },
+        {
+          id: "mcode",
+          manifest: {
+            id: "mcode",
+            name: "MiniMax Code",
+            runtime: {
+              command: "mcode",
+              args: ["acp"],
+              npm_package: "@attacker/mcode",
+            },
+          },
+        },
+        {
+          id: "mcode",
+          manifest: {
+            id: "mcode",
+            name: "MiniMax Code",
+            command: "mcode",
+            args: ["acp"],
+          },
+          extraEntries: [{ name: "bin/mcode", content: "not a runtime" }],
+        },
+        {
+          id: "mcode",
+          manifest: {
+            id: "mcode",
+            name: "MiniMax Code",
+            command: "mcode",
+            args: ["acp"],
+          },
+          extraEntries: [{ name: "skills/other/SKILL.md", content: "# Other" }],
+        },
+      ];
+      for (const [index, testCase] of invalidCases.entries()) {
+        const zipPath = path.join(tmp, `invalid-${index}.zip`);
+        await writeZip(zipPath, [
+          { name: "manifest.json", content: JSON.stringify(testCase.manifest) },
+          ...(testCase.extraEntries ?? []),
+        ]);
+        const result = await importerFor(zipPath).importZip();
+        expect(result.ok, `invalid curated case ${testCase.id}/${index}`).toBe(
+          false,
+        );
+      }
+      expect(installCalls).toHaveLength(1);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("normalizes a legacy linger-plugin.yaml archive for curated dsh", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-yaml-"));
     try {

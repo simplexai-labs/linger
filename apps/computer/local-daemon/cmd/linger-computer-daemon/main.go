@@ -313,6 +313,10 @@ func run(args []string) (resultErr error) {
 		acpHarnesses = acpharness.NewManager(acpharness.Options{
 			StateDirectory: computer.StateDirectory,
 			TempBase:       operationTempBase,
+			ExecutableOverrides: map[string]string{
+				"LINGER_KIMI_PATH":  strings.TrimSpace(environment["LINGER_KIMI_PATH"]),
+				"LINGER_MCODE_PATH": strings.TrimSpace(environment["LINGER_MCODE_PATH"]),
+			},
 			Environment: func() map[string]string {
 				return terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false)
 			},

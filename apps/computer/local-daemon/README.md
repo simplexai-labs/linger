@@ -20,7 +20,8 @@ setting from existing Computer configuration on first load. Existing
 - `internal/provider`: Codex/Claude/Pi/Antigravity/ACP execution adapters, sharing
   the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
   Antigravity and external ACP 1.0 CLIs.
-- `internal/acpharness`: curated (`dsh --profile acp`) and owner-only local
+- `internal/acpharness`: curated (`dsh --profile acp`, `kimi acp`, and `mcode acp`)
+  and owner-only local
   (`~/.linger/harnesses/*.{yaml,yml,json}` or `<id>/manifest.{json,yaml,yml}`,
   `0600`, with managed executables under `<id>/bin/` or
   `<id>/runtime/node_modules/.bin/`) unified plugin registry covering ACP 1.0
@@ -32,6 +33,17 @@ setting from existing Computer configuration on first load. Existing
   local child-process and script-skill gate, double environment-variable lock,
   `0600` secret persistence in `<StateDirectory>/acp-harnesses.json`, uninstall
   cleanup, and live ACP model and MCP tool catalog probing.
+- Curated Kimi Code and MiniMax Code launches force `KIMI_CODE_HOME` and
+  `MINIMAX_DATA_DIR` into owner-private 0700 directories under `~/.linger`, so
+  accounts and sessions are isolated from personal `~/.kimi-code` and `~/.minimax`
+  state. Credentials are never copied between homes; each Linger home uses its
+  own login. Kimi's personal `KIMI_MODEL_*` overrides and MiniMax's profile/data
+  aliases are cleared rather than inherited. `LINGER_KIMI_PATH` and
+  `LINGER_MCODE_PATH` accept exclusive absolute executable overrides; otherwise
+  PATH and verified standard install locations are used. Desktop provisioning
+  permits only Kimi's official npm package; MiniMax requires its official native
+  installer, and neither curated manifest may bundle binaries, connectors, or
+  skills. Both runtimes use the shared ACP list/resume/close capabilities.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module
