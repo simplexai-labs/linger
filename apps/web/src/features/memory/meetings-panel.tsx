@@ -158,7 +158,7 @@ export function MeetingsPanel({
       items: needle
         ? items.filter((item) =>
             // "meeting" finds every entry whatever the language on screen.
-            `meeting ${meetingName(item)} ${formatMeetingWhen(date, item.time, t)} ${item.recordingFilename} ${date} ${item.time} ${formatMeetingDay(date)}`
+            `meeting ${meetingName(item)} ${formatMeetingWhen(date, item.time, t)} ${item.recordingFilename} ${item.summary} ${date} ${item.time} ${formatMeetingDay(date)}`
               .toLowerCase()
               .includes(needle),
           )
