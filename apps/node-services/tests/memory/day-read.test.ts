@@ -13,9 +13,10 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
-import type {
-  ModelCall,
-  ModelChainCallRequest,
+import {
+  ModelCallError,
+  type ModelCall,
+  type ModelChainCallRequest,
 } from "../../src/runtime-model-call.js";
 import { stubModelCall } from "../model-call-stub.js";
 
@@ -93,6 +94,25 @@ function answerWith(
   });
   setMemoryModelCall(() =>
     stubModelCall({
+      chain: (_spec, body) =>
+        body({
+          signal: new AbortController().signal,
+          call,
+          text: () => Promise.reject(new Error("unused")),
+          workspace: () => Promise.reject(new Error("unused")),
+        }),
+    }),
+  );
+}
+
+type TestMemoryCall = (
+  request: ModelChainCallRequest | Parameters<ModelCall["call"]>[0],
+) => Promise<{ model: string; output: Record<string, unknown> }>;
+
+function stubMemoryCall(call: TestMemoryCall) {
+  setMemoryModelCall(() =>
+    stubModelCall({
+      call,
       chain: (_spec, body) =>
         body({
           signal: new AbortController().signal,
@@ -218,6 +238,211 @@ describe("runDayRead", () => {
       { text: "Alice", date },
       expect.objectContaining({ text: "Moving to Berlin next month." }),
     ]);
+    const report = await fs.readFile(
+      path.join(
+        memoryRoot,
+        subjectKey,
+        "memory",
+        "timeline",
+        "daily",
+        `${date}.md`,
+      ),
+      "utf8",
+    );
+    expect(report).toContain("Planned the move to Berlin.");
+  });
+
+  it("keeps accepted memory edits and writes the standalone Daily after a combined-step timeout", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const call = vi
+      .fn<TestMemoryCall>()
+      .mockResolvedValueOnce({
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "memory.md",
+              target: "memory.md",
+              payload: memoryEdit("moving to Berlin next month"),
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new ModelCallError("timed_out", "model timed out"))
+      .mockResolvedValueOnce({ model: "test", output: daily });
+    stubMemoryCall(call);
+    const { store, saved } = memoryStore();
+
+    const result = await runDayRead(
+      { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+      dayCollection(memoryRoot),
+      store,
+    );
+
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call.mock.calls[2]?.[0]).toMatchObject({
+      schemaName: "memory_update",
+      timeoutMs: 900_000,
+    });
+    expect(result).toMatchObject({
+      merged: true,
+      memory: { changed: true, edits: 1, dropped: 0 },
+    });
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.sections.profile).toContainEqual({
+      text: "Moving to Berlin next month.",
+      date,
+    });
+    const report = await fs.readFile(
+      path.join(
+        memoryRoot,
+        subjectKey,
+        "memory",
+        "timeline",
+        "daily",
+        `${date}.md`,
+      ),
+      "utf8",
+    );
+    expect(report).toContain("Planned the move to Berlin.");
+  });
+
+  it("propagates a first-step timeout when no proposal was accepted", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const call = vi
+      .fn<TestMemoryCall>()
+      .mockRejectedValueOnce(new ModelCallError("timed_out", "model timed out"))
+      .mockResolvedValue({ model: "test", output: daily });
+    stubMemoryCall(call);
+    const { store, saved } = memoryStore();
+
+    await expect(
+      runDayRead(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+        store,
+      ),
+    ).rejects.toMatchObject({ kind: "timed_out", name: "ModelCallError" });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveLength(0);
+  });
+
+  it("does not treat an all-invalid memory proposal as accepted work", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const invalid = memoryEdit("moving to Berlin next month");
+    const call = vi
+      .fn<TestMemoryCall>()
+      .mockResolvedValueOnce({
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "memory.md",
+              target: "memory.md",
+              payload: {
+                ...invalid,
+                edits: [{ ...invalid.edits[0], section: "nowhere" }],
+              },
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new ModelCallError("timed_out", "model timed out"))
+      .mockResolvedValue({ model: "test", output: daily });
+    stubMemoryCall(call);
+    const { store, saved } = memoryStore();
+
+    await expect(
+      runDayRead(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+        store,
+      ),
+    ).rejects.toMatchObject({ kind: "timed_out", name: "ModelCallError" });
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(saved).toHaveLength(0);
+  });
+
+  it("propagates a non-timeout model error after a proposal was accepted", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const call = vi
+      .fn<TestMemoryCall>()
+      .mockResolvedValueOnce({
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "memory.md",
+              target: "memory.md",
+              payload: memoryEdit("moving to Berlin next month"),
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new ModelCallError("failed", "provider failed"));
+    stubMemoryCall(call);
+    const { store, saved } = memoryStore();
+
+    await expect(
+      runDayRead(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+        store,
+      ),
+    ).rejects.toMatchObject({ kind: "failed", name: "ModelCallError" });
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(saved).toHaveLength(0);
+  });
+
+  it("commits an accepted Daily before a missing-memory fallback can fail", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const call = vi
+      .fn<TestMemoryCall>()
+      .mockResolvedValueOnce({
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "daily",
+              target: "daily",
+              payload: daily,
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new ModelCallError("timed_out", "model timed out"))
+      .mockRejectedValueOnce(new Error("standalone memory failed"));
+    stubMemoryCall(call);
+    const { store, saved } = memoryStore();
+
+    await expect(
+      runDayRead(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+        store,
+      ),
+    ).rejects.toThrow("standalone memory failed");
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(saved).toHaveLength(0);
     const report = await fs.readFile(
       path.join(
         memoryRoot,
