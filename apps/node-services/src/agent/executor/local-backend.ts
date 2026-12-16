@@ -2,6 +2,7 @@ import type { ExecutionContextRef } from "./context-ref.js";
 import type { CliRunContext, AgentInput } from "./provider.js";
 import type { ToolRunContext } from "./types.js";
 import { displayText } from "@linger/service-kit";
+import { managedPiModelSource } from "@linger/service-kit/local-pi-model";
 import type {
   OpaqueObject,
   ContextViewRef,
@@ -217,6 +218,7 @@ interface LocalContextRuntimeBackendOptions {
   readonly contextViewContent: ContextViewContent;
   readonly mcpRelay: LocalMcpRelayRegistrar;
   readonly teamhubFiles?: TeamHubCliConfigurationSource;
+  readonly compactExternalPrompts?: boolean;
   readonly relayCapabilityTtlMs?: number;
   readonly now?: () => number;
 }
@@ -235,6 +237,7 @@ export function createLocalContextRuntimeBackend(
       request.signal.throwIfAborted();
       const instructionTier = await resolveLocalBackendInstructionTier({
         gateway: options.gateway,
+        compactExternalPrompts: options.compactExternalPrompts,
         runtime: request.runtime,
         modelId,
         signal: request.signal,
@@ -266,6 +269,7 @@ export function createLocalContextRuntimeBackend(
 
 async function resolveLocalBackendInstructionTier(options: {
   readonly gateway: LocalContextRuntimeGateway;
+  readonly compactExternalPrompts?: boolean;
   readonly runtime: LocalRuntimeSettings;
   readonly modelId: string;
   readonly signal: AbortSignal;
@@ -299,7 +303,16 @@ async function resolveLocalBackendInstructionTier(options: {
       );
     }
   }
-  return instructionTierForContextWindow(model.contextWindow);
+  const tier = instructionTierForContextWindow(model.contextWindow);
+  if (
+    tier === "full" &&
+    options.compactExternalPrompts &&
+    (options.runtime.placement.runtimeType !== "pi" ||
+      managedPiModelSource(model.runtimeModel ?? model.id) === "byok")
+  ) {
+    return "compact";
+  }
+  return tier;
 }
 
 async function activateLocalContextRuntime(
@@ -736,6 +749,7 @@ async function activateLocalContextRuntime(
         try {
           return await resolveLocalBackendInstructionTier({
             gateway: options.gateway,
+            compactExternalPrompts: options.compactExternalPrompts,
             runtime: request.runtime,
             modelId,
             signal: nextSignal,

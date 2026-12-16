@@ -127,9 +127,13 @@ function backendFixture(
   inspectLocalContext?: RunnerContextDebugInspector["inspectLocalContext"],
   readRevision: () => number = () => 7,
   credential?: (input: { runnerRevision: number }) => Promise<void>,
-  platform?: string,
-  windowsGitBash?: boolean,
+  options: {
+    platform?: string;
+    windowsGitBash?: boolean;
+    compactExternalPrompts?: boolean;
+  } = {},
 ) {
+  const { platform, windowsGitBash, compactExternalPrompts } = options;
   const targets: RunnerOperationTarget[] = [];
   const relay = { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() };
   const placement = vi.fn(() => placedModel);
@@ -176,6 +180,7 @@ function backendFixture(
       : {}),
     contextViewContent: content,
     mcpRelay: relay,
+    compactExternalPrompts,
   });
   return { backend, targets, relay, placement };
 }
@@ -391,6 +396,51 @@ describe("Local Context Runtime backend", () => {
   );
 
   it.each([
+    ["antigravity", "antigravity-default", undefined, "compact"],
+    ["codex", "codex-default", 262_144, "compact"],
+    ["claude", "claude-default", 16_384, "minimal"],
+    ["pi", "localmodels-byok/model", 262_144, "compact"],
+    ["pi", "localmodels-byok/model", 131_072, "compact"],
+    ["pi", "localmodels-lib-model/model", 262_144, "full"],
+    ["pi", "pi-default", undefined, "full"],
+  ] as const)(
+    "caps the prompt tier for %s model %s with context window %s at %s",
+    async (runtimeType, model, contextWindow, instructionTier) => {
+      const views = viewContent(FIRST);
+      const { backend } = backendFixture(
+        views.content,
+        undefined,
+        {
+          id: model,
+          label: "Test model",
+          ...(contextWindow === undefined ? {} : { contextWindow }),
+        },
+        undefined,
+        undefined,
+        undefined,
+        { compactExternalPrompts: true },
+      );
+      const base = requestFixture();
+      const request = {
+        ...base,
+        runtime: {
+          ...base.runtime,
+          model,
+          placement: { ...base.runtime.placement, runtimeType },
+        },
+      };
+      await expect(backend.preflight!(request)).resolves.toEqual({
+        instructionTier,
+      });
+      const activation = await backend.activate(request);
+      await expect(
+        activation.resolveInstructionTier!(request.signal),
+      ).resolves.toBe(instructionTier);
+      await activation.deactivate();
+    },
+  );
+
+  it.each([
     ["win32", "pi", true, { instructionTier: "full" }],
     ["windows", "pi", true, { instructionTier: "full" }],
     [
@@ -438,8 +488,7 @@ describe("Local Context Runtime backend", () => {
         undefined,
         undefined,
         undefined,
-        platform,
-        windowsGitBash,
+        { platform, windowsGitBash },
       );
       expect(
         await backend.preflight?.({
