@@ -48,9 +48,36 @@ describe("collapsed navigation hover targets", () => {
           `${selector} .primary-navigation-label`,
       );
       expect(link?.style.width).toBe("max-content");
+      expect(link?.style.background).toBe("hsl(var(--town-primary))");
+      expect(link?.style.color).toBe("hsl(var(--town-primary-foreground))");
       expect(label?.style.opacity).toBe("1");
     },
   );
+});
+
+describe("desktop rail icon contrast", () => {
+  it("keeps rail icons inheriting state colors without opacity overrides", () => {
+    const rules = styleRules(stylesheet.sheet!.cssRules);
+    const icon = rules.find(
+      (rule) =>
+        rule.selectorText.replace(/\s+/g, " ") ===
+        ":root[data-desktop-shell] .primary-navigation-items .room-rail-link > svg",
+    );
+
+    expect(icon).toBeDefined();
+    const desktopIcons = rules.filter((rule) => {
+      const selector = rule.selectorText.replace(/\s+/g, " ");
+      return (
+        selector.includes(":root[data-desktop-shell]") &&
+        selector.includes(".room-rail-link") &&
+        selector.endsWith("> svg")
+      );
+    });
+    for (const rule of desktopIcons) {
+      expect(rule.style.getPropertyValue("opacity")).toBe("");
+      expect(rule.style.getPropertyValue("color")).toBe("");
+    }
+  });
 });
 
 function styleRules(rules: CSSRuleList): CSSStyleRule[] {
