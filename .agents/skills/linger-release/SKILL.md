@@ -20,7 +20,7 @@ Useful flags:
 - `--channel <stable|beta|canary>`: target update channel when inspecting `channel-<channel>` (default `stable`).
 - `--version <X.Y.Z>`: validate a proposed version against all already-released `desktop-v*`, `app-v*`, draft-release, and channel versions (fails fast on reuse or downgrade; does not treat pending `docs/changelog/releases.json` entries as already released).
 - `--offline`: skip `gh` network queries and use local git tags + `docs/changelog/releases.json` only.
-- `--json`: emit machine-readable JSON for automation.
+- `--json`: emit machine-readable JSON for automation (includes `changelogReady` and `missingChangelogVersion`).
 
 ## Decision Rules
 
@@ -60,19 +60,24 @@ Three hard invariants enforced by the codebase (`scripts/ci/changelog.mjs`, `app
 ### 3. Safety Checks Before Publishing
 
 - **Database migrations**: If `apps/teamhub/migrations/**` changed, inspect the SQL. If any migration is irreversible (e.g. `DROP TABLE`, `DROP COLUMN`, destructive `ALTER`), trigger `app-release.yml` via `workflow_dispatch` with `rollback_safe=false` so clients take a `pg_dump` backup before applying.
-- **Changelog**: Stable releases require a matching bilingual (`zh` + `en`) entry at the top of `docs/changelog/releases.json` merged into `main` first:
+- **Changelog**: Stable releases require a matching bilingual (`zh` + `en`) entry at the top of `docs/changelog/releases.json` merged into `main` via a small pre-release PR first. `check-release-plan.mjs` validates existing entries and reports `Changelog: MISSING <X.Y.Z>` (`changelogReady: false`) until the target entry is merged. Scaffold a schema-valid draft from git history, polish user-facing `en` + `zh` copy, and validate before opening the PR:
   ```bash
+  node scripts/ci/changelog.mjs scaffold --version <X.Y.Z> [--since <tag>] --write
+  # Polish the generated bilingual (zh + en) highlights and fixes in docs/changelog/releases.json
   node scripts/ci/changelog.mjs validate --require-version <X.Y.Z>
   ```
-  Do not mention internal file paths, PR numbers, env vars, or hardcoded restart instructions in user-facing copy.
+  Do not mention internal file paths, PR/issue numbers, Linear IDs, env vars, or hardcoded restart instructions in user-facing copy.
 
 ## Execution Recipes
 
 ### Path A: Full Desktop Shell (`desktop-vX.Y.Z`)
 
 ```bash
-# 1. Add <X.Y.Z> to docs/changelog/releases.json, validate, and merge to main
+# 1. Scaffold, polish (zh + en), validate, and merge the small changelog PR to main
+node scripts/ci/changelog.mjs scaffold --version <X.Y.Z> --write
+# Polish en/zh highlights and fixes in docs/changelog/releases.json
 node scripts/ci/changelog.mjs validate --require-version <X.Y.Z>
+# Open and merge a small docs(changelog) PR into main before tagging
 
 # 2. Tag main and push (creates a Draft Release after 3-OS build & smoke pass)
 git checkout main && git pull --ff-only origin main
@@ -88,8 +93,11 @@ scripts/ci/desktop-release.sh publish desktop-v<X.Y.Z>
 Standard push (when `min_shell_version=auto`, `rollback_safe=true`, `rollout_percent=100`):
 
 ```bash
-# 1. Add <X.Y.Z> to docs/changelog/releases.json, validate, and merge to main
+# 1. Scaffold, polish (zh + en), validate, and merge the small changelog PR to main
+node scripts/ci/changelog.mjs scaffold --version <X.Y.Z> --write
+# Polish en/zh highlights and fixes in docs/changelog/releases.json
 node scripts/ci/changelog.mjs validate --require-version <X.Y.Z>
+# Open and merge a small docs(changelog) PR into main before tagging
 
 # 2. Tag main and push (updates app-v<X.Y.Z> + channel-stable prereleases; keeps releases/latest on desktop-v*)
 git checkout main && git pull --ff-only origin main
