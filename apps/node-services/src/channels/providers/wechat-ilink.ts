@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sleep } from "@linger/service-kit";
 import type { JsonLogger } from "@linger/service-kit/node";
 
+import { redactSensitiveText } from "../../sensitive-text.js";
 import type {
   AdapterRunContext,
   ChannelAdapter,
@@ -468,6 +469,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
         },
         quoteText: message.text,
         teamHubMessageId: message.teamHubMessageId,
+        roomSeq: message.roomSeq,
         label: "sendMessage",
       });
     } catch (err) {
@@ -518,6 +520,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
         item: uploaded.item,
         quoteText: media.filename,
         teamHubMessageId: media.teamHubMessageId,
+        roomSeq: media.roomSeq,
         label: "sendMediaMessage",
       });
     } catch (err) {
@@ -557,6 +560,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     readonly item: Record<string, unknown>;
     readonly quoteText: string;
     readonly teamHubMessageId: string | undefined;
+    readonly roomSeq: number;
     readonly label: string;
   }): Promise<SendOutcome> {
     const raw = await ilinkPost({
@@ -596,6 +600,24 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       };
     }
     if ((resp.ret && resp.ret !== 0) || (resp.errcode && resp.errcode !== 0)) {
+      const providerError =
+        typeof resp.errmsg === "string" ? resp.errmsg.trim() : undefined;
+      this.#logger.log("warn", "channels.wechat_send_rejected", {
+        binding_id: this.#bindingId,
+        operation: params.label,
+        ret: resp.ret ?? 0,
+        errcode: resp.errcode ?? 0,
+        room_seq: params.roomSeq,
+        ...(providerError
+          ? {
+              error: Array.from(
+                redactSensitiveText(providerError).replace(/\s+/gu, " ").trim(),
+              )
+                .slice(0, 500)
+                .join(""),
+            }
+          : {}),
+      });
       return {
         ok: false,
         retryable: false,
