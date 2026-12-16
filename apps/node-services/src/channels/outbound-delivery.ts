@@ -459,10 +459,9 @@ export async function deliverChannelEvent(
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);
-      } else if (
-        fallback.runtimeStatus === "cooldown" ||
-        fallback.runtimeStatus === "conflict"
-      ) {
+      } else {
+        // A rejected fallback is still a delivery failure. Report it instead
+        // of continuing to the successful postReport with no error recorded.
         await reportSendFailure(
           ctx,
           runner.bindingId,
