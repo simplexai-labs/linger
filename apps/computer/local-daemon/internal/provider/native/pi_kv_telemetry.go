@@ -144,7 +144,8 @@ func piIsLocalModelsProvider(provider string) bool {
 		strings.HasPrefix(provider, "localmodels-lib-")
 }
 
-func piIsByokProvider(provider string) bool {
+// IsByokPiProvider reports whether the daemon manages this Pi provider's BYOK metadata.
+func IsByokPiProvider(provider string) bool {
 	return provider == "localmodels-byok" || strings.HasPrefix(provider, "localmodels-byok-")
 }
 
@@ -177,7 +178,7 @@ func piClassifyEngine(provider, localEngine, baseURL, api string, strataPinActiv
 		return normalizedLocal
 	}
 	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
-	if piIsByokProvider(normalizedProvider) {
+	if IsByokPiProvider(normalizedProvider) {
 		return normalizedProvider
 	}
 	switch {
