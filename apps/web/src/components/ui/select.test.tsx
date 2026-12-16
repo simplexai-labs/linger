@@ -481,4 +481,33 @@ describe("Select", () => {
     expect(trigger).toBeEnabled();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
+
+  it("closes and stays closed when options clear while open", async () => {
+    const { rerender } = render(
+      <Select aria-label="Model" onValueChange={vi.fn()} value="a">
+        <SelectItem value="a">Alpha</SelectItem>
+      </Select>,
+    );
+    const trigger = screen.getByRole("combobox", { name: "Model" });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("listbox")).toBeInTheDocument();
+
+    // Options clearing while open dismisses the popup and disables the trigger.
+    rerender(
+      <Select aria-label="Model" onValueChange={vi.fn()} value="a">
+        {null}
+      </Select>,
+    );
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toBeDisabled();
+
+    // Options returning must not reopen the popup unprompted.
+    rerender(
+      <Select aria-label="Model" onValueChange={vi.fn()} value="a">
+        <SelectItem value="a">Alpha</SelectItem>
+      </Select>,
+    );
+    expect(trigger).toBeEnabled();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
 });
