@@ -1,5 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 
 import {
   presentTeamHubMessageAttachments,
@@ -31,23 +31,25 @@ export function useRoomMessagePresentations({
   roomMessagePresentations,
 }: RoomMessagePresentationInput) {
   const previous = useRef<RoomMessagePresentations | undefined>(undefined);
-  return useMemo(() => {
-    previous.current = replaceEqualDeep(
-      previous.current,
-      resolveRoomMessagePresentations({
-        deliveryPresentations,
-        mentionOptions,
-        messages,
-        roomMessagePresentations,
-      }),
-    );
-    return previous.current;
-  }, [
-    deliveryPresentations,
-    mentionOptions,
-    messages,
-    roomMessagePresentations,
-  ]);
+  const presentations = useMemo(
+    () =>
+      replaceEqualDeep(
+        previous.current,
+        resolveRoomMessagePresentations({
+          deliveryPresentations,
+          mentionOptions,
+          messages,
+          roomMessagePresentations,
+        }),
+      ),
+    [deliveryPresentations, mentionOptions, messages, roomMessagePresentations],
+  );
+  useLayoutEffect(() => {
+    // Only committed results may seed the next render. A suspended render can
+    // be discarded, so publishing it here would leak its object identities.
+    previous.current = presentations;
+  }, [presentations]);
+  return presentations;
 }
 
 export function resolveRoomMessagePresentations({
