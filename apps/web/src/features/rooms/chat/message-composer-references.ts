@@ -127,6 +127,28 @@ export function formatDocumentToken(
   return buildDocumentTokenMap(options).get(document.documentId) ?? "@document";
 }
 
+/** Keeps a token unique among the draft's current Document references. */
+export function uniqueDocumentToken(
+  candidate: string,
+  base: string,
+  references: readonly { documentId: string; token: string }[],
+  documentId: string,
+): string {
+  const used = new Set(
+    references
+      .filter((item) => item.documentId !== documentId)
+      .map((item) => item.token),
+  );
+  if (!used.has(candidate)) return candidate;
+  let token = base;
+  let suffix = 2;
+  while (used.has(token)) {
+    token = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  return token;
+}
+
 export function formatSkillToken(
   skill: MessageSkillOption,
   options: readonly MessageSkillOption[] = [skill],
@@ -230,6 +252,26 @@ export function findSkillCandidates(
   );
 }
 
+/**
+ * Locates a previously written `@` query in a moved-on draft: at expectedStart
+ * if it is still there, else at the single other complete-token position.
+ * Returns its index, or -1 when it is gone or ambiguous. Only a complete token
+ * counts: "@P" inside "@Plan" is someone else's token, not this query, and a
+ * real mention must start at a token boundary.
+ */
+export function findPendingDocumentToken(
+  body: string,
+  expectedStart: number,
+  pendingToken: string,
+): number {
+  if (!pendingToken) return -1;
+  const matches = findTeamHubMessageTokenMatches(body, [pendingToken]);
+  const match =
+    matches.find((item) => item.index === expectedStart) ??
+    (matches.length === 1 ? matches[0] : undefined);
+  return match?.index ?? -1;
+}
+
 export function replaceComposerToken(
   body: string,
   query: MessageMentionQuery,
@@ -300,12 +342,11 @@ function activeTokenReferences<T extends { token: string }>(
     references.map((reference) => [reference.token, reference]),
   );
   const ordered: T[] = [];
-  for (const match of body.matchAll(/\S+/gu)) {
-    const token = trimTokenPunctuation(match[0]);
-    const reference = byToken.get(token);
+  for (const match of findTeamHubMessageTokenMatches(body, byToken.keys())) {
+    const reference = byToken.get(match.token);
     if (!reference) continue;
     ordered.push(reference);
-    byToken.delete(token);
+    byToken.delete(match.token);
   }
   return ordered;
 }
@@ -329,10 +370,6 @@ function findNearestMentionedAgent(body: string, mentions: TeamHubActorRef[]) {
 
 function skillReferenceKey(target: string, token: string) {
   return `${target}\u0000${token}`;
-}
-
-function trimTokenPunctuation(token: string) {
-  return token.replace(/[.,!?;:()[\]{}]+$/, "");
 }
 
 function normalizeTokenLabel(
