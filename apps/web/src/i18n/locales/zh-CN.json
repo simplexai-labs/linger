@@ -121,6 +121,8 @@
     "saveRename": "保存名称",
     "cancelRename": "取消重命名",
     "renameFailed": "重命名失败，请重试。",
+    "renameOnlyCreator": "仅创建者可重命名",
+    "renameWaitForAgent": "等待 Agent 完成后再重命名",
     "moreActions": "{name} 的更多操作",
     "deleteRoom": "删除 Room",
     "deleteAgent": "删除 Agent",
