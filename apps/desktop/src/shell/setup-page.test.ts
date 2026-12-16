@@ -5263,4 +5263,42 @@ describe("setup page intent-triggered Pi prewarm", () => {
       false,
     );
   });
+
+  it("lets another source continue while a manual BYOK test is in flight", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(base, "welcome");
+    card("byok").click();
+    $("source-continue").click();
+    const fill = (id: string, value: string) => {
+      const input = $(id) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    fill("byok-url", "https://api.openai.com/v1");
+    fill("byok-key", "sk-live");
+    fill("byok-model", "gpt-5.4");
+
+    run.mockImplementation(async (command) => {
+      if (command.op === "local.byok.check") {
+        // The user abandons this probe by leaving BYOK; it never resolves.
+        return new Promise<SetupState>(() => {});
+      }
+      return base;
+    });
+
+    $("byok-test").click();
+    await vi.waitFor(() => {
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ op: "local.byok.check" }),
+      );
+      expect(button("byok-test").disabled).toBe(true);
+      expect(button("settings-continue").disabled).toBe(true);
+      expect(button("source-back").disabled).toBe(false);
+    });
+    $("source-back").click();
+    expect(stage()).toBe("choose");
+    open("local");
+    expect(stage()).toBe("settings");
+    expect(button("settings-continue").disabled).toBe(false);
+  });
 });
