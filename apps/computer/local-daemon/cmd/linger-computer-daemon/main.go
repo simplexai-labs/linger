@@ -83,6 +83,23 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Args[2], computerconfig.ProcessEnvironment()))
 	}
+	if len(os.Args) == 2 && os.Args[1] == "plugin-vault" {
+		if plugins.RunVaultHelper(os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" {
+		data, err := plugins.ImportManifest(os.Stdin)
+		if err != nil {
+			_, _ = os.Stderr.WriteString(err.Error())
+			os.Exit(1)
+		}
+		if _, err := os.Stdout.Write(data); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// Stateless one-shot model-source CLI used by the Desktop shell and installer.
 	if len(os.Args) >= 2 && os.Args[1] == "model-source" {
 		os.Exit(runModelSourceCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdin, os.Stdout))
@@ -338,7 +355,7 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
-	var onPluginChanged func(context.Context)
+	pluginChanges := make(chan struct{}, 1)
 	acpEnabled := computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp")
 	localPlugins := plugins.NewManager(plugins.Options{
 		ComputerID:     computer.ComputerID,
@@ -348,9 +365,10 @@ func run(args []string) (resultErr error) {
 		Environment: func() map[string]string {
 			return terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false)
 		},
-		OnChanged: func(changeCtx context.Context) {
-			if onPluginChanged != nil {
-				onPluginChanged(changeCtx)
+		OnChanged: func(context.Context) {
+			select {
+			case pluginChanges <- struct{}{}:
+			default:
 			}
 		},
 	})
@@ -358,7 +376,7 @@ func run(args []string) (resultErr error) {
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
 		result.Diagnostics = localModels.WithRemoteCapabilities(result.Diagnostics)
 		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
-		snapshot := localPlugins.Discover(context.Background(), terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false))
+		snapshot := localPlugins.MonitorSnapshot(context.Background())
 		snapshot.Preferred = computer.PreferredRuntime == "acp"
 		return withPluginInventory(shaped, snapshot, acpEnabled)
 	}
@@ -625,17 +643,6 @@ func run(args []string) (resultErr error) {
 			localPlugins,
 		)
 	}
-	onPluginChanged = func(changeCtx context.Context) {
-		if next, discoverErr := discover(changeCtx, currentDiscoveryOptions()); discoverErr == nil {
-			if pubErr := applyDiscovered(changeCtx, next); pubErr != nil {
-				slog.Warn("local_plugin.runtime_publish_failed", "error", pubErr)
-			}
-		}
-		select {
-		case runtimeRefresh <- struct{}{}:
-		default:
-		}
-	}
 	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
 		activeDaemon.Load().InvalidateRoomPrefixWarmups()
 		localModels.RefreshAsync()
@@ -899,6 +906,7 @@ func run(args []string) (resultErr error) {
 					localDaemon.InvalidateAntigravityResidents("credentials_changed")
 				}
 			},
+			Reshape: pluginChanges,
 			OnChanged: func(next provider.DiscoveryResult) error {
 				return applyDiscovered(ctx, next)
 			},
