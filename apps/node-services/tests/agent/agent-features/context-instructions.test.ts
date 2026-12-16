@@ -184,6 +184,60 @@ describe("execution Context instructions", () => {
     );
   });
 
+  it.each(["full", "compact", "minimal"] as const)(
+    "keeps new mail editable when a Task supplies the content (%s)",
+    (instructionTier) => {
+      const deployment = { ...fullDeployment, instructionTier };
+      const coordinator = renderComposed(
+        meta("anotherme", "direct"),
+        deployment,
+      );
+      const task = renderComposed(
+        { agentType: "anotherme", contextKind: "alter_ego", taskId: "task-1" },
+        deployment,
+      );
+      expect(coordinator).toContain("the canvas Skill");
+      expect(coordinator).toContain(
+        instructionTier === "minimal"
+          ? "with any Task results"
+          : "use its report to complete that canvas",
+      );
+      expect(task).toContain("coordinator's editable canvas");
+      expect(task).not.toContain("read the canvas Skill");
+    },
+  );
+
+  it.each(["full", "compact", "minimal"] as const)(
+    "opens a local mail canvas for Task results without a mailbox (%s)",
+    (instructionTier) => {
+      for (const config of [
+        unconfiguredDeployment,
+        { ...unconfiguredDeployment, connectableAppKeys: [] },
+        { ...fullDeployment, connectedAppKeys: [] },
+        { ...fullDeployment, connectedAppKeys: ["slack"] },
+      ]) {
+        const deployment = { ...config, instructionTier };
+        const coordinator = renderComposed(
+          meta("anotherme", "direct"),
+          deployment,
+        );
+        expect(coordinator).toContain("canvas Skill");
+        expect(coordinator).toContain("canvas: gmail");
+        expect(coordinator).not.toContain("teamhub gmail draft");
+        const task = renderComposed(
+          {
+            agentType: "anotherme",
+            contextKind: "alter_ego",
+            taskId: "task-1",
+          },
+          deployment,
+        );
+        expect(task).toContain("To/Cc, subject, full body");
+        expect(task).toContain("coordinator's editable canvas");
+      }
+    },
+  );
+
   // Without a permission judge only the tool approval protocol is left out.
   it.each(scenes)(
     "leaves the tool approval protocol out of %s without a judge",
@@ -679,6 +733,7 @@ describe("16K minimal instruction tier", () => {
       '- Right: your shell tool with the command teamhub message send --content "Doing well, you?"',
       "## How a turn works",
       "## Who you answer to",
+      "use the canvas Skill with any Task results",
       "teamhub docs list [--shared]",
       "teamhub docs get <id>",
       'teamhub docs create --title "..." --file <markdown-path>',
@@ -700,7 +755,6 @@ describe("16K minimal instruction tier", () => {
       "artifact",
       "slide-deck",
       "pptx",
-      "canvas",
       "collaborate",
       "--every-minutes",
       "Team outing",

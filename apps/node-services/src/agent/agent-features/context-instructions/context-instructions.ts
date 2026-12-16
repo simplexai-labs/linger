@@ -156,6 +156,9 @@ export function assembleExecutionContextDeveloperInstructions(
       input.connectedAppKeys,
     );
     if (appSources) dynamicParts.push(appSources);
+    dynamicParts.push(
+      "For new mail, report app, To/Cc, subject, full body and file paths for the coordinator's editable canvas. Never save or send it externally.",
+    );
   }
   return {
     static: staticParts.join("\n\n"),

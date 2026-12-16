@@ -82,7 +82,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   before the first write, so partial uploads cannot use an old confirmation.
   Graph's empty 202 acknowledges sending without supplying a sent message ID;
   an uncertain send is never replayed automatically. All three share draft
-  bindings and delivery receipts.
+  bindings and delivery receipts. A delegated Task returns new mail to its
+  coordinator to open on an editable canvas. Raw new-message sends and draft
+  creation from Task participants return an `email_canvas_required` issue
+  before a provider write or read-only confirmation. Replies, existing drafts
+  and canvas-bound delivery keep their confirmation flow.
 - `internal/urlpreview`: `GET /v0/url-preview/framing` reads a page's
   framing rules (`X-Frame-Options`, CSP `frame-ancestors`) for the Web link
   preview panel, which cannot read a cross-origin frame's headers. It sends
@@ -187,7 +191,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   goes ahead when the model writes the suggestion, or keeps its own with
   `confirmed` once the user stood by it (no recorded question is needed: the
   model may have suggested the known address itself, and sending asks again).
-  It never replaces an address itself.
+  It never replaces an address itself. On `edit_email_canvas`, omitted or
+  empty address lists keep the latest recipients. Clearing a whole line
+  requires `clear_to` or `clear_cc` and cannot also set that line. A generic
+  document rewrite that changes or omits the mail header is refused and
+  directs the model to `edit_email_canvas`.
 - Live whole-document rewrites preserve top-level image, file, audio and video
   blocks. The model keeps their exported `document-asset:` lines in order;
   missing, repeated or reordered markers are rejected before any write.
