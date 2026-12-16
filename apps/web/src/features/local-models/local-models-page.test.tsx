@@ -25,6 +25,7 @@ import {
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { tenantAgentAvailabilityQueryKey } from "@/features/rooms/room-queries";
 
 import { ModelsPage } from "./local-models-page";
 import type { LocalModelsView } from "./local-models-queries";
@@ -174,7 +175,7 @@ async function renderPage(
     </QueryClientProvider>
   );
   render(options.strictMode ? <StrictMode>{tree}</StrictMode> : tree);
-  return router;
+  return Object.assign(router, { queryClient });
 }
 
 function cards() {
@@ -1953,6 +1954,314 @@ describe("LocalModelsPage", () => {
         "/v0/tenants/{tenantId}/agents/{agentId}",
       ),
     ).toHaveLength(0);
+  });
+
+  it("keeps a newer Make room warning when an older handoff fails later", async () => {
+    const other = localModel({
+      error: { code: "LOAD_NO_ROOM", detail: "need 45 GiB" },
+      fit: "unified",
+      id: "other-70b:Q4_K_M",
+      memory_bytes: gb(45),
+      name: "Other 70B",
+      pi_model: "localmodels-library/other-70b",
+      pool: "unified",
+      state: "failed",
+    });
+    const base = withModel(macView(), "llama3.3-70b:Q4_K_M", {
+      pi_model: "localmodels-library/llama3.3-70b",
+    });
+    const initial = { ...base, models: [...base.models, modelView(other)] };
+    const fixture = setup([initial]);
+    enableReadyPi(fixture);
+    fixture.runtime.server
+      .on("GET", modelSourcePath, () =>
+        Response.json({
+          computer_id: "computer-mac",
+          online: true,
+          status: { mode: "local", runtime: "pi" },
+          viewer_is_owner: true,
+        }),
+      )
+      .on("POST", modelSourcePath, () =>
+        Response.json({
+          computer_id: "computer-mac",
+          online: true,
+          status: { mode: "local", runtime: "pi" },
+          viewer_is_owner: true,
+        }),
+      );
+    fixture.runtime.seed.tenantAgents = fixture.runtime.seed.tenantAgents.map(
+      (agent) =>
+        agent.actor.id === "actor-delegate"
+          ? {
+              ...agent,
+              runtime: {
+                model: "localmodels-library/gpt-oss-20b",
+                placement: {
+                  computer_id: "computer-mac",
+                  runtime_type: "pi",
+                  type: "local",
+                  workspace_grant_id: "grant-linger-workspace",
+                },
+              },
+            }
+          : agent,
+    );
+    let releaseFirst!: () => void;
+    fixture.runtime.server.on(
+      "PATCH",
+      "/v0/tenants/{tenantId}/agents/{agentId}",
+      () => {
+        return new Promise<Response>((resolve) => {
+          releaseFirst = () => {
+            resolve(
+              teamHubErrorResponse(
+                500,
+                "AGENT_ASSIGN_FAILED",
+                "first handoff failed",
+              ),
+            );
+          };
+        });
+      },
+    );
+    const { queryClient } = await renderPage(fixture, "?computer=computer-mac");
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry Llama 3.3 70B" }),
+    );
+    let dialog = screen.getByRole("dialog", {
+      name: "Free up memory for Llama 3.3 70B?",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Stop and start" }),
+    );
+    const loadedA = withModel(initial, "llama3.3-70b:Q4_K_M", {
+      endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+      state: "loaded",
+    });
+    publishSnapshot(fixture, loadedA);
+    await waitFor(() =>
+      expect(
+        fixture.runtime.server.requestsTo(
+          "PATCH",
+          "/v0/tenants/{tenantId}/agents/{agentId}",
+        ),
+      ).toHaveLength(1),
+    );
+
+    // A second handoff starts while A's Agent PATCH is still unsettled. The
+    // pre-load snapshot still reports GPT as the Agent's current model, so B
+    // unloads GPT and selects that Agent for its own handoff.
+    const beforeB = {
+      ...initial,
+      observed_at: "2026-11-13T10:01:00.000Z",
+    };
+    publishSnapshot(fixture, beforeB);
+    await waitFor(() =>
+      expect(statusOf("Llama 3.3 70B")).toBe("Failed to start"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry Other 70B" }));
+    dialog = screen.getByRole("dialog", {
+      name: "Free up memory for Other 70B?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Agents will use Other 70B once it starts.",
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Stop and start" }),
+    );
+    expect(
+      await screen.findByText(
+        "Will switch Jenny's Delegate to Other 70B once it starts.",
+      ),
+    ).toBeVisible();
+    fixture.runtime.seed.tenantAgents = fixture.runtime.seed.tenantAgents.map(
+      (agent) =>
+        agent.actor.id === "actor-delegate"
+          ? {
+              ...agent,
+              availability: {
+                active_task_count: 1,
+                label: "Working",
+                status: "online",
+              },
+            }
+          : agent,
+    );
+    fixture.runtime.events.emitSignal({
+      hint: { id: "actor-delegate", resource: "agents", tenant_id: tenantId },
+      type: "resource.invalidated",
+    });
+    await waitFor(() => {
+      const items = queryClient.getQueryData<{
+        items: {
+          actor_id: string;
+          availability: { active_task_count?: number };
+        }[];
+      }>(tenantAgentAvailabilityQueryKey(tenantId))?.items;
+      expect(
+        items?.find((item) => item.actor_id === "actor-delegate")?.availability
+          .active_task_count,
+      ).toBe(1);
+    });
+    publishSnapshot(
+      fixture,
+      withModel(beforeB, "other-70b:Q4_K_M", {
+        endpoint: { base_url: "http://127.0.0.1:18101/v1" },
+        state: "loaded",
+      }),
+    );
+    const busyWarning =
+      "Couldn't switch Jenny's Delegate to Other 70B while working. Switch once the current turn finishes.";
+    expect(await screen.findByText(busyWarning)).toBeVisible();
+
+    // A fails only now. Its obsolete error must not replace B's busy warning.
+    await reactAct(async () => {
+      releaseFirst();
+    });
+    expect(screen.getByText(busyWarning)).toBeVisible();
+    expect(
+      screen.queryByText(
+        "Couldn't switch Jenny's Delegate to Llama 3.3 70B. Try again.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      directUse: false,
+      name: "keeps stale failure after a no-handoff confirmation",
+    },
+    { directUse: true, name: "drops stale failure after a direct Use" },
+  ])("$name", async ({ directUse }) => {
+    const other = localModel({
+      error: { code: "LOAD_NO_ROOM", detail: "need 45 GiB" },
+      fit: "unified",
+      id: "other-70b:Q4_K_M",
+      memory_bytes: gb(45),
+      name: "Other 70B",
+      pi_model: "localmodels-library/other-70b",
+      pool: "unified",
+      state: "failed",
+    });
+    const base = withModel(macView(), "llama3.3-70b:Q4_K_M", {
+      pi_model: "localmodels-library/llama3.3-70b",
+    });
+    const initial = { ...base, models: [...base.models, modelView(other)] };
+    const fixture = setup([initial]);
+    enableReadyPi(fixture);
+    fixture.runtime.server
+      .on("GET", modelSourcePath, () =>
+        Response.json({
+          computer_id: "computer-mac",
+          online: true,
+          status: { mode: "local", runtime: "pi" },
+          viewer_is_owner: true,
+        }),
+      )
+      .on("POST", modelSourcePath, () =>
+        Response.json({
+          computer_id: "computer-mac",
+          online: true,
+          status: { mode: "local", runtime: "pi" },
+          viewer_is_owner: true,
+        }),
+      );
+    fixture.runtime.seed.tenantAgents = fixture.runtime.seed.tenantAgents.map(
+      (agent) =>
+        agent.actor.id === "actor-delegate"
+          ? {
+              ...agent,
+              runtime: {
+                model: "localmodels-library/gpt-oss-20b",
+                placement: {
+                  computer_id: "computer-mac",
+                  runtime_type: "pi",
+                  type: "local",
+                  workspace_grant_id: "grant-linger-workspace",
+                },
+              },
+            }
+          : agent,
+    );
+    let releaseFirst!: () => void;
+    fixture.runtime.server.on(
+      "PATCH",
+      "/v0/tenants/{tenantId}/agents/{agentId}",
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseFirst = () =>
+            resolve(
+              teamHubErrorResponse(
+                500,
+                "AGENT_ASSIGN_FAILED",
+                "first handoff failed",
+              ),
+            );
+        }),
+    );
+    await renderPage(fixture, "?computer=computer-mac");
+    await findModels();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry Llama 3.3 70B" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Free up memory for Llama 3.3 70B?",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Stop and start" }),
+    );
+    const loadedA = withModel(initial, "llama3.3-70b:Q4_K_M", {
+      endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+      state: "loaded",
+    });
+    publishSnapshot(
+      fixture,
+      directUse
+        ? withModel(loadedA, "other-70b:Q4_K_M", {
+            endpoint: { base_url: "http://127.0.0.1:18101/v1" },
+            state: "loaded",
+          })
+        : loadedA,
+    );
+    await waitFor(() =>
+      expect(
+        fixture.runtime.server.requestsTo(
+          "PATCH",
+          "/v0/tenants/{tenantId}/agents/{agentId}",
+        ),
+      ).toHaveLength(1),
+    );
+
+    if (directUse) {
+      fireEvent.click(
+        within(card("Other 70B")).getByRole("button", {
+          name: "Use Other 70B",
+        }),
+      );
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Retry Other 70B" }));
+      const otherDialog = screen.getByRole("dialog", {
+        name: "Free up memory for Other 70B?",
+      });
+      expect(otherDialog).not.toHaveTextContent("Agents will use");
+      fireEvent.click(
+        within(otherDialog).getByRole("button", { name: "Stop and start" }),
+      );
+    }
+    await reactAct(async () => {
+      releaseFirst();
+    });
+
+    const staleFailure =
+      "Couldn't switch Jenny's Delegate to Llama 3.3 70B. Try again.";
+    if (directUse) {
+      expect(screen.queryByText(staleFailure)).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(staleFailure)).toBeVisible();
+    }
   });
 
   it("leaves Agents on their model after Make room when Pi is not ready for Agent switching", async () => {

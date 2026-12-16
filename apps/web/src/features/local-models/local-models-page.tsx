@@ -1409,7 +1409,9 @@ function Library({
               second: failureMessage,
             })
           : (busyMessage ?? failureMessage);
-      if (combined) setAssignError(combined);
+      if (combined && completedSwitchKeyRef.current === key) {
+        setAssignError(combined);
+      }
     })();
   }, [
     applyAgentAssignment,
@@ -1489,6 +1491,7 @@ function Library({
       return;
     }
     setPendingSwitch(null);
+    completedSwitchKeyRef.current = null;
     onUseForAgents(entry.model.id);
   }
 
@@ -2056,10 +2059,12 @@ function Library({
           entry={dialogEntry}
           onClose={() => setDialog(null)}
           onConfirm={(unloadFirst, switchAgentIds) => {
-            completedSwitchKeyRef.current = null;
             const switchSource =
               dialog?.kind === "makeRoom" && Boolean(dialog.switchSource);
             const nextAgentIds = canSwitchAgents ? switchAgentIds : [];
+            if (switchSource || nextAgentIds.length) {
+              completedSwitchKeyRef.current = null;
+            }
             setPendingSwitch(
               switchSource || nextAgentIds.length
                 ? {
@@ -2076,10 +2081,12 @@ function Library({
             });
           }}
           onForceLoad={(unloadFirst, switchAgentIds) => {
-            completedSwitchKeyRef.current = null;
             const switchSource =
               dialog?.kind === "makeRoom" && Boolean(dialog.switchSource);
             const nextAgentIds = canSwitchAgents ? switchAgentIds : [];
+            if (switchSource || nextAgentIds.length) {
+              completedSwitchKeyRef.current = null;
+            }
             setPendingSwitch(
               switchSource || nextAgentIds.length
                 ? {
