@@ -49,6 +49,45 @@ describe("desktop macOS traffic-light clearance", () => {
     );
   });
 
+  it("releases only the hidden list width while maximized and restores its sizing rule", () => {
+    document.documentElement.dataset.desktopShell = "true";
+    const shell = document.createElement("div");
+    shell.className = "app-shell";
+    shell.innerHTML =
+      '<nav class="app-navigation"></nav><aside class="panel-sidebar" data-maximized="false"></aside>';
+    document.body.append(shell);
+    const navigation = shell.querySelector("nav")!;
+    const panel = shell.querySelector("aside")!;
+    const rules = collectRules(stylesheet.sheet!.cssRules)
+      .filter(
+        ({ media }) =>
+          media.length === 0 ||
+          media.some((entry) => normalizeSpaces(entry) === desktopMedia),
+      )
+      .filter(
+        ({ rule }) =>
+          rule.style.width !== "" &&
+          rule.selectorText.includes(".app-navigation"),
+      )
+      .map(({ rule }) => rule);
+    const matchingWidths = () =>
+      rules.filter((rule) => navigation.matches(rule.selectorText));
+    const restored = matchingWidths();
+    expect(
+      restored.some((rule) => rule.style.width === "var(--app-rail-width)"),
+    ).toBe(false);
+    panel.dataset.maximized = "true";
+    const maximized = matchingWidths();
+    expect(
+      maximized.some((rule) => rule.style.width === "var(--app-rail-width)"),
+    ).toBe(true);
+    expect(maximized).not.toEqual(restored);
+    panel.dataset.maximized = "false";
+    expect(matchingWidths()).toEqual(restored);
+    panel.removeAttribute("data-maximized");
+    expect(matchingWidths()).toEqual(restored);
+  });
+
   it("pads detail headers below 64rem only when the chat list is collapsed", () => {
     const panelToolbar = matchingRules(
       `${insetShell} ${collapsedShell} .app-room-layout[data-detail-open="true"] .panel-sidebar-body > :first-child`,
