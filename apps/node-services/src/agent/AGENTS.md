@@ -161,6 +161,10 @@ take precedence.
   read at Context activation. The read-only files are inline Context View
   content, retained with the View rather than backed by a shared directory.
   Before-run synchronization neither rereads Agent Memory nor walks those files.
+  The shared Coordinator schedules extraction after ten successful Meta Runs.
+  Setting `LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE` to `1` or `true` at startup
+  disables extraction, consolidation and automatic Context compaction.
+  Published memory remains readable and other model calls stay enabled.
 - Local Runner Runtimes read collaboration resources through the
   standalone TeamHub CLI, authorized by current Agent identity on each request.
   Tenant workers, resource roots, file deltas, topology registration and
