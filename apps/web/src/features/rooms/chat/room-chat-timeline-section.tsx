@@ -107,7 +107,7 @@ export function RoomChatTimelineSection({
   );
   const peer = actions.directAgentRegistration;
   const placement = peer?.runtime.placement;
-  const authorizationPlugins =
+  const authorizationComputer =
     room.kind === "direct" &&
     !isChannelRoom &&
     room.participation !== "left" &&
@@ -120,7 +120,7 @@ export function RoomChatTimelineSection({
           (computer) =>
             computer.computer_id === placement.computer_id &&
             computer.status === "online",
-        )?.local_plugins
+        )
       : undefined;
   const terminalNotice =
     room.participation === "left"
@@ -140,7 +140,7 @@ export function RoomChatTimelineSection({
       currentActorId={currentActorId}
       directPeerId={directPeerId}
       roomCreatedAt={roomCreatedAt}
-      authorizationPlugins={authorizationPlugins}
+      authorizationComputer={authorizationComputer}
       documentTitles={documentTitles}
       documentMetadata={documentMetadata}
       loadingDocumentIds={loadingDocumentIds}
