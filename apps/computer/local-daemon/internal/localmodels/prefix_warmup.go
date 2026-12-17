@@ -441,6 +441,14 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 			recordInvalidated(model.PiModel)
 		}
 	}
+	type warmupLaunch struct {
+		ctx    context.Context
+		active *activePrefixWarmup
+		target PrefixWarmupTarget
+		auth   prefixWarmupAuthSource
+		fp     prefixWarmupFingerprint
+	}
+	var toLaunch []warmupLaunch
 	if l.warmupPrefix != nil {
 		for _, pending := range desired {
 			id := pending.target.ModelID
@@ -454,11 +462,22 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 			warmupCtx, warmupCancel := context.WithCancel(l.ctx)
 			active := &activePrefixWarmup{fp: pending.fp, cancel: warmupCancel}
 			l.prefixWarmups[id] = active
-			go l.runPrefixWarmup(warmupCtx, active, pending.target, pending.auth, pending.fp, expectedStopGen)
+			toLaunch = append(toLaunch, warmupLaunch{
+				ctx:    warmupCtx,
+				active: active,
+				target: pending.target,
+				auth:   pending.auth,
+				fp:     pending.fp,
+			})
 		}
 	}
 	l.mu.Unlock()
+	// Invalidate superseded pins before launching replacement warm-ups so a fast
+	// replacement cannot Reserve/Commit before the stale invalidation runs.
 	l.notifyPrefixWarmupInvalidatedModels(invalidated)
+	for _, item := range toLaunch {
+		go l.runPrefixWarmup(item.ctx, item.active, item.target, item.auth, item.fp, expectedStopGen)
+	}
 }
 
 func (l *Library) runPrefixWarmup(

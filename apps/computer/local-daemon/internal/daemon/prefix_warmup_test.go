@@ -23,6 +23,11 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
+func seedPinnedSkills(cache *native.PinnedMinimalSkillsCache, model string, entries []native.PiSkillEntry) {
+	gen := cache.Reserve(model)
+	cache.Commit(model, gen, entries)
+}
+
 func TestPrefixWarmupRunnerPrerequisitesAndUnsupported(t *testing.T) {
 	var fetches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -994,7 +999,7 @@ func TestPrefixWarmupRunnerPinsCommonMinimalSkills(t *testing.T) {
 
 	const model24K = "localmodels-lib-qwen4/Qwen4-24K"
 	cache := native.NewPinnedMinimalSkillsCache()
-	cache.Set(model24K, []native.PiSkillEntry{{Name: "stale", Hint: "Stale"}})
+	seedPinnedSkills(cache, model24K, []native.PiSkillEntry{{Name: "stale", Hint: "Stale"}})
 
 	var seenInstructions []string
 	var failSecond bool
@@ -1088,7 +1093,7 @@ func TestPrefixWarmupRunnerPinsCommonMinimalSkills(t *testing.T) {
 	failSecond = false
 
 	// 4. Unsupported bundle (404) clears stale pins immediately.
-	cache.Set(model24K, universal)
+	seedPinnedSkills(cache, model24K, universal)
 	earlyFailRunner := *runner
 	earlyFailRunner.ContentURL = func() string { return server.URL + "/missing" }
 	done, err = earlyFailRunner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
@@ -1106,7 +1111,7 @@ func TestPrefixWarmupRunnerPinsCommonMinimalSkills(t *testing.T) {
 
 	// 5. Compact/Full models (> 64K) do NOT include <skills> and clear any prior pin.
 	const model128K = "localmodels-lib-qwen4/Qwen4-128K"
-	cache.Set(model128K, universal)
+	seedPinnedSkills(cache, model128K, universal)
 	seenInstructions = nil
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "qwen4-128k",
@@ -1127,7 +1132,7 @@ func TestPrefixWarmupRunnerPinsCommonMinimalSkills(t *testing.T) {
 	}
 
 	// 6. DisableMicroPrefix=true on 24K omits <skills> and clears pin.
-	cache.Set(model24K, universal)
+	seedPinnedSkills(cache, model24K, universal)
 	runner.DisableMicroPrefix = true
 	seenInstructions = nil
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
@@ -1347,7 +1352,7 @@ func TestDaemonApplyPinnedMinimalSkills(t *testing.T) {
 	}
 
 	cache := native.NewPinnedMinimalSkillsCache()
-	cache.Set(directModel, pinned)
+	seedPinnedSkills(cache, directModel, pinned)
 
 	newResolver := func(workspace string, discoveredWindow int) lingercontext.ExecutionResolver {
 		return lingercontext.ExecutionResolver{
@@ -1537,7 +1542,7 @@ func TestDaemonApplyPinnedMinimalSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache.Set(directModel, pinned)
+	seedPinnedSkills(cache, directModel, pinned)
 	recheckedSpec, err := resolver.Resolve(t.Context(), piCmd, metaReq(legacyModel))
 	if err != nil {
 		t.Fatal(err)
@@ -1562,16 +1567,77 @@ func TestDaemonApplyPinnedMinimalSkills(t *testing.T) {
 	if !wantSpec.SkillsIndexed || !strings.HasPrefix(wantSpec.SystemPrompt, warmupBeforeAnchor) {
 		t.Fatalf("post-fingerprint applyPinnedMinimalSkills failed: SkillsIndexed=%t prompt=%q", wantSpec.SkillsIndexed, wantSpec.SystemPrompt)
 	}
+
+	// 7. reuseOrApplyPinnedMinimalSkills reuses pre-admission result without
+	// re-walking .agents/skills, and falls back cleanly when ContextWindow changes.
+	reuseWS := t.TempDir()
+	for _, entry := range pinned {
+		writeWarmupSkillFixture(t, reuseWS, entry.Name, entry.Hint+".")
+	}
+	baseSpec, err := newResolver(reuseWS, 24*1024).Resolve(t.Context(), piCmd, metaReq(directModel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.applyLocalModelPiProfile(&baseSpec)
+	baseSpec.ContextWindow = d.resolveLocalModelContextWindowForSpec(baseSpec)
+
+	preparedSpec := baseSpec
+	prePinnedPrompt := preparedSpec.SystemPrompt
+	prePinnedStaticBytes := preparedSpec.StaticPrefixBytes
+	d.applyPinnedMinimalSkills(&preparedSpec)
+	if !preparedSpec.SkillsIndexed {
+		t.Fatal("preparedSpec was not indexed")
+	}
+
+	// Remove .agents/skills to prove the unchanged-input path performs zero disk I/O.
+	if err := os.RemoveAll(filepath.Join(reuseWS, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	reusedSpec := baseSpec
+	d.reuseOrApplyPinnedMinimalSkills(&reusedSpec, preparedSpec, prePinnedPrompt, prePinnedStaticBytes)
+	if !reusedSpec.SkillsIndexed ||
+		reusedSpec.SystemPrompt != preparedSpec.SystemPrompt ||
+		reusedSpec.StaticPrefixBytes != preparedSpec.StaticPrefixBytes {
+		t.Fatalf("reuseOrApplyPinnedMinimalSkills did not reuse pre-admission result: indexed=%t staticBytes=%d",
+			reusedSpec.SkillsIndexed, reusedSpec.StaticPrefixBytes)
+	}
+	if strings.Count(reusedSpec.SystemPrompt, "<skills>") != 1 {
+		t.Fatalf("reused prompt double-indexed <skills>:\n%s", reusedSpec.SystemPrompt)
+	}
+
+	// Changing ContextWindow to 128K must bypass stale reuse and skip minimal skills.
+	grownSpec := baseSpec
+	grownSpec.ContextWindow = 128 * 1024
+	d.reuseOrApplyPinnedMinimalSkills(&grownSpec, preparedSpec, prePinnedPrompt, prePinnedStaticBytes)
+	if grownSpec.SkillsIndexed || strings.Contains(grownSpec.SystemPrompt, "<skills>") {
+		t.Fatalf("128K ContextWindow change reused stale minimal skills: indexed=%t prompt=%q",
+			grownSpec.SkillsIndexed, grownSpec.SystemPrompt)
+	}
+
+	// Conversely, shrinking from 128K (unindexed) to 24K falls back to applyPinnedMinimalSkills.
+	for _, entry := range pinned {
+		writeWarmupSkillFixture(t, reuseWS, entry.Name, entry.Hint+".")
+	}
+	prepared128K := baseSpec
+	prepared128K.ContextWindow = 128 * 1024
+	d.applyPinnedMinimalSkills(&prepared128K)
+	shrunkSpec := baseSpec
+	shrunkSpec.ContextWindow = 24 * 1024
+	d.reuseOrApplyPinnedMinimalSkills(&shrunkSpec, prepared128K, prePinnedPrompt, prePinnedStaticBytes)
+	if !shrunkSpec.SkillsIndexed || !strings.HasPrefix(shrunkSpec.SystemPrompt, warmupBeforeAnchor) {
+		t.Fatalf("24K fallback did not index minimal skills: indexed=%t prompt=%q",
+			shrunkSpec.SkillsIndexed, shrunkSpec.SystemPrompt)
+	}
 }
 
 func TestPrefixWarmupPreservesPersistedPinOnFetchErrorAndCommitsBeforeDiskEfforts(t *testing.T) {
 	const model = "localmodels-lib-qwen4/Qwen4-24K"
 
 	t.Run("transient HTTP 500 preserves persisted pin while 404 invalidates it", func(t *testing.T) {
-		persistPath := filepath.Join(t.TempDir(), "pinned-minimal-skills.json")
+		persistPath := filepath.Join(t.TempDir(), "state", "pinned-minimal-skills.json")
 		cache := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
 		existing := []native.PiSkillEntry{{Name: "persisted-skill", Hint: "Still valid in RAM"}}
-		cache.Set(model, existing)
+		seedPinnedSkills(cache, model, existing)
 
 		var statusCode atomic.Int32
 		statusCode.Store(http.StatusInternalServerError)
@@ -1635,7 +1701,7 @@ func TestPrefixWarmupPreservesPersistedPinOnFetchErrorAndCommitsBeforeDiskEffort
 			}
 		}
 
-		persistPath := filepath.Join(t.TempDir(), "pinned-minimal-skills.json")
+		persistPath := filepath.Join(t.TempDir(), "state", "pinned-minimal-skills.json")
 		cache := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1708,31 +1774,14 @@ func TestPrefixWarmupPreservesPersistedPinOnFetchErrorAndCommitsBeforeDiskEffort
 	})
 }
 
-func TestPinnedMinimalSkillsSurvivesCleanCloseAndEvictsOnRestartOrSwitch(t *testing.T) {
-	stateDir := t.TempDir()
-	persistPath := filepath.Join(stateDir, "pinned-minimal-skills.json")
+func TestPinnedMinimalSkillsSurvivesCleanCloseAndEvictsWhenUnavailable(t *testing.T) {
+	persistPath := filepath.Join(t.TempDir(), "state", "pinned-minimal-skills.json")
 
-	const (
-		localPiModel = "localmodels-lib-qwen4/Qwen4-24K"
-		byokPiModel  = "localmodels-byok/Qwen4-35B-A3B"
-	)
+	const localPiModel = "localmodels-lib-qwen4/Qwen4-24K"
 	localEntries := []native.PiSkillEntry{{Name: "local-skill", Hint: "Local hint"}}
-	byokEntries := []native.PiSkillEntry{{Name: "byok-skill", Hint: "BYOK hint"}}
 
 	cache := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
-	cache.Set(localPiModel, localEntries)
-	cache.Set(byokPiModel, byokEntries)
-
-	if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-		Protocol:      "openai-chat",
-		BaseURL:       "http://127.0.0.1:18080",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		ModelID:       "Qwen4-35B-A3B",
-		ContextWindow: 24 * 1024,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedPinnedSkills(cache, localPiModel, localEntries)
 
 	invalidate := func(piModel string) {
 		if piModel == "" {
@@ -1744,28 +1793,19 @@ func TestPinnedMinimalSkillsSurvivesCleanCloseAndEvictsOnRestartOrSwitch(t *test
 	lib := localmodels.New(localmodels.Options{
 		OnPrefixWarmupInvalidated: invalidate,
 	})
-	ms := localmodels.NewModelSource(localmodels.ModelSourceOptions{
-		StateDirectory:            stateDir,
-		JobDirectory:              t.TempDir(),
-		OnPrefixWarmupInvalidated: invalidate,
-	})
 
-	// Clean Daemon shutdown must preserve persisted pins on disk.
+	// Clean Daemon shutdown must preserve persisted pins on disk while local
+	// PolyStrata engines remain running.
 	lib.Close()
-	ms.Close()
 
 	reloaded := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
 	if got := reloaded.Get(localPiModel); !reflect.DeepEqual(got, localEntries) {
 		t.Fatalf("local pin lost across clean Close: got=%#v want=%#v", got, localEntries)
 	}
-	if got := reloaded.Get(byokPiModel); !reflect.DeepEqual(got, byokEntries) {
-		t.Fatalf("BYOK pin lost across clean Close: got=%#v want=%#v", got, byokEntries)
-	}
 
-	// Switching ModelSource away from BYOK evicts the BYOK pin on disk while keeping local pin.
-	ms2 := localmodels.NewModelSource(localmodels.ModelSourceOptions{
-		StateDirectory: stateDir,
-		JobDirectory:   t.TempDir(),
+	// A Refresh reporting an unavailable localmodels library evicts stale pins
+	// from both memory and disk.
+	lib2 := localmodels.New(localmodels.Options{
 		OnPrefixWarmupInvalidated: func(piModel string) {
 			if piModel == "" {
 				reloaded.InvalidateAll()
@@ -1774,18 +1814,11 @@ func TestPinnedMinimalSkillsSurvivesCleanCloseAndEvictsOnRestartOrSwitch(t *test
 			reloaded.Invalidate(piModel)
 		},
 	})
-	defer ms2.Close()
-	if _, err := ms2.Apply(t.Context(), localmodels.ModelSourceApply{
-		Mode:    "subscription",
-		Runtime: "claude",
-	}); err != nil {
-		t.Fatalf("ModelSource.Apply(subscription) error = %v", err)
-	}
-	reloadedAfterSwitch := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
-	if got := reloadedAfterSwitch.Get(byokPiModel); got != nil {
-		t.Fatalf("BYOK pin survived mode switch: %#v", got)
-	}
-	if got := reloadedAfterSwitch.Get(localPiModel); !reflect.DeepEqual(got, localEntries) {
-		t.Fatalf("local pin unexpectedly evicted by BYOK mode switch: %#v", got)
+	defer lib2.Close()
+	_ = lib2.Refresh(t.Context())
+
+	reloadedAfterUnavailable := native.NewPinnedMinimalSkillsCacheWithPath(persistPath)
+	if got := reloadedAfterUnavailable.Get(localPiModel); got != nil {
+		t.Fatalf("local pin survived unavailable Refresh: %#v", got)
 	}
 }

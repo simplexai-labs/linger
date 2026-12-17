@@ -396,6 +396,33 @@ func (d *Daemon) applyPinnedMinimalSkills(spec *provider.OperationSpec) {
 	spec.SkillsIndexed = true
 }
 
+// reuseOrApplyPinnedMinimalSkills reuses the pre-admission pinned-skill result
+// computed on prepared when all skill-selection inputs are unchanged, avoiding
+// a second .agents/skills filesystem walk under admissionMu.
+func (d *Daemon) reuseOrApplyPinnedMinimalSkills(
+	spec *provider.OperationSpec,
+	prepared provider.OperationSpec,
+	prePinnedSystemPrompt string,
+	prePinnedStaticPrefixBytes int,
+) {
+	if spec == nil {
+		return
+	}
+	if spec.Provider == prepared.Provider &&
+		spec.Model == prepared.Model &&
+		spec.DefaultModel == prepared.DefaultModel &&
+		spec.ContextWindow == prepared.ContextWindow &&
+		spec.WorkingDirectory == prepared.WorkingDirectory &&
+		spec.SystemPrompt == prePinnedSystemPrompt &&
+		spec.StaticPrefixBytes == prePinnedStaticPrefixBytes {
+		spec.SystemPrompt = prepared.SystemPrompt
+		spec.StaticPrefixBytes = prepared.StaticPrefixBytes
+		spec.SkillsIndexed = prepared.SkillsIndexed
+		return
+	}
+	d.applyPinnedMinimalSkills(spec)
+}
+
 func (r *PrefixWarmupRunner) probeEffortMeta(ctx context.Context, target localmodels.PrefixWarmupTarget) localmodels.PolyStrataReasoningEffortMeta {
 	if r.ProbeEffortMeta != nil {
 		return r.ProbeEffortMeta(ctx, target)

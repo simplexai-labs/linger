@@ -746,7 +746,7 @@ func TestProviderPreparePiAdoptsResidentProcessWithPinnedMinimalSkills(t *testin
 	writeSkill("extra-b", "Workspace extra skill beta.")
 
 	cache := native.NewPinnedMinimalSkillsCache()
-	cache.Set(localModel, []native.PiSkillEntry{{Name: "common-a", Hint: "Shared skill alpha"}})
+	seedPinnedSkills(cache, localModel, []native.PiSkillEntry{{Name: "common-a", Hint: "Shared skill alpha"}})
 	d.pinnedMinimalSkills = cache
 
 	capturedPrompt := filepath.Join(t.TempDir(), "captured-system-prompt.md")

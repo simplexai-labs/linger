@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -871,64 +873,99 @@ func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("model source Apply invalidates after unlocking while Close preserves persisted pins", func(t *testing.T) {
-		stateDir := t.TempDir()
-		const byokPiModel = "localmodels-byok/Qwen4-35B-A3B"
-		if err := SaveByokCredentials(stateDir, ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       "http://127.0.0.1:18080",
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			ModelID:       "Qwen4-35B-A3B",
-			ContextWindow: 24 * 1024,
-		}); err != nil {
-			t.Fatal(err)
-		}
+	t.Run("reload invalidates prior pin before launching replacement warmup", func(t *testing.T) {
+		const (
+			modelA = "qwen4-24k"
+			piA    = "localmodels-lib-qwen4/Qwen4-24K"
+		)
+		initialEntries := []native.PiSkillEntry{{Name: "alpha", Hint: "Initial hint"}}
+		replacementEntries := []native.PiSkillEntry{{Name: "alpha", Hint: "Replacement hint"}}
+		cache := native.NewPinnedMinimalSkillsCache()
 
-		var mu sync.Mutex
-		var invalidated []string
-		var ms *ModelSource
-		ms = NewModelSource(ModelSourceOptions{
-			StateDirectory: stateDir,
-			JobDirectory:   t.TempDir(),
-			OnPrefixWarmupInvalidated: func(piModel string) {
-				if ms != nil {
-					if !ms.mu.TryLock() {
-						t.Errorf("OnPrefixWarmupInvalidated(%q) invoked while ModelSource.mu was held", piModel)
-					} else {
-						ms.mu.Unlock()
-					}
+		var warmupCount atomic.Int32
+		replacementDone := make(chan struct{}, 1)
+		lib := New(Options{
+			WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+				n := warmupCount.Add(1)
+				gen := cache.Reserve(target.PiModel)
+				if n == 1 {
+					cache.Commit(target.PiModel, gen, initialEntries)
+					return true, nil
 				}
-				mu.Lock()
-				invalidated = append(invalidated, piModel)
-				mu.Unlock()
+				cache.Commit(target.PiModel, gen, replacementEntries)
+				select {
+				case replacementDone <- struct{}{}:
+				default:
+				}
+				return true, nil
+			},
+			OnPrefixWarmupInvalidated: func(piModel string) {
+				// Pause briefly so any premature replacement goroutine launched before
+				// invalidation would race ahead and be wiped by this Invalidate call.
+				time.Sleep(20 * time.Millisecond)
+				if piModel == "" {
+					cache.InvalidateAll()
+					return
+				}
+				cache.Invalidate(piModel)
 			},
 		})
+		defer lib.Close()
 
-		// Switching mode via Apply invalidates the BYOK PiModel after releasing m.mu.
-		if _, err := ms.Apply(context.Background(), ModelSourceApply{
-			Mode:    "subscription",
-			Runtime: "claude",
-		}); err != nil {
-			t.Fatalf("ModelSource.Apply(subscription) error = %v", err)
+		initialSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(initialSnap, 0)
+		waitFor(t, "initial warmup settled", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		if got := cache.Get(piA); !reflect.DeepEqual(got, initialEntries) {
+			t.Fatalf("initial cache = %#v, want %#v", got, initialEntries)
 		}
 
-		mu.Lock()
-		gotApply := append([]string(nil), invalidated...)
-		invalidated = nil
-		mu.Unlock()
-		if len(gotApply) != 1 || gotApply[0] != byokPiModel {
-			t.Fatalf("ModelSource.Apply invalidated = %q, want [%q]", gotApply, byokPiModel)
+		// Reload the same PiModel with a changed fingerprint (32K posture):
+		// OnPrefixWarmupInvalidated must complete BEFORE the replacement warm-up
+		// goroutine starts so the replacement commit is never wiped.
+		reloadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 32 * 1024,
+				},
+			},
 		}
-
-		// Clean Daemon shutdown via Close must NOT evict persisted pins.
-		ms.Close()
-		mu.Lock()
-		gotClose := append([]string(nil), invalidated...)
-		mu.Unlock()
-		if len(gotClose) != 0 {
-			t.Fatalf("ModelSource.Close invalidated = %q, want none", gotClose)
+		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		select {
+		case <-replacementDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for replacement warmup")
+		}
+		waitFor(t, "replacement warmup settled", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			fp, ok := lib.prefixWarmed[modelA]
+			return ok && fp.ContextTokens == 32*1024
+		})
+		if got := cache.Get(piA); !reflect.DeepEqual(got, replacementEntries) {
+			t.Fatalf("replacement pin wiped by late invalidation: got=%#v want=%#v", got, replacementEntries)
 		}
 	})
 }

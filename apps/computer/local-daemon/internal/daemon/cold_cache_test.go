@@ -311,7 +311,7 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 		writeSkill("extra-b", "Workspace extra skill beta.")
 
 		cache := native.NewPinnedMinimalSkillsCache()
-		cache.Set(localmodels.NormalizeLocalPiModel(localRunModel), []native.PiSkillEntry{
+		seedPinnedSkills(cache, localmodels.NormalizeLocalPiModel(localRunModel), []native.PiSkillEntry{
 			{Name: "common-a", Hint: "Shared skill alpha"},
 		})
 		d.pinnedMinimalSkills = cache
@@ -361,7 +361,7 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 			{Name: "common-a", Hint: strings.TrimSpace(strings.Repeat("alpha ", 12))},
 		}
 		cache := native.NewPinnedMinimalSkillsCache()
-		cache.Set(localmodels.NormalizeLocalPiModel(localRunModel), pinnedEntries)
+		seedPinnedSkills(cache, localmodels.NormalizeLocalPiModel(localRunModel), pinnedEntries)
 
 		staticPart := strings.Repeat("s", 4*(coldCacheRotatePromptTokens-110))
 		dynamicPart := "Dynamic tail"

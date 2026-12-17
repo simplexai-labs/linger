@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 func piSkillHintForDescription(t *testing.T, content string) string {
@@ -471,18 +473,23 @@ func TestUsesMinimalSkillIndexForModel(t *testing.T) {
 	}
 }
 
+func seedPinnedSkills(cache *PinnedMinimalSkillsCache, model string, entries []PiSkillEntry) {
+	gen := cache.Reserve(model)
+	cache.Commit(model, gen, entries)
+}
+
 func TestPinnedMinimalSkillsCache(t *testing.T) {
 	t.Parallel()
 
 	var nilCache *PinnedMinimalSkillsCache
-	nilCache.Set("localmodels/qwen4", []PiSkillEntry{{Name: "pdf", Hint: "PDF"}})
+	seedPinnedSkills(nilCache, "localmodels/qwen4", []PiSkillEntry{{Name: "pdf", Hint: "PDF"}})
 	if got := nilCache.Get("localmodels/qwen4"); got != nil {
 		t.Fatalf("nil cache Get = %v, want nil", got)
 	}
 
 	cache := NewPinnedMinimalSkillsCache()
 	input := []PiSkillEntry{{Name: "alpha", Hint: "Alpha"}, {Name: "beta", Hint: "Beta"}}
-	cache.Set("  localmodels/qwen4  ", input)
+	seedPinnedSkills(cache, "  localmodels/qwen4  ", input)
 
 	input[0].Hint = "MUTATED"
 	got := cache.Get("localmodels/qwen4")
@@ -497,11 +504,11 @@ func TestPinnedMinimalSkillsCache(t *testing.T) {
 		t.Fatalf("after output mutation: got %#v, want %#v", gotAgain, want)
 	}
 
-	cache.Set("   ", want)
+	seedPinnedSkills(cache, "   ", want)
 	if cache.Get("") != nil {
 		t.Fatal("empty key returned non-nil")
 	}
-	cache.Set("localmodels/qwen4", nil)
+	seedPinnedSkills(cache, "localmodels/qwen4", nil)
 	if got := cache.Get("localmodels/qwen4"); got != nil {
 		t.Fatalf("after clear: got %#v, want nil", got)
 	}
@@ -514,9 +521,9 @@ func TestPinnedMinimalSkillsCache(t *testing.T) {
 			model := fmt.Sprintf("localmodels/model-%d", worker%3)
 			for j := range 50 {
 				if j%3 == 0 {
-					cache.Set(model, nil)
+					seedPinnedSkills(cache, model, nil)
 				} else {
-					cache.Set(model, []PiSkillEntry{{Name: "s", Hint: fmt.Sprintf("h-%d-%d", worker, j)}})
+					seedPinnedSkills(cache, model, []PiSkillEntry{{Name: "s", Hint: fmt.Sprintf("h-%d-%d", worker, j)}})
 				}
 				if entries := cache.Get(model); len(entries) > 0 {
 					entries[0].Name = "mutated"
@@ -531,8 +538,11 @@ func TestPinnedMinimalSkillsCacheFencingAndNormalization(t *testing.T) {
 	t.Parallel()
 
 	var nilCache *PinnedMinimalSkillsCache
-	if gen := nilCache.Begin("localmodels/qwen4"); gen != 0 {
-		t.Fatalf("nil cache Begin = %d, want 0", gen)
+	if gen := nilCache.Reserve("localmodels/qwen4"); gen != 0 {
+		t.Fatalf("nil cache Reserve = %d, want 0", gen)
+	}
+	if nilCache.ClearIfGen("localmodels/qwen4", 1) {
+		t.Fatal("nil cache ClearIfGen = true, want false")
 	}
 	if nilCache.Commit("localmodels/qwen4", 1, []PiSkillEntry{{Name: "a"}}) {
 		t.Fatal("nil cache Commit = true, want false")
@@ -550,11 +560,11 @@ func TestPinnedMinimalSkillsCacheFencingAndNormalization(t *testing.T) {
 	entriesB := []PiSkillEntry{{Name: "beta", Hint: "B"}}
 	entriesOther := []PiSkillEntry{{Name: "other", Hint: "O"}}
 
-	gen1 := cache.Begin(directModel)
+	gen1 := cache.Reserve(directModel)
 	if gen1 == 0 {
-		t.Fatal("Begin returned 0")
+		t.Fatal("Reserve returned 0")
 	}
-	gen2 := cache.Begin(legacyModel)
+	gen2 := cache.Reserve(legacyModel)
 	if gen2 <= gen1 {
 		t.Fatalf("gen2=%d must exceed gen1=%d", gen2, gen1)
 	}
@@ -571,8 +581,8 @@ func TestPinnedMinimalSkillsCacheFencingAndNormalization(t *testing.T) {
 		t.Fatalf("Get(legacy) = %#v, want %#v", got, entriesB)
 	}
 
-	cache.Set(otherModel, entriesOther)
-	gen3 := cache.Begin(directModel)
+	seedPinnedSkills(cache, otherModel, entriesOther)
+	gen3 := cache.Reserve(directModel)
 	cache.Invalidate(legacyModel)
 	if cache.Commit(directModel, gen3, entriesA) {
 		t.Fatal("Commit after Invalidate succeeded, want false")
@@ -584,8 +594,8 @@ func TestPinnedMinimalSkillsCacheFencingAndNormalization(t *testing.T) {
 		t.Fatalf("unrelated model disturbed by Invalidate: got %#v, want %#v", got, entriesOther)
 	}
 
-	gen4 := cache.Begin(directModel)
-	genOther := cache.Begin(otherModel)
+	gen4 := cache.Reserve(directModel)
+	genOther := cache.Reserve(otherModel)
 	cache.InvalidateAll()
 	if cache.Commit(directModel, gen4, entriesA) || cache.Commit(otherModel, genOther, entriesOther) {
 		t.Fatal("Commit after InvalidateAll succeeded, want false")
@@ -594,12 +604,12 @@ func TestPinnedMinimalSkillsCacheFencingAndNormalization(t *testing.T) {
 		t.Fatal("InvalidateAll left cached entries")
 	}
 
-	gen5 := cache.Begin(directModel)
+	gen5 := cache.Reserve(directModel)
 	if gen5 <= gen4 {
 		t.Fatalf("gen5=%d must exceed pre-InvalidateAll gen4=%d", gen5, gen4)
 	}
 	if cache.Commit(directModel, gen4, entriesB) {
-		t.Fatal("stale gen4 Commit succeeded after InvalidateAll + Begin")
+		t.Fatal("stale gen4 Commit succeeded after InvalidateAll + Reserve")
 	}
 	if !cache.Commit(directModel, gen5, entriesA) {
 		t.Fatal("fresh gen5 Commit failed")
@@ -620,22 +630,25 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 	entriesA := []PiSkillEntry{{Name: "alpha", Hint: "Alpha workflow"}, {Name: "beta", Hint: ""}}
 	entriesB := []PiSkillEntry{{Name: "gamma", Hint: "Gamma workflow"}}
 
-	// 1. Missing file starts empty without error; Begin on an absent model skips disk write,
-	// while Commit and Set persist atomically.
-	cachePath := filepath.Join(t.TempDir(), "nested-state", "pinned-minimal-skills.json")
+	// 1. Missing file starts empty without error; Reserve+ClearIfGen on an absent
+	// model skips disk write, while Commit persists atomically via privatefs.
+	cachePath := filepath.Join(t.TempDir(), "state", "pinned-minimal-skills.json")
 	cache := NewPinnedMinimalSkillsCacheWithPath(cachePath)
 	if got := cache.Get(directModel); got != nil {
 		t.Fatalf("missing file initial Get = %#v, want nil", got)
 	}
 
-	gen := cache.Begin(legacyModel)
+	gen := cache.Reserve(legacyModel)
+	if !cache.ClearIfGen(legacyModel, gen) {
+		t.Fatal("ClearIfGen on active gen failed")
+	}
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
-		t.Fatalf("Begin on absent model unexpectedly created file: err=%v", err)
+		t.Fatalf("ClearIfGen on absent model unexpectedly created file: err=%v", err)
 	}
 	if !cache.Commit(directModel, gen, entriesA) {
 		t.Fatal("Commit failed")
 	}
-	cache.Set(otherModel, entriesB)
+	seedPinnedSkills(cache, otherModel, entriesB)
 
 	raw, err := os.ReadFile(cachePath)
 	if err != nil {
@@ -670,22 +683,25 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 		t.Fatalf("reloaded Get(other) = %#v, want %#v", got, entriesB)
 	}
 
-	// Begin on an existing persisted model immediately persists its clearing so a failed
-	// re-warm that never commits cannot resurrect the stale entry on restart.
-	abortedGen := reloaded.Begin(directModel)
-	afterAbortedBegin := NewPinnedMinimalSkillsCacheWithPath(cachePath)
-	if got := afterAbortedBegin.Get(directModel); got != nil {
-		t.Fatalf("reloaded after Begin without Commit = %#v, want nil", got)
+	// Reserve + ClearIfGen on an existing persisted model persists its clearing
+	// so a failed re-warm that never commits cannot resurrect the stale entry.
+	abortedGen := reloaded.Reserve(directModel)
+	if !reloaded.ClearIfGen(directModel, abortedGen) {
+		t.Fatal("ClearIfGen on existing model failed")
 	}
-	if got := afterAbortedBegin.Get(otherModel); !reflect.DeepEqual(got, entriesB) {
-		t.Fatalf("reloaded after Begin disturbed other = %#v, want %#v", got, entriesB)
+	afterAbortedClear := NewPinnedMinimalSkillsCacheWithPath(cachePath)
+	if got := afterAbortedClear.Get(directModel); got != nil {
+		t.Fatalf("reloaded after ClearIfGen without Commit = %#v, want nil", got)
+	}
+	if got := afterAbortedClear.Get(otherModel); !reflect.DeepEqual(got, entriesB) {
+		t.Fatalf("reloaded after ClearIfGen disturbed other = %#v, want %#v", got, entriesB)
 	}
 
-	// Commit restores directModel; Invalidate clears it on disk and fences stale Begin.
+	// Commit restores directModel; Invalidate clears it on disk and fences stale Reserve.
 	if !reloaded.Commit(directModel, abortedGen, entriesA) {
-		t.Fatal("Commit after Begin failed")
+		t.Fatal("Commit after ClearIfGen failed")
 	}
-	staleGen := reloaded.Begin(directModel)
+	staleGen := reloaded.Reserve(directModel)
 	reloaded.Invalidate(directModel)
 	if reloaded.Commit(directModel, staleGen, entriesA) {
 		t.Fatal("stale Commit after Invalidate succeeded")
@@ -706,13 +722,14 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 			afterInvalidateAll.Get(directModel), afterInvalidateAll.Get(otherModel))
 	}
 
-	// 2. Corrupt JSON, wrong version, and symlinked file are ignored gracefully.
+	// 2. Corrupt JSON, wrong version, oversized file, and symlinked file are ignored gracefully.
 	for name, content := range map[string]string{
 		"corrupt_json":  "{not valid json",
 		"wrong_version": `{"version":99,"by_model":{"m":[{"name":"a"}]}}`,
+		"oversized":     `{"version":1,"by_model":{"m":[{"name":"a","hint":"` + strings.Repeat("x", pinnedMinimalSkillsMaxFileBytes+64) + `"}]}}`,
 	} {
-		p := filepath.Join(t.TempDir(), name+".json")
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		p := filepath.Join(t.TempDir(), "state", name+".json")
+		if err := privatefs.WriteFile(p, []byte(content), false); err != nil {
 			t.Fatal(err)
 		}
 		c := NewPinnedMinimalSkillsCacheWithPath(p)
@@ -720,11 +737,15 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 			t.Fatalf("%s unexpectedly loaded entries", name)
 		}
 	}
-	symTarget := filepath.Join(t.TempDir(), "real.json")
-	if err := os.WriteFile(symTarget, raw, 0o600); err != nil {
+	symTarget := filepath.Join(t.TempDir(), "state", "real.json")
+	if err := privatefs.WriteFile(symTarget, raw, false); err != nil {
 		t.Fatal(err)
 	}
-	symPath := filepath.Join(t.TempDir(), "link.json")
+	symDir := filepath.Join(t.TempDir(), "state")
+	if err := privatefs.EnsureDir(symDir); err != nil {
+		t.Fatal(err)
+	}
+	symPath := filepath.Join(symDir, "link.json")
 	if symlinkOrSkip(t, symTarget, symPath) {
 		c := NewPinnedMinimalSkillsCacheWithPath(symPath)
 		if c.Get(directModel) != nil {
@@ -733,7 +754,7 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 	}
 
 	// 3. Concurrent mutations under -race keep disk state valid and consistent with final state.
-	racePath := filepath.Join(t.TempDir(), "race-pinned-skills.json")
+	racePath := filepath.Join(t.TempDir(), "state", "race-pinned-skills.json")
 	raceCache := NewPinnedMinimalSkillsCacheWithPath(racePath)
 	var wg sync.WaitGroup
 	for worker := range 6 {
@@ -744,10 +765,11 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 			for step := range 25 {
 				switch step % 4 {
 				case 0:
-					g := raceCache.Begin(model)
+					g := raceCache.Reserve(model)
+					raceCache.ClearIfGen(model, g)
 					raceCache.Commit(model, g, []PiSkillEntry{{Name: "s", Hint: fmt.Sprintf("c-%d-%d", id, step)}})
 				case 1:
-					raceCache.Set(model, []PiSkillEntry{{Name: "s", Hint: fmt.Sprintf("s-%d-%d", id, step)}})
+					seedPinnedSkills(raceCache, model, []PiSkillEntry{{Name: "s", Hint: fmt.Sprintf("s-%d-%d", id, step)}})
 				case 2:
 					raceCache.Invalidate(model)
 				case 3:
@@ -760,7 +782,7 @@ func TestPinnedMinimalSkillsCachePersistenceAndRecovery(t *testing.T) {
 
 	finalEntries := []PiSkillEntry{{Name: "final", Hint: "Final persisted state"}}
 	raceCache.InvalidateAll()
-	raceCache.Set(directModel, finalEntries)
+	seedPinnedSkills(raceCache, directModel, finalEntries)
 	verified := NewPinnedMinimalSkillsCacheWithPath(racePath)
 	if got := verified.Get(directModel); !reflect.DeepEqual(got, finalEntries) {
 		t.Fatalf("post-race reloaded Get = %#v, want %#v", got, finalEntries)
@@ -838,11 +860,11 @@ func TestPinnedMinimalSkillsReserveClearIfGenAndDedup(t *testing.T) {
 	t.Parallel()
 
 	const model = "localmodels-lib-qwen4/Qwen4-24K"
-	cachePath := filepath.Join(t.TempDir(), "pinned-minimal-skills.json")
+	cachePath := filepath.Join(t.TempDir(), "state", "pinned-minimal-skills.json")
 	cache := NewPinnedMinimalSkillsCacheWithPath(cachePath)
 
-	// Set and Commit deduplicate duplicate skill names and skip blank names.
-	cache.Set(model, []PiSkillEntry{
+	// Commit deduplicates duplicate skill names and skips blank names.
+	seedPinnedSkills(cache, model, []PiSkillEntry{
 		{Name: "  ", Hint: "Blank"},
 		{Name: " alpha ", Hint: "First alpha"},
 		{Name: "alpha", Hint: "Duplicate alpha"},
@@ -853,7 +875,7 @@ func TestPinnedMinimalSkillsReserveClearIfGenAndDedup(t *testing.T) {
 		{Name: "beta", Hint: "Beta"},
 	}
 	if got := cache.Get(model); !reflect.DeepEqual(got, want) {
-		t.Fatalf("deduplicated Set Get = %#v, want %#v", got, want)
+		t.Fatalf("deduplicated Commit Get = %#v, want %#v", got, want)
 	}
 
 	// Reserve preserves existing pin on memory and disk until ClearIfGen runs.
@@ -895,9 +917,9 @@ func TestPinnedMinimalSkillsReserveClearIfGenAndDedup(t *testing.T) {
 		t.Fatalf("Commit dedup = %#v, want %#v", got, wantA)
 	}
 
-	dupDiskPath := filepath.Join(t.TempDir(), "dup-disk.json")
+	dupDiskPath := filepath.Join(t.TempDir(), "state", "dup-disk.json")
 	dupJSON := `{"version":1,"by_model":{"localmodels-lib-qwen4/Qwen4-24K":[{"name":"alpha","hint":"A1"},{"name":"alpha","hint":"A2"},{"name":" ","hint":"bad"}]}}`
-	if err := os.WriteFile(dupDiskPath, []byte(dupJSON), 0o600); err != nil {
+	if err := privatefs.WriteFile(dupDiskPath, []byte(dupJSON), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := NewPinnedMinimalSkillsCacheWithPath(dupDiskPath).Get(model); !reflect.DeepEqual(got, wantA) {

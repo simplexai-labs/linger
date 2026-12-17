@@ -517,8 +517,9 @@ before a Run, the downloaded model that Run's Agent names.
   shared minimal Pi skill index, embeds `<skills>` before
   `StaticPrefixEndMarker`, and commits the pinned `(Name, Hint)` entries into a
   generation-fenced `PinnedMinimalSkillsCache` persisted atomically at
-  `state/pinned-minimal-skills.json` (invalidated on unload, reload, or
-  model-source switches). Matching live Runs and `provider.prepare` calls embed
+  `state/pinned-minimal-skills.json` (invalidated on local-model unload, reload,
+  or `StopAll`, and preserved across clean Daemon restarts while local model
+  engines keep running). Matching live Runs and `provider.prepare` calls embed
   the identical `<skills>` block before the static-prefix boundary and append
   any workspace-specific extra skills at the tail inside `<additional-skills>`,
   falling back cleanly to the post-dynamic `<skills>` block whenever any pinned

@@ -295,7 +295,6 @@ func run(args []string) (resultErr error) {
 			}
 			return nil
 		},
-		OnPrefixWarmupInvalidated: invalidatePinnedMinimalSkills,
 	})
 	defer modelSource.Close()
 	activeModelSource.Store(modelSource)
