@@ -22,6 +22,29 @@ func TestMailBodyRemovesHTMLNoiseBeforeBounding(t *testing.T) {
 	}
 }
 
+func TestMultipartBodyByteLimit(t *testing.T) {
+	for _, mime := range []string{"text/plain", "text/html"} {
+		root := gmailPart{MimeType: "multipart/mixed", Parts: []gmailPart{
+			authoredTestPart(mime, "abc"), authoredTestPart(mime, "€x"),
+		}}
+		for _, tc := range []struct {
+			limit     int
+			want      string
+			truncated bool
+		}{
+			{9, "abc\n\n€x", false},
+			{8, "abc\n\n€", true},
+			{7, "abc\n\n", true},
+			{4, "abc\n", true},
+		} {
+			body, truncated, err := preferredBody(root, tc.limit)
+			if err != nil || body != tc.want || truncated != tc.truncated {
+				t.Errorf("%s limit %d: body=%q truncated=%t err=%v", mime, tc.limit, body, truncated, err)
+			}
+		}
+	}
+}
+
 func TestMailBodyPrefersPlainTextAndSkipsAttachments(t *testing.T) {
 	textPart := func(mime, body string) gmailPart {
 		p := gmailPart{MimeType: mime}
