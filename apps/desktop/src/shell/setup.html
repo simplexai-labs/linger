@@ -25,6 +25,10 @@
         --field: #f4f4f0;
         --ok: #2f9e44;
         --error: #b5320a;
+        --status-warning-text: hsl(37 100% 39%);
+        --status-danger-text: hsl(14 89% 41%);
+        --status-info-text: hsl(207 92% 42%);
+        --status-info-surface: hsl(207 92% 42% / 0.12);
         --filled: #9b9a90;
         --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -1641,9 +1645,14 @@
       section[data-stage="settings"] .wz-stage {
         padding-top: clamp(40px, calc(100vh - 572px), 88px);
       }
-      section[data-stage="settings"]:has(#subscription-row:not([hidden]))
+      section[data-stage="settings"]:has(
+          #subscription-row:not([hidden]),
+          #local-row:not([hidden])
+            #local-blocked-state:not([hidden])
+            #local-blocked-models:not([hidden])
+        )
         .wz-stage {
-        padding-top: clamp(32px, calc(100vh - 600px), 56px);
+        padding-top: clamp(28px, calc(100vh - 604px), 48px);
       }
       section[data-stage="settings"] .wz-hd {
         margin-bottom: 16px;
@@ -1875,7 +1884,11 @@
       section[data-stage="settings"]:has(
           #location-row[data-warn="true"],
           #subscription-row:not([hidden]) .runtime-extra:not([hidden]),
-          #local-row:not([hidden]) #local-model-why-row:not([hidden])
+          #local-row:not([hidden]) #local-model-why-row:not([hidden]),
+          #local-row:not([hidden]) #local-driver-action:not([hidden]),
+          #local-row:not([hidden])
+            #local-blocked-state:not([hidden])
+            #local-blocked-models:not([hidden])
         )
         .wz-hd
         .slot {
@@ -1884,21 +1897,20 @@
       section[data-stage="settings"]:has(
           #location-row[data-warn="true"],
           #subscription-row:not([hidden]) .runtime-extra:not([hidden]),
-          #local-row:not([hidden]) #local-model-why-row:not([hidden])
+          #local-row:not([hidden]) #local-model-why-row:not([hidden]),
+          #local-row:not([hidden]) #local-driver-action:not([hidden]),
+          #local-row:not([hidden])
+            #local-blocked-state:not([hidden])
+            #local-blocked-models:not([hidden])
         )
         .wz-body {
         min-height: 330px;
       }
-      /* When step 1 shows expanded CUDA driver actions in the Local model card
-         or a background download pill under Continue, reclaim vertical
-         breathing room so every action stays inside the fixed window without
-         clipping or scrolling. */
+      /* When step 1 shows a background download pill under Continue, reclaim
+         vertical breathing room so every action stays inside the fixed window
+         without clipping or scrolling. */
       section[data-stage="choose"]:has(#model-behind:not([hidden])) .wz-stage {
         padding-top: clamp(44px, calc(100vh - 568px), 96px);
-      }
-      section[data-stage="choose"]:has(#local-driver-action:not([hidden]))
-        .wz-stage {
-        padding-top: clamp(40px, calc(100vh - 616px), 56px);
       }
       .wz-act {
         flex: none;
@@ -2014,8 +2026,8 @@
       .btn-ghost:focus-visible,
       .btn-sec:focus-visible,
       .src-row:focus-visible,
-      .src-local-item:has(> .src-row:focus-visible),
-      .src-recheck:focus-visible,
+      .m-recheck:focus-visible,
+      .m-driver-btn:focus-visible,
       .mrow:focus-visible,
       .m-chip:focus-visible,
       .loc-btn:focus-visible,
@@ -2038,8 +2050,8 @@
         display: flex;
         align-items: center;
         gap: 16px;
-        height: 102px;
-        padding: 0 22px 0 24px;
+        min-height: 102px;
+        padding: 14px 22px 14px 24px;
         border: 0;
         border-radius: var(--r-xl);
         background: #fff;
@@ -2067,6 +2079,13 @@
         flex: 1;
         min-width: 0;
       }
+      .src-title-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+        min-width: 0;
+      }
       .src-row b {
         display: block;
         font-size: 15px;
@@ -2074,6 +2093,36 @@
         font-weight: 600;
         color: var(--ink);
         letter-spacing: -0.006em;
+      }
+      /* Mirrors FormFeedback (apps/web/src/components/ui/form-feedback.tsx):
+         borderless, fill-less 14px icon + 13px status-colored label; normal states carry no color. */
+      .src-status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 20px;
+        white-space: nowrap;
+        flex: none;
+        color: var(--muted);
+      }
+      .src-status-badge[hidden] {
+        display: none;
+      }
+      .src-status-badge[data-tone="warning"] {
+        color: var(--status-warning-text);
+      }
+      .src-status-badge[data-tone="danger"] {
+        color: var(--status-danger-text);
+      }
+      .src-status-badge svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        display: block;
+        stroke-width: 1.7;
       }
       .src-row small {
         display: block;
@@ -2087,140 +2136,6 @@
       }
       .src-row:disabled:not([aria-checked="true"]) .radio {
         opacity: 0.55;
-      }
-      .src-local-item {
-        position: relative;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-        min-height: 102px;
-        border-radius: var(--r-xl);
-        background: #fff;
-        box-shadow: var(--sh-card);
-        transition: box-shadow 0.3s var(--ease);
-      }
-      .src-local-item:has(> .src-row:hover:not(:disabled)) {
-        box-shadow:
-          0 0 0 1px rgba(26, 25, 26, 0.07),
-          0 1px 2px rgba(0, 0, 0, 0.05),
-          0 12px 28px -12px rgba(26, 26, 22, 0.16);
-      }
-      .src-local-item > .src-row {
-        grid-column: 1 / -1;
-        width: 100%;
-        min-height: 102px;
-        height: auto;
-        padding-block: 10px;
-        background: transparent;
-        box-shadow: none;
-      }
-      .src-local-item > .src-row:hover:not(:disabled) {
-        box-shadow: none;
-      }
-      .src-local-item > .src-row:focus-visible {
-        outline: none;
-      }
-      .src-local-item[data-actions="recheck"] > .src-row {
-        grid-column: 1;
-        padding-right: 10px;
-      }
-      .src-local-item[data-actions="recheck"] > .src-row > .radio,
-      .src-local-item[data-actions="driver"] > .src-row > .radio {
-        display: none;
-      }
-      .src-local-item[data-actions="recheck"] > .plan-actions {
-        grid-column: 2;
-        display: flex;
-        align-items: center;
-        padding-right: 18px;
-      }
-      .src-local-item[data-actions="driver"] > .src-row {
-        min-height: 0;
-        align-items: flex-start;
-        padding: 16px 22px 0 24px;
-      }
-      .src-driver-status {
-        grid-column: 1 / -1;
-        margin: 6px 22px 0 84px;
-        font-size: 12px;
-        line-height: 16.5px;
-        color: var(--muted);
-        text-wrap: pretty;
-      }
-      .src-local-item .plan-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px 10px;
-      }
-      .src-local-item[data-actions="driver"] > .plan-actions {
-        grid-column: 1 / -1;
-        padding: 10px 22px 16px 84px;
-      }
-      .src-local-item .plan-actions .btn-sec {
-        height: 30px;
-        padding: 0 12px;
-        border-radius: var(--r-md);
-        font-size: 12px;
-        font-weight: 500;
-      }
-      .src-recheck {
-        width: 28px;
-        height: 28px;
-        padding: 0;
-        border: 0;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex: none;
-        color: var(--muted);
-        background: transparent;
-        box-shadow: none;
-        cursor: pointer;
-        transition:
-          transform 150ms ease,
-          background-color 150ms ease,
-          color 150ms ease;
-      }
-      .src-recheck svg {
-        width: 14px;
-        height: 14px;
-        flex: none;
-        display: block;
-      }
-      .src-recheck[data-busy="true"] svg {
-        animation: spin 0.9s linear infinite;
-      }
-      .src-recheck:hover:not(:disabled) {
-        background: var(--accent-hover);
-        color: var(--ink);
-      }
-      .src-recheck:active:not(:disabled) {
-        transform: scale(var(--press-scale));
-      }
-      .src-title-row {
-        display: block;
-      }
-      .src-local-item[data-has-why="true"] .source-about {
-        display: none;
-      }
-      .src-why {
-        display: block;
-        margin-top: 4px;
-        font-size: 12px;
-        line-height: 16.5px;
-        color: var(--muted);
-        text-wrap: pretty;
-        overflow-wrap: anywhere;
-      }
-      @media (max-width: 440px) {
-        .src-driver-status {
-          margin-left: 24px;
-        }
-        .src-local-item[data-actions="driver"] > .plan-actions {
-          padding-left: 24px;
-        }
       }
       .radio {
         width: 20px;
@@ -2267,9 +2182,8 @@
       }
 
       /* While this computer is still checked: a soft light passes over the
-         local model's line and its card's outline. No spinner. */
-      .src-row[data-pending="true"] small,
-      .mcard[data-pending="true"] .m-sub {
+         local model's subtitle on Step 1. */
+      .src-row[data-pending="true"] small {
         background: linear-gradient(
             90deg,
             var(--muted) 40%,
@@ -2281,33 +2195,6 @@
         background-clip: text;
         color: transparent;
         animation: shimmer 2.4s ease-in-out infinite;
-      }
-      .mcard[data-pending="true"] .m-name,
-      .mcard[data-pending="true"] .m-specs b,
-      .mcard[data-pending="true"] .membar {
-        background: linear-gradient(
-            90deg,
-            #f1f1ec 40%,
-            #f9f9f6 50%,
-            #f1f1ec 60%
-          )
-          0 0 / 250% 100%;
-        animation: shimmer 2.4s ease-in-out infinite;
-      }
-      .mcard[data-pending="true"] .m-name {
-        width: 200px;
-        height: 18px;
-        margin: 3px 0;
-        border-radius: 6px;
-      }
-      .mcard[data-pending="true"] .m-specs b {
-        width: 64px;
-        height: 14px;
-        margin: 3px 0 4px;
-        border-radius: var(--r-sm);
-      }
-      .mcard[data-pending="true"] .memkey {
-        visibility: hidden;
       }
       @keyframes shimmer {
         from {
@@ -2340,9 +2227,6 @@
       }
       .m-id {
         min-width: 0;
-      }
-      .m-top .m-chip {
-        align-self: flex-start;
       }
       /* The model's mark, as on the app's Local models page: its maker's
          logo small on a neutral tile, or a full-bleed logo filling a white
@@ -2379,21 +2263,6 @@
         width: 20px;
         height: 20px;
       }
-      .mcard[data-pending="true"] .m-ico > img {
-        visibility: hidden;
-      }
-      .mcard[data-pending="true"] .m-ico {
-        color: transparent;
-        background: linear-gradient(
-            90deg,
-            #f1f1ec 40%,
-            #f9f9f6 50%,
-            #f1f1ec 60%
-          )
-          0 0 / 250% 100%;
-        box-shadow: none;
-        animation: shimmer 2.4s ease-in-out infinite;
-      }
       .m-name {
         font-size: 17px;
         font-weight: 600;
@@ -2406,46 +2275,42 @@
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
       }
-      .m-sub {
-        font-size: 12.5px;
-        color: var(--muted);
-        margin-top: 2px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
+      /* Borderless Settings dropdown trigger (mirrors button.select-pill[role="combobox"]
+         in apps/web/src/app/globals.css and Select variant="pill" in select.tsx). */
       .m-chip {
         margin-left: auto;
-        height: 30px;
-        padding: 0 10px 0 12px;
-        border: 1px solid var(--line);
-        border-radius: var(--r-md);
+        margin-right: -8px;
+        height: 28px;
+        padding: 0 8px 0 10px;
+        border: 0;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 4px;
         flex: none;
         font: inherit;
         font-size: 12px;
         font-weight: 500;
+        line-height: 18px;
         color: var(--ink);
         background: transparent;
         cursor: pointer;
         transition:
           transform 150ms ease,
-          border-color 150ms ease,
-          background-color 150ms ease;
+          background-color 150ms ease,
+          color 150ms ease;
       }
-      .m-chip:hover:not(:disabled) {
-        border-color: rgba(26, 26, 22, 0.15);
-        background: var(--field);
+      .m-chip:hover:not(:disabled),
+      .m-chip[aria-expanded="true"] {
+        background: var(--accent-hover);
       }
       .m-chip:active:not(:disabled) {
         transform: scale(var(--press-scale));
       }
       body[data-look="wizard"] .m-chip svg {
-        width: 12px;
-        height: 12px;
-        opacity: 0.6;
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
       }
       .m-badges {
         display: flex;
@@ -2469,19 +2334,17 @@
         box-shadow: inset 0 0 0 1px var(--line);
         white-space: nowrap;
       }
+      /* Mirrors Recommended pill in apps/web/src/features/local-models/local-model-row.tsx
+         using Town --town-info surface and text tokens. */
       .m-badge[data-kind="best"] {
-        color: #1d5f86;
-        background: linear-gradient(
-          90deg,
-          rgba(67, 198, 232, 0.14),
-          rgba(242, 154, 182, 0.14)
-        );
-        box-shadow: inset 0 0 0 1px rgba(92, 170, 232, 0.25);
+        color: var(--status-info-text);
+        background: var(--status-info-surface);
+        box-shadow: none;
       }
       .m-badge[data-kind="engine"] {
-        color: #1d5f86;
-        background: rgba(67, 198, 232, 0.12);
-        box-shadow: inset 0 0 0 1px rgba(29, 95, 134, 0.22);
+        color: var(--status-info-text);
+        background: var(--status-info-surface);
+        box-shadow: none;
       }
       .m-savings {
         font-size: 12px;
@@ -2492,23 +2355,419 @@
       .m-savings[hidden] {
         display: none;
       }
+      /* Town twelve-bar spinner (mirrors apps/web/src/components/ui/spinner.tsx). */
+      .town-spinner {
+        position: relative;
+        display: inline-block;
+        flex: none;
+        width: 18px;
+        height: 18px;
+        color: var(--muted);
+      }
+      .town-spinner > span {
+        position: absolute;
+        top: 5%;
+        left: 45%;
+        width: 10%;
+        height: 25%;
+        border-radius: 2px;
+        background: currentColor;
+        transform-origin: 50% 180%;
+        animation: town-spinner-bar 1.2s linear infinite;
+      }
+      @keyframes town-spinner-bar {
+        0% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 0.15;
+        }
+      }
+
+      /* Step 2 checking state inside .mcard (mirrors SettingsEmptyState + Spinner). */
+      .mcard[data-mode="checking"] {
+        min-height: 212px;
+        justify-content: center;
+      }
+      .m-checking {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 20px 12px;
+        text-align: center;
+      }
+      .m-checking[hidden] {
+        display: none;
+      }
+      .m-checking-ico {
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: var(--r-lg);
+        background: var(--field);
+        box-shadow: inset 0 0 0 1px rgba(26, 25, 26, 0.07);
+      }
+      .m-checking-title {
+        margin: 2px 0 0;
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 21px;
+        color: var(--ink);
+        letter-spacing: -0.008em;
+      }
+      .m-checking-desc {
+        margin: 0;
+        max-width: 340px;
+        font-size: 13px;
+        line-height: 19px;
+        color: var(--muted);
+        text-wrap: balance;
+      }
+
+      /* Step 2 blocked / unavailable state inside .mcard (mirrors borderless
+         FormFeedback in apps/web/src/components/ui/form-feedback.tsx:
+         no tinted box inside the white card, flush left axis across alert,
+         divider, ghost Check again button, and model catalog). */
+      .m-blocked {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .m-blocked[hidden] {
+        display: none;
+      }
+      .m-alert {
+        display: flex;
+        flex-direction: column;
+        padding: 0;
+        background: transparent;
+        text-align: left;
+      }
+      .m-alert-heading {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      .m-alert-icon {
+        flex: none;
+        color: var(--muted);
+        display: inline-flex;
+      }
+      .m-alert[data-tone="warning"] .m-alert-icon {
+        color: var(--status-warning-text);
+      }
+      .m-alert[data-tone="danger"] .m-alert-icon {
+        color: var(--status-danger-text);
+      }
+      .m-alert-icon svg {
+        width: 16px;
+        height: 16px;
+        display: block;
+        stroke-width: 1.7;
+      }
+      .m-alert-title {
+        margin: 0;
+        min-width: 0;
+        font-size: 13.5px;
+        font-weight: 580;
+        line-height: 20px;
+        color: var(--ink);
+      }
+      .m-alert[data-tone="warning"] .m-alert-title {
+        color: var(--status-warning-text);
+      }
+      .m-alert[data-tone="danger"] .m-alert-title {
+        color: var(--status-danger-text);
+      }
+      .m-alert-text {
+        margin: 4px 0 0;
+        font-size: 13px;
+        line-height: 19px;
+        color: var(--body);
+        text-wrap: pretty;
+        overflow-wrap: anywhere;
+      }
+      .m-driver-status {
+        margin: 6px 0 0;
+        font-size: 12px;
+        line-height: 17px;
+        color: var(--muted);
+        text-wrap: pretty;
+      }
+      .m-driver-status[hidden] {
+        display: none;
+      }
+      .m-blocked-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        min-width: 0;
+      }
+      .m-blocked[data-has-models="true"] .m-blocked-bar,
+      .m-blocked[data-has-models="true"]
+        .m-blocked-bar[hidden]
+        + .m-blocked-models {
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+      }
+      .m-blocked-bar[hidden] {
+        display: none;
+      }
+      .m-alert-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 8px 10px;
+        min-width: 0;
+      }
+      .m-alert-actions[hidden] {
+        display: none;
+      }
+      .m-driver-btn,
+      .m-recheck {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        flex: none;
+        white-space: nowrap;
+        font: inherit;
+        font-size: 12px;
+        line-height: 16px;
+        font-weight: 500;
+        cursor: pointer;
+        transition:
+          transform 150ms ease,
+          background-color 150ms ease,
+          color 150ms ease,
+          opacity 150ms ease;
+      }
+      .m-recheck {
+        height: 22px;
+        padding: 0 6px;
+        margin-left: -6px;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        box-shadow: none;
+      }
+      .m-driver-btn:not([hidden]) ~ .m-recheck {
+        margin-left: 0;
+      }
+      .m-recheck:hover:not(:disabled) {
+        background: var(--accent-hover);
+        color: var(--ink);
+      }
+      .m-driver-btn[data-primary="true"] {
+        border: 0;
+        background: var(--ink);
+        color: #fff;
+        box-shadow: var(--shadow-button);
+      }
+      .m-driver-btn[data-primary="true"]:hover:not(:disabled) {
+        background: rgba(26, 26, 22, 0.9);
+      }
+      .m-driver-btn:not([data-primary="true"]) {
+        border: 0;
+        background: var(--accent-hover);
+        color: #404039;
+        box-shadow: none;
+      }
+      .m-driver-btn:not([data-primary="true"]):hover:not(:disabled) {
+        background: rgba(26, 26, 22, 0.09);
+        color: var(--ink);
+      }
+      .m-driver-btn:active:not(:disabled),
+      .m-recheck:active:not(:disabled) {
+        transform: scale(var(--press-scale));
+      }
+      .m-driver-btn:disabled,
+      .m-recheck:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .m-recheck svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        display: block;
+        stroke-width: 1.7;
+      }
+      .m-recheck[data-busy="true"] svg {
+        animation: spin 0.9s linear infinite;
+      }
+      .m-alert-actions .link {
+        font-size: 12px;
+        font-weight: 500;
+      }
+      /* Blocked-state inline model catalog (flush rows directly inside .mcard
+         with full-width hairlines, scrollable inside fixed wizard window). */
+      .m-blocked-models {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .m-blocked-bar:not([hidden]) + .m-blocked-models {
+        margin-top: -4px;
+      }
+      .m-blocked-models[hidden] {
+        display: none;
+      }
+      .m-list-meta {
+        margin-left: auto;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--faint);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .m-list-meta[hidden] {
+        display: none;
+      }
+      .m-blocked-list {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        max-height: 224px;
+        overflow-x: hidden;
+        overflow-y: auto;
+      }
+      @media (max-height: 650px) {
+        .m-blocked-list {
+          max-height: 184px;
+        }
+      }
+      .m-blocked-row {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 9px 0;
+        border: 0;
+        background: transparent;
+        text-align: left;
+        font: inherit;
+        color: inherit;
+      }
+      .m-blocked-row:first-child {
+        padding-top: 4px;
+      }
+      .m-blocked-row:last-child {
+        padding-bottom: 2px;
+      }
+      .m-blocked-row + .m-blocked-row::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 1px;
+        background: var(--line);
+      }
+      .m-blocked-row[data-too-large="true"] {
+        opacity: 0.62;
+      }
+      .m-blocked-row .m-ico {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--r-sm);
+      }
+      .m-blocked-row .m-ico > img {
+        width: 15px;
+        height: 15px;
+      }
+      .m-blocked-row .m-ico[data-full-bleed="true"] > img {
+        width: 100%;
+        height: 100%;
+      }
+      .m-blocked-row-main {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      .m-blocked-row-name {
+        font-size: 13px;
+        font-weight: 560;
+        line-height: 18px;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .m-blocked-row-status {
+        flex: none;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 16px;
+        color: var(--muted);
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .m-blocked-row[data-too-large="true"] .m-blocked-row-status {
+        color: var(--faint);
+      }
+      .m-specs.m-blocked-facts {
+        border-bottom: 0;
+      }
+      .m-specs.m-blocked-facts > div {
+        padding-bottom: 2px;
+        text-align: left;
+      }
+      .m-blocked-facts[hidden] {
+        display: none;
+      }
+
+      /* FormFeedback style inline model-check notice (mirrors apps/web FormFeedback). */
       .m-why {
         display: flex;
         align-items: flex-start;
-        gap: 8px;
-        font-size: 12.5px;
-        line-height: 17px;
-        color: var(--body);
+        gap: 6px;
+        font-size: 13px;
+        line-height: 20px;
+        color: var(--muted);
         overflow-wrap: anywhere;
       }
+      .m-why[hidden] {
+        display: none;
+      }
       .m-why[data-tone="err"] {
-        color: var(--error);
+        color: var(--status-danger-text);
+      }
+      .m-why-icon {
+        flex: none;
+        margin-top: 3px;
+        display: inline-flex;
+      }
+      .m-why-icon svg {
+        width: 14px;
+        height: 14px;
+        display: block;
+        stroke-width: 1.7;
       }
       .m-specs {
         display: grid;
         grid-template-columns: repeat(2, 1fr);
         border-top: 1px solid var(--line);
         border-bottom: 1px solid var(--line);
+      }
+      .m-specs[data-cols="1"] {
+        grid-template-columns: 1fr;
       }
       .m-specs[data-cols="3"] {
         grid-template-columns: repeat(3, 1fr);
@@ -3957,76 +4216,35 @@
               data-t-aria-label="modelSource"
             >
               <span class="glider" id="glider" aria-hidden="true"></span>
-              <div class="src-item src-local-item" id="local-card-item" data-in>
-                <button
-                  type="button"
-                  class="source-card src-row"
-                  role="radio"
-                  data-value="local"
-                >
-                  <span class="mark" aria-hidden="true"></span
-                  ><span class="tx"
-                    ><span class="src-title-row"
-                      ><b data-t="localModel"></b
-                      ><small
-                        class="source-about"
-                        id="source-local-about"
-                      ></small></span
-                    ><span class="src-why" id="plan-why" hidden></span></span
-                  ><span class="radio" aria-hidden="true"></span>
-                </button>
-                <p
-                  class="src-driver-status"
-                  id="local-driver-status"
-                  hidden
-                ></p>
-                <div class="plan-actions" id="local-plan-actions" hidden>
-                  <button
-                    class="btn-sec"
-                    id="local-driver-install"
-                    type="button"
-                    hidden
-                    data-t="installDriverUpdate"
-                  ></button>
-                  <button
-                    class="btn-sec"
-                    id="local-driver-action"
-                    type="button"
-                    hidden
-                  ></button>
-                  <button
-                    class="link quiet"
-                    id="local-driver-guide"
-                    type="button"
-                    hidden
-                    data-t="driverUpdateGuide"
-                  ></button>
-                  <button
-                    class="src-recheck"
-                    id="local-recheck"
-                    type="button"
-                    data-t-aria-label="checkAgain"
-                    data-t-title="checkAgain"
-                    hidden
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 16 16"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M13.2 6.4A5.3 5.3 0 0 0 3.4 4.6M2.8 9.6a5.3 5.3 0 0 0 9.8 1.8M3.2 2.2v2.6h2.6M12.8 13.8v-2.6h-2.6"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
-              </div>
+              <button
+                type="button"
+                class="source-card src-row"
+                id="local-card-item"
+                role="radio"
+                data-value="local"
+                data-in
+              >
+                <span class="mark" aria-hidden="true"></span
+                ><span class="tx"
+                  ><span class="src-title-row"
+                    ><b data-t="localModel"></b
+                    ><span
+                      class="src-status-badge"
+                      id="local-status-badge"
+                      role="status"
+                      hidden
+                      ><span
+                        class="src-status-icon"
+                        id="local-status-badge-icon"
+                        aria-hidden="true"
+                      ></span
+                      ><span id="local-status-badge-text"></span></span></span
+                  ><small
+                    class="source-about"
+                    id="source-local-about"
+                  ></small></span
+                ><span class="radio" aria-hidden="true"></span>
+              </button>
               <button
                 type="button"
                 class="source-card src-row"
@@ -4066,7 +4284,162 @@
               <!-- The local model: what it is, how good and fast it is
                    here, and the memory it takes. -->
               <div class="mcard" id="local-row" data-in hidden>
-                <div class="m-top">
+                <div
+                  class="m-checking"
+                  id="local-checking-state"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                >
+                  <span class="m-checking-ico" aria-hidden="true">
+                    <span class="town-spinner" id="local-checking-spinner"
+                      ><span
+                        style="transform: rotate(0deg); animation-delay: -1.2s"
+                      ></span
+                      ><span
+                        style="transform: rotate(30deg); animation-delay: -1.1s"
+                      ></span
+                      ><span
+                        style="transform: rotate(60deg); animation-delay: -1s"
+                      ></span
+                      ><span
+                        style="transform: rotate(90deg); animation-delay: -0.9s"
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(120deg);
+                          animation-delay: -0.8s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(150deg);
+                          animation-delay: -0.7s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(180deg);
+                          animation-delay: -0.6s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(210deg);
+                          animation-delay: -0.5s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(240deg);
+                          animation-delay: -0.4s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(270deg);
+                          animation-delay: -0.3s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(300deg);
+                          animation-delay: -0.2s;
+                        "
+                      ></span
+                      ><span
+                        style="
+                          transform: rotate(330deg);
+                          animation-delay: -0.1s;
+                        "
+                      ></span
+                    ></span>
+                  </span>
+                  <p class="m-checking-title" id="local-checking-title"></p>
+                  <p class="m-checking-desc" id="local-checking-desc"></p>
+                </div>
+                <div class="m-blocked" id="local-blocked-state" hidden>
+                  <div class="m-alert" id="local-blocked-alert" role="status">
+                    <div class="m-alert-heading">
+                      <span
+                        class="m-alert-icon"
+                        id="local-blocked-icon"
+                        aria-hidden="true"
+                      ></span>
+                      <p class="m-alert-title" id="local-blocked-title"></p>
+                    </div>
+                    <p class="m-alert-text" id="local-blocked-why"></p>
+                    <p
+                      class="m-driver-status"
+                      id="local-driver-status"
+                      hidden
+                    ></p>
+                  </div>
+                  <div class="m-blocked-bar" id="local-blocked-bar" hidden>
+                    <div class="m-alert-actions" id="local-plan-actions" hidden>
+                      <button
+                        class="m-driver-btn"
+                        id="local-driver-install"
+                        type="button"
+                        data-primary="true"
+                        hidden
+                        data-t="installDriverUpdate"
+                      ></button>
+                      <button
+                        class="m-driver-btn"
+                        id="local-driver-action"
+                        type="button"
+                        hidden
+                      ></button>
+                      <button
+                        class="m-recheck"
+                        id="local-recheck"
+                        type="button"
+                        hidden
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M20.0092 2V5.13219C20.0092 5.42605 19.6418 5.55908 19.4537 5.33333C17.6226 3.2875 14.9617 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12"
+                          />
+                        </svg>
+                        <span data-t="checkAgain"></span>
+                      </button>
+                      <button
+                        class="link quiet"
+                        id="local-driver-guide"
+                        type="button"
+                        hidden
+                        data-t="driverUpdateGuide"
+                      ></button>
+                    </div>
+                    <span
+                      class="m-list-meta"
+                      id="local-blocked-models-meta"
+                      hidden
+                    ></span>
+                  </div>
+                  <div
+                    class="m-blocked-models"
+                    id="local-blocked-models"
+                    hidden
+                  >
+                    <div
+                      class="m-blocked-list"
+                      id="local-blocked-model-list"
+                    ></div>
+                  </div>
+                  <div
+                    class="m-specs m-blocked-facts"
+                    id="local-blocked-facts"
+                    hidden
+                  ></div>
+                </div>
+                <div class="m-top" id="local-model-top">
                   <span
                     class="m-ico"
                     id="local-model-icon"
@@ -4074,7 +4447,6 @@
                   ></span>
                   <div class="m-id">
                     <div class="m-name" id="local-model-name"></div>
-                    <div class="m-sub" id="local-model-sub"></div>
                   </div>
                   <button
                     class="m-chip"
@@ -4101,6 +4473,11 @@
                   aria-live="polite"
                   hidden
                 >
+                  <span
+                    class="m-why-icon"
+                    id="local-model-why-icon"
+                    aria-hidden="true"
+                  ></span>
                   <span id="local-model-why"></span>
                 </div>
                 <div class="m-specs" id="local-facts">
@@ -7874,6 +8251,323 @@
         Boolean(
           models.reasons?.some((reason) => CUDA_DRIVER_CODES.has(reason.code)),
         );
+      // Hugeicons SVG paths matching apps/web/src/components/ui/form-feedback.tsx
+      // and apps/web/src/features/local-models/local-models-page.tsx.
+      const ALERT_ICONS = {
+        warning:
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.9248 21H10.0752C5.44476 21 3.12955 21 2.27636 19.4939C1.42317 17.9879 2.60736 15.9914 4.97574 11.9985L6.90057 8.75333C9.17559 4.91778 10.3131 3 12 3C13.6869 3 14.8244 4.91777 17.0994 8.75332L19.0243 11.9985C21.3926 15.9914 22.5768 17.9879 21.7236 19.4939C20.8704 21 18.5552 21 13.9248 21Z"/><path d="M12 9V13"/><path d="M12.125 16.75H12M12.25 16.75C12.25 16.8881 12.1381 17 12 17C11.8619 17 11.75 16.8881 11.75 16.75C11.75 16.6119 11.8619 16.5 12 16.5C12.1381 16.5 12.25 16.6119 12.25 16.75Z"/></svg>',
+        danger:
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8V12"/><path d="M12.125 15.75H12M12.25 15.75C12.25 15.8881 12.1381 16 12 16C11.8619 16 11.75 15.8881 11.75 15.75C11.75 15.6119 11.8619 15.5 12 15.5C12.1381 15.5 12.25 15.6119 12.25 15.75Z"/></svg>',
+        neutral:
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16V12"/><path d="M12.125 8.25H12M12.25 8.25C12.25 8.11193 12.1381 8 12 8C11.8619 8 11.75 8.11193 11.75 8.25C11.75 8.38807 11.8619 8.5 12 8.5C12.1381 8.5 12.25 8.38807 12.25 8.25Z"/></svg>',
+      };
+      const localBlockerMeta = (models) => {
+        if (models.state === "unavailable") {
+          return {
+            badgeTone: "danger",
+            alertTone: "danger",
+            badge: t("localStatusCheckFailed"),
+            title: t("localStatusCheckFailed"),
+            detail: t("cannotCheck"),
+            canRecheck: true,
+            isDriver: false,
+            catalogMode: "host",
+          };
+        }
+        const held = !!models.blockedNow;
+        const reasons = models.reasons ?? [];
+        const codes = new Set(reasons.map((r) => r.code));
+        const isDriver = cudaDriverHeld(models);
+        const isUnsupportedHost =
+          codes.has("gpu-unsupported") || codes.has("unsupported-platform");
+        const isFactsFailed = codes.has("facts-unavailable");
+        const isMemory =
+          codes.has("free-memory-required") ||
+          codes.has("gpu-memory-required") ||
+          (held && Boolean(models.freeMemory));
+        const isMemoryHold =
+          isMemory ||
+          (codes.has("plan-unavailable") &&
+            !isDriver &&
+            !isUnsupportedHost &&
+            !reasons.some((r) => RECHECKABLE_REASONS.has(r.code)));
+        const canRecheck =
+          held ||
+          isFactsFailed ||
+          reasons.some((r) => RECHECKABLE_REASONS.has(r.code));
+        const detail = reasonsText(models, held);
+        if (isDriver) {
+          return {
+            badgeTone: "warning",
+            alertTone: "warning",
+            badge: t("localStatusDriverUpdate"),
+            title: t("localStatusDriverUpdate"),
+            detail,
+            canRecheck: true,
+            isDriver: true,
+            catalogMode: "host",
+          };
+        }
+        if (isMemory) {
+          return {
+            badgeTone: "warning",
+            alertTone: "warning",
+            badge: t("localStatusLowMemory"),
+            title: t("localStatusLowMemory"),
+            detail,
+            canRecheck: true,
+            isDriver: false,
+            catalogMode: "memory-hold",
+          };
+        }
+        if (isFactsFailed) {
+          return {
+            badgeTone: "danger",
+            alertTone: "danger",
+            badge: t("localStatusCheckFailed"),
+            title: t("localStatusCheckFailed"),
+            detail,
+            canRecheck: true,
+            isDriver: false,
+            catalogMode: "host",
+          };
+        }
+        if (isUnsupportedHost) {
+          return {
+            badgeTone: "warning",
+            alertTone: "neutral",
+            badge: t("localNotAvailable"),
+            title: t("localNotAvailable"),
+            detail,
+            canRecheck,
+            isDriver: false,
+            catalogMode: "host",
+          };
+        }
+        if (held || canRecheck) {
+          return {
+            badgeTone: "warning",
+            alertTone: "warning",
+            badge: t("onHold"),
+            title: t("onHold"),
+            detail,
+            canRecheck: true,
+            isDriver: false,
+            catalogMode: isMemoryHold ? "memory-hold" : "host",
+          };
+        }
+        return {
+          badgeTone: "warning",
+          alertTone: "warning",
+          badge: t("localNotAvailable"),
+          title: t("localNotAvailable"),
+          detail,
+          canRecheck: false,
+          isDriver: false,
+          catalogMode: "capacity",
+        };
+      };
+      // Deduplicates sibling quantizations/engines into one representative row
+      // per logical model family (mirroring Settings › Models buildModelGroups),
+      // ordered fitting -> hardware-capable -> too-large.
+      const blockedModelGroups = (models) => {
+        const list = models.models ?? [];
+        if (!list.length) return [];
+        const groups = new Map();
+        const score = (option) => {
+          const fitRank = option.fits ? 0 : !option.tooLarge ? 1 : 2;
+          const prefRank =
+            option.recommended || option.bestForHost || option.bestForTier
+              ? 0
+              : 1;
+          const mem =
+            option.needsMemoryBytes ??
+            option.memoryBytes ??
+            Number.POSITIVE_INFINITY;
+          return [fitRank, prefRank, mem];
+        };
+        const better = (a, b) => {
+          const sa = score(a);
+          const sb = score(b);
+          for (let i = 0; i < sa.length; i++) {
+            if (sa[i] !== sb[i]) return sa[i] < sb[i];
+          }
+          return false;
+        };
+        for (const option of list) {
+          const key =
+            option.groupId ||
+            (option.displayName
+              ? `name:${option.displayName.toLowerCase()}`
+              : `lib:${option.library}`);
+          const prev = groups.get(key);
+          if (!prev || better(option, prev)) groups.set(key, option);
+        }
+        return [...groups.values()].sort((a, b) => {
+          const sa = score(a);
+          const sb = score(b);
+          for (let i = 0; i < sa.length; i++) {
+            if (sa[i] !== sb[i]) return sa[i] - sb[i];
+          }
+          return (a.displayName || a.name).localeCompare(
+            b.displayName || b.name,
+          );
+        });
+      };
+      let blockedModelsKey = "";
+      const renderBlockedModels = (models, blockedMeta) => {
+        const box = $("local-blocked-models");
+        const items = blockedModelGroups(models);
+        box.hidden = items.length === 0;
+        if (items.length === 0) {
+          $("local-blocked-model-list").innerHTML = "";
+          $("local-blocked-models-meta").hidden = true;
+          blockedModelsKey = "";
+          return false;
+        }
+        const total = models.totalMemoryBytes ?? models.memoryBytes;
+        const reasons = models.reasons ?? [];
+        const { catalogMode } = blockedMeta;
+        const isMemoryBlocker =
+          catalogMode === "memory-hold" || catalogMode === "capacity";
+        const isUnsupportedHost = reasons.some(
+          (r) =>
+            r.code === "gpu-unsupported" || r.code === "unsupported-platform",
+        );
+        const gpuMemReason = reasons.find(
+          (r) => r.code === "gpu-memory-required",
+        );
+        const hasFreeRamReason = reasons.some(
+          (r) => r.code === "free-memory-required",
+        );
+        const isVramOnlyBlocker = Boolean(gpuMemReason) && !hasFreeRamReason;
+        const freeVram =
+          gpuMemReason?.freeBytes ??
+          models.freeMemory?.vramFreeBytes ??
+          models.gpuFreeMemoryBytes;
+        const gpuTotal = models.gpuTotalMemoryBytes;
+        const freeRam =
+          models.freeMemory?.ramAvailableBytes ??
+          reasons.find((r) => r.code === "free-memory-required")?.freeBytes ??
+          models.availableMemoryBytes;
+        const hardwareSummary = [
+          total ? gigabytes(total) : "",
+          models.gpu || "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const vramSummary =
+          freeVram != null && gpuTotal
+            ? t("localVramAvailableOf", {
+                free: size(freeVram),
+                total: gigabytes(gpuTotal),
+              })
+            : freeVram != null
+              ? t("localVramAvailable", { free: size(freeVram) })
+              : [gpuTotal ? gigabytes(gpuTotal) : "", models.gpu || ""]
+                  .filter(Boolean)
+                  .join(" · ");
+        const metaText = isUnsupportedHost
+          ? hardwareSummary
+          : isVramOnlyBlocker
+            ? vramSummary || hardwareSummary
+            : freeRam != null && total
+              ? t("localMemoryAvailableOf", {
+                  free: size(freeRam),
+                  total: gigabytes(total),
+                })
+              : hardwareSummary;
+        setText($("local-blocked-models-meta"), metaText);
+        $("local-blocked-models-meta").title = metaText;
+        $("local-blocked-models-meta").hidden = !metaText;
+
+        const listEl = $("local-blocked-model-list");
+        const key = JSON.stringify([
+          items.map((o) => [
+            o.library,
+            o.tooLarge,
+            o.memoryBytes,
+            o.needsMemoryBytes,
+          ]),
+          total,
+          catalogMode,
+          document.documentElement.lang,
+        ]);
+        if (key !== blockedModelsKey) {
+          blockedModelsKey = key;
+          listEl.setAttribute("role", "list");
+          listEl.setAttribute("aria-label", t("pickerTitleComputer"));
+          listEl.innerHTML = items
+            .map((option) => {
+              const brand = modelBrand(option);
+              const title =
+                option.displayName || displayModelName(option, true);
+              const needBytes = option.needsMemoryBytes ?? option.memoryBytes;
+              const dimTooLarge = isMemoryBlocker && Boolean(option.tooLarge);
+              const statusText = !isMemoryBlocker
+                ? needBytes
+                  ? size(needBytes)
+                  : ""
+                : option.tooLarge
+                  ? needsText(option, total)
+                  : catalogMode === "memory-hold"
+                    ? needBytes
+                      ? t("localNeedsFreeMemorySize", { size: size(needBytes) })
+                      : t("needsFreeMemory")
+                    : needBytes
+                      ? size(needBytes)
+                      : "";
+              const inner = `<span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span class="m-blocked-row-main"><span class="m-blocked-row-name" title="${esc(title)}">${esc(title)}</span></span>${
+                statusText
+                  ? `<span class="m-blocked-row-status">${esc(statusText)}</span>`
+                  : ""
+              }`;
+              return `<div class="m-blocked-row" role="listitem" data-library="${esc(option.library)}" data-too-large="${String(dimTooLarge)}">${inner}</div>`;
+            })
+            .join("");
+        }
+        return true;
+      };
+
+      const blockedFactsList = (models) => {
+        if (models.state !== "checked") return [];
+        const reasons = models.reasons ?? [];
+        const memReason = reasons.find(
+          (r) =>
+            (r.code === "free-memory-required" ||
+              r.code === "gpu-memory-required" ||
+              r.code === "plan-unavailable") &&
+            (r.freeBytes != null || r.requiredBytes != null),
+        );
+        const freeBytes =
+          memReason?.freeBytes ??
+          models.freeMemory?.ramAvailableBytes ??
+          models.freeMemory?.vramFreeBytes;
+        const requiredBytes =
+          memReason?.requiredBytes ??
+          models.freeMemory?.ramRequiredBytes ??
+          models.freeMemory?.vramRequiredBytes;
+        const total = models.totalMemoryBytes ?? models.memoryBytes;
+        if (freeBytes != null && requiredBytes != null) {
+          const isGpu = memReason?.code === "gpu-memory-required";
+          const availValue =
+            !isGpu && total
+              ? `${size(freeBytes)} / ${gigabytes(total)}`
+              : size(freeBytes);
+          return [
+            {
+              value: availValue,
+              label: isGpu ? t("memoryVram") : t("localBlockedAvailable"),
+            },
+            { value: size(requiredBytes), label: t("localBlockedRequired") },
+          ];
+        }
+        const facts = [];
+        if (total) facts.push({ value: gigabytes(total), label: t("memory") });
+        if (models.gpu)
+          facts.push({ value: models.gpu, label: t("localBlockedGpu") });
+        return facts;
+      };
 
       // The model step 2 shows: the one picked (while it still fits or has an
       // active model check), else the kit's pick, from the list the picker
@@ -7952,11 +8646,16 @@
         if (el.textContent !== text) el.textContent = text;
       };
 
-      // The model card on step 2: what the model is, how good and fast it
-      // is here and the memory it takes on this computer.
-      // While this computer is still checked it is the card's outline,
-      // quietly shimmering, and fills in once the check answers.
-      const renderModelCard = (local, models, option, busy, pending) => {
+      // The model card on step 2: checking state, blocked alert state, or the
+      // ready model card with quality, speed, and memory bar.
+      const renderModelCard = (
+        local,
+        models,
+        option,
+        busy,
+        pending,
+        blockedMeta,
+      ) => {
         const options = models.models ?? [];
         const total = models.totalMemoryBytes ?? models.memoryBytes;
         const gpuTotal = models.gpuTotalMemoryBytes;
@@ -7965,70 +8664,130 @@
           option && local.modelCheck?.library === option.library
             ? local.modelCheck
             : undefined;
-        const held = models.state === "checked" && !!models.blockedNow;
         const mcard = $("local-row");
-        const wasPending = mcard.dataset.pending === "true";
+        const prevMode = mcard.dataset.mode;
+        const mode = pending ? "checking" : blockedMeta ? "blocked" : "ready";
+        mcard.dataset.mode = mode;
         mcard.dataset.pending = String(pending);
         mcard.setAttribute("aria-busy", String(pending));
-        const showCardEngine = hasMultipleEngines(options);
-        const cardName = pending
-          ? ""
-          : option
-            ? option.displayName || displayModelName(option, showCardEngine)
-            : t("localNotAvailable");
-        setText($("local-model-name"), cardName);
-        $("local-model-name").title =
-          !pending && option ? option.name || cardName : "";
-        const subText = pending
-          ? t("checkingComputer")
-          : option
-            ? cardSub(option, showCardEngine)
-            : "";
-        setText($("local-model-sub"), subText);
-        $("local-model-sub").title = !pending && option ? subText : "";
-        $("local-model-sub").hidden = !$("local-model-sub").textContent;
+
+        $("local-checking-state").hidden = mode !== "checking";
+        $("local-blocked-state").hidden = mode !== "blocked";
+        $("local-model-top").hidden = mode !== "ready";
         const badges = $("local-model-badges");
         const savingsEl = $("local-model-savings");
-        const icon = $("local-model-icon");
-        const brand = modelBrand(pending ? undefined : option);
-        if (icon.dataset.brand !== brand.brand || !icon.firstChild) {
-          icon.dataset.brand = brand.brand;
-          icon.dataset.fullBleed = String(brand.fullBleed);
-          icon.innerHTML = brand.html;
-        }
-        icon.hidden = !pending && !option;
-        $("model-change").hidden = !pending && options.length < 2;
-        $("model-change").disabled = busy || pending || held;
-        // The answer fades in over the outline.
-        if (wasPending && !pending && !mcard.hidden)
-          for (const part of mcard.children)
-            anim(part, [{ opacity: 0.35 }, { opacity: 1 }], {
-              duration: 420,
-              easing: EASE,
-            });
-        const existingCtxCell = document.getElementById(
-          "local-model-context-cell",
-        );
-        if (pending) {
+
+        const fadeInPanel = () => {
+          if (prevMode === "checking" && mode !== "checking" && !mcard.hidden) {
+            for (const part of mcard.children) {
+              if (!part.hidden)
+                anim(part, [{ opacity: 0.35 }, { opacity: 1 }], {
+                  duration: 360,
+                  easing: EASE,
+                });
+            }
+          }
+        };
+
+        if (mode === "checking") {
+          setText($("local-checking-title"), t("checkingComputer"));
+          setText($("local-checking-desc"), t("checkingComputerDetail"));
+          $("local-blocked-models").hidden = true;
+          $("local-blocked-models-meta").hidden = true;
           badges.hidden = true;
           badges.innerHTML = "";
           savingsEl.hidden = true;
           setText(savingsEl, "");
           $("local-model-why-row").hidden = true;
-          if (existingCtxCell) existingCtxCell.remove();
-          $("local-facts").dataset.cols = "2";
-          for (const id of ["local-model-quality", "local-model-speed"]) {
-            setText($(id), "");
-            $(id).parentElement.hidden = false;
-          }
-          $("local-model-memory").hidden = false;
-          setText($("local-model-mem-label"), t("memory"));
-          setText($("local-model-mem"), "");
-          $("local-model-sys").hidden = true;
-          $("local-model-bar").style.width = "0%";
-          $("local-model-ram").hidden = true;
+          $("local-facts").hidden = true;
+          $("local-model-memory").hidden = true;
+          $("model-change").hidden = true;
+          $("model-change").disabled = true;
+          renderDriver(local, models, busy, false);
           return { checking: true, refused: false };
         }
+
+        if (mode === "blocked") {
+          badges.hidden = true;
+          badges.innerHTML = "";
+          savingsEl.hidden = true;
+          setText(savingsEl, "");
+          $("local-model-why-row").hidden = true;
+          $("local-facts").hidden = true;
+          $("local-model-memory").hidden = true;
+          $("model-change").hidden = true;
+          $("model-change").disabled = true;
+
+          const alertEl = $("local-blocked-alert");
+          alertEl.dataset.tone = blockedMeta.alertTone;
+          alertEl.setAttribute(
+            "role",
+            blockedMeta.alertTone === "danger" ? "alert" : "status",
+          );
+          const iconEl = $("local-blocked-icon");
+          if (iconEl.dataset.tone !== blockedMeta.alertTone) {
+            iconEl.dataset.tone = blockedMeta.alertTone;
+            iconEl.innerHTML =
+              ALERT_ICONS[blockedMeta.alertTone] ?? ALERT_ICONS.warning;
+          }
+          setText($("local-blocked-title"), blockedMeta.title);
+          const hasBlockedModels = renderBlockedModels(models, blockedMeta);
+          $("local-blocked-state").dataset.hasModels = String(hasBlockedModels);
+          const reasons = models.reasons ?? [];
+          const onlyFreeMemory =
+            reasons.length > 0 &&
+            reasons.every((r) => r.code === "free-memory-required");
+          setText(
+            $("local-blocked-why"),
+            hasBlockedModels && onlyFreeMemory
+              ? t("localCloseAppsToFreeMemory")
+              : blockedMeta.detail,
+          );
+          renderDriver(local, models, busy, true, blockedMeta);
+          const factsEl = $("local-blocked-facts");
+          const facts = hasBlockedModels ? [] : blockedFactsList(models);
+          factsEl.hidden = facts.length === 0;
+          if (facts.length > 0) {
+            factsEl.dataset.cols = String(
+              Math.min(3, Math.max(1, facts.length)),
+            );
+            factsEl.innerHTML = facts
+              .map(
+                (fact) =>
+                  `<div><b title="${esc(fact.value)}">${esc(fact.value)}</b><span>${esc(fact.label)}</span></div>`,
+              )
+              .join("");
+          } else {
+            factsEl.innerHTML = "";
+          }
+          fadeInPanel();
+          return { checking: false, refused: true, pricedFits: false };
+        }
+
+        $("local-blocked-models").hidden = true;
+        $("local-blocked-models-meta").hidden = true;
+        renderDriver(local, models, busy, false);
+        $("local-facts").hidden = false;
+        const showCardEngine = hasMultipleEngines(options);
+        const cardName = option
+          ? option.displayName || displayModelName(option, showCardEngine)
+          : t("localNotAvailable");
+        setText($("local-model-name"), cardName);
+        $("local-model-name").title = option ? option.name || cardName : "";
+        const icon = $("local-model-icon");
+        const brand = modelBrand(option);
+        if (icon.dataset.brand !== brand.brand || !icon.firstChild) {
+          icon.dataset.brand = brand.brand;
+          icon.dataset.fullBleed = String(brand.fullBleed);
+          icon.innerHTML = brand.html;
+        }
+        icon.hidden = !option;
+        $("model-change").hidden = options.length < 2;
+        $("model-change").disabled = busy;
+        fadeInPanel();
+        const existingCtxCell = document.getElementById(
+          "local-model-context-cell",
+        );
         const badgeList = [];
         const hasRichMeta = Boolean(
           option &&
@@ -8071,9 +8830,8 @@
         const optionFits = Boolean(option?.fits);
         const effectiveFits =
           priced?.state === "checked" ? Boolean(priced.fits) : optionFits;
-        const whyLine = held
-          ? ["err", reasonsText(models, true)]
-          : priced?.state === "checking"
+        const whyLine =
+          priced?.state === "checking"
             ? ["busy", t("checkingModel")]
             : priced?.state === "checked" && !priced.fits
               ? ["err", modelCheckText(priced)]
@@ -8090,6 +8848,13 @@
                   ]
                 : ["err", ""];
         why.dataset.tone = whyLine[0];
+        why.setAttribute("role", whyLine[0] === "err" ? "alert" : "status");
+        const whyIcon = $("local-model-why-icon");
+        const whyIconKind = whyLine[0] === "err" ? "danger" : "neutral";
+        if (whyIcon.dataset.tone !== whyIconKind) {
+          whyIcon.dataset.tone = whyIconKind;
+          whyIcon.innerHTML = ALERT_ICONS[whyIconKind];
+        }
         setText($("local-model-why"), whyLine[1]);
         why.hidden = !whyLine[1];
         const quality = option ? qualityText(option) : "–";
@@ -8656,11 +9421,16 @@
         const model =
           models.state === "checked" && models.eligible && models.model;
         const held = models.state === "checked" && !!models.blockedNow;
-        const heldModel = held && models.model;
         const behind = modelBehind(local);
-        const localUsable = Boolean(model) && !behind;
-        // The local model can be picked while the check runs or when eligible.
-        const localOpen = localUsable || (pending && !behind);
+        const localUsable = Boolean(model) && !held && !behind;
+        // Local model stays clickable and enterable while checking, ready, or
+        // blocked so the person can inspect details and recheck on Step 2;
+        // only an active background download keeps it disabled.
+        const localOpen = !behind;
+        const blockedMeta =
+          known && !localUsable && !behind
+            ? localBlockerMeta(models)
+            : undefined;
         const rows = runtimeRows(local);
         const signedIn = ["codex", "claude", "antigravity"].filter(
           (runtime) => rows[runtime]?.signedIn,
@@ -8727,8 +9497,8 @@
         $("source-panel").hidden = !settings;
         $("profile-panel").hidden = !profile;
 
-        // One line under each name: what the source is, or why the local
-        // model cannot be picked.
+        // One line under each name, plus a restrained FormFeedback indicator on
+        // the Local model card when it needs attention or cannot run here.
         const localCard = document.querySelector(
           '.source-card[data-value="local"]',
         );
@@ -8741,7 +9511,7 @@
                 })
               : t("localMetaBehindResume");
           }
-          if (model) {
+          if (localUsable) {
             const base = chosenOption?.displayName;
             const engine = chosenOption ? optionEngineName(chosenOption) : "";
             if (
@@ -8759,10 +9529,29 @@
             }
             return t("sourceLocalAbout");
           }
-          if (held) return t("onHold");
-          return known ? t("localNotAvailable") : t("checkingComputer");
+          if (blockedMeta) return t("sourceLocalAbout");
+          return t("checkingComputer");
         })();
         setText($("source-local-about"), localAbout);
+        const statusBadge = $("local-status-badge");
+        statusBadge.hidden = !blockedMeta;
+        if (blockedMeta) {
+          statusBadge.dataset.tone = blockedMeta.badgeTone;
+          statusBadge.setAttribute(
+            "role",
+            blockedMeta.badgeTone === "danger" ? "alert" : "status",
+          );
+          const badgeIcon = $("local-status-badge-icon");
+          if (badgeIcon.dataset.tone !== blockedMeta.badgeTone) {
+            badgeIcon.dataset.tone = blockedMeta.badgeTone;
+            badgeIcon.innerHTML =
+              ALERT_ICONS[blockedMeta.badgeTone] ?? ALERT_ICONS.warning;
+          }
+          setText($("local-status-badge-text"), blockedMeta.badge);
+        } else {
+          delete statusBadge.dataset.tone;
+          setText($("local-status-badge-text"), "");
+        }
         // A quiet shimmer on that line while the check runs.
         localCard.dataset.pending = String(pending && !behind);
         for (const card of document.querySelectorAll(".source-card")) {
@@ -8776,35 +9565,17 @@
         if (localCard.disabled && source === "local" && !busy)
           localCard.tabIndex = 0;
 
-        // Why the local model cannot be picked, inside the Local model card.
-        const unavailableText = known
-          ? models.state === "checked"
-            ? reasonsText(models, false)
-            : t("cannotCheck")
-          : "";
-        $("plan-why").textContent = !choosing
-          ? ""
-          : behind || model
-            ? ""
-            : held
-              ? reasonsText(models, true)
-              : unavailableText;
-        $("plan-why").hidden = !$("plan-why").textContent;
-        $("local-card-item").dataset.hasWhy = String(!$("plan-why").hidden);
-        renderDriver(local, models, busy, choosing && !behind);
-
-        // Position the glider after driver actions update card heights.
+        // Position the glider over the selected card.
         const selected = document.querySelector(
           '.source-card[aria-checked="true"]',
         );
         $("glider").hidden = !selected;
         if (selected) {
-          const item = selected.closest(".src-local-item") ?? selected;
-          const y = `translateY(${item.offsetTop}px)`;
+          const y = `translateY(${selected.offsetTop}px)`;
           if ($("glider").style.transform !== y)
             $("glider").style.transform = y;
-          if (item.offsetHeight) {
-            const h = `${item.offsetHeight}px`;
+          if (selected.offsetHeight) {
+            const h = `${selected.offsetHeight}px`;
             if ($("glider").style.height !== h) $("glider").style.height = h;
           }
         }
@@ -8813,21 +9584,17 @@
         $("local-row").hidden = source !== "local";
         $("subscription-row").hidden = source !== "subscription";
         $("byok-row").hidden = source !== "byok";
-        const option =
-          localUsable || heldModel
-            ? chosenModel(models, local.modelCheck)
-            : undefined;
+        const option = localUsable
+          ? chosenModel(models, local.modelCheck)
+          : undefined;
         const card = renderModelCard(
           local,
           models,
           option,
           busy,
           pending && !behind,
+          blockedMeta,
         );
-        if (!option && !held && !pending) {
-          setText($("local-model-why"), unavailableText);
-          $("local-model-why-row").hidden = !unavailableText;
-        }
         renderPicker(models, option, busy);
         renderRuntimes(rows, busy);
         mainByok.sync(busy || byokTesting);
@@ -8954,21 +9721,10 @@
                   : t("planSignInFirst");
       };
 
-      // NVIDIA driver help for a local model held by the driver.
-      const renderDriver = (local, models, busy, visible) => {
-        const held = models.state === "checked" && !!models.blockedNow;
-        const canRecheck =
-          held ||
-          (models.state === "checked" &&
-            !models.eligible &&
-            !!models.reasons?.some((reason) =>
-              RECHECKABLE_REASONS.has(reason.code),
-            ));
-        const showDriverActions =
-          visible &&
-          models.state === "checked" &&
-          !models.eligible &&
-          cudaDriverHeld(models);
+      // NVIDIA driver help and Check again actions inside Step 2's blocked view.
+      const renderDriver = (local, models, busy, visible, blockedMeta) => {
+        const canRecheck = Boolean(visible && blockedMeta?.canRecheck);
+        const showDriverActions = Boolean(visible && blockedMeta?.isDriver);
         const nvidiaApp =
           state.platform === "win32"
             ? (state.driverUpdate?.nvidiaApp ?? "none")
@@ -9028,6 +9784,7 @@
         $("local-driver-install").disabled = busy || driverInstalling;
         $("local-driver-action").hidden = !showDriverActions;
         $("local-driver-action").disabled = busy || driverInstalling;
+        $("local-driver-action").dataset.primary = String(!directDriverInstall);
         $("local-driver-action").textContent = t(
           nvidiaApp === "nvidia_app"
             ? "openNvidiaApp"
@@ -9037,16 +9794,16 @@
         );
         $("local-driver-guide").hidden = !showDriverActions;
         $("local-driver-guide").disabled = busy;
-        $("local-recheck").hidden = !visible || !canRecheck;
+        $("local-recheck").hidden = !canRecheck;
         $("local-recheck").disabled = busy || driverInstalling;
-        $("local-recheck").dataset.busy = String(models.state === "checking");
+        $("local-recheck").dataset.busy = String(
+          models.state === "checking" || pending === "local.recheck",
+        );
         $("local-plan-actions").hidden =
           $("local-recheck").hidden && !showDriverActions;
-        $("local-card-item").dataset.actions = showDriverActions
-          ? "driver"
-          : !$("local-recheck").hidden
-            ? "recheck"
-            : "none";
+        $("local-blocked-bar").hidden =
+          $("local-plan-actions").hidden &&
+          $("local-blocked-models-meta").hidden;
       };
 
       // Each runtime row: what it is on this computer, and the one thing

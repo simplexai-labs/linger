@@ -338,16 +338,31 @@ Gateway and runs Agents. The daemon exits with the app.
   the check runs); Model API key (`byok`) is never picked. While the check (and a first
   download of the localmodels tool) runs, the Local model card can be
   picked and says "Checking this computer…" with a soft shimmer, no
-  spinner and no tool names; Continue to it shows step 2's model card as
-  a shimmering outline with Change and Set up workspace off until the answer fills
-  it in. The advice settles once, when the answer arrives (the glider
+  spinner and no tool names; Continue to it shows step 2's checking state
+  (Town twelve-bar spinner, title and hardware check description) with
+  Change and Continue off until the answer seamlessly transitions the card
+  to either the ready model card or the blocked alert state without leaving
+  step 2. The advice settles once, when the answer arrives (the glider
   moves); a card the person picked, or went on with, never moves by
-  itself. A local model that cannot run, or is held, shows its card
-  disabled ("Not available here" or "Temporarily unavailable") with the reason and any
-  Check again / driver actions inside the Local model card itself (keeping
-  step 1 card heights and stage top offset stable across check completion),
-  and Continue stays off while it is picked; a
-  failed check says "Couldn't check this computer." Model API key and Subscription
+  itself. A local model that cannot run, or is held, stays selectable and
+  enterable on step 1 (keeping its radio control, normal subtitle, and
+  uniform card height for glider alignment) with a borderless
+  `FormFeedback`-style inline status indicator (14px icon + 13px status text,
+  no fill/border; warning tone for memory, driver,
+  port, or hardware blockers; danger tone for probe failure); entering step 2
+  shows the borderless `FormFeedback`-style structured alert notice (no tinted
+  box inside the white card, flush left and right axes across icon, copy, divider, toolbar, and catalog rows; warning / danger / neutral for
+  unsupported GPU or platform, using concise action copy when a `free-memory-required` hold is paired with the model list), separated by a 1px `--line` hairline from a toolbar row placing a compact ghost Check again button (aligned flush left and matched in typography and height to the right-hand memory/hardware summary) or NVIDIA driver actions on the left, and—whenever the
+  kit returns catalog models—a borderless read-only deduplicated scrollable model list underneath so
+  the user can see which models exist and their memory needs (falling back to
+  detected hardware figures when no catalog is returned), while keeping Continue
+  disabled until resolved (any confirmed fitting model is already promoted to
+  ready by `setup-plan.ts`; only an active background model download disables
+  the step 1 Local model card). The step 2 ready model card omits the publisher
+  subline beneath the model name, styles Recommended/engine badges with Town
+  `--town-info` palette tokens (mirroring `local-model-row.tsx`), and renders
+  the model switcher (`#model-change`) as a borderless Settings pill dropdown
+  trigger (mirroring `Select variant="pill"`). Model API key and Subscription
   never wait for the check or use its answer. Step 2 (`settings`) shows the
   chosen source's settings with a one-line context lead, Workspace folder,
   Back (or Escape) and Continue. Step 3 (`profile`) collects a required
@@ -443,11 +458,11 @@ Gateway and runs Agents. The daemon exits with the app.
   unavailable plan on a host without a supported GPU (from library `GPU_UNSUPPORTED`
   or `facts.gpu_vendor_class` when the library document is absent),
   `setup-plan.ts` surfaces `gpu-unsupported` with `gpuVendor` so Setup explains
-  that managed local models require an NVIDIA GPU or Apple Silicon and points
-  users toward a model API key (including an existing local server) or Subscription instead
+  that local models aren't available for that GPU yet and points
+  users toward an API key or Subscription instead
   of saying no local model fits. The Local model card stays
-  visible once the check ends: disabled, "Not available here", with that
-  reason inside the card. For `cuda-driver-update-required` and
+  selectable once the check ends with a compact status badge on step 1, while
+  step 2 displays the full reason, hardware summary, and any recovery actions. For `cuda-driver-update-required` and
   `cuda-driver-version-unknown`, the page explains the NVIDIA graphics driver
   requirement (with required driver branch via `@linger/service-kit/nvidia-driver`),
   offers one-click verified Windows GeForce RTX driver installation
@@ -471,8 +486,10 @@ Gateway and runs Agents. The daemon exits with the app.
   `pickedModel` that no longer fits after a recheck (unless `modelCheck` is
   actively reporting for it), gates Step 2 Continue on the selected model, and
   surfaces a memory reason whenever the selected model does not fit. When no
-  fitting model is available, the local model shows on hold with `#local-recheck`
-  and is not offered. `gpu-memory-required`
+  fitting model is available, Step 1 keeps the Local model card selectable with
+  a status badge while defaulting selection to Subscription, and entering Step 2
+  shows the structured hold/blocker alert (with `#local-recheck` when retryable)
+  plus the read-only deduplicated model catalog while keeping Continue disabled. `gpu-memory-required`
   names the GPU and its free against needed memory and says to close programs
   that use the GPU; `free-memory-required` names the target model alongside the
   required and available RAM counts when known (falling back to generic RAM

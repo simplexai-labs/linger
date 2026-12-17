@@ -502,9 +502,9 @@ describe("setup page two-step welcome", () => {
     expect(card("local").disabled).toBe(false);
     expect(card("local").dataset.pending).toBe("true");
     expect($("source-local-about").textContent).toBe("Checking this computer…");
+    expect($("local-status-badge").hidden).toBe(true);
     expect(card("byok").disabled).toBe(false);
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
-    expect($("plan-why").hidden).toBe(true);
     expect(card("local").querySelector(".spinner")).toBeNull();
     // The first run downloads the localmodels tool; no word of it.
     push(
@@ -574,7 +574,7 @@ describe("setup page two-step welcome", () => {
     expect(card("local").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("goes on to the local model while it is checked, and fills its card in", async () => {
+  it("goes on to the local model while it is checked, and transitions live to ready or blocked", async () => {
     const { run, push } = await openPage(
       welcome({ state: "checking" }),
       "welcome",
@@ -582,17 +582,28 @@ describe("setup page two-step welcome", () => {
     open("local");
     expect(stage()).toBe("settings");
     expect($("welcome-title").textContent).toBe("Local model");
-    // The card's outline, quietly shimmering; nothing to change or install.
+    // Step 2 shows a dedicated checking view; Continue stays off, Back works.
+    expect($("local-row").dataset.mode).toBe("checking");
     expect($("local-row").dataset.pending).toBe("true");
     expect($("local-row").getAttribute("aria-busy")).toBe("true");
-    expect($("local-model-name").textContent).toBe("");
-    expect($("local-model-sub").textContent).toBe("Checking this computer…");
+    expect($("local-checking-state").hidden).toBe(false);
+    expect($("local-blocked-state").hidden).toBe(true);
+    expect($("local-checking-title").textContent).toBe(
+      "Checking this computer…",
+    );
+    expect($("local-checking-desc").textContent).toContain("memory");
     expect($("local-model-why-row").hidden).toBe(true);
     expect(button("model-change").disabled).toBe(true);
+    expect(button("settings-continue").disabled).toBe(true);
+    expect(button("source-back").disabled).toBe(false);
     expect(button("local-install").disabled).toBe(true);
     push(welcome(capable));
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("ready");
     expect($("local-row").dataset.pending).toBe("false");
+    expect($("local-checking-state").hidden).toBe(true);
     expect($("local-model-name").textContent).toBe("qwen3-8b");
+    expect(button("settings-continue").disabled).toBe(false);
     expect(button("local-install").disabled).toBe(false);
     $("local-install").click();
     await vi.waitFor(() =>
@@ -600,22 +611,426 @@ describe("setup page two-step welcome", () => {
     );
   });
 
-  it("keeps Continue off a local model the check turned down", async () => {
+  it("transitions Step 2 seamlessly from checking to blocked when inspection finds insufficient memory", async () => {
+    const { run, push } = await openPage(
+      welcome({ state: "checking" }),
+      "welcome",
+    );
+    open("local");
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("checking");
+    expect(button("settings-continue").disabled).toBe(true);
+
+    push(
+      welcome({
+        ...held,
+        model: {
+          name: "Spark X2.6 4B",
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          downloadBytes: Math.round(2.8 * GB),
+          diskBytes: Math.round(2.8 * GB),
+          memoryBytes: Math.round(4.8 * GB),
+        },
+        totalMemoryBytes: 16 * GB,
+        freeMemory: {
+          ramAvailableBytes: Math.round(3.7 * GB),
+          ramRequiredBytes: Math.round(4.8 * GB),
+        },
+        reasons: [
+          reason({
+            code: "free-memory-required",
+            freeBytes: Math.round(3.7 * GB),
+            requiredBytes: Math.round(4.8 * GB),
+          }),
+        ],
+      }),
+    );
+
+    // Stays on Step 2, renders the detailed warning alert + facts + Check again.
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect($("local-checking-state").hidden).toBe(true);
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-blocked-title").textContent).toBe("Not enough memory");
+    expect($("local-blocked-why").textContent).toContain("4.8 GB");
+    expect($("local-blocked-why").textContent).toContain("3.7 GB");
+    expect($("local-blocked-facts").hidden).toBe(false);
+    expect($("local-recheck").hidden).toBe(false);
+    expect(button("settings-continue").disabled).toBe(true);
+    expect(button("source-back").disabled).toBe(false);
+
+    $("local-recheck").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
+    );
+    push(welcome(capable));
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("ready");
+    expect(button("settings-continue").disabled).toBe(false);
+  });
+
+  it("shows read-only deduplicated catalog models beneath the alert when blocked by low memory, and never bypasses holds", async () => {
+    const blockedCatalog: SetupLocalModelsCheck = {
+      state: "checked",
+      eligible: false,
+      blockedNow: true,
+      memoryBytes: 16 * GB,
+      totalMemoryBytes: 16 * GB,
+      availableMemoryBytes: Math.round(2.4 * GB),
+      diskFreeBytes: 200 * GB,
+      recommendation: "codex",
+      model: {
+        name: "Ornith 1.5 9B",
+        library: "ornith-1.5-9b:Q4_K_M",
+        downloadBytes: Math.round(6.2 * GB),
+        diskBytes: Math.round(6.2 * GB),
+        memoryBytes: Math.round(12.4 * GB),
+      },
+      freeMemory: {
+        ramAvailableBytes: Math.round(2.4 * GB),
+        ramRequiredBytes: Math.round(12.4 * GB),
+      },
+      reasons: [
+        reason({
+          code: "free-memory-required",
+          freeBytes: Math.round(2.4 * GB),
+          requiredBytes: Math.round(12.4 * GB),
+        }),
+      ],
+      models: [
+        {
+          library: "ornith-1.5-9b:Q4_K_M",
+          name: "Ornith 1.5 9B (Q4_K_M)",
+          displayName: "Ornith 1.5 9B",
+          groupId: "ornith-1.5-9b",
+          quant: "Q4_K_M",
+          engine: "polystrata",
+          engineLabel: "PolyStrata",
+          downloadBytes: Math.round(6.2 * GB),
+          memoryBytes: Math.round(10.4 * GB),
+          needsMemoryBytes: Math.round(8.4 * GB),
+          fits: false,
+          decodeTokS: 13.9,
+        },
+        {
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          displayName: "Spark-X2.6 4B",
+          groupId: "spark-x2.6-4b",
+          quant: "Q4_K_M",
+          downloadBytes: Math.round(3.3 * GB),
+          memoryBytes: Math.round(7.0 * GB),
+          needsMemoryBytes: Math.round(4.8 * GB),
+          fits: false,
+          decodeTokS: 19.3,
+        },
+        {
+          library: "inkling-2-mini-gsq-iq2s:GSQ-RCO-IQ2_S",
+          name: "Inkling 2 Mini",
+          displayName: "Inkling 2 Mini",
+          groupId: "inkling-2-mini",
+          quant: "GSQ-RCO-IQ2_S",
+          downloadBytes: Math.round(9.0 * GB),
+          memoryBytes: Math.round(14.3 * GB),
+          needsMemoryBytes: Math.round(10.4 * GB),
+          fits: false,
+          tooLarge: true,
+        },
+        {
+          library: "inkling-2-mini:UD-Q4_K_M",
+          name: "Inkling 2 Mini",
+          displayName: "Inkling 2 Mini",
+          groupId: "inkling-2-mini",
+          quant: "UD-Q4_K_M",
+          downloadBytes: Math.round(16.1 * GB),
+          memoryBytes: Math.round(21.4 * GB),
+          needsMemoryBytes: Math.round(16.1 * GB),
+          fits: false,
+          tooLarge: true,
+        },
+      ],
+    };
+    const { push } = await openPage(welcome(blockedCatalog), "welcome");
+    open("local");
+
+    // 1. Memory hold: concise action hint + Check again / free memory bar + read-only deduplicated model list (3 groups, not 4 rows).
+    expect($("local-blocked-why").textContent).toBe(
+      "Close other apps to free up memory.",
+    );
+    expect($("local-blocked-bar").hidden).toBe(false);
+    expect($("local-blocked-bar").contains($("local-recheck"))).toBe(true);
+    expect($("local-recheck").hidden).toBe(false);
+    expect($("local-blocked-models-meta").hidden).toBe(false);
+    expect(document.getElementById("local-blocked-models-title")).toBeNull();
+    expect($("local-blocked-models").hidden).toBe(false);
+    expect($("local-blocked-facts").hidden).toBe(true);
+    expect($("local-blocked-model-list").getAttribute("role")).toBe("list");
+    const readOnlyRows = [
+      ...$("local-blocked-model-list").querySelectorAll(".m-blocked-row"),
+    ];
+    expect(readOnlyRows).toHaveLength(3);
+    // Hardware-capable smallest-first, then tooLarge.
+    expect(readOnlyRows[0]?.getAttribute("data-library")).toBe(
+      "spark-x2.6-4b-q4km:Q4_K_M",
+    );
+    expect(readOnlyRows[0]?.textContent).toContain("Needs 4.8 GB free");
+    expect(readOnlyRows[0]?.getAttribute("data-too-large")).toBe("false");
+    expect(readOnlyRows[1]?.getAttribute("data-library")).toBe(
+      "ornith-1.5-9b:Q4_K_M",
+    );
+    expect(readOnlyRows[1]?.textContent).toContain("Needs 8.4 GB free");
+    expect(readOnlyRows[2]?.getAttribute("data-library")).toBe(
+      "inkling-2-mini-gsq-iq2s:GSQ-RCO-IQ2_S",
+    );
+    expect(readOnlyRows[2]?.getAttribute("data-too-large")).toBe("true");
+    expect(readOnlyRows[2]?.textContent).toContain("Needs 24 GB of memory");
+    expect(
+      $("local-blocked-model-list").querySelector(".m-blocked-row-sub"),
+    ).toBeNull();
+    expect(
+      $("local-blocked-model-list").querySelector(".m-blocked-row-chip"),
+    ).toBeNull();
+    expect($("local-blocked-model-list").textContent).not.toContain(
+      "PolyStrata",
+    );
+    expect(readOnlyRows[0]?.textContent).not.toContain("tok/s");
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 2. Even if an older pre-fits_now payload leaves fits: true under a hold or empty reasons,
+    // blocked mode stays strictly read-only and never unlocks Continue.
+    push(
+      welcome({
+        ...blockedCatalog,
+        reasons: [],
+        models: blockedCatalog.models!.map((item) =>
+          item.library === "spark-x2.6-4b-q4km:Q4_K_M"
+            ? { ...item, fits: true }
+            : item,
+        ),
+      }),
+    );
+    expect($("local-blocked-model-list").querySelector("button")).toBeNull();
+    expect(button("settings-continue").disabled).toBe(true);
+  });
+
+  it("renders neutral alerts for unsupported hosts and plain model sizes without misleading memory text on GPU, platform, driver, and port blockers", async () => {
+    const catalogTooLarge = [
+      {
+        library: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        displayName: "Spark-X2.6 4B",
+        groupId: "spark-x2.6-4b",
+        quant: "Q4_K_M",
+        downloadBytes: Math.round(3.3 * GB),
+        memoryBytes: Math.round(4.8 * GB),
+        needsMemoryBytes: Math.round(4.8 * GB),
+        fits: false,
+        tooLarge: true as const,
+      },
+    ];
+    const { push } = await openPage(
+      welcome({
+        state: "checked",
+        eligible: false,
+        memoryBytes: 16 * GB,
+        totalMemoryBytes: 16 * GB,
+        availableMemoryBytes: Math.round(10.5 * GB),
+        diskFreeBytes: 200 * GB,
+        gpu: "AMD Radeon RX 6700 XT",
+        recommendation: "codex",
+        reasons: [reason({ code: "gpu-unsupported", gpuVendor: "amd" })],
+        models: catalogTooLarge,
+      }),
+      "welcome",
+    );
+    open("local");
+
+    // 1. gpu-unsupported with availableMemoryBytes + tooLarge: true -> neutral alert, keeps total · gpu hardware summary, plain size, not dimmed.
+    expect($("local-blocked-alert").dataset.tone).toBe("neutral");
+    expect($("local-recheck").hidden).toBe(true);
+    expect($("local-blocked-bar").hidden).toBe(false);
+    expect($("local-blocked-models-meta").hidden).toBe(false);
+    expect($("local-blocked-models-meta").textContent).toBe(
+      "16 GB · AMD Radeon RX 6700 XT",
+    );
+    let row = $("local-blocked-model-list").querySelector(".m-blocked-row")!;
+    expect(row.getAttribute("data-too-large")).toBe("false");
+    expect(row.textContent).toContain("4.8 GB");
+    expect(row.textContent).not.toContain("Needs");
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 2. unsupported-platform with tooLarge: true -> neutral alert, plain size, not dimmed.
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        memoryBytes: 16 * GB,
+        totalMemoryBytes: 16 * GB,
+        diskFreeBytes: 200 * GB,
+        recommendation: "codex",
+        reasons: [reason({ code: "unsupported-platform" })],
+        models: catalogTooLarge,
+      }),
+    );
+    expect($("local-blocked-alert").dataset.tone).toBe("neutral");
+    expect($("local-recheck").hidden).toBe(true);
+    row = $("local-blocked-model-list").querySelector(".m-blocked-row")!;
+    expect(row.getAttribute("data-too-large")).toBe("false");
+    expect(row.textContent).toContain("4.8 GB");
+    expect(row.textContent).not.toContain("Needs");
+
+    // 3. cuda-driver-update-required with tooLarge: true -> warning alert, plain size, not dimmed.
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 16 * GB,
+        totalMemoryBytes: 16 * GB,
+        diskFreeBytes: 200 * GB,
+        recommendation: "codex",
+        reasons: [
+          reason({
+            code: "cuda-driver-update-required",
+            detectedCudaVersion: "12.1",
+            requiredCudaVersion: "12.4",
+            driverVersion: "535.98",
+          }),
+        ],
+        models: catalogTooLarge,
+      }),
+    );
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-recheck").hidden).toBe(false);
+    row = $("local-blocked-model-list").querySelector(".m-blocked-row")!;
+    expect(row.getAttribute("data-too-large")).toBe("false");
+    expect(row.textContent).toContain("4.8 GB");
+    expect(row.textContent).not.toContain("Needs");
+
+    // 4. gateway-port-in-use with fits: true and plenty of free RAM -> plain size, no "Needs ... free", Continue disabled.
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 16 * GB,
+        totalMemoryBytes: 16 * GB,
+        availableMemoryBytes: Math.round(8.3 * GB),
+        diskFreeBytes: 200 * GB,
+        recommendation: "codex",
+        reasons: [reason({ code: "gateway-port-in-use" })],
+        models: [
+          {
+            library: "spark-x2.6-4b-q4km:Q4_K_M",
+            name: "Spark-X2.6 4B (Q4_K_M)",
+            displayName: "Spark-X2.6 4B",
+            groupId: "spark-x2.6-4b",
+            quant: "Q4_K_M",
+            downloadBytes: Math.round(3.3 * GB),
+            memoryBytes: Math.round(4.8 * GB),
+            needsMemoryBytes: Math.round(4.8 * GB),
+            fits: true,
+          },
+        ],
+      }),
+    );
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-blocked-models-meta").textContent).toBe(
+      "8.3 GB of 16 GB free",
+    );
+    row = $("local-blocked-model-list").querySelector(".m-blocked-row")!;
+    expect(row.getAttribute("data-too-large")).toBe("false");
+    expect(row.textContent).toContain("4.8 GB");
+    expect(row.textContent).not.toContain("free");
+    expect(row.textContent).not.toContain("Needs");
+    expect($("local-blocked-model-list").querySelector("button")).toBeNull();
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 5. gpu-memory-required with plenty of free system RAM -> toolbar shows VRAM, not system RAM.
+    push(
+      welcome({
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 32 * GB,
+        totalMemoryBytes: 32 * GB,
+        availableMemoryBytes: Math.round(24.0 * GB),
+        gpu: "NVIDIA GeForce RTX 4060",
+        gpuTotalMemoryBytes: 8 * GB,
+        gpuFreeMemoryBytes: Math.round(2.1 * GB),
+        diskFreeBytes: 200 * GB,
+        recommendation: "codex",
+        freeMemory: {
+          ramAvailableBytes: Math.round(24.0 * GB),
+          ramRequiredBytes: Math.round(4.8 * GB),
+          vramFreeBytes: Math.round(2.1 * GB),
+          vramRequiredBytes: Math.round(6.2 * GB),
+        },
+        reasons: [
+          reason({
+            code: "gpu-memory-required",
+            freeBytes: Math.round(2.1 * GB),
+            requiredBytes: Math.round(6.2 * GB),
+          }),
+        ],
+        models: [
+          {
+            library: "spark-x2.6-4b-q4km:Q4_K_M",
+            name: "Spark-X2.6 4B (Q4_K_M)",
+            displayName: "Spark-X2.6 4B",
+            groupId: "spark-x2.6-4b",
+            quant: "Q4_K_M",
+            downloadBytes: Math.round(3.3 * GB),
+            memoryBytes: Math.round(4.8 * GB),
+            needsMemoryBytes: Math.round(4.8 * GB),
+            fits: false,
+          },
+        ],
+      }),
+    );
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-blocked-models-meta").textContent).toBe(
+      "2.1 GB of 8 GB VRAM free",
+    );
+    expect($("local-blocked-models-meta").textContent).not.toContain("24.0 GB");
+    expect(button("settings-continue").disabled).toBe(true);
+  });
+
+  it("keeps Local model selectable and enterable when the check turns it down, showing a concise badge outside and details on Step 2", async () => {
     const { push } = await openPage(welcome({ state: "checking" }), "welcome");
     card("local").click();
     expect(button("source-continue").disabled).toBe(false);
     push(welcome(small));
-    // The pick stays where the person put it, and says why it can't go on.
+    // The user's selection stays on Local model, remains clickable, shows a
+    // warning status badge, and allows entering Step 2 for details.
     expect(card("local").getAttribute("aria-checked")).toBe("true");
-    expect(card("local").disabled).toBe(true);
-    expect($("source-local-about").textContent).toBe("Not available here");
-    expect($("plan-why").hidden).toBe(false);
-    expect(button("source-continue").disabled).toBe(true);
+    expect(card("local").disabled).toBe(false);
+    expect($("source-local-about").textContent).toBe(
+      "Running AI models on this device",
+    );
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge").dataset.tone).toBe("warning");
+    expect($("local-status-badge-text").textContent).toBe("Not available here");
+    expect(button("source-continue").disabled).toBe(false);
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-blocked-why").textContent).toBe(
+      "No local model fits this computer.",
+    );
+    expect($("local-recheck").hidden).toBe(true);
+    expect(button("settings-continue").disabled).toBe(true);
+    expect(button("source-back").disabled).toBe(false);
+    $("source-back").click();
+    expect(stage()).toBe("choose");
     card("subscription").click();
     expect(button("source-continue").disabled).toBe(false);
   });
 
-  it("says briefly when the check failed, and the other sources still work", async () => {
+  it("shows a danger status badge on Step 1 when the check failed, lets the user enter Step 2 to retry, and keeps other sources working", async () => {
     const { push, run } = await openPage(
       welcome({ state: "checking" }),
       "welcome",
@@ -626,11 +1041,28 @@ describe("setup page two-step welcome", () => {
         { runtimes: rows({}, { installed: true, signedIn: true }) },
       ),
     );
-    expect(card("local").disabled).toBe(true);
+    expect(card("local").disabled).toBe(false);
     expect(card("local").dataset.pending).toBe("false");
-    expect($("plan-why").textContent).toBe("Couldn't check this computer.");
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge").dataset.tone).toBe("danger");
+    expect($("local-status-badge-text").textContent).toBe("Check failed");
     expect(card("byok").disabled).toBe(false);
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
+    open("local");
+    expect(stage()).toBe("settings");
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-alert").dataset.tone).toBe("danger");
+    expect($("local-blocked-why").textContent).toBe(
+      "Couldn't check this computer.",
+    );
+    expect($("local-recheck").hidden).toBe(false);
+    expect(button("settings-continue").disabled).toBe(true);
+    $("local-recheck").click();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
+    );
+    $("source-back").click();
+    expect(stage()).toBe("choose");
     open("subscription");
     $("local-install").click();
     await vi.waitFor(() =>
@@ -711,37 +1143,49 @@ describe("setup page two-step welcome", () => {
     );
   });
 
-  it("holds a local model that needs free memory and checks again on request", async () => {
-    const { run } = await openPage(welcome(held), "welcome");
-    expect(card("local").disabled).toBe(true);
-    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
+  it("allows entering a held local model, shows detailed alert on Step 2, and unlocks Continue after recheck succeeds", async () => {
+    const { run, push } = await openPage(welcome(held), "welcome");
+    expect(card("local").disabled).toBe(false);
+    expect($("source-local-about").textContent).toBe(
+      "Running AI models on this device",
+    );
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge").dataset.tone).toBe("warning");
+    expect($("local-status-badge-text").textContent).toBe("Not enough memory");
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
-    expect($("plan-why").textContent).toBe(
+    // Radio stays visible on Step 1; detailed reason and recheck live in Step 2.
+    expect(card("local").querySelector(".radio")).not.toBeNull();
+    expect($("local-card-item").contains($("local-recheck"))).toBe(false);
+
+    open("local");
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-alert").dataset.tone).toBe("warning");
+    expect($("local-blocked-why").textContent).toBe(
       "Not enough free memory. Close other apps.",
     );
-    expect($("local-card-item").contains($("plan-why"))).toBe(true);
-    expect($("local-card-item").contains($("local-recheck"))).toBe(true);
-    expect(card("local").contains($("local-recheck"))).toBe(false);
-    expect(document.querySelector(".wz-aux")!.contains($("plan-why"))).toBe(
-      false,
-    );
-    expect(
-      document.querySelector(".wz-aux")!.contains($("local-recheck")),
-    ).toBe(false);
-    expect($("local-card-item").dataset.hasWhy).toBe("true");
-    expect($("local-card-item").dataset.actions).toBe("recheck");
     expect($("local-recheck").hidden).toBe(false);
+    expect(button("settings-continue").disabled).toBe(true);
+
     $("local-recheck").click();
     await vi.waitFor(() =>
       expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
     );
-    // The held reason stays on step 1.
-    $("source-continue").click();
-    expect($("plan-why").hidden).toBe(true);
-    expect($("local-recheck").hidden).toBe(true);
+    push(welcome({ state: "checking" }));
+    expect($("local-row").dataset.mode).toBe("checking");
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // Once free memory is recovered, Step 2 switches live to ready and unlocks Continue.
+    push(welcome(capable));
+    expect(stage()).toBe("settings");
+    expect($("local-row").dataset.mode).toBe("ready");
+    expect($("local-blocked-state").hidden).toBe(true);
+    expect($("local-model-name").textContent).toBe("qwen3-8b");
+    expect(button("settings-continue").disabled).toBe(false);
   });
 
-  it("says how much memory a held local model needs and how much is free", async () => {
+  it("says how much memory a held local model needs and how much is free on Step 2", async () => {
     const withCounts = (reasons: SetupReason[]): SetupLocalModelsCheck => ({
       ...held,
       freeMemory: {
@@ -771,10 +1215,14 @@ describe("setup page two-step welcome", () => {
       ),
       "welcome",
     );
-    expect($("plan-why").textContent).toBe(
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge").dataset.tone).toBe("warning");
+    expect($("local-status-badge-text").textContent).toBe("Not enough memory");
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(
       "Other programs are using GPU 1's memory (3.0 GB free, 9.0 GB needed). Close apps using the GPU. Not enough free memory (qwen3-8b needs 12.7 GB, 2.7 GB available). Close other apps and try again.",
     );
-    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
+    expect($("local-blocked-facts").hidden).toBe(false);
     expect(document.body.textContent).not.toContain(TOOL_WORDS);
 
     // Without a target model name, fall back to the generic free-memory copy.
@@ -796,7 +1244,8 @@ describe("setup page two-step welcome", () => {
       }),
       "welcome",
     );
-    expect($("plan-why").textContent).toBe(
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(
       "Not enough free memory (2.7 GB free, 12.7 GB needed). Close other apps.",
     );
 
@@ -826,7 +1275,11 @@ describe("setup page two-step welcome", () => {
       "welcome",
       "zh-CN",
     );
-    expect($("plan-why").textContent).toBe(
+    expect($("local-status-badge-text").textContent).toBe(
+      zhCN.setup.localStatusLowMemory,
+    );
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(
       zhCN.setup.reasonFreeMemoryModel
         .replace("{model}", "Spark X2.6 4B")
         .replace("{needed}", "6.2 GB")
@@ -893,7 +1346,7 @@ describe("setup page two-step welcome", () => {
     const { run, push } = await openPage(base, "welcome");
 
     expect(card("local").disabled).toBe(false);
-    expect($("plan-why").hidden).toBe(true);
+    expect($("local-status-badge").hidden).toBe(true);
     expect($("local-recheck").hidden).toBe(true);
 
     open("local");
@@ -992,8 +1445,9 @@ describe("setup page two-step welcome", () => {
       }),
     );
     expect(button("settings-continue").disabled).toBe(true);
-    expect($("local-model-why-row").hidden).toBe(false);
-    expect($("local-model-why").textContent).toContain("gateway port");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-why").textContent).toContain("gateway port");
     expect(button("model-change").disabled).toBe(true);
 
     // 2. blocked-now hold with a model and fitting catalog rows (e.g. pre-fits_now
@@ -1039,12 +1493,13 @@ describe("setup page two-step welcome", () => {
       }),
     );
     expect(button("settings-continue").disabled).toBe(true);
-    expect($("local-model-why-row").hidden).toBe(false);
-    expect($("local-model-why").textContent).toContain("gateway port");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect($("local-blocked-state").hidden).toBe(false);
+    expect($("local-blocked-why").textContent).toContain("gateway port");
     expect(button("model-change").disabled).toBe(true);
   });
 
-  it("holds local models without a plan for gateway-port-in-use, harness-unavailable, port-check-failed and ports-in-use and offers Check again", async () => {
+  it("holds local models without a plan for gateway-port-in-use, harness-unavailable, port-check-failed and ports-in-use and offers Check again on Step 2", async () => {
     for (const [code, expectWhy] of [
       [
         "gateway-port-in-use",
@@ -1073,11 +1528,12 @@ describe("setup page two-step welcome", () => {
         recommendation: "codex",
       };
       const { run } = await openPage(welcome(blockedWithoutPlan), "welcome");
-      expect($("plan-why").textContent).toBe(expectWhy);
-      expect($("source-local-about").textContent).toBe(
+      expect($("local-status-badge-text").textContent).toBe(
         "Temporarily unavailable",
       );
-      expect(card("local").disabled).toBe(true);
+      expect(card("local").disabled).toBe(false);
+      open("local");
+      expect($("local-blocked-why").textContent).toBe(expectWhy);
       $("local-recheck").click();
       await vi.waitFor(() =>
         expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
@@ -1086,12 +1542,13 @@ describe("setup page two-step welcome", () => {
       // Not held, only the reason itself offers Check again.
       const { blockedNow: _held, ...unavailable } = blockedWithoutPlan;
       await openPage(welcome(unavailable), "welcome");
-      expect($("plan-why").textContent).toBe(expectWhy);
+      open("local");
+      expect($("local-blocked-why").textContent).toBe(expectWhy);
       expect($("local-recheck").hidden).toBe(false);
     }
   });
 
-  it("offers Check again for a port reason that follows another blocker", async () => {
+  it("offers Check again on Step 2 for a port reason that follows another blocker", async () => {
     for (const [code, portWhy] of [
       [
         "ports-in-use",
@@ -1113,7 +1570,8 @@ describe("setup page two-step welcome", () => {
         recommendation: "codex",
       };
       const { run } = await openPage(welcome(unavailable), "welcome");
-      expect($("plan-why").textContent).toBe(
+      open("local");
+      expect($("local-blocked-why").textContent).toBe(
         `Another app is using the GPU. ${portWhy}`,
       );
       expect($("local-recheck").hidden).toBe(false);
@@ -1125,7 +1583,7 @@ describe("setup page two-step welcome", () => {
     }
   });
 
-  it("holds local models for blocked-now CUDA driver blockers without duplicating Check again", async () => {
+  it("shows blocked-now CUDA driver actions and Check again on Step 2 without duplicating Check again", async () => {
     const blockedCuda: SetupLocalModelsCheck = {
       state: "checked",
       eligible: false,
@@ -1143,15 +1601,20 @@ describe("setup page two-step welcome", () => {
       recommendation: "codex",
     };
     const { run } = await openPage(welcome(blockedCuda), "welcome");
-    expect($("plan-why").textContent).toBe(
+    expect($("local-status-badge-text").textContent).toBe(
+      "Driver update required",
+    );
+    expect(card("local").disabled).toBe(false);
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(
       "Your NVIDIA driver supports CUDA 12.1, but local models require NVIDIA driver 550+ (CUDA 12.4). Update your NVIDIA graphics driver (no CUDA Toolkit needed), then choose Check again.",
     );
     expect(
-      $("plan-why").textContent?.match(/choose Check again/g),
+      $("local-blocked-why").textContent?.match(/choose Check again/g),
     ).toHaveLength(1);
-    expect($("source-local-about").textContent).toBe("Temporarily unavailable");
-    expect($("local-card-item").dataset.actions).toBe("driver");
-    expect($("local-card-item").contains($("local-plan-actions"))).toBe(true);
+    expect($("local-blocked-state").contains($("local-plan-actions"))).toBe(
+      true,
+    );
     expect($("local-recheck").hidden).toBe(false);
     expect($("local-driver-action").hidden).toBe(false);
     expect($("local-driver-action").textContent).toBe("Download NVIDIA driver");
@@ -1274,25 +1737,25 @@ describe("setup page two-step welcome", () => {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "amd" })],
         },
-        "AMD GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+        "Local models aren't available for AMD GPUs yet. Use an API key or Subscription instead.",
       ],
       [
         {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "intel" })],
         },
-        "Intel GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+        "Local models aren't available for Intel GPUs yet. Use an API key or Subscription instead.",
       ],
       [
         {
           ...small,
           reasons: [reason({ code: "gpu-unsupported", gpuVendor: "none" })],
         },
-        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+        "No supported GPU detected. Use an API key or Subscription instead.",
       ],
       [
         { ...small, reasons: [reason({ code: "gpu-unsupported" })] },
-        "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+        "No supported GPU detected. Use an API key or Subscription instead.",
       ],
       [
         { ...small, reasons: [reason({ code: "a-new-code" })] },
@@ -1301,25 +1764,51 @@ describe("setup page two-step welcome", () => {
     ];
     for (const [check, words] of cases) {
       await openPage(welcome(check), "welcome");
-      expect($("plan-why").textContent).toContain(words);
+      expect(card("local").disabled).toBe(false);
+      expect($("local-status-badge").hidden).toBe(false);
+      open("local");
+      expect($("local-blocked-why").textContent).toContain(words);
       expect(document.body.textContent).not.toContain(TOOL_WORDS);
     }
   });
 
-  it("shows the Local model card disabled with the reason when none can run", async () => {
-    await openPage(welcome(small), "welcome");
-    expect(card("local").disabled).toBe(true);
-    expect($("source-local-about").textContent).toBe("Not available here");
-    expect($("plan-why").textContent).toBe(
-      "No local model fits this computer.",
+  it("keeps the Local model card selectable with a status badge when none can run and shows details on Step 2", async () => {
+    await openPage(
+      welcome({
+        ...small,
+        gpu: "AMD Radeon RX 6700 XT",
+        reasons: [reason({ code: "gpu-unsupported", gpuVendor: "amd" })],
+      }),
+      "welcome",
     );
+    expect(card("local").disabled).toBe(false);
+    expect($("source-local-about").textContent).toBe(
+      "Running AI models on this device",
+    );
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge").dataset.tone).toBe("warning");
+    expect($("local-status-badge-text").textContent).toBe("Not available here");
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
+    open("local");
+    expect($("local-blocked-alert").dataset.tone).toBe("neutral");
+    expect($("local-blocked-why").textContent).toContain("AMD GPUs");
+    expect($("local-recheck").hidden).toBe(true);
+    expect($("local-blocked-facts").textContent).toContain(
+      "AMD Radeon RX 6700 XT",
+    );
+
     await openPage(welcome({ state: "unavailable" }), "welcome");
-    expect($("plan-why").textContent).toBe("Couldn't check this computer.");
-    expect(card("local").disabled).toBe(true);
+    expect($("local-status-badge").dataset.tone).toBe("danger");
+    expect($("local-status-badge-text").textContent).toBe("Check failed");
+    expect(card("local").disabled).toBe(false);
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(
+      "Couldn't check this computer.",
+    );
+    expect($("local-recheck").hidden).toBe(false);
   });
 
-  it("offers Open NVIDIA App on Windows when detected and names the required driver branch", async () => {
+  it("offers Open NVIDIA App on Windows when detected and names the required driver branch on Step 2", async () => {
     const winState: SetupState = {
       ...welcome({
         ...small,
@@ -1338,7 +1827,8 @@ describe("setup page two-step welcome", () => {
       driverUpdate: { nvidiaApp: "nvidia_app" },
     };
     const { run } = await openPage(winState, "welcome");
-    expect($("plan-why").textContent).toContain(
+    open("local");
+    expect($("local-blocked-why").textContent).toContain(
       "NVIDIA driver 580+ (CUDA 13.0)",
     );
     expect($("local-driver-action").hidden).toBe(false);
@@ -2857,12 +3347,15 @@ describe("setup page in Chinese", () => {
 
   it("words a held local model from the catalog", async () => {
     await openPage(welcome(held), "welcome", "zh-CN");
-    expect($("source-local-about").textContent).toBe(zh.onHold);
-    expect($("plan-why").textContent).toBe(zh.reasonHeld);
-    expect($("local-recheck").getAttribute("aria-label")).toBe(zh.checkAgain);
-    expect($("local-recheck").getAttribute("title")).toBe(zh.checkAgain);
-    expect($("local-card-item").contains($("plan-why"))).toBe(true);
-    expect($("local-card-item").contains($("local-recheck"))).toBe(true);
+    expect($("source-local-about").textContent).toBe(zh.sourceLocalAbout);
+    expect($("local-status-badge").hidden).toBe(false);
+    expect($("local-status-badge-text").textContent).toBe(
+      zh.localStatusLowMemory,
+    );
+    open("local");
+    expect($("local-blocked-why").textContent).toBe(zh.reasonHeld);
+    expect($("local-recheck").textContent?.trim()).toBe(zh.checkAgain);
+    expect($("local-blocked-state").contains($("local-recheck"))).toBe(true);
   });
 
   it("names the download in its words", async () => {
@@ -2970,7 +3463,7 @@ describe("setup page model picker", () => {
         downloadBytes: 48 * GB,
         memoryBytes: 52 * GB,
         fits: false,
-        tooLarge: true,
+        tooLarge: true as const,
         needsMemoryBytes: 52 * GB,
       }),
     ],
@@ -2984,12 +3477,11 @@ describe("setup page model picker", () => {
   it("shows the kit's pick on the card with its estimates", async () => {
     await openPage(onMac(), "welcome");
     open("local");
-    // Shows the kit's model name verbatim without synthesized suffixes.
+    // Shows the kit's model name verbatim without publisher subline or synthesized suffixes.
     expect($("local-model-name").textContent).toBe(
       "Inkling 2 Mini (UD-Q4_K_M)",
     );
-    // Who makes it, and nothing more: no parameter counts.
-    expect($("local-model-sub").textContent).toBe("Thinking Machines");
+    expect(document.getElementById("local-model-sub")).toBeNull();
     // Its maker's logo before the name, as on the Local models page.
     expect($("local-model-icon").dataset.brand).toBe("thinkingmachines");
     expect($("local-model-icon").dataset.fullBleed).toBe("true");
@@ -3222,7 +3714,6 @@ describe("setup page model picker", () => {
     rowFor("spark-x2.6-4b-q4km:Q4_K_M").click();
     await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
     expect($("local-model-name").textContent).toBe("Spark X2.6 4B (Q4_K_M)");
-    expect($("local-model-sub").textContent).toBe("XHToken");
     expect($("local-model-icon").dataset.brand).toBe("xhtoken");
     expect($("local-model-icon").dataset.fullBleed).toBe("false");
     expect($("local-model-quality").textContent).toBe("≈ Gemini 2.5 Pro");
@@ -3385,9 +3876,6 @@ describe("setup page model picker", () => {
       "welcome",
     );
     open("local");
-    expect($("local-model-sub").textContent).toBe(
-      "Thinking Machines · llama.cpp",
-    );
 
     $("model-change").click();
     const llamaRow = rowFor("inkling-2-mini:UD-Q4_K_M");
@@ -3423,9 +3911,6 @@ describe("setup page model picker", () => {
     );
     expect($("local-model-key").textContent).toBe(
       "Inkling 2 Mini (UD-Q4_K_XL)",
-    );
-    expect($("local-model-sub").textContent).toBe(
-      "Thinking Machines · PolyStrata",
     );
     // Step 1 does not repeat "· PolyStrata" when a dev105+ option has no displayName.
     await openPage(
@@ -3750,7 +4235,7 @@ describe("setup page local model plan", () => {
     ).toBeNull();
   });
 
-  it("does not offer a held Inkling 2 Mini", async () => {
+  it("defaults away from a held Inkling 2 Mini while still letting the user open Step 2", async () => {
     await openPage(
       welcome({
         ...held,
@@ -3763,8 +4248,12 @@ describe("setup page local model plan", () => {
       }),
       "welcome",
     );
-    expect(card("local").disabled).toBe(true);
+    expect(card("local").disabled).toBe(false);
+    expect($("local-status-badge").hidden).toBe(false);
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
+    open("local");
+    expect($("local-row").dataset.mode).toBe("blocked");
+    expect(button("settings-continue").disabled).toBe(true);
   });
 
   it("offers one-click driver installation and renders live progress on Windows Setup", async () => {
@@ -3795,6 +4284,7 @@ describe("setup page local model plan", () => {
       },
     };
     const { run, push } = await openPage(base, "welcome");
+    open("local");
 
     expect($("local-driver-install").hidden).toBe(false);
     expect($("local-driver-install").textContent).toBe("Install driver update");
@@ -4111,7 +4601,6 @@ describe("setup page layout guards", () => {
     const { push } = await openPage(welcome({ state: "checking" }), "welcome");
     open("local");
     expect($("local-model-name").title).toBe("");
-    expect($("local-model-sub").title).toBe("");
 
     push(
       welcome({
@@ -4135,13 +4624,12 @@ describe("setup page layout guards", () => {
 
     expect($("local-model-name").textContent).toBe(longName);
     expect($("local-model-name").title).toBe(longName);
-    expect($("local-model-sub").textContent).toBe(longPublisher);
-    expect($("local-model-sub").title).toBe(longPublisher);
+    expect(document.getElementById("local-model-sub")).toBeNull();
     expect($("local-model-key").textContent).toBe(longName);
     expect($("local-model-key").title).toBe(longName);
   });
 
-  it("positions the source-card glider after driver actions update card heights", async () => {
+  it("positions the source-card glider over the selected card when local model is blocked", async () => {
     const driverHeld = welcome({
       state: "checked",
       eligible: false,
@@ -4162,16 +4650,26 @@ describe("setup page layout guards", () => {
       { ...driverHeld, platform: "win32" },
       "welcome",
     );
+    const localCard = card("local");
     const subCard = card("subscription");
+    Object.defineProperty(localCard, "offsetTop", {
+      configurable: true,
+      get: () => 0,
+    });
+    Object.defineProperty(localCard, "offsetHeight", {
+      configurable: true,
+      get: () => 102,
+    });
     Object.defineProperty(subCard, "offsetTop", {
       configurable: true,
-      get: () => ($("local-plan-actions").hidden ? 228 : 188),
+      get: () => 228,
+    });
+    Object.defineProperty(subCard, "offsetHeight", {
+      configurable: true,
+      get: () => 102,
     });
 
-    // Simulate transitioning from a clean check (actions hidden) to a driver-held
-    // check (actions revealed in the same render pass).
     push(welcome(capable));
-    expect($("local-plan-actions").hidden).toBe(true);
     push({
       ...driverHeld,
       platform: "win32",
@@ -4181,9 +4679,12 @@ describe("setup page layout guards", () => {
         installState: { phase: "idle" },
       },
     });
+    expect($("glider").style.transform).toBe("translateY(228px)");
+    expect($("glider").style.height).toBe("102px");
 
-    expect($("local-plan-actions").hidden).toBe(false);
-    expect($("glider").style.transform).toBe("translateY(188px)");
+    localCard.click();
+    expect($("glider").style.transform).toBe("translateY(0px)");
+    expect($("glider").style.height).toBe("102px");
   });
 
   it("uses flow layout and responsive centering across wizard stages and modals", () => {
@@ -4198,12 +4699,12 @@ describe("setup page layout guards", () => {
     expect(styleBlock).not.toMatch(/\.agent\.a2\s*\{[^}]*left:\s*560px;/s);
 
     // Step 2 collapses the header mark and stretches .source-panel inside the
-    // flex column .wz-body without duplicating the 3-branch :has() height rule.
+    // flex column .wz-body when extra vertical space is needed.
     expect(styleBlock).toMatch(
       /\.wz-body\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
     );
     expect(styleBlock).toMatch(
-      /section\[data-stage="settings"\]:has\(\s*#location-row\[data-warn="true"\],\s*#subscription-row:not\(\[hidden\]\)\s+\.runtime-extra:not\(\[hidden\]\),\s*#local-row:not\(\[hidden\]\)\s+#local-model-why-row:not\(\[hidden\]\)\s*\)\s*\.wz-hd\s*\.slot\s*\{\s*display:\s*none;/s,
+      /section\[data-stage="settings"\]:has\(\s*#location-row\[data-warn="true"\],\s*#subscription-row:not\(\[hidden\]\)\s+\.runtime-extra:not\(\[hidden\]\),\s*#local-row:not\(\[hidden\]\)\s+#local-model-why-row:not\(\[hidden\]\),\s*#local-row:not\(\[hidden\]\)\s+#local-driver-action:not\(\[hidden\]\),\s*#local-row:not\(\[hidden\]\)\s+#local-blocked-state:not\(\[hidden\]\)\s+#local-blocked-models:not\(\[hidden\]\)\s*\)\s*\.wz-hd\s*\.slot\s*\{\s*display:\s*none;/s,
     );
     expect(styleBlock).toMatch(
       /\.source-panel:not\(\[hidden\]\)\s*\{[^}]*flex:\s*1;/s,
@@ -4221,18 +4722,13 @@ describe("setup page layout guards", () => {
     // Model picker sheet stays anchored to the viewport even if Step 2 scrolls.
     expect(styleBlock).toMatch(/\.msheet\s*\{[^}]*position:\s*fixed;/s);
 
-    // Driver actions wrap inside the Local model card without shrinking Step 1
-    // card heights to 84px or shifting .wz-stage on ordinary recheck states;
-    // the sign-in modal scrolls on the overlay rather than clipping BYOK
-    // combobox menus or Test toasts inside .sheet.
+    // Alert actions wrap cleanly inside Step 2's blocked view without
+    // shrinking Step 1 card heights; the sign-in modal scrolls on the overlay.
     expect(styleBlock).toMatch(
-      /\.src-local-item\s+\.plan-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
+      /\.m-alert-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
     );
     expect(styleBlock).not.toMatch(/#local-plan-actions:not\(\[hidden\]\)/s);
     expect(styleBlock).not.toMatch(/height:\s*84px;/s);
-    expect(styleBlock).toMatch(
-      /section\[data-stage="choose"\]:has\(#local-driver-action:not\(\[hidden\]\)\)\s*\.wz-stage/s,
-    );
     expect(styleBlock).toMatch(
       /\.signin-modal\s*\{[^}]*display:\s*flex;[^}]*padding:\s*16px;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s,
     );
