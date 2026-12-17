@@ -539,6 +539,8 @@ func (s *Service) executeNotionJob(ctx context.Context, job *importRun) error {
 		return ErrStaleRevision
 	}
 	available := map[string]composio.NotionResource{}
+	// Search can revisit a cursor after several otherwise valid pages.
+	seenCursors := map[string]bool{}
 	cursor := ""
 	for {
 		page, pageErr := appProviderCall(ctx, s, job, s.provider, func(callCtx context.Context) (composio.NotionResourcePage, error) {
@@ -553,9 +555,10 @@ func (s *Service) executeNotionJob(ctx context.Context, job *importRun) error {
 		if page.NextCursor == "" {
 			break
 		}
-		if page.NextCursor == cursor {
+		if seenCursors[page.NextCursor] {
 			return s.failImport(ctx, job, "provider_cursor_invalid")
 		}
+		seenCursors[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
 	snapshots := make([]composio.NotionSnapshot, 0, len(request.Resources))

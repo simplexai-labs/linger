@@ -79,6 +79,9 @@ func (c *Client) ListNotionResources(ctx context.Context, connectedAccountID, cu
 	}
 	if wire.HasMore {
 		page.NextCursor = strings.TrimSpace(wire.NextCursor)
+		if page.NextCursor == "" {
+			return NotionResourcePage{}, errors.New("Notion resource cursor was missing")
+		}
 	}
 	return page, nil
 }

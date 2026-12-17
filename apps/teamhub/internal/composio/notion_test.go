@@ -10,49 +10,125 @@ import (
 	"testing"
 )
 
+// Each response represents a single provider call, including empty intermediate pages.
+func notionCursorClient(t *testing.T, pages ...string) *Client {
+	t.Helper()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		if i >= len(pages) {
+			t.Errorf("unexpected request after %d pages", len(pages))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(pages[i])}); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(func() {
+		server.Close()
+		if got := int(calls.Load()); got != len(pages) {
+			t.Errorf("got %d provider calls, want %d", got, len(pages))
+		}
+	})
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestNotionSnapshotCursorProgress(t *testing.T) {
+	const first = `{"results":[],"has_more":true,"next_cursor":"a"}`
+	const second = `{"results":[],"has_more":true,"next_cursor":"b"}`
+	const last = `{"results":[],"has_more":false}`
 	for _, kind := range []string{"notion_database", "notion_page"} {
 		for _, tc := range []struct {
 			name    string
-			cursors []string
+			pages   []string
 			wantErr bool
 		}{
-			{"blank", []string{" "}, true},
-			{"repeated", []string{"a", "a"}, true},
-			{"cycle", []string{"a", "b", "a"}, true},
-			{"empty intermediate pages", []string{"a", "b"}, false},
+			{"blank", []string{`{"results":[],"has_more":true,"next_cursor":" "}`}, true},
+			{"repeated", []string{first, first}, true},
+			{"cycle", []string{first, second, first}, true},
+			{"empty intermediate pages", []string{first, second, last}, false},
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
-				var attempts atomic.Int32
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					calls := int(attempts.Add(1)) - 1
-					data := map[string]any{"results": []any{}, "has_more": calls < len(tc.cursors)}
-					if calls < len(tc.cursors) {
-						data["next_cursor"] = tc.cursors[calls]
-					}
-					raw, _ := json.Marshal(data)
-					_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: raw})
-				}))
-				t.Cleanup(server.Close)
-				client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
-				if err != nil {
-					t.Fatal(err)
-				}
+				client := notionCursorClient(t, tc.pages...)
 				fetch := client.GetNotionDatabase
 				if kind == "notion_page" {
 					fetch = client.GetNotionPage
 				}
-				_, err = fetch(t.Context(), "account", NotionResource{ID: "resource", Kind: kind})
-				calls := int(attempts.Load())
-				wantCalls := len(tc.cursors)
-				if !tc.wantErr {
-					wantCalls++
-				}
-				if (err != nil) != tc.wantErr || calls != wantCalls {
-					t.Fatalf("calls=%d err=%v, want %d calls and error=%t", calls, err, wantCalls, tc.wantErr)
+				_, err := fetch(t.Context(), "account", NotionResource{ID: "resource", Kind: kind})
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("err=%v, want error=%t", err, tc.wantErr)
 				}
 			})
 		}
+	}
+}
+
+func TestNotionSnapshotStopsAtLimits(t *testing.T) {
+	t.Run("database", func(t *testing.T) {
+		const row = `{"properties":{"Name":{"type":"title","title":[{"plain_text":"Row"}]}}}`
+		page := `{"results":[` + strings.Repeat(row+",", 49) + row + `],"has_more":true,"next_cursor":"a"}`
+		client := notionCursorClient(t, page, page)
+		snapshot, err := client.GetNotionDatabase(t.Context(), "account", NotionResource{ID: "db", Kind: "notion_database"})
+		if err != nil || strings.Count(snapshot.Markdown, "Name: Row") != 100 {
+			t.Fatalf("database at row cap: %v, err=%v", snapshot, err)
+		}
+	})
+	t.Run("blocks", func(t *testing.T) {
+		var pages []string
+		for _, cursor := range []string{"a", "b", "c", "d", ""} {
+			pages = append(pages, `{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Block"}]}}],"has_more":true,"next_cursor":"`+cursor+`"}`)
+		}
+		client := notionCursorClient(t, pages...)
+		snapshot, err := client.GetNotionPage(t.Context(), "account", NotionResource{ID: "page", Kind: "notion_page"})
+		if err != nil || strings.Count(snapshot.Markdown, "Block") != 5 {
+			t.Fatalf("blocks at page cap: %v, err=%v", snapshot, err)
+		}
+	})
+}
+
+func TestNotionChildCursorScope(t *testing.T) {
+	const more = `{"results":[],"has_more":true,"next_cursor":"a"}`
+	const parent = `{"results":[{"id":"child","type":"toggle","has_children":true}],"has_more":false}`
+	const last = `{"results":[{"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Nested"}]}}],"has_more":false}`
+	for _, tc := range []struct {
+		name, end string
+		wantErr   bool
+	}{
+		{"child reuses parent cursor", last, false},
+		{"child repeats its own cursor", more, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := notionCursorClient(t, more, parent, more, tc.end)
+			snapshot, err := client.GetNotionPage(t.Context(), "account", NotionResource{ID: "page", Kind: "notion_page"})
+			if (err != nil) != tc.wantErr || (!tc.wantErr && !strings.Contains(snapshot.Markdown, "Nested")) {
+				t.Fatalf("nested snapshot=%v, err=%v", snapshot, err)
+			}
+		})
+	}
+}
+
+func TestNotionResourceContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, want string
+		wantErr              bool
+	}{
+		{"missing", `{"has_more":true}`, "", true},
+		{"blank", `{"has_more":true,"next_cursor":" "}`, "", true},
+		{"next", `{"has_more":true,"next_cursor":"next"}`, "next", false},
+		{"final", `{"has_more":false,"next_cursor":"unused"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := notionCursorClient(t, tc.response)
+			page, err := client.ListNotionResources(t.Context(), "account", "", 50)
+			if (err != nil) != tc.wantErr || page.NextCursor != tc.want {
+				t.Fatalf("page=%v, err=%v", page, err)
+			}
+		})
 	}
 }
 
