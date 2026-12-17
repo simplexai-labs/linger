@@ -56,11 +56,14 @@ function stripHtmlComments(text: string): string {
 function sanitizeSpeechInline(text: string): string {
   return text
     .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g, " ")
-    .replace(/https?:\/\/[^\s<>)\]]+/gi, collapseBareUrl);
+    .replace(
+      /https?:\/\/(?:\[[\da-f:]+\]|\([^\s()]*\)|[^\s<>()[\]\u3002\uff0c\u3001\uff01\uff1f\uff1b\uff1a\u201c\u201d\u2018\u2019\uff08\uff09\u3010\u3011\u300a\u300b])+/gi,
+      collapseBareUrl,
+    );
 }
 
 function collapseBareUrl(raw: string): string {
-  const trailing = /[.,!?;:'")\]}]+$/.exec(raw)?.[0] ?? "";
+  const trailing = /[.,!?;:'")}*~]+$/.exec(raw)?.[0] ?? "";
   const candidate = trailing ? raw.slice(0, -trailing.length) : raw;
   try {
     const host = new URL(candidate).hostname.replace(/^www\./i, "");
