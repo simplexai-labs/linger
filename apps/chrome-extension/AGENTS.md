@@ -19,6 +19,8 @@
 - Never persist long-lived bearer secrets in URLs or allow unverified pages to
   display an approval prompt. Every pairing request and session ticket must be
   verified with the Local Computer Daemon through Native Messaging.
+- A foreground relay connection must not report success if its session closes
+  while Chrome is bringing the initial tab forward.
 - Only the current Native Messaging subscription may forward push events;
   queued events from a disconnected or replaced port have no effect.
 - `src/cdp-policy.ts` enforces a CDP denylist (blocking browser-wide cookie,
