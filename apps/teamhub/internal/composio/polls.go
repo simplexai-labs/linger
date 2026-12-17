@@ -169,8 +169,8 @@ func (c *Client) ListGmailNewMessagesPage(ctx context.Context, connectedAccountI
 	if wire.HistoryID == "" {
 		return GmailMessagePage{}, errors.New("Gmail history returned an invalid continuation")
 	}
-	if stalledGooglePageToken(pageToken, wire.NextPageToken) {
-		return GmailMessagePage{}, ErrGmailPageTokenInvalid
+	if err := googlePageTokenError(pageToken, wire.NextPageToken, ErrGmailPageTokenInvalid); err != nil {
+		return GmailMessagePage{}, err
 	}
 	var messageIDs []string
 	seen := map[string]bool{}
@@ -524,8 +524,8 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 		}
 		return nil, "", err
 	}
-	if stalledGooglePageToken(pageToken, wire.NextPageToken) {
-		return nil, "", ErrCalendarPageTokenInvalid
+	if err := googlePageTokenError(pageToken, wire.NextPageToken, ErrCalendarPageTokenInvalid); err != nil {
+		return nil, "", err
 	}
 	out := make([]GoogleCalendarChange, 0, len(wire.Items))
 	for _, item := range wire.Items {
@@ -546,9 +546,15 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 	return out, wire.NextPageToken, nil
 }
 
-// An absent token ends the window. A stalled token requires checkpoint replay.
-func stalledGooglePageToken(current, next string) bool {
-	return next != "" && (strings.TrimSpace(next) == "" || next == current)
+func googlePageTokenError(current, next string, invalidContinuation error) error {
+	if next == "" || (next != current && strings.TrimSpace(next) != "") {
+		return nil
+	}
+	// Replaying an invalid first page would skip backoff without resetting any state.
+	if current == "" {
+		return errors.New("Google returned an invalid initial page token")
+	}
+	return invalidContinuation
 }
 
 func googleCalendarTime(primary, fallback googleCalendarDateWire) string {

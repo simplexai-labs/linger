@@ -508,7 +508,7 @@ func fetchGmail(ctx context.Context, provider *composio.Client, ca string, spec 
 		return pollRead{cursor: cursor}, nil
 	}
 	page, err := provider.ListGmailNewMessagesPage(ctx, ca, cursor.V, cursor.PageToken)
-	if errors.Is(err, composio.ErrGmailPageTokenInvalid) {
+	if cursor.PageToken != "" && errors.Is(err, composio.ErrGmailPageTokenInvalid) {
 		// Replay from the committed history checkpoint; event receipts deduplicate it.
 		cursor.PageToken = ""
 		return pollRead{cursor: cursor, nextPoll: time.Minute}, nil
@@ -625,7 +625,7 @@ func fetchGCal(ctx context.Context, provider *composio.Client, ca string, spec L
 		return pollRead{}, err
 	}
 	changes, next, err := provider.ListGoogleCalendarChanges(ctx, ca, calendarID, updatedMin, cursor.PageToken)
-	if errors.Is(err, composio.ErrCalendarPageTokenInvalid) {
+	if cursor.PageToken != "" && errors.Is(err, composio.ErrCalendarPageTokenInvalid) {
 		cursor.PageToken, cursor.Newest = "", ""
 		return pollRead{cursor: cursor, nextPoll: time.Minute}, nil
 	}

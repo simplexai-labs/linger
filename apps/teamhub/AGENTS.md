@@ -220,7 +220,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - Gmail and Google Calendar listeners replay from the committed checkpoint
   if a continuation repeats or contains only whitespace. They discard the
-  in-progress page and its provisional watermark before replay.
+  in-progress page and its provisional watermark before replay. On the
+  first page a blank continuation fails with normal provider backoff.
 
 - A Room permits 100 Routines: recurring ones count while they exist, and
   one-shot ones count until they fire. There is no separate one-shot limit.

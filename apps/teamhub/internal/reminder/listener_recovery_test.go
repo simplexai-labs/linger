@@ -184,11 +184,19 @@ func TestCalendarPollCommitsEveryPageWithoutSkippingUnorderedChanges(t *testing.
 
 func TestGoogleListenersReplayStalledContinuation(t *testing.T) {
 	for _, next := range []string{"page2", "  "} {
-		provider := pollTestProvider(t, func(_ string, params map[string]string) (int, any) {
+		provider := pollTestProvider(t, func(endpoint string, params map[string]string) (int, any) {
+			if strings.Contains(endpoint, "/messages/") {
+				t.Errorf("hydrated a message from a stalled page: %s", endpoint)
+				return 404, nil
+			}
 			if params["pageToken"] != "page2" {
 				t.Errorf("unexpected token: %q", params["pageToken"])
 			}
-			return 200, map[string]any{"historyId": "999", "nextPageToken": next}
+			return 200, map[string]any{
+				"historyId": "999", "nextPageToken": next,
+				"history": []any{map[string]any{"messagesAdded": []any{map[string]any{"message": map[string]any{"id": "m1"}}}}},
+				"items":   []any{map[string]any{"id": "e1", "updated": "2026-10-28T10:00:00Z"}},
+			}
 		})
 		gmail, err := fetchGmail(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "100", PageToken: "page2"})
 		if err != nil || gmail.cursor.V != "100" || gmail.cursor.PageToken != "" || len(gmail.events) != 0 || gmail.nextPoll != time.Minute {
@@ -199,6 +207,27 @@ func TestGoogleListenersReplayStalledContinuation(t *testing.T) {
 		if err != nil || calendar.cursor.V != cursor.V || calendar.cursor.Newest != "" || calendar.cursor.PageToken != "" || len(calendar.events) != 0 || calendar.nextPoll != time.Minute {
 			t.Fatalf("calendar replay: %+v err=%v", calendar, err)
 		}
+	}
+}
+
+func TestGoogleListenersFailOnBlankInitialContinuation(t *testing.T) {
+	provider := pollTestProvider(t, func(_ string, _ map[string]string) (int, any) {
+		return 200, map[string]any{"historyId": "999", "nextPageToken": "  "}
+	})
+	if _, err := fetchGmail(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "100"}); err == nil {
+		t.Error("Gmail accepted a blank first continuation")
+	}
+	if _, err := fetchGCal(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "2026-10-28T00:00:00Z"}); err == nil {
+		t.Error("Calendar accepted a blank first continuation")
+	}
+}
+
+func TestGmailMissingHistoryIDFailsBeforeReplay(t *testing.T) {
+	provider := pollTestProvider(t, func(_ string, _ map[string]string) (int, any) {
+		return 200, map[string]any{"nextPageToken": "page2"}
+	})
+	if _, err := fetchGmail(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "100", PageToken: "page2"}); err == nil {
+		t.Error("missing history ID incorrectly triggered a replay")
 	}
 }
 
