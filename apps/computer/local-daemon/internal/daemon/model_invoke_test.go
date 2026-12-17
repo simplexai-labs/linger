@@ -2155,3 +2155,88 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 		})
 	}
 }
+
+type restartingLocalLibrary struct {
+	*fakeLocalModels
+	otherModel string
+	claimed    chan struct{}
+	published  chan struct{}
+	once       sync.Once
+}
+
+func (l *restartingLocalLibrary) AcquireUse(model string) func() {
+	if model != "" && model == l.otherModel {
+		return l.fakeLocalModels.AcquireUse(model)
+	}
+	select {
+	case <-l.published:
+		return l.fakeLocalModels.AcquireUse(model)
+	default:
+		l.once.Do(func() { close(l.claimed) })
+		return nil
+	}
+}
+
+func (l *restartingLocalLibrary) EnsureLoaded(ctx context.Context, model string) error {
+	select {
+	case <-l.claimed:
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-l.published:
+		}
+	default:
+	}
+	return l.fakeLocalModels.EnsureLoaded(ctx, model)
+}
+
+func TestPiInvokeRestartAdmission(t *testing.T) {
+	for _, selector := range []string{localRunModel, "", "pi-default"} {
+		t.Run("selector_"+selector, func(t *testing.T) {
+			invoker := newFakeModelInvoker()
+			d, stream := modelInvokeFixture(t, invoker)
+			lib := &restartingLocalLibrary{fakeLocalModels: &fakeLocalModels{}, claimed: make(chan struct{}), published: make(chan struct{})}
+			d.localModels = lib
+			defer close(invoker.release)
+			invoke := func(id string, wake bool) {
+				cmd := modelInvokeCommand(id, map[string]any{"model": selector, "wake_local_model": wake})
+				cmd.RuntimeType = "pi"
+				if err := d.handleModelInvoke(t.Context(), stream, cmd); err != nil {
+					t.Fatal(err)
+				}
+			}
+			invoke("no-wake", false)
+			if result := waitForModelInvoked(t, stream, "no-wake"); result["outcome"] != "unavailable" || invoker.calls() != 0 {
+				t.Fatalf("no-wake entered a restarting engine: %v", result)
+			}
+			lib.claimed = make(chan struct{})
+			lib.once = sync.Once{}
+			invoke("wake", true)
+			select {
+			case <-lib.claimed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("failed to reproduce the ensure-to-lease race")
+			}
+			select {
+			case <-invoker.started:
+				t.Fatal("invoke entered before publication")
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(lib.published)
+			select {
+			case <-invoker.started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("invoke did not resume")
+			}
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			expected := selector
+			if expected == "pi-default" {
+				expected = ""
+			}
+			if lib.activeLeases[expected] != 1 || len(lib.ensured) != 2 {
+				t.Fatalf("wrong lease or readiness: %v %v", lib.activeLeases, lib.ensured)
+			}
+		})
+	}
+}

@@ -1108,11 +1108,11 @@ func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
 		DaemonVersion:  "0.75.0",
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
-		UpdateComputerConfig: func(py, mod string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, mod string) error {
 			updatedConfigPy = py
 			updatedConfigMod = mod
 			return nil
-		},
+		}),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
 	})
@@ -1206,10 +1206,10 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		DaemonVersion:  "0.75.0",
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
-		UpdateComputerConfig: func(py, _ string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, _ string) error {
 			configHistory = append(configHistory, py)
 			return nil
-		},
+		}),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
 	})
@@ -1225,21 +1225,21 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		st.ErrorCode != "live_verify_failed" {
 		t.Fatalf("unexpected rollback status: %+v", st)
 	}
-	// Verify ToolHandle, active.json, and computer.json reverted cleanly back to bundled!
+	// A rejected candidate cannot change the active tool or its configuration.
 	if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
 		t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
 	}
 	if _, statErr := os.Stat(ActiveKitFilePath(env.toolsRoot)); !os.IsNotExist(statErr) {
 		t.Fatalf("active.json should be removed when rolling back to bundled")
 	}
-	if len(configHistory) != 2 || configHistory[1] != env.bundled.Python {
-		t.Fatalf("expected computer.json updated then reverted to bundled, got %v", configHistory)
+	if len(configHistory) != 0 {
+		t.Fatalf("failed probe wrote computer.json: %v", configHistory)
 	}
 	if !IsKitRejected(env.toolsRoot, "0.1.0.dev130", brokenLiveArch.sha256) {
 		t.Fatalf("expected 0.1.0.dev130 to be recorded in rejected.json")
 	}
-	if snap := lib.Snapshot(); snap == nil || !snap.Available {
-		t.Fatalf("expected Library.Refresh after rollback to restore available snapshot, got %+v", snap)
+	if snap := lib.Snapshot(); snap != nil {
+		t.Fatalf("failed verification populated the cold library: %+v", snap)
 	}
 
 	// Next non-forced Check MUST skip the rejected version and report up_to_date.
@@ -1352,10 +1352,10 @@ func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
 		DaemonVersion:  "0.75.0",
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
-		UpdateComputerConfig: func(py, _ string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, _ string) error {
 			lastConfigPy = py
 			return nil
-		},
+		}),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
 	})
@@ -1497,11 +1497,11 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
-		UpdateComputerConfig: func(py, mod string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, mod string) error {
 			configPython = py
 			configModule = mod
 			return nil
-		},
+		}),
 	})
 	defer updater1.Close()
 
@@ -1544,11 +1544,14 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
-		UpdateComputerConfig: func(py, mod string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, mod string) error {
+			if _, err := os.Stat(ActiveKitFilePath(env.toolsRoot)); err != nil {
+				t.Errorf("the old pointer must protect the outgoing config until the bundled paths are restored: %v", err)
+			}
 			configPython = py
 			configModule = mod
 			return nil
-		},
+		}),
 	})
 	defer updater2.Close()
 
@@ -1632,10 +1635,10 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 				HTTPClient:         newRoutedTLSClient(ts),
 				DisableNpmFallback: true,
 				DisableAutoCheck:   true,
-				UpdateComputerConfig: func(py, _ string) error {
+				PrepareComputerConfig: testConfigWriter(func(py, _ string) error {
 					configPython = py
 					return nil
-				},
+				}),
 			})
 			defer updater.Close()
 
@@ -1649,7 +1652,7 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 				done <- applyRes{status: st, err: err}
 			}()
 
-			// Wait until commitActivationLocked holds lifecycleMu and executes kit migrate.
+			// Wait until migration owns foreground launch admission.
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
 				if _, err := os.Stat(migrateMarker); err == nil {
@@ -1661,7 +1664,12 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 				t.Fatalf("kit migrate did not start: %v", err)
 			}
 
-			// Simulate StopAll entering beginStopAll() while lifecycleMu is held.
+			// Direct loads cannot slip onto the old interpreter after the
+			// last job check, even when their pre-load refresh is bypassed.
+			if refusal, answered := lib.startLoad(t.Context(), Action{Name: ActionLoad, Model: testModel}, time.Now().Add(time.Second), true); !answered || refusal == nil || refusal.Code != CodeModelBusy {
+				_ = os.WriteFile(migrateResume, []byte("go"), 0o600)
+				t.Fatalf("direct load entered a migrating kit: %v, %+v", answered, refusal)
+			}
 			endStop := lib.beginStopAll()
 			if err := os.WriteFile(migrateResume, []byte("go"), 0o600); err != nil {
 				endStop()
@@ -1742,10 +1750,10 @@ func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
 		LiveVerifyTimeout:  10 * time.Second,
-		UpdateComputerConfig: func(py, _ string) error {
+		PrepareComputerConfig: testConfigWriter(func(py, _ string) error {
 			configPython = py
 			return nil
-		},
+		}),
 	})
 	defer updater.Close()
 
@@ -1788,7 +1796,7 @@ func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
 		t.Fatalf("expected computer.json restored to v1, got %q", configPython)
 	}
 	if IsKitRejected(env.toolsRoot, "0.1.0.dev120", v2Arch.sha256) {
-		t.Fatal("healthy kit must NOT be blacklisted in rejected.json when caller cancels verifyLiveSwap")
+		t.Fatal("healthy kit must NOT be blacklisted in rejected.json when caller cancels candidate verification")
 	}
 }
 
@@ -2961,10 +2969,10 @@ func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *
 				DaemonVersion:  "0.79.0",
 				PublicKeys:     env.signer.publicKeys(),
 				HTTPClient:     newRoutedTLSClient(ts),
-				UpdateComputerConfig: func(py, _ string) error {
+				PrepareComputerConfig: testConfigWriter(func(py, _ string) error {
 					configHistory = append(configHistory, py)
 					return nil
-				},
+				}),
 				DisableNpmFallback: true,
 				DisableAutoCheck:   true,
 			})
@@ -2986,8 +2994,8 @@ func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *
 			if _, statErr := os.Stat(ActiveKitFilePath(env.toolsRoot)); !os.IsNotExist(statErr) {
 				t.Fatalf("expected active.json cleared after rollback, stat err=%v", statErr)
 			}
-			if len(configHistory) != 2 || configHistory[1] != env.bundled.Python {
-				t.Fatalf("expected computer.json reverted to bundled, got %v", configHistory)
+			if len(configHistory) != 0 {
+				t.Fatalf("failed migration wrote computer.json: %v", configHistory)
 			}
 			if !IsKitRejected(env.toolsRoot, badArch.version, badArch.sha256) {
 				t.Fatalf("expected failed migrate kit %s recorded in rejected.json", badArch.version)
@@ -3367,7 +3375,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			t.Fatalf("read live status marker: %v", readErr)
 		}
 		if calls := strings.Count(string(data), "started"); calls != 1 {
-			t.Fatalf("expected exactly 1 live library status invocation during verifyLiveSwap, got %d (%q)", calls, string(data))
+			t.Fatalf("expected exactly 1 live library status invocation during candidate verification, got %d (%q)", calls, string(data))
 		}
 	})
 

@@ -195,7 +195,7 @@ type KitUpdaterOptions struct {
 	Library                 *Library
 	Speech                  *SpeechLibrary
 	Tts                     *TtsLibrary
-	UpdateComputerConfig    func(pythonPath, moduleDir string) error
+	PrepareComputerConfig   PrepareKitConfig
 	PublicKeys              map[string]ed25519.PublicKey
 	MinimumRuntimeBaselines map[string]string
 	MaxCatalogModelsCap     int
@@ -286,7 +286,8 @@ type KitUpdater struct {
 	library                 *Library
 	speech                  *SpeechLibrary
 	tts                     *TtsLibrary
-	updateComputerConfig    func(pythonPath, moduleDir string) error
+	prepareComputerConfig   PrepareKitConfig
+	writeActiveKitRecord    func(string, ActiveKitRecord) error
 	publicKeys              map[string]ed25519.PublicKey
 	minimumRuntimeBaselines map[string]string
 	maxCatalogModelsCap     int
@@ -326,8 +327,11 @@ type KitUpdater struct {
 
 	// Background work is mutually exclusive through engine staging. Manual
 	// operations use opBusy alone so they can preempt that stage.
-	backgroundMu sync.Mutex
-	prefetch     kitPrefetchState
+	backgroundMu      sync.Mutex
+	prefetch          kitPrefetchState
+	appSyncMu         sync.Mutex
+	stageRequested    chan struct{}
+	maintenanceCancel context.CancelFunc
 
 	// prefsMu serializes all read-modify-write cycles on <toolsRoot>/auto-update.json.
 	// Lock order invariant: always acquire prefsMu outside mu, and never perform
@@ -338,6 +342,7 @@ type KitUpdater struct {
 	closed          bool
 	started         bool
 	opBusy          bool
+	opGeneration    uint64
 	statusSeq       uint64
 	status          KitUpdateStatus
 	candidate       *verifiedKitCandidate
@@ -487,6 +492,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	ctx, stop := context.WithCancel(context.Background())
 	u := &KitUpdater{
 		toolHandle:              handle,
+		stageRequested:          make(chan struct{}, 1),
 		bundledTool:             bundledTool,
 		bundledKitDir:           bundledKitDir,
 		bundledVersion:          bundledVersion,
@@ -501,7 +507,8 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		library:                 opts.Library,
 		speech:                  opts.Speech,
 		tts:                     opts.Tts,
-		updateComputerConfig:    opts.UpdateComputerConfig,
+		prepareComputerConfig:   opts.PrepareComputerConfig,
+		writeActiveKitRecord:    WriteActiveKitRecord,
 		publicKeys:              opts.PublicKeys,
 		minimumRuntimeBaselines: opts.MinimumRuntimeBaselines,
 		maxCatalogModelsCap:     opts.MaxCatalogModelsCap,
@@ -597,8 +604,7 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	return snap
 }
 
-// Start begins background channel polling and, when enabled, silent
-// stable-channel thin-kit auto-updates. Calling Start more than once is a no-op.
+// Start begins periodic checks, pending startup recovery and engine maintenance once.
 func (u *KitUpdater) Start(ctx context.Context) {
 	if u == nil || u.disabled || !u.autoCheckEnabled {
 		return
@@ -610,6 +616,13 @@ func (u *KitUpdater) Start(ctx context.Context) {
 	}
 	u.started = true
 	u.wg.Add(1)
+	if u.library != nil {
+		u.wg.Add(1)
+		go func() {
+			defer u.wg.Done()
+			u.runEngineMaintenance(ctx)
+		}()
+	}
 	u.mu.Unlock()
 
 	go func() {
@@ -665,6 +678,9 @@ func (u *KitUpdater) runPollLoop(parentCtx context.Context) {
 }
 
 func (u *KitUpdater) backgroundCheckOnce(ctx context.Context) {
+	if u.recoverStartupSync(ctx) {
+		return
+	}
 	u.runBackgroundCycle(ctx)
 }
 
@@ -1110,9 +1126,16 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 	if err := u.acquireOp(); err != nil {
 		return u.Status(), err
 	}
+	activated := false
+	defer func() {
+		if activated {
+			u.requestEngineStaging()
+		}
+	}()
 	defer u.releaseOp()
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
+	u.library.yieldBackgroundPrefetchStage(opCtx)
 
 	explicitFeedURL := strings.TrimSpace(opts.FeedURL)
 	feedURL := explicitFeedURL
@@ -1157,7 +1180,8 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
 
 	// Stage, download (if needed), unpack, verify integrity, and run smoke checks.
-	staged, err := u.stageAndVerifyCandidate(opCtx, cand, curVer, curOrig)
+	stage := kitStage{KitUpdater: u, reportProgress: true}
+	staged, err := stage.stageAndVerifyCandidate(opCtx, cand, curVer, curOrig)
 	if err != nil {
 		code := errorCodeFor(err, "stage_failed")
 		return u.failStatus(code, err.Error(), curVer, curOrig), err
@@ -1165,24 +1189,32 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 
 	// Wait for active localmodels CLI jobs (download/load/unload) to finish,
 	// without disturbing active LLM inference or Agent chat sessions.
-	return u.activateStagedKit(opCtx, cand, staged, false)
+	status, err := u.activateStagedKit(opCtx, cand, staged, false)
+	activated = err == nil
+	return status, err
 }
 
-func (u *KitUpdater) stageAndVerifyCandidate(
+// Background downloads have no ownership of the interactive updater status.
+type kitStage struct {
+	*KitUpdater
+	reportProgress bool
+}
+
+func (u kitStage) progress(mutate func(*KitUpdateStatus)) {
+	if u.reportProgress {
+		u.updateStatus(mutate)
+	}
+}
+
+func (u kitStage) stageAndVerifyCandidate(
 	ctx context.Context,
 	cand *verifiedKitCandidate,
 	curVer string,
 	curOrig KitOrigin,
 ) (unpackedKitResult, error) {
-	unlock, err := u.acquireKitUpdateLock(ctx)
-	if err != nil {
-		return unpackedKitResult{}, &kitUpdaterError{code: "lock_failed", message: err.Error(), err: err}
-	}
-	defer unlock()
-
 	// Fast path: reuse an already-unpacked kit directory if it passes full verification.
 	if existing, verifyErr := verifyExistingKitDir(ctx, u.toolsRoot, cand.target, cand.kit); verifyErr == nil {
-		u.updateStatus(func(s *KitUpdateStatus) {
+		u.progress(func(s *KitUpdateStatus) {
 			s.State = KitUpdateStateVerifying
 			s.CurrentVersion = curVer
 			s.CurrentOrigin = curOrig
@@ -1226,7 +1258,7 @@ func (u *KitUpdater) stageAndVerifyCandidate(
 		}
 	}
 
-	u.updateStatus(func(s *KitUpdateStatus) {
+	u.progress(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateDownloading
 		s.CurrentVersion = curVer
 		s.CurrentOrigin = curOrig
@@ -1238,11 +1270,19 @@ func (u *KitUpdater) stageAndVerifyCandidate(
 		s.ErrorMessage = ""
 	})
 
+	// Each attempt owns its partial files. Only installation into the
+	// shared content-addressed directories needs the cross-process lock.
+	privateDir, err := os.MkdirTemp(stagingRoot, "download-")
+	if err != nil {
+		return unpackedKitResult{}, &kitUpdaterError{code: "staging_failed", message: err.Error(), err: err}
+	}
+	defer func() { _ = os.RemoveAll(privateDir) }()
+
 	var downloadedOffset int64
+	var rtPartPath string
 	if runtimeNeedsDownload && cand.kit.PythonRuntime != nil {
 		rt := *cand.kit.PythonRuntime
-		rtPartPath := filepath.Join(stagingRoot, rt.SHA256+".runtime.tgz.part")
-		defer func() { _ = os.Remove(rtPartPath) }()
+		rtPartPath = filepath.Join(privateDir, "runtime.tgz.part")
 
 		rtURLs := make([]string, 0, 1+len(rt.Mirrors))
 		rtURLs = append(rtURLs, rt.URL)
@@ -1250,31 +1290,35 @@ func (u *KitUpdater) stageAndVerifyCandidate(
 		if err := u.downloadVerifiedArchive(ctx, rtURLs, rt.Bytes, rt.SHA256, rtPartPath, 0, totalBytes); err != nil {
 			return unpackedKitResult{}, err
 		}
-		unpackedRuntimePython, err := unpackAndVerifyRuntimeArchive(ctx, rtPartPath, u.toolsRoot, cand.target, rt)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return unpackedKitResult{}, &kitUpdaterError{code: "canceled", message: ctxErr.Error(), err: ctxErr}
-			}
-			return unpackedKitResult{}, &kitUpdaterError{code: "unpack_verify_failed", message: err.Error(), err: err}
-		}
-		verifiedRuntimePython = unpackedRuntimePython
 		downloadedOffset = rt.Bytes
 	}
 
-	partPath := filepath.Join(stagingRoot, cand.kit.SHA256+".tgz.part")
-	defer func() { _ = os.Remove(partPath) }()
+	partPath := filepath.Join(privateDir, "kit.tgz.part")
 
 	if err := u.downloadKitArchive(ctx, cand.kit, partPath, downloadedOffset, totalBytes); err != nil {
 		return unpackedKitResult{}, err
 	}
 
-	u.updateStatus(func(s *KitUpdateStatus) {
+	u.progress(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateVerifying
 		s.DownloadBytes = totalBytes
 		s.DownloadedBytes = totalBytes
 		s.SpeedBps = 0
 	})
 
+	unlock, err := u.acquireKitUpdateLock(ctx)
+	if err != nil {
+		return unpackedKitResult{}, &kitUpdaterError{code: "lock_failed", message: err.Error(), err: err}
+	}
+	defer unlock()
+
+	if runtimeNeedsDownload {
+		unpackedRuntimePython, err := unpackAndVerifyRuntimeArchive(ctx, rtPartPath, u.toolsRoot, cand.target, *cand.kit.PythonRuntime)
+		if err != nil {
+			return unpackedKitResult{}, &kitUpdaterError{code: "unpack_verify_failed", message: err.Error(), err: err}
+		}
+		verifiedRuntimePython = unpackedRuntimePython
+	}
 	unpacked, err := unpackAndVerifyKitArchive(ctx, partPath, u.toolsRoot, cand.target, cand.kit, verifiedRuntimePython)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1301,59 +1345,15 @@ func (u *KitUpdater) activateStagedKit(
 	staged unpackedKitResult,
 	autoUpdate bool,
 ) (KitUpdateStatus, error) {
-	deadline := u.now().Add(u.jobWaitTimeout)
-	for {
-		if err := u.waitForActiveJobs(ctx, deadline); err != nil {
-			if autoUpdate {
-				if disabled, _ := u.isAutoApplyDisabled(); disabled {
-					return u.Status(), errAutoUpdateDisabledByUser
-				}
-			}
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
-		}
-
-		if u.library != nil {
-			u.library.lifecycleMu.Lock()
-		}
-		if u.library != nil && u.library.isStoppingOrClosed() {
-			u.library.lifecycleMu.Unlock()
-			err := errors.New("local models library is stopping")
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
-		}
+	if err := u.waitForActiveJobs(ctx, u.now().Add(u.jobWaitTimeout)); err != nil {
 		if autoUpdate {
 			if disabled, _ := u.isAutoApplyDisabled(); disabled {
-				if u.library != nil {
-					u.library.lifecycleMu.Unlock()
-				}
 				return u.Status(), errAutoUpdateDisabledByUser
 			}
 		}
-		if u.activeJobCount() > 0 {
-			if u.library != nil {
-				u.library.lifecycleMu.Unlock()
-			}
-			continue
-		}
-
-		status, err := u.commitActivationLocked(ctx, cand, staged, autoUpdate)
-		if u.library != nil {
-			u.library.lifecycleMu.Unlock()
-		}
-		if err == nil {
-			u.refreshVoiceLibrariesAsync()
-		}
-		return status, err
+		curVer, curOrig, _, _ := u.inspectCurrentKit()
+		return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 	}
-}
-
-func (u *KitUpdater) commitActivationLocked(
-	ctx context.Context,
-	cand *verifiedKitCandidate,
-	staged unpackedKitResult,
-	autoUpdate bool,
-) (KitUpdateStatus, error) {
 	prevTool := u.toolHandle.Current()
 	prevOrigin := u.toolHandle.ActiveOrigin()
 	prevVersion, _, _, _ := u.inspectCurrentKit()
@@ -1390,49 +1390,19 @@ func (u *KitUpdater) commitActivationLocked(
 		return u.failStatus("canceled", err.Error(), prevVersion, prevOrigin), err
 	}
 
-	var (
-		prevAvailable  bool
-		prevModelCount int
-		stopGenBefore  uint64
-	)
-	if u.library != nil {
-		if snap := u.library.Snapshot(); snap != nil {
-			prevAvailable = snap.Available
-			prevModelCount = len(snap.Models)
-		}
-		var stopping bool
-		stopping, stopGenBefore = u.library.stopState()
-		if stopping {
-			err := errors.New("local models library is stopping")
-			return u.failStatus("library_stopping", err.Error(), prevVersion, prevOrigin), err
-		}
-	}
+	_, stopGenBefore := u.library.stopState()
 
-	// Capture any existing verified active.json record for previous rollback snapshot.
-	var (
-		hadPriorActive    bool
-		priorActiveRecord ActiveKitRecord
-		prevSnapshot      *ActiveKitSnapshot
-	)
-	if existingActive, readErr := ReadVerifiedActiveKit(u.toolsRoot, u.verifyManifestOptions()); readErr == nil && existingActive != nil {
-		hadPriorActive = true
-		priorActiveRecord = existingActive.Record
+	// A read failure is not evidence that this is the first installation.
+	existingActive, readErr := ReadVerifiedActiveKit(u.toolsRoot, u.verifyManifestOptions())
+	if readErr != nil && !errors.Is(readErr, errActivePointerNotFound) {
+		return u.failStatus("active_read_failed", readErr.Error(), prevVersion, prevOrigin), readErr
+	}
+	var prevSnapshot *ActiveKitSnapshot
+	if existingActive != nil {
+		prior := existingActive.Record
 		prevSnapshot = &ActiveKitSnapshot{
-			ManifestRaw: existingActive.Record.ManifestRaw,
-			Signature:   existingActive.Record.Signature,
-			Target:      existingActive.Record.Target,
-			KitDir:      existingActive.Record.KitDir,
-			UpdatedAt:   existingActive.Record.UpdatedAt,
-		}
-	}
-
-	// Persist the bundled baseline before the first bundled -> active swap
-	// overwrites computer.json so restart, rollback, retirement, and GC retain it.
-	if !hadPriorActive && prevOrigin == KitOriginBundled && prevTool != nil {
-		if prevRoot, _, ok := KitDirFromTool(prevTool); ok && samePathOrResolvedParent(prevRoot, u.toolsRoot) {
-			if err := WriteBundledKitRecord(u.toolsRoot, prevTool); err != nil {
-				return u.failStatus("bundled_write_failed", err.Error(), prevVersion, prevOrigin), err
-			}
+			ManifestRaw: prior.ManifestRaw, Signature: prior.Signature,
+			Target: prior.Target, KitDir: prior.KitDir, UpdatedAt: prior.UpdatedAt,
 		}
 	}
 
@@ -1446,17 +1416,6 @@ func (u *KitUpdater) commitActivationLocked(
 		UpdatedAt:   nowStr,
 		Previous:    prevSnapshot,
 	}
-	if err := WriteActiveKitRecord(u.toolsRoot, newRecord); err != nil {
-		return u.failStatus("active_write_failed", err.Error(), prevVersion, prevOrigin), err
-	}
-
-	if u.updateComputerConfig != nil {
-		if err := u.updateComputerConfig(staged.Python, staged.ModuleDirectory); err != nil {
-			u.restoreActiveRecordBestEffort(hadPriorActive, priorActiveRecord)
-			return u.failStatus("config_update_failed", err.Error(), prevVersion, prevOrigin), err
-		}
-	}
-
 	stateDir := u.stateDir
 	baseDir := u.baseDir
 	if prevTool != nil {
@@ -1474,19 +1433,7 @@ func (u *KitUpdater) commitActivationLocked(
 		BaseDirectory:   baseDir,
 	}
 
-	swapped := false
-	activateSwappedTool := func() {
-		if swapped {
-			return
-		}
-		swapped = true
-		// Atomically hot-swap ToolHandle without restarting Daemon or touching active LLM leases.
-		u.toolHandle.SwapWithOrigin(newTool, KitOriginActive)
-		newTool.ClearVersionCache()
-		u.speech.ResetKitCaches()
-		u.tts.ResetKitCaches()
-	}
-
+	releaseSwitch, admissionErr := u.beginKitSwitch(ctx, stopGenBefore)
 	rollbackActivation := func(failureCode string, failureErr error) (KitUpdateStatus, error) {
 		var abortErr *liveVerifyAbortError
 		aborted := errors.As(failureErr, &abortErr)
@@ -1498,19 +1445,8 @@ func (u *KitUpdater) commitActivationLocked(
 			"aborted", aborted,
 			"error", failureErr,
 		)
-		if swapped {
-			u.toolHandle.SwapWithOrigin(prevTool, prevOrigin)
-			if prevTool != nil {
-				prevTool.ClearVersionCache()
-			}
-			u.speech.ResetKitCaches()
-			u.tts.ResetKitCaches()
-		}
-		u.restoreActiveRecordBestEffort(hadPriorActive, priorActiveRecord)
-		if u.updateComputerConfig != nil && prevTool != nil {
-			if cfgErr := u.updateComputerConfig(prevTool.Python, prevTool.ModuleDirectory); cfgErr != nil {
-				u.logger.Warn("localmodels.kit_update.rollback_config_failed", "error", cfgErr)
-			}
+		if releaseSwitch != nil {
+			releaseSwitch()
 		}
 		if !aborted {
 			if rejErr := RecordRejectedKit(u.toolsRoot, RejectedKitEntry{
@@ -1522,16 +1458,14 @@ func (u *KitUpdater) commitActivationLocked(
 				u.logger.Warn("localmodels.kit_update.record_rejected_failed", "error", rejErr)
 			}
 		}
-		if u.library != nil && !u.library.isStoppingOrClosed() && u.ctx.Err() == nil {
-			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), u.liveVerifyTimeout)
-			_ = u.library.Refresh(restoreCtx)
-			restoreCancel()
-		}
 		u.mu.Lock()
 		u.candidate = nil
 		u.mu.Unlock()
+		if u.prefetch.suppressFailNotify.Load() {
+			return KitUpdateStatus{State: KitUpdateStateRolledBack}, failureErr
+		}
 		if aborted {
-			snap := u.failStatus(abortErr.code, abortErr.Error(), prevVersion, prevOrigin)
+			snap := u.failStatus(abortErr.code, failureErr.Error(), prevVersion, prevOrigin)
 			return snap, fmt.Errorf("kit activation aborted and restored to %s: %w", prevVersion, failureErr)
 		}
 		rollbackAvail, nextPrevVer := u.inspectRollbackTarget()
@@ -1558,6 +1492,10 @@ func (u *KitUpdater) commitActivationLocked(
 			s.RollbackAvailable = rollbackAvail
 		})
 		return snap, fmt.Errorf("kit activation rolled back from %s to %s: %w", cand.manifest.Version, prevVersion, failureErr)
+	}
+
+	if admissionErr != nil {
+		return rollbackActivation("activation_aborted", admissionErr)
 	}
 
 	// Run `localmodels kit migrate --base-dir <real-base-dir> --json` against newTool
@@ -1609,12 +1547,29 @@ func (u *KitUpdater) commitActivationLocked(
 		}
 	}
 
-	// Live verification runs a single `library status` against newTool and only
-	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
-	if liveErr := u.verifyLiveSwap(ctx, newTool, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
-		return rollbackActivation("live_verify_failed", liveErr)
+	// Migration requires exclusive CLI admission. The candidate status
+	// read and all observers run outside it.
+	releaseSwitch()
+	releaseSwitch = nil
+	view, err := u.probeKit(ctx, newTool, stopGenBefore)
+	if err != nil {
+		return rollbackActivation("live_verify_failed", err)
 	}
-	activateSwappedTool()
+	if err := ctx.Err(); err != nil {
+		return rollbackActivation("canceled", &liveVerifyAbortError{code: "canceled", err: err})
+	}
+	view.record = newRecord
+	view.previous = existingActive
+	if err := u.commitVerifiedKit(ctx, newTool, view, stopGenBefore); err != nil {
+		var abort *liveVerifyAbortError
+		if errors.As(err, &abort) {
+			return rollbackActivation("activation_aborted", err)
+		}
+		return u.failStatus(errorCodeFor(err, "active_write_failed"), err.Error(), prevVersion, prevOrigin), err
+	}
+	u.speech.ResetKitCaches()
+	u.tts.ResetKitCaches()
+	u.refreshVoiceLibrariesAsync()
 
 	// Always clear any prior rejection entry once a release passes live verification.
 	_ = ClearRejectedKit(u.toolsRoot, cand.manifest.Version, cand.kit.SHA256)
@@ -1714,59 +1669,6 @@ func (e *liveVerifyAbortError) Unwrap() error {
 	return e.err
 }
 
-func (u *KitUpdater) verifyLiveSwap(
-	ctx context.Context,
-	newTool *Tool,
-	prevAvailable bool,
-	prevModelCount int,
-	stopGenBefore uint64,
-	onVerified func(),
-) error {
-	if err := ctx.Err(); err != nil {
-		return &liveVerifyAbortError{code: "canceled", err: err}
-	}
-	if u.library != nil {
-		stopping, stopGenNow := u.library.stopState()
-		if stopping || stopGenNow != stopGenBefore {
-			return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
-		}
-	}
-
-	verifyCtx, cancel := context.WithTimeout(ctx, u.liveVerifyTimeout)
-	defer cancel()
-
-	if u.library != nil {
-		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, prevAvailable, prevModelCount, stopGenBefore, onVerified)
-	}
-
-	// Standalone CLI mode: validate live `library status` against real state/base dir.
-	if newTool == nil || !newTool.installed() || strings.TrimSpace(newTool.BaseDirectory) == "" {
-		return nil
-	}
-	stdout, stderr, exitCode, err := newTool.runBuffered(
-		verifyCtx,
-		u.environment,
-		"",
-		"kit-live-verify",
-		maxStatusOutputBytes,
-		newTool.arguments(Action{Name: ActionRefresh}),
-		nil,
-	)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return &liveVerifyAbortError{code: "canceled", err: ctxErr}
-	}
-	if err != nil {
-		return fmt.Errorf("post-swap live status failed: %w", err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("post-swap live status exited %d: %s", exitCode, summarizeSmokeStderr(stderr))
-	}
-	if _, _, mapErr := mapStatusWithSpecs(stdout, u.now()); mapErr != nil {
-		return fmt.Errorf("post-swap live status failed mapping: %w", mapErr)
-	}
-	return nil
-}
-
 // Rollback reverts the active signed kit override back to the previous verified
 // active kit snapshot (or the bundled baseline kit when no previous snapshot
 // exists) and records the reverted kit in rejected.json.
@@ -1780,42 +1682,21 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 	defer u.releaseOp()
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
+	u.library.yieldBackgroundPrefetchStage(opCtx)
 
-	deadline := u.now().Add(u.jobWaitTimeout)
-	for {
-		if err := u.waitForActiveJobs(opCtx, deadline); err != nil {
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
-		}
-
-		if u.library != nil {
-			u.library.lifecycleMu.Lock()
-		}
-		if u.library != nil && u.library.isStoppingOrClosed() {
-			u.library.lifecycleMu.Unlock()
-			err := errors.New("local models library is stopping")
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
-		}
-		if u.activeJobCount() > 0 {
-			if u.library != nil {
-				u.library.lifecycleMu.Unlock()
-			}
-			continue
-		}
-
-		status, err := u.commitRollbackLocked(opCtx)
-		if u.library != nil {
-			u.library.lifecycleMu.Unlock()
-		}
-		if err == nil {
-			u.refreshVoiceLibrariesAsync()
-		}
-		return status, err
+	if err := u.waitForActiveJobs(opCtx, u.now().Add(u.jobWaitTimeout)); err != nil {
+		curVer, curOrig, _, _ := u.inspectCurrentKit()
+		return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 	}
+	status, err := u.commitRollback(opCtx)
+	if err == nil {
+		u.refreshVoiceLibrariesAsync()
+	}
+	return status, err
 }
 
-func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus, error) {
+func (u *KitUpdater) commitRollback(ctx context.Context) (KitUpdateStatus, error) {
+	_, stopGen := u.library.stopState()
 	curTool := u.toolHandle.Current()
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
 
@@ -1828,7 +1709,7 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 	verifyOpts := u.verifyManifestOptions()
 	active, readErr := ReadVerifiedActiveKit(u.toolsRoot, verifyOpts)
 	if readErr != nil {
-		if errors.Is(readErr, os.ErrNotExist) {
+		if errors.Is(readErr, errActivePointerNotFound) {
 			return u.failStatus("no_rollback_target", ErrKitNoRollbackTarget.Error(), curVer, curOrig), ErrKitNoRollbackTarget
 		}
 		return u.failStatus("active_read_failed", readErr.Error(), curVer, curOrig), readErr
@@ -1917,24 +1798,35 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		s.State = KitUpdateStateActivating
 	})
 
-	if writePrevious != nil {
-		if err := WriteActiveKitRecord(u.toolsRoot, *writePrevious); err != nil {
-			return u.failStatus("active_write_failed", err.Error(), curVer, curOrig), err
-		}
-	} else {
-		if err := ClearActiveKitRecord(u.toolsRoot); err != nil {
-			return u.failStatus("active_clear_failed", err.Error(), curVer, curOrig), err
-		}
+	// Close admission before interrupting the old status read. Any queued
+	// refresh sees the gate, and the corrective read gets its entire budget.
+	releaseSwitch, err := u.beginKitSwitch(ctx, stopGen)
+	if err != nil {
+		return u.failStatus("rollback_aborted", err.Error(), curVer, curOrig), err
 	}
-
-	if u.updateComputerConfig != nil {
-		if err := u.updateComputerConfig(targetTool.Python, targetTool.ModuleDirectory); err != nil {
-			_ = WriteActiveKitRecord(u.toolsRoot, active.Record)
-			return u.failStatus("config_update_failed", err.Error(), curVer, curOrig), err
+	if l := u.library; l != nil {
+		l.mu.Lock()
+		cancel := l.cancelRefresh
+		l.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
+		l.refreshMu.Lock()
 	}
-
-	u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
+	err = u.withKitConfig(ctx, targetTool, active, func(writeConfig func() error) error {
+		if err := u.persistKit(ctx, writePrevious, active, writeConfig); err != nil {
+			return err
+		}
+		u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
+		return nil
+	})
+	if err != nil {
+		if u.library != nil {
+			u.library.refreshMu.Unlock()
+		}
+		releaseSwitch()
+		return u.failStatus(errorCodeFor(err, "active_write_failed"), err.Error(), curVer, curOrig), err
+	}
 	targetTool.ClearVersionCache()
 	u.speech.ResetKitCaches()
 	u.tts.ResetKitCaches()
@@ -1945,6 +1837,13 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		}
 	}
 
+	releaseSwitch()
+	if l := u.library; l != nil {
+		refreshCtx, cancel := context.WithTimeout(u.ctx, u.liveVerifyTimeout)
+		l.refreshLocked(refreshCtx)
+		cancel()
+		l.refreshMu.Unlock()
+	}
 	if rejErr := RecordRejectedKit(u.toolsRoot, RejectedKitEntry{
 		Version:    fromVersion,
 		SHA256:     fromSHA,
@@ -1952,12 +1851,6 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		RejectedAt: u.now().UTC().Format(time.RFC3339),
 	}); rejErr != nil {
 		u.logger.Warn("localmodels.kit_rollback.record_rejected_failed", "error", rejErr)
-	}
-
-	if u.library != nil && !u.library.isStoppingOrClosed() {
-		refreshCtx, cancel := context.WithTimeout(ctx, u.liveVerifyTimeout)
-		_ = u.library.Refresh(refreshCtx)
-		cancel()
 	}
 
 	u.mu.Lock()
@@ -2029,20 +1922,8 @@ func (u *KitUpdater) refreshVoiceLibrariesAsync() {
 	}
 }
 
-func (u *KitUpdater) restoreActiveRecordBestEffort(hadPrior bool, prior ActiveKitRecord) {
-	if hadPrior {
-		if err := WriteActiveKitRecord(u.toolsRoot, prior); err != nil {
-			u.logger.Warn("localmodels.kit_update.restore_active_failed", "error", err)
-		}
-		return
-	}
-	if err := ClearActiveKitRecord(u.toolsRoot); err != nil {
-		u.logger.Warn("localmodels.kit_update.clear_active_failed", "error", err)
-	}
-}
-
 func (u *KitUpdater) activeJobCount() int {
-	return u.library.ActiveJobCount() + u.speech.ActiveJobCount() + u.tts.ActiveJobCount()
+	return u.library.ActiveJobCount() + max(u.toolHandle.voice.count(), u.speech.ActiveJobCount()+u.tts.ActiveJobCount())
 }
 
 func (u *KitUpdater) waitForActiveJobs(ctx context.Context, deadline time.Time) error {
@@ -2283,14 +2164,14 @@ func (u *KitUpdater) fetchManifestFromNpmMetaTarball(ctx context.Context, tarbal
 	return manifestBytes, strings.TrimSpace(string(sigBytes)), nil
 }
 
-func (u *KitUpdater) downloadKitArchive(ctx context.Context, kit KitManifestTarget, partPath string, progressOffset, totalBytes int64) error {
+func (u kitStage) downloadKitArchive(ctx context.Context, kit KitManifestTarget, partPath string, progressOffset, totalBytes int64) error {
 	rawURLs := make([]string, 0, 1+len(kit.Mirrors))
 	rawURLs = append(rawURLs, kit.URL)
 	rawURLs = append(rawURLs, kit.Mirrors...)
 	return u.downloadVerifiedArchive(ctx, rawURLs, kit.Bytes, kit.SHA256, partPath, progressOffset, totalBytes)
 }
 
-func (u *KitUpdater) downloadVerifiedArchive(
+func (u kitStage) downloadVerifiedArchive(
 	ctx context.Context,
 	rawURLs []string,
 	expectedBytes int64,
@@ -2334,7 +2215,7 @@ func (u *KitUpdater) downloadVerifiedArchive(
 	return lastErr
 }
 
-func (u *KitUpdater) downloadVerifiedArchiveOnce(
+func (u kitStage) downloadVerifiedArchiveOnce(
 	ctx context.Context,
 	rawURL string,
 	expectedBytes int64,
@@ -2355,7 +2236,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 	}
 	req.Header.Set("User-Agent", kitHTTPUserAgent)
 
-	resp, err := u.httpClient.Do(req)
+	resp, err := doKitRequest(u.httpClient, req, expectedBytes)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return &kitUpdaterError{code: "canceled", message: ctxErr.Error(), err: ctxErr}
@@ -2415,7 +2296,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 				if elapsed > 0 {
 					speed = int64(float64(downloaded) / elapsed)
 				}
-				u.updateStatus(func(s *KitUpdateStatus) {
+				u.progress(func(s *KitUpdateStatus) {
 					s.State = KitUpdateStateDownloading
 					s.DownloadBytes = totalBytes
 					s.DownloadedBytes = progressOffset + downloaded
@@ -2461,7 +2342,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 	if elapsed > 0 {
 		finalSpeed = int64(float64(downloaded) / elapsed)
 	}
-	u.updateStatus(func(s *KitUpdateStatus) {
+	u.progress(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateDownloading
 		s.DownloadBytes = totalBytes
 		s.DownloadedBytes = progressOffset + downloaded
@@ -2482,7 +2363,7 @@ func (u *KitUpdater) fetchBoundedBytes(ctx context.Context, rawURL string, maxBy
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	resp, err := u.httpClient.Do(req)
+	resp, err := doKitRequest(u.httpClient, req, maxBytes)
 	if err != nil {
 		return nil, &kitUpdaterError{code: "fetch_failed", message: err.Error(), err: err}
 	}
@@ -3154,11 +3035,15 @@ func (u *KitUpdater) effectiveBaselineVersion(currentVersion string) string {
 }
 
 func (u *KitUpdater) acquireKitUpdateLock(ctx context.Context) (func(), error) {
-	if err := privatefs.EnsureDir(u.toolsRoot); err != nil {
+	return acquireKitFileLock(ctx, u.toolsRoot, ".kit-update.lock")
+}
+
+func acquireKitFileLock(ctx context.Context, toolsRoot, name string) (func(), error) {
+	if err := privatefs.EnsureDir(toolsRoot); err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(u.toolsRoot, ".kit-update.lock")
-	deadline := u.now().Add(defaultKitLockWaitTimeout)
+	lockPath := filepath.Join(toolsRoot, name)
+	deadline := time.Now().Add(defaultKitLockWaitTimeout)
 	for {
 		lockFile, acquired, err := privatefs.AcquireLock(lockPath)
 		if err != nil {
@@ -3167,8 +3052,8 @@ func (u *KitUpdater) acquireKitUpdateLock(ctx context.Context) (func(), error) {
 		if acquired {
 			return func() { privatefs.ReleaseLock(lockFile) }, nil
 		}
-		if !u.now().Before(deadline) {
-			return nil, errors.New("another localmodels kit update holds the staging lock")
+		if !time.Now().Before(deadline) {
+			return nil, errors.New("another localmodels process holds the kit lock")
 		}
 		select {
 		case <-ctx.Done():
@@ -3179,6 +3064,10 @@ func (u *KitUpdater) acquireKitUpdateLock(ctx context.Context) (func(), error) {
 }
 
 func (u *KitUpdater) acquireOp() error {
+	return u.acquireOpSince(nil)
+}
+
+func (u *KitUpdater) acquireOpSince(generation *uint64) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.disabled {
@@ -3187,9 +3076,10 @@ func (u *KitUpdater) acquireOp() error {
 	if u.closed {
 		return context.Canceled
 	}
-	if u.opBusy {
+	if u.opBusy || generation != nil && *generation != u.opGeneration {
 		return ErrKitUpdateInProgress
 	}
+	u.opGeneration++
 	u.opBusy = true
 	u.wg.Add(1)
 	return nil

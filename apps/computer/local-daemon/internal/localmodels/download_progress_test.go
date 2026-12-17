@@ -562,6 +562,10 @@ func TestLibraryTailRedactsSecretsBeforeClippingAndSuperviseClipsStderrTail(t *t
 	supEnded := make(chan jobTailResult, 1)
 	supEnded <- jobTailResult{exitCode: 1, stderrTail: longTail}
 	answer := newPendingAnswer()
+	if _, _, refusal := lib.enterPreLaunch(); refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer lib.wg.Done()
 	lib.superviseJob(Action{Name: ActionDownload, Model: "m"}, supEvents, supEnded, answer, false)
 
 	supLogs := buf.String()

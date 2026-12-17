@@ -218,11 +218,27 @@ func TestExpiredLocalModelsCommandIsNotStarted(t *testing.T) {
 func TestConnectedComputerWithoutTheToolReportsToolNotInstalled(t *testing.T) {
 	stream := &browserEventStream{}
 	d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, diagnosticsStream: stream, localModelsStream: stream}
-	library := localmodels.New(localmodels.Options{JobDirectory: filepath.Join(t.TempDir(), "jobs"), Publish: d.PublishLocalModels})
+	delivered := make(chan struct{}, 1)
+	library := localmodels.New(localmodels.Options{
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		Publish: func(snapshot wire.LocalModelsSnapshot) {
+			d.PublishLocalModels(snapshot)
+			delivered <- struct{}{}
+		},
+	})
 	defer library.Close()
 	d.localModels = library
-	library.Refresh(t.Context())
-	library.Refresh(t.Context())
+	refresh := func() {
+		t.Helper()
+		library.Refresh(t.Context())
+		select {
+		case <-delivered:
+		case <-time.After(time.Second):
+			t.Fatal("the library did not deliver its snapshot")
+		}
+	}
+	refresh()
+	refresh()
 	if len(stream.events) != 2 {
 		t.Fatalf("events = %+v", stream.events)
 	}
@@ -239,7 +255,7 @@ func TestConnectedComputerWithoutTheToolReportsToolNotInstalled(t *testing.T) {
 	}
 
 	d.diagnosticsStream, d.localModelsStream = nil, nil
-	library.Refresh(t.Context())
+	refresh()
 	if len(stream.events) != 2 {
 		t.Fatal("a snapshot was sent without a connection")
 	}
@@ -991,5 +1007,24 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 	_, frame = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M"})
 	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != "JOB_RUNNING" {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
+	}
+}
+
+type snapshotDeadlineStream struct {
+	browserEventStream
+	deadline time.Time
+}
+
+func (s *snapshotDeadlineStream) Send(ctx context.Context, event protocol.Event) error {
+	s.deadline, _ = ctx.Deadline()
+	return s.browserEventStream.Send(ctx, event)
+}
+
+func TestPublishLocalModelsBoundsGatewayWait(t *testing.T) {
+	stream := &snapshotDeadlineStream{}
+	d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+	d.PublishLocalModels(wire.LocalModelsSnapshot{Available: true})
+	if len(stream.events) != 1 || stream.deadline.IsZero() || time.Until(stream.deadline) > 2*time.Second {
+		t.Fatalf("expected one bounded snapshot send, got %d with deadline %v", len(stream.events), stream.deadline)
 	}
 }

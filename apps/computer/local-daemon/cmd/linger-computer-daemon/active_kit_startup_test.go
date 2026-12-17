@@ -164,7 +164,7 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	// 1. Compatible Linger app version boots on verified active.json kit.
 	handle, res := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.5",
-	}, true, keys)
+	}, true, keys, nil)
 	if res.Origin != localmodels.KitOriginActive || handle.ActiveOrigin() != localmodels.KitOriginActive {
 		t.Fatalf("expected active origin, got res=%+v origin=%q", res, handle.ActiveOrigin())
 	}
@@ -176,7 +176,7 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	devHandle, devRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
 		"LINGER_LOCALMODELS_DEV_PYTHON":     bundledPy,
 		"LINGER_LOCALMODELS_DEV_MODULE_DIR": bundledMod,
-	}, true, keys)
+	}, true, keys, nil)
 	if devRes.Origin != localmodels.KitOriginDev || devHandle.Current().Python != bundledPy {
 		t.Fatalf("expected dev override, got res=%+v tool=%+v", devRes, devHandle.Current())
 	}
@@ -195,7 +195,7 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	// 4. Incompatible LINGER_APP_VERSION retires active.json cleanly on startup.
 	incompatHandle, incompatRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.0",
-	}, true, keys)
+	}, true, keys, nil)
 	if incompatRes.Origin != localmodels.KitOriginBundled || !incompatRes.RetiredStale || incompatHandle.Current().Python != bundledPy {
 		t.Fatalf("expected incompatible LINGER_APP_VERSION retirement, got %+v", incompatRes)
 	}

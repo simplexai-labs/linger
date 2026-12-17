@@ -193,7 +193,7 @@ type LocalModelLibrary interface {
 	// standby local model.
 	IsLoadedHealthy(ctx context.Context, piModel string) bool
 	// AcquireUse holds an active use lease for piModel until the returned
-	// release callback runs, preventing idle auto-unload while work runs.
+	// release callback runs. Nil means a restart has claimed the model.
 	AcquireUse(piModel string) func()
 	// PiModelContextWindow returns the catalog context window for piModel, or 0.
 	PiModelContextWindow(piModel string) int
@@ -243,6 +243,33 @@ func (d *Daemon) willLoadLocalModel(runtimeType, model string) bool {
 	return d.localModels.WillLoad(model)
 }
 
+// When Pi omits --model, its live profile can differ from the discovery
+// default. An empty lease selector protects every loaded candidate.
+func piLeaseSelector(model string) string {
+	switch model {
+	case "", "default", "pi-default":
+		return ""
+	default:
+		return model
+	}
+}
+
+// A restart can win between readiness and lease admission. Recheck the
+// published engine after that restart, before entering the provider.
+func (d *Daemon) ensureLocalModelUse(ctx context.Context, runtimeType, model string) (func(), string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		if code, err := d.ensureLocalModel(ctx, runtimeType, model); err != nil {
+			return nil, code, err
+		}
+		if release := d.acquireLocalModelUse(runtimeType, model); release != nil {
+			return release, "", nil
+		}
+	}
+}
+
 // acquireLocalModelUse holds an active use lease on a Pi local model while a
 // Run or model_invoke executes. A Pi call that names no model holds every
 // loaded library model, since Pi answers it with whichever one is loaded.
@@ -265,7 +292,7 @@ func (d *Daemon) isLocalModelStandby(runtimeType, model string) bool {
 // isLocalModelLoadedHealthy reports whether a Pi Runtime model_invoke with
 // wake_local_model=false can run without loading a standby local model.
 func (d *Daemon) isLocalModelLoadedHealthy(ctx context.Context, runtimeType, model string) bool {
-	if d.localModels == nil || runtimeType != "pi" || model == "" {
+	if d.localModels == nil || runtimeType != "pi" {
 		return true
 	}
 	return d.localModels.IsLoadedHealthy(ctx, model)
@@ -275,7 +302,7 @@ func (d *Daemon) isLocalModelLoadedHealthy(ctx context.Context, runtimeType, mod
 // starts, so a model a quit unloaded does not fail every Run until someone
 // loads it by hand. On failure it returns the public Run failure code.
 func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string) (string, error) {
-	if d.localModels == nil || runtimeType != "pi" || model == "" {
+	if d.localModels == nil || runtimeType != "pi" {
 		return "", nil
 	}
 	err := d.localModels.EnsureLoaded(ctx, model)
@@ -676,7 +703,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	payload, err := json.Marshal(frame)
 	if err == nil {
-		err = stream.Send(context.Background(), protocol.Event{
+		sendCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err = stream.Send(sendCtx, protocol.Event{
 			Type: protocol.EventLocalModels, ProtocolVersion: d.protocolVersion, RunnerID: d.computerID,
 			Revision: d.localModelsRevision, SentAt: sentAt, Payload: payload,
 		})

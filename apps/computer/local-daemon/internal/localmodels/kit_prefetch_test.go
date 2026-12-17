@@ -56,6 +56,10 @@ case "$ARGS" in
     exit 0
     ;;
   *" library status "*)
+    if [ -n "$STATE" ] && [ -f "$STATE/live-status-wait" ]; then
+      touch "$STATE/live-status-entered"
+      while [ -f "$STATE/live-status-wait" ]; do sleep 0.05; done
+    fi
     if [ -n "$STATE" ] && [ -f "$STATE/live_status.json" ]; then
       cat "$STATE/live_status.json"
       exit 0
@@ -63,9 +67,22 @@ case "$ARGS" in
     cat "$MOD/status.json"
     exit 0
     ;;
+  *" library load "*)
+    printf '%%s\n' "$ARGS" >> "$STATE/upgrade_calls.log"
+    mv "$STATE/loaded_status.json" "$STATE/live_status.json"
+    printf '{"schema":"localmodels.library-event/v1","event":"result","ok":true}\n'
+    exit 0
+    ;;
   *" library upgrade "*)
     if [ -n "$STATE" ]; then
       printf '%%s\n' "$ARGS" >> "$STATE/upgrade_calls.log"
+      case "$ARGS" in
+        *"--apply-staged"*)
+          if [ -f "$STATE/upgraded_status.json" ]; then
+            mv "$STATE/upgraded_status.json" "$STATE/live_status.json"
+          fi
+          ;;
+      esac
     fi
     %s
     printf '{"schema":"localmodels.library-upgrade-event/v1","event":"stage_done","ok":true}\n'
@@ -160,6 +177,11 @@ func main() {
 		fmt.Println("{\"migrated\":[],\"skipped_running\":[],\"errors\":[]}")
 	case strings.Contains(joined, "library status"):
 		if stateDir != "" {
+			for {
+				if _, err := os.Stat(filepath.Join(stateDir,"live-status-wait")); err != nil {break}
+				_ = os.WriteFile(filepath.Join(stateDir,"live-status-entered"), nil, 0600)
+				time.Sleep(50*time.Millisecond)
+			}
 			if data, err := os.ReadFile(filepath.Join(stateDir, "live_status.json")); err == nil {
 				os.Stdout.Write(data)
 				return
@@ -167,12 +189,22 @@ func main() {
 		}
 		data, _ := os.ReadFile(filepath.Join(modDir, "status.json"))
 		os.Stdout.Write(data)
+	case strings.Contains(joined, "library load"):
+		f, err := os.OpenFile(filepath.Join(stateDir, "upgrade_calls.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil { os.Exit(1) }
+		_, _ = f.WriteString(joined + "\n")
+		_ = f.Close()
+		if os.Rename(filepath.Join(stateDir, "loaded_status.json"), filepath.Join(stateDir, "live_status.json")) != nil { os.Exit(1) }
+		fmt.Println("{\"schema\":\"localmodels.library-event/v1\",\"event\":\"result\",\"ok\":true}")
 	case strings.Contains(joined, "library upgrade"):
 		if stateDir != "" {
 			f, err := os.OpenFile(filepath.Join(stateDir, "upgrade_calls.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 			if err == nil {
 				_, _ = f.WriteString(joined + "\n")
 				_ = f.Close()
+			}
+			if strings.Contains(joined, "--apply-staged") {
+				_ = os.Rename(filepath.Join(stateDir, "upgraded_status.json"), filepath.Join(stateDir, "live_status.json"))
 			}
 			holdPath := filepath.Join(stateDir, "rollback-stage-hold")
 			for {
@@ -315,7 +347,7 @@ func newFakeInferenceServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/status":
-			_, _ = w.Write([]byte(`{"status":"ok","concurrency":{"serving":2}}`))
+			_, _ = w.Write([]byte(`{"status":"ok","concurrency":{"serving":2},"activity":{"in_flight":0,"queued_requests":0}}`))
 		case "/props":
 			_, _ = w.Write([]byte(`{"total_slots":2}`))
 		default:
@@ -372,14 +404,15 @@ func setupPhase2LibraryAndUpdater(t *testing.T, toolCapsJSON string, statusDoc m
 	}))
 	t.Cleanup(ts.Close)
 
-	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
-	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// The process fixture runs the test binary. The configured rollback
+	// target must still be a standalone kit with a verifiable tool.json.
+	baseline := setupKitUpdaterTestEnvWithConfig(t, "0.2.2", fakeKitPythonConfig{StatusJSON: string(mustJSONBytes(t, statusDoc))})
+	baseline.bundled.StateDirectory = fake.state
+	baseline.bundled.BaseDirectory = fake.tool.BaseDirectory
 	updater := NewKitUpdater(KitUpdaterOptions{
 		ToolHandle:         handle,
-		BundledTool:        &toolCopy,
-		ToolsRoot:          toolsRoot,
+		BundledTool:        baseline.bundled,
+		ToolsRoot:          baseline.toolsRoot,
 		StateDirectory:     fake.state,
 		BaseDirectory:      fake.tool.BaseDirectory,
 		ComputerID:         "comp-phase2",
@@ -688,8 +721,13 @@ func testAppUpdateOptOutDuringDownload(t *testing.T, prefetch bool) {
 		t.Fatalf("automatic update ended before download: %+v", updater.Status())
 	}
 	updater.TriggerAppUpdatePrefetch(ctx, "0.2.15", "desktop_shell")
-	if st := updater.Status(); st.State != KitUpdateStateDownloading || manifests.Load() != 1 {
-		t.Fatalf("prefetch interrupted download: %+v, manifest requests %d", st, manifests.Load())
+	wantState := KitUpdateStateDownloading
+	if prefetch {
+		// Private staging leaves the interactive status available to manual updates.
+		wantState = before.State
+	}
+	if st := updater.Status(); st.State != wantState || manifests.Load() != 1 || downloads.Load() != 1 {
+		t.Fatalf("prefetch interrupted download: %+v, manifests %d, downloads %d", st, manifests.Load(), downloads.Load())
 	}
 	if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
 		t.Fatal(err)
@@ -1113,7 +1151,9 @@ func TestAppUpdatePrefetchDoesNotInterruptActiveInferenceLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	initialSnap.ToolVersion = "0.2.2"
-	lib.commit(initialSnap, true)
+	lib.mu.Lock()
+	lib.commitLocked(initialSnap, true, false)
+	lib.mu.Unlock()
 
 	releaseLease := lib.AcquireUse(testPiModel)
 	defer releaseLease()
@@ -1678,7 +1718,7 @@ func TestParseCapabilityVersionAtLeastAliasFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		tool := &Tool{ModuleDirectory: modDir}
-		if !tool.supportsVersionedEngineStaging() {
+		if !tool.SupportsVersionedEngineStaging() {
 			t.Fatal("expected boolean-only tool.json capability to fall through to compatibility.json version 1.1")
 		}
 	})
@@ -1696,7 +1736,7 @@ func TestParseCapabilityVersionAtLeastAliasFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		tool := &Tool{ModuleDirectory: modDir}
-		if tool.supportsVersionedEngineStaging() {
+		if tool.SupportsVersionedEngineStaging() {
 			t.Fatal("expected explicit false in tool.json to block compatibility.json fallthrough")
 		}
 	})
@@ -1751,11 +1791,14 @@ func testAppUpdatePrefetchActivationOptOut(t *testing.T, configErr error) {
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
 		DisableAutoCheck:   true,
-		UpdateComputerConfig: func(string, string) error {
+		PrepareComputerConfig: func(string, string) (func() error, func(), error) {
 			if _, err := updater.SetAutoUpdateEnabled(false); err != nil {
 				t.Errorf("disable automatic updates during activation: %v", err)
 			}
-			return configErr
+			return func() error {
+				t.Error("opt-out during preparation reached the durable write")
+				return nil
+			}, func() {}, configErr
 		},
 	})
 	t.Cleanup(updater.Close)
@@ -1876,14 +1919,11 @@ func TestAppUpdatePrefetchPhase2YieldsToKitUpdaterApplyAndRollback(t *testing.T)
 	}))
 	t.Cleanup(ts.Close)
 
-	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
-	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	baseline := setupKitUpdaterTestEnv(t, "0.2.0")
 	updater := NewKitUpdater(KitUpdaterOptions{
 		ToolHandle:         handle,
-		BundledTool:        &bundledTool,
-		ToolsRoot:          toolsRoot,
+		BundledTool:        baseline.bundled,
+		ToolsRoot:          baseline.toolsRoot,
 		StateDirectory:     fake.state,
 		BaseDirectory:      fake.tool.BaseDirectory,
 		ComputerID:         "comp-kit-yield",
@@ -2023,6 +2063,27 @@ func TestAppUpdatePrefetchPhase2YieldsToUserLibraryActions(t *testing.T) {
 	}
 
 	cases := []actionCase{
+		{
+			name:    "ActionRefresh",
+			modelID: testModel,
+			state:   "idle",
+			runAction: func(t *testing.T, fake *fakeTool, lib *Library) {
+				if refusal, ok := lib.Act(t.Context(), Action{Name: ActionRefresh}, time.Now().Add(5*time.Second)); !ok || refusal != nil {
+					t.Fatalf("refresh failed: %+v", refusal)
+				}
+			},
+		},
+		{
+			name:    "ActionCancel",
+			modelID: testModel,
+			state:   "idle",
+			runAction: func(t *testing.T, fake *fakeTool, lib *Library) {
+				fake.script("cancel", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}})
+				if refusal, ok := lib.Act(t.Context(), Action{Name: ActionCancel, Model: testModel}, time.Now().Add(5*time.Second)); !ok || refusal != nil {
+					t.Fatalf("cancel failed: %+v", refusal)
+				}
+			},
+		},
 		{
 			name:    "EnsureLoadedByID_idle_model",
 			modelID: "model-jit-idle:Q4",

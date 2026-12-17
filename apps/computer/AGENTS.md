@@ -98,6 +98,19 @@
     explicit empty `resume-models.json` (Standby), clears `resume-models.json`
     atomically, and republishes snapshots and Pi catalog in-place with zero
     Daemon restart.
+    With automatic updates enabled, the first launch after a Desktop update
+    checks the signed stable thin kit before restore on hosts with installed
+    models or a resume record (`kit_startup_sync.go`).
+    `<toolsRoot>/app-sync-state.json` records each attempted app version before
+    network access, so offline launches pay the timeout once. Periodic checks
+    retry an incomplete sync with backoff until the stable kit is current.
+    The manifest gets 2.5 seconds and activation gets 7.5 seconds. Before
+    loading a stopped model, restore applies a staged engine offline. Kits
+    with `engineUpgrade >= 1.1` enforce `--only-unloaded --cached-facts`.
+    On a cold start, restore reads status with explicit cached facts to
+    identify the exact target before checking rollback suppression. Older
+    kits require a fresh status with zero download and disk delta bytes.
+    Restore defers when the target version is unknown.
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     `--antigravity-path`, and `--bundled-pi-path` to filter and persist
@@ -182,11 +195,14 @@
     ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits through the
     same verification, smoke-test, job-quiesced hot-swap, and automatic-rollback
     pipeline, with deterministic per-`<version>:<sha256>` retry backoff and
-    failure suppression to prevent retry loops. Turning the toggle off cancels
-    in-flight automatic updates and engine staging, limits periodic polls to
-    metadata checks, and skips Desktop app prefetch entirely. On apply, the
-    updater reuses any already-verified shared
-    Python runtime for `npm-package-v2` kits
+    failure suppression to prevent retry loops. Manual updates only,
+    `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0`, and `DisableAutoUpdate` all
+    limit periodic checks to metadata and skip Desktop prefetch, startup
+    kit sync, pre-load engine upgrades, background staging, and idle swaps.
+    Turning the toggle off cancels pending automatic work. A claimed live
+    restart finishes atomically. Normal model restore and explicit manual
+    updates remain available. On apply, the updater reuses any already-verified
+    shared Python runtime for `npm-package-v2` kits
     (downloading only the thin kit on cache hit) or downloads via region-ordered
     mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
     unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
@@ -199,22 +215,38 @@
     LLM inference leases, persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
-    `active.json` retirements, and kit GC never lose the baseline, atomically
-    updates `active.json` and `computer.json`
-    (`computerconfig.UpdateLocalModelsTool`), runs
-    `kit migrate --base-dir <dir> --json` against the candidate kit before
-    exposing it on `ToolHandle`, and validates a single live `library status`
-    under `Library.refreshMu` before swapping `ToolHandle` and committing Pi
-    state (so total row-mapping failures, literal empty catalogs on previously
-    populated libraries, or concurrent refreshes never mutate Pi `models.json`
-    or `pi-catalog.json` or spawn duplicate status calls inside the verify
-    timeout) — rolling back automatically to the prior kit and recording
-    `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
-    (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
-    verification failure (including a previously populated library silently
-    dropping to 0 models or a cold library dropping all raw model rows), while
-    preserving active LLM inference leases and aborting/restoring cleanly
-    without blacklisting when `StopAll` or cancellation interrupts activation.
+    `active.json` retirements, and kit GC retain it. After migration, the
+    updater validates a single candidate `library status` privately. A failed
+    or canceled probe leaves the serving tool, Pi profile and Gateway catalog
+    untouched. Confirmed migration or status failures, including a populated
+    library dropping to zero models, record `<version>:<sha256>` in
+    `rejected.json`. Cancellation and concurrent work can retry.
+    The updater and one-shot kit resolvers share `.kit-active.lock` during
+    configuration, final admission and recovery. Resolvers locate this lock
+    from the original `computer.json` paths and reload the pair before applying
+    a partial CLI override. The rollback seed always uses the original configured
+    pair. Failure to verify or save it aborts first activation before publication.
+    The updater prepares the config under `setup.lock`
+    and checks the deadline, jobs, voice reservations, detached voice runtimes
+    and catalog generation. Only then does it save the bundled seed, publish
+    `active.json` and replace `computer.json` before swapping the handle and
+    catalog. A config write failure restores the previous pointer under lock.
+    Providers verified from disk during a probe join the new catalog.
+    Registrations during the pointer write wait for commit or abort and
+    recheck the serving endpoint before updating Pi. Source selection reads
+    the live providers under the Pi profile lock and reconciles registrations
+    that arrive during the write.
+    A missing referenced manifest blocks activation and preserves the pointer.
+    Rollback to the bundle restores the configured paths before clearing
+    the active pointer. Rollback cancels the old status read before swapping tools. Once committed,
+    the verified kit owns the catalog even if the caller cancels during Pi
+    sync or Gateway delivery. Explicit rollback activates the earlier kit
+    and reads its catalog through a normal refresh.
+    Launch reservations span process spawn through the first job event.
+    The library pauses launches during migration and the in-memory commit.
+    Pre-load status and staged apply share a reservation for the same tool.
+    One worker delivers Gateway snapshots in order, retaining the latest
+    pending snapshot while a send is blocked.
     The owner-only control socket exposes `GET /localmodels/kit-update` and
     `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`,
     `set_auto_update`), and `linger-computer-daemon localmodels update`
@@ -250,6 +282,26 @@
     and yielding immediately to user Library actions, Apply, and Rollback.
     On Windows with `engineUpgrade < 1.1`, any loaded PolyStrata or Strata
     model defers staging for both engines.
+    With automatic updates enabled, activation and periodic checks stage one
+    drifted engine at a time. `<stateDir>/staged-engines.json` records each
+    staged target. The idle sweeper waits five minutes from load, staging
+    eligibility or the last lease release, whichever is latest. It checks
+    the running engine's loopback activity endpoints from `runtime-index.json`
+    before claiming a free load turn and rechecking leases and jobs. Busy,
+    recent or unverifiable external activity restarts the cooldown. Every
+    Prometheus sample must parse before the counters can prove idleness. Automatic
+    swaps on kits advertising `engineUpgrade >= 1.2` use `--preserve-voice`.
+    Older kits fence speech and TTS requests and check fresh runtime records
+    after the activity probe, including sidecars outside the index. Voice
+    deferrals retain the staged engine for the next idle window.
+    During restart, wakeable calls wait for publication and no-wake calls
+    return unavailable. Failed publication keeps the model unavailable
+    while status retries run. Unnamed Pi calls guard all loaded candidates.
+    Explicit deferred upgrades run on final lease release.
+    `<stateDir>/engine-upgrade-rejected.json` tracks retries per model and
+    target. Downloads back off for 15 minutes, then an hour, then stop.
+    A failed engine start, verification failure or recovered rollback stops
+    automatic retries immediately. A successful manual retry clears the entry.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

@@ -288,6 +288,9 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 	lockCtx, lockCancel := context.WithTimeout(ctx, timeout)
 	defer lockCancel()
 
+	if err := l.waitForKitSwitch(lockCtx); err != nil {
+		return StopResult{OK: false, Errors: []string{err.Error()}}, err
+	}
 	l.waitPreLaunch(lockCtx)
 	if err := lockCtx.Err(); err != nil {
 		return StopResult{OK: false, Errors: []string{fmt.Sprintf("wait for in-flight localmodels launches: %v", err)}}, err
@@ -1478,7 +1481,7 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 	}
 	l.mu.Unlock()
 	if published != nil {
-		l.publish(*published)
+		l.queueSnapshotLocked(*published)
 	}
 	l.publishMu.Unlock()
 

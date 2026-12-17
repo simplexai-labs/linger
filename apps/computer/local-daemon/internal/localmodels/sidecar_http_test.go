@@ -1720,3 +1720,28 @@ func TestDecodeSidecarRuntimePayloadForwardCompatStates(t *testing.T) {
 		}
 	})
 }
+
+func writeUnsettledVoiceRuntime(t *testing.T, stateDir, kind, mode string) {
+	t.Helper()
+	dir := filepath.Join(stateDir, kind)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runtime.json")
+	switch mode {
+	case "starting":
+		writeLegacySidecarRuntimeFile(t, stateDir, kind, map[string]any{"running": false, "state": "starting"})
+	case "live_pid":
+		writeLegacySidecarRuntimeFile(t, stateDir, kind, map[string]any{"running": false, "state": "stopped", "pid": os.Getpid()})
+	case "corrupt":
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	case "unreadable":
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unexpected voice runtime mode %q", mode)
+	}
+}

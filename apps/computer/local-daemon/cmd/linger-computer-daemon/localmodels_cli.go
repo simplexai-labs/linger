@@ -97,6 +97,7 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 	moduleDir = strings.TrimSpace(moduleDir)
 	foundationsRoot = strings.TrimSpace(foundationsRoot)
 
+	var reload *kitConfigPaths
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
@@ -107,6 +108,7 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 			daemonStateDir = cfg.StateDirectory
 		}
 		if cfg.LocalModels != nil {
+			reload = localModelsConfigPaths(configPath, cfg.LocalModels, pythonPath, moduleDir)
 			if stateDir == "" {
 				stateDir = cfg.LocalModels.StateDirectory
 			}
@@ -182,8 +184,12 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+		handle, res := resolveStartupLocalModelsToolWithKeys(configured, environment, false, nil, reload)
 		tool = handle.Current()
+		if tool == nil {
+			writeLocalModelsCLIError(stdout, asJSON, fmt.Sprintf("Could not resolve local models kit: %v", res.Err))
+			return 1
+		}
 	}
 	res, err := localmodels.StopAllOffline(runCtx, tool, environment, localmodels.StopOptions{
 		Timeout:         timeout,

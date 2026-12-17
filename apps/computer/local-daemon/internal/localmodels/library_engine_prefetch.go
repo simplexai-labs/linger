@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,12 +205,12 @@ func (l *Library) stageEngineUpgradeBackground(ctx context.Context, modelID, eff
 	defer releasePreLaunch()
 
 	tool := l.currentTool()
-	if tool == nil || !tool.installed() || !tool.SupportsEngineUpgrade() {
+	if tool == nil || tool.StateDirectory == "" || !tool.installed() || !tool.SupportsEngineUpgrade() {
 		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "tool_unavailable"}
 	}
 	// Resolve manifest capabilities before acquiring l.mu so no synchronous
 	// filesystem I/O runs while holding the hot-path mutex.
-	supportsVersionedStaging := tool.supportsVersionedEngineStaging()
+	supportsVersionedStaging := tool.SupportsVersionedEngineStaging()
 
 	timeout := l.actionTimeout
 	if timeout <= 0 {
@@ -240,20 +241,35 @@ func (l *Library) stageEngineUpgradeBackground(ctx context.Context, modelID, eff
 	if shouldYield != nil && shouldYield() {
 		return prefetchStageOutcome{status: prefetchStageYielded, reason: "user_activity", userBusy: true}
 	}
-	if early, skip := l.checkPrefetchStagePreconditions(gen, modelID, effectiveGOOS, supportsVersionedStaging); skip {
+	target, early := l.checkPrefetchStagePreconditions(gen, modelID, effectiveGOOS, supportsVersionedStaging)
+	if early.status != "" {
 		return early
+	}
+	if l.engineUpgradeBlocked(target) {
+		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "backoff"}
 	}
 
 	stopWatcher := l.startPrefetchStageWatcher(stageCtx, stageCancel, gen, modelID, shouldYield, &userYielded)
 	defer stopWatcher()
-
-	return l.executePrefetchStageCommand(ctx, launchCtx, stageCtx, tool, modelID, &userYielded)
+	outcome := l.executePrefetchStageCommand(ctx, launchCtx, stageCtx, tool, modelID, &userYielded)
+	switch outcome.status {
+	case prefetchStageStaged:
+		l.setStagedEngine(modelID, target.version)
+		l.recordEngineOutcome(target, engineSucceeded)
+	case prefetchStageFailed:
+		if deterministicEngineFailure(outcome.reason) {
+			l.recordEngineOutcome(target, engineRejected)
+		} else {
+			l.recordEngineOutcome(target, engineTransientFailure)
+		}
+	}
+	return outcome
 }
 
 func (l *Library) registerPrefetchStageHandle(handle *bgPrefetchStageHandle) bool {
 	l.prefetchStage.mu.Lock()
 	defer l.prefetchStage.mu.Unlock()
-	if l.prefetchStage.userOpCount > 0 {
+	if l.prefetchStage.userOpCount > 0 || l.prefetchStage.activeHandle != nil {
 		return false
 	}
 	l.prefetchStage.activeHandle = handle
@@ -272,26 +288,28 @@ func (l *Library) checkPrefetchStagePreconditions(
 	gen uint64,
 	modelID, effectiveGOOS string,
 	supportsVersionedStaging bool,
-) (prefetchStageOutcome, bool) {
+) (engineTarget, prefetchStageOutcome) {
+	receipt := l.reconcileStagedEngines()[modelID]
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if l.launchRefusalLocked(gen) != nil {
-		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "library_stopping"}, true
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageSkipped, reason: "library_stopping"}
 	}
 	if l.hasActiveUserWorkLocked(modelID, true) {
-		return prefetchStageOutcome{status: prefetchStageYielded, reason: "user_activity", userBusy: true}, true
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageYielded, reason: "user_activity", userBusy: true}
 	}
 	row := l.rowLocked(func(m wire.LocalModel) bool { return m.ID == modelID })
 	if row == nil {
-		return prefetchStageOutcome{}, false
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageSkipped, reason: "unknown_model"}
 	}
 	state := effectivePrefetchModelState(*row)
 	if state != "loaded" && state != "idle" {
-		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "state_changed"}, true
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageSkipped, reason: "state_changed"}
 	}
-	if row.EngineUpdate == nil || !row.EngineUpdate.Available || !row.EngineUpdate.Upgradeable || isEngineUpdateAlreadyStaged(row.EngineUpdate) {
-		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "not_upgradeable"}, true
+	target, drift := engineDrift(*row)
+	if !drift || l.locallyStagedLocked(target, row.EngineUpdate, receipt, supportsVersionedStaging) {
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageSkipped, reason: "not_upgradeable"}
 	}
 	anyLoadedPolyStrata := l.current != nil && hasLoadedPolyStrataModel(l.current.Models)
 	if shouldDeferWindowsPolyStrataLiveVenv(effectiveGOOS, *row, anyLoadedPolyStrata, supportsVersionedStaging) {
@@ -299,9 +317,9 @@ func (l *Library) checkPrefetchStagePreconditions(
 			"model", modelID,
 			"engine", row.Engine,
 		)
-		return prefetchStageOutcome{status: prefetchStageDeferred, reason: "windows_live_venv"}, true
+		return engineTarget{}, prefetchStageOutcome{status: prefetchStageDeferred, reason: "windows_live_venv"}
 	}
-	return prefetchStageOutcome{}, false
+	return target, prefetchStageOutcome{}
 }
 
 func (l *Library) startPrefetchStageWatcher(
@@ -384,7 +402,12 @@ func (l *Library) executePrefetchStageCommand(
 }
 
 func classifyPrefetchStageResult(modelID, outputPath string, runErr error) prefetchStageOutcome {
-	parsed := parsePrefetchStageOutput(outputPath)
+	file, err := os.Open(outputPath)
+	if err != nil {
+		return prefetchStageOutcome{status: prefetchStageFailed, reason: "output_unreadable"}
+	}
+	defer file.Close()
+	parsed := parseEngineUpgradeOutput(file, modelID)
 	errCode := ""
 	errDetail := ""
 	if parsed.lastError != nil {
@@ -398,7 +421,11 @@ func classifyPrefetchStageResult(modelID, outputPath string, runErr error) prefe
 
 	stageOK := parsed.stageDone == nil || parsed.stageDone.OK == nil || *parsed.stageDone.OK
 	resultOK := parsed.finalResult == nil || parsed.finalResult.OK == nil || *parsed.finalResult.OK
-	if runErr == nil && stageOK && resultOK && parsed.lastError == nil {
+	if parsed.finalResult != nil && slices.Contains(parsed.finalResult.Skipped, modelID) {
+		return prefetchStageOutcome{status: prefetchStageSkipped, reason: "skipped"}
+	}
+	confirmed := parsed.stageDone != nil && parsed.stageDone.OK != nil || parsed.finalResult != nil && parsed.finalResult.OK != nil
+	if runErr == nil && stageOK && resultOK && parsed.lastError == nil && confirmed {
 		slog.Info("localmodels.kit_prefetch.phase2_model_staged", "model", modelID)
 		return prefetchStageOutcome{status: prefetchStageStaged}
 	}
@@ -417,43 +444,41 @@ func classifyPrefetchStageResult(modelID, outputPath string, runErr error) prefe
 	return prefetchStageOutcome{status: prefetchStageFailed, reason: errCode}
 }
 
-type parsedPrefetchStageOutput struct {
+type engineUpgradeOutput struct {
+	modelDone   *upgradeEvent
 	stageDone   *upgradeEvent
 	finalResult *upgradeEvent
 	lastError   *upgradeEvent
 }
 
-func parsePrefetchStageOutput(path string) parsedPrefetchStageOutput {
-	var out parsedPrefetchStageOutput
-	file, err := os.Open(path)
-	if err != nil {
-		return out
-	}
-	defer file.Close()
+func parseEngineUpgradeOutput(file io.Reader, modelID string) engineUpgradeOutput {
+	var out engineUpgradeOutput
 
 	reader := bufio.NewReader(io.LimitReader(file, maxPrefetchStageLogBytes))
 	var pending []byte
 	consume := func(line []byte) {
 		event, ok := parseUpgradeEvent(bytes.TrimSpace(line))
-		if !ok {
+		if !ok || (event.ModelID != "" && event.ModelID != modelID) {
 			return
 		}
 		switch event.Event {
+		case "model_done":
+			out.modelDone = &event
+			if event.OK != nil && !*event.OK || event.RolledBack {
+				out.lastError = &event
+			}
 		case "stage_done":
-			copied := event
-			out.stageDone = &copied
+			out.stageDone = &event
 			if event.OK != nil && !*event.OK {
-				out.lastError = &copied
+				out.lastError = &event
 			}
 		case "result":
-			copied := event
-			out.finalResult = &copied
+			out.finalResult = &event
 			if event.OK != nil && !*event.OK && out.lastError == nil {
-				out.lastError = &copied
+				out.lastError = &event
 			}
 		case "error":
-			copied := event
-			out.lastError = &copied
+			out.lastError = &event
 		}
 	}
 	for {

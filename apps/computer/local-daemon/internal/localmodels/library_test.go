@@ -102,7 +102,9 @@ func TestRefreshMapsLibraryStatusToTheWireSnapshot(t *testing.T) {
 	unfit["availability"] = map[string]any{"downloadable": false, "reason": map[string]any{"code": "MEMORY_INSUFFICIENT", "need_bytes": 200 << 30, "have_bytes": 24 << 30}}
 	fake.write("status.json", status(model(testModel, "downloading"), unfit))
 	record := &recorder{}
-	snapshot := newLibrary(t, fake, record, time.Second).Refresh(context.Background())
+	library := newLibrary(t, fake, record, time.Second)
+	snapshot := library.Refresh(context.Background())
+	library.waitForSnapshotDelivery(t.Context())
 	if !snapshot.Available || snapshot.ToolVersion != "0.9.0" || snapshot.ObservedAt != "2026-11-13T08:00:00Z" {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
@@ -411,6 +413,7 @@ func TestLoadRefusalBeforeWorkStartsIsTheAnswer(t *testing.T) {
 		t.Fatalf("load call = %q", call)
 	}
 	time.Sleep(100 * time.Millisecond)
+	library.waitForSnapshotDelivery(t.Context())
 	if len(record.snapshots) != 1 || record.changes() != 0 {
 		t.Fatalf("a refused load published %d snapshots and %d runtime changes", len(record.snapshots), record.changes())
 	}

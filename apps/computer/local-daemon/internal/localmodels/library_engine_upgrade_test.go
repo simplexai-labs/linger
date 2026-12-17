@@ -461,6 +461,7 @@ func TestEngineUpgradeBusyRefusalDeferUntilIdleAndCancel(t *testing.T) {
 	record := &recorder{}
 	lib := newLibrary(t, fake, record, 10*time.Millisecond)
 	lib.Refresh(context.Background())
+	lib.waitForSnapshotDelivery(t.Context())
 	initialObservedAt := record.last().ObservedAt
 
 	// Acquire an active inference lease.
@@ -477,6 +478,7 @@ func TestEngineUpgradeBusyRefusalDeferUntilIdleAndCancel(t *testing.T) {
 	if !answered || refusal != nil {
 		t.Fatalf("Act(upgrade_engine, defer_until_idle) = (%+v, %v), want accepted", refusal, answered)
 	}
+	lib.waitForSnapshotDelivery(t.Context())
 	deferredSnap := record.last()
 	if deferredSnap.ObservedAt == initialObservedAt {
 		t.Fatalf("deferred overlay snapshot did not advance ObservedAt (%q)", deferredSnap.ObservedAt)
@@ -493,6 +495,7 @@ func TestEngineUpgradeBusyRefusalDeferUntilIdleAndCancel(t *testing.T) {
 	if !answered || refusal != nil {
 		t.Fatalf("Act(cancel) on deferred upgrade = (%+v, %v), want accepted", refusal, answered)
 	}
+	lib.waitForSnapshotDelivery(t.Context())
 	cancelledSnap := record.last()
 	if cancelledSnap.ObservedAt == deferredSnap.ObservedAt {
 		t.Fatalf("cancelled overlay snapshot did not advance ObservedAt (%q)", cancelledSnap.ObservedAt)
@@ -570,6 +573,7 @@ func TestEngineUpgradeRollbackPreservesLoadedStateWithRolledBackOverlay(t *testi
 	kitRolledBackRow["concurrency"] = 1
 	fake.write("status.json", status(kitRolledBackRow))
 	lib.Refresh(context.Background())
+	lib.waitForSnapshotDelivery(t.Context())
 	afterKitRollback := modelState(record.last(), testModel)
 	if afterKitRollback == nil || afterKitRollback.EngineUpdate != nil {
 		t.Fatalf("expected stale rolled_back notice cleared when engine_update is absent, got %+v", afterKitRollback)

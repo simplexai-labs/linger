@@ -241,9 +241,10 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 	u.autoUpdatePrefEnabled = enabled
 	effective, envForced := u.effectiveAutoUpdateEnabledLocked()
 	u.status.setAutoUpdatePreference(effective, envForced)
-	var cancelAutoApply context.CancelFunc
+	var cancelAutoApply, cancelMaintenance context.CancelFunc
 	if !effective {
 		cancelAutoApply = u.autoApplyCancel
+		cancelMaintenance = u.maintenanceCancel
 	}
 	u.statusSeq++
 	seq := u.statusSeq
@@ -253,6 +254,9 @@ func (u *KitUpdater) SetAutoUpdateEnabled(enabled bool) (KitUpdateStatus, error)
 
 	if cancelAutoApply != nil {
 		cancelAutoApply()
+	}
+	if cancelMaintenance != nil {
+		cancelMaintenance()
 	}
 	u.notifySeq(seq, snap)
 	return snap, nil
@@ -278,7 +282,7 @@ func (u *KitUpdater) isAutoApplyDisabled() (disabled bool, envForced bool) {
 	return !enabled, forced
 }
 
-// Both callers hold backgroundMu until unregisterAutoApply. Register under mu
+// Callers hold backgroundMu until unregisterAutoApply. Register under mu
 // so an opt-out either prevents the operation or cancels it.
 func (u *KitUpdater) registerAutoApply(cancel context.CancelFunc) (enabled, envForced bool) {
 	u.mu.Lock()
@@ -682,6 +686,9 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		}
 		return
 	}
+	// Queue the drift check after releasing the mutation slot, including
+	// when the poll found no newer kit or just activated one silently.
+	defer u.requestEngineStaging()
 	defer u.releaseOp()
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
@@ -736,7 +743,8 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 	)
 
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
-	staged, stageErr := u.stageAndVerifyCandidate(autoApplyCtx, cand, curVer, curOrig)
+	stage := kitStage{KitUpdater: u, reportProgress: true}
+	staged, stageErr := stage.stageAndVerifyCandidate(autoApplyCtx, cand, curVer, curOrig)
 	if stageErr != nil {
 		if disabled, envDisabled := u.isAutoApplyDisabled(); disabled {
 			u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envDisabled)

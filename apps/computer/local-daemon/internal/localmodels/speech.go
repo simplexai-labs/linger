@@ -856,6 +856,11 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == SpeechActionRefresh {
 		s.Refresh(ctx)
 		return nil, true
@@ -1256,7 +1261,11 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		s.activeLoad = trackedLoad
 		s.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	s.toolHandle.voice.retainChild()
 	go func() {
+		defer s.toolHandle.voice.release()
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			s.mu.Lock()
@@ -1492,6 +1501,11 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return SpeechTranscribeResult{}, err
+	}
+	defer releaseVoice()
 	audioBytes, err := base64.StdEncoding.DecodeString(req.AudioWavBase64)
 	if err != nil || len(audioBytes) == 0 {
 		return SpeechTranscribeResult{}, &SpeechTranscribeError{

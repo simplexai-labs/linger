@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -18,6 +19,7 @@ const (
 )
 
 type kitPrefetchState struct {
+	stageMu            sync.Mutex
 	recent             map[string]time.Time
 	goos               string
 	suppressFailNotify atomic.Bool
@@ -51,7 +53,7 @@ func (u *KitUpdater) suppressedPrefetchFailStatus(code, message, curVer string, 
 // targetAppVersion and source are strictly local dedupe and structured log
 // metadata; neither is ever sent in any outbound HTTP URL, query, or header.
 func (u *KitUpdater) TriggerAppUpdatePrefetch(ctx context.Context, targetAppVersion, source string) {
-	if !u.canRunAppUpdatePrefetch(ctx) {
+	if u == nil {
 		return
 	}
 	normalizedVersion, ok := normalizePrefetchTargetVersion(targetAppVersion)
@@ -61,29 +63,11 @@ func (u *KitUpdater) TriggerAppUpdatePrefetch(ctx context.Context, targetAppVers
 	}
 	normalizedSource := normalizePrefetchSource(source)
 
-	if !u.backgroundMu.TryLock() {
+	opCtx, finish := u.beginAppUpdateSync(ctx)
+	if finish == nil {
 		return
 	}
-	defer u.backgroundMu.Unlock()
-
-	u.mu.Lock()
-	if u.closed {
-		u.mu.Unlock()
-		return
-	}
-	u.wg.Add(1)
-	u.mu.Unlock()
-	defer u.wg.Done()
-
-	if u.isOpBusy() {
-		return
-	}
-	opCtx, cancelOp := u.bindOperationContext(ctx)
-	defer cancelOp()
-	if enabled, _ := u.registerAutoApply(cancelOp); !enabled {
-		return
-	}
-	defer u.unregisterAutoApply()
+	defer finish()
 
 	if !u.recordPrefetchVersion(normalizedVersion) {
 		u.logger.Debug("localmodels.kit_prefetch.skipped",
@@ -99,7 +83,7 @@ func (u *KitUpdater) TriggerAppUpdatePrefetch(ctx context.Context, targetAppVers
 		"source", normalizedSource,
 	)
 
-	phase1 := u.runPrefetchPhase1(opCtx, normalizedVersion, normalizedSource)
+	phase1 := u.runPrefetchPhase1(opCtx, normalizedVersion, normalizedSource, nil)
 	if phase1.outcome == prefetchPhase1Busy {
 		// A manual operation can win the race after the initial busy check.
 		delete(u.prefetch.recent, normalizedVersion)
@@ -120,6 +104,36 @@ func (u *KitUpdater) TriggerAppUpdatePrefetch(ctx context.Context, targetAppVers
 		"phase2_yielded", phase2.yielded,
 		"phase2_failed", phase2.failed,
 	)
+}
+
+// App downloads, startup restore and recovery share the periodic updater's
+// cancellation slot. Never queue them behind an operation the owner started.
+func (u *KitUpdater) beginAppUpdateSync(ctx context.Context) (context.Context, func()) {
+	if !u.canRunAppUpdatePrefetch(ctx) || !u.backgroundMu.TryLock() {
+		return nil, nil
+	}
+	u.mu.Lock()
+	if u.closed || u.opBusy {
+		u.mu.Unlock()
+		u.backgroundMu.Unlock()
+		return nil, nil
+	}
+	u.wg.Add(1)
+	u.mu.Unlock()
+
+	opCtx, cancel := u.bindOperationContext(ctx)
+	if enabled, _ := u.registerAutoApply(cancel); !enabled {
+		cancel()
+		u.wg.Done()
+		u.backgroundMu.Unlock()
+		return nil, nil
+	}
+	return opCtx, func() {
+		u.unregisterAutoApply()
+		cancel()
+		u.wg.Done()
+		u.backgroundMu.Unlock()
+	}
 }
 
 func (u *KitUpdater) canRunAppUpdatePrefetch(ctx context.Context) bool {
@@ -319,22 +333,13 @@ func (u *KitUpdater) fetchPrefetchPhase1Manifest(
 	}
 }
 
-func (u *KitUpdater) runPrefetchPhase1(ctx context.Context, targetVersion, source string) prefetchPhase1Result {
-	if err := u.acquireOp(); err != nil {
-		if errors.Is(err, ErrKitUpdateInProgress) {
-			u.logger.Debug("localmodels.kit_prefetch.phase1_busy",
-				"target_app_version", targetVersion,
-				"source", source,
-			)
-			return prefetchPhase1Result{outcome: prefetchPhase1Busy}
-		}
-		if errors.Is(err, context.Canceled) {
-			return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
-		}
-		return prefetchPhase1Result{outcome: prefetchPhase1Failed}
+func (u *KitUpdater) runPrefetchPhase1(ctx context.Context, targetVersion, source string, startupApply chan<- struct{}) prefetchPhase1Result {
+	u.mu.Lock()
+	generation, busy := u.opGeneration, u.opBusy || u.closed
+	u.mu.Unlock()
+	if busy {
+		return prefetchPhase1Result{outcome: prefetchPhase1Busy}
 	}
-	defer u.releaseOp()
-
 	if ctx.Err() != nil {
 		return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
 	}
@@ -342,18 +347,28 @@ func (u *KitUpdater) runPrefetchPhase1(ctx context.Context, targetVersion, sourc
 		return prefetchPhase1Result{outcome: prefetchPhase1Failed}
 	}
 
-	curVer, curOrig, activeSeq, activeChan := u.inspectCurrentKit()
+	manifestCtx := ctx
+	if startupApply != nil {
+		var cancel context.CancelFunc
+		manifestCtx, cancel = context.WithTimeout(ctx, startupManifestTimeout)
+		defer cancel()
+	}
+	before, _, _, _ := u.inspectCurrentKit()
 	feedURL := strings.TrimSpace(u.feedBaseURL)
 	if err := u.validateFetchURL(feedURL); err != nil {
 		u.logger.Warn("localmodels.kit_prefetch.phase1_invalid_feed", "error", err)
 		return prefetchPhase1Result{outcome: prefetchPhase1Failed}
 	}
 
-	rawManifest, sig, fromPrimaryFeed, early := u.fetchPrefetchPhase1Manifest(ctx, feedURL, curVer, targetVersion, source)
+	rawManifest, sig, fromPrimaryFeed, early := u.fetchPrefetchPhase1Manifest(manifestCtx, feedURL, before, targetVersion, source)
 	if early != nil {
 		return *early
 	}
 
+	if manifestCtx.Err() != nil {
+		return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
+	}
+	curVer, curOrig, activeSeq, activeChan := u.inspectCurrentKit()
 	evalRes := u.evaluateFetchedManifest(kitManifestEvalContext{
 		verifyOpts:       u.verifyManifestOptions(),
 		feedURL:          feedURL,
@@ -367,9 +382,18 @@ func (u *KitUpdater) runPrefetchPhase1(ctx context.Context, targetVersion, sourc
 		policyFilter:     prefetchPhase1PolicyFilter,
 	}, KitChannelStable, rawManifest, sig, fromPrimaryFeed)
 
+	if manifestCtx.Err() != nil {
+		return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
+	}
 	switch evalRes.outcome {
 	case kitEvalEligible:
-		return u.applyPrefetchCandidate(ctx, evalRes.candidate, curVer, curOrig)
+		if startupApply != nil {
+			startupApply <- struct{}{}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, startupApplyTimeout)
+			defer cancel()
+		}
+		return u.applyPrefetchCandidate(ctx, evalRes.candidate, curVer, curOrig, generation)
 	case kitEvalPolicyRejected:
 		u.logger.Info("localmodels.kit_prefetch.phase1_manifest_rejected",
 			"reason", evalRes.policyReason,
@@ -412,7 +436,38 @@ func (u *KitUpdater) applyPrefetchCandidate(
 	cand *verifiedKitCandidate,
 	curVer string,
 	curOrig KitOrigin,
+	generation uint64,
 ) prefetchPhase1Result {
+	stage := kitStage{KitUpdater: u}
+	staged, stageErr := stage.stageAndVerifyCandidate(ctx, cand, curVer, curOrig)
+	if stageErr != nil {
+		if ctx.Err() != nil {
+			return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
+		}
+		u.logger.Warn("localmodels.kit_prefetch.phase1_stage_failed",
+			"version", cand.manifest.Version,
+			"error", stageErr,
+		)
+		return prefetchPhase1Result{outcome: prefetchPhase1Failed}
+	}
+
+	// A completed manual operation also invalidates the fetch, including
+	// a rollback to the same version or a user rejection of this target.
+	if err := u.acquireOpSince(&generation); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
+		}
+		return prefetchPhase1Result{outcome: prefetchPhase1Busy}
+	}
+	defer u.releaseOp()
+	if ctx.Err() != nil {
+		return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
+	}
+	if active, origin, _, _ := u.inspectCurrentKit(); active != curVer || origin != curOrig ||
+		IsKitRejected(u.toolsRoot, cand.manifest.Version, cand.kit.SHA256) {
+		return prefetchPhase1Result{outcome: prefetchPhase1Busy}
+	}
+
 	u.mu.Lock()
 	prevStatus := cloneKitUpdateStatus(u.status)
 	u.mu.Unlock()
@@ -441,19 +496,6 @@ func (u *KitUpdater) applyPrefetchCandidate(
 		})
 	}
 
-	staged, stageErr := u.stageAndVerifyCandidate(ctx, cand, curVer, curOrig)
-	if stageErr != nil {
-		restorePriorStatus()
-		if ctx.Err() != nil {
-			return prefetchPhase1Result{outcome: prefetchPhase1Canceled}
-		}
-		u.logger.Warn("localmodels.kit_prefetch.phase1_stage_failed",
-			"version", cand.manifest.Version,
-			"error", stageErr,
-		)
-		return prefetchPhase1Result{outcome: prefetchPhase1Failed}
-	}
-
 	status, actErr := func() (KitUpdateStatus, error) {
 		u.prefetch.suppressFailNotify.Store(true)
 		defer u.prefetch.suppressFailNotify.Store(false)
@@ -461,6 +503,7 @@ func (u *KitUpdater) applyPrefetchCandidate(
 	}()
 	if actErr != nil {
 		if status.State == KitUpdateStateRolledBack {
+			restorePriorStatus()
 			return prefetchPhase1Result{outcome: prefetchPhase1RolledBack}
 		}
 		restorePriorStatus()
@@ -493,6 +536,10 @@ func (u *KitUpdater) runPrefetchPhase2(ctx context.Context, kitJustApplied bool,
 	if disabled, _ := u.isAutoApplyDisabled(); disabled {
 		return res
 	}
+	if !u.prefetch.stageMu.TryLock() {
+		return res
+	}
+	defer u.prefetch.stageMu.Unlock()
 	if ctx.Err() != nil || u.library == nil || !u.library.HasInstalledTool() || u.library.isStoppingOrClosed() {
 		return res
 	}
@@ -502,7 +549,7 @@ func (u *KitUpdater) runPrefetchPhase2(ctx context.Context, kitJustApplied bool,
 	}
 
 	snap := u.library.Snapshot()
-	needsRefresh := snap == nil || !snap.Available
+	needsRefresh := snap == nil || !snap.Available || !tool.SupportsVersionedEngineStaging()
 	if !needsRefresh && kitJustApplied && appliedVersion != "" {
 		if normalizeToolVersion(snap.ToolVersion) != normalizeToolVersion(appliedVersion) {
 			needsRefresh = true
@@ -517,12 +564,11 @@ func (u *KitUpdater) runPrefetchPhase2(ctx context.Context, kitJustApplied bool,
 	}
 
 	tool = u.library.currentTool()
-	if tool == nil || !tool.installed() || !tool.SupportsEngineUpgrade() {
+	if tool == nil || tool.StateDirectory == "" || !tool.installed() || !tool.SupportsEngineUpgrade() {
 		return res
 	}
 	effectiveGOOS := u.prefetchGOOS()
-	supportsVersionedStaging := tool.supportsVersionedEngineStaging()
-	anyLoadedPolyStrata := hasLoadedPolyStrataModel(snap.Models)
+	u.library.reconcileStagedEngines()
 
 	for _, model := range snap.Models {
 		if ctx.Err() != nil || u.library.isStoppingOrClosed() || u.isOpBusy() {
@@ -532,24 +578,7 @@ func (u *KitUpdater) runPrefetchPhase2(ctx context.Context, kitJustApplied bool,
 		if state != "loaded" && state != "idle" {
 			continue
 		}
-		if !ValidModelID(model.ID) {
-			continue
-		}
-		eu := model.EngineUpdate
-		if eu == nil || !eu.Available || !eu.Upgradeable {
-			continue
-		}
-		if isEngineUpdateAlreadyStaged(eu) {
-			u.logger.Debug("localmodels.kit_prefetch.phase2_already_staged", "model", model.ID)
-			res.skipped++
-			continue
-		}
-		if shouldDeferWindowsPolyStrataLiveVenv(effectiveGOOS, model, anyLoadedPolyStrata, supportsVersionedStaging) {
-			u.logger.Info("localmodels.kit_prefetch.phase2_deferred_windows_live_venv",
-				"model", model.ID,
-				"engine", model.Engine,
-			)
-			res.deferred++
+		if _, drift := engineDrift(model); !drift {
 			continue
 		}
 
@@ -575,6 +604,7 @@ func (u *KitUpdater) runPrefetchPhase2(ctx context.Context, kitJustApplied bool,
 
 	if res.staged > 0 && ctx.Err() == nil && !u.library.isStoppingOrClosed() {
 		_ = u.library.Refresh(ctx)
+		u.library.reconcileStagedEngines()
 	}
 	return res
 }

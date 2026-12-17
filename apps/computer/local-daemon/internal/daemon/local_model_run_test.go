@@ -23,11 +23,16 @@ type localModelOperationResolver struct {
 	fakeOperationResolver
 	piAgentDir      string
 	includeIdentity bool
+	profileSelector *string
 }
 
 func (r localModelOperationResolver) Resolve(ctx context.Context, command protocol.Command, request json.RawMessage) (provider.OperationSpec, error) {
 	spec, err := r.fakeOperationResolver.Resolve(ctx, command, request)
 	spec.Model = localRunModel
+	if r.profileSelector != nil {
+		spec.Model = *r.profileSelector
+		spec.DefaultModel = localRunModel
+	}
 	if r.piAgentDir != "" || r.includeIdentity {
 		spec.TenantID = command.TenantID
 		spec.OwnerActorID = "owner-1"
@@ -138,11 +143,11 @@ func runPiRunWithUnloadableModel(t *testing.T, features []string, wantCode strin
 	}
 }
 
-// Only a Pi Run that names a model asks the library.
-func TestEnsureLocalModelSkipsRunsWithoutAPiModel(t *testing.T) {
+// Pi also checks restart admission for the default profile.
+func TestEnsureLocalModelSkipsOtherRuntimes(t *testing.T) {
 	library := &fakeLocalModels{}
 	d := &Daemon{localModels: library}
-	for _, tc := range []struct{ runtimeType, model string }{{"codex", localRunModel}, {"claude", localRunModel}, {"pi", ""}} {
+	for _, tc := range []struct{ runtimeType, model string }{{"codex", localRunModel}, {"claude", localRunModel}} {
 		if code, err := d.ensureLocalModel(t.Context(), tc.runtimeType, tc.model); code != "" || err != nil {
 			t.Fatalf("%s %q: code %q, err %v", tc.runtimeType, tc.model, code, err)
 		}
@@ -159,6 +164,17 @@ func TestEnsureLocalModelSkipsRunsWithoutAPiModel(t *testing.T) {
 // and releases it once after the terminal event, preventing idle auto-unload
 // mid-run without leaking leases.
 func TestPiRunHoldsAndReleasesLocalModelUseLease(t *testing.T) {
+	runPiLease(t, nil)
+}
+
+func TestPiProfileChangedAfterDiscovery(t *testing.T) {
+	for _, model := range []string{"", "default", "pi-default"} {
+		t.Run("selector_"+model, func(t *testing.T) { runPiLease(t, &model) })
+	}
+}
+
+func runPiLease(t *testing.T, profileSelector *string) {
+	t.Helper()
 	device, err := transport.GenerateIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -189,14 +205,24 @@ func TestPiRunHoldsAndReleasesLocalModelUseLease(t *testing.T) {
 		wait: streamRelease,
 	}
 	library := &fakeLocalModels{}
+	var models LocalModelLibrary = library
+	expected := localRunModel
+	var restarting *restartingLocalLibrary
+	if profileSelector != nil {
+		// Discovery chose A. The profile now points to B, whose restart
+		// blocks a profile-wide lease but would allow a named lease on A.
+		restarting = &restartingLocalLibrary{fakeLocalModels: library, claimed: make(chan struct{}), published: make(chan struct{}), otherModel: localRunModel}
+		models = restarting
+		expected = ""
+	}
 	providerStarted := make(chan struct{}, 1)
 	providerRelease := make(chan struct{})
 	d, err := newTestDaemon(t, Options{
 		ComputerID:        "computer-1",
-		OperationResolver: localModelOperationResolver{piAgentDir: t.TempDir()},
+		OperationResolver: localModelOperationResolver{piAgentDir: t.TempDir(), profileSelector: profileSelector},
 		ControlPlane:      fakeControlPlane{stream: stream},
 		IdentityStore:     fakeStore{value: device},
-		LocalModels:       library,
+		LocalModels:       models,
 		Executor: provider.Executor{
 			RuntimeHomeRoot: t.TempDir(),
 			TempBase:        t.TempDir(),
@@ -213,13 +239,25 @@ func TestPiRunHoldsAndReleasesLocalModelUseLease(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- d.runConnection(context.Background(), device) }()
 
+	if restarting != nil {
+		select {
+		case <-restarting.claimed:
+			close(restarting.published)
+		case <-providerStarted:
+			close(providerRelease)
+			close(streamRelease)
+			t.Fatal("profile-selected turn entered B with only the discovery lease for A")
+		case <-time.After(5 * time.Second):
+			t.Fatal("profile-selected turn missed restart admission")
+		}
+	}
 	select {
 	case <-providerStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Pi provider did not start")
 	}
 	library.mu.Lock()
-	activeWhileRunning := library.activeLeases[localRunModel]
+	activeWhileRunning := library.activeLeases[expected]
 	releasesWhileRunning := library.leaseReleases
 	library.mu.Unlock()
 	if activeWhileRunning != 1 || releasesWhileRunning != 0 {
@@ -235,7 +273,7 @@ func TestPiRunHoldsAndReleasesLocalModelUseLease(t *testing.T) {
 	d.WaitForOperations()
 
 	library.mu.Lock()
-	activeAfter := library.activeLeases[localRunModel]
+	activeAfter := library.activeLeases[expected]
 	releasesAfter := library.leaseReleases
 	library.mu.Unlock()
 	if activeAfter != 0 || releasesAfter != 1 {

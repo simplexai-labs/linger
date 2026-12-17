@@ -1470,3 +1470,25 @@ func TestSpeechLibraryPrunesAndClearsDownloadTrackerAcrossRedownload(t *testing.
 		t.Fatal("expected SpeechActionLoad to clear downloadTracker entry")
 	}
 }
+
+func TestVoiceReservationWithAbsentLibraries(t *testing.T) {
+	var speech *SpeechLibrary
+	var tts *TtsLibrary
+	if refusal, answered := speech.Act(t.Context(), SpeechAction{}, time.Time{}); !answered || refusal == nil || refusal.Code != CodeToolNotInstalled {
+		t.Fatalf("speech action without library: %v, answered %v", refusal, answered)
+	}
+	if refusal, answered := tts.Act(t.Context(), TtsAction{}, time.Time{}); !answered || refusal == nil || refusal.Code != CodeToolNotInstalled {
+		t.Fatalf("TTS action without library: %v, answered %v", refusal, answered)
+	}
+	var speechErr *SpeechTranscribeError
+	if _, err := speech.Transcribe(t.Context(), SpeechTranscribeRequest{}); !errors.As(err, &speechErr) || speechErr.Code != CodeToolNotInstalled {
+		t.Fatalf("transcription without library: %v", err)
+	}
+	var ttsErr *TtsSynthesizeError
+	if _, err := tts.Synthesize(t.Context(), TtsSynthesizeRequest{}); !errors.As(err, &ttsErr) || ttsErr.Code != CodeToolNotInstalled {
+		t.Fatalf("synthesis without library: %v", err)
+	}
+	if _, err := tts.SynthesizeStream(t.Context(), TtsSynthesizeRequest{}, nil); !errors.As(err, &ttsErr) || ttsErr.Code != CodeToolNotInstalled {
+		t.Fatalf("streaming synthesis without library: %v", err)
+	}
+}

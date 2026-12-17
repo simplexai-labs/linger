@@ -1734,7 +1734,7 @@ func TestKitUpdaterShutdownCancelNeverBlacklistsHealthyRelease(t *testing.T) {
 			target:   target,
 			kit:      kitTarget,
 		}
-		_, stageErr := updater.stageAndVerifyCandidate(canceledCtx, cand, "0.2.0", KitOriginBundled)
+		_, stageErr := kitStage{KitUpdater: updater, reportProgress: true}.stageAndVerifyCandidate(canceledCtx, cand, "0.2.0", KitOriginBundled)
 		if stageErr == nil {
 			t.Fatal("expected error with canceled context")
 		}
@@ -1745,4 +1745,254 @@ func TestKitUpdaterShutdownCancelNeverBlacklistsHealthyRelease(t *testing.T) {
 			t.Fatal("canceled smoke test must not write rejected.json")
 		}
 	})
+}
+
+func TestSilentKitUpdateStagesAndSwitchesIdleEngine(t *testing.T) {
+	for _, family := range []string{"polystrata", "llama.cpp-mix"} {
+		t.Run(family, func(t *testing.T) {
+			var probes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/health":
+				case "/slots":
+					probes.Add(1)
+					_, _ = fmt.Fprint(w, "[]")
+				case "/metrics":
+					probes.Add(1)
+					_, _ = fmt.Fprint(w, `{"live":{"state":"idle"},"activity":{"in_flight":0,"queued_requests":0,"last_request_at":0}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			fake, original, u, _ := startupRecoveryFixture(t)
+			original.Close()
+			row := modelWithEngineUpdate(testModel, "loaded", true, "")
+			row["concurrency"] = 1
+			withFakeEndpoint(row, server.URL, testModel)
+			fields := map[string]any{"metrics_url": "/metrics"}
+			version := testEngineVersion
+			if family == "llama.cpp-mix" {
+				version = "b13171"
+				row["engine"] = family
+				row["installed_engine"] = map[string]any{"family": family, "version": "b12757-mix-ef2df21"}
+				row["target_engine"] = map[string]any{"family": "llama.cpp", "version": version}
+				fields = map[string]any{"slots_url": "/slots"}
+			}
+			writeIdleRuntimeIndex(t, fake, server.URL, fields)
+			before := status(row)
+			before["tool_version"] = "0.2.5"
+			fake.write("live_status.json", before)
+			after := model(testModel, "loaded")
+			after["endpoint"] = row["endpoint"]
+			after["installed_engine"] = row["target_engine"]
+			after["engine_update"] = map[string]any{"available": false, "installed_version": version}
+			after["concurrency"] = 1
+			next := status(after)
+			next["tool_version"] = "0.2.5"
+			fake.write("upgraded_status.json", next)
+
+			var offset atomic.Int64
+			start := time.Now()
+			lib := New(Options{ToolHandle: original.ToolHandle(), Environment: map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
+				JobDirectory: t.TempDir(), IdleSweepInterval: 20 * time.Millisecond,
+				Now: func() time.Time { return start.Add(time.Duration(offset.Load())) }})
+			defer lib.Close()
+			u.library = lib
+			u.autoCheckEnabled = true
+			u.initialDelay = time.Hour
+			u.Start(t.Context())
+			defer u.Close()
+			u.runBackgroundCycle(t.Context())
+			if st := u.Status(); !st.AutoUpdated || st.CurrentVersion != "0.2.5" {
+				t.Fatalf("silent activation failed: %+v", st)
+			}
+			waitFor(t, "engine staging", func() bool {
+				return lib.stagedEngines()[testModel].TargetVersion == version && lib.ActiveJobCount() == 0
+			})
+			if probes.Load() != 0 {
+				t.Fatal("probed before cooldown")
+			}
+			offset.Add(int64(backgroundEngineSwitchCooldown))
+			waitFor(t, "engine restart", func() bool {
+				m := modelState(*lib.Snapshot(), testModel)
+				return m != nil && m.State == "loaded" && m.EngineUpdate != nil && m.EngineUpdate.InstalledVersion == version && lib.ActiveJobCount() == 0
+			})
+			raw, err := os.ReadFile(filepath.Join(fake.state, "upgrade_calls.log"))
+			calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if err != nil || len(calls) != 2 || !strings.Contains(calls[0], "--stage-only") || !strings.Contains(calls[1], "--apply-staged") || probes.Load() == 0 || len(lib.stagedEngines()) != 0 {
+				t.Fatalf("unexpected silent handoff: %v, %v, probes=%d", calls, err, probes.Load())
+			}
+		})
+	}
+}
+
+func TestAutoUpdateOptOutCancelsEngineStage(t *testing.T) {
+	row := modelWithEngineUpdate(testModel, "loaded", true, "")
+	fake, lib, u, _ := setupPhase2LibraryAndUpdater(t, `{"capabilities":{"engineUpgrade":"1.1"}}`, status(row))
+	fake.write("stage-wait", true)
+	defer os.Remove(filepath.Join(fake.state, "stage-wait"))
+	fake.script("upgrade-stage", fakeScript{Lines: []fakeLine{{Line: []byte(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true}`), WaitFile: "stage-wait"}}})
+	u.autoCheckEnabled = true
+	u.initialDelay = time.Hour
+	u.Start(t.Context())
+	defer u.Close()
+	u.requestEngineStaging()
+	waitFor(t, "stage process", func() bool { return len(upgrades(fake)) == 1 })
+	if _, err := u.SetAutoUpdateEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "stage cancellation", func() bool { return lib.ActiveJobCount() == 0 })
+	u.runBackgroundCycle(t.Context())
+	if len(u.stageRequested) != 0 || len(upgrades(fake)) != 1 || len(lib.stagedEngines()) != 0 {
+		t.Fatalf("disabled update staged engines: %v", upgrades(fake))
+	}
+	assertIdleSwitchDeferred(t, fake, lib, 1)
+}
+
+func TestAutoUpdateOptOutCancelsIdleProbe(t *testing.T) {
+	entered := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slots" {
+			once.Do(func() { close(entered) })
+			<-r.Context().Done()
+		}
+	}))
+	defer server.Close()
+	row := modelWithEngineUpdate(testModel, "loaded", true, "")
+	row["concurrency"] = 1
+	row["engine_update"].(map[string]any)["staged_ready"] = true
+	fake, lib, _, advance := maintenanceLibraryAt(t, "1.1", row, server.URL)
+	writeIdleRuntimeIndex(t, fake, server.URL, map[string]any{"slots_url": "/slots"})
+	advance(backgroundEngineSwitchCooldown)
+	u := NewKitUpdater(KitUpdaterOptions{ToolHandle: lib.ToolHandle(), Library: lib, ToolsRoot: filepath.Join(t.TempDir(), "tools"), StateDirectory: fake.state})
+	defer u.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		u.runPeriodicMaintenance(t.Context(), func(ctx context.Context) { lib.sweepIdleEngines(t.Context(), ctx, u.voiceActive) })
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle probe did not start")
+	}
+	if _, err := u.SetAutoUpdateEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("opt-out did not interrupt the activity probe")
+	}
+	u.runPeriodicMaintenance(t.Context(), func(context.Context) { t.Fatal("disabled tick reached idle admission") })
+	assertIdleSwitchDeferred(t, fake, lib, 0)
+}
+
+func TestAutoUpdateOptOutCancelsStartupSync(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery=%t", retry), func(t *testing.T) {
+			fake, lib, u, _ := startupRecoveryFixture(t)
+			started, canceled := make(chan struct{}), make(chan struct{})
+			u.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				close(started)
+				<-req.Context().Done()
+				close(canceled)
+				return nil, req.Context().Err()
+			})}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if retry {
+				u.autoCheckEnabled = true
+				u.saveAppSyncState(appSyncState{LastAttemptedAppVersion: u.lingerVersion})
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if retry {
+					u.backgroundCheckOnce(ctx)
+				} else {
+					u.syncKitOnStartup(ctx)
+				}
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("startup sync did not request the manifest")
+			}
+			if _, err := u.SetAutoUpdateEnabled(false); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-canceled:
+			case <-time.After(time.Second):
+				cancel()
+				<-done
+				t.Fatal("opt-out did not cancel the pending manifest request")
+			}
+			<-done
+			state := readStartupState(t, u)
+			if state.LastSyncedAppVersion != "" || state.RetryFailures != 0 || len(upgrades(fake)) != 0 ||
+				lib.ToolHandle().ActiveOrigin() != KitOriginBundled || u.Status().AutoUpdateEnabled {
+				t.Fatalf("opt-out applied an update or recorded a failure: %+v", state)
+			}
+		})
+	}
+}
+
+func TestAutoUpdateOptOutPreservesClaimedRestart(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			row := modelWithEngineUpdate(testModel, "loaded", true, "")
+			row["concurrency"] = 1
+			row["engine_update"].(map[string]any)["staged_ready"] = true
+			fake, lib, _, advance := maintenanceLibrary(t, "1.2", row)
+			fake.write("swap-gate", true)
+			release := sync.OnceFunc(func() { _ = os.Remove(filepath.Join(fake.state, "swap-gate")) })
+			defer release()
+			script := successfulEngineUpgrade()
+			script.Lines[0].WaitFile = "swap-gate"
+			after := model(testModel, "loaded")
+			after["endpoint"] = row["endpoint"]
+			script.StatusAfter = mustJSONBytes(t, status(after))
+			fake.script("upgrade", script)
+			advance(backgroundEngineSwitchCooldown)
+			u := NewKitUpdater(KitUpdaterOptions{ToolHandle: lib.ToolHandle(), Library: lib, ToolsRoot: filepath.Join(t.TempDir(), "tools"), StateDirectory: fake.state})
+			defer u.Close()
+			serviceCtx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				u.runPeriodicMaintenance(serviceCtx, func(probeCtx context.Context) {
+					lib.sweepIdleEngines(serviceCtx, probeCtx, u.voiceActive)
+				})
+			}()
+			waitFor(t, "committed restart", func() bool { return len(upgrades(fake)) == 1 })
+			if _, err := u.SetAutoUpdateEnabled(false); err != nil {
+				t.Fatal(err)
+			}
+			if shutdown {
+				stop()
+			} else {
+				select {
+				case <-done:
+					t.Fatal("preference change interrupted a claimed engine restart")
+				case <-time.After(100 * time.Millisecond):
+				}
+				release()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("restart did not finish on release or service shutdown")
+			}
+			if !shutdown {
+				if got := modelState(*lib.Snapshot(), testModel); got.State != "loaded" || got.EngineUpdate != nil {
+					t.Fatalf("verified swap was not published: %+v", got)
+				}
+			}
+		})
+	}
 }

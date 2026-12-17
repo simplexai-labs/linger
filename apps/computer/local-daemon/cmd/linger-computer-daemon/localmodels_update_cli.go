@@ -135,6 +135,7 @@ func runLocalModelsUpdateCLIWithHooks(
 
 	var computerID string
 	var absoluteConfig string
+	var reload *kitConfigPaths
 	if configPath != "" {
 		absCfg, absErr := filepath.Abs(configPath)
 		if absErr != nil {
@@ -152,6 +153,7 @@ func runLocalModelsUpdateCLIWithHooks(
 			daemonStateDir = cfg.StateDirectory
 		}
 		if cfg.LocalModels != nil {
+			reload = localModelsConfigPaths(absoluteConfig, cfg.LocalModels, pythonPath, moduleDir)
 			if stateDir == "" {
 				stateDir = cfg.LocalModels.StateDirectory
 			}
@@ -230,7 +232,11 @@ func runLocalModelsUpdateCLIWithHooks(
 			BaseDirectory:   baseDir,
 		}
 	}
-	handle, res := resolveStartupLocalModelsToolWithKeys(configuredTool, environment, false, hooks.publicKeys)
+	handle, res := resolveStartupLocalModelsToolWithKeys(configuredTool, environment, false, hooks.publicKeys, reload)
+	if res.Err != nil && res.Tool == nil {
+		writeLocalModelsUpdateCLIError(stdout, asJSON, fmt.Sprintf("Could not resolve local models kit: %v", res.Err))
+		return 1
+	}
 	bundledCopy := res.BundledTool
 	if bundledCopy == nil && configuredTool != nil {
 		copied := *configuredTool
@@ -248,29 +254,23 @@ func runLocalModelsUpdateCLIWithHooks(
 		daemonVersion = transport.ReleaseVersion
 	}
 	lingerVersion := resolveLingerAppVersion(environment)
-	var updateConfig func(string, string) error
-	if absoluteConfig != "" {
-		updateConfig = func(py, mod string) error {
-			return computerconfig.UpdateLocalModelsTool(absoluteConfig, py, mod)
-		}
-	}
 
 	updater := localmodels.NewKitUpdater(localmodels.KitUpdaterOptions{
-		ToolHandle:           handle,
-		BundledTool:          bundledCopy,
-		ToolsRoot:            toolsRoot,
-		StateDirectory:       stateDir,
-		BaseDirectory:        baseDir,
-		ComputerID:           computerID,
-		LingerVersion:        lingerVersion,
-		DaemonVersion:        daemonVersion,
-		Environment:          environment,
-		UpdateComputerConfig: updateConfig,
-		PublicKeys:           hooks.publicKeys,
-		HTTPClient:           hooks.httpClient,
-		FeedBaseURL:          feedURL,
-		DisableNpmFallback:   hooks.disableNpmFallback,
-		DisableAutoCheck:     true,
+		ToolHandle:            handle,
+		BundledTool:           bundledCopy,
+		ToolsRoot:             toolsRoot,
+		StateDirectory:        stateDir,
+		BaseDirectory:         baseDir,
+		ComputerID:            computerID,
+		LingerVersion:         lingerVersion,
+		DaemonVersion:         daemonVersion,
+		Environment:           environment,
+		PrepareComputerConfig: prepareKitConfig(absoluteConfig),
+		PublicKeys:            hooks.publicKeys,
+		HTTPClient:            hooks.httpClient,
+		FeedBaseURL:           feedURL,
+		DisableNpmFallback:    hooks.disableNpmFallback,
+		DisableAutoCheck:      true,
 	})
 	defer updater.Close()
 

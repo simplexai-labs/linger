@@ -950,6 +950,7 @@ func TestPublishCachedIfFreshForLibrarySpeechAndTts(t *testing.T) {
 		if len(recordedCalls(fake)) != beforeCalls {
 			t.Fatalf("PublishCachedIfFresh ran Python: %v", recordedCalls(fake)[beforeCalls:])
 		}
+		library.waitForSnapshotDelivery(t.Context())
 		mu.Lock()
 		pubCount := len(published)
 		mu.Unlock()
@@ -1100,6 +1101,7 @@ func TestPublishCachedIfFreshForLibrarySpeechAndTts(t *testing.T) {
 		if !<-done {
 			t.Fatal("expected PublishCachedIfFresh to return true when newer snapshot already published")
 		}
+		library.waitForSnapshotDelivery(t.Context())
 		mu.Lock()
 		defer mu.Unlock()
 		if len(publishedStates) != 2 || publishedStates[0] != "loaded" || publishedStates[1] != "idle" {
@@ -1534,6 +1536,7 @@ func TestRuntimeIndexTwoTierFastPathAndFallback(t *testing.T) {
 		}
 
 		callsBefore := len(recordedCalls(fake))
+		library.waitForSnapshotDelivery(t.Context())
 		pubBefore := published.Load()
 
 		if !library.IsLoadedHealthy(context.Background(), testPiModel) {
@@ -1555,6 +1558,7 @@ func TestRuntimeIndexTwoTierFastPathAndFallback(t *testing.T) {
 		if bgCalls.Load() != 0 {
 			t.Fatalf("expected 0 background Refresh calls on warm healthy checks, got %d", bgCalls.Load())
 		}
+		library.waitForSnapshotDelivery(t.Context())
 		if published.Load() != pubBefore+1 {
 			t.Fatalf("expected 1 cached republish, got %d", published.Load()-pubBefore)
 		}

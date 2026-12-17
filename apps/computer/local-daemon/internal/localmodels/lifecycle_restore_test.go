@@ -16,6 +16,7 @@ import (
 
 func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing.T) {
 	fake := newFakeTool(t)
+	writeEngineUpgradeCapableKit(t, fake)
 	var healthHits atomic.Int32
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
@@ -60,6 +61,7 @@ func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing
 		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
 	})
 	lib.backgroundRefresh = func() { bgRefreshes.Add(1) }
+	lib.setStagedEngine(testModel, testEngineVersion)
 	defer lib.Close()
 
 	res, err := lib.RestoreOnStartup(context.Background(), RestoreOptions{})
@@ -572,6 +574,7 @@ func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(
 
 	wantPiModel := NormalizeLocalPiModel(testPiModel)
 	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	var diagnosticsOutsideRestore atomic.Bool
 	ms := NewModelSource(ModelSourceOptions{
 		StateDirectory: fake.state,
 		Tool:           &fake.tool,
@@ -579,6 +582,10 @@ func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(
 		Environment:    map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
 		JobDirectory:   filepath.Join(t.TempDir(), "jobs"),
 		OnApplied: func(context.Context) map[string][]RuntimeModelOption {
+			if lib.lifecycleMu.TryLock() {
+				diagnosticsOutsideRestore.Store(true)
+				lib.lifecycleMu.Unlock()
+			}
 			return map[string][]RuntimeModelOption{
 				"pi": {{ID: wantPiModel, IsDefault: true}},
 			}
@@ -603,6 +610,9 @@ func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(
 		t.Fatalf("expected %q AlreadyHealthy, got %+v", testModel, res)
 	}
 
+	if !diagnosticsOutsideRestore.Load() {
+		t.Fatal("startup migration sent diagnostics while holding the lifecycle mutex")
+	}
 	postOverlay := ReadOverlay(fake.state)
 	if postOverlay == nil || postOverlay.RuntimeModel != wantPiModel {
 		t.Fatalf("expected legacy runtime_model migrated to %q, got overlay=%+v", wantPiModel, postOverlay)

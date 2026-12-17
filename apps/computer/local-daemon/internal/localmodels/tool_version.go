@@ -599,10 +599,14 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 	return false
 }
 
-// supportsVersionedEngineStaging reports whether the installed kit explicitly
+// SupportsVersionedEngineStaging reports whether the installed kit explicitly
 // advertises capabilities.engineUpgrade >= 1.1 (hash-versioned venvs safe to
 // stage on Windows while PolyStrata/Strata servers are running).
-func (t *Tool) supportsVersionedEngineStaging() bool {
+func (t *Tool) SupportsVersionedEngineStaging() bool {
+	return t.supportsEngineUpgradeVersion(1)
+}
+
+func (t *Tool) supportsEngineUpgradeVersion(minor int) bool {
 	if t == nil {
 		return false
 	}
@@ -611,14 +615,14 @@ func (t *Tool) supportsVersionedEngineStaging() bool {
 		if !ok {
 			continue
 		}
-		if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 1); known {
+		if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, minor); known {
 			return atLeast
 		}
 	}
 	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
 		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
 		if doc, ok := readToolManifest(compatPath); ok {
-			if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 1); known {
+			if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, minor); known {
 				return atLeast
 			}
 		}

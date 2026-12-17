@@ -170,6 +170,7 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 	moduleDir := strings.TrimSpace(paths.moduleDir)
 	configPath := strings.TrimSpace(paths.configPath)
 	paths.daemonStateDir = strings.TrimSpace(paths.daemonStateDir)
+	var reload *kitConfigPaths
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
@@ -180,6 +181,7 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 			paths.daemonStateDir = cfg.StateDirectory
 		}
 		if cfg.LocalModels != nil {
+			reload = localModelsConfigPaths(configPath, cfg.LocalModels, pythonPath, moduleDir)
 			if stateDir == "" {
 				stateDir = cfg.LocalModels.StateDirectory
 			}
@@ -218,10 +220,11 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 	}
 	paths.stateDir = stateDir
 	configured := &localmodels.Tool{Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: stateDir, BaseDirectory: baseDir}
-	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+	handle, res := resolveStartupLocalModelsToolWithKeys(configured, environment, false, nil, reload)
 	resolved := handle.Current()
 	if resolved == nil {
-		return 0, *configured
+		writeSetupCLIError(stdout, true, schema, fmt.Sprintf("Could not resolve local models kit: %v", res.Err))
+		return 1, localmodels.Tool{}
 	}
 	return 0, *resolved
 }

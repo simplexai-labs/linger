@@ -176,6 +176,21 @@ func TestRunLocalModelsUpdateCLIDelegatesToLiveDaemon(t *testing.T) {
 }
 
 func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
+	testStandaloneKitUpdate(t, "", false)
+}
+
+func TestRunLocalModelsUpdateCLIStandalonePythonOverride(t *testing.T) {
+	override := filepath.Join(t.TempDir(), "custom", "python")
+	t.Run("config-only rollback", func(t *testing.T) {
+		testStandaloneKitUpdate(t, override, false)
+	})
+	t.Run("bundle write failure", func(t *testing.T) {
+		testStandaloneKitUpdate(t, override, true)
+	})
+}
+
+func testStandaloneKitUpdate(t *testing.T, pythonOverride string, blockBundleWrite bool) {
+	t.Helper()
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
 	lmState := filepath.Join(home, "runtime", "localmodels", "state")
@@ -296,27 +311,52 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
 	}
 
-	// 1. Standalone --check (Daemon is not running).
 	var out bytes.Buffer
-	code := runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
-		"--check", "--config", configPath, "--json",
-	}, env, &out, hooks)
-	if code != 0 {
-		t.Fatalf("standalone --check exit=%d out=%s", code, out.String())
+	args := []string{"--apply", "--config", configPath, "--json"}
+	if pythonOverride != "" {
+		args = append(args, "--offline", "--python", pythonOverride)
+	} else {
+		code := runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+			"--check", "--config", configPath, "--json",
+		}, env, &out, hooks)
+		if code != 0 {
+			t.Fatalf("standalone --check exit=%d out=%s", code, out.String())
+		}
+		var checkResp localModelsUpdateCLIResponse
+		if err := json.Unmarshal(out.Bytes(), &checkResp); err != nil {
+			t.Fatal(err)
+		}
+		if !checkResp.OK || checkResp.Delegated || checkResp.Status.State != localmodels.KitUpdateStateAvailable || checkResp.Status.AvailableVersion != "0.1.0.dev120" {
+			t.Fatalf("unexpected standalone --check resp: %+v", checkResp)
+		}
+		out.Reset()
 	}
-	var checkResp localModelsUpdateCLIResponse
-	if err := json.Unmarshal(out.Bytes(), &checkResp); err != nil {
+	originalConfig, err := os.ReadFile(configPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !checkResp.OK || checkResp.Delegated || checkResp.Status.State != localmodels.KitUpdateStateAvailable || checkResp.Status.AvailableVersion != "0.1.0.dev120" {
-		t.Fatalf("unexpected standalone --check resp: %+v", checkResp)
+	if blockBundleWrite {
+		if err := os.Mkdir(localmodels.BundledKitFilePath(toolsRoot), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// 2. Standalone --apply updates active.json and computer.json.
-	out.Reset()
-	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
-		"--apply", "--config", configPath, "--json",
-	}, env, &out, hooks)
+	code := runLocalModelsUpdateCLIWithHooks(t.Context(), args, env, &out, hooks)
+	if blockBundleWrite {
+		var failure localModelsUpdateCLIResponse
+		if err := json.Unmarshal(out.Bytes(), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if code == 0 || failure.OK || failure.Status.ErrorCode != "bundled_write_failed" {
+			t.Errorf("expected bundled_write_failed, got exit=%d code=%q", code, failure.Status.ErrorCode)
+		}
+		if _, err := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); !os.IsNotExist(err) {
+			t.Errorf("unexpected active pointer after bundle write failure: %v", err)
+		}
+		if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, originalConfig) {
+			t.Errorf("computer.json changed after bundle write failure: %v", err)
+		}
+		return
+	}
 	if code != 0 {
 		t.Fatalf("standalone --apply exit=%d out=%s", code, out.String())
 	}
@@ -328,6 +368,10 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected standalone --apply resp: %+v", applyResp)
 	}
 
+	baseline, _, err := localmodels.ReadVerifiedBundledKit(toolsRoot, nil)
+	if err != nil || baseline.Python != bundledPy || baseline.ModuleDirectory != bundledMod {
+		t.Errorf("original bundled paths missing after standalone apply: %v", err)
+	}
 	reloaded, err := computerconfig.Load(configPath, env)
 	if err != nil {
 		t.Fatalf("reload updated computer.json: %v", err)
@@ -342,9 +386,7 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 		t.Fatalf("active.json failed verification: %v", err)
 	}
 
-	// 3. Standalone --rollback using ONLY --config computer.json (without
-	// --python/--module-dir) recovers the bundled baseline from bundled.json
-	// and reverts computer.json cleanly.
+	// A fresh invocation must recover the baseline from disk using only the config.
 	out.Reset()
 	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
 		"--rollback", "--offline",
@@ -365,8 +407,8 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload config after rollback: %v", err)
 	}
-	if reloadedAfterRB.LocalModels.Python != bundledPy {
-		t.Fatalf("computer.json python after rollback = %q, want %q", reloadedAfterRB.LocalModels.Python, bundledPy)
+	if reloadedAfterRB.LocalModels.Python != bundledPy || reloadedAfterRB.LocalModels.ModuleDirectory != bundledMod {
+		t.Fatal("config-only rollback did not restore the original Python and module paths")
 	}
 }
 
@@ -627,7 +669,7 @@ func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *tes
 		"LINGER_APP_VERSION": "0.2.5",
 		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
 	}
-	handle, res := resolveStartupLocalModelsToolWithKeys(v2Tool, env, true, keys)
+	handle, res := resolveStartupLocalModelsToolWithKeys(v2Tool, env, true, keys, nil)
 	if !res.RetiredStale || res.Origin != localmodels.KitOriginBundled || handle.Current().Python != v1Py {
 		t.Fatalf("expected incompatible active kit retired and fallen back to v1 %q, got handle=%q res=%+v", v1Py, handle.Current().Python, res)
 	}

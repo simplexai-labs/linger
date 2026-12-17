@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,8 @@ import (
 )
 
 const (
+	activeKitLockName = ".kit-active.lock"
+
 	// ActiveKitRecordSchema identifies <toolsRoot>/active.json documents.
 	ActiveKitRecordSchema = "linger.localmodels-active/v1"
 	// ActiveKitFileName is the filename of the verified active override record.
@@ -83,6 +86,9 @@ type VerifiedActiveKit struct {
 // ResolveEffectiveKitOptions configures active-vs-bundled kit resolution.
 type ResolveEffectiveKitOptions struct {
 	VerifyKitManifestOptions
+	// ReloadConfigured rereads mutable paths after taking the activation lock.
+	// The original configuration only locates the lock.
+	ReloadConfigured func(*Tool) error
 	// BundledVersion optionally supplies the baseline bundled kit version.
 	// When empty, ResolveEffectiveKit reads bundled.VersionFromDisk() unless
 	// bundled already points at the verified active kit directory.
@@ -366,6 +372,10 @@ func ClearActiveKitRecord(toolsRoot string) error {
 	return nil
 }
 
+// Only a missing pointer means no kit is active. Its referenced files can
+// independently return os.ErrNotExist during verification.
+var errActivePointerNotFound = fmt.Errorf("active.json: %w", os.ErrNotExist)
+
 // ReadVerifiedActiveKit reads <toolsRoot>/active.json, re-verifies the Ed25519
 // manifest signature and Schema v2 compatibility gates, and checks that kitDir
 // resides directly under <toolsRoot>/<sha256> with a verified tool.json, Python
@@ -373,9 +383,12 @@ func ClearActiveKitRecord(toolsRoot string) error {
 func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*VerifiedActiveKit, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
 	if cleanRoot == "" || cleanRoot == "." {
-		return nil, os.ErrNotExist
+		return nil, errActivePointerNotFound
 	}
 	raw, err := privatefs.ReadFile(ActiveKitFilePath(cleanRoot), MaxActiveKitFileBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errActivePointerNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -795,11 +808,26 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
 	effectiveBundled := cloneTool(bundled)
 	if cleanRoot != "" && cleanRoot != "." {
-		effectiveBundled = resolveBundledBaseline(cleanRoot, bundled)
+		// A one-shot process must resolve the configuration and active record
+		// on the same side of a commit, including any config recovery.
+		unlock, lockErr := acquireKitFileLock(context.Background(), cleanRoot, activeKitLockName)
+		if lockErr != nil {
+			return EffectiveKitResolution{Reason: "active_lock_failed", Err: lockErr}
+		}
+		defer unlock()
+		if opts.ReloadConfigured != nil && effectiveBundled != nil {
+			if err := opts.ReloadConfigured(effectiveBundled); err != nil {
+				return EffectiveKitResolution{Reason: "config_reload_failed", Err: err}
+			}
+			if KitToolsRoot(effectiveBundled) != cleanRoot {
+				return EffectiveKitResolution{Reason: "config_reload_failed", Err: errors.New("localmodels kit root changed during resolution")}
+			}
+		}
+		effectiveBundled = resolveBundledBaseline(cleanRoot, effectiveBundled)
 	}
 	active, err := ReadVerifiedActiveKit(toolsRoot, opts.VerifyKitManifestOptions)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errActivePointerNotFound) {
 			return EffectiveKitResolution{
 				Tool:        cloneTool(effectiveBundled),
 				BundledTool: cloneTool(effectiveBundled),

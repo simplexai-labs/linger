@@ -239,7 +239,11 @@ func run(args []string) (resultErr error) {
 			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
 	}
-	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsTool(localModelsTool, environment, true)
+	reloadTool := localModelsConfigPaths(absoluteConfig, computer.LocalModels, "", "")
+	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithKeys(localModelsTool, environment, true, nil, reloadTool)
+	if startupKitRes.Err != nil && startupKitRes.Tool == nil {
+		return startupKitRes.Err
+	}
 	bundledLocalModelsTool := startupKitRes.BundledTool
 	if bundledLocalModelsTool == nil && localModelsTool != nil {
 		copied := *localModelsTool
@@ -799,9 +803,8 @@ func run(args []string) (resultErr error) {
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
 	inventory.start(ctx, localDaemon)
-	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
+	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource, KitUpdater: kitUpdater})
 	modelSource.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
-	kitUpdater.Start(ctx)
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -1166,12 +1169,7 @@ func buildDaemonKitUpdaterOptions(
 	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
 		lingerVersion = ""
 	}
-	var updateConfig func(pythonPath, moduleDir string) error
-	if absoluteConfig != "" {
-		updateConfig = func(pythonPath, moduleDir string) error {
-			return computerconfig.UpdateLocalModelsTool(absoluteConfig, pythonPath, moduleDir)
-		}
-	}
+
 	return localmodels.KitUpdaterOptions{
 		ToolHandle:            toolHandle,
 		BundledTool:           bundledTool,
@@ -1185,10 +1183,19 @@ func buildDaemonKitUpdaterOptions(
 		Library:               library,
 		Speech:                speech,
 		Tts:                   tts,
-		UpdateComputerConfig:  updateConfig,
+		PrepareComputerConfig: prepareKitConfig(absoluteConfig),
 		FeedBaseURL:           strings.TrimSpace(feedBaseURL),
 		AutoUpdateEnvOverride: autoUpdateOverride,
 		Logger:                slog.Default(),
+	}
+}
+
+func prepareKitConfig(path string) localmodels.PrepareKitConfig {
+	if path == "" {
+		return nil
+	}
+	return func(python, module string) (func() error, func(), error) {
+		return computerconfig.PrepareLocalModelsToolUpdate(path, python, module)
 	}
 }
 
@@ -1917,7 +1924,7 @@ func resolveStartupLocalModelsTool(
 	environment map[string]string,
 	retireStale bool,
 ) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
-	return resolveStartupLocalModelsToolWithKeys(cfgTool, environment, retireStale, nil)
+	return resolveStartupLocalModelsToolWithKeys(cfgTool, environment, retireStale, nil, nil)
 }
 
 func logSelectedLocalModelsKit(resolution localmodels.EffectiveKitResolution) {
@@ -1942,11 +1949,30 @@ func logSelectedLocalModelsKit(resolution localmodels.EffectiveKitResolution) {
 	)
 }
 
+// A partial override is an execution preference. Only the original
+// configured pair identifies the shared activation lock.
+type kitConfigPaths struct {
+	path, toolsRoot                string
+	pythonOverride, moduleOverride string
+}
+
+func localModelsConfigPaths(path string, configured *computerconfig.LocalModels, python, module string) *kitConfigPaths {
+	if path == "" || configured == nil || python != "" && module != "" {
+		return nil
+	}
+	return &kitConfigPaths{
+		path:           path,
+		toolsRoot:      localmodels.KitToolsRoot(&localmodels.Tool{Python: configured.Python, ModuleDirectory: configured.ModuleDirectory}),
+		pythonOverride: python, moduleOverride: module,
+	}
+}
+
 func resolveStartupLocalModelsToolWithKeys(
 	cfgTool *localmodels.Tool,
 	environment map[string]string,
 	retireStale bool,
 	publicKeys map[string]ed25519.PublicKey,
+	config *kitConfigPaths,
 ) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
 	if cfgTool == nil {
 		res := localmodels.EffectiveKitResolution{
@@ -1966,6 +1992,22 @@ func resolveStartupLocalModelsToolWithKeys(
 		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginDev), res
 	}
 	toolsRoot := localmodels.KitToolsRoot(cfgTool)
+	var reload func(*localmodels.Tool) error
+	if config != nil {
+		toolsRoot = config.toolsRoot
+		reload = func(tool *localmodels.Tool) error {
+			cfg, err := computerconfig.Load(config.path, environment)
+			if err != nil {
+				return err
+			}
+			if cfg.LocalModels == nil {
+				return errors.New("local models configuration removed during kit resolution")
+			}
+			tool.Python = cfg.LocalModels.Python
+			tool.ModuleDirectory = cfg.LocalModels.ModuleDirectory
+			return nil
+		}
+	}
 	if toolsRoot == "" {
 		res := localmodels.EffectiveKitResolution{
 			Tool:   cfgTool,
@@ -1986,8 +2028,17 @@ func resolveStartupLocalModelsToolWithKeys(
 			LingerVersion: lingerVersion,
 			DaemonVersion: daemonVersion,
 		},
-		RetireStale: retireStale,
+		RetireStale:      retireStale,
+		ReloadConfigured: reload,
 	})
+	if config != nil && resolution.Tool != nil {
+		if config.pythonOverride != "" {
+			resolution.Tool.Python = config.pythonOverride
+		}
+		if config.moduleOverride != "" {
+			resolution.Tool.ModuleDirectory = config.moduleOverride
+		}
+	}
 	switch {
 	case resolution.Origin == localmodels.KitOriginActive && resolution.Active != nil:
 		slog.Info("localmodels.active_kit_selected",

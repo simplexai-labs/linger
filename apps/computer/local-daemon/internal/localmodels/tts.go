@@ -868,6 +868,11 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	if t.currentTool() == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == TtsActionRefresh {
 		t.Refresh(ctx)
 		return nil, true
@@ -1271,7 +1276,11 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 		t.activeLoad = trackedLoad
 		t.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	t.toolHandle.voice.retainChild()
 	go func() {
+		defer t.toolHandle.voice.release()
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			t.mu.Lock()
@@ -1503,6 +1512,11 @@ func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return TtsSynthesizeResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsSynthesizeResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
@@ -1561,6 +1575,11 @@ func (t *TtsLibrary) SynthesizeStream(
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsStreamResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
