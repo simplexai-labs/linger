@@ -181,46 +181,47 @@ type KitApplyOptions struct {
 
 // KitUpdaterOptions configures a KitUpdater instance.
 type KitUpdaterOptions struct {
-	ToolHandle              *ToolHandle
-	BundledTool             *Tool
-	BundledVersion          string
-	ToolsRoot               string
-	StateDirectory          string
-	BaseDirectory           string
-	ComputerID              string
-	LingerVersion           string
-	DaemonVersion           string
-	Target                  string
-	Environment             map[string]string
-	Library                 *Library
-	Speech                  *SpeechLibrary
-	Tts                     *TtsLibrary
-	UpdateComputerConfig    func(pythonPath, moduleDir string) error
-	PublicKeys              map[string]ed25519.PublicKey
-	MinimumRuntimeBaselines map[string]string
-	MaxCatalogModelsCap     int
-	FeedBaseURL             string
-	NpmRegistries           []string
-	DisableNpmFallback      bool
-	HTTPClient              *http.Client
-	DisableAutoCheck        bool
-	DisableAutoUpdate       bool
-	AutoUpdateEnvOverride   *bool
-	AutoUpdateRetryBase     time.Duration
-	AutoUpdateMaxAttempts   int
-	InitialDelay            time.Duration
-	InitialJitter           time.Duration
-	PollInterval            time.Duration
-	CheckTimeout            time.Duration
-	DownloadTimeout         time.Duration
-	SmokeTimeout            time.Duration
-	MigrateTimeout          time.Duration
-	LiveVerifyTimeout       time.Duration
-	JobWaitTimeout          time.Duration
-	JobPollInterval         time.Duration
-	ProgressInterval        time.Duration
-	Now                     func() time.Time
-	Logger                  *slog.Logger
+	ToolHandle                *ToolHandle
+	BundledTool               *Tool
+	BundledVersion            string
+	ToolsRoot                 string
+	StateDirectory            string
+	BaseDirectory             string
+	ComputerID                string
+	LingerVersion             string
+	AllowMissingLingerVersion bool
+	DaemonVersion             string
+	Target                    string
+	Environment               map[string]string
+	Library                   *Library
+	Speech                    *SpeechLibrary
+	Tts                       *TtsLibrary
+	UpdateComputerConfig      func(pythonPath, moduleDir string) error
+	PublicKeys                map[string]ed25519.PublicKey
+	MinimumRuntimeBaselines   map[string]string
+	MaxCatalogModelsCap       int
+	FeedBaseURL               string
+	NpmRegistries             []string
+	DisableNpmFallback        bool
+	HTTPClient                *http.Client
+	DisableAutoCheck          bool
+	DisableAutoUpdate         bool
+	AutoUpdateEnvOverride     *bool
+	AutoUpdateRetryBase       time.Duration
+	AutoUpdateMaxAttempts     int
+	InitialDelay              time.Duration
+	InitialJitter             time.Duration
+	PollInterval              time.Duration
+	CheckTimeout              time.Duration
+	DownloadTimeout           time.Duration
+	SmokeTimeout              time.Duration
+	MigrateTimeout            time.Duration
+	LiveVerifyTimeout         time.Duration
+	JobWaitTimeout            time.Duration
+	JobPollInterval           time.Duration
+	ProgressInterval          time.Duration
+	Now                       func() time.Time
+	Logger                    *slog.Logger
 }
 
 type verifiedKitCandidate struct {
@@ -271,51 +272,52 @@ func (e *kitUpdaterError) Unwrap() error {
 // job-quiesced zero-restart ToolHandle hot-swapping, kit migrate, and automatic
 // rollback.
 type KitUpdater struct {
-	toolHandle              *ToolHandle
-	bundledTool             *Tool
-	bundledKitDir           string
-	bundledVersion          string
-	toolsRoot               string
-	stateDir                string
-	baseDir                 string
-	computerID              string
-	lingerVersion           string
-	daemonVersion           string
-	target                  string
-	environment             map[string]string
-	library                 *Library
-	speech                  *SpeechLibrary
-	tts                     *TtsLibrary
-	updateComputerConfig    func(pythonPath, moduleDir string) error
-	publicKeys              map[string]ed25519.PublicKey
-	minimumRuntimeBaselines map[string]string
-	maxCatalogModelsCap     int
-	feedBaseURL             string
-	npmRegistries           []string
-	disableNpmFallback      bool
-	httpClient              *http.Client
-	customHTTPClient        bool
-	autoCheckEnabled        bool
-	disableAutoUpdate       bool
-	autoUpdateEnvForced     bool
-	autoUpdateEnvValue      bool
-	autoUpdatePrefEnabled   bool
-	autoUpdateRetryBase     time.Duration
-	autoUpdateMaxAttempts   int
-	disabled                bool
-	initialDelay            time.Duration
-	initialJitter           time.Duration
-	pollInterval            time.Duration
-	checkTimeout            time.Duration
-	downloadTimeout         time.Duration
-	smokeTimeout            time.Duration
-	migrateTimeout          time.Duration
-	liveVerifyTimeout       time.Duration
-	jobWaitTimeout          time.Duration
-	jobPollInterval         time.Duration
-	progressInterval        time.Duration
-	now                     func() time.Time
-	logger                  *slog.Logger
+	toolHandle                *ToolHandle
+	bundledTool               *Tool
+	bundledKitDir             string
+	bundledVersion            string
+	toolsRoot                 string
+	stateDir                  string
+	baseDir                   string
+	computerID                string
+	lingerVersion             string
+	allowMissingLingerVersion bool
+	daemonVersion             string
+	target                    string
+	environment               map[string]string
+	library                   *Library
+	speech                    *SpeechLibrary
+	tts                       *TtsLibrary
+	updateComputerConfig      func(pythonPath, moduleDir string) error
+	publicKeys                map[string]ed25519.PublicKey
+	minimumRuntimeBaselines   map[string]string
+	maxCatalogModelsCap       int
+	feedBaseURL               string
+	npmRegistries             []string
+	disableNpmFallback        bool
+	httpClient                *http.Client
+	customHTTPClient          bool
+	autoCheckEnabled          bool
+	disableAutoUpdate         bool
+	autoUpdateEnvForced       bool
+	autoUpdateEnvValue        bool
+	autoUpdatePrefEnabled     bool
+	autoUpdateRetryBase       time.Duration
+	autoUpdateMaxAttempts     int
+	disabled                  bool
+	initialDelay              time.Duration
+	initialJitter             time.Duration
+	pollInterval              time.Duration
+	checkTimeout              time.Duration
+	downloadTimeout           time.Duration
+	smokeTimeout              time.Duration
+	migrateTimeout            time.Duration
+	liveVerifyTimeout         time.Duration
+	jobWaitTimeout            time.Duration
+	jobPollInterval           time.Duration
+	progressInterval          time.Duration
+	now                       func() time.Time
+	logger                    *slog.Logger
 
 	ctx  context.Context
 	stop context.CancelFunc
@@ -481,53 +483,54 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 
 	ctx, stop := context.WithCancel(context.Background())
 	u := &KitUpdater{
-		toolHandle:              handle,
-		bundledTool:             bundledTool,
-		bundledKitDir:           bundledKitDir,
-		bundledVersion:          bundledVersion,
-		toolsRoot:               toolsRoot,
-		stateDir:                stateDir,
-		baseDir:                 baseDir,
-		computerID:              strings.TrimSpace(opts.ComputerID),
-		lingerVersion:           strings.TrimSpace(opts.LingerVersion),
-		daemonVersion:           strings.TrimSpace(opts.DaemonVersion),
-		target:                  target,
-		environment:             envCopy,
-		library:                 opts.Library,
-		speech:                  opts.Speech,
-		tts:                     opts.Tts,
-		updateComputerConfig:    opts.UpdateComputerConfig,
-		publicKeys:              opts.PublicKeys,
-		minimumRuntimeBaselines: opts.MinimumRuntimeBaselines,
-		maxCatalogModelsCap:     opts.MaxCatalogModelsCap,
-		feedBaseURL:             feedBase,
-		npmRegistries:           slices.Clone(opts.NpmRegistries),
-		disableNpmFallback:      opts.DisableNpmFallback,
-		httpClient:              client,
-		customHTTPClient:        customClient,
-		autoCheckEnabled:        !opts.DisableAutoCheck && !disabled,
-		disableAutoUpdate:       opts.DisableAutoUpdate || disabled,
-		autoUpdateEnvForced:     envAutoForced,
-		autoUpdateEnvValue:      envAutoEnabled,
-		autoUpdatePrefEnabled:   true,
-		autoUpdateRetryBase:     autoRetryBase,
-		autoUpdateMaxAttempts:   autoMaxAttempts,
-		disabled:                disabled,
-		initialDelay:            initialDelay,
-		initialJitter:           initialJitter,
-		pollInterval:            pollInterval,
-		checkTimeout:            checkTimeout,
-		downloadTimeout:         downloadTimeout,
-		smokeTimeout:            smokeTimeout,
-		migrateTimeout:          migrateTimeout,
-		liveVerifyTimeout:       liveVerifyTimeout,
-		jobWaitTimeout:          jobWaitTimeout,
-		jobPollInterval:         jobPollInterval,
-		progressInterval:        progressInterval,
-		now:                     nowFn,
-		logger:                  logger,
-		ctx:                     ctx,
-		stop:                    stop,
+		toolHandle:                handle,
+		bundledTool:               bundledTool,
+		bundledKitDir:             bundledKitDir,
+		bundledVersion:            bundledVersion,
+		toolsRoot:                 toolsRoot,
+		stateDir:                  stateDir,
+		baseDir:                   baseDir,
+		computerID:                strings.TrimSpace(opts.ComputerID),
+		lingerVersion:             strings.TrimSpace(opts.LingerVersion),
+		allowMissingLingerVersion: opts.AllowMissingLingerVersion,
+		daemonVersion:             strings.TrimSpace(opts.DaemonVersion),
+		target:                    target,
+		environment:               envCopy,
+		library:                   opts.Library,
+		speech:                    opts.Speech,
+		tts:                       opts.Tts,
+		updateComputerConfig:      opts.UpdateComputerConfig,
+		publicKeys:                opts.PublicKeys,
+		minimumRuntimeBaselines:   opts.MinimumRuntimeBaselines,
+		maxCatalogModelsCap:       opts.MaxCatalogModelsCap,
+		feedBaseURL:               feedBase,
+		npmRegistries:             slices.Clone(opts.NpmRegistries),
+		disableNpmFallback:        opts.DisableNpmFallback,
+		httpClient:                client,
+		customHTTPClient:          customClient,
+		autoCheckEnabled:          !opts.DisableAutoCheck && !disabled,
+		disableAutoUpdate:         opts.DisableAutoUpdate || disabled,
+		autoUpdateEnvForced:       envAutoForced,
+		autoUpdateEnvValue:        envAutoEnabled,
+		autoUpdatePrefEnabled:     true,
+		autoUpdateRetryBase:       autoRetryBase,
+		autoUpdateMaxAttempts:     autoMaxAttempts,
+		disabled:                  disabled,
+		initialDelay:              initialDelay,
+		initialJitter:             initialJitter,
+		pollInterval:              pollInterval,
+		checkTimeout:              checkTimeout,
+		downloadTimeout:           downloadTimeout,
+		smokeTimeout:              smokeTimeout,
+		migrateTimeout:            migrateTimeout,
+		liveVerifyTimeout:         liveVerifyTimeout,
+		jobWaitTimeout:            jobWaitTimeout,
+		jobPollInterval:           jobPollInterval,
+		progressInterval:          progressInterval,
+		now:                       nowFn,
+		logger:                    logger,
+		ctx:                       ctx,
+		stop:                      stop,
 	}
 
 	initialState := KitUpdateStateIdle
@@ -2932,12 +2935,13 @@ func cloneReleaseNotes(notes map[string][]string) map[string][]string {
 
 func (u *KitUpdater) verifyManifestOptions() VerifyKitManifestOptions {
 	return VerifyKitManifestOptions{
-		PublicKeys:              u.publicKeys,
-		Target:                  u.target,
-		LingerVersion:           u.lingerVersion,
-		DaemonVersion:           u.daemonVersion,
-		MaxCatalogModelsCap:     u.maxCatalogModelsCap,
-		MinimumRuntimeBaselines: u.minimumRuntimeBaselines,
+		PublicKeys:                u.publicKeys,
+		Target:                    u.target,
+		LingerVersion:             u.lingerVersion,
+		AllowMissingLingerVersion: u.allowMissingLingerVersion,
+		DaemonVersion:             u.daemonVersion,
+		MaxCatalogModelsCap:       u.maxCatalogModelsCap,
+		MinimumRuntimeBaselines:   u.minimumRuntimeBaselines,
 	}
 }
 
