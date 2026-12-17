@@ -132,6 +132,21 @@ func TestNotionPagePreservesTodoCompletion(t *testing.T) {
 	}
 }
 
+func TestNotionDatabaseDateProperties(t *testing.T) {
+	for _, tc := range []struct{ date, want string }{
+		{`{"start":"2026-05-04","end":null}`, "Due: 2026-05-04"},
+		{`{"start":"2026-05-04T23:30:00-07:00","end":"2026-05-05T00:30:00-07:00"}`, "Due: 2026-05-04T23:30:00-07:00 to 2026-05-05T00:30:00-07:00"},
+		{`{"start":"2026-05-04T10:30:00","time_zone":"Europe/Paris"}`, "Due: 2026-05-04T10:30:00 (Europe/Paris)"},
+		{"null", ""},
+		{`{"start":"","end":"2026-05-06"}`, ""},
+	} {
+		values := notionPropertyValues(map[string]json.RawMessage{"Due": json.RawMessage(`{"type":"date","date":` + tc.date + `}`)})
+		if got := strings.Join(values, ", "); got != tc.want {
+			t.Errorf("date %s = %q, want %q", tc.date, got, tc.want)
+		}
+	}
+}
+
 func TestNotionDatabasePreservesNumberPrecision(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(`{"results":[
