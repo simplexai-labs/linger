@@ -100,6 +100,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Composio requests preserve context cancellation when waiting for headers or
   reading a response body, so callers can distinguish stopped work from an
   upstream transport or response failure.
+- A Slack import reuses resolved participant names across its conversations
+  and replies. The cache is local to one import.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),

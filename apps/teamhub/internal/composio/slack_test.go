@@ -242,6 +242,42 @@ func proxyQueryParam(parameters []proxyParameter, name string) string {
 	return ""
 }
 
+func TestSlackImportReusesResolvedUsers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var data json.RawMessage
+		switch request.Endpoint {
+		case "/conversations.history":
+			data = json.RawMessage(`{"ok":true,"messages":[{"user":"U1","ts":"1785916800.000100","text":"Hello"}]}`)
+		case "/users.info":
+			data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"Alice"}}}`)
+		default:
+			t.Errorf("unexpected endpoint %s", request.Endpoint)
+		}
+		_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels := []SlackConversation{{ID: "C1"}, {ID: "C2"}, {ID: "C3"}}
+	// Three history calls leave room for exactly one author lookup.
+	docs, calls, err := client.FetchSlackDocuments(t.Context(), "account", SlackIdentity{TeamID: "T1"}, channels, SlackImportOptions{Days: 7, MaxMessagesPerConversation: 15, MaxProviderCalls: 4})
+	if err != nil || calls != 4 || len(docs) != len(channels) {
+		t.Fatalf("docs=%d calls=%d err=%v", len(docs), calls, err)
+	}
+	for _, doc := range docs {
+		if !strings.Contains(string(doc.Markdown), "Participant: Alice") {
+			t.Errorf("missing resolved user in %s", doc.Filename)
+		}
+	}
+}
+
 func TestSlackImportContinuesAfterEmptyPages(t *testing.T) {
 	for _, test := range []struct {
 		name            string
