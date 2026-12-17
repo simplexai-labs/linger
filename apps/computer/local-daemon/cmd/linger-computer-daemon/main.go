@@ -253,6 +253,14 @@ func run(args []string) (resultErr error) {
 		activeModelSource.Load().WithPiSettingsSync(fn)
 	}
 	var warmupPrefixFn func(context.Context, localmodels.PrefixWarmupTarget) (bool, error)
+	pinnedMinimalSkills := native.NewPinnedMinimalSkillsCacheWithPath(filepath.Join(computer.StateDirectory, "pinned-minimal-skills.json"))
+	invalidatePinnedMinimalSkills := func(piModel string) {
+		if strings.TrimSpace(piModel) == "" {
+			pinnedMinimalSkills.InvalidateAll()
+			return
+		}
+		pinnedMinimalSkills.Invalidate(piModel)
+	}
 	localModels := localmodels.New(localmodels.Options{
 		ToolHandle: localModelsToolHandle, Environment: baseProviderEnvironment,
 		JobDirectory:        jobDir,
@@ -270,6 +278,7 @@ func run(args []string) (resultErr error) {
 			}
 			return warmupPrefixFn(warmupCtx, target)
 		},
+		OnPrefixWarmupInvalidated: invalidatePinnedMinimalSkills,
 	})
 	defer localModels.Close()
 	localModels.StartSettling()
@@ -286,6 +295,7 @@ func run(args []string) (resultErr error) {
 			}
 			return nil
 		},
+		OnPrefixWarmupInvalidated: invalidatePinnedMinimalSkills,
 	})
 	defer modelSource.Close()
 	activeModelSource.Store(modelSource)
@@ -543,8 +553,11 @@ func run(args []string) (resultErr error) {
 			}
 			return localDaemon.WindowsGitBashReport()
 		},
-		TempBase:         operationTempBase,
-		WarmupMCPServers: warmupMCPServers,
+		ContextViewsDir:    filepath.Join(computer.StateDirectory, "context-views"),
+		DisableMicroPrefix: !computer.UIFeatures.MicroPrefix,
+		PinnedSkills:       pinnedMinimalSkills,
+		TempBase:           operationTempBase,
+		WarmupMCPServers:   warmupMCPServers,
 	}).Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
 		ToolHandle:   localModelsToolHandle,
@@ -701,6 +714,7 @@ func run(args []string) (resultErr error) {
 		LocalTts:                 localTts,
 		ModelSource:              modelSource,
 		RuntimeSetup:             runtimeSetup,
+		PinnedMinimalSkills:      pinnedMinimalSkills,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),

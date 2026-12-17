@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -234,6 +235,10 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		}
 	}
 
+	var invalidated []string
+	defer func() {
+		m.notifyPrefixWarmupInvalidatedModels(invalidated)
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || m.byokGeneration != expectedGen || ctx.Err() != nil {
@@ -345,6 +350,13 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	if err != nil {
 		slog.Warn("model_source.byok_metadata_refresh_failed", "error", err)
 		return false
+	}
+	if resetProbeState || windowChanged {
+		var extra []string
+		if trimmedID := strings.TrimSpace(updated.ModelID); trimmedID != "" {
+			extra = append(extra, byokPiProviderID+"/"+trimmedID)
+		}
+		invalidated = m.collectByokInvalidationTargetsLocked(extra...)
 	}
 	if resetProbeState && updated.NativeJSONSchema == "" {
 		// ReconcileOnStartup may already have run with the old efforts.

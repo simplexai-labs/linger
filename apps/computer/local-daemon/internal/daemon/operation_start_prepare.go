@@ -110,7 +110,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		joinProvider()
 		compactionSpec := spec
 		d.applyLocalModelPiProfile(&compactionSpec)
-		compactionSpec.ContextWindow = d.resolveLocalModelContextWindow(compactionSpec.Provider, compactionSpec.Model, compactionSpec.ContextWindow)
+		compactionSpec.ContextWindow = d.resolveLocalModelContextWindowForSpec(compactionSpec)
+		d.applyPinnedMinimalSkills(&compactionSpec)
 		d.executor.SyncPiCompactionSettings(compactionSpec)
 		markWarm, coldPromptTokens := d.inspectPiSessionCache(ctx, compactionSpec)
 		// Admission authority may have changed while MCP was preparing. Serialize
@@ -174,7 +175,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			}
 		}
 		if err == nil {
-			spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+			spec.ContextWindow = d.resolveLocalModelContextWindowForSpec(spec)
+			d.applyPinnedMinimalSkills(&spec)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence

@@ -340,7 +340,7 @@ func resolveWarmupEndpointAPIKey(toolStateDir, modelID, baseURL, specBaseURL, sp
 // reconcilePrefixWarmups schedules one-shot background prefix warm-ups for
 // loaded PolyStrata models without delaying availability or changing model.State.
 func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, expectedStopGen uint64) {
-	if l.warmupPrefix == nil || !snapshot.Available {
+	if (l.warmupPrefix == nil && l.onPrefixWarmupInvalidated == nil) || !snapshot.Available {
 		return
 	}
 	l.mu.Lock()
@@ -413,32 +413,52 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 		l.mu.Unlock()
 		return
 	}
+	var invalidated []string
+	recordInvalidated := func(piModel string) {
+		if piModel != "" && !slices.Contains(invalidated, piModel) {
+			invalidated = append(invalidated, piModel)
+		}
+	}
 	for id, fp := range l.prefixWarmed {
 		if want, ok := desired[id]; !ok || want.fp != fp {
 			delete(l.prefixWarmed, id)
+			recordInvalidated(fp.PiModel)
 		}
 	}
 	for id, active := range l.prefixWarmups {
 		if want, ok := desired[id]; !ok || active.fp != want.fp {
 			active.cancel()
 			delete(l.prefixWarmups, id)
+			recordInvalidated(active.fp.PiModel)
 		}
 	}
-	for _, pending := range desired {
-		id := pending.target.ModelID
-		if warmedFP, ok := l.prefixWarmed[id]; ok && warmedFP == pending.fp {
-			continue
+	// Evict any disk-persisted pins left behind by offline unloads, engine
+	// switches, or machine reboots when a catalog row is not an active desired
+	// PolyStrata warm-up target.
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		if _, wanted := desired[model.ID]; !wanted && strings.TrimSpace(model.PiModel) != "" {
+			recordInvalidated(model.PiModel)
 		}
-		if _, running := l.prefixWarmups[id]; running {
-			continue
+	}
+	if l.warmupPrefix != nil {
+		for _, pending := range desired {
+			id := pending.target.ModelID
+			if warmedFP, ok := l.prefixWarmed[id]; ok && warmedFP == pending.fp {
+				continue
+			}
+			if _, running := l.prefixWarmups[id]; running {
+				continue
+			}
+			l.wg.Add(1)
+			warmupCtx, warmupCancel := context.WithCancel(l.ctx)
+			active := &activePrefixWarmup{fp: pending.fp, cancel: warmupCancel}
+			l.prefixWarmups[id] = active
+			go l.runPrefixWarmup(warmupCtx, active, pending.target, pending.auth, pending.fp, expectedStopGen)
 		}
-		l.wg.Add(1)
-		warmupCtx, warmupCancel := context.WithCancel(l.ctx)
-		active := &activePrefixWarmup{fp: pending.fp, cancel: warmupCancel}
-		l.prefixWarmups[id] = active
-		go l.runPrefixWarmup(warmupCtx, active, pending.target, pending.auth, pending.fp, expectedStopGen)
 	}
 	l.mu.Unlock()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 }
 
 func (l *Library) runPrefixWarmup(
@@ -488,36 +508,83 @@ func (l *Library) runPrefixWarmup(
 	}
 }
 
+func (l *Library) notifyPrefixWarmupInvalidated(piModel string) {
+	if l != nil && l.onPrefixWarmupInvalidated != nil {
+		l.onPrefixWarmupInvalidated(piModel)
+	}
+}
+
+func (l *Library) notifyPrefixWarmupInvalidatedModels(piModels []string) {
+	if l == nil || l.onPrefixWarmupInvalidated == nil || len(piModels) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(piModels))
+	for _, piModel := range piModels {
+		if _, dup := seen[piModel]; dup {
+			continue
+		}
+		seen[piModel] = struct{}{}
+		l.onPrefixWarmupInvalidated(piModel)
+	}
+}
+
 func (l *Library) cancelPrefixWarmup(modelID string) {
 	if modelID == "" {
 		return
 	}
 	l.mu.Lock()
-	l.cancelPrefixWarmupLocked(modelID)
+	invalidated := l.cancelPrefixWarmupLocked(modelID)
 	l.mu.Unlock()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 }
 
-func (l *Library) cancelPrefixWarmupLocked(modelID string) {
+// cancelPrefixWarmupLocked cancels in-flight warm-ups and clears warmed state
+// for modelID under l.mu, returning the invalidated PiModel selectors for the
+// caller to notify after releasing l.mu.
+func (l *Library) cancelPrefixWarmupLocked(modelID string) []string {
 	if modelID == "" {
-		return
+		return nil
 	}
-	delete(l.prefixWarmed, modelID)
+	var piModels []string
+	if fp, ok := l.prefixWarmed[modelID]; ok {
+		if fp.PiModel != "" {
+			piModels = append(piModels, fp.PiModel)
+		}
+		delete(l.prefixWarmed, modelID)
+	}
 	if active, ok := l.prefixWarmups[modelID]; ok {
+		if active.fp.PiModel != "" && !slices.Contains(piModels, active.fp.PiModel) {
+			piModels = append(piModels, active.fp.PiModel)
+		}
 		active.cancel()
 		delete(l.prefixWarmups, modelID)
 	}
 	for _, cancel := range l.takeIdlePreemptLocked(modelID) {
 		cancel()
 	}
+	if len(piModels) == 0 && l.current != nil {
+		for i := range l.current.Models {
+			if l.current.Models[i].ID == modelID && l.current.Models[i].PiModel != "" {
+				piModels = append(piModels, l.current.Models[i].PiModel)
+				break
+			}
+		}
+	}
+	return piModels
 }
 
 func (l *Library) cancelAllPrefixWarmups() {
 	l.mu.Lock()
-	l.cancelAllPrefixWarmupsLocked()
+	l.stopAllPrefixWarmupsLocked()
 	l.mu.Unlock()
+	l.notifyPrefixWarmupInvalidated("")
 }
 
-func (l *Library) cancelAllPrefixWarmupsLocked() {
+// stopAllPrefixWarmupsLocked cancels in-flight warm-up goroutines and clears
+// in-memory warm-up state without triggering semantic disk-pin invalidation
+// (used directly by Library.Close where model servers keep running across
+// Daemon restarts).
+func (l *Library) stopAllPrefixWarmupsLocked() {
 	for id, active := range l.prefixWarmups {
 		active.cancel()
 		delete(l.prefixWarmups, id)

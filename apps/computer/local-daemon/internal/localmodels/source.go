@@ -844,6 +844,11 @@ type ModelSourceOptions struct {
 	// can verify that an explicit local-model switch resolves to the requested
 	// model's pi_model instead of silently keeping another loaded model.
 	LibrarySnapshot func() *wire.LocalModelsSnapshot
+	// OnPrefixWarmupInvalidated runs after releasing ModelSource locks whenever
+	// a BYOK configuration change or mode switch invalidates cached prefix
+	// warm-up state. Process teardown via Close does not invoke it so persisted
+	// pins survive restarts while endpoints keep running.
+	OnPrefixWarmupInvalidated func(piModel string)
 }
 
 // RuntimeModelOption is one model a Runtime offers, as Runtime discovery
@@ -871,6 +876,7 @@ type ModelSource struct {
 	testTimeout               time.Duration
 	applyTimeout              time.Duration
 	onApplied                 func(context.Context) map[string][]RuntimeModelOption
+	onPrefixWarmupInvalidated func(piModel string)
 	mu                        sync.Mutex
 	closed                    bool
 	bgCtx                     context.Context
@@ -928,20 +934,21 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &ModelSource{
-		stateDir:        stateDir,
-		toolHandle:      handle,
-		library:         options.Library,
-		librarySnapshot: librarySnapshot,
-		environment:     maps.Clone(options.Environment),
-		jobDirectory:    options.JobDirectory,
-		httpClient:      options.HTTPClient,
-		oneShot:         options.OneShot,
-		statusTimeout:   statusTimeout,
-		testTimeout:     testTimeout,
-		applyTimeout:    applyTimeout,
-		onApplied:       options.OnApplied,
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
+		stateDir:                  stateDir,
+		toolHandle:                handle,
+		library:                   options.Library,
+		librarySnapshot:           librarySnapshot,
+		environment:               maps.Clone(options.Environment),
+		jobDirectory:              options.JobDirectory,
+		httpClient:                options.HTTPClient,
+		oneShot:                   options.OneShot,
+		statusTimeout:             statusTimeout,
+		testTimeout:               testTimeout,
+		applyTimeout:              applyTimeout,
+		onApplied:                 options.OnApplied,
+		onPrefixWarmupInvalidated: options.OnPrefixWarmupInvalidated,
+		bgCtx:                     bgCtx,
+		bgCancel:                  bgCancel,
 	}
 }
 
@@ -967,6 +974,49 @@ func (m *ModelSource) Close() {
 	}
 	m.bgWG.Wait()
 	proxy.Close()
+}
+
+func (m *ModelSource) notifyPrefixWarmupInvalidatedModels(piModels []string) {
+	if m == nil || m.onPrefixWarmupInvalidated == nil || len(piModels) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(piModels))
+	for _, piModel := range piModels {
+		trimmed := strings.TrimSpace(piModel)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		m.onPrefixWarmupInvalidated(trimmed)
+	}
+}
+
+func (m *ModelSource) collectByokInvalidationTargetsLocked(extraPiModels ...string) []string {
+	if m == nil || m.onPrefixWarmupInvalidated == nil {
+		return nil
+	}
+	var invalidated []string
+	record := func(piModel string) {
+		trimmed := strings.TrimSpace(piModel)
+		if trimmed != "" && !slices.Contains(invalidated, trimmed) {
+			invalidated = append(invalidated, trimmed)
+		}
+	}
+	if m.stateDir != "" {
+		if creds, err := LoadByokCredentials(m.stateDir); err == nil && creds != nil && strings.TrimSpace(creds.ModelID) != "" {
+			record(byokPiProviderID + "/" + strings.TrimSpace(creds.ModelID))
+		}
+		if overlay := ReadOverlay(m.stateDir); overlay != nil && IsByokRuntimeModel(overlay.RuntimeModel) {
+			record(overlay.RuntimeModel)
+		}
+	}
+	for _, piModel := range extraPiModels {
+		record(piModel)
+	}
+	return invalidated
 }
 
 func (m *ModelSource) resetByokProbeStateLocked() {
@@ -1234,6 +1284,10 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
+	var invalidated []string
+	defer func() {
+		m.notifyPrefixWarmupInvalidatedModels(invalidated)
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previousPaths := m.readExecutableRuntimePaths()
@@ -1253,13 +1307,19 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		switch apply.Mode {
 		case "subscription":
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-				return m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
+				st, inv, applyErr := m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
+				invalidated = append(invalidated, inv...)
+				return st, applyErr
 			})
 		case "byok":
-			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
+			st, inv, applyErr := m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
+			invalidated = append(invalidated, inv...)
+			return st, applyErr
 		case "local":
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
+				st, inv, applyErr := m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
+				invalidated = append(invalidated, inv...)
+				return st, applyErr
 			})
 		default:
 			return wire.ModelSourceStatus{}, &ModelSourceError{
@@ -1377,7 +1437,8 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	_, _, _ = SyncLocalPiProfile(m.stateDir, nil, "")
 }
 
-func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName string, previousPaths map[string]string) (wire.ModelSourceStatus, []string, error) {
+	invalidated := m.collectByokInvalidationTargetsLocked()
 	m.stopByokProxyLocked()
 	_ = RemoveProxyByokPiProvider(m.stateDir)
 	targetRuntime := runtimeName
@@ -1408,26 +1469,26 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 		Environment:  map[string]string{},
 		RuntimePaths: previousPaths,
 	}); err != nil {
-		return wire.ModelSourceStatus{}, err
+		return wire.ModelSourceStatus{}, invalidated, err
 	}
 	creds, _ := LoadByokCredentials(m.stateDir)
 	return wire.ModelSourceStatus{
 		Mode:    "subscription",
 		Runtime: targetRuntime,
 		Byok:    ByokSummaryFrom(creds),
-	}, nil
+	}, invalidated, nil
 }
 
-func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, []string, error) {
 	endpoint, err := ResolveByokEndpoint(m.stateDir, input, false, true)
 	if err != nil {
-		return wire.ModelSourceStatus{}, err
+		return wire.ModelSourceStatus{}, nil, err
 	}
 	// Run the remote network probe before locking settingsSyncMu so concurrent
 	// local-model library loads/unloads are not blocked from syncing models.json.
 	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
 	if err != nil {
-		return wire.ModelSourceStatus{}, err
+		return wire.ModelSourceStatus{}, nil, err
 	}
 	// A timeout during the optional budget check should not erase a working
 	// stream when saving the same endpoint. Leave the probe pending.
@@ -1438,13 +1499,20 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 			creds.NativeJSONSchema = previous.NativeJSONSchema
 		}
 	}
-	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+	var invalidated []string
+	status, err := m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		var extra []string
+		if trimmedID := strings.TrimSpace(creds.ModelID); trimmedID != "" {
+			extra = append(extra, byokPiProviderID+"/"+trimmedID)
+		}
+		invalidated = m.collectByokInvalidationTargetsLocked(extra...)
 		m.resetByokProbeStateLocked()
 		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}
 		return m.materializeByokLocked(creds, previousPaths)
 	})
+	return status, invalidated, err
 }
 
 func (m *ModelSource) ensureByokTargetLocked(creds ByokCredentials) (piBaseURL, piAPI string, gatewayURL *string, err error) {
@@ -1507,10 +1575,10 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 	return status, nil
 }
 
-func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string, previousPaths map[string]string) (wire.ModelSourceStatus, []string, error) {
 	tool := m.currentTool()
 	if tool == nil || !tool.installed() {
-		return wire.ModelSourceStatus{}, &ModelSourceError{
+		return wire.ModelSourceStatus{}, nil, &ModelSourceError{
 			Code:    CodeToolNotInstalled,
 			Message: "The localmodels tool is not installed on this Computer.",
 		}
@@ -1522,7 +1590,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	if m.library != nil {
 		if localModelID != "" {
 			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
-				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+				return wire.ModelSourceStatus{}, nil, mapLocalLoadError(err)
 			}
 		}
 		var fastOK bool
@@ -1530,7 +1598,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		if !fastOK {
 			snapshot = m.library.Refresh(ctx)
 			if !snapshot.Available {
-				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
+				return wire.ModelSourceStatus{}, nil, unavailableSnapshotError(snapshot)
 			}
 			// Clear any missed-sync marker set by our own Refresh above before
 			// snapshotting Specs() so unlock does not rewrite models.json twice.
@@ -1543,15 +1611,15 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		var readErr error
 		snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
 		if readErr != nil {
-			return wire.ModelSourceStatus{}, readErr
+			return wire.ModelSourceStatus{}, nil, readErr
 		}
 		if localModelID != "" && !snapshotHasLoadedModel(snapshot, localModelID) {
 			if err := m.loadLocalModelOneShotLocked(ctx, localModelID); err != nil {
-				return wire.ModelSourceStatus{}, err
+				return wire.ModelSourceStatus{}, nil, err
 			}
 			snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
 			if readErr != nil {
-				return wire.ModelSourceStatus{}, readErr
+				return wire.ModelSourceStatus{}, nil, readErr
 			}
 		}
 	}
@@ -1572,7 +1640,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	}
 	piDir, activePiModel, err := syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
 	if err != nil {
-		return wire.ModelSourceStatus{}, &ModelSourceError{
+		return wire.ModelSourceStatus{}, nil, &ModelSourceError{
 			Code:      CodeToolFailed,
 			Message:   "Could not update the local Pi model configuration.",
 			Retryable: true,
@@ -1581,6 +1649,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	if activePiModel == "" && preferredPiModel != "" {
 		activePiModel = preferredPiModel
 	}
+	invalidated := m.collectByokInvalidationTargetsLocked()
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
 		Mode:         "local",
@@ -1590,14 +1659,14 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
 		RuntimePaths: previousPaths,
 	}); err != nil {
-		return wire.ModelSourceStatus{}, err
+		return wire.ModelSourceStatus{}, nil, err
 	}
 	return wire.ModelSourceStatus{
 		Mode:         "local",
 		Runtime:      "pi",
 		RuntimeModel: activePiModel,
 		Byok:         ByokSummaryFrom(creds),
-	}, nil
+	}, invalidated, nil
 }
 
 func snapshotHasLoadedModel(snapshot wire.LocalModelsSnapshot, modelID string) bool {

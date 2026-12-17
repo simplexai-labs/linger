@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func TestPrefixWarmupSelectionStateAndDedup(t *testing.T) {
@@ -735,4 +737,198 @@ func TestProbePolyStrataReasoningEffortAndTargetBeginIdleStep(t *testing.T) {
 		t.Fatalf("stale stopGen launched warmup for %+v", extra)
 	case <-time.After(80 * time.Millisecond):
 	}
+}
+
+func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
+	t.Run("library reload, offline unload, cancel, and cancelAll notify after unlocking while Close preserves pins", func(t *testing.T) {
+		var mu sync.Mutex
+		var invalidated []string
+		var lib *Library
+		record := func(piModel string) {
+			if lib != nil {
+				if !lib.mu.TryLock() {
+					t.Errorf("OnPrefixWarmupInvalidated(%q) invoked while Library.mu was held", piModel)
+				} else {
+					lib.mu.Unlock()
+				}
+				_ = lib.Snapshot()
+			}
+			mu.Lock()
+			invalidated = append(invalidated, piModel)
+			mu.Unlock()
+		}
+		takeInvalidated := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]string(nil), invalidated...)
+			invalidated = nil
+			return out
+		}
+
+		warmed := make(chan string, 4)
+		lib = New(Options{
+			WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+				warmed <- target.PiModel
+				return true, nil
+			},
+			OnPrefixWarmupInvalidated: record,
+		})
+
+		const (
+			modelA = "qwen4-24k"
+			piA    = "localmodels-lib-qwen4/Qwen4-24K"
+			modelB = "qwen4-offline-unloaded"
+			piB    = "localmodels-lib-qwen4/Qwen4-Offline"
+		)
+		loadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+				{
+					ID:            modelB,
+					PiModel:       piB,
+					State:         "idle",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(loadedSnap, 0)
+		select {
+		case got := <-warmed:
+			if got != piA {
+				t.Fatalf("warmed = %q, want %q", got, piA)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial warmup")
+		}
+		waitFor(t, "initial warmup recorded", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		// First reconcile evicts stale persisted pins for offline-unloaded models (modelB)
+		// without evicting the still-loaded modelA.
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piB {
+			t.Fatalf("initial reconcile invalidated = %q, want [%q]", got, piB)
+		}
+
+		// Context posture reload (24K -> 128K) invalidates prior warmed pin before re-warming.
+		reloadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 128 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		select {
+		case <-warmed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for reload warmup")
+		}
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piA {
+			t.Fatalf("reload invalidated = %q, want [%q]", got, piA)
+		}
+
+		// Explicit cancelPrefixWarmup invalidates the model's PiModel.
+		waitFor(t, "reload warmup recorded", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		lib.cancelPrefixWarmup(modelA)
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piA {
+			t.Fatalf("cancelPrefixWarmup invalidated = %q, want [%q]", got, piA)
+		}
+
+		// cancelAllPrefixWarmups (used by StopAll and !snapshot.Available) emits empty piModel.
+		lib.cancelAllPrefixWarmups()
+		if got := takeInvalidated(); len(got) != 1 || got[0] != "" {
+			t.Fatalf("cancelAllPrefixWarmups invalidated = %q, want [\"\"]", got)
+		}
+
+		// Process teardown via Close must NOT invalidate persisted pins because
+		// running PolyStrata model processes outlive Daemon restarts.
+		lib.Close()
+		if got := takeInvalidated(); len(got) != 0 {
+			t.Fatalf("Library.Close invalidated = %q, want none", got)
+		}
+	})
+
+	t.Run("model source Apply invalidates after unlocking while Close preserves persisted pins", func(t *testing.T) {
+		stateDir := t.TempDir()
+		const byokPiModel = "localmodels-byok/Qwen4-35B-A3B"
+		if err := SaveByokCredentials(stateDir, ByokCredentials{
+			Schema:        byokCredentialsSchema,
+			Protocol:      "openai-chat",
+			BaseURL:       "http://127.0.0.1:18080",
+			Path:          "/v1",
+			Endpoint:      "/chat/completions",
+			ModelID:       "Qwen4-35B-A3B",
+			ContextWindow: 24 * 1024,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var invalidated []string
+		var ms *ModelSource
+		ms = NewModelSource(ModelSourceOptions{
+			StateDirectory: stateDir,
+			JobDirectory:   t.TempDir(),
+			OnPrefixWarmupInvalidated: func(piModel string) {
+				if ms != nil {
+					if !ms.mu.TryLock() {
+						t.Errorf("OnPrefixWarmupInvalidated(%q) invoked while ModelSource.mu was held", piModel)
+					} else {
+						ms.mu.Unlock()
+					}
+				}
+				mu.Lock()
+				invalidated = append(invalidated, piModel)
+				mu.Unlock()
+			},
+		})
+
+		// Switching mode via Apply invalidates the BYOK PiModel after releasing m.mu.
+		if _, err := ms.Apply(context.Background(), ModelSourceApply{
+			Mode:    "subscription",
+			Runtime: "claude",
+		}); err != nil {
+			t.Fatalf("ModelSource.Apply(subscription) error = %v", err)
+		}
+
+		mu.Lock()
+		gotApply := append([]string(nil), invalidated...)
+		invalidated = nil
+		mu.Unlock()
+		if len(gotApply) != 1 || gotApply[0] != byokPiModel {
+			t.Fatalf("ModelSource.Apply invalidated = %q, want [%q]", gotApply, byokPiModel)
+		}
+
+		// Clean Daemon shutdown via Close must NOT evict persisted pins.
+		ms.Close()
+		mu.Lock()
+		gotClose := append([]string(nil), invalidated...)
+		mu.Unlock()
+		if len(gotClose) != 0 {
+			t.Fatalf("ModelSource.Close invalidated = %q, want none", gotClose)
+		}
+	})
 }
