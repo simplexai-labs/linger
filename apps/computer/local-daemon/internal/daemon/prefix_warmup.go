@@ -126,7 +126,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	ramEffort, diskEfforts := resolvePrefixWarmupEfforts(target, effortMeta)
 
 	minimalLimit := bundle.MinimalMaxContextTokens
-	if (strings.TrimSpace(target.PiModel) == "localmodels-byok" || native.IsManagedPiModel(target.PiModel)) && bundle.LocalMinimalMaxContextTokens > 0 {
+	if native.IsManagedLocalPiModel(target.PiModel) && bundle.LocalMinimalMaxContextTokens > 0 {
 		minimalLimit = bundle.LocalMinimalMaxContextTokens
 	}
 	useMinimal := minimalLimit > 0 && target.ContextTokens > 0 &&

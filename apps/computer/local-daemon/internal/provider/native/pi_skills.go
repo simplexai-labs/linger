@@ -35,6 +35,12 @@ const (
 	piSkillIndexMaxTokens       = 375 // Cost of a full ASCII index.
 )
 
+// IsManagedLocalPiModel reports whether model identifies a Linger-managed Pi
+// local or BYOK model, including the legacy bare "localmodels-byok" selector.
+func IsManagedLocalPiModel(model string) bool {
+	return piIsManagedLocalModelName(model, "")
+}
+
 func piIsManagedLocalModelName(model, defaultModel string) bool {
 	resolved := strings.TrimSpace(model)
 	if resolved == "" || resolved == piDefaultModel {

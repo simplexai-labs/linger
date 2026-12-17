@@ -12005,6 +12005,85 @@ else finish();
         session.dispose();
       }
 
+      // --- 5. Active tool change between Fast-Stopped Turn 1 and Turn 2 preserves messages[0] and mid-conversation system tool delta ---
+      {
+        const { session } = await createSession();
+        const capturedContexts = [];
+        let scripted = [];
+        let streamCalls = 0;
+        session.agent.streamFunction = (_m, context) => {
+          streamCalls += 1;
+          capturedContexts.push(structuredClone(context));
+          const msg = scripted.shift();
+          assert.ok(msg, "unexpected extra LLM call");
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "start", partial: { ...msg, content: [] } };
+              yield { type: "done", reason: msg.stopReason, message: msg };
+            },
+            result: async () => msg,
+          };
+        };
+
+        // Turn 1 starts with the full active toolset and Fast-Stops on standalone send.
+        const initialTools = session.getActiveToolNames();
+        assert.ok(initialTools.includes("bash"));
+        assert.ok(initialTools.includes("read"));
+        assert.ok(initialTools.includes("edit"));
+        assert.ok(initialTools.includes("write"));
+        scripted = [
+          makeAssistant(
+            [
+              {
+                type: "toolCall",
+                id: "call_delta_t1",
+                name: "bash",
+                arguments: { command: 'teamhub message send --content "Turn 1 tool delta"' },
+              },
+            ],
+            "toolUse",
+            7000,
+          ),
+        ];
+        await session.prompt("Turn 1 before tool change");
+        assert.equal(streamCalls, 1);
+
+        // Change active tools before Turn 2 so Pi emits a mid-conversation system tool delta.
+        session.setActiveToolsByName(["bash", "read"]);
+        scripted = [
+          makeAssistant([{ type: "text", text: "Turn 2 after tool change" }], "stop", 7100),
+        ];
+        await session.prompt("Turn 2 after tool change");
+        assert.equal(streamCalls, 2);
+
+        const turn1Messages = capturedContexts[0].messages;
+        const turn2Messages = capturedContexts[1].messages;
+        assert.equal(turn1Messages[0].role, "system");
+        // Leading system message at index 0 must remain byte-identical (no KV prefix invalidation).
+        assert.equal(
+          JSON.stringify(turn2Messages[0]),
+          JSON.stringify(turn1Messages[0]),
+        );
+        // Synthetic closing assistant message lands immediately after toolResult and before the mid-conversation system delta and Turn 2 user message.
+        assert.deepEqual(
+          turn2Messages.map((m) => m.role),
+          ["system", "user", "assistant", "toolResult", "assistant", "system", "user"],
+        );
+        assert.equal(
+          turn2Messages[4].content[0].text,
+          "I have processed the tool results.",
+        );
+        assert.equal(turn2Messages[4].timestamp, turn2Messages[3].timestamp);
+        assert.equal(turn2Messages[5].role, "system");
+        assert.deepEqual(
+          (turn2Messages[5].toolsRemoved ?? [])
+            .map((tool) => (typeof tool === "string" ? tool : tool.name))
+            .sort(),
+          ["edit", "write"],
+        );
+        session.dispose();
+      }
+
       console.log("fast-stop e2e regressions passed");
     `,
         ],
@@ -12019,7 +12098,7 @@ else finish();
       );
       expect(result.stdout).toContain("fast-stop e2e regressions passed");
 
-      // --- 5. Byte-identical tools[] declarations between LINGER_PI_STRATA_PIN warmup and LINGER_PI_FAST_STOP=1 ---
+      // --- 6. Byte-identical tools[] declarations between LINGER_PI_STRATA_PIN warmup and LINGER_PI_FAST_STOP=1 ---
       const dumpTools = async (extraEnv: Record<string, string>) => {
         const res = await run(
           process.execPath,
