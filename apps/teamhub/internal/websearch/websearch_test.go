@@ -272,6 +272,29 @@ func TestRunSendsEachProviderItsRequestAndNormalizesResults(t *testing.T) {
 	}
 }
 
+func TestSearchRetryAfterDeadline(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 700000000, time.UTC)
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"Fri, 01 May 2026 12:00:01 GMT", time.Second},
+		{"Fri, 01 May 2026 12:00:09 GMT", 9 * time.Second},
+		{"Fri, 01 May 2026 12:00:00 GMT", 0},
+		{"invalid", 0},
+		{"9223372037", 0},
+		{" 12 ", 12 * time.Second},
+		{"", 3 * time.Second},
+	} {
+		header := make(http.Header)
+		header.Set("Retry-After", tc.header)
+		header.Set("X-RateLimit-Reset", "3, 100")
+		if got := retryAfter(header, now); got != tc.want {
+			t.Errorf("Retry-After %q = %s, want %s", tc.header, got, tc.want)
+		}
+	}
+}
+
 func TestRunClassifiesProviderRefusals(t *testing.T) {
 	type reply struct {
 		status int

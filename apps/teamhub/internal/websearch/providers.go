@@ -129,7 +129,7 @@ func classify(b Backend, command string, a answer) error {
 		if b == Brave && braveErrorCode(a.body) == "QUOTA_LIMITED" {
 			failure.Code = CodeQuotaExhausted
 		}
-		failure.RetryAfter = retryAfter(a.header)
+		failure.RetryAfter = retryAfter(a.header, time.Now())
 	case b == Brave && a.status == http.StatusUnprocessableEntity && braveErrorCode(a.body) == "SUBSCRIPTION_TOKEN_INVALID":
 		failure.Code = CodeKeyRejected
 	case command == CommandOpen && a.status >= 400 && a.status < 500:
@@ -149,14 +149,21 @@ func braveErrorCode(body []byte) string {
 	return envelope.Error.Code
 }
 
-func retryAfter(header http.Header) time.Duration {
-	value := header.Get("Retry-After")
+func retryAfter(header http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if deadline, err := http.ParseTime(value); err == nil {
+		if !deadline.After(now) {
+			return 0
+		}
+		// The API reports whole seconds. A fractional wait must not invite an early retry.
+		return deadline.Sub(now.Truncate(time.Second))
+	}
 	if value == "" {
 		// Brave reports the reset of each window, the per-second one first.
 		value, _, _ = strings.Cut(header.Get("X-RateLimit-Reset"), ",")
 	}
-	seconds, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || seconds < 0 {
+	seconds, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+	if err != nil || seconds > uint64(math.MaxInt64/int64(time.Second)) {
 		return 0
 	}
 	return time.Duration(seconds) * time.Second
