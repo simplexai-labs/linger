@@ -127,6 +127,34 @@ export function formatDocumentToken(
   return buildDocumentTokenMap(options).get(document.documentId) ?? "@document";
 }
 
+/** Keep a draft's token even when the catalog orders equal titles differently. */
+export function draftDocumentToken(
+  document: MessageDocumentOption,
+  options: readonly MessageDocumentOption[],
+  references: readonly TeamHubMessageDocumentReference[],
+) {
+  const selected = references.find(
+    (item) => item.documentId === document.documentId,
+  );
+  if (selected) return selected.token;
+  return availableDocumentToken(document, options, references);
+}
+
+export function availableDocumentToken(
+  document: MessageDocumentOption,
+  options: readonly MessageDocumentOption[],
+  references: readonly TeamHubMessageDocumentReference[],
+) {
+  const token = formatDocumentToken(document, options);
+  const taken = new Set(references.map((item) => item.token));
+  if (!taken.has(token)) return token;
+  const base = formatDocumentToken(document);
+  if (!taken.has(base)) return base;
+  let suffix = 2;
+  while (taken.has(`${base}_${suffix}`)) suffix++;
+  return `${base}_${suffix}`;
+}
+
 export function formatSkillToken(
   skill: MessageSkillOption,
   options: readonly MessageSkillOption[] = [skill],

@@ -1409,6 +1409,228 @@ describe("MessageComposer", () => {
     },
   );
 
+  const pasteScenarios = [
+    "in order",
+    "out of order",
+    "denied",
+    "same title",
+    "removed",
+    "same title again",
+  ];
+  it.each(pasteScenarios)(
+    "keeps pasted Document references independent (%s)",
+    async (scenario) => {
+      const onSend = vi.fn();
+      const onDraftStateChange = vi.fn();
+      const sameTitle = scenario.startsWith("same title");
+      const brief = {
+        documentId: scenario === "same title" ? "doc-z" : "doc-a",
+        name: sameTitle ? "Notes" : "Brief",
+        updatedAt: "",
+      };
+      const notes = { documentId: "doc-b", name: "Notes", updatedAt: "" };
+      const finish = new Map<string, () => void>();
+      render(
+        <MessageComposer
+          documentOptionsReady
+          onDraftStateChange={onDraftStateChange}
+          onSend={onSend}
+          resolveDocumentLink={({ documentId }) =>
+            new Promise((resolve, reject) => {
+              finish.set(documentId, () => {
+                if (documentId === notes.documentId) resolve(notes);
+                else if (scenario === "denied")
+                  reject(new Error("Sharing denied"));
+                else resolve(brief);
+              });
+            })
+          }
+        />,
+      );
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      const url = (id: string) =>
+        `${window.location.origin}/t/tenant-1/documents/${id}`;
+      function pasteLink(documentId: string) {
+        fireEvent.paste(editor, {
+          clipboardData: {
+            getData: (type: string) =>
+              type === "text/plain" ? url(documentId) : "",
+          },
+        });
+      }
+      pasteLink(brief.documentId);
+      pasteLink(notes.documentId);
+      const draft =
+        scenario === "removed"
+          ? editor.value.replace("@Document ", "")
+          : editor.value;
+      fireEvent.change(editor, { target: { value: draft + "Compare these" } });
+      const first = scenario === "in order" ? brief : notes;
+      const last = first === brief ? notes : brief;
+      await act(async () => finish.get(first.documentId)!());
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(send).toBeDisabled();
+      await act(async () => finish.get(last.documentId)!());
+      const token = sameTitle ? "@Notes_2" : "@Brief";
+      const documentReferences = [
+        { documentId: notes.documentId, token: "@Notes" },
+      ];
+      let body = "@Notes Compare these";
+      if (scenario === "denied") {
+        body = `${url(brief.documentId)} ${body}`;
+      } else if (scenario !== "removed") {
+        body = `${token} ${body}`;
+        documentReferences.unshift({ documentId: brief.documentId, token });
+      }
+      if (scenario === "same title again") {
+        editor.setSelectionRange(body.length, body.length);
+        pasteLink(notes.documentId);
+        body += " @Notes ";
+      }
+      expect(editor).toHaveValue(body);
+      expect(onDraftStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body, documentReferences }),
+      );
+      fireEvent.click(send);
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({ body: body.trim(), documentReferences }),
+      );
+    },
+  );
+
+  it.each(["unknown", "shareable", "denied"])(
+    "settles every occurrence of a repeated pending Document link (%s)",
+    async (scenario) => {
+      const onSend = vi.fn();
+      const onDraftStateChange = vi.fn();
+      const document = {
+        documentId: "doc-b",
+        name: "Brief",
+        tenantId: "tenant-1",
+        updatedAt: "",
+      };
+      let finish!: () => void;
+      const pending = new Promise<typeof document>((resolve, reject) => {
+        finish = () => {
+          if (scenario === "denied") reject(new Error("Sharing denied"));
+          else resolve(document);
+        };
+      });
+      const resolveDocumentLink = vi.fn(() => pending);
+      render(
+        <MessageComposer
+          documentOptions={
+            scenario === "unknown"
+              ? []
+              : [{ ...document, requiresRoomBinding: true }]
+          }
+          documentOptionsReady
+          onDraftStateChange={onDraftStateChange}
+          onSend={onSend}
+          resolveDocumentLink={resolveDocumentLink}
+        />,
+      );
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      const url = `${window.location.origin}/t/tenant-1/documents/doc-b`;
+      const paste = () =>
+        fireEvent.paste(editor, {
+          clipboardData: {
+            getData: (type: string) => (type === "text/plain" ? url : ""),
+          },
+        });
+      paste();
+      paste();
+      fireEvent.change(editor, { target: { value: "See " + editor.value } });
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(send).toBeDisabled();
+      const denied = scenario === "denied";
+      await act(async () => finish());
+      const body = denied ? `See ${url} ${url} ` : "See @Brief @Brief ";
+      expect(editor).toHaveValue(body);
+      const documentReferences = denied
+        ? []
+        : [{ documentId: document.documentId, token: "@Brief" }];
+      expect(onDraftStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body, documentReferences }),
+      );
+      if (!denied) {
+        editor.setSelectionRange(body.length, body.length);
+        paste();
+        expect(editor).toHaveValue(body + "@Brief ");
+      }
+      expect(resolveDocumentLink).toHaveBeenCalledOnce();
+      fireEvent.click(send);
+      expect(onSend).toHaveBeenCalledWith({
+        body: denied ? body.trim() : body + "@Brief",
+        ...(denied ? {} : { documentReferences }),
+        files: [],
+        mentions: [],
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "reuses paste-assigned tokens when picking same-title Documents (binding=%s)",
+    async (binding) => {
+      const onSend = vi.fn();
+      const onDraftStateChange = vi.fn();
+      const documents = ["doc-b", "doc-a"].map((documentId) => ({
+        documentId,
+        name: "Notes",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+        requiresRoomBinding: binding,
+      }));
+      const renderComposer = (catalog: typeof documents) => (
+        <MessageComposer
+          documentOptions={catalog}
+          documentOptionsReady
+          onDraftStateChange={onDraftStateChange}
+          onSend={onSend}
+          resolveDocumentLink={async ({ documentId }) =>
+            documents.find((item) => item.documentId === documentId)!
+          }
+        />
+      );
+      const { rerender } = render(renderComposer([]));
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      for (const { documentId } of documents) {
+        await act(async () => {
+          fireEvent.paste(editor, {
+            clipboardData: {
+              getData: (type: string) =>
+                type === "text/plain"
+                  ? `${window.location.origin}/t/tenant-1/documents/${documentId}`
+                  : "",
+            },
+          });
+        });
+      }
+      expect(editor).toHaveValue("@Notes @Notes_2 ");
+      rerender(renderComposer(documents));
+      const value = editor.value + "@Notes";
+      fireEvent.change(editor, {
+        target: { value, selectionStart: value.length },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getAllByRole("option", { name: /Notes/ })[0]!);
+      });
+      const body = "@Notes @Notes_2 @Notes ";
+      const documentReferences = [
+        { documentId: "doc-b", token: "@Notes" },
+        { documentId: "doc-a", token: "@Notes_2" },
+      ];
+      expect(editor).toHaveValue(body);
+      expect(onDraftStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body, documentReferences }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({ body: body.trim(), documentReferences }),
+      );
+    },
+  );
+
   it("keeps a denied Document URL as text without constructing a segment", async () => {
     const onSend = vi.fn();
     const resolveDocumentLink = vi

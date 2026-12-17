@@ -158,6 +158,7 @@ export function useComposerDraft({
     messageError,
     pendingCaretRef,
     resolveReferences,
+    resolvedDocumentOptions,
     resolvingDocumentLinks,
     resolvingDocumentLinksRef,
     selectedDocumentsRef,

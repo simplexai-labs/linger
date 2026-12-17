@@ -3,7 +3,7 @@ import { translate } from "@/i18n/language";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
-  formatDocumentToken,
+  draftDocumentToken,
   formatSkillToken,
   type MessageDocumentOption,
   type MessageSkillOption,
@@ -95,7 +95,11 @@ export function useComposerReferenceInsertion({
       })
         .then((resolved) => {
           if (bodyRef.current !== initialBody) return;
-          const token = formatDocumentToken(resolved, documentOptions);
+          const token = draftDocumentToken(
+            resolved,
+            documentOptions,
+            selectedDocumentsRef.current,
+          );
           const next = replaceComposerToken(initialBody, selection, token);
           pendingCaretRef.current = next.cursor;
           setResolvedDocumentOptions((current) => [
@@ -129,7 +133,11 @@ export function useComposerReferenceInsertion({
         });
       return;
     }
-    const token = formatDocumentToken(document, documentOptions);
+    const token = draftDocumentToken(
+      document,
+      documentOptions,
+      selectedDocumentsRef.current,
+    );
     const next = replaceComposerToken(body, mentionQuery, token);
     pendingCaretRef.current = next.cursor;
     // Pin the selection: the catalog may drop it once the search query closes.

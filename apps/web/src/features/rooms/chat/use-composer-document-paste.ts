@@ -1,11 +1,13 @@
-import type { ClipboardEvent } from "react";
+import { type ClipboardEvent, useLayoutEffect, useRef } from "react";
 
 import { readDocumentClipboardLink } from "@/features/rooms/files/document-clipboard-link";
+import { findTeamHubMessageTokenMatches } from "@/features/teamhub/teamhub-message-content";
 import { translate } from "@/i18n/language";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
-  formatDocumentToken,
+  availableDocumentToken,
+  draftDocumentToken,
   type MessageDocumentOption,
   parseInternalDocumentLink,
 } from "./message-composer-references";
@@ -33,7 +35,17 @@ export function useComposerDocumentPaste({
   attachments: { addFiles },
   disabled,
   documentOptionsReady,
-  draft: {
+  draft,
+  picker: { closePicker },
+  resolveDocumentLink,
+}: ComposerDocumentPasteInput) {
+  // Link lookups can finish in any order. Each completion must validate the
+  // draft against the catalog that includes the other pastes and picks.
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => {
+    latestDraft.current = draft;
+  });
+  const {
     body,
     bodyRef,
     documentContexts,
@@ -46,10 +58,15 @@ export function useComposerDocumentPaste({
     setResolvingDocumentLinks,
     submitting,
     updateBody,
-  },
-  picker: { closePicker },
-  resolveDocumentLink,
-}: ComposerDocumentPasteInput) {
+  } = draft;
+
+  // Repeated pastes share one lookup, but each placeholder owns its URL.
+  interface Paste {
+    url: string;
+    start: number;
+  }
+  const pending = useRef(new Map<string, Map<string, Paste>>());
+
   function pasteUnresolvedDocumentLink(
     event: ClipboardEvent<HTMLTextAreaElement>,
     link: NonNullable<ReturnType<typeof parseInternalDocumentLink>>,
@@ -75,9 +92,10 @@ export function useComposerDocumentPaste({
     const provisionalOptions = [...documentOptions, provisional];
     const before = bodyBeforePaste.slice(0, start);
     const after = bodyBeforePaste.slice(end);
-    const provisionalToken = formatDocumentToken(
+    const provisionalToken = availableDocumentToken(
       provisional,
       provisionalOptions,
+      selectedDocumentsRef.current,
     );
     const prefix = before && !/\s$/.test(before) ? " " : "";
     const suffix = !after || !/^\s/.test(after) ? " " : "";
@@ -92,15 +110,62 @@ export function useComposerDocumentPaste({
       provisional,
     ]);
     selectedDocumentsRef.current = [
-      ...selectedDocumentsRef.current.filter(
-        (item) => item.documentId !== provisional.documentId,
-      ),
+      ...selectedDocumentsRef.current,
       { documentId: provisional.documentId, token: provisionalToken },
     ];
     updateBody(provisionalBody, documentContexts, provisionalOptions);
     closePicker();
+    const occurrence = { url: pasted, start: tokenStart };
+    const existing = pending.current.get(link.documentId);
+    if (existing) {
+      existing.set(provisionalToken, occurrence);
+      return;
+    }
+    const pastes = new Map([[provisionalToken, occurrence]]);
+    pending.current.set(link.documentId, pastes);
     resolvingDocumentLinksRef.current += 1;
     setResolvingDocumentLinks(resolvingDocumentLinksRef.current);
+
+    function settle(resolved?: MessageDocumentOption) {
+      const current = latestDraft.current;
+      const options = resolved
+        ? [...current.documentOptions, resolved]
+        : current.documentOptions;
+      const active = new Map<string, Paste>();
+      const remaining = selectedDocumentsRef.current.filter((item) => {
+        const paste = pastes.get(item.token);
+        if (item.documentId !== link.documentId || !paste) return true;
+        active.set(item.token, paste);
+        return false;
+      });
+      if (!active.size) return false;
+      const token = resolved
+        ? draftDocumentToken(resolved, options, remaining)
+        : undefined;
+      const text = bodyRef.current;
+      let next = "";
+      let cursor = 0;
+      const matches = findTeamHubMessageTokenMatches(text, active.keys());
+      const counts = new Map<string, number>();
+      for (const { token } of matches)
+        counts.set(token, (counts.get(token) ?? 0) + 1);
+      for (const match of matches) {
+        const paste = active.get(match.token)!;
+        // A literal copy elsewhere in the text is not a second paste.
+        if (counts.get(match.token) !== 1 && match.index !== paste.start)
+          continue;
+        next += text.slice(cursor, match.index) + (token ?? paste.url);
+        cursor = match.index + match.token.length;
+      }
+      if (token) remaining.push({ documentId: link.documentId, token });
+      selectedDocumentsRef.current = remaining;
+      current.updateBody(
+        next + text.slice(cursor),
+        current.documentContexts,
+        options,
+      );
+      return true;
+    }
     void resolve(link)
       .then((resolved) => {
         if (
@@ -110,44 +175,21 @@ export function useComposerDocumentPaste({
         ) {
           throw new Error(translate(composerMessages.documentCannotBeShared));
         }
-        const options = [...documentOptions, resolved];
-        const token = formatDocumentToken(resolved, options);
-        const nextBody = replacePendingDocumentToken(
-          bodyRef.current,
-          tokenStart,
-          provisionalToken,
-          token,
-        );
         setResolvedDocumentOptions((current) => [
           ...current.filter(
             (option) => option.documentId !== resolved.documentId,
           ),
           resolved,
         ]);
-        selectedDocumentsRef.current = [
-          ...selectedDocumentsRef.current.filter(
-            (item) => item.documentId !== resolved.documentId,
-          ),
-          { documentId: resolved.documentId, token },
-        ];
-        updateBody(nextBody, documentContexts, options);
+        settle(resolved);
       })
       .catch((error) => {
-        const restoredBody = replacePendingDocumentToken(
-          bodyRef.current,
-          tokenStart,
-          provisionalToken,
-          pasted,
-        );
         setResolvedDocumentOptions((current) =>
           current.filter(
             (option) => option.documentId !== provisional.documentId,
           ),
         );
-        selectedDocumentsRef.current = selectedDocumentsRef.current.filter(
-          (item) => item.documentId !== provisional.documentId,
-        );
-        updateBody(restoredBody, documentContexts, documentOptions);
+        if (!settle()) return;
         setMessageError(
           error instanceof Error
             ? error.message
@@ -155,6 +197,7 @@ export function useComposerDocumentPaste({
         );
       })
       .finally(() => {
+        pending.current.delete(link.documentId);
         resolvingDocumentLinksRef.current = Math.max(
           0,
           resolvingDocumentLinksRef.current - 1,
@@ -175,11 +218,24 @@ export function useComposerDocumentPaste({
     const link = parseInternalDocumentLink(pasted, window.location.origin);
     if (!link) return;
     const document = documentOptions.find(
-      (option) =>
-        option.documentId === link.documentId &&
-        (!option.tenantId || option.tenantId === link.tenantId),
+      (option) => option.documentId === link.documentId,
     );
-    if (!document || document.requiresRoomBinding) {
+    if (document?.tenantId && document.tenantId !== link.tenantId) return;
+    const alreadyResolved =
+      document?.requiresRoomBinding &&
+      selectedDocumentsRef.current.some(
+        (item) => item.documentId === link.documentId,
+      ) &&
+      draft.resolvedDocumentOptions.some(
+        (option) =>
+          option.documentId === link.documentId &&
+          option.tenantId === link.tenantId,
+      );
+    if (
+      !document ||
+      pending.current.has(link.documentId) ||
+      (document.requiresRoomBinding && !alreadyResolved)
+    ) {
       if (!resolveDocumentLink) return;
       pasteUnresolvedDocumentLink(event, link, pasted, resolveDocumentLink);
       return;
@@ -188,7 +244,11 @@ export function useComposerDocumentPaste({
     event.preventDefault();
     const start = event.currentTarget.selectionStart ?? body.length;
     const end = event.currentTarget.selectionEnd ?? start;
-    const token = formatDocumentToken(document, documentOptions);
+    const token = draftDocumentToken(
+      document,
+      documentOptions,
+      selectedDocumentsRef.current,
+    );
     const before = body.slice(0, start);
     const after = body.slice(end);
     const prefix = before && !/\s$/.test(before) ? " " : "";
@@ -208,21 +268,4 @@ export function useComposerDocumentPaste({
   }
 
   return { handlePaste };
-}
-
-function replacePendingDocumentToken(
-  body: string,
-  expectedStart: number,
-  pendingToken: string,
-  replacement: string,
-) {
-  if (
-    body.slice(expectedStart, expectedStart + pendingToken.length) ===
-    pendingToken
-  ) {
-    return `${body.slice(0, expectedStart)}${replacement}${body.slice(expectedStart + pendingToken.length)}`;
-  }
-  const match = body.indexOf(pendingToken);
-  if (match < 0 || match !== body.lastIndexOf(pendingToken)) return body;
-  return `${body.slice(0, match)}${replacement}${body.slice(match + pendingToken.length)}`;
 }

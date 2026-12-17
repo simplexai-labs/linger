@@ -719,6 +719,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.
+- A pasted Document link keeps its own token while sharing is checked.
+  Resolving or denying one link preserves the other Documents in the draft
+  and in the outgoing Message, even when checks finish out of order.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
 - The Room and Thread composers keep the last 50 sent messages of up to
