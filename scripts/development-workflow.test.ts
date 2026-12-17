@@ -335,7 +335,7 @@ describe("active product development commands", () => {
       postgres: "3.4.9",
       "proper-lockfile": "^4.1.2",
       "word-extractor": "1.0.4",
-      undici: "8.10.0",
+      undici: "8.12.3",
       xlsx: "npm:@e965/xlsx@0.20.3",
       ws: "8.22.0",
       yaml: "2.9.0",
