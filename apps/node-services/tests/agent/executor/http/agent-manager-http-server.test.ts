@@ -221,6 +221,30 @@ afterEach(async () => {
 });
 
 describe("AgentManager HTTP adapter", () => {
+  it.each(["%0A", "%0D", "%E2%80%A8", "%E2%80%A9"])(
+    "keeps bearer and admission guards on unknown paths containing %s",
+    async (encodedLineTerminator) => {
+      const { server, address } = await startServer(new RecordingApi());
+      const url = `${address.url}/v1/${encodedLineTerminator}`;
+
+      const unauthenticated = await fetch(url);
+      expect(unauthenticated.status).toBe(401);
+      expect(await unauthenticated.json()).toMatchObject({
+        error: { code: "UNAUTHENTICATED" },
+      });
+
+      const authenticated = await authorizedFetch(url);
+      expect(authenticated.status).toBe(404);
+
+      await server.drain();
+      const draining = await authorizedFetch(url);
+      expect(draining.status).toBe(503);
+      expect(await draining.json()).toMatchObject({
+        error: { code: "SERVICE_NOT_READY" },
+      });
+    },
+  );
+
   it("answers a model call as an object or as text", async () => {
     const modelCall: ModelCall = stubModelCall({
       call: vi.fn<ModelCall["call"]>(async () => ({

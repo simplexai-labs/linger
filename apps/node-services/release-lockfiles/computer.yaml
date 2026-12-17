@@ -4,6 +4,7 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 overrides:
+  hono@<4.13.16: ^4.13.26
   xlsx: npm:@e965/xlsx@0.20.3
 patchedDependencies:
   "@hocuspocus/server@4.3.0": c6b938c4b952964ade14a2e8099774cb3f489c06a7522ed2264f158b14387b70
@@ -121,8 +122,8 @@ importers:
         specifier: 3.0.1
         version: 3.0.1(ajv@8.17.1)
       hono:
-        specifier: ^4.12.31
-        version: 4.12.32
+        specifier: ^4.13.26
+        version: 4.13.26
     devDependencies:
       typescript:
         specifier: 6.0.3
@@ -654,7 +655,7 @@ packages:
     engines:
       node: ">=18.14.1"
     peerDependencies:
-      hono: ^4
+      hono: ^4.13.26
   "@isaacs/nonrecursive-glob-match@1.1.0":
     resolution:
       integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==
@@ -1453,9 +1454,9 @@ packages:
   highlight.js@10.7.3:
     resolution:
       integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==
-  hono@4.12.32:
+  hono@4.13.26:
     resolution:
-      integrity: sha512-XcuyW9qE2kJn07PkecMOBd5Vq/hMy7mmGw+idz1yblbg9N17ijJODrvPkn7/dwL3Kulj8LcRJ69DLOWf91dRUg==
+      integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==
     engines:
       node: ">=16.9.0"
   hosted-git-info@9.0.3:
@@ -2885,14 +2886,14 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
-  "@hono/node-server@1.19.15(hono@4.12.32)":
+  "@hono/node-server@1.19.15(hono@4.13.26)":
     dependencies:
-      hono: 4.12.32
+      hono: 4.13.26
   "@isaacs/nonrecursive-glob-match@1.1.0": {}
   "@jridgewell/sourcemap-codec@1.5.5": {}
   "@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1)":
     dependencies:
-      "@hono/node-server": 1.19.15(hono@4.12.32)
+      "@hono/node-server": 1.19.15(hono@4.13.26)
       ajv: 8.17.1
       ajv-formats: 3.0.1(ajv@8.17.1)
       content-type: 1.0.5
@@ -2902,7 +2903,7 @@ snapshots:
       eventsource-parser: 3.1.0
       express: 5.2.1
       express-rate-limit: 8.6.0(express@5.2.1)
-      hono: 4.12.32
+      hono: 4.13.26
       jose: 6.2.12
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
@@ -3441,7 +3442,7 @@ snapshots:
       property-information: 7.2.0
       space-separated-tokens: 2.0.2
   highlight.js@10.7.3: {}
-  hono@4.12.32: {}
+  hono@4.13.26: {}
   hosted-git-info@9.0.3:
     dependencies:
       lru-cache: 11.5.1
