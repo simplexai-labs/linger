@@ -169,7 +169,7 @@ func (a *App) writeDefaultSearchFailure(c *gin.Context, auth agentauth.Authoriza
 				c,
 				http.StatusServiceUnavailable,
 				api.AgentApiErrorCodeLocalSearchDisabled,
-				"No web search API key succeeded and local search fallback is disabled in Web search settings.",
+				"No web search API key succeeded and local search fallback is currently disabled.",
 				details,
 			)
 			return
