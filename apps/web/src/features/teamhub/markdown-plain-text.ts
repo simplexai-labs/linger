@@ -1,4 +1,4 @@
-const fenceMarker = /^\s{0,3}(`{3,}|~{3,})/;
+const fenceMarker = /^ {0,3}(`{3,}|~{3,})/;
 const tableDelimiter = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const thematicBreak = /^\s{0,3}([-*_=])(?:\s*\1){2,}\s*$/;
 // Web-search citation markers an Agent leaves in its text; the timeline shows
@@ -77,20 +77,29 @@ function extractPlainText(
   const cleaned = (
     options.preprocess ? options.preprocess(markdown) : markdown
   ).replace(citationMarker, "");
-  const source = cleaned.split(/\r?\n/);
+  const source = cleaned.split(/\r\n?|\n/);
   const lines: string[] = [];
   let fence = "";
   let table = false;
   for (let index = 0; index < source.length; index++) {
     const line = source[index]!;
-    const marker = fenceMarker.exec(line)?.[1];
+    const match = fenceMarker.exec(line);
+    const marker = match?.[1];
     if (fence) {
-      if (marker?.startsWith(fence[0]!) && marker.length >= fence.length)
+      if (
+        marker?.startsWith(fence[0]!) &&
+        marker.length >= fence.length &&
+        /^[ \t]*$/.test(line.slice(match![0].length))
+      )
         fence = "";
       else if (options.keepCodeFences) lines.push(line);
       continue;
     }
-    if (marker) {
+    if (
+      marker &&
+      !(marker.startsWith("`") && line.slice(match[0].length).includes("`"))
+    ) {
+      table = false;
       fence = marker;
       continue;
     }

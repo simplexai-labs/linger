@@ -83,6 +83,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   steps use ink. Published message bodies appear directly on the timeline as
   15px ink Markdown. Native text deliveries use the same presentation when
   the command succeeds and supplies a literal body.
+  Message previews preserve fenced source lines. Read Aloud skips them
+  until a matching standalone closing fence or the end of the message.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Reply and card links open the Message in its Room
   chat, including when the Run published it to a different Room or Thread.
