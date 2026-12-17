@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -141,7 +142,7 @@ func docxText(body []byte) (string, error) {
 	for {
 		token, err := decoder.Token()
 		// Only a clean end of input makes the collected text a complete extraction.
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return strings.TrimSpace(strings.Join(parts, " ")), nil
 		}
 		if err != nil {

@@ -3,6 +3,7 @@ package personalprofile
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -45,7 +46,7 @@ func TestProfileDOCXRequiresCompleteXML(t *testing.T) {
 		"First</w:t><w:t>Last &unknown;",
 	} {
 		got, err := SniffAndExtract("bio.docx", docxMediaType, minimalDOCX(t, text))
-		if err != ErrInvalid || got != "" {
+		if !errors.Is(err, ErrInvalid) || got != "" {
 			t.Errorf("malformed DOCX returned %q, %v", got, err)
 		}
 	}
