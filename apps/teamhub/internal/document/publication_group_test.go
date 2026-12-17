@@ -7,6 +7,24 @@ import (
 	"unicode/utf8"
 )
 
+func TestHTMLFolderExcerpt(t *testing.T) {
+	raw := `<head><title>Metadata</title><style>p { color: red }</style></head>
+	<body><script>setup()</script><template>Draft</template><div hidden>Secret</div>
+	<h1 data-range="a > b">R&amp;D</h1><p>Re<strong>view</strong><br>3 &lt; 4 &amp;lt;</p></body>`
+	const want = "R&D Review 3 < 4 &lt;"
+	for _, tc := range []struct{ media, filename string }{
+		{"text/html; charset=utf-8", "report"},
+		{"application/octet-stream", "report.HTML"},
+	} {
+		if got := ExtractTextExcerpt(tc.media, tc.filename, []byte(raw)); got != want {
+			t.Errorf("excerpt = %q, want %q", got, want)
+		}
+	}
+	if got := ExtractTextExcerpt("text/html", "file.html", []byte("<p>Lead</p><script>incomplete")); got != "Lead" {
+		t.Errorf("truncated HTML excerpt = %q", got)
+	}
+}
+
 func TestExtractTextExcerpt(t *testing.T) {
 	t.Run("strips frontmatter, redundant heading, markdown formatting, and code fences", func(t *testing.T) {
 		raw := "\uFEFF---\ntitle: Test\ntags: [qa]\n---\n\n# 01-desktop-install\n\n```bash\necho skip\n```\n\nCovers **macOS**, _Windows_, and [Linux](https://example.test) install checklists.\n- Upgrade retention check\n"
