@@ -39,6 +39,22 @@ func TestSniffFileExtractsTextMarkdownAndDocx(t *testing.T) {
 	}
 }
 
+func TestProfileDOCXRequiresCompleteXML(t *testing.T) {
+	for _, text := range []string{
+		"First</w:t></w:r></w:unexpected><w:r><w:t>Last",
+		"First</w:t><w:t>Last &unknown;",
+	} {
+		got, err := SniffAndExtract("bio.docx", docxMediaType, minimalDOCX(t, text))
+		if err != ErrInvalid || got != "" {
+			t.Errorf("malformed DOCX returned %q, %v", got, err)
+		}
+	}
+	got, err := SniffAndExtract("bio.docx", docxMediaType, minimalDOCX(t, "A &amp; B"))
+	if err != nil || got != "A & B" {
+		t.Fatalf("valid DOCX returned %q, %v", got, err)
+	}
+}
+
 func zipBytes(t *testing.T, name, body string) []byte {
 	t.Helper()
 	var buffer bytes.Buffer

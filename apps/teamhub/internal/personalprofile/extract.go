@@ -132,27 +132,33 @@ func extractDOCX(body []byte) (string, error) {
 	if err != nil || int64(len(limited)) > MaxFileBytes {
 		return "", ErrInvalid
 	}
-	return strings.TrimSpace(docxText(limited)), nil
+	return docxText(limited)
 }
 
-func docxText(body []byte) string {
+func docxText(body []byte) (string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(body))
 	var parts []string
 	for {
 		token, err := decoder.Token()
+		// Only a clean end of input makes the collected text a complete extraction.
+		if err == io.EOF {
+			return strings.TrimSpace(strings.Join(parts, " ")), nil
+		}
 		if err != nil {
-			break
+			return "", err
 		}
 		start, ok := token.(xml.StartElement)
 		if !ok || start.Name.Local != "t" {
 			continue
 		}
 		var text string
-		if err = decoder.DecodeElement(&text, &start); err == nil && strings.TrimSpace(text) != "" {
+		if err := decoder.DecodeElement(&text, &start); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(text) != "" {
 			parts = append(parts, text)
 		}
 	}
-	return strings.Join(parts, " ")
 }
 
 func truncateExtracted(value string) string {
