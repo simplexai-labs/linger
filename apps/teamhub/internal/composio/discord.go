@@ -324,6 +324,10 @@ func (c *Client) ListDiscordMessages(ctx context.Context, connectedAccountID, ch
 			authorName = item.Author.Username
 		}
 		message := DiscordMessage{ID: item.ID, ChannelID: item.ChannelID, Content: item.Content, AuthorID: item.Author.ID, AuthorName: authorName, AuthorBot: item.Author.Bot, Timestamp: timestamp.UTC(), Type: item.Type}
+		// Keep webhook text inside the existing content budget without duplicating link previews.
+		if strings.TrimSpace(message.Content) == "" {
+			message.Content = discordEmbedText(item.Embeds)
+		}
 		if item.EditedTimestamp != "" {
 			edited, parseErr := time.Parse(time.RFC3339Nano, item.EditedTimestamp)
 			if parseErr != nil {
@@ -342,13 +346,43 @@ func (c *Client) ListDiscordMessages(ctx context.Context, connectedAccountID, ch
 	return page, nil
 }
 
+type discordEmbed struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Fields      []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"fields"`
+}
+
+func discordEmbedText(embeds []discordEmbed) string {
+	var lines []string
+	for _, embed := range embeds {
+		for _, text := range []string{embed.Title, embed.Description} {
+			if text = strings.TrimSpace(text); text != "" {
+				lines = append(lines, text)
+			}
+		}
+		for _, field := range embed.Fields {
+			name, value := strings.TrimSpace(field.Name), strings.TrimSpace(field.Value)
+			if name != "" && value != "" {
+				lines = append(lines, name+": "+value)
+			} else if name != "" || value != "" {
+				lines = append(lines, name+value)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 type discordMessageWire struct {
-	ID              string `json:"id"`
-	ChannelID       string `json:"channel_id"`
-	Content         string `json:"content"`
-	Timestamp       string `json:"timestamp"`
-	EditedTimestamp string `json:"edited_timestamp"`
-	Type            int    `json:"type"`
+	Embeds          []discordEmbed `json:"embeds"`
+	ID              string         `json:"id"`
+	ChannelID       string         `json:"channel_id"`
+	Content         string         `json:"content"`
+	Timestamp       string         `json:"timestamp"`
+	EditedTimestamp string         `json:"edited_timestamp"`
+	Type            int            `json:"type"`
 	Author          struct {
 		ID         string `json:"id"`
 		Username   string `json:"username"`

@@ -227,6 +227,33 @@ func newDiscordIdentityTestClient(t *testing.T, handler http.HandlerFunc) *Clien
 	return client
 }
 
+func TestDiscordEmbedOnlyMessages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"successful":true,"data":{"messages":[
+			{"id":"1","channel_id":"c","author":{"id":"a","bot":true},"timestamp":"2026-05-01T00:00:00Z","embeds":[{"title":"Build","description":"Complete","fields":[{"name":"Branch","value":"main"}]},{"title":"Published"}]},
+			{"id":"2","channel_id":"c","author":{"id":"a"},"timestamp":"2026-05-01T01:00:00Z","content":"Original","embeds":[{"title":"Preview"}]},
+			{"id":"3","channel_id":"c","author":{"id":"a"},"timestamp":"2026-05-01T02:00:00Z","embeds":[{"image":{"url":"https://example.org/image"}}]}
+		]}}`))
+	}))
+	defer server.Close()
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := client.ListDiscordMessages(t.Context(), "account", "c", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := RenderDiscordDocumentsWithLimits(DiscordIdentity{GuildID: "g"}, map[string]DiscordChannel{"c": {ID: "c", Name: "builds"}}, page.Messages, DefaultAppImportLimits())
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("docs=%d err=%v", len(docs), err)
+	}
+	text := string(docs[0].Markdown)
+	if !strings.Contains(text, "Build\nComplete\nBranch: main\nPublished") || !strings.Contains(text, "Original") || strings.Contains(text, "Preview") || strings.Contains(text, "## Message 3") {
+		t.Fatalf("unexpected Discord document: %s", text)
+	}
+}
+
 func TestDiscordIdentityReadsConnectedGuildTool(t *testing.T) {
 	for name, data := range map[string]any{
 		"object": map[string]any{"id": "1537440822578913330", "name": "Workspace Guild", "owner_id": "1"},
