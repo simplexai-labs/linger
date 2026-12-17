@@ -6,8 +6,55 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func TestNotionSnapshotCursorProgress(t *testing.T) {
+	for _, kind := range []string{"notion_database", "notion_page"} {
+		for _, tc := range []struct {
+			name    string
+			cursors []string
+			wantErr bool
+		}{
+			{"blank", []string{" "}, true},
+			{"repeated", []string{"a", "a"}, true},
+			{"cycle", []string{"a", "b", "a"}, true},
+			{"empty intermediate pages", []string{"a", "b"}, false},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				var attempts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls := int(attempts.Add(1)) - 1
+					data := map[string]any{"results": []any{}, "has_more": calls < len(tc.cursors)}
+					if calls < len(tc.cursors) {
+						data["next_cursor"] = tc.cursors[calls]
+					}
+					raw, _ := json.Marshal(data)
+					_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: raw})
+				}))
+				t.Cleanup(server.Close)
+				client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fetch := client.GetNotionDatabase
+				if kind == "notion_page" {
+					fetch = client.GetNotionPage
+				}
+				_, err = fetch(t.Context(), "account", NotionResource{ID: "resource", Kind: kind})
+				calls := int(attempts.Load())
+				wantCalls := len(tc.cursors)
+				if !tc.wantErr {
+					wantCalls++
+				}
+				if (err != nil) != tc.wantErr || calls != wantCalls {
+					t.Fatalf("calls=%d err=%v, want %d calls and error=%t", calls, err, wantCalls, tc.wantErr)
+				}
+			})
+		}
+	}
+}
 
 func TestNotionListsSharedResourcesAndRendersPageWithoutChildPages(t *testing.T) {
 	var requests []proxyRequest
