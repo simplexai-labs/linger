@@ -36,7 +36,11 @@ vi.mock("../../src/memory/teamhub-wiki.js", async (original) => ({
   ...(await original<typeof import("../../src/memory/teamhub-wiki.js")>()),
   readPublishedWiki: readWiki,
 }));
-import { dailySourceCatalog, runDailyCli } from "../../src/memory/daily-cli.js";
+import {
+  dailySourceCatalog,
+  runDailyCli,
+  type DailyCollection,
+} from "../../src/memory/daily-cli.js";
 import {
   memoryLogger,
   setMemoryLogger,
@@ -46,7 +50,7 @@ import { ModelCallError } from "../../src/runtime-model-call.js";
 let root: string;
 const date = "2026-10-17";
 // stagePocketNote writes this frontmatter for every Pocket Note.
-const pocketNoteFile = `---\ntype: Session Evidence\ntitle: "${date} Pocket Note"\nsource_kind: pocket_note\n---\n\nPRIVATE NOTE FROM ALICE\n`;
+const pocketNoteFile = `---\ntype: Session Evidence\ntitle: "${date} Pocket Note"\nsource_kind: pocket_note\n---\n\n## Authoritative Raw Evidence\n\nPRIVATE NOTE FROM ALICE\n`;
 const roomFile = `---\ntype: Session Evidence\ntitle: "Launch room"\ndate: ${date}\nsource_kind: room\nsources:\n  - resource: teamhub://rooms/room_a/messages\n---\n\n# Launch room\n\n## Authoritative Raw Evidence\n\n## 2026-10-17T02:00:00.000Z · Alice\n\nMessage metadata: {"message_id":"m1"}\nWe ship the beta on Friday.\n`;
 const recordingFile = `---\ntype: Session Evidence\ntitle: "Recording capture_b"\ndate: ${date}\nsource_kind: meeting\nsources:\n  - resource: teamhub://documents/doc_b/versions/version_b\n---\n\n# Recording capture_b\n\n## Authoritative Raw Evidence\n\nSpeaker 1: The pilot report is due Monday.\n`;
 beforeEach(async () => {
@@ -129,6 +133,19 @@ it("adds the day's Pocket Note to the Daily input as its own source", async () =
   });
   const prompt = await readPrompt();
   expect(prompt).toContain("PRIVATE NOTE FROM ALICE");
+  expect(prompt).not.toContain("quoteRanges");
+  const { sessionFiles } = JSON.parse(
+    await fs.readFile(
+      path.join(root, "updates/daily", date, "agent_alice/collection.json"),
+      "utf8",
+    ),
+  ) as DailyCollection;
+  // Neither the unsigned Room message nor the recording identifies the speaker.
+  expect(
+    sessionFiles.map(({ content, quoteRanges }) =>
+      quoteRanges?.map(([start, end]) => content.slice(start, end).trim()),
+    ),
+  ).toEqual([[], [], ["PRIVATE NOTE FROM ALICE"]]);
   expect(prompt).toContain('"source_ref": "pocket-note"');
   expect(prompt).toContain("We ship the beta on Friday.");
   const schema = await fs.readFile(

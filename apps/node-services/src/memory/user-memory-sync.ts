@@ -13,7 +13,7 @@ import { normalizeValidMemoryMarkdown } from "./okf-validation.js";
 import { memoryFilePath } from "./paths.js";
 import { loadAnotherMeSubjects } from "./collector.js";
 import { writeMemoryLog } from "./run-telemetry.js";
-import { sessionParts } from "./session-parts.js";
+import { sessionParts, type SessionText } from "./session-parts.js";
 import type { AnotherMeSubject } from "./types.js";
 import {
   emptyUserMemory,
@@ -228,7 +228,7 @@ export async function syncDailyMemory(
   memoryRoot: string,
   subject: AnotherMeSubject,
   date: string,
-  sessions: readonly { path: string; content: string }[],
+  sessions: readonly SessionText[],
   store: UserMemoryStore = postgresUserMemoryStore(memoryDatabase()),
 ): Promise<void> {
   const dailyPath = memoryFilePath(
@@ -243,7 +243,7 @@ export async function syncDailyMemory(
 
 /** The Sessions in parts, with the Daily report in the first part. */
 export function dailyEvidenceParts(
-  sessions: readonly { path: string; content: string }[],
+  sessions: readonly SessionText[],
   daily: string,
   date: string,
 ): UserMemoryEvidence[][] {
@@ -252,6 +252,7 @@ export function dailyEvidenceParts(
       ref: `S${i + 1}`,
       kind: "session",
       content: session.content,
+      quoteRanges: session.quoteRanges,
       source: session.path,
     })),
   );

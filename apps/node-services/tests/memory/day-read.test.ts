@@ -5,7 +5,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runDayRead } from "../../src/memory/day-read.js";
-import type { DailyCollection } from "../../src/memory/daily-cli.js";
+import {
+  collectAndPersistDaily,
+  type DailyCollection,
+} from "../../src/memory/daily-cli.js";
 import { setMemoryModelCall } from "../../src/memory/llm.js";
 import {
   emptyUserMemory,
@@ -105,6 +108,8 @@ function answerWith(
 }
 
 function dayCollection(memoryRoot: string): DailyCollection {
+  const heading = "## 2026-09-02T10:00:00.000Z · Alice\n\n";
+  const content = heading + "I'm moving to Berlin next month.";
   return {
     schemaVersion: 4,
     date,
@@ -115,8 +120,8 @@ function dayCollection(memoryRoot: string): DailyCollection {
     sessionFiles: [
       {
         path: "teamhub://rooms/room-alpha/messages",
-        content:
-          "## 2026-09-02T10:00:00.000Z · Alice\n\nI'm moving to Berlin next month.",
+        content,
+        quoteRanges: [[heading.length, content.length]],
       },
     ],
     previousDailyFiles: [],
@@ -127,6 +132,103 @@ function dayCollection(memoryRoot: string): DailyCollection {
 }
 
 describe("runDayRead", () => {
+  it("checks a Room quote against the Human's own messages before saving memory.md", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const options = {
+      date,
+      memoryRoot,
+      memorySubjectKey: subjectKey,
+      subject,
+      concurrency: 1,
+    };
+    const dir = path.join(
+      memoryRoot,
+      subjectKey,
+      "memory-state/evidence",
+      date,
+      "sessions",
+    );
+    await fs.mkdir(dir, { recursive: true });
+    // All three speakers have the same display name.
+    await fs.writeFile(
+      path.join(dir, "room-alpha.md"),
+      `---
+type: Session Evidence
+source_kind: room
+sources:
+  - resource: teamhub://rooms/room-alpha/messages
+---
+## Authoritative Raw Evidence
+
+## ${date}T10:00:00.000Z · Alice
+
+Message metadata: {"message_id":"m1","author_actor_id":"actor_alice","author_kind":"human"}
+
+I'm moving to Berlin next month.
+
+### Attachment: profile.txt
+
+I work in Paris.
+
+## ${date}T10:01:00.000Z · Alice
+
+Message metadata: {"message_id":"m2","author_actor_id":"actor_bob","author_kind":"human"}
+
+I play the cello.
+
+## ${date}T10:02:00.000Z · Alice
+
+Message metadata: {"message_id":"m3","author_actor_id":"agent_alice","author_kind":"agent"}
+
+Message metadata: {"message_id":"m4","author_actor_id":"actor_alice","author_kind":"human"}
+I teach chemistry.
+`,
+    );
+    const collection = await collectAndPersistDaily(options, false);
+    const { store, saved } = memoryStore();
+    const requests: ModelChainCallRequest[] = [];
+    const edits = [
+      "I work in Paris",
+      "I play the cello",
+      "I teach chemistry",
+      "moving…Berlin next month",
+    ].map((quote) => ({ ...memoryEdit(quote).edits[0], text: quote }));
+    answerWith(
+      [
+        {
+          actions: [
+            {
+              tool: "propose",
+              object: "memory.md",
+              target: "memory.md",
+              payload: { edits, change_note: "Update" },
+            },
+            {
+              tool: "propose",
+              object: "daily",
+              target: "daily",
+              payload: daily,
+            },
+            { tool: "finish", summary: "done" },
+          ],
+        },
+      ],
+      requests,
+    );
+    const result = await runDayRead(options, collection, store);
+    expect(requests[0]!.input).toContain("I teach chemistry.");
+    expect(requests[0]!.input).not.toContain("Message metadata:");
+    expect(requests[0]!.input).not.toContain("actor_bob");
+    expect(result.memory).toEqual({ changed: true, edits: 1, dropped: 3 });
+    expect(saved[0]!.sections.profile.map((item) => item.text)).toEqual([
+      "Alice",
+      "moving…Berlin next month",
+    ]);
+  });
+
   it.each([true, false])("keeps valid edits (retry=%s)", async (fixed) => {
     const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
     const replies = [
