@@ -710,9 +710,10 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     const { contextMessageIds, quotedText, cacheMissReferenceId } =
       extractWeChatQuoteReference(msg, (id) => this.#quoteCache.get(id));
     if (cacheMissReferenceId) {
-      this.#logger.log("debug", "channels.wechat_quote_cache_miss", {
+      this.#logger.log("info", "channels.wechat_quote_cache_miss", {
         binding_id: this.#bindingId,
         reference_id: cacheMissReferenceId,
+        cache_size: this.#quoteCache.size,
       });
     }
     const attachments = await this.#downloadInboundAttachments(msg);

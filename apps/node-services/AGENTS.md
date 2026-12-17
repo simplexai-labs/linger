@@ -120,6 +120,10 @@ line breaks into its opening line.
   on exit. Log events are `<area>.<what>` with snake_case fields; CLIs keep
   plain text. Shared guards and hashing (`isRecord`, `isNodeError`, `sleep`,
   `sha256Hex`) come from `@linger/service-kit`; do not redefine them.
+- Unresolved WeChat quote references emit `channels.wechat_quote_cache_miss`
+  at info level with the binding ID, reference ID, and current cache size.
+  Resolved references and messages without quotes do not emit this event;
+  message bodies, cached text, and provider credentials stay out of it.
 
 ## Document normalization
 
