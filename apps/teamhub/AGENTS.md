@@ -22,6 +22,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+- Notion snapshots fail on missing or repeated continuation cursors while
+  more data is required. Each child block list tracks its own cursors.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio. For a
   paired phone session, omit loopback callbacks so Composio renders its own
@@ -97,8 +99,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   its answer in between.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
-- Notion snapshots fail on missing or repeated continuation cursors while
-  more data is required. Each child block list tracks its own cursors.
 - Composio requests preserve context cancellation when waiting for headers or
   reading a response body, so callers can distinguish stopped work from an
   upstream transport or response failure.
