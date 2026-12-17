@@ -63,6 +63,12 @@
   contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms.
+  Outbound message delivery forwards only the binding's Another Me
+  `conversation` messages. Other authors and message kinds advance the Room
+  watermark without sending, and emit `channels.outbound_skipped` at info
+  after that watermark is committed. Its structured `reason` is
+  `author_not_another_me` or `non_conversation_message`; IDs, sequence, and
+  kind identify the skipped event without logging its content.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's
