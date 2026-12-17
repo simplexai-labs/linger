@@ -370,6 +370,12 @@ type voiceLiveChunk struct {
 
 func decodeVoiceLiveChunk(result map[string]any) (voiceLiveChunk, error) {
 	var chunk voiceLiveChunk
+	// Missing or null fields otherwise look like valid boundaries of an empty file.
+	for _, key := range []string{"data_base64", "size", "modified_ns", "offset", "next_offset", "eof"} {
+		if result[key] == nil {
+			return chunk, voicelive.ErrInvalid
+		}
+	}
 	if err := remarshal(result, &chunk); err != nil {
 		return chunk, err
 	}
