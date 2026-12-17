@@ -59,6 +59,15 @@ Wiki, Memory, and Voice services.
 
 ## Important Conventions
 
+- `.github/dependabot.yml` proposes weekly updates for the root pnpm
+  workspace, handwritten Go modules, and GitHub Actions. Minor and patch
+  package updates are grouped; major package updates are reviewed separately.
+  Dependency PRs still need the affected checks and manual review, including
+  any patch rebasing under `patches/`. After changing the root lockfile, run
+  `pnpm release-lockfiles:generate` and `pnpm release-lockfiles:check` so the
+  shipped Computer dependency graph stays aligned. Generated contract Go
+  modules remain owned by contract generation, and release lockfiles are not
+  independent Dependabot update targets.
 - Read the nearest `AGENTS.md` for the target path.
 - Keep each checkout's `node_modules` local; never symlink or copy another
   checkout's installed dependency tree. Run the install command above when
