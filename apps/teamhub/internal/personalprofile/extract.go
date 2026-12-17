@@ -156,9 +156,6 @@ func docxText(body []byte) string {
 }
 
 func truncateExtracted(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= MaxExtractedBytes {
-		return value
-	}
-	return value[:MaxExtractedBytes]
+	// A valid upload can still cross the byte budget in the middle of a character.
+	return truncateUTF8Bytes(strings.TrimSpace(value), MaxExtractedBytes)
 }

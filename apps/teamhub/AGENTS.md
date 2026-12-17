@@ -712,6 +712,8 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   header, and defers River background workers until the fence file is cleared so
   pre-commit rollbacks can restore a consistent database snapshot with zero
   lost writes.
+- Personal Profile file extraction keeps at most 64 KiB of text and stops
+  at a complete UTF-8 character when the next one would cross that limit.
 - Temporary legacy Personal Profile timeline backfill
   (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
   online Another Me owners whose current revision has untyped timeline entries
