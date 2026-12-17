@@ -97,6 +97,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   its answer in between.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
+- Gmail listeners and imports keep valid UTF-8 intact. Before replacing
+  invalid bytes, they try the declared charset of each inline text part,
+  including the HTML used for authored evidence.
 - Composio requests preserve context cancellation when waiting for headers or
   reading a response body, so callers can distinguish stopped work from an
   upstream transport or response failure.

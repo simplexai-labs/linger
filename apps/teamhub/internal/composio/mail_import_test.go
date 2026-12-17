@@ -102,6 +102,42 @@ func TestGmailMailImportCountsMessagesAndKeepsWindowAcrossPages(t *testing.T) {
 	}
 }
 
+func TestGmailPollAndImportRecoverDeclaredPartCharsets(t *testing.T) {
+	plain := importMessage("", nil, map[string]string{"content-type": "text/plain; charset=\"ISO-8859-1\""}, "Caf\xe9 at noon").Payload
+	rich := authoredTestPart("text/html; charset=GBK", "<p>\xbf\xa7\xb7\xc8 at noon</p><blockquote>Old plan</blockquote>")
+	message := importMessage("m1", []string{"INBOX"}, map[string]string{"From": "bob@example.test"}, "")
+	message.Payload.MimeType = "multipart/alternative"
+	message.Payload.Parts = []gmailPart{plain, rich}
+	client := mailImportClient(t, func(request proxyRequest) any {
+		switch request.Endpoint {
+		case "/gmail/v1/users/me/history":
+			return json.RawMessage(`{"historyId":"2","history":[{"messagesAdded":[{"message":{"id":"m1"}}]}]}`)
+		case "/gmail/v1/users/me/messages":
+			return json.RawMessage(`{"messages":[{"id":"m1"}]}`)
+		case "/gmail/v1/users/me/messages/m1":
+			return message
+		}
+		t.Errorf("unexpected endpoint %s", request.Endpoint)
+		return nil
+	})
+	poll, err := client.ListGmailNewMessagesPage(t.Context(), "account", "1", "")
+	if err != nil || len(poll.Messages) != 1 || poll.Messages[0].Snippet != "Caf\u00e9 at noon" {
+		t.Errorf("messages=%+v err=%v", poll.Messages, err)
+	}
+	end := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
+	page, err := client.FetchMailImportPage(t.Context(), "account", "gmail", MailImportPageOptions{Start: MailImportStart(end), End: end, Limit: 1})
+	if err != nil || len(page.Documents) != 1 {
+		t.Fatalf("documents=%d err=%v", len(page.Documents), err)
+	}
+	doc := page.Documents[0]
+	if !strings.Contains(string(doc.Markdown), "Caf\u00e9 at noon") {
+		t.Errorf("imported body: %s", doc.Markdown)
+	}
+	if got := strings.TrimSpace(authoredProfileSections(string(doc.ProfileMarkdown))); got != "\u5496\u5561 at noon" {
+		t.Errorf("authored HTML: %q", got)
+	}
+}
+
 func TestOutlookMailImportReadsBodiesAndContinues(t *testing.T) {
 	end := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
 	listCalls := 0

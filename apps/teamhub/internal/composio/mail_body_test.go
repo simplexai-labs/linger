@@ -76,3 +76,24 @@ func TestMailBodyEmptyPlainPartDoesNotHideHTML(t *testing.T) {
 		t.Fatalf("body=%q error=%v", body, err)
 	}
 }
+
+func TestMailBodyCharsetFallback(t *testing.T) {
+	for _, tc := range []struct{ contentType, body, want string }{
+		{"text/plain; charset=windows-1252", "A\x80", "A\u20ac"},
+		{"text/plain; charset=windows-1252", "Caf\u00e9", "Caf\u00e9"},
+		{"text/plain", "Caf\xe9", "Caf\ufffd"},
+		{"text/plain; charset=UTF-8", "Caf\xe9\xe9", "Caf\ufffd"},
+		{"text/plain; charset=\"GBK", "Caf\xe9", "Caf\ufffd"},
+		{"text/plain; charset=unknown", "Caf\xe9", "Caf\ufffd"},
+		{"text/plain; charset=iso-2022-kr", "Caf\xe9", "Caf\ufffd"},
+	} {
+		part := importMessage("", nil, map[string]string{"Content-Type": tc.contentType}, tc.body).Payload
+		if got, _, err := preferredBody(part, 32); err != nil || got != tc.want {
+			t.Errorf("%s: got %q, err=%v, want %q", tc.contentType, got, err, tc.want)
+		}
+	}
+	part := authoredTestPart("text/plain; charset=windows-1252", "A\x80")
+	if got, truncated, err := preferredBody(part, 3); err != nil || got != "A" || !truncated {
+		t.Fatalf("UTF-8 byte limit after decoding: got %q, truncated=%t err=%v", got, truncated, err)
+	}
+}

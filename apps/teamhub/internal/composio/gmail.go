@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/emailevidence"
 )
@@ -176,7 +178,7 @@ func visitBodyParts(part gmailPart, yield func(mediaType, text string)) error {
 		if err != nil {
 			return errors.New("Gmail message body is not valid base64url")
 		}
-		yield(mediaType, strings.ToValidUTF8(string(decoded), "\uFFFD"))
+		yield(mediaType, gmailBodyText(part, decoded))
 	}
 	for _, child := range part.Parts {
 		if err := visitBodyParts(child, yield); err != nil {
@@ -184,6 +186,27 @@ func visitBodyParts(part gmailPart, yield func(mediaType, text string)) error {
 		}
 	}
 	return nil
+}
+
+func gmailBodyText(part gmailPart, data []byte) string {
+	// Providers can return normalized text alongside the original MIME headers.
+	// Only try the part's declared charset when UTF-8 would lose content.
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	contentType := header(part, "Content-Type")
+	if contentType == "" {
+		contentType = part.MimeType
+	}
+	if _, params, err := mime.ParseMediaType(contentType); err == nil {
+		// Some obsolete labels map to a decoder that discards the entire body.
+		if enc, name := charset.Lookup(params["charset"]); enc != nil && name != "replacement" && name != "utf-8" {
+			if text, err := enc.NewDecoder().Bytes(data); err == nil {
+				return string(text)
+			}
+		}
+	}
+	return strings.ToValidUTF8(string(data), "\uFFFD")
 }
 
 func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
