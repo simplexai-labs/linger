@@ -215,6 +215,14 @@ func (c *Client) notionBlockMarkdown(ctx context.Context, connectedAccountID, bl
 			if block.Type == "child_page" || block.Type == "child_database" {
 				continue
 			}
+			if block.Type == "table" && block.HasChildren {
+				table, err := c.notionTableMarkdown(ctx, connectedAccountID, block.ID, depth+1, block.Table.HasColumnHeader)
+				if err != nil {
+					return "", err
+				}
+				builder.WriteString(table)
+				continue
+			}
 			if line := notionBlockLine(block); line != "" {
 				builder.WriteString(line)
 				if !strings.HasSuffix(line, "\n") {
@@ -238,21 +246,24 @@ func (c *Client) notionBlockMarkdown(ctx context.Context, connectedAccountID, bl
 }
 
 type notionBlock struct {
-	ID          string          `json:"id"`
-	Type        string          `json:"type"`
-	HasChildren bool            `json:"has_children"`
-	Paragraph   notionRichText  `json:"paragraph"`
-	Heading1    notionRichText  `json:"heading_1"`
-	Heading2    notionRichText  `json:"heading_2"`
-	Heading3    notionRichText  `json:"heading_3"`
-	Bulleted    notionRichText  `json:"bulleted_list_item"`
-	Numbered    notionRichText  `json:"numbered_list_item"`
-	ToDo        notionTodo      `json:"to_do"`
-	Toggle      notionRichText  `json:"toggle"`
-	Quote       notionRichText  `json:"quote"`
-	Callout     notionRichText  `json:"callout"`
-	Code        notionRichText  `json:"code"`
-	Raw         json.RawMessage `json:"-"`
+	ID          string         `json:"id"`
+	Type        string         `json:"type"`
+	HasChildren bool           `json:"has_children"`
+	Paragraph   notionRichText `json:"paragraph"`
+	Heading1    notionRichText `json:"heading_1"`
+	Heading2    notionRichText `json:"heading_2"`
+	Heading3    notionRichText `json:"heading_3"`
+	Bulleted    notionRichText `json:"bulleted_list_item"`
+	Numbered    notionRichText `json:"numbered_list_item"`
+	ToDo        notionTodo     `json:"to_do"`
+	Toggle      notionRichText `json:"toggle"`
+	Quote       notionRichText `json:"quote"`
+	Callout     notionRichText `json:"callout"`
+	Code        notionRichText `json:"code"`
+	Table       struct {
+		HasColumnHeader bool `json:"has_column_header"`
+	} `json:"table"`
+	Raw json.RawMessage `json:"-"`
 }
 
 type notionRichText struct {
