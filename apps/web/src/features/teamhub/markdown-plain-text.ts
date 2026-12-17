@@ -150,12 +150,9 @@ function inlinePlainText(
   text: string,
   transformInline?: (segment: string) => string,
 ) {
-  // Parts cycle through prose, a code span's backticks and its literal content.
-  return text
-    .split(/(`+)(.+?)\1/)
+  return splitCode(text)
     .map((part, index) => {
-      if (index % 3 === 1) return "";
-      if (index % 3 === 2) return part;
+      if (index % 2) return part;
       const escaped: string[] = [];
       let next = part
         .replace(
@@ -179,4 +176,45 @@ function inlinePlainText(
         .replace(/\uE000(\d+)\uE001/g, (_, at: string) => escaped[Number(at)]!);
     })
     .join("");
+}
+
+// Even entries are prose. Odd entries are literal code between equal runs.
+function splitCode(text: string): string[] {
+  const parts: string[] = [];
+  if (!text.includes("`")) return [text];
+  const runs = Array.from(text.matchAll(/`+/g));
+  const next = new Map<number, number>();
+  const closing = new Map<number, number>();
+  const afterEscape = new Map<number, number>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const width = runs[i]![0].length;
+    const match = next.get(width);
+    if (match !== undefined) closing.set(i, match);
+    const shorter = next.get(width - 1);
+    if (shorter !== undefined) afterEscape.set(i, shorter);
+    next.set(width, i);
+  }
+  let start = 0;
+  for (let index = 0; index < runs.length; index++) {
+    const open = runs[index]!;
+    let back = open.index;
+    while (back > start && text[back - 1] === "\\") back--;
+    const escaped = (open.index - back) % 2;
+    const width = open[0].length - escaped;
+    if (!width) continue;
+    const end = (escaped ? afterEscape : closing).get(index);
+    if (end === undefined) continue;
+    const close = runs[end]!;
+    parts.push(text.slice(start, open.index + escaped));
+    const code = text.slice(open.index + open[0].length, close.index);
+    parts.push(
+      code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)
+        ? code.slice(1, -1)
+        : code,
+    );
+    start = close.index + close[0].length;
+    index = end;
+  }
+  parts.push(text.slice(start));
+  return parts;
 }
