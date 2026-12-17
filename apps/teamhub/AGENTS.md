@@ -544,6 +544,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `web_local_search_updated` Room notice). Retired backends (`duckduckgo`, `you`)
   are removed from active lists and answer `400 invalid_input` with `details.next`;
   persisted retired defaults are treated as unset and cleaned up by migration `00927`.
+  Exa page reads check the extra character requested from the provider
+  before whitespace cleanup, so a cut page stays marked as truncated.
   TeamHub calls only the providers' fixed API hosts; the CLI reads `direct`
   pages itself. Without a named backend, search picks the chosen default when
   usable else the first usable key (`tavily` → `brave` → `firecrawl` → `exa`).

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func exaHeader(key string) map[string]string { return map[string]string{"x-api-key": key} }
@@ -83,5 +84,13 @@ func (p *providers) exaContents(ctx context.Context, key, pageURL string) (Outco
 		return Outcome{}, &Failure{Code: CodePageUnreadable}
 	}
 	item := decoded.Results[0]
-	return pageOutcome(pageURL, item.URL, item.Title, item.Text)
+	outcome, err := pageOutcome(pageURL, item.URL, item.Title, item.Text)
+	if err != nil {
+		return Outcome{}, err
+	}
+	// The extra character can be whitespace that pageOutcome trims from the preview.
+	if utf8.RuneCountInString(item.Text) > MaxMarkdown {
+		outcome.Page.Truncated = true
+	}
+	return outcome, nil
 }
