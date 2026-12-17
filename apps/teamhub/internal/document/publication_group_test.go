@@ -54,6 +54,20 @@ func TestExtractTextExcerpt(t *testing.T) {
 	})
 }
 
+func TestExcerptMatchesOpeningFence(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"Before\n````md\n```go\nexample\n```\n````\nAfter", "Before After"},
+		{"Before\n~~~\n```\nexample\n~~~~  \nAfter", "Before After"},
+		{"Before\n```\n```text\nexample\n```\nAfter", "Before After"},
+		{"Before\n~~~~\n~~~\nexample", "Before"},
+		{"Before\n```inline```\nAfter", "Before inline After"},
+	} {
+		if got := ExtractTextExcerpt("text/markdown", "notes.md", []byte(tc.raw)); got != tc.want {
+			t.Errorf("excerpt of %q = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestSanitizeArchiveRootName(t *testing.T) {
 	cases := []struct {
 		raw, fallback, want string

@@ -81,15 +81,25 @@ func ExtractTextExcerpt(mediaType, filename string, prefix []byte) string {
 	stem := normalizeCompareToken(strings.TrimSuffix(path.Base(filename), path.Ext(filename)))
 
 	var parts []string
-	inFence := false
+	var fence string
 	totalRunes := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
+		if fence != "" {
+			// A longer fence can quote examples containing shorter or different markers.
+			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
 			continue
 		}
-		if inFence || trimmed == "" || isRuleLine(trimmed) {
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			info := strings.TrimLeft(trimmed, trimmed[:1])
+			if trimmed[0] != '`' || !strings.Contains(info, "`") {
+				fence = trimmed[:len(trimmed)-len(info)]
+				continue
+			}
+		}
+		if trimmed == "" || isRuleLine(trimmed) {
 			continue
 		}
 		cleaned := cleanMarkdownLine(trimmed)

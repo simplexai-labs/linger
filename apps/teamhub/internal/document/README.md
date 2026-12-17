@@ -6,6 +6,7 @@
 - `runtime.go`: `Runtime`, the only interface through which the Service calls the Document Runtime. Without a configured Runtime these operations return `ErrRuntimeUnavailable`.
 - `ids.go`, `retry.go`: stable IDs, digests and transaction retry decisions shared by the features.
 - Markdown import parsing and rendering, and the media rewrite for portable downloads, live in `markdown_import.go` and `markdown_portable.go`. They are pure functions with no SQL, transactions or permissions; `markdown.go` maps their errors to the Service's errors.
+- Folder card excerpts skip fenced code through a matching closing marker of at least the opening length, or through the end of the bounded prefix.
 - `service_test.go`: database-free unit tests of inputs, paging and capability combinations.
 - Database behavior tests live in `apps/teamhub/tests/integration` and use a real PostgreSQL; this directory does not mock domain constraints.
 - State machines, identity and cross-table evidence rules run in the Go write path inside one transaction: CAS (`UPDATE ... WHERE status=...` with a `RowsAffected` check) or a `FOR UPDATE` row lock with an explicit state check. Database triggers are not a fallback for these rules.
