@@ -562,3 +562,36 @@ func TestSlackLiteralReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackImportDecodesParticipantOnce(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var data json.RawMessage
+		switch request.Endpoint {
+		case "/conversations.history":
+			data = json.RawMessage(`{"ok":true,"messages":[{"user":"U1","ts":"1785916800.000100","text":"Hello"}]}`)
+		case "/users.info":
+			data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"&lt;!here&gt; A &amp;lt; B"}}}`)
+		default:
+			t.Errorf("unexpected endpoint %s", request.Endpoint)
+		}
+		_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, _, err := client.FetchSlackDocuments(t.Context(), "account", SlackIdentity{TeamID: "T1"}, []SlackConversation{{ID: "C1"}}, SlackImportOptions{Days: 7, MaxMessagesPerConversation: 15, MaxProviderCalls: 2})
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("docs=%d err=%v", len(docs), err)
+	}
+	// A second decode would turn the literal example into a broadcast mention.
+	if !strings.Contains(string(docs[0].Markdown), "- Participant: <!here> A &lt; B (`U1`)\n") {
+		t.Fatalf("unexpected participant: %s", docs[0].Markdown)
+	}
+}
