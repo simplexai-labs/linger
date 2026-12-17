@@ -121,14 +121,14 @@ packed around it.
 
 <!-- BEGIN GENERATED: public-tiers tiers, from llm-inference-lab docs/public-tiers.json; run scripts/public_tiers_sync.py there, do not edit here -->
 
-| Machine                    | Model               | Quant                                             | Context | Decode, tok/s                                                                          | SimplexAI    | Compares with       |
-| -------------------------- | ------------------- | ------------------------------------------------- | ------- | -------------------------------------------------------------------------------------- | ------------ | ------------------- |
-| Mac 16 GB                  | Spark-X2.6-4B       | Q4_K_M                                            | 64K     | ~41 (est.)                                                                             | ~31.5 (est.) | ≈ Gemini 2.5 Pro    |
-| Mac 24 GB                  | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-IQ3_XXS                    | 64K     | 29.12 short; 26.15 after 8K; 22.28 after 32K; 29.89 for 2 concurrent sessions together | 53.4         | ≈ Claude Sonnet 4.6 |
-| Mac 32 GB                  | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-Q4_K_M                     | 128K    | ~30 (est.)                                                                             | 54.2         | ≈ Claude Sonnet 4.6 |
-| Linux NVIDIA 8 GB + 32 GB  | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-Q3_K_XL (Mainline_Support) | 64K     | ~50 (est.)                                                                             | 53.9         | ≈ Claude Sonnet 4.6 |
-| Linux NVIDIA 12 GB + 32 GB | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-Q3_K_XL (Mainline_Support) | 64K     | ~68 (est.)                                                                             | 53.9         | ≈ Claude Sonnet 4.6 |
-| Linux NVIDIA 24 GB + 64 GB | Qwen3.8-Flash-Next† | GSQ-RCO IQ2_XS                                    | 256K    | 126.7 median; 128.5 at 8K; 117.1 at 32K                                                | 58.8         | ≈ Claude Opus 4.6   |
+| Machine                    | Model               | Quant                          | Context | Decode, tok/s                                                                          | SimplexAI    | Compares with       |
+| -------------------------- | ------------------- | ------------------------------ | ------- | -------------------------------------------------------------------------------------- | ------------ | ------------------- |
+| Mac 16 GB                  | Spark-X2.6-4B†      | Q4_K_M                         | 64K     | ~41 (est.)                                                                             | ~31.5 (est.) | ≈ Gemini 2.5 Pro    |
+| Mac 24 GB                  | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-IQ3_XXS | 64K     | 29.12 short; 26.15 after 8K; 22.28 after 32K; 29.89 for 2 concurrent sessions together | 51.1         | ≈ Claude Opus 4.5   |
+| Mac 32 GB                  | Inkling 2 Mini      | Unsloth Dynamic 3.0 UD-Q4_K_M  | 128K    | ~30 (est.)                                                                             | 53.1         | ≈ Claude Sonnet 4.6 |
+| Linux NVIDIA 8 GB + 32 GB  | Inkling 2 Mini      | ISTA-DASLab GSQ-RCO IQ3_S      | 64K     | ~60 (est.)                                                                             | 50.9         | ≈ Claude Opus 4.5   |
+| Linux NVIDIA 12 GB + 32 GB | Inkling 2 Mini      | ISTA-DASLab GSQ-RCO IQ3_S      | 64K     | ~80 (est.)                                                                             | 50.9         | ≈ Claude Opus 4.5   |
+| Linux NVIDIA 24 GB + 64 GB | Qwen3.8-Flash-Next† | GSQ-RCO IQ2_XS                 | 256K    | 126.7 median; 128.5 at 8K; 117.1 at 32K                                                | 52.1         | ≈ Claude Sonnet 4.6 |
 
 Decode speeds for physical-hardware tiers were measured in our lab; entries marked (est.) are reference estimates anchored to physical consumer devices and will be replaced as dedicated tier hardware is benchmarked. SimplexAI scores sit on the third-party AIHOT scale, where 50 is the reference average, and scores within 3 points count as the same level.
 
@@ -137,9 +137,11 @@ Test conditions and reference basis:
 - Mac 16 GB (estimate): Anchored to the same base Apple M6 silicon (physical 24 GB Mac mini running the 16 GB 64K×2 recipe at 38.87–41.35 tok/s single-session, 2.51 GiB footprint); pending direct 16 GB Mac verification.
 - Mac 24 GB (measured): Physical Apple M6 Mac mini with 24 GB unified memory (12 GPU cores); llama.cpp b12588 Metal, 64K shared window across 2 slots, q8_0 KV, exclusive run.
 - Mac 32 GB (estimate): Bandwidth-scaled estimate for typical 32–36 GB Apple Silicon Pro Macs (273–307 GB/s), anchored to our physical M6 24 GB UD-IQ3_XXS measurement (29.12 tok/s) and accounting for UD-Q4_K_M's larger active weights (~25 tok/s on base M6 32 GB); pending direct 32 GB Mac benchmarks.
-- Linux NVIDIA 8 GB + 32 GB (estimate): Anchored to PolyStrata's physical RTX 4070 Laptop 8 GB (i7-14700HX, 32 GB RAM, Windows) run of Inkling 2 Mini UD-Q3_K_XL at 47.7–50.0 tok/s with default offload settings (37.8–41.8 tok/s without lossy flags); pending direct Linux 8 GB hardware benchmarks.
-- Linux NVIDIA 12 GB + 32 GB (estimate): Anchored to PolyStrata community measurements on a physical RTX 3060 12 GB (32 GB RAM, UD-Q3_K_XL at 68.2 tok/s) and VRAM expert-residency scaling from 8 GB (1,977 vs 896 of 3,072 experts resident); pending direct Linux 12 GB hardware benchmarks.
+- Linux NVIDIA 8 GB + 32 GB (estimate): Conservative scaling estimate from INK2IQ3AG (+22%–43% faster than UD-Q3_K_XL on the same 8 GB stand-in) anchored to PolyStrata's physical RTX 4070 Laptop 8 GB UD-Q3_K_XL run (~48–50 tok/s); pending direct physical 8 GB Linux benchmarks.
+- Linux NVIDIA 12 GB + 32 GB (estimate): Conservative estimate from higher VRAM expert residency in INK2GSQ16P9 (2,700 vs 1,977 of 3,072 experts) anchored to PolyStrata community RTX 3060 12 GB UD-Q3_K_XL measurements (~68 tok/s); pending direct physical 12 GB Linux benchmarks.
 - Linux NVIDIA 24 GB + 64 GB (measured): A real RTX 4090 D 24 GB card; Strata v0.2.4 (engine 0.1.48, co-located with d3-nano, RSI1 baseline config, 6 requests); not the current CLI default recipe.
+
+† Mac 16 GB: the table shows Spark-X2.6-4B Q4_K_M; the default recommendation for this machine is Ornith-1.5-9B Q4_K_M.
 
 Estimated score (Mac 16 GB): AIHOT has no third-party results for Spark-X2.6-4B yet. Interim estimate (~31.5) reconciling our Q4_K_M SciCode self-test (28.2% subproblems, 22.1 on AIHOT's SciCode scale with 25/65 cap truncations) with AIHOT-scale projections of vendor unquantized benchmarks (~34 before Q4 retention); pending third-party AIHOT ranking.
 
