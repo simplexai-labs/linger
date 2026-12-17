@@ -311,7 +311,8 @@ func (p *providers) braveSearch(ctx context.Context, key string, request Request
 // list the per-second window first and the monthly one last.
 func braveQuota(header http.Header, now time.Time) *Quota {
 	last := func(name string) (float64, bool) {
-		values := strings.Split(header.Get(name), ",")
+		// Repeated field lines and a single comma-separated list carry the same windows.
+		values := strings.Split(strings.Join(header.Values(name), ","), ",")
 		value, err := strconv.ParseFloat(strings.TrimSpace(values[len(values)-1]), 64)
 		return value, err == nil && value >= 0 && !math.IsInf(value, 0) && len(values) > 1
 	}

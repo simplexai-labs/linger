@@ -529,6 +529,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   save does not wait on voice workers, the public local speech routes answer
   `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
   `local_speech_enabled: false` so clients hide every local speech entry.
+- Brave quota reporting uses the last rate-limit window across repeated
+  or comma-separated response headers. A single window is not a monthly quota.
 - Web search: `internal/websearch` runs Agent searches and page reads through
   Tavily, Brave, Firecrawl and Exa with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
