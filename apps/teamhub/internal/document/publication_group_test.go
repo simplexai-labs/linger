@@ -7,6 +7,21 @@ import (
 	"unicode/utf8"
 )
 
+func TestHTMLExcerptSkipsFallbackMarkupAndTitles(t *testing.T) {
+	for _, hidden := range []string{
+		"<iframe><p>Fallback</p></iframe>",
+		"<noembed><b>Fallback</b></noembed>",
+		"<noframes><div>Fallback</div></noframes>",
+		"<svg><title>Logo</title></svg>",
+		"<title>Late metadata</title>",
+	} {
+		raw := "<body><p>Before</p>" + hidden + "<p>After</p></body>"
+		if got := ExtractTextExcerpt("text/html", "file.html", []byte(raw)); got != "Before After" {
+			t.Errorf("excerpt with %q = %q", hidden, got)
+		}
+	}
+}
+
 func TestHTMLFolderExcerpt(t *testing.T) {
 	raw := `<head><title>Metadata</title><style>p { color: red }</style></head>
 	<body><script>setup()</script><template>Draft</template><div hidden>Secret</div>

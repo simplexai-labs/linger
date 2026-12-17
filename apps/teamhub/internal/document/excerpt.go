@@ -159,7 +159,8 @@ func htmlExcerptText(text string) string {
 			}
 		}
 		switch n.Data {
-		case "head", "script", "style", "template", "noscript":
+		// Fallback elements can expose raw markup as a single text node.
+		case "head", "script", "style", "template", "noscript", "iframe", "noembed", "noframes", "title":
 			return
 		case "p", "div", "br", "hr", "li", "ul", "ol", "table", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "main", "header", "footer", "blockquote", "pre":
 			out.WriteByte(' ')

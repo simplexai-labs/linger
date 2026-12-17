@@ -25,7 +25,7 @@ Markdown files and have no body.
 
 ## Document texts
 
-For HTML folder cards, `excerpt.go` reads text from the bounded HTML prefix, omitting page metadata, scripts, style sheets, templates and hidden elements. It decodes character references once.
+For HTML folder cards, `excerpt.go` reads text from the bounded HTML prefix, omitting page metadata, scripts, style sheets, templates, embedded fallback markup and hidden elements. It decodes character references once.
 
 `document_texts` holds each active Document's current version normalized once: the Markdown, its
 SHA-256 and the plain search words, with the version it came from (`native_body` sequence or `file_version`).
