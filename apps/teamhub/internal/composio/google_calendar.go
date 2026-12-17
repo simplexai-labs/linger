@@ -336,12 +336,12 @@ func RenderGoogleCalendarDocumentsWithLimits(identity GoogleCalendarIdentity, ca
 
 func googleCalendarEventDay(event GoogleCalendarEvent, calendarTimeZone string) (string, error) {
 	if event.StartDate != "" {
-		return event.StartDate, nil
+		return googleCalendarAllDay(event.StartDate)
 	}
 	dateTime, zone := event.StartDateTime, event.StartTimeZone
 	if dateTime == "" {
 		if event.OriginalStartDate != "" {
-			return event.OriginalStartDate, nil
+			return googleCalendarAllDay(event.OriginalStartDate)
 		}
 		dateTime, zone = event.OriginalStartDateTime, event.OriginalStartTimeZone
 	}
@@ -362,6 +362,14 @@ func googleCalendarEventDay(event GoogleCalendarEvent, calendarTimeZone string) 
 		return "", err
 	}
 	return parsed.Format("2006-01-02"), nil
+}
+
+func googleCalendarAllDay(date string) (string, error) {
+	// An all-day date is a civil day, independent of the calendar's time zone.
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return "", errors.New("Google Calendar all-day date was invalid")
+	}
+	return date, nil
 }
 
 func parseGoogleCalendarDateTime(dateTime, explicitZone, fallbackZone string) (time.Time, error) {
