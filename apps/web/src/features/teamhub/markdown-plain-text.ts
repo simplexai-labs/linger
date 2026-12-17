@@ -81,6 +81,7 @@ function extractPlainText(
   const lines: string[] = [];
   let fence = "";
   let table = false;
+  let width = 0;
   for (let index = 0; index < source.length; index++) {
     const line = source[index]!;
     const marker = fenceMarker.exec(line)?.[1];
@@ -97,17 +98,18 @@ function extractPlainText(
     if (
       !table &&
       line.includes("|") &&
-      tableDelimiter.test(source[index + 1] ?? "")
+      source[index + 1]?.includes("|") &&
+      tableDelimiter.test(source[index + 1] ?? "") &&
+      tableCells(line).length === tableCells(source[index + 1]!).length
     ) {
       table = true;
+      width = tableCells(line).length;
       index++;
-      lines.push(tableRow(line, options));
+      lines.push(tableRow(line, options, width));
       continue;
     }
     if (table && line.includes("|")) {
-      if (!tableDelimiter.test(line)) {
-        lines.push(tableRow(line, options));
-      }
+      lines.push(tableRow(line, options, width));
       continue;
     }
     table = false;
@@ -134,11 +136,29 @@ function extractPlainText(
   return lines;
 }
 
-function tableRow(line: string, options: ExtractPlainTextOptions) {
-  const joined = line
-    .trim()
-    .replace(/^\||(?<!\\)\|$/g, "")
-    .split(/(?<!\\)\|/)
+function tableCells(line: string) {
+  const text = line.trim();
+  const cells: string[] = [];
+  let start = text.startsWith("|") ? 1 : 0;
+  for (let index = start; index < text.length; index++) {
+    if (text[index] === "\\") {
+      index++;
+    } else if (text[index] === "|") {
+      cells.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (start < text.length) cells.push(text.slice(start));
+  return cells;
+}
+
+function tableRow(
+  line: string,
+  options: ExtractPlainTextOptions,
+  width: number,
+) {
+  const joined = tableCells(line)
+    .slice(0, width)
     .map((cell) => inlinePlainText(cell.trim(), options.transformInline))
     .filter(Boolean)
     .join(options.tableSeparator);

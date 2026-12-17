@@ -86,6 +86,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   Published outputs stay visible with a summary when their Messages are
   outside the loaded pages. Reply and card links open the Message in its Room
   chat, including when the Run published it to a different Room or Thread.
+  Plain-text table previews and speech use the header width when the
+  delimiter row matches it. Dash-only data cells remain visible.
   Task activity and conversation views pause their
   live indicators while the Task waits for approval. Task conversations refresh
   native history on Run revision changes, every three seconds while active,
