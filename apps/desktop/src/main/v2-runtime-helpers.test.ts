@@ -502,6 +502,45 @@ describe("buildV2HealthProbes (P0-C)", () => {
 });
 
 describe("resolveColdStartDaemonLaunch", () => {
+  it("uses the committed web release version with the shell backend until the shell overtakes it", async () => {
+    const home = await makeTempDir("linger-web-release-");
+    const store = new BundleStoreModule({ home });
+    const release = mkRelease("0.1.12", "444444444444");
+    await store.writeReleaseDescriptor({
+      ...release,
+      modules: {
+        ...release.modules,
+        backend: { ...release.modules.backend, source: "shell" },
+      },
+    });
+    await store.beginPending({
+      appVersion: release.appVersion,
+      releaseFile: `releases/${release.appVersion}/release.json`,
+      updatedAt: new Date().toISOString(),
+    });
+    await store.commitPending();
+    const options = {
+      home,
+      shellDaemonPath: "/shell/linger-computer-daemon",
+      shellTeamhubCliDirectory: "/shell/teamhub-cli",
+      env: {},
+    };
+    const launch = await resolveColdStartDaemonLaunch({
+      ...options,
+      shellVersion: "0.1.11",
+    });
+    expect(launch).toMatchObject({
+      daemonPath: options.shellDaemonPath,
+      source: "shell",
+      appVersion: release.appVersion,
+    });
+    const newerShell = await resolveColdStartDaemonLaunch({
+      ...options,
+      shellVersion: "0.1.13",
+    });
+    expect(newerShell.appVersion).toBeUndefined();
+  });
+
   it("falls back to shell daemon when state/current.json is absent", async () => {
     const home = await makeTempDir("linger-cold-daemon-");
     const launch = await resolveColdStartDaemonLaunch({
