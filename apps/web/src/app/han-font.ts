@@ -15,7 +15,10 @@ export function prefersSimplifiedChinese(
  * switches the font stack in globals.css; voice-pip copies it to its window.
  */
 export function loadHanFont(languages: readonly string[]) {
-  if (!prefersSimplifiedChinese(languages)) return;
+  if (!prefersSimplifiedChinese(languages)) {
+    delete document.documentElement.dataset.hanFont;
+    return;
+  }
   document.documentElement.dataset.hanFont = "sc";
   // A missing font only falls back to OS fonts, so a failed load is ignored.
   import("@fontsource-variable/noto-sans-sc").catch(() => {});
