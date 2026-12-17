@@ -182,6 +182,26 @@ func TestCalendarPollCommitsEveryPageWithoutSkippingUnorderedChanges(t *testing.
 	}
 }
 
+func TestGoogleListenersReplayStalledContinuation(t *testing.T) {
+	for _, next := range []string{"page2", "  "} {
+		provider := pollTestProvider(t, func(_ string, params map[string]string) (int, any) {
+			if params["pageToken"] != "page2" {
+				t.Errorf("unexpected token: %q", params["pageToken"])
+			}
+			return 200, map[string]any{"historyId": "999", "nextPageToken": next}
+		})
+		gmail, err := fetchGmail(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "100", PageToken: "page2"})
+		if err != nil || gmail.cursor.V != "100" || gmail.cursor.PageToken != "" || len(gmail.events) != 0 || gmail.nextPoll != time.Minute {
+			t.Fatalf("Gmail replay: %+v err=%v", gmail, err)
+		}
+		cursor := pollCursor{V: "2026-10-28T00:00:00Z", PageToken: "page2", Newest: "2026-10-28T09:00:00Z"}
+		calendar, err := fetchGCal(t.Context(), provider, "ca", ListenerSpec{}, cursor)
+		if err != nil || calendar.cursor.V != cursor.V || calendar.cursor.Newest != "" || calendar.cursor.PageToken != "" || len(calendar.events) != 0 || calendar.nextPoll != time.Minute {
+			t.Fatalf("calendar replay: %+v err=%v", calendar, err)
+		}
+	}
+}
+
 func TestCalendarContinuationFailureDoesNotSkipWindow(t *testing.T) {
 	for _, status := range []int{400, 403, 500} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

@@ -166,8 +166,11 @@ func (c *Client) ListGmailNewMessagesPage(ctx context.Context, connectedAccountI
 		}
 		return GmailMessagePage{}, err
 	}
-	if wire.HistoryID == "" || (pageToken != "" && wire.NextPageToken == pageToken) {
+	if wire.HistoryID == "" {
 		return GmailMessagePage{}, errors.New("Gmail history returned an invalid continuation")
+	}
+	if stalledGooglePageToken(pageToken, wire.NextPageToken) {
+		return GmailMessagePage{}, ErrGmailPageTokenInvalid
 	}
 	var messageIDs []string
 	seen := map[string]bool{}
@@ -521,8 +524,8 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 		}
 		return nil, "", err
 	}
-	if pageToken != "" && pageToken == wire.NextPageToken {
-		return nil, "", errors.New("Google Calendar returned a repeated page token")
+	if stalledGooglePageToken(pageToken, wire.NextPageToken) {
+		return nil, "", ErrCalendarPageTokenInvalid
 	}
 	out := make([]GoogleCalendarChange, 0, len(wire.Items))
 	for _, item := range wire.Items {
@@ -541,6 +544,11 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 		out = append(out, change)
 	}
 	return out, wire.NextPageToken, nil
+}
+
+// An absent token ends the window. A stalled token requires checkpoint replay.
+func stalledGooglePageToken(current, next string) bool {
+	return next != "" && (strings.TrimSpace(next) == "" || next == current)
 }
 
 func googleCalendarTime(primary, fallback googleCalendarDateWire) string {
