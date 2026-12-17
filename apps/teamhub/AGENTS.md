@@ -706,6 +706,8 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.
+- Profile Markdown edits accept a leading UTF-8 byte order mark and LF,
+  CRLF or CR line endings. Validation errors count physical lines.
 - V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
   file exists on disk, TeamHub rejects non-health mutating HTTP requests with
   `503 Service Unavailable`, error code `service_upgrading`, and a `Retry-After`

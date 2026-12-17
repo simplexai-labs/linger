@@ -90,7 +90,11 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 	}
 	seen := map[string]bool{}
 
-	for index, raw := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+	// Strip only the file signature and count CRLF as one line for validation errors.
+	markdown = strings.TrimPrefix(markdown, "\uFEFF")
+	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
+	markdown = strings.ReplaceAll(markdown, "\r", "\n")
+	for index, raw := range strings.Split(markdown, "\n") {
 		line := index + 1
 		trimmed := strings.TrimSpace(raw)
 		switch {
