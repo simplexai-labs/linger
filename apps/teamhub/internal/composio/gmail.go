@@ -337,13 +337,15 @@ func renderHTMLText(value string, authored bool) string {
 		if node.Type == html.TextNode {
 			output.WriteString(node.Data)
 		}
-		if node.Type == html.ElementNode && (node.Data == "br" || node.Data == "p" || node.Data == "div" || node.Data == "li") {
+		// Adjacent cells may have no whitespace at all between their text nodes.
+		block := node.Type == html.ElementNode && (node.Data == "p" || node.Data == "div" || node.Data == "li" || node.Data == "th" || node.Data == "td")
+		if block || (node.Type == html.ElementNode && node.Data == "br") {
 			output.WriteString("\n")
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)
 		}
-		if node.Type == html.ElementNode && (node.Data == "p" || node.Data == "div" || node.Data == "li") {
+		if block {
 			output.WriteString("\n")
 		}
 	}

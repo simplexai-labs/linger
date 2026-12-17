@@ -107,6 +107,18 @@ func TestAuthoredBodyUsesStructureNotWording(t *testing.T) {
 	}
 }
 
+func TestHTMLMailTableBoundaries(t *testing.T) {
+	const table = `<table><tr><th>Item</th><th>Count</th></tr><tr><td>A<b>1</b></td><td hidden>hidden</td><td>20</td></tr></table>`
+	const want = "Item\nCount\nA1\n20"
+	if got := PollMailBody(table, true); got != want {
+		t.Errorf("listener body = %q, want %q", got, want)
+	}
+	body, err := authoredBody(authoredTestPart("text/html", table+"<blockquote>"+table+"</blockquote>"), 1024)
+	if err != nil || body != want {
+		t.Errorf("authored body = %q, err = %v, want %q", body, err, want)
+	}
+}
+
 func TestAuthoredBodyRejectsInvalidBase64(t *testing.T) {
 	part := gmailPart{MimeType: "text/plain"}
 	part.Body.Data = "%%%"
