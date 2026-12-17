@@ -351,10 +351,14 @@ func renderHTMLText(value string, authored bool) string {
 	}
 	walk(document)
 	lines := strings.FieldsFunc(output.String(), func(r rune) bool { return r == '\r' || r == '\n' })
-	for index := range lines {
-		lines[index] = strings.Join(strings.Fields(lines[index]), " ")
+	// Indentation between cells must not make full and authored text differ.
+	cleaned := lines[:0]
+	for _, line := range lines {
+		if text := strings.Join(strings.Fields(line), " "); text != "" {
+			cleaned = append(cleaned, text)
+		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(cleaned, "\n")
 }
 
 // htmlReplyHistoryStart marks Outlook's reply/forward history; it and
