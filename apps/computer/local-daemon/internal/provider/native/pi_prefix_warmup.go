@@ -74,6 +74,7 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	for key, value := range profile.Env {
 		env[key] = value
 	}
+	deleteEnvKey(env, piFastStopEnvKey)
 	env[piStrataPinEnvKey] = string(pinJSON)
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
 	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""

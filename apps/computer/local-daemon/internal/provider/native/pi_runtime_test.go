@@ -1731,6 +1731,53 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 	if string(compactInstructions) != staticPrefix {
 		t.Fatalf("64K instructions should equal SystemPrompt without inline index, got %q", compactInstructions)
 	}
+
+	// Managed local and BYOK models use the compact inline skill index up to 64K
+	// (covering 24K, 32K, and 64K local contexts), while 128K+ keeps --skill.
+	for _, tc := range []struct {
+		id          string
+		model       string
+		defaultMod  string
+		window      int
+		wantMinimal bool
+	}{
+		{"byok-24k", "localmodels-byok/Qwen4-35B-A3B", "", 24 * 1024, true},
+		{"byok-32k", "localmodels-byok/Qwen4-35B-A3B", "", 32 * 1024, true},
+		{"byok-64k", "localmodels-byok/Qwen4-35B-A3B", "", 64 * 1024, true},
+		{"byok-default-64k", piDefaultModel, "localmodels-byok/Qwen4-35B-A3B", 64 * 1024, true},
+		{"local-64k", "localmodels-lib-qwen4/Qwen4", "", 64 * 1024, true},
+		{"byok-128k", "localmodels-byok/gpt-4o", "", 128 * 1024, false},
+		{"byok-200k", "localmodels-byok/claude-sonnet-4", "", 200 * 1024, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
+				AssignSessionID: tc.id,
+				Model:           tc.model,
+				DefaultModel:    tc.defaultMod,
+				SystemPrompt:    staticPrefix,
+				ContextWindow:   tc.window,
+			}))
+			if outcome.Status != statusCompleted {
+				t.Fatalf("%s run outcome = %+v", tc.id, outcome)
+			}
+			argvBytes, _ := os.ReadFile(argv)
+			hasSkillFlag := strings.Contains(string(argvBytes), "--skill")
+			if tc.wantMinimal && hasSkillFlag {
+				t.Fatalf("%s should omit --skill, got argv %q", tc.id, argvBytes)
+			}
+			if !tc.wantMinimal && !hasSkillFlag {
+				t.Fatalf("%s should pass --skill, got argv %q", tc.id, argvBytes)
+			}
+			gotPrompt, err := os.ReadFile(filepath.Join(h.root, tc.id, piInstructionsName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasInline := strings.HasPrefix(string(gotPrompt), staticPrefix+"\n\n<skills>")
+			if hasInline != tc.wantMinimal {
+				t.Fatalf("%s inline skills = %t, want %t", tc.id, hasInline, tc.wantMinimal)
+			}
+		})
+	}
 }
 
 func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
@@ -1739,17 +1786,25 @@ func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`export const MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW = (\d+)\s*\*\s*1024`)
-	m := re.FindSubmatch(raw)
-	if len(m) != 2 {
-		t.Fatalf("could not parse MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW from %s", tsPath)
-	}
-	kib, err := strconv.Atoi(string(m[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := kib * 1024; got != piMinimalSkillsMaxContextWindow {
-		t.Fatalf("Node threshold = %d, Daemon piMinimalSkillsMaxContextWindow = %d", got, piMinimalSkillsMaxContextWindow)
+	for _, check := range []struct {
+		tsConst string
+		goVal   int
+	}{
+		{"MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW", piMinimalSkillsMaxContextWindow},
+		{"LOCAL_MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW", piLocalMinimalSkillsMaxContextWindow},
+	} {
+		re := regexp.MustCompile(`export const ` + check.tsConst + ` = (\d+)\s*\*\s*1024`)
+		m := re.FindSubmatch(raw)
+		if len(m) != 2 {
+			t.Fatalf("could not parse %s from %s", check.tsConst, tsPath)
+		}
+		kib, err := strconv.Atoi(string(m[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := kib * 1024; got != check.goVal {
+			t.Fatalf("Node %s = %d, Daemon = %d", check.tsConst, got, check.goVal)
+		}
 	}
 }
 
@@ -1757,6 +1812,7 @@ func TestPiMinimalSkillIndexHonorsDisableMicroPrefix(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name               string
+		model              string
 		contextWindow      int
 		disableMicroPrefix bool
 		want               bool
@@ -1765,12 +1821,89 @@ func TestPiMinimalSkillIndexHonorsDisableMicroPrefix(t *testing.T) {
 		{name: "16K rollback", contextWindow: 16 * 1024, disableMicroPrefix: true, want: true},
 		{name: "32K default", contextWindow: 32 * 1024, disableMicroPrefix: false, want: true},
 		{name: "32K rollback", contextWindow: 32 * 1024, disableMicroPrefix: true, want: false},
-		{name: "64K default", contextWindow: 64 * 1024, disableMicroPrefix: false, want: false},
+		{name: "64K non-local default", contextWindow: 64 * 1024, disableMicroPrefix: false, want: false},
+		{name: "64K managed local default", model: "localmodels-lib-qwen/qwen", contextWindow: 64 * 1024, disableMicroPrefix: false, want: true},
+		{name: "64K managed local rollback", model: "localmodels-lib-qwen/qwen", contextWindow: 64 * 1024, disableMicroPrefix: true, want: false},
+		{name: "64K managed BYOK default", model: "localmodels-byok/Qwen4-35B", contextWindow: 64 * 1024, disableMicroPrefix: false, want: true},
+		{name: "128K managed local default", model: "localmodels-lib-qwen/qwen", contextWindow: 128 * 1024, disableMicroPrefix: false, want: false},
 	}
 	for _, tc := range cases {
-		spec := RunSpec{ContextWindow: tc.contextWindow, DisableMicroPrefix: tc.disableMicroPrefix}
+		spec := RunSpec{Model: tc.model, ContextWindow: tc.contextWindow, DisableMicroPrefix: tc.disableMicroPrefix}
 		if got := usesMinimalSkillIndex(spec); got != tc.want {
 			t.Errorf("%s: usesMinimalSkillIndex = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPiFastStopEnvOnlyForManagedLocalModelsWithExtension(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	extension := filepath.Join(t.TempDir(), "extensions", "pi-mcp.mjs")
+	if err := os.MkdirAll(filepath.Dir(extension), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extension, []byte("// fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
+	baseEnv := make(map[string]string, len(h.runtime.(*piRuntime).profile.Env))
+	for k, v := range h.runtime.(*piRuntime).profile.Env {
+		baseEnv[k] = v
+	}
+
+	capture := func(managedExt string, extraEnv map[string]string, spec RunSpec) (string, string) {
+		t.Helper()
+		rt := h.runtime.(*piRuntime)
+		rt.profile.ManagedMCPExtension = managedExt
+		env := make(map[string]string, len(baseEnv)+len(extraEnv))
+		for k, v := range baseEnv {
+			env[k] = v
+		}
+		for k, v := range extraEnv {
+			env[k] = v
+		}
+		rt.profile.Env = env
+		_, outcome := piCollect(t, h.start(t.Context(), "go", spec))
+		if outcome.Status != statusCompleted {
+			t.Fatalf("run outcome = %+v", outcome)
+		}
+		data, err := os.ReadFile(argv + ".fast_stop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadFile(argv + ".fast_stop_env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data), string(entries)
+	}
+
+	if got, entries := capture(extension, nil, RunSpec{Model: "localmodels-byok/Qwen4-35B-A3B"}); got != "1" || entries != "LINGER_PI_FAST_STOP=1" {
+		t.Fatalf("%s for managed BYOK model with extension = (%q, %q), want (1, LINGER_PI_FAST_STOP=1)", piFastStopEnvKey, got, entries)
+	}
+	if got, entries := capture(extension, nil, RunSpec{Model: "localmodels-lib-qwen/qwen3.5"}); got != "1" || entries != "LINGER_PI_FAST_STOP=1" {
+		t.Fatalf("%s for managed local model with extension = (%q, %q), want (1, LINGER_PI_FAST_STOP=1)", piFastStopEnvKey, got, entries)
+	}
+	if got, entries := capture(extension, nil, RunSpec{Model: piDefaultModel, DefaultModel: "localmodels-byok/Qwen4-35B-A3B"}); got != "1" || entries != "LINGER_PI_FAST_STOP=1" {
+		t.Fatalf("%s for pi-default resolving to managed local model = (%q, %q), want (1, LINGER_PI_FAST_STOP=1)", piFastStopEnvKey, got, entries)
+	}
+	if got, entries := capture("", nil, RunSpec{Model: "localmodels-byok/Qwen4-35B-A3B"}); got != "<unset>" || entries != "" {
+		t.Fatalf("%s for managed local model without extension = (%q, %q), want (<unset>, empty)", piFastStopEnvKey, got, entries)
+	}
+	if got, entries := capture(extension, nil, RunSpec{Model: piDefaultModel}); got != "<unset>" || entries != "" {
+		t.Fatalf("%s for default cloud model = (%q, %q), want (<unset>, empty)", piFastStopEnvKey, got, entries)
+	}
+	// Inherited LINGER_PI_FAST_STOP=1 in profile.Env is stripped on cloud and no-extension runs.
+	if got, entries := capture(extension, map[string]string{piFastStopEnvKey: "1"}, RunSpec{Model: piDefaultModel}); got != "<unset>" || entries != "" {
+		t.Fatalf("inherited %s on cloud run = (%q, %q), want (<unset>, empty)", piFastStopEnvKey, got, entries)
+	}
+	if got, entries := capture("", map[string]string{piFastStopEnvKey: "1"}, RunSpec{Model: "localmodels-byok/Qwen4-35B-A3B"}); got != "<unset>" || entries != "" {
+		t.Fatalf("inherited %s on no-extension managed run = (%q, %q), want (<unset>, empty)", piFastStopEnvKey, got, entries)
+	}
+	// Inherited lowercase linger_pi_fast_stop=0 is stripped before setting LINGER_PI_FAST_STOP=1.
+	if got, entries := capture(extension, map[string]string{"linger_pi_fast_stop": "0"}, RunSpec{Model: "localmodels-byok/Qwen4-35B-A3B"}); got != "1" || entries != "LINGER_PI_FAST_STOP=1" {
+		t.Fatalf("lowercase inherited fast_stop on managed run = (%q, %q), want (1, LINGER_PI_FAST_STOP=1)", got, entries)
+	}
+	if piFastStopEnabledFor(RunSpec{Model: "anthropic/claude-sonnet-4"}) {
+		t.Fatal("piFastStopEnabledFor(anthropic/claude-sonnet-4) = true, want false")
 	}
 }

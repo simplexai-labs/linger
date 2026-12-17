@@ -816,7 +816,8 @@ model it is:
   to sign commits and pull requests as Claude Code.
 - Pi takes them as `--system-prompt`, which drops its built-in
   coding-assistant prompt, tool list and pointers to Pi's own docs.
-  For context windows up to 32K (16K with `micro_prefix` disabled), Pi gets
+  For context windows up to 32K (up to 64K for managed local and BYOK models;
+  16K with `micro_prefix` disabled), Pi gets
   a compact skill index after the static prefix. The index uses the cold-resume
   estimator to stay within 375 tokens and 1,500 bytes. It reserves space for
   every name, then shares the remaining budget among first-sentence hints of
@@ -869,8 +870,15 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 - Codex runs `linger-computer-daemon shell-text-hook` as a
   PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
   so it gets no hook.
-- Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. On
-  POSIX, before a `bash` call runs, it runs the shell text check (for calls
+- Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. For
+  Linger-managed local and BYOK models (when the managed extension is wired),
+  the Daemon injects `LINGER_PI_FAST_STOP=1` (tracked in the resident shape) so
+  standalone successful final `teamhub message send` calls without
+  `--continuing` terminate the Pi turn loop cleanly in one LLM turn. On POSIX,
+  `pi-mcp.mjs` refuses file `read` tool calls targeting non-seekable stdin
+  paths (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) ahead of permission
+  review so models never hit `ESPIPE`, and before a `bash` call runs, it runs
+  the shell text check (for calls
   naming `teamhub` with `$` or a backquote) and permission review on the
   original command, then prepends `pipefail` for bash and zsh (skipping
   unsupported POSIX `sh` fallbacks) only after the call is allowed. Under

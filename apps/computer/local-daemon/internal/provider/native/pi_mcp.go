@@ -23,7 +23,13 @@ const (
 	// PiPrefillProgressEnvKey opts a managed PolyStrata foreground Pi Run into
 	// per-request SSE prefill progress headers when the Gateway supports it.
 	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
+	// Local-model fast-stop policy switch consumed by the managed Pi extension.
+	piFastStopEnvKey = "LINGER_PI_FAST_STOP"
 )
+
+func piFastStopEnabledFor(spec RunSpec) bool {
+	return piIsManagedLocalModel(spec)
+}
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero
 // value wires nothing.

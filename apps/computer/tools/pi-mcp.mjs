@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
-import { isAbsolute, win32 } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
@@ -55,6 +56,10 @@ delete process.env.LINGER_PI_UI_FEATURES;
 // Runs whose Runner Gateway advertised activity_progress.
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
+// Local-model fast-stop toggle for final standalone teamhub send calls;
+// consumed at load so child shells never inherit it.
+const fastStopEnabled = process.env.LINGER_PI_FAST_STOP === "1";
+delete process.env.LINGER_PI_FAST_STOP;
 
 const UI_FEATURE_KEYS = [
   "guide_v2",
@@ -150,6 +155,7 @@ export function registerWindowsPowerShellTool(
     cwd = process.cwd(),
     createToolDefinition = createPowerShellToolDefinition,
     operations,
+    fastStop,
   } = {},
 ) {
   if (
@@ -159,11 +165,14 @@ export function registerWindowsPowerShellTool(
   ) {
     return false;
   }
+  const definition = createToolDefinition(cwd, {
+    commandPrefix: POWERSHELL_UTF8_PREFIX,
+    ...(operations ? { operations } : {}),
+  });
   pi.registerTool(
-    createToolDefinition(cwd, {
-      commandPrefix: POWERSHELL_UTF8_PREFIX,
-      ...(operations ? { operations } : {}),
-    }),
+    fastStop?.enabled
+      ? wrapShellToolForFastStop(definition, "powershell", fastStop)
+      : definition,
   );
   return true;
 }
@@ -217,6 +226,7 @@ export function registerWindowsBashTool(
     createToolDefinition = createBashToolDefinition,
     shellPath = windowsGitBashPath,
     operations,
+    fastStop,
   } = {},
 ) {
   if (
@@ -239,7 +249,7 @@ export function registerWindowsBashTool(
       env: applyWindowsBashEnv(context.env),
     }),
   });
-  pi.registerTool({
+  const definition = {
     ...tool,
     async execute(toolCallId, params, ...rest) {
       if (params?.timeout == null) {
@@ -247,7 +257,12 @@ export function registerWindowsBashTool(
       }
       return tool.execute(toolCallId, params, ...rest);
     },
-  });
+  };
+  pi.registerTool(
+    fastStop?.enabled
+      ? wrapShellToolForFastStop(definition, "bash", fastStop)
+      : definition,
+  );
   return true;
 }
 
@@ -448,6 +463,639 @@ export async function refuseRewrittenShellText(
     child.stdin?.end(JSON.stringify(payload));
   });
   return reason ? { block: true, reason } : undefined;
+}
+
+const NON_SEEKABLE_STDIN_PATHS = new Set([
+  "/dev/stdin",
+  "/dev/fd/0",
+  "/proc/self/fd/0",
+  "/proc/thread-self/fd/0",
+]);
+
+const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
+
+/**
+ * Refuses POSIX file `read` calls targeting non-seekable stdin device paths
+ * (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`)
+ * before execution so models do not hit ESPIPE or stall on stdin, guiding them
+ * to standalone `teamhub message send`. Mirrors Pi's `read` path normalization
+ * (Unicode spaces, leading `@`, `file://` URLs, `.`/`..`, redundant slashes,
+ * and relative resolution against `cwd`).
+ */
+export function refuseNonSeekableStdinRead(
+  event,
+  { platform = process.platform, cwd = process.cwd() } = {},
+) {
+  if (platform === "win32" || event?.toolName !== "read") {
+    return undefined;
+  }
+  const rawPath = event?.input?.path;
+  if (typeof rawPath !== "string") {
+    return undefined;
+  }
+  let candidate = rawPath.replace(UNICODE_SPACES_PATTERN, " ").trim();
+  if (candidate.startsWith("@")) {
+    candidate = candidate.slice(1);
+  }
+  if (!candidate) {
+    return undefined;
+  }
+  if (/^file:\/\//iu.test(candidate)) {
+    try {
+      candidate = fileURLToPath(candidate, { windows: false });
+    } catch {
+      return undefined;
+    }
+  }
+  const effectiveCwd =
+    typeof cwd === "string" && cwd.startsWith("/") ? cwd : "/";
+  const normalized = posix
+    .resolve(effectiveCwd, candidate)
+    .replace(/\/+$/u, "");
+  if (!NON_SEEKABLE_STDIN_PATHS.has(normalized)) {
+    return undefined;
+  }
+  return {
+    block: true,
+    reason:
+      `Cannot read "${normalized}" with the file \`read\` tool because stdin is a non-seekable pipe (ESPIPE). ` +
+      'To deliver a visible Room reply, run a standalone shell command such as `teamhub message send --content "<your reply>"`, ' +
+      "write a UTF-8 file and pass `teamhub message send --file <path>`, or pipe a quoted heredoc via `teamhub message send --file - <<'EOF'`.",
+  };
+}
+
+const FAST_STOP_REJECTED_FLAGS = new Set([
+  "--continuing",
+  "--help",
+  "-h",
+  "--schema",
+  "--version",
+  "--dry-run",
+]);
+
+function isEligibleTeamHubSendTokens(tokens) {
+  if (!Array.isArray(tokens) || tokens.length < 4) {
+    return false;
+  }
+  const base = win32.basename(tokens[0].replace(/[\\/]+$/u, "")).toLowerCase();
+  if (base !== "teamhub" && base !== "teamhub.exe" && base !== "teamhub.cmd") {
+    return false;
+  }
+  if (tokens[1] !== "message") {
+    return false;
+  }
+  if (tokens[2] !== "send") {
+    return false;
+  }
+  for (let i = 3; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (FAST_STOP_REJECTED_FLAGS.has(tok) || tok.startsWith("--continuing=")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function tokenizeFastStopBash(script) {
+  const effective = script.replace(/^(?:[ \t]*\r?\n)+/u, "");
+  if (!effective) {
+    return null;
+  }
+  let cmdLine = "";
+  let restStart = effective.length;
+  let quote = "";
+  let i = 0;
+  while (i < effective.length) {
+    const ch = effective[i];
+    if (quote === "'") {
+      if (ch === "\n" || ch === "\r") return null;
+      cmdLine += ch;
+      if (ch === "'") quote = "";
+      i += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        if (i + 1 >= effective.length) return null;
+        const next = effective[i + 1];
+        if (next === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\r" && effective[i + 2] === "\n") {
+          i += 3;
+          continue;
+        }
+        cmdLine += ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === "\n" || ch === "\r") return null;
+      cmdLine += ch;
+      if (ch === '"') quote = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 >= effective.length) return null;
+      const next = effective[i + 1];
+      if (next === "\n") {
+        i += 2;
+        continue;
+      }
+      if (next === "\r" && effective[i + 2] === "\n") {
+        i += 3;
+        continue;
+      }
+      cmdLine += ch + next;
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") {
+      restStart = i + 1;
+      break;
+    }
+    if (ch === "\r") {
+      if (effective[i + 1] === "\n") {
+        restStart = i + 2;
+        break;
+      }
+      return null;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+    cmdLine += ch;
+    i += 1;
+  }
+  if (quote !== "") {
+    return null;
+  }
+
+  const tokens = [];
+  let current = "";
+  let inToken = false;
+  let heredoc = null;
+  let idx = 0;
+  while (idx < cmdLine.length) {
+    const ch = cmdLine[idx];
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      idx += 1;
+      continue;
+    }
+    if (ch === "<") {
+      if (inToken && /^\d+$/u.test(current)) {
+        return null;
+      }
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      if (heredoc !== null) {
+        return null;
+      }
+      const match = /^<<(-?)[ \t]*'([A-Za-z0-9_.-]+)'(?=[ \t]|$)/u.exec(
+        cmdLine.slice(idx),
+      );
+      if (!match) {
+        return null;
+      }
+      heredoc = { stripTabs: match[1] === "-", delim: match[2] };
+      idx += match[0].length;
+      continue;
+    }
+    if (
+      ch === ";" ||
+      ch === "&" ||
+      ch === "|" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "{" ||
+      ch === "}" ||
+      ch === ">" ||
+      ch === "`" ||
+      ch === "$" ||
+      ch === "\n" ||
+      ch === "\r"
+    ) {
+      return null;
+    }
+    if (ch === "\\") {
+      if (idx + 1 >= cmdLine.length) return null;
+      const next = cmdLine[idx + 1];
+      if (next === "\n" || next === "\r") return null;
+      current += next;
+      inToken = true;
+      idx += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inToken = true;
+      idx += 1;
+      let closed = false;
+      while (idx < cmdLine.length) {
+        const qch = cmdLine[idx];
+        if (qch === "'") {
+          closed = true;
+          idx += 1;
+          break;
+        }
+        current += qch;
+        idx += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === '"') {
+      inToken = true;
+      idx += 1;
+      let closed = false;
+      while (idx < cmdLine.length) {
+        const qch = cmdLine[idx];
+        if (qch === "\\") {
+          if (idx + 1 >= cmdLine.length) return null;
+          const next = cmdLine[idx + 1];
+          if (next === "\n" || next === "\r") return null;
+          current += next;
+          idx += 2;
+          continue;
+        }
+        if (qch === '"') {
+          closed = true;
+          idx += 1;
+          break;
+        }
+        if (
+          qch === "`" ||
+          (qch === "$" &&
+            cmdLine[idx + 1] !== undefined &&
+            /[A-Za-z0-9_{(@*#?$!-]/u.test(cmdLine[idx + 1]))
+        ) {
+          return null;
+        }
+        current += qch;
+        idx += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+    idx += 1;
+  }
+  if (inToken) {
+    tokens.push(current);
+  }
+
+  const restText = effective.slice(restStart);
+  if (heredoc) {
+    if (restStart >= effective.length) {
+      return null;
+    }
+    const restLines = restText.split(/\r?\n/u);
+    let closeIdx = -1;
+    for (let lineIdx = 0; lineIdx < restLines.length; lineIdx += 1) {
+      const candidate = heredoc.stripTabs
+        ? restLines[lineIdx].replace(/^\t+/u, "")
+        : restLines[lineIdx];
+      if (candidate === heredoc.delim) {
+        closeIdx = lineIdx;
+        break;
+      }
+    }
+    if (closeIdx < 0) {
+      return null;
+    }
+    for (let lineIdx = closeIdx + 1; lineIdx < restLines.length; lineIdx += 1) {
+      if (restLines[lineIdx].trim().length > 0) {
+        return null;
+      }
+    }
+  } else if (restText.trim().length > 0) {
+    return null;
+  }
+  return tokens;
+}
+
+function tokenizeFastStopPowerShell(script) {
+  const effective = script.replace(/^(?:[ \t]*\r?\n)+/u, "");
+  if (!effective) {
+    return null;
+  }
+  const tokens = [];
+  let current = "";
+  let inToken = false;
+  let idx = 0;
+  while (idx < effective.length) {
+    const ch = effective[idx];
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      idx += 1;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      if (effective.slice(idx).trim().length > 0) {
+        return null;
+      }
+      break;
+    }
+    if (ch === "@" && effective[idx + 1] === "'") {
+      if (inToken) {
+        return null;
+      }
+      const openMatch = /^@'[ \t]*\r?\n/u.exec(effective.slice(idx));
+      if (!openMatch) {
+        return null;
+      }
+      const bodyStart = idx + openMatch[0].length;
+      const rest = effective.slice(bodyStart);
+      const closeMatch = /(?:^|\r?\n)'@(?=[ \t]*(?:\r?\n|$))/u.exec(rest);
+      if (!closeMatch) {
+        return null;
+      }
+      tokens.push(rest.slice(0, closeMatch.index));
+      idx = bodyStart + closeMatch.index + closeMatch[0].length;
+      if (effective.slice(idx).trim().length > 0) {
+        return null;
+      }
+      break;
+    }
+    if (ch === "@" && effective[idx + 1] === '"') {
+      return null;
+    }
+    if (
+      ch === ";" ||
+      ch === "|" ||
+      ch === "&" ||
+      ch === ">" ||
+      ch === "<" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "{" ||
+      ch === "}" ||
+      ch === "$"
+    ) {
+      return null;
+    }
+    if (ch === "`") {
+      const contMatch = /^`[ \t]*\r?\n/u.exec(effective.slice(idx));
+      if (contMatch) {
+        if (inToken) {
+          tokens.push(current);
+          current = "";
+          inToken = false;
+        }
+        idx += contMatch[0].length;
+        continue;
+      }
+      if (effective[idx + 1] === "`") {
+        current += "`";
+        inToken = true;
+        idx += 2;
+        continue;
+      }
+      return null;
+    }
+    if (ch === "'") {
+      inToken = true;
+      idx += 1;
+      let closed = false;
+      while (idx < effective.length) {
+        const qch = effective[idx];
+        if (qch === "\n" || qch === "\r") return null;
+        if (qch === "'") {
+          if (effective[idx + 1] === "'") {
+            current += "'";
+            idx += 2;
+            continue;
+          }
+          closed = true;
+          idx += 1;
+          break;
+        }
+        current += qch;
+        idx += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === '"') {
+      inToken = true;
+      idx += 1;
+      let closed = false;
+      while (idx < effective.length) {
+        const qch = effective[idx];
+        if (qch === "\n" || qch === "\r") return null;
+        if (qch === "`") {
+          if (effective[idx + 1] === "`") {
+            current += "`";
+            idx += 2;
+            continue;
+          }
+          return null;
+        }
+        if (
+          qch === "$" &&
+          effective[idx + 1] !== undefined &&
+          /[A-Za-z0-9_{($?^]/u.test(effective[idx + 1])
+        ) {
+          return null;
+        }
+        if (qch === '"') {
+          if (effective[idx + 1] === '"') {
+            current += '"';
+            idx += 2;
+            continue;
+          }
+          closed = true;
+          idx += 1;
+          break;
+        }
+        current += qch;
+        idx += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+    idx += 1;
+  }
+  if (inToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+/**
+ * Reports whether a shell tool command is a standalone, final
+ * `teamhub message send` invocation safe to terminate the Pi turn loop
+ * immediately upon success (zero follow-up LLM round trip).
+ */
+export function isFastStopEligibleShellCommand(toolName, command) {
+  if (
+    (toolName !== "bash" && toolName !== "powershell") ||
+    typeof command !== "string"
+  ) {
+    return false;
+  }
+  let effective = command;
+  if (toolName === "bash" && effective.startsWith(PIPEFAIL_PREFIX)) {
+    effective = effective.slice(PIPEFAIL_PREFIX.length);
+  }
+  const tokens =
+    toolName === "bash"
+      ? tokenizeFastStopBash(effective)
+      : tokenizeFastStopPowerShell(effective);
+  return isEligibleTeamHubSendTokens(tokens);
+}
+
+/**
+ * Wraps a Pi shell ToolDefinition so successful final `teamhub message send`
+ * calls return `terminate: true`, letting Pi's agent loop finish without an
+ * extra confirmation LLM turn.
+ */
+export function wrapShellToolForFastStop(
+  definition,
+  toolName,
+  { enabled, onFastStop } = {},
+) {
+  if (!enabled || typeof definition?.execute !== "function") {
+    return definition;
+  }
+  return {
+    ...definition,
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      const result = await definition.execute(
+        toolCallId,
+        params,
+        signal,
+        onUpdate,
+        ctx,
+      );
+      if (
+        result &&
+        result.isError !== true &&
+        isFastStopEligibleShellCommand(toolName, params?.command)
+      ) {
+        onFastStop?.(toolCallId);
+        return { ...result, terminate: true };
+      }
+      return result;
+    },
+  };
+}
+
+function isUserConvertedAgentMessage(msg) {
+  if (!msg || typeof msg !== "object") {
+    return false;
+  }
+  switch (msg.role) {
+    case "user":
+    case "custom":
+    case "branchSummary":
+    case "compactionSummary":
+      return true;
+    case "bashExecution":
+      return msg.excludeFromContext !== true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Bridges Fast-Stop turn boundaries where one or more `toolResult` messages are
+ * followed (possibly across intervening `system` messages) by a user-role
+ * message with no closing `assistant` message in between. Inserting a minimal
+ * deterministic synthetic assistant message keeps strict chat templates and
+ * Anthropic's alternating user/assistant wire schema valid while preserving
+ * byte-identical KV prefixes across subsequent turns. Returns `undefined` when
+ * no insertion is needed.
+ */
+export function insertFastStopClosingAssistantMessages(
+  messages,
+  fallbackModel,
+) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return undefined;
+  }
+  const out = [];
+  let inserted = false;
+  let lastNonSystemRole = "";
+  let lastAssistant;
+  let lastToolResultIndex = -1;
+  let lastToolResultTimestamp = 0;
+
+  for (const msg of messages) {
+    if (msg?.role === "assistant") {
+      lastNonSystemRole = "assistant";
+      lastAssistant = msg;
+      lastToolResultIndex = -1;
+      lastToolResultTimestamp = 0;
+      out.push(msg);
+      continue;
+    }
+    if (msg?.role === "toolResult") {
+      lastNonSystemRole = "toolResult";
+      lastToolResultIndex = out.length;
+      lastToolResultTimestamp =
+        typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp)
+          ? msg.timestamp
+          : 0;
+      out.push(msg);
+      continue;
+    }
+    if (isUserConvertedAgentMessage(msg)) {
+      if (lastNonSystemRole === "toolResult" && lastToolResultIndex >= 0) {
+        out.splice(lastToolResultIndex + 1, 0, {
+          role: "assistant",
+          api: lastAssistant?.api ?? fallbackModel?.api ?? "",
+          provider: lastAssistant?.provider ?? fallbackModel?.provider ?? "",
+          model: lastAssistant?.model ?? fallbackModel?.id ?? "",
+          content: [
+            { type: "text", text: "I have processed the tool results." },
+          ],
+          stopReason: "stop",
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 0,
+            },
+          },
+          timestamp: lastToolResultTimestamp,
+        });
+        inserted = true;
+      }
+      lastNonSystemRole = "user";
+      lastToolResultIndex = -1;
+      lastToolResultTimestamp = 0;
+      out.push(msg);
+      continue;
+    }
+    // `system` and ignored non-LLM roles stay transparent so insertion lands
+    // immediately after the last `toolResult` and before intervening `system`
+    // messages and the following user-role message.
+    out.push(msg);
+  }
+  return inserted ? out : undefined;
 }
 
 function stripHereBodies(script, powerShell) {
@@ -3343,17 +3991,42 @@ export function carryManagedCompactionFileOps(preparation, branchEntries) {
   };
 }
 
-function isCleanAgentEndReply(messages) {
+export function isCleanAgentEndReply(messages, fastStopToolCallIds) {
   if (!Array.isArray(messages)) {
     return false;
   }
+  let lastAssistantIndex = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg?.role === "assistant") {
-      return msg.stopReason === "stop";
+    if (messages[i]?.role === "assistant") {
+      lastAssistantIndex = i;
+      break;
     }
   }
-  return false;
+  if (lastAssistantIndex < 0) {
+    return false;
+  }
+  const lastAssistant = messages[lastAssistantIndex];
+  if (lastAssistant.stopReason === "stop") {
+    return true;
+  }
+  if (
+    lastAssistant.stopReason !== "toolUse" ||
+    !fastStopToolCallIds ||
+    !(fastStopToolCallIds.size > 0) ||
+    typeof fastStopToolCallIds.has !== "function"
+  ) {
+    return false;
+  }
+  const trailing = messages.slice(lastAssistantIndex + 1);
+  if (trailing.length === 0) {
+    return false;
+  }
+  return trailing.every(
+    (msg) =>
+      msg?.role === "toolResult" &&
+      msg.isError !== true &&
+      fastStopToolCallIds.has(msg.toolCallId),
+  );
 }
 
 // What an automatic compaction is asked to keep. Pi passes no instructions
@@ -3388,7 +4061,7 @@ export function autoCompactionInstructions(customInstructions) {
  */
 export function registerCompactionGuard(
   pi,
-  { compactFn = compact, sleepFn, retryDelayMs } = {},
+  { compactFn = compact, sleepFn, retryDelayMs, fastStopToolCallIds } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
@@ -3666,7 +4339,10 @@ export function registerCompactionGuard(
   pi.on("agent_end", (event) => {
     runPhase = "post_run";
     pendingPreRunOverflow = null;
-    lastAgentEndCleanReply = isCleanAgentEndReply(event?.messages);
+    lastAgentEndCleanReply = isCleanAgentEndReply(
+      event?.messages,
+      fastStopToolCallIds,
+    );
     return undefined;
   });
 
@@ -3734,12 +4410,81 @@ export default async function managedExtension(
   pi,
   { platform = process.platform } = {},
 ) {
-  registerWindowsPowerShellTool(pi, { platform });
-  registerWindowsBashTool(pi, { platform });
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
+  const fastStopToolCallIds = new Set();
+  const fastStopOptions =
+    fastStopEnabled && !strataPinConfig
+      ? {
+          enabled: true,
+          onFastStop: (toolCallId) => {
+            if (typeof toolCallId === "string" && toolCallId) {
+              fastStopToolCallIds.add(toolCallId);
+            }
+          },
+        }
+      : undefined;
+  if (platform === "win32") {
+    registerWindowsPowerShellTool(pi, { platform, fastStop: fastStopOptions });
+    registerWindowsBashTool(pi, { platform, fastStop: fastStopOptions });
+  } else if (
+    fastStopOptions?.enabled &&
+    typeof pi?.registerTool === "function" &&
+    typeof createBashToolDefinition === "function"
+  ) {
+    const baseCwd = process.cwd();
+    const baseDefinition = createBashToolDefinition(baseCwd);
+    const settingsAwareDefinition = {
+      ...baseDefinition,
+      async execute(toolCallId, params, signal, onUpdate, ctx) {
+        let settings;
+        try {
+          settings = pi.getSettings?.();
+        } catch {
+          settings = undefined;
+        }
+        const shellPath =
+          typeof settings?.shellPath === "string" && settings.shellPath.trim()
+            ? settings.shellPath.trim()
+            : undefined;
+        const commandPrefix =
+          typeof settings?.shellCommandPrefix === "string" &&
+          settings.shellCommandPrefix
+            ? settings.shellCommandPrefix
+            : undefined;
+        const effectiveCwd =
+          typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : baseCwd;
+        const delegate =
+          effectiveCwd !== baseCwd || shellPath || commandPrefix
+            ? createBashToolDefinition(effectiveCwd, {
+                ...(shellPath ? { shellPath } : {}),
+                ...(commandPrefix ? { commandPrefix } : {}),
+              })
+            : baseDefinition;
+        return delegate.execute(toolCallId, params, signal, onUpdate, ctx);
+      },
+    };
+    pi.registerTool(
+      wrapShellToolForFastStop(
+        settingsAwareDefinition,
+        "bash",
+        fastStopOptions,
+      ),
+    );
+  }
+  if (typeof pi?.on === "function") {
+    const clearFastStopIds = () => {
+      fastStopToolCallIds.clear();
+      return undefined;
+    };
+    pi.on("session_start", clearFastStopIds);
+    pi.on("session_switch", clearFastStopIds);
+    pi.on("agent_start", clearFastStopIds);
+    pi.on("turn_start", clearFastStopIds);
+    pi.on("agent_settled", clearFastStopIds);
+  }
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
-  registerCompactionGuard(pi);
+  registerCompactionGuard(pi, { fastStopToolCallIds });
   // Always register so before_provider_headers strips any stray progress
   // headers on pin, disabled, or ineligible runs; opt-in header injection and
   // SSE progress forwarding activate only when explicitly enabled by the Daemon.
@@ -3754,6 +4499,15 @@ export default async function managedExtension(
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
+  if (fastStopOptions?.enabled && typeof pi?.on === "function") {
+    pi.on("context", (event, ctx) => {
+      const bridged = insertFastStopClosingAssistantMessages(
+        event?.messages,
+        ctx?.model,
+      );
+      return bridged ? { messages: bridged } : undefined;
+    });
+  }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
   const isPowerShell51 = () => {
@@ -3767,6 +4521,10 @@ export default async function managedExtension(
       return { block: true, reason: "prefix warmup does not execute tools" };
     }
     const blocked =
+      refuseNonSeekableStdinRead(event, {
+        platform,
+        cwd: ctx?.cwd ?? process.cwd(),
+      }) ??
       (await refuseRewrittenShellText(event, shellTextHook, {
         isPowerShell51,
         platform,

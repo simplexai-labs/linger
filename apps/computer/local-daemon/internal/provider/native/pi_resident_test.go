@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1029,5 +1030,60 @@ func TestPiResidentUserStop(t *testing.T) {
 				t.Fatal("a completed session must reject another create")
 			}
 		})
+	}
+}
+
+func TestPiShapeDiffersOnFastStop(t *testing.T) {
+	dir := t.TempDir()
+	withExt := Profile{ManagedMCPExtension: "/opt/linger/extensions/pi-mcp.mjs"}
+	withoutExt := Profile{}
+	baseArgs := []string{"--mode", "rpc"}
+
+	localDefault, err := piShapeFor("/usr/bin/pi", baseArgs, withExt, RunSpec{
+		Dir:           dir,
+		Model:         piDefaultModel,
+		DefaultModel:  "localmodels-byok/Qwen4-35B",
+		ContextWindow: 32 * 1024,
+	}, "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudDefault, err := piShapeFor("/usr/bin/pi", baseArgs, withExt, RunSpec{
+		Dir:           dir,
+		Model:         piDefaultModel,
+		DefaultModel:  "anthropic/claude-sonnet-4",
+		ContextWindow: 32 * 1024,
+	}, "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffs := localDefault.differs(cloudDefault, false); !slices.Equal(diffs, []string{"fast_stop"}) {
+		t.Fatalf("local vs cloud default diffs = %v, want [fast_stop]", diffs)
+	}
+
+	localNoExt, err := piShapeFor("/usr/bin/pi", baseArgs, withoutExt, RunSpec{
+		Dir:           dir,
+		Model:         piDefaultModel,
+		DefaultModel:  "localmodels-byok/Qwen4-35B",
+		ContextWindow: 32 * 1024,
+	}, "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffs := localDefault.differs(localNoExt, false); !slices.Equal(diffs, []string{"fast_stop"}) {
+		t.Fatalf("local ext toggle diffs = %v, want [fast_stop]", diffs)
+	}
+
+	cloudNoExt, err := piShapeFor("/usr/bin/pi", baseArgs, withoutExt, RunSpec{
+		Dir:           dir,
+		Model:         piDefaultModel,
+		DefaultModel:  "anthropic/claude-sonnet-4",
+		ContextWindow: 32 * 1024,
+	}, "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffs := cloudDefault.differs(cloudNoExt, false); len(diffs) != 0 {
+		t.Fatalf("cloud ext toggle diffs = %v, want empty", diffs)
 	}
 }

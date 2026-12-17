@@ -321,6 +321,10 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	if strings.TrimSpace(spec.UIFeaturesJSON) != "" && p.profile.ManagedMCPExtension != "" {
 		env[piUIFeaturesEnvKey] = strings.TrimSpace(spec.UIFeaturesJSON)
 	}
+	deleteEnvKey(env, piFastStopEnvKey)
+	if p.profile.ManagedMCPExtension != "" && piFastStopEnabledFor(spec) {
+		env[piFastStopEnvKey] = "1"
+	}
 	if p.profile.RetainProcessTemp != nil {
 		if releaseTemp, err = p.profile.RetainProcessTemp(); err != nil {
 			return nil, fmt.Errorf("Pi process temp directory could not be retained: %w", err)
