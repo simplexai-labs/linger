@@ -95,6 +95,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   every address the name resolves to before asking; the proxy resolves the
   name again, so only certificates guard https against a name that changes
   its answer in between.
+- Slack imports interpret references before decoding escaped angle brackets
+  and ampersands, so literal examples keep their original text.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
 - Composio requests preserve context cancellation when waiting for headers or

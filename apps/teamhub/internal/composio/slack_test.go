@@ -548,3 +548,17 @@ func TestSlackSectionFallbackFollowsReadingOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackLiteralReferences(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"&lt;!here&gt; <!here>", "<!here> @here"},
+		{"&lt;@U1&gt; <@U1>", "<@U1> @U1"},
+		{"&lt;https://example.org|docs&gt;", "<https://example.org|docs>"},
+		{"<https://example.org?a=1&amp;b=2|A &amp; B>", "[A & B](https://example.org?a=1&b=2)"},
+		{"&amp;lt; &copy; &quot;", "&lt; &copy; &quot;"},
+	} {
+		if got := safeSlackText(tc.raw); got != tc.want {
+			t.Errorf("safeSlackText(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
