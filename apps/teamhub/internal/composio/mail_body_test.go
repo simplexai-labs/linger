@@ -76,3 +76,18 @@ func TestMailBodyEmptyPlainPartDoesNotHideHTML(t *testing.T) {
 		t.Fatalf("body=%q error=%v", body, err)
 	}
 }
+
+func TestListenerBodyUsesFullRuneBudget(t *testing.T) {
+	const marker = "\n[Body truncated]"
+	full := strings.Repeat("€", pollMailBodyRunes)
+	if got := PollMailBody(full, false); got != full {
+		t.Fatal("complete body changed at the limit")
+	}
+	want := strings.Repeat("€", pollMailBodyRunes-len(marker)) + marker
+	if got := pollTextBody(full, true); got != want {
+		t.Error("provider truncation notice must fit inside the limit")
+	}
+	if got := pollTextBody(full+"x", false); got != want {
+		t.Error("local truncation notice must fit inside the limit")
+	}
+}

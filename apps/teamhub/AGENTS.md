@@ -30,6 +30,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
   date of an all-day occurrence.
+- Listener text bodies can use all 8,000 runes after cleaning. When the
+  provider or TeamHub truncates a body, the notice counts toward that limit.
 - Feishu Mail is the one connected app TeamHub runs itself
   (`internal/feishu`, `externalsource/feishu.go`): Composio has no Feishu
   toolkit. Every call runs through the owner's own lark-cli on the online

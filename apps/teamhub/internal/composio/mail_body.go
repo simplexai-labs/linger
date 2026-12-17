@@ -46,14 +46,14 @@ func pollTextBody(body string, truncated bool) string {
 	body = strings.Join(lines, "\n")
 	const marker = "\n[Body truncated]"
 	runes := []rune(body)
+	// Complete bodies can use the whole budget. Only a truncated body needs a notice.
+	if !truncated && len(runes) <= pollMailBodyRunes {
+		return body
+	}
 	if len(runes) > pollMailBodyRunes-len(marker) {
 		body = string(runes[:pollMailBodyRunes-len(marker)])
-		truncated = true
 	}
-	if truncated {
-		body += marker
-	}
-	return body
+	return body + marker
 }
 
 // ReadOutlookMessageBody fetches only the message body, not attachments. A 404
