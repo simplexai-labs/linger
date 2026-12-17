@@ -1446,8 +1446,10 @@ func lookupDeployAPIKeyFile(toolStateDir, modelID, baseURL string) string {
 		matches := rec.ID == modelID ||
 			fileBase == sanitizedTarget ||
 			(normalizedTargetURL != "" && rec.Plan.Endpoint != nil && normalizeEndpointURL(rec.Plan.Endpoint.BaseURL) == normalizedTargetURL)
-		if matches && strings.TrimSpace(rec.Plan.Service.DeployDir) != "" {
-			return filepath.Join(strings.TrimSpace(rec.Plan.Service.DeployDir), "api-key")
+		if matches {
+			if deployDir := resolveDeployDirPath(rec.Plan.Service.DeployDir); deployDir != "" {
+				return filepath.Join(deployDir, "api-key")
+			}
 		}
 	}
 	return ""

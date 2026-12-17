@@ -111,13 +111,29 @@
     promoting a structured Live request.
   - Loaded PolyStrata models get their serving concurrency on the same status
     refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
-    within the same 300 ms HTTP budget. The Daemon uses the deployment's
-    bearer key when present and caches the lookup for the loaded endpoint and
-    configuration. A valid slot count takes precedence over the discrete GPU
-    cap and effective posture. Unavailable slot metadata falls back to the
-    hardware cap, effective posture, and generation probe rules. Only a
-    pending generation probe overlays the loaded row as `loading` with
-    `concurrency_probing: true`.
+    within the same 300 ms HTTP budget. Loaded managed `llama.cpp` models read
+    `total_slots` from loopback `GET /props` within the same budget, clamped to
+    the configured and effective-posture slot ceiling while keeping the 8 GiB
+    discrete GPU single-slot cap, and share that cached `/props` response to
+    classify thinking control and fail-closed multi-system `chat_template`
+    support off the hot path. The Daemon uses the deployment's bearer key when
+    present (expanding leading `~/` subpaths safely after traversal checks) and
+    caches the lookup per loaded endpoint and model identity. A valid PolyStrata
+    slot count takes precedence over the discrete GPU cap and effective
+    posture. Definitively unavailable slot metadata falls back to the hardware
+    cap, effective posture, and generation probe rules; transient `llama.cpp`
+    `/props` failures retry on the next refresh without launching the generation
+    probe. Only a pending generation probe overlays the loaded row as `loading`
+    with `concurrency_probing: true`.
+  - For managed local `llama.cpp` Pi Runs whose live `/props` `chat_template`
+    explicitly renders non-first `system` messages without raising or merging
+    consecutive leading system messages, the Daemon passes the SHA-256 and
+    UTF-16 length of the static instruction prefix (`LINGER_PI_SYSTEM_SPLIT`)
+    so `tools/pi-mcp.mjs`'s `before_provider_request` hook splits OpenAI
+    Completions `messages[0]` into host-static `messages[0]` and volatile
+    `messages[1]` (`role: "system"`) without exposing
+    `<!-- LINGER_STATIC_PREFIX_END -->` or altering single-system, PolyStrata,
+    BYOK, or cloud requests.
   - Managed models and private BYOK endpoints use PolyStrata `/v1/status`
     for thinking control and XGrammar capabilities only when `service`
     identifies PolyStrata. Native JSON Schema requires

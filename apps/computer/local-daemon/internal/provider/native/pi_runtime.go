@@ -314,6 +314,8 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 		if p.goos() == "windows" && strings.TrimSpace(p.profile.WindowsGitBashPath) != "" {
 			env[piGitBashPathEnvKey] = strings.TrimSpace(p.profile.WindowsGitBashPath)
 		}
+	} else {
+		delete(env, PiSystemSplitEnvKey)
 	}
 	if p.guardsShellText(spec) {
 		env[piShellTextHookEnvKey] = spec.ShellTextHook

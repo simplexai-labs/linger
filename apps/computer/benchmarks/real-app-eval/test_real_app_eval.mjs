@@ -34,6 +34,7 @@ import {
   loadRealPromptBundle,
   parseBootstrapSkillsFromCatalogYaml,
   parseNodeServicesRunSlice,
+  resolveAgentRuntimeEffort,
   resolveCatalogModelForRuntime,
   resolveDesktopConnection,
   resolveLocalDaemonLogPath,
@@ -3440,4 +3441,189 @@ test("computeCaseStats and evaluateV5Gates separate guiFunctionalPass and postGu
     md,
     /Dev GUI Functional.*66\.7%.*2\/3.*post-GUI read-only shell: `1`/,
   );
+});
+
+test("product_chain forwards reasoning_effort for pi local models when set and omits it when unset", async () => {
+  assert.equal(resolveAgentRuntimeEffort("pi", "high"), "high");
+  assert.equal(resolveAgentRuntimeEffort("pi", " low "), "low");
+  assert.equal(resolveAgentRuntimeEffort("pi", undefined), null);
+  assert.equal(resolveAgentRuntimeEffort("pi", ""), null);
+  assert.equal(resolveAgentRuntimeEffort("pi", null), null);
+  assert.equal(resolveAgentRuntimeEffort("codex", undefined), "low");
+  assert.equal(resolveAgentRuntimeEffort("codex", "medium"), "medium");
+  assert.equal(resolveAgentRuntimeEffort("codex", ""), null);
+
+  const mockTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ev-pi-effort-"));
+  const createdRuntimePayloads = [];
+
+  const mockServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const body = bodyText ? JSON.parse(bodyText) : {};
+
+    const sendJson = (code, obj, extraHeaders = {}) => {
+      res.writeHead(code, {
+        "content-type": "application/json",
+        ...extraHeaders,
+      });
+      res.end(JSON.stringify(obj));
+    };
+
+    if (req.method === "POST" && url.pathname === "/v0/auth/login") {
+      sendJson(
+        200,
+        { identity: { actors: [{ id: "actor_owner", tenant_id: "ten_1" }] } },
+        { "set-cookie": ["linger_session=tok_pi_effort; Path=/; HttpOnly"] },
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v0/auth/logout") {
+      sendJson(200, { ok: true });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/tenants/ten_1/local-computers"
+    ) {
+      sendJson(200, {
+        items: [
+          {
+            computer_id: "comp_local_1",
+            status: "online",
+            workspace_grants: [
+              { grant_id: "grant_rw", mode: "workspace-write" },
+            ],
+            runtimes: [
+              {
+                type: "pi",
+                status: "ready",
+                models: [
+                  {
+                    id: "localmodels-lib-demo/demo-4b",
+                    is_default: true,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v0/tenants/ten_1/agents") {
+      createdRuntimePayloads.push(body.runtime);
+      sendJson(201, {
+        actor: { id: "actor_pi_1" },
+        agent_management_id: "agent_mgmt_pi_1",
+      });
+      return;
+    }
+    if (
+      req.method === "DELETE" &&
+      url.pathname === "/v0/tenants/ten_1/agents/actor_pi_1"
+    ) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      url.pathname === "/v0/tenants/ten_1/direct-rooms"
+    ) {
+      sendJson(201, { id: "room_pi_1", peer: body.peer_actor_id });
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      url.pathname === "/v0/rooms/room_pi_1/messages"
+    ) {
+      sendJson(201, { id: "msg_u_1" });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/rooms/room_pi_1/runtime-presentation-runs"
+    ) {
+      sendJson(200, {
+        items: [
+          {
+            room_id: "room_pi_1",
+            agent: { id: "actor_pi_1" },
+            run_id: "local-run-pi-effort",
+            status: "completed",
+          },
+        ],
+      });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/rooms/room_pi_1/messages"
+    ) {
+      sendJson(200, {
+        items: [
+          {
+            id: "msg_a_1",
+            author: { id: "actor_pi_1" },
+            raw_message: "Done",
+          },
+        ],
+      });
+      return;
+    }
+    sendJson(404, { error: "not_found" });
+  });
+
+  await new Promise((r) => mockServer.listen(0, "127.0.0.1", r));
+  try {
+    const port = mockServer.address().port;
+    const ownerFile = path.join(mockTmp, "owner.json");
+    fs.writeFileSync(
+      ownerFile,
+      JSON.stringify({ email: "owner@local", password: "secret" }),
+    );
+    const baseEnv = {
+      LINGER_EVAL_TEAMHUB_URL: `http://127.0.0.1:${port}`,
+      LINGER_EVAL_OWNER_FILE: ownerFile,
+      LINGER_HOME: mockTmp,
+    };
+
+    const withEffort = await runProductChainScenario({
+      scenario: { id: "S_PI_EFFORT_SET" },
+      prompt: "Ping",
+      roundIndex: 1,
+      runtime: "pi",
+      model: "localmodels-lib-demo/demo-4b",
+      effort: "high",
+      timeoutSec: 15,
+      traceDir: path.join(mockTmp, "traces"),
+      env: baseEnv,
+    });
+    assert.equal(withEffort.sessionError, null);
+    assert.equal(withEffort.effort, "high");
+    assert.equal(createdRuntimePayloads[0]?.reasoning_effort, "high");
+
+    const withoutEffort = await runProductChainScenario({
+      scenario: { id: "S_PI_EFFORT_UNSET" },
+      prompt: "Ping",
+      roundIndex: 1,
+      runtime: "small-model",
+      model: "localmodels-lib-demo/demo-4b",
+      timeoutSec: 15,
+      traceDir: path.join(mockTmp, "traces"),
+      env: baseEnv,
+    });
+    assert.equal(withoutEffort.sessionError, null);
+    assert.equal(withoutEffort.effort, null);
+    assert.equal(
+      "reasoning_effort" in (createdRuntimePayloads[1] || {}),
+      false,
+    );
+  } finally {
+    mockServer.closeAllConnections?.();
+    await new Promise((r) => mockServer.close(() => r()));
+    fs.rmSync(mockTmp, { recursive: true, force: true });
+  }
 });

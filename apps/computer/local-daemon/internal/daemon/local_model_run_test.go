@@ -568,6 +568,12 @@ func (f *fakeLocalModels) EngineForModel(piModel string) string {
 	return f.engines[piModel]
 }
 
+func (f *fakeLocalModels) SupportsMultiSystemMessages(piModel string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.multiSystem[piModel]
+}
+
 func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string, streaming bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

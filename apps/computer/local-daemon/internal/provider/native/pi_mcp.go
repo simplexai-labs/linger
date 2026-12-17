@@ -1,6 +1,8 @@
 package native
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +25,42 @@ const (
 	// PiPrefillProgressEnvKey opts a managed PolyStrata foreground Pi Run into
 	// per-request SSE prefill progress headers when the Gateway supports it.
 	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
+	// PiSystemSplitEnvKey passes the verified static system-prompt prefix
+	// boundary to the managed Pi extension for local llama.cpp models whose
+	// live chat template explicitly renders non-first system messages.
+	PiSystemSplitEnvKey = "LINGER_PI_SYSTEM_SPLIT"
 )
+
+type piSystemSplitConfig struct {
+	PrefixChars  int    `json:"prefixChars"`
+	PrefixSHA256 string `json:"prefixSha256"`
+}
+
+// EncodePiSystemSplitConfig encodes the UTF-16 code-unit length and UTF-8
+// SHA-256 digest of staticPrefix for the managed Pi extension's
+// before_provider_request hook. Empty input returns an empty string.
+func EncodePiSystemSplitConfig(staticPrefix string) string {
+	if staticPrefix == "" {
+		return ""
+	}
+	chars := 0
+	for _, r := range staticPrefix {
+		if r >= 0x10000 {
+			chars += 2
+		} else {
+			chars++
+		}
+	}
+	sum := sha256.Sum256([]byte(staticPrefix))
+	encoded, err := json.Marshal(piSystemSplitConfig{
+		PrefixChars:  chars,
+		PrefixSHA256: hex.EncodeToString(sum[:]),
+	})
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero
 // value wires nothing.

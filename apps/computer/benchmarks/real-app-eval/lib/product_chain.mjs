@@ -883,6 +883,17 @@ print(json.dumps({"nodeLogText": "\\n".join(node_lines), "daemonLogText": "\\n".
   return { nodeLogText, daemonLogText };
 }
 
+export function resolveAgentRuntimeEffort(runtimeType, effort) {
+  if (effort === undefined) {
+    return runtimeType === "codex" ? "low" : null;
+  }
+  if (typeof effort !== "string") {
+    return null;
+  }
+  const trimmed = effort.trim();
+  return trimmed || null;
+}
+
 export async function runScenario({
   scenario,
   prompt,
@@ -890,7 +901,7 @@ export async function runScenario({
   roundIndex = 1,
   runtime = "codex",
   model = "",
-  effort = "low",
+  effort,
   timeoutSec = 240,
   traceDir = "",
   env = process.env,
@@ -898,6 +909,7 @@ export async function runScenario({
   const promptList =
     Array.isArray(prompts) && prompts.length > 0 ? prompts : [prompt];
   const runtimeType = runtime === "codex" ? "codex" : "pi";
+  const effectiveEffort = resolveAgentRuntimeEffort(runtimeType, effort);
   const safeCase = sanitizeFileToken(scenario?.id || "case", "case");
   const setupStartMs = Date.now();
 
@@ -1011,9 +1023,7 @@ export async function runScenario({
         "Carry out the user's request directly and accurately using the available tools.",
       runtime: {
         model: resolvedModel.id,
-        ...(runtimeType === "codex" && effort
-          ? { reasoning_effort: effort }
-          : {}),
+        ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
         placement: {
           type: "local",
           computer_id: computer.computer_id,
@@ -1177,6 +1187,7 @@ export async function runScenario({
           computerId: computer.computer_id,
           runtime: runtimeType,
           model: resolvedModel.id,
+          effort: effectiveEffort,
           runIds: observedRunIds,
           elapsedMs,
           timedOut,
@@ -1194,7 +1205,7 @@ export async function runScenario({
       chain: "product",
       runtime,
       model: resolvedModel.id,
-      effort: runtimeType === "codex" ? effort : null,
+      effort: effectiveEffort,
       roomId,
       agentId,
       runIds: observedRunIds,
@@ -1225,7 +1236,7 @@ export async function runScenario({
       chain: "product",
       runtime,
       model: model || runtimeType,
-      effort: runtimeType === "codex" ? effort : null,
+      effort: effectiveEffort,
       roomId: null,
       agentId: createdAgentActorId || null,
       runIds: [],

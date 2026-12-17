@@ -608,10 +608,15 @@ before a Run, the downloaded model that Run's Agent names.
   `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
   `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
   instead of `role: "developer"`, detecting llama.cpp-compatible `/props`
-  `chat_template` thinking controls off the hot path (for BYOK endpoints,
-  `reasoning_effort` -> `thinkingLevelMap.off = "none"`, and for both BYOK and
+  `chat_template` thinking controls and fail-closed multi-system template
+  support off the hot path (for BYOK endpoints,
+  `reasoning_effort` -> `thinkingLevelMap.off = "none"`, for both BYOK and
   local models, `enable_thinking` ->
-  `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`)
+  `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`,
+  and for managed local `llama.cpp` models whose live `chat_template` explicitly
+  renders non-first `system` messages, enabling `LINGER_PI_SYSTEM_SPLIT` so Pi's
+  `before_provider_request` hook splits the host-static prefix into `messages[0]`
+  and the volatile per-Agent/Room/skills/cwd tail into `messages[1]`)
   so `--thinking off` disables reasoning tokens where `"off"` is allowed, and
   escaping any API key literal
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or

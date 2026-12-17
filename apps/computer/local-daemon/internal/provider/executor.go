@@ -91,18 +91,24 @@ type OperationSpec struct {
 	ClaudeSkillNames      []string
 	// ContextSkillDigest identifies the Skill packages of the Context View
 	// the Daemon published into the workspace.
-	ContextSkillDigest      string
-	CreateProviderSessionID string
-	ThinkingLevel           string
-	ThreadName              string
-	SystemPrompt            string
-	BaseInstructions        *string
-	DeveloperInstructions   *string
-	TaskID                  string
-	ExecutionRunRef         string
-	RegistrationID          string
-	DaemonVersion           string
-	CodexVersion            string
+	ContextSkillDigest       string
+	CreateProviderSessionID  string
+	ThinkingLevel            string
+	ThreadName               string
+	SystemPrompt             string
+	SystemPromptStaticPrefix string
+	// PiSplitSystemPrompt enables splitting messages[0] at
+	// SystemPromptStaticPrefix into two leading role="system" messages in the
+	// managed Pi extension when the target local llama.cpp model's live chat
+	// template explicitly renders non-first system messages.
+	PiSplitSystemPrompt   bool
+	BaseInstructions      *string
+	DeveloperInstructions *string
+	TaskID                string
+	ExecutionRunRef       string
+	RegistrationID        string
+	DaemonVersion         string
+	CodexVersion          string
 	// WithoutNativeWebTools turns off the Runtime's own web search and page
 	// fetch, which a model served through the localmodels gateway cannot run.
 	WithoutNativeWebTools bool
@@ -500,12 +506,21 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		environment["LINGER_PI_SESSION_ROOT"] = filepath.Join(runtimeHome.Path, "sessions")
 		for k := range environment {
-			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) {
+			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) || strings.EqualFold(k, native.PiSystemSplitEnvKey) {
 				delete(environment, k)
 			}
 		}
 		if (spec.OperationKind == "run.start" || spec.OperationKind == operationProviderPrepareKind) && spec.SupportsActivityProgress && native.IsPolyStrataLocalEngine(spec.LocalEngine) {
 			environment[native.PiPrefillProgressEnvKey] = "1"
+		}
+		if (spec.OperationKind == "run.start" || spec.OperationKind == operationProviderPrepareKind) &&
+			spec.PiSplitSystemPrompt &&
+			spec.SystemPromptStaticPrefix != "" &&
+			(spec.SystemPrompt == spec.SystemPromptStaticPrefix ||
+				strings.HasPrefix(spec.SystemPrompt, spec.SystemPromptStaticPrefix+"\n\n")) {
+			if encoded := native.EncodePiSystemSplitConfig(spec.SystemPromptStaticPrefix); encoded != "" {
+				environment[native.PiSystemSplitEnvKey] = encoded
+			}
 		}
 	}
 	if e.RuntimeHomeRoot != "" && spec.Provider == "antigravity" {

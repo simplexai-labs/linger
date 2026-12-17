@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -179,10 +180,13 @@ type Library struct {
 	polySlots       map[string]polySlotResult
 	// polySlotGenerations fences in-flight slot lookups against lifecycle changes.
 	polySlotGenerations map[string]uint64
-	prober              *concurrencyProber
-	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	prefixWarmups       map[string]*activePrefixWarmup
-	prefixWarmed        map[string]prefixWarmupFingerprint
+	llamaProps          map[string]llamaPropsResult
+	// llamaPropsGenerations fences in-flight llama.cpp /props lookups against lifecycle changes.
+	llamaPropsGenerations map[string]uint64
+	prober                *concurrencyProber
+	warmupPrefix          func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	prefixWarmups         map[string]*activePrefixWarmup
+	prefixWarmed          map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -238,6 +242,10 @@ type Library struct {
 	// "<normalizedBaseURL>|<servedModel>" so disk fast-path checks never hit
 	// the network on the user message -> provider_ready critical path.
 	thinkingControls map[string]string
+	// multiSystemSupport caches fail-closed /props chat_template multi-system
+	// probe results keyed by "<normalizedBaseURL>|<servedModel>" for managed
+	// llama.cpp models so Run startup reads it without network I/O.
+	multiSystemSupport map[string]bool
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
 	settleOnce sync.Once
@@ -328,9 +336,11 @@ func New(options Options) *Library {
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
 		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
-		polySlots:           make(map[string]polySlotResult),
-		polySlotGenerations: make(map[string]uint64),
-		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
+		polySlots:             make(map[string]polySlotResult),
+		polySlotGenerations:   make(map[string]uint64),
+		llamaProps:            make(map[string]llamaPropsResult),
+		llamaPropsGenerations: make(map[string]uint64),
+		prefixWarmups:         make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
@@ -342,6 +352,7 @@ func New(options Options) *Library {
 		healthURLs:            make(map[string]cachedHealthEndpoint),
 		diskEngines:           make(map[string]string),
 		thinkingControls:      make(map[string]string),
+		multiSystemSupport:    make(map[string]bool),
 		bgRefreshDelay:        250 * time.Millisecond,
 		launchCtx:             launchCtx,
 		launchCancel:          launchCancel,
@@ -991,7 +1002,7 @@ func localThinkingControlKey(spec DirectPiModelSpec) string {
 }
 
 func (l *Library) evictThinkingControlsForModelLocked(modelID string) {
-	if len(l.thinkingControls) == 0 || modelID == "" {
+	if (len(l.thinkingControls) == 0 && len(l.multiSystemSupport) == 0 && len(l.llamaProps) == 0) || modelID == "" {
 		return
 	}
 	providerID := localPiProviderID(modelID)
@@ -1012,32 +1023,48 @@ func (l *Library) evictThinkingControlsForModelLocked(modelID string) {
 			}
 		}
 	}
+	evictKey := func(key string) {
+		delete(l.thinkingControls, key)
+		delete(l.multiSystemSupport, key)
+	}
 	for _, spec := range l.specs {
 		if spec.Provider == providerID || (spec.PiModel != "" && slices.Contains(piModels, NormalizeLocalPiModel(spec.PiModel))) {
-			delete(l.thinkingControls, localThinkingControlKey(spec))
+			evictKey(localThinkingControlKey(spec))
+			if base := normalizeEndpointURL(spec.BaseURL); base != "" {
+				baseURLs = append(baseURLs, base)
+			}
 		}
 	}
-	for key := range l.thinkingControls {
+	matchesModel := func(key string) bool {
 		base, model, ok := strings.Cut(key, "|")
 		if !ok {
-			continue
+			return false
 		}
 		if slices.Contains(baseURLs, base) || model == modelID {
-			delete(l.thinkingControls, key)
-			continue
+			return true
 		}
-		if providerID != "" && slices.Contains(piModels, NormalizeLocalPiModel(providerID+"/"+model)) {
+		return providerID != "" && slices.Contains(piModels, NormalizeLocalPiModel(providerID+"/"+model))
+	}
+	for key := range l.thinkingControls {
+		if matchesModel(key) {
 			delete(l.thinkingControls, key)
 		}
 	}
+	for key := range l.multiSystemSupport {
+		if matchesModel(key) {
+			delete(l.multiSystemSupport, key)
+		}
+	}
+	l.evictLlamaPropsLocked(modelID, baseURLs...)
 }
 
 func (l *Library) pruneThinkingControlsLocked(activeSpecs []DirectPiModelSpec) {
-	if len(l.thinkingControls) == 0 {
+	if len(l.thinkingControls) == 0 && len(l.multiSystemSupport) == 0 {
 		return
 	}
 	if len(activeSpecs) == 0 {
 		clear(l.thinkingControls)
+		clear(l.multiSystemSupport)
 		return
 	}
 	activeKeys := make(map[string]struct{}, len(activeSpecs))
@@ -1047,6 +1074,11 @@ func (l *Library) pruneThinkingControlsLocked(activeSpecs []DirectPiModelSpec) {
 	for key := range l.thinkingControls {
 		if _, ok := activeKeys[key]; !ok {
 			delete(l.thinkingControls, key)
+		}
+	}
+	for key := range l.multiSystemSupport {
+		if _, ok := activeKeys[key]; !ok {
+			delete(l.multiSystemSupport, key)
 		}
 	}
 }
@@ -1080,6 +1112,33 @@ func (l *Library) cachedPolyStrataThinkingControlLocked(baseURL string) string {
 	return ""
 }
 
+func llamaPropsMatchesSpec(modelID string, result llamaPropsResult, spec DirectPiModelSpec) bool {
+	specPi := NormalizeLocalPiModel(canonicalSpecPiModel(spec))
+	if result.piModel != "" && specPi != "" {
+		return sameLocalPiModel(result.piModel, specPi)
+	}
+	specModel := strings.TrimSpace(spec.Model)
+	if result.servedModel != "" && specModel != "" && result.servedModel != specModel {
+		return false
+	}
+	specProvider := strings.TrimSpace(spec.Provider)
+	if specProvider != "" && modelID != "" && localPiProviderID(modelID) == specProvider {
+		return true
+	}
+	return specModel != "" && modelID != "" && specModel == modelID
+}
+
+func (l *Library) cachedLlamaPropsLocked(spec DirectPiModelSpec) (llamaPropsResult, bool) {
+	for modelID, result := range l.llamaProps {
+		if result.hasResult &&
+			sameEndpointRoot(result.target.baseURL, spec.BaseURL) &&
+			llamaPropsMatchesSpec(modelID, result, spec) {
+			return result, true
+		}
+	}
+	return llamaPropsResult{}, false
+}
+
 func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []DirectPiModelSpec, expectedStopGen uint64) []DirectPiModelSpec {
 	if l == nil || len(specs) == 0 {
 		return specs
@@ -1091,7 +1150,7 @@ func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []D
 		if api == "" {
 			api = "openai-completions"
 		}
-		if api != "openai-completions" || len(spec.Efforts) == 0 {
+		if api != "openai-completions" {
 			continue
 		}
 		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
@@ -1101,46 +1160,91 @@ func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []D
 		if engine == "" {
 			engine = l.EngineForModel(canonicalSpecPiModel(spec))
 		}
+		normEngine := normalizeEngineName(engine)
 		key := localThinkingControlKey(spec)
 		l.mu.Lock()
 		if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
 			l.mu.Unlock()
 			return out
 		}
-		if isPolyStrataEngine(normalizeEngineName(engine)) {
-			// Only cache authoritative status. Disk bootstrap can precede the probe.
-			if probed := l.cachedPolyStrataThinkingControlLocked(spec.BaseURL); probed != "" {
-				if l.thinkingControls == nil {
-					l.thinkingControls = make(map[string]string)
+		if isPolyStrataEngine(normEngine) {
+			if len(spec.Efforts) > 0 {
+				// Only cache authoritative status. Disk bootstrap can precede the probe.
+				if probed := l.cachedPolyStrataThinkingControlLocked(spec.BaseURL); probed != "" {
+					if l.thinkingControls == nil {
+						l.thinkingControls = make(map[string]string)
+					}
+					l.thinkingControls[key] = probed
+					out[i].ThinkingControl = probed
+				} else if spec.ThinkingControl == "" {
+					out[i].ThinkingControl = piThinkingControlReasoningEffortNone
 				}
-				l.thinkingControls[key] = probed
-				out[i].ThinkingControl = probed
-			} else if spec.ThinkingControl == "" {
-				out[i].ThinkingControl = piThinkingControlReasoningEffortNone
 			}
 			l.mu.Unlock()
 			continue
 		}
+		if normEngine == "mlx" {
+			l.mu.Unlock()
+			continue
+		}
+		needThinking := len(spec.Efforts) > 0 && spec.ThinkingControl == ""
+		_, hasMultiSystem := l.multiSystemSupport[key]
+		// Only explicit managed llama.cpp deployments probe /props for
+		// multi-system chat_template support.
+		allowMultiSystem := isLlamaCppEngine(engine)
+		if allowMultiSystem {
+			if cachedProps, ok := l.cachedLlamaPropsLocked(spec); ok {
+				if l.multiSystemSupport == nil {
+					l.multiSystemSupport = make(map[string]bool)
+				}
+				l.multiSystemSupport[key] = cachedProps.supportsMultiSystem
+				if needThinking && cachedProps.thinkingControl != "" {
+					if l.thinkingControls == nil {
+						l.thinkingControls = make(map[string]string)
+					}
+					l.thinkingControls[key] = cachedProps.thinkingControl
+					out[i].ThinkingControl = cachedProps.thinkingControl
+				}
+				l.mu.Unlock()
+				continue
+			}
+		}
+		needMultiSystem := allowMultiSystem && !hasMultiSystem
+		var httpClient *http.Client
+		if l.prober != nil {
+			httpClient = l.prober.client
+		}
 		l.mu.Unlock()
-		if spec.ThinkingControl != "" {
+		if !needThinking && !needMultiSystem {
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, localLlamaPropsTimeout)
-		detected := probeLlamaThinkingControl(probeCtx, nil, spec.BaseURL, readLocalAPIKey(spec.APIKeyFile), true)
+		doc, definitiveNonLlama := fetchLlamaPropsDoc(probeCtx, httpClient, spec.BaseURL, readLocalAPIKey(spec.APIKeyFile), true)
 		cancel()
-		if detected != "" {
-			l.mu.Lock()
-			if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
-				l.mu.Unlock()
-				return out
-			}
-			if l.thinkingControls == nil {
-				l.thinkingControls = make(map[string]string)
-			}
-			l.thinkingControls[key] = detected
-			l.mu.Unlock()
-			out[i].ThinkingControl = detected
+		if doc == nil && !definitiveNonLlama {
+			continue
 		}
+		l.mu.Lock()
+		if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
+			l.mu.Unlock()
+			return out
+		}
+		if needMultiSystem {
+			if l.multiSystemSupport == nil {
+				l.multiSystemSupport = make(map[string]bool)
+			}
+			l.multiSystemSupport[key] = classifyLlamaPropsMultiSystem(doc)
+		}
+		if needThinking {
+			if detected := llamaPropsThinkingControl(doc, definitiveNonLlama); detected != "" {
+				if l.thinkingControls == nil {
+					l.thinkingControls = make(map[string]string)
+				}
+				l.thinkingControls[key] = detected
+				out[i].ThinkingControl = detected
+			}
+		}
+		l.mu.Unlock()
 	}
 	return out
 }
@@ -1485,6 +1589,7 @@ func (l *Library) finishRefreshLocked(
 		l.cancelAllPrefixWarmups()
 		l.mu.Lock()
 		clear(l.thinkingControls)
+		clear(l.multiSystemSupport)
 		l.mu.Unlock()
 	}
 	var runtimeIndexHealth map[string]cachedHealthEndpoint
@@ -3956,6 +4061,57 @@ func (l *Library) recordDiskEnginesLocked(records []diskModelRecord) {
 	}
 }
 
+// SupportsMultiSystemMessages reports whether a loaded managed llama.cpp
+// model's live /props chat_template explicitly renders non-first system
+// messages so Pi can split the static prompt prefix into messages[0] and the
+// volatile tail into messages[1]. Fail-closed: returns false for non-llama.cpp
+// engines (including PolyStrata and MLX), BYOK or unknown models, unprobed
+// deployments, or templates that reject or drop non-first system messages.
+func (l *Library) SupportsMultiSystemMessages(piModel string) bool {
+	if l == nil || strings.TrimSpace(piModel) == "" {
+		return false
+	}
+	norm := NormalizeLocalPiModel(piModel)
+	if norm == "" || IsByokRuntimeModel(norm) {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, spec := range l.specs {
+		if !sameLocalPiModel(spec.PiModel, norm) {
+			continue
+		}
+		api := strings.TrimSpace(spec.API)
+		if api != "" && api != "openai-completions" {
+			return false
+		}
+		engine := strings.TrimSpace(spec.Engine)
+		if engine == "" {
+			engine = l.engineForModelLocked(norm)
+		}
+		if !isLlamaCppEngine(engine) {
+			return false
+		}
+		if supported, ok := l.multiSystemSupport[localThinkingControlKey(spec)]; ok {
+			return supported
+		}
+		if cachedProps, ok := l.cachedLlamaPropsLocked(spec); ok {
+			return cachedProps.supportsMultiSystem
+		}
+		return false
+	}
+	return false
+}
+
+func (l *Library) engineForModelLocked(norm string) string {
+	if l.current != nil && l.current.Available {
+		if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, norm) }); row != nil {
+			return normalizeModelTelemetryEngine(row.Engine)
+		}
+	}
+	return l.diskEngines[norm]
+}
+
 // EngineForModel returns the normalized serving engine ("polystrata", "mlx",
 // or "llama.cpp") for a known local library model selector, or "" when unknown.
 // Both "polystrata" and CUDA-only "strata" rows normalize to "polystrata".
@@ -3969,12 +4125,7 @@ func (l *Library) EngineForModel(piModel string) string {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.current != nil && l.current.Available {
-		if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, norm) }); row != nil {
-			return normalizeModelTelemetryEngine(row.Engine)
-		}
-	}
-	return l.diskEngines[norm]
+	return l.engineForModelLocked(norm)
 }
 
 func (l *Library) touchActivity(id string) {

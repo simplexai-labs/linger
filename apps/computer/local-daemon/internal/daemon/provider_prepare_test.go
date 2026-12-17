@@ -400,21 +400,27 @@ func TestProviderPrepareJoinedStartDoesNotBlockReceiveLoop(t *testing.T) {
 }
 
 type piPrepareResolver struct {
-	model string
+	model              string
+	systemPrompt       string
+	systemStaticPrefix string
+	env                map[string]string
 }
 
 func (r piPrepareResolver) Resolve(_ context.Context, command protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
 	return provider.OperationSpec{
-		OperationKind:           "run.start",
-		Provider:                "pi",
-		ExecutablePath:          "/bin/pi",
-		Model:                   r.model,
-		TenantID:                command.TenantID,
-		OwnerActorID:            "owner-1",
-		AgentID:                 command.AgentID,
-		ScopeID:                 command.ExecutionContextKey,
-		CreateProviderSessionID: "pi-session-1",
-		WorkingDirectory:        "/tmp",
+		OperationKind:            "run.start",
+		Provider:                 "pi",
+		ExecutablePath:           "/bin/pi",
+		Model:                    r.model,
+		SystemPrompt:             r.systemPrompt,
+		SystemPromptStaticPrefix: r.systemStaticPrefix,
+		Environment:              r.env,
+		TenantID:                 command.TenantID,
+		OwnerActorID:             "owner-1",
+		AgentID:                  command.AgentID,
+		ScopeID:                  command.ExecutionContextKey,
+		CreateProviderSessionID:  "pi-session-1",
+		WorkingDirectory:         "/tmp",
 	}, nil
 }
 
@@ -571,6 +577,111 @@ func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *t
 			got := seenProfile.Env[native.PiPrefillProgressEnvKey]
 			if got != tc.wantPrefillEnv {
 				t.Fatalf("prepare %s = %q, want %q", native.PiPrefillProgressEnvKey, got, tc.wantPrefillEnv)
+			}
+		})
+	}
+}
+
+func TestProviderPrepareInjectsSystemSplitEnvOnlyForMultiSystemLocalModel(t *testing.T) {
+	managedDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		wantModel    = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+		staticPrefix = "Static host instructions\n\nDaemon guide"
+		fullPrompt   = staticPrefix + "\n\nRoom room-1 dynamic tail"
+	)
+	wantEncoded := native.EncodePiSystemSplitConfig(staticPrefix)
+
+	cases := []struct {
+		name               string
+		model              string
+		multiSystem        bool
+		systemPrompt       string
+		systemStaticPrefix string
+		wantEnv            string
+	}{
+		{
+			name:               "supported local llama.cpp model injects split config",
+			model:              localRunModel,
+			multiSystem:        true,
+			systemPrompt:       fullPrompt,
+			systemStaticPrefix: staticPrefix,
+			wantEnv:            wantEncoded,
+		},
+		{
+			name:               "unsupported single-system local model omits split config and strips inherited env",
+			model:              localRunModel,
+			multiSystem:        false,
+			systemPrompt:       fullPrompt,
+			systemStaticPrefix: staticPrefix,
+			wantEnv:            "",
+		},
+		{
+			name:               "legacy prompt without static prefix omits split config",
+			model:              localRunModel,
+			multiSystem:        true,
+			systemPrompt:       fullPrompt,
+			systemStaticPrefix: "",
+			wantEnv:            "",
+		},
+		{
+			name:               "BYOK model never enables split config",
+			model:              "localmodels-byok/demo",
+			multiSystem:        true,
+			systemPrompt:       fullPrompt,
+			systemStaticPrefix: staticPrefix,
+			wantEnv:            "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &providerPrepareBackend{}
+			stream := &fakeStream{}
+			var seenProfile native.Profile
+			d, err := newTestDaemon(t, Options{
+				ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+				OperationResolver: piPrepareResolver{
+					model:              tc.model,
+					systemPrompt:       tc.systemPrompt,
+					systemStaticPrefix: tc.systemStaticPrefix,
+					env:                map[string]string{native.PiSystemSplitEnvKey: `{"prefixChars":1,"prefixSha256":"0000000000000000000000000000000000000000000000000000000000000000"}`},
+				},
+				Executor: provider.Executor{
+					RuntimeHomeRoot: t.TempDir(),
+					TempBase:        t.TempDir(),
+					NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+						seenProfile = profile
+						return backend, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.localModels = &fakeLocalModels{
+				managedPiDir: managedDir,
+				engines:      map[string]string{wantModel: "llama.cpp"},
+				multiSystem:  map[string]bool{wantModel: tc.multiSystem, "localmodels-byok/demo": tc.multiSystem},
+			}
+
+			command := providerPrepareCommand("prepare-split-pi")
+			command.RuntimeType = "pi"
+			command.Payload = mustJSON(map[string]any{
+				"prepare_id": "prepare-split-pi",
+				"runtime":    map[string]any{"type": "pi", "model": tc.model},
+			})
+			if err := d.handleProviderPrepare(context.Background(), stream, command); err != nil {
+				t.Fatal(err)
+			}
+			payload := waitForProviderPrepared(t, stream, "prepare-split-pi")
+			if payload["outcome"] != "ready" && payload["outcome"] != "already_ready" {
+				t.Fatalf("payload=%v, want ready or already_ready", payload)
+			}
+			if got := seenProfile.Env[native.PiSystemSplitEnvKey]; got != tc.wantEnv {
+				t.Fatalf("prepare %s = %q, want %q", native.PiSystemSplitEnvKey, got, tc.wantEnv)
 			}
 		})
 	}

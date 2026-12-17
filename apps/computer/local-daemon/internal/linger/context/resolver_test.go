@@ -446,6 +446,12 @@ func TestExecutionResolverPlacesStaticGuidesBeforeMarkerAndBaseAfter(t *testing.
 	if !strings.HasPrefix(specA.SystemPrompt, expectedStaticPrefix+"\n\n") || !strings.HasPrefix(specB.SystemPrompt, expectedStaticPrefix+"\n\n") {
 		t.Fatalf("static prefix mismatch across agents:\nwant prefix=%q\nA=%q\nB=%q", expectedStaticPrefix, specA.SystemPrompt, specB.SystemPrompt)
 	}
+	if specA.SystemPromptStaticPrefix != expectedStaticPrefix || specB.SystemPromptStaticPrefix != expectedStaticPrefix {
+		t.Fatalf("SystemPromptStaticPrefix mismatch:\nwant=%q\nA=%q\nB=%q", expectedStaticPrefix, specA.SystemPromptStaticPrefix, specB.SystemPromptStaticPrefix)
+	}
+	if strings.Contains(specA.SystemPromptStaticPrefix, StaticPrefixEndMarker) {
+		t.Fatalf("internal static prefix marker leaked into SystemPromptStaticPrefix: %q", specA.SystemPromptStaticPrefix)
+	}
 	wantSystemA := expectedStaticPrefix + "\n\nAgent A Prompt\n\nDynamicA\n\n<user-memory version=\"1\">MemA</user-memory>"
 	if specA.SystemPrompt != wantSystemA {
 		t.Fatalf("specA.SystemPrompt = %q, want %q", specA.SystemPrompt, wantSystemA)
@@ -482,6 +488,25 @@ func TestExecutionResolverPlacesStaticGuidesBeforeMarkerAndBaseAfter(t *testing.
 	wantNoGuidesDev := "StaticCore\n\nDynamicA\n\n<user-memory version=\"1\">MemA</user-memory>"
 	if specNoGuides.DeveloperInstructions == nil || *specNoGuides.DeveloperInstructions != wantNoGuidesDev {
 		t.Fatalf("specNoGuides.DeveloperInstructions = %v, want %q", specNoGuides.DeveloperInstructions, wantNoGuidesDev)
+	}
+	if specNoGuides.SystemPromptStaticPrefix != "StaticCore" {
+		t.Fatalf("specNoGuides.SystemPromptStaticPrefix = %q, want %q", specNoGuides.SystemPromptStaticPrefix, "StaticCore")
+	}
+
+	// Legacy inputs without StaticPrefixEndMarker leave SystemPromptStaticPrefix empty.
+	legacyReq := json.RawMessage(`{
+		"kind":"run.start",
+		"runtime":{"type":"pi","model":"localmodels/model-a"},
+		"session_options":{"thread_name":"Legacy","base_instructions":"Base","developer_instructions":"No marker here"},
+		"session":{},
+		"input":{"type":"text","text":"Hi"}
+	}`)
+	legacySpec, err := resolver.Resolve(context.Background(), cmd, legacyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacySpec.SystemPromptStaticPrefix != "" {
+		t.Fatalf("legacySpec.SystemPromptStaticPrefix = %q, want empty", legacySpec.SystemPromptStaticPrefix)
 	}
 }
 

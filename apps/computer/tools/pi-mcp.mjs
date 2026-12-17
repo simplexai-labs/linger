@@ -55,6 +55,11 @@ delete process.env.LINGER_PI_UI_FEATURES;
 // Runs whose Runner Gateway advertised activity_progress.
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
+// Static system-prompt prefix split boundary forwarded from the Daemon only for
+// managed local llama.cpp models whose live chat template explicitly renders
+// non-first system messages; consumed at load so child shells never inherit it.
+const systemSplitEnvRaw = process.env.LINGER_PI_SYSTEM_SPLIT;
+delete process.env.LINGER_PI_SYSTEM_SPLIT;
 
 const UI_FEATURE_KEYS = [
   "guide_v2",
@@ -1302,6 +1307,108 @@ export function registerStrataPinHooks(pi, pinSpec) {
       strata_pin: pinSpec,
     };
   });
+}
+
+const SYSTEM_SPLIT_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * Parses and validates the static system-prompt split config passed from the
+ * Daemon via LINGER_PI_SYSTEM_SPLIT. Returns undefined when unset or invalid.
+ */
+export function parseSystemPromptSplitConfig(raw) {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainRecord(parsed)) {
+    return undefined;
+  }
+  const prefixChars = positiveInt(parsed.prefixChars);
+  const prefixSha256 =
+    typeof parsed.prefixSha256 === "string"
+      ? parsed.prefixSha256.trim().toLowerCase()
+      : "";
+  if (
+    prefixChars === undefined ||
+    !SYSTEM_SPLIT_SHA256_PATTERN.test(prefixSha256)
+  ) {
+    return undefined;
+  }
+  return { prefixChars, prefixSha256 };
+}
+
+/**
+ * Splits OpenAI-completions payload.messages[0] (role: "system") at the
+ * verified host-static prefix boundary into two leading system messages so
+ * ring-SWA local models checkpoint the byte-static prefix across Rooms.
+ * Returns undefined (no-op) for non-matching payloads, empty volatile tails,
+ * or non-OpenAI-completions payload shapes (such as Anthropic messages).
+ */
+export function splitSystemPromptPayload(payload, config) {
+  if (
+    !config ||
+    !isPlainRecord(payload) ||
+    !Array.isArray(payload.messages) ||
+    payload.messages.length === 0
+  ) {
+    return undefined;
+  }
+  const first = payload.messages[0];
+  if (
+    !isPlainRecord(first) ||
+    first.role !== "system" ||
+    typeof first.content !== "string"
+  ) {
+    return undefined;
+  }
+  const { prefixChars, prefixSha256 } = config;
+  const content = first.content;
+  if (content.length <= prefixChars + 2) {
+    return undefined;
+  }
+  if (content.slice(prefixChars, prefixChars + 2) !== "\n\n") {
+    return undefined;
+  }
+  const tail = content.slice(prefixChars + 2);
+  if (tail.trim().length === 0) {
+    return undefined;
+  }
+  const head = content.slice(0, prefixChars);
+  const digest = createHash("sha256").update(head, "utf8").digest("hex");
+  if (digest !== prefixSha256) {
+    return undefined;
+  }
+  return {
+    ...payload,
+    messages: [
+      { ...first, content: head },
+      { role: "system", content: tail },
+      ...payload.messages.slice(1),
+    ],
+  };
+}
+
+/**
+ * Registers the before_provider_request hook that splits the leading system
+ * message at the verified static prefix boundary when enabled for the model.
+ */
+export function registerSystemPromptSplitHook(pi, config) {
+  if (!config || typeof pi?.on !== "function") {
+    return false;
+  }
+  pi.on("before_provider_request", (event) =>
+    splitSystemPromptPayload(event?.payload, config),
+  );
+  return true;
 }
 
 export const PROVIDER_REQUEST_STATUS_KEY = "linger.provider_request";
@@ -3737,6 +3844,7 @@ export default async function managedExtension(
   registerWindowsPowerShellTool(pi, { platform });
   registerWindowsBashTool(pi, { platform });
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
+  const systemSplitConfig = parseSystemPromptSplitConfig(systemSplitEnvRaw);
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
   registerCompactionGuard(pi);
@@ -3750,6 +3858,9 @@ export default async function managedExtension(
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
   } else {
+    if (systemSplitConfig) {
+      registerSystemPromptSplitHook(pi, systemSplitConfig);
+    }
     registerIncompleteResponseGuard(pi);
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);

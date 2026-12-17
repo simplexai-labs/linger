@@ -1447,6 +1447,9 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 	clear(l.piInstances)
 	l.diskEngines = make(map[string]string)
 	l.thinkingControls = make(map[string]string)
+	l.multiSystemSupport = make(map[string]bool)
+	clear(l.llamaProps)
+	clear(l.llamaPropsGenerations)
 	l.lastRefreshAt = time.Time{}
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()

@@ -395,8 +395,8 @@ func readDeployRecordAPIKey(rec *deployRecord) string {
 	if rec == nil || rec.Plan == nil || rec.Plan.Service == nil {
 		return ""
 	}
-	deployDir := strings.TrimSpace(rec.Plan.Service.DeployDir)
-	if !isSafeAbsolutePath(deployDir) {
+	deployDir := resolveDeployDirPath(rec.Plan.Service.DeployDir)
+	if deployDir == "" {
 		return ""
 	}
 	return readTelemetryAPIKey(filepath.Join(deployDir, "api-key"))
@@ -469,19 +469,29 @@ func parsePolyStrataStatusDoc(status map[string]any) polyStatusProbeResult {
 	}
 }
 
-func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, baseURL string) (uint64, polyStatusProbeResult) {
-	// The managed endpoint is the OpenAI API base, which can already end in /v1.
+func isLlamaCppEngine(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed != "" && normalizeEngineName(trimmed) == "llama.cpp"
+}
+
+func (p *concurrencyProber) lookupLoopbackAPIKey(modelID, baseURL string) string {
 	root := strings.TrimSuffix(baseURL, "/v1")
-	var apiKey string
 	if index, ok := readRuntimeIndex(p.toolStateDir); ok {
 		if record, found := matchDiskModelByID(index.models, modelID); found &&
 			strings.TrimSuffix(normalizeEndpointURL(record.BaseURL), "/v1") == normalizeEndpointURL(root) {
-			apiKey = readTelemetryAPIKey(record.APIKeyFile)
+			if apiKey := readTelemetryAPIKey(record.APIKeyFile); apiKey != "" {
+				return apiKey
+			}
 		}
 	}
-	if apiKey == "" {
-		_, apiKey = lookupDeployAuth(p.toolStateDir, modelID, baseURL)
-	}
+	_, apiKey := lookupDeployAuth(p.toolStateDir, modelID, baseURL)
+	return apiKey
+}
+
+func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, baseURL string) (uint64, polyStatusProbeResult) {
+	// The managed endpoint is the OpenAI API base, which can already end in /v1.
+	root := strings.TrimSuffix(baseURL, "/v1")
+	apiKey := p.lookupLoopbackAPIKey(modelID, baseURL)
 	ctx, cancel := context.WithTimeout(ctx, fastPathHealthTimeout)
 	defer cancel()
 	status, err := p.readSlotsJSON(ctx, root+"/v1/status", apiKey)
@@ -496,6 +506,28 @@ func (p *concurrencyProber) readPolyStrataSlots(ctx context.Context, modelID, ba
 	}
 	props, _ := p.readSlotsJSON(ctx, root+"/props", apiKey)
 	return extractLlamaPropsSlots(props, maxLocalModelConcurrency), statusInfo
+}
+
+func (p *concurrencyProber) readLlamaCppProps(ctx context.Context, modelID, baseURL string) llamaPropsResult {
+	apiKey := p.lookupLoopbackAPIKey(modelID, baseURL)
+	probeCtx, cancel := context.WithTimeout(ctx, fastPathHealthTimeout)
+	defer cancel()
+	doc, definitiveNonLlama := fetchLlamaPropsDoc(probeCtx, p.client, baseURL, apiKey, true)
+	if doc == nil {
+		if definitiveNonLlama {
+			return llamaPropsResult{
+				hasResult:       true,
+				thinkingControl: piThinkingControlNone,
+			}
+		}
+		return llamaPropsResult{}
+	}
+	return llamaPropsResult{
+		slots:               extractLlamaPropsSlots(doc, maxLocalModelConcurrency),
+		hasResult:           true,
+		thinkingControl:     llamaPropsThinkingControl(doc, false),
+		supportsMultiSystem: classifyLlamaPropsMultiSystem(doc),
+	}
 }
 
 func (p *concurrencyProber) readSlotsJSON(ctx context.Context, targetURL, apiKey string) (map[string]any, error) {
@@ -816,6 +848,19 @@ type polySlotResult struct {
 	status polyStatusProbeResult
 }
 
+// llamaPropsResult caches /props metadata for a loaded managed llama.cpp
+// deployment so slot concurrency, thinking control, and multi-system template
+// support share one loopback lookup.
+type llamaPropsResult struct {
+	target              probeTarget
+	piModel             string
+	servedModel         string
+	slots               uint64
+	hasResult           bool
+	thinkingControl     string
+	supportsMultiSystem bool
+}
+
 func polySlotMatchesRow(result polySlotResult, toolVersion string, row wire.LocalModel, baseURL string) bool {
 	if result.target.baseURL != baseURL {
 		return false
@@ -853,10 +898,12 @@ func isConcurrencyDisabledDiscreteGPU(snapshot *wire.LocalModelsSnapshot, poolID
 	return ok && totalBytes <= maxSingleConcurrencyDiscreteGPUBytes
 }
 
-// reconcileProbes prefers the serving slot count from a PolyStrata deployment.
-// The hardware cap, effective posture, and generation probe apply when the
-// engine cannot report its slots. Only a pending generation probe holds the
-// loaded publication.
+// reconcileProbes prefers the serving slot count from a PolyStrata deployment
+// and total_slots from a managed llama.cpp /props endpoint (clamped to the
+// configured and effective-posture slot ceiling, while keeping the 8 GiB
+// discrete GPU single-slot cap). The generation probe applies when an engine
+// cannot report its slots. Only a pending generation probe holds the loaded
+// publication.
 func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModelsSnapshot) {
 	if !snapshot.Available || ctx.Err() != nil {
 		return
@@ -868,24 +915,58 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 		slots      uint64
 		status     polyStatusProbeResult
 	}
+	type llamaPropsLookup struct {
+		modelID     string
+		piModel     string
+		servedModel string
+		target      probeTarget
+		generation  uint64
+		result      llamaPropsResult
+	}
 	var lookups []slotLookup
+	var llamaLookups []llamaPropsLookup
 	loadedPoly := make(map[string]probeTarget)
+	loadedLlama := make(map[string]probeTarget)
 	l.mu.Lock()
 	for _, model := range snapshot.Models {
-		if l.prober == nil || model.State != "loaded" || model.Endpoint == nil || !isPolyStrataEngine(normalizeEngineName(model.Engine)) {
+		if l.prober == nil || model.State != "loaded" || model.Endpoint == nil {
 			continue
 		}
 		baseURL, ok := parseLoopbackBaseURL(model.Endpoint.BaseURL)
 		if !ok {
 			continue
 		}
-		target := probeTarget{fp: probeFingerprintFor(snapshot.ToolVersion, model), baseURL: baseURL}
-		loadedPoly[model.ID] = target
-		if result, cached := l.polySlots[model.ID]; !cached || result.target != target {
-			l.polySlotGenerations[model.ID]++
-			lookups = append(lookups, slotLookup{
-				modelID: model.ID, target: target, generation: l.polySlotGenerations[model.ID],
-			})
+		switch {
+		case isPolyStrataEngine(normalizeEngineName(model.Engine)):
+			target := probeTarget{fp: probeFingerprintFor(snapshot.ToolVersion, model), baseURL: baseURL}
+			loadedPoly[model.ID] = target
+			if result, cached := l.polySlots[model.ID]; !cached || result.target != target {
+				if l.polySlotGenerations == nil {
+					l.polySlotGenerations = make(map[string]uint64)
+				}
+				l.polySlotGenerations[model.ID]++
+				lookups = append(lookups, slotLookup{
+					modelID: model.ID, target: target, generation: l.polySlotGenerations[model.ID],
+				})
+			}
+		case isLlamaCppEngine(model.Engine):
+			target := probeTarget{fp: probeFingerprintFor(snapshot.ToolVersion, model), baseURL: baseURL}
+			loadedLlama[model.ID] = target
+			if result, cached := l.llamaProps[model.ID]; !cached || !result.hasResult || result.target != target {
+				if l.llamaPropsGenerations == nil {
+					l.llamaPropsGenerations = make(map[string]uint64)
+				}
+				l.llamaPropsGenerations[model.ID]++
+				normPiModel := NormalizeLocalPiModel(model.PiModel)
+				_, servedModel, _ := strings.Cut(normPiModel, "/")
+				llamaLookups = append(llamaLookups, llamaPropsLookup{
+					modelID:     model.ID,
+					piModel:     normPiModel,
+					servedModel: strings.TrimSpace(servedModel),
+					target:      target,
+					generation:  l.llamaPropsGenerations[model.ID],
+				})
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -893,11 +974,21 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 	// The caller serializes status reconciliations with refreshMu. Lifecycle
 	// actions can still invalidate a deployment while the loopback read runs.
 	for i := range lookups {
-		if ctx.Err() != nil || l.ctx.Err() != nil {
+		if ctx.Err() != nil || (l.ctx != nil && l.ctx.Err() != nil) {
 			break
 		}
 		lookup := &lookups[i]
 		lookup.slots, lookup.status = l.prober.readPolyStrataSlots(ctx, lookup.modelID, lookup.target.baseURL)
+	}
+	for i := range llamaLookups {
+		if ctx.Err() != nil || (l.ctx != nil && l.ctx.Err() != nil) {
+			break
+		}
+		lookup := &llamaLookups[i]
+		lookup.result = l.prober.readLlamaCppProps(ctx, lookup.modelID, lookup.target.baseURL)
+		lookup.result.target = lookup.target
+		lookup.result.piModel = lookup.piModel
+		lookup.result.servedModel = lookup.servedModel
 	}
 
 	type pendingTarget struct {
@@ -913,7 +1004,21 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 	}
 	for _, lookup := range lookups {
 		if generation, ok := l.polySlotGenerations[lookup.modelID]; ok && generation == lookup.generation {
+			if l.polySlots == nil {
+				l.polySlots = make(map[string]polySlotResult)
+			}
 			l.polySlots[lookup.modelID] = polySlotResult{target: lookup.target, slots: lookup.slots, status: lookup.status}
+		}
+	}
+	for _, lookup := range llamaLookups {
+		if !lookup.result.hasResult {
+			continue
+		}
+		if generation, ok := l.llamaPropsGenerations[lookup.modelID]; ok && generation == lookup.generation {
+			if l.llamaProps == nil {
+				l.llamaProps = make(map[string]llamaPropsResult)
+			}
+			l.llamaProps[lookup.modelID] = lookup.result
 		}
 	}
 	for i := range snapshot.Models {
@@ -951,9 +1056,22 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 				model.Concurrency = &capped
 			}
 		}
+		llamaInvalidated := false
+		if target, ok := loadedLlama[model.ID]; ok {
+			result, cached := l.llamaProps[model.ID]
+			// Transient /props failures leave no cached entry so the next
+			// refresh retries /props without falling through to a generation
+			// probe; definitive /props responses with slots == 0 fall back.
+			llamaInvalidated = !cached || !result.hasResult || result.target != target
+			if !llamaInvalidated && result.slots > 0 && model.Concurrency != nil && *model.Concurrency > 1 {
+				slots := min(result.slots, *model.Concurrency)
+				model.Concurrency = &slots
+				continue
+			}
+		}
 		// A concurrent lifecycle action can invalidate a deployment while
 		// reading slots. Wait for another observation before probing it.
-		if polyInvalidated || l.prober == nil || model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
+		if polyInvalidated || llamaInvalidated || l.prober == nil || model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
 			continue
 		}
 		fp := probeFingerprintFor(snapshot.ToolVersion, *model)
@@ -987,6 +1105,16 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 			delete(l.polySlotGenerations, id)
 		}
 	}
+	for id, result := range l.llamaProps {
+		if target, ok := loadedLlama[id]; !ok || target != result.target {
+			delete(l.llamaProps, id)
+		}
+	}
+	for id := range l.llamaPropsGenerations {
+		if _, ok := loadedLlama[id]; !ok {
+			delete(l.llamaPropsGenerations, id)
+		}
+	}
 	for id, fp := range l.probeUnknown {
 		if currentFP, ok := loadedFPs[id]; !ok || currentFP != fp {
 			delete(l.probeUnknown, id)
@@ -1005,7 +1133,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 			model.Concurrency = nil
 			continue
 		}
-		if l.closed || l.ctx.Err() != nil {
+		if l.closed || l.ctx == nil || l.ctx.Err() != nil {
 			continue
 		}
 		if _, running := l.probes[id]; !running {
@@ -1063,15 +1191,58 @@ func (l *Library) cancelProbe(modelID string) bool {
 	return l.cancelProbeLocked(modelID)
 }
 
+func (l *Library) evictLlamaPropsLocked(modelID string, endpointBaseURLs ...string) {
+	if modelID != "" {
+		if existing, ok := l.llamaProps[modelID]; ok && existing.target.baseURL != "" {
+			endpointBaseURLs = append(endpointBaseURLs, existing.target.baseURL)
+		}
+		delete(l.llamaProps, modelID)
+		if generation, ok := l.llamaPropsGenerations[modelID]; ok {
+			l.llamaPropsGenerations[modelID] = generation + 1
+		}
+	}
+	if len(endpointBaseURLs) == 0 || len(l.llamaProps) == 0 {
+		return
+	}
+	for otherID, result := range l.llamaProps {
+		for _, base := range endpointBaseURLs {
+			if sameEndpointRoot(result.target.baseURL, base) {
+				delete(l.llamaProps, otherID)
+				if generation, ok := l.llamaPropsGenerations[otherID]; ok {
+					l.llamaPropsGenerations[otherID] = generation + 1
+				}
+				break
+			}
+		}
+	}
+}
+
 func (l *Library) cancelProbeLocked(modelID string) bool {
 	if modelID == "" {
 		return false
+	}
+	var endpointBaseURLs []string
+	if l.current != nil {
+		for _, row := range l.current.Models {
+			if row.ID == modelID && row.Endpoint != nil && row.Endpoint.BaseURL != "" {
+				endpointBaseURLs = append(endpointBaseURLs, row.Endpoint.BaseURL)
+			}
+		}
+	}
+	providerID := localPiProviderID(modelID)
+	for _, spec := range l.specs {
+		if (providerID != "" && spec.Provider == providerID) || strings.TrimSpace(spec.Model) == modelID {
+			if spec.BaseURL != "" {
+				endpointBaseURLs = append(endpointBaseURLs, spec.BaseURL)
+			}
+		}
 	}
 	delete(l.probeUnknown, modelID)
 	delete(l.polySlots, modelID)
 	if generation, ok := l.polySlotGenerations[modelID]; ok {
 		l.polySlotGenerations[modelID] = generation + 1
 	}
+	l.evictLlamaPropsLocked(modelID, endpointBaseURLs...)
 	active, ok := l.probes[modelID]
 	if !ok {
 		return false
@@ -1091,4 +1262,6 @@ func (l *Library) cancelAllProbes() {
 	clear(l.probeUnknown)
 	clear(l.polySlots)
 	clear(l.polySlotGenerations)
+	clear(l.llamaProps)
+	clear(l.llamaPropsGenerations)
 }

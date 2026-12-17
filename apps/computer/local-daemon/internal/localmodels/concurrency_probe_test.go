@@ -751,7 +751,14 @@ func TestLibraryReadsPolyStrataSlotsBeforeGenerationProbe(t *testing.T) {
 		{name: "connection refusal skips props", engine: "polystrata", statusErr: syscall.ECONNREFUSED, configured: 1, want: 1, wantMetadata: 1},
 		{name: "missing metadata falls back to 8 GiB cap", engine: "polystrata", configured: 4, want: 1, smallGPU: true, wantMetadata: 2},
 		{name: "missing metadata falls back to generation probe", engine: "polystrata", configured: 2, want: 2, wantMetadata: 2, wantGeneration: 3},
-		{name: "llama.cpp still uses generation probe", engine: "llama.cpp", configured: 2, want: 2, wantGeneration: 3},
+		{name: "llama.cpp missing props falls back to generation probe", engine: "llama.cpp", configured: 2, want: 2, wantMetadata: 1, wantGeneration: 3},
+		{name: "llama.cpp props total_slots resolves without generation probe", engine: "llama.cpp", propsBody: `{"default_generation_settings":{},"total_slots":4}`, configured: 4, want: 4, wantMetadata: 1},
+		{name: "llama.cpp props total_slots clamps to configured ceiling", engine: "llama.cpp", propsBody: `{"default_generation_settings":{},"total_slots":4}`, configured: 2, want: 2, wantMetadata: 1},
+		{name: "llama.cpp props total_slots below configured reports server slots", engine: "llama.cpp", propsBody: `{"model_path":"model.gguf","total_slots":2}`, configured: 4, want: 2, wantMetadata: 1, indexedKey: true},
+		{name: "llama.cpp props total_slots honors effective posture ceiling", engine: "llama.cpp", propsBody: `{"default_generation_settings":{},"total_slots":4}`, configured: 4, effective: 2, want: 2, wantMetadata: 1},
+		{name: "llama.cpp props zero total_slots falls back to generation probe", engine: "llama.cpp", propsBody: `{"default_generation_settings":{},"total_slots":0}`, configured: 2, want: 2, wantMetadata: 1, wantGeneration: 3},
+		{name: "llama.cpp on 8 GiB discrete GPU stays capped at 1", engine: "llama.cpp", propsBody: `{"default_generation_settings":{},"total_slots":4}`, configured: 4, want: 1, smallGPU: true, wantMetadata: 1},
+		{name: "mlx skips props and still uses generation probe", engine: "mlx", propsBody: `{"default_generation_settings":{},"total_slots":4}`, configured: 2, want: 2, wantGeneration: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var metadataCalls, generationCalls atomic.Int32
@@ -1145,6 +1152,10 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 		var cancelOnce sync.Once
 		probeStarted := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == "/v1/models" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -1201,6 +1212,10 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 		var cancelOnce sync.Once
 		probeStarted := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == "/v1/models" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -1258,6 +1273,10 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 		releaseGate := func() { closeGate.Do(func() { close(gate) }) }
 		probeEntered := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == "/v1/models" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -2039,6 +2058,10 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 		blockFirst.Store(true)
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.URL.Path == "/v1/models" {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -2172,5 +2195,263 @@ func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
 	}
 	if want := []string{"/v1/status", "/props"}; !slices.Equal(paths, want) {
 		t.Fatalf("request paths = %v, want %v", paths, want)
+	}
+}
+
+func TestResolveDeployDirPathExpandsTildeSafely(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	got := resolveDeployDirPath("~/.local/state/localmodels/deploy-a")
+	want := filepath.Join(home, ".local", "state", "localmodels", "deploy-a")
+	if got != want {
+		t.Fatalf("resolveDeployDirPath(~/) = %q, want %q", got, want)
+	}
+	if bad := resolveDeployDirPath("~/../etc/passwd"); bad != "" {
+		t.Fatalf("resolveDeployDirPath(traversal) = %q, want empty", bad)
+	}
+	if bad := resolveDeployDirPath("relative/deploy"); bad != "" {
+		t.Fatalf("resolveDeployDirPath(relative) = %q, want empty", bad)
+	}
+	if bad := resolveDeployDirPath("~/deploy\x00bad"); bad != "" {
+		t.Fatalf("resolveDeployDirPath(nul) = %q, want empty", bad)
+	}
+	for _, bare := range []string{"~", "~/", `~\`, "~/.", "~/./"} {
+		if bad := resolveDeployDirPath(bare); bad != "" {
+			t.Fatalf("resolveDeployDirPath(%q) = %q, want empty", bare, bad)
+		}
+	}
+
+	// Verify lookupDeployAuth reads api-key from a tilde-prefixed deploy_dir and authenticates /props.
+	const secret = "tilde-deploy-secret"
+	deployDir := filepath.Join(home, "deployments", "spark-4b")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "api-key"), []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawAuth atomic.Bool
+	var chatCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/props":
+			sawAuth.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"default_generation_settings":{"n_ctx":32768},"total_slots":4}`)
+		case "/v1/chat/completions":
+			chatCalls.Add(1)
+			http.Error(w, "unexpected generation probe", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	fake := newFakeTool(t)
+	recordDir := filepath.Join(fake.state, "library", "models")
+	if err := os.MkdirAll(recordDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deployJSON := fmt.Sprintf(`{"id":%q,"plan":{"endpoint":{"base_url":%q,"model":"spark-4b"},"service":{"deploy_dir":"~/deployments/spark-4b"}}}`,
+		testModel, server.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(recordDir, sanitizeModelFilename(testModel)+".json"), []byte(deployJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llama.cpp", 4)))
+
+	lib := newProbeTestLibrary(t, fake, t.TempDir(), &recorder{})
+	lib.progressInterval = time.Hour
+	snap := lib.Refresh(context.Background())
+	row := modelState(snap, testModel)
+	if row == nil || row.State != "loaded" || row.ConcurrencyProbing != nil || row.Concurrency == nil || *row.Concurrency != 4 {
+		t.Fatalf("row = %+v, want loaded with concurrency 4 from authenticated /props", row)
+	}
+	if !sawAuth.Load() {
+		t.Fatal("expected /props request to include Bearer token from tilde deploy_dir")
+	}
+	if chatCalls.Load() != 0 {
+		t.Fatalf("unexpected generation probe calls = %d, want 0", chatCalls.Load())
+	}
+}
+
+func TestLibraryRetriesTransientLlamaCppPropsWithoutGenerationProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		configured     uint64
+		propsSlots     uint64
+		wantSlots      uint64
+		firstPropsMode string
+	}{
+		{
+			name:           "transient 503 retries on next refresh and resolves full slots",
+			configured:     4,
+			propsSlots:     4,
+			wantSlots:      4,
+			firstPropsMode: "503",
+		},
+		{
+			name:           "transient timeout retries on next refresh and clamps to configured ceiling",
+			configured:     2,
+			propsSlots:     4,
+			wantSlots:      2,
+			firstPropsMode: "timeout",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const baseURL = "http://127.0.0.1:18105"
+			var propsCalls, generationCalls atomic.Int32
+			var failProps atomic.Bool
+			failProps.Store(true)
+
+			fake := newFakeTool(t)
+			fake.write("status.json", status(loadedModelWithConcurrency(baseURL, "llama.cpp", tc.configured)))
+			cacheDir := t.TempDir()
+			lib := newProbeTestLibrary(t, fake, cacheDir, &recorder{})
+			lib.progressInterval = time.Hour
+			lib.prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.Method + " " + req.URL.String() {
+				case "GET " + baseURL + "/props":
+					propsCalls.Add(1)
+					if failProps.Load() {
+						if tc.firstPropsMode == "timeout" {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						return &http.Response{
+							StatusCode: http.StatusServiceUnavailable,
+							Body:       io.NopCloser(strings.NewReader("server busy")),
+						}, nil
+					}
+					body := fmt.Sprintf(`{"default_generation_settings":{"n_ctx":32768},"total_slots":%d}`, tc.propsSlots)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(body)),
+					}, nil
+				case "POST " + baseURL + "/v1/chat/completions":
+					generationCalls.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`)),
+					}, nil
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+			})
+
+			// Refresh #1: transient /props failure must NOT launch the generation
+			// probe, persist detected=1, or cache hasResult=false forever.
+			firstSnap := lib.Refresh(context.Background())
+			firstRow := modelState(firstSnap, testModel)
+			if firstRow == nil || firstRow.State != "loaded" || firstRow.ConcurrencyProbing != nil {
+				t.Fatalf("refresh #1 row = %+v, want loaded without generation probe", firstRow)
+			}
+			if generationCalls.Load() != 0 {
+				t.Fatalf("refresh #1 generationCalls = %d, want 0", generationCalls.Load())
+			}
+			lib.mu.Lock()
+			_, cachedAfterFailure := lib.llamaProps[testModel]
+			activeProbes := len(lib.probes)
+			lib.mu.Unlock()
+			if cachedAfterFailure {
+				t.Fatal("transient /props failure was cached in l.llamaProps")
+			}
+			if activeProbes != 0 {
+				t.Fatalf("active generation probes after transient /props failure = %d, want 0", activeProbes)
+			}
+			if _, ok := newProbeCache(cacheDir).get(probeFingerprintFor("0.9.0", *firstRow)); ok {
+				t.Fatal("transient /props failure persisted a generation probe cache entry")
+			}
+			callsAfterFirst := propsCalls.Load()
+			if callsAfterFirst == 0 {
+				t.Fatal("expected refresh #1 to attempt /props")
+			}
+
+			// Refresh #2: /props recovers, retries once, and records total_slots
+			// clamped by configured slots without running the generation probe.
+			failProps.Store(false)
+			secondSnap := lib.Refresh(context.Background())
+			secondRow := modelState(secondSnap, testModel)
+			if secondRow == nil || secondRow.State != "loaded" || secondRow.ConcurrencyProbing != nil ||
+				secondRow.Concurrency == nil || *secondRow.Concurrency != tc.wantSlots {
+				t.Fatalf("refresh #2 row = %+v, want loaded with concurrency %d", secondRow, tc.wantSlots)
+			}
+			callsAfterSecond := propsCalls.Load()
+			if callsAfterSecond != callsAfterFirst+1 || generationCalls.Load() != 0 {
+				t.Fatalf("after refresh #2 props/generation calls = %d/%d, want %d/0",
+					callsAfterSecond, generationCalls.Load(), callsAfterFirst+1)
+			}
+
+			// Refresh #3: served from l.llamaProps cache without extra /props call.
+			thirdSnap := lib.Refresh(context.Background())
+			thirdRow := modelState(thirdSnap, testModel)
+			if thirdRow == nil || thirdRow.Concurrency == nil || *thirdRow.Concurrency != tc.wantSlots {
+				t.Fatalf("refresh #3 row = %+v, want concurrency %d", thirdRow, tc.wantSlots)
+			}
+			if propsCalls.Load() != callsAfterSecond || generationCalls.Load() != 0 {
+				t.Fatalf("after refresh #3 props/generation calls = %d/%d, want %d/0",
+					propsCalls.Load(), generationCalls.Load(), callsAfterSecond)
+			}
+		})
+	}
+}
+
+func TestReconcileProbesHandlesNilLibraryContext(t *testing.T) {
+	const (
+		polyURL  = "http://127.0.0.1:18106"
+		llamaURL = "http://127.0.0.1:18107"
+	)
+	prober := newConcurrencyProber(t.TempDir(), "")
+	prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.Method + " " + req.URL.String() {
+		case "GET " + polyURL + "/v1/status":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"service":"polystrata","concurrency":{"serving":3}}`)),
+			}, nil
+		case "GET " + llamaURL + "/props":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"default_generation_settings":{"n_ctx":32768},"total_slots":2}`)),
+			}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		}
+	})
+
+	lib := &Library{prober: prober} // l.ctx intentionally nil
+	snap := wire.LocalModelsSnapshot{
+		Available:   true,
+		ToolVersion: "0.9.0",
+		Models: []wire.LocalModel{
+			{
+				ID:          "poly-model:Q4_K_M",
+				State:       "loaded",
+				Engine:      "polystrata",
+				Endpoint:    &wire.LocalModelEndpoint{BaseURL: polyURL},
+				Concurrency: uint64Ptr(4),
+			},
+			{
+				ID:          "llama-model:Q4_K_M",
+				State:       "loaded",
+				Engine:      "llama.cpp",
+				Endpoint:    &wire.LocalModelEndpoint{BaseURL: llamaURL},
+				Concurrency: uint64Ptr(4),
+			},
+		},
+	}
+
+	lib.reconcileProbes(context.Background(), &snap)
+	if snap.Models[0].Concurrency == nil || *snap.Models[0].Concurrency != 3 {
+		t.Fatalf("PolyStrata concurrency = %v, want 3", snap.Models[0].Concurrency)
+	}
+	if snap.Models[1].Concurrency == nil || *snap.Models[1].Concurrency != 2 {
+		t.Fatalf("llama.cpp concurrency = %v, want 2", snap.Models[1].Concurrency)
 	}
 }

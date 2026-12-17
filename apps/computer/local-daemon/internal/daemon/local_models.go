@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
@@ -326,6 +327,10 @@ type localModelPiSpecProvider interface {
 	PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool)
 }
 
+type localModelMultiSystemProvider interface {
+	SupportsMultiSystemMessages(piModel string) bool
+}
+
 func (d *Daemon) resolveLocalPiThinkingLevel(runtimeType, model, requested string) string {
 	if runtimeType != "pi" || model == "" {
 		return requested
@@ -508,6 +513,20 @@ func (d *Daemon) managedPiDirForModel(runtimeType, model string) (piDir, normali
 	return "", model
 }
 
+func (d *Daemon) resolveLocalPiSupportsMultiSystem(runtimeType, model string) bool {
+	if runtimeType != "pi" || strings.TrimSpace(model) == "" {
+		return false
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if normalized == "" || normalized == "default" || normalized == "pi-default" || localmodels.IsByokRuntimeModel(normalized) {
+		return false
+	}
+	if multiSystemProvider, ok := d.localModels.(localModelMultiSystemProvider); ok {
+		return multiSystemProvider.SupportsMultiSystemMessages(normalized)
+	}
+	return false
+}
+
 // applyLocalModelPiProfile ensures a Pi Run targeting a local library model
 // inherits the managed pi-home profile even when the Run was admitted before
 // EnsureLoaded materialized that provider into pi-home/.pi/agent/models.json,
@@ -523,6 +542,7 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	}
 	spec.ThinkingLevel = d.resolveLocalPiThinkingLevel(spec.Provider, spec.Model, spec.ThinkingLevel)
 	spec.LocalEngine = d.resolveLocalPiEngine(spec.Provider, spec.Model)
+	spec.PiSplitSystemPrompt = d.resolveLocalPiSupportsMultiSystem(spec.Provider, spec.Model)
 	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
 		return
 	}

@@ -29,6 +29,7 @@ type fakeLocalModels struct {
 	leaseReleases    int
 	managedPiDir     string
 	nativeJSONSchema map[string]bool
+	multiSystem      map[string]bool
 	engines          map[string]string
 	piSpecs          map[string]localmodels.DirectPiModelSpec
 }

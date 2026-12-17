@@ -336,7 +336,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		r.windowsGitBashEnabled(),
 		r.CodexDirectGuide,
 	)
-	resolvedBase, resolvedDeveloper, systemPrompt, baseHadMarker, devHadMarker := assembleResolvedInstructions(
+	resolvedBase, resolvedDeveloper, systemPrompt, staticSystemPromptPrefix, baseHadMarker, devHadMarker := assembleResolvedInstructions(
 		instructionValue(request.SessionOptions.BaseInstructions),
 		developerInstructions,
 		daemonStaticGuides,
@@ -356,12 +356,13 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		ContextWindow:     installation.ContextWindows[request.Runtime.Model],
 		ResumeSessionID:   resumeSessionID, Environment: cloneEnvironment(installation.Environment),
 		ThreadName: request.SessionOptions.ThreadName, SystemPrompt: systemPrompt,
-		BaseInstructions:      request.SessionOptions.BaseInstructions,
-		DeveloperInstructions: request.SessionOptions.DeveloperInstructions,
-		MCPRelays:             append(json.RawMessage(nil), request.RunResources.MCPServers...),
-		CodexVersion:          installation.Version,
-		WithoutNativeWebTools: installation.ModelGateway,
-		TenantID:              command.TenantID, OwnerActorID: binding.OwnerActorID, AgentID: command.AgentID,
+		SystemPromptStaticPrefix: staticSystemPromptPrefix,
+		BaseInstructions:         request.SessionOptions.BaseInstructions,
+		DeveloperInstructions:    request.SessionOptions.DeveloperInstructions,
+		MCPRelays:                append(json.RawMessage(nil), request.RunResources.MCPServers...),
+		CodexVersion:             installation.Version,
+		WithoutNativeWebTools:    installation.ModelGateway,
+		TenantID:                 command.TenantID, OwnerActorID: binding.OwnerActorID, AgentID: command.AgentID,
 	}
 	if baseHadMarker {
 		spec.BaseInstructions = &resolvedBase
@@ -652,24 +653,28 @@ func joinNonEmptySections(parts ...string) string {
 // assembleResolvedInstructions replaces StaticPrefixEndMarker (in either
 // developer or base instructions) with static Daemon guides and places
 // per-Agent BaseInstructions before the dynamic tail when the slot is in
-// developer instructions. Legacy inputs without the marker keep
-// BaseInstructions first and append guides at the end.
-func assembleResolvedInstructions(base, developer string, daemonStaticGuides []string) (string, string, string, bool, bool) {
+// developer instructions. When a marker is present, it also returns the exact
+// static prefix of systemPrompt (with the marker removed) so managed local
+// models that support multiple system messages can split the volatile tail
+// into a second system message. Legacy inputs without the marker keep
+// BaseInstructions first, append guides at the end, and return an empty static
+// prefix.
+func assembleResolvedInstructions(base, developer string, daemonStaticGuides []string) (string, string, string, string, bool, bool) {
 	if staticPart, dynamicPart, hasMarker := strings.Cut(developer, StaticPrefixEndMarker); hasMarker {
 		staticSection := joinNonEmptySections(append([]string{staticPart}, daemonStaticGuides...)...)
 		resolvedDeveloper := joinNonEmptySections(staticSection, dynamicPart)
 		systemPrompt := joinNonEmptySections(staticSection, base, dynamicPart)
-		return base, resolvedDeveloper, systemPrompt, false, true
+		return base, resolvedDeveloper, systemPrompt, staticSection, false, true
 	}
 	if staticPart, dynamicPart, hasMarker := strings.Cut(base, StaticPrefixEndMarker); hasMarker {
 		staticSection := joinNonEmptySections(append([]string{staticPart}, daemonStaticGuides...)...)
 		resolvedBase := joinNonEmptySections(staticSection, dynamicPart)
 		systemPrompt := joinNonEmptySections(resolvedBase, developer)
-		return resolvedBase, developer, systemPrompt, true, false
+		return resolvedBase, developer, systemPrompt, staticSection, true, false
 	}
 	resolvedDeveloper := joinNonEmptySections(append([]string{developer}, daemonStaticGuides...)...)
 	systemPrompt := joinNonEmptySections(base, resolvedDeveloper)
-	return base, resolvedDeveloper, systemPrompt, false, false
+	return base, resolvedDeveloper, systemPrompt, "", false, false
 }
 
 const trustedHostServiceInstructions = "When the user asks for a local server or other process that must remain available after this turn, start it through the Computer daemon with `linger-computer daemon service start <name> -- <command> [args...]`. Do not use shell backgrounding or nohup for a persistent service because command-process containment will stop it. Use `linger-computer daemon service stop <name>` before replacing it, and verify the final localhost URL after the managed start returns."

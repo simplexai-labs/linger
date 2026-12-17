@@ -221,12 +221,44 @@ func isSafeAbsolutePath(raw string) bool {
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) || !filepath.IsAbs(trimmed) {
 		return false
 	}
-	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+	return !hasParentTraversalSegment(trimmed)
+}
+
+func hasParentTraversalSegment(raw string) bool {
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if seg == ".." {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// resolveDeployDirPath validates a localmodels deployment directory path,
+// safely expanding a leading "~" home prefix after rejecting NUL bytes and
+// parent-directory traversal segments.
+func resolveDeployDirPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) || hasParentTraversalSegment(trimmed) {
+		return ""
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return ""
+		}
+		rest := strings.TrimLeft(trimmed[1:], `/\`)
+		if rest == "" {
+			return ""
+		}
+		trimmed = filepath.Join(home, rest)
+		if filepath.Clean(trimmed) == filepath.Clean(home) {
+			return ""
+		}
+	}
+	if !isSafeAbsolutePath(trimmed) {
+		return ""
+	}
+	return filepath.Clean(trimmed)
 }
 
 func parseFlexibleUint64(value any) uint64 {
@@ -561,9 +593,8 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			rec.Vision = parseVisionEnabled(doc.Plan.Launch.Vision)
 		}
 		if doc.Plan.Service != nil {
-			deployDir := strings.TrimSpace(doc.Plan.Service.DeployDir)
-			if isSafeAbsolutePath(deployDir) {
-				rec.DeployDir = filepath.Clean(deployDir)
+			if deployDir := resolveDeployDirPath(doc.Plan.Service.DeployDir); deployDir != "" {
+				rec.DeployDir = deployDir
 				rec.APIKeyFile = filepath.Join(rec.DeployDir, "api-key")
 			}
 		}

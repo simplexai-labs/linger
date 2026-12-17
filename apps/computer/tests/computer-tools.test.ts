@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   access,
   constants as fsConstants,
@@ -10614,4 +10615,152 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(tmpRoot, { recursive: true, force: true });
   }
+}, 30_000);
+
+it("splits static system prefix into messages[0] and volatile tail into messages[1] only when enabled and verified", async () => {
+  const staticPrefix =
+    "Static host instructions \u{1F680}\n\nDaemon tool guide";
+  const { stdout } = await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      import assert from "node:assert/strict";
+      import { createHash } from "node:crypto";
+      const mod = await import(${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)});
+
+      // Consumed once at load so child shells never inherit internal control variables.
+      assert.equal(process.env.LINGER_PI_SYSTEM_SPLIT, undefined);
+
+      // parseSystemPromptSplitConfig rejects malformed configs fail-closed.
+      assert.equal(mod.parseSystemPromptSplitConfig(undefined), undefined);
+      assert.equal(mod.parseSystemPromptSplitConfig(""), undefined);
+      assert.equal(mod.parseSystemPromptSplitConfig("not-json"), undefined);
+      assert.equal(mod.parseSystemPromptSplitConfig(JSON.stringify({ prefixChars: 0, prefixSha256: "a".repeat(64) })), undefined);
+      assert.equal(mod.parseSystemPromptSplitConfig(JSON.stringify({ prefixChars: 10, prefixSha256: "not-hex" })), undefined);
+
+      const staticPrefix = "Static host instructions \\u{1F680}\\n\\nDaemon tool guide";
+      const staticSha = createHash("sha256").update(staticPrefix, "utf8").digest("hex");
+      const config = mod.parseSystemPromptSplitConfig(JSON.stringify({
+        prefixChars: staticPrefix.length,
+        prefixSha256: staticSha,
+      }));
+      assert.deepEqual(config, { prefixChars: staticPrefix.length, prefixSha256: staticSha });
+
+      const room1Tail = "Agent A instructions\\n\\nRoom room-1\\n\\n<skills>\\nRead .agents/skills/a/SKILL.md\\n</skills>\\n\\n<cwd>\\n/ws/room-1\\n</cwd>";
+      const room2Tail = "Agent B instructions\\n\\nRoom room-2\\n\\n<skills>\\nRead .agents/skills/b/SKILL.md\\n</skills>\\n\\n<cwd>\\n/ws/room-2\\n</cwd>";
+      const room1System = staticPrefix + "\\n\\n" + room1Tail;
+      const room2System = staticPrefix + "\\n\\n" + room2Tail;
+
+      const payload1 = {
+        model: "localmodels-lib-spark/spark",
+        messages: [
+          { role: "system", content: room1System },
+          { role: "user", content: "Hello from room 1" },
+        ],
+      };
+      const payload2 = {
+        model: "localmodels-lib-spark/spark",
+        messages: [
+          { role: "system", content: room2System },
+          { role: "user", content: "Hello from room 2" },
+        ],
+      };
+
+      const split1 = mod.splitSystemPromptPayload(payload1, config);
+      const split2 = mod.splitSystemPromptPayload(payload2, config);
+
+      // Original payload is not mutated in place.
+      assert.equal(payload1.messages.length, 2);
+      assert.equal(split1.messages.length, 3);
+      assert.equal(split2.messages.length, 3);
+
+      // messages[0] is byte-identical across different Rooms/Agents/skills/cwd.
+      assert.equal(split1.messages[0].role, "system");
+      assert.equal(split1.messages[0].content, staticPrefix);
+      assert.equal(split2.messages[0].content, staticPrefix);
+      assert.equal(split1.messages[0].content, split2.messages[0].content);
+
+      // Byte-exact reconstruction preserves 100% of prompt text with zero lost/duplicated chars.
+      assert.equal(split1.messages[1].role, "system");
+      assert.equal(split1.messages[1].content, room1Tail);
+      assert.equal(split1.messages[0].content + "\\n\\n" + split1.messages[1].content, room1System);
+      assert.equal(split2.messages[0].content + "\\n\\n" + split2.messages[1].content, room2System);
+      assert.deepEqual(split1.messages[2], { role: "user", content: "Hello from room 1" });
+
+      // Idempotent no-op if already split.
+      assert.equal(mod.splitSystemPromptPayload(split1, config), undefined);
+
+      // No-op when disabled, non-matching prefix, empty volatile tail, non-system messages[0], or Anthropic payload.
+      assert.equal(mod.splitSystemPromptPayload(payload1, undefined), undefined);
+      assert.equal(
+        mod.splitSystemPromptPayload(
+          { messages: [{ role: "system", content: "Different compaction system prompt\\n\\nExtra" }] },
+          config,
+        ),
+        undefined,
+      );
+      assert.equal(
+        mod.splitSystemPromptPayload(
+          { messages: [{ role: "system", content: staticPrefix + "\\n\\n   " }] },
+          config,
+        ),
+        undefined,
+      );
+      assert.equal(
+        mod.splitSystemPromptPayload(
+          { messages: [{ role: "developer", content: room1System }] },
+          config,
+        ),
+        undefined,
+      );
+      assert.equal(
+        mod.splitSystemPromptPayload(
+          { system: room1System, messages: [{ role: "user", content: "hi" }] },
+          config,
+        ),
+        undefined,
+      );
+      assert.equal(
+        mod.splitSystemPromptPayload(
+          { instructions: room1System, input: [{ role: "user", content: "hi" }] },
+          config,
+        ),
+        undefined,
+      );
+
+      // End-to-end managedExtension hook registration from LINGER_PI_SYSTEM_SPLIT env.
+      const beforeRequestHandlers = [];
+      const fakePi = {
+        on: (event, handler) => {
+          if (event === "before_provider_request") beforeRequestHandlers.push(handler);
+        },
+      };
+      await mod.default(fakePi);
+      let current = payload1;
+      for (const h of beforeRequestHandlers) {
+        const next = await h({ type: "before_provider_request", payload: current }, {});
+        if (next !== undefined) current = next;
+      }
+      assert.equal(current.messages.length, 3);
+      assert.equal(current.messages[0].content, staticPrefix);
+      assert.equal(current.messages[1].content, room1Tail);
+      console.log("system split hooks passed");
+      `,
+    ],
+    {
+      timeout: 20_000,
+      env: {
+        ...process.env,
+        LINGER_PI_SYSTEM_SPLIT: JSON.stringify({
+          prefixChars: staticPrefix.length,
+          prefixSha256: createHash("sha256")
+            .update(staticPrefix, "utf8")
+            .digest("hex"),
+        }),
+      },
+    },
+  );
+  expect(stdout).toContain("system split hooks passed");
 }, 30_000);
