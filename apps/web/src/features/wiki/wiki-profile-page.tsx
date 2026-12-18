@@ -298,15 +298,14 @@ export function WikiProfilePage() {
           ) : null}
           {current && editing ? (
             <WikiProfileEditor
+              key={tenantId}
               error={saveError}
-              markdown={current.markdown}
+              revision={current}
               onCancel={() => {
                 save.reset();
                 setEditing(false);
               }}
-              onSave={(markdown) =>
-                save.mutate({ base_revision_id: current.id, markdown })
-              }
+              onSave={save.mutate}
               pending={save.isPending}
             />
           ) : parts.length ? (

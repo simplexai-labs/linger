@@ -10,22 +10,24 @@ import { wikiMessages as m } from "./wiki.messages";
  * Profile's sections, so the layout hint names what the headings mean. */
 export function WikiProfileEditor({
   error,
-  markdown,
+  revision,
   onCancel,
   onSave,
   pending,
 }: {
   error?: string | null;
-  markdown: string;
+  revision: { id: string; markdown: string };
   onCancel: () => void;
-  onSave: (markdown: string) => void;
+  onSave: (input: { base_revision_id: string; markdown: string }) => void;
   pending: boolean;
 }) {
-  const [draft, setDraft] = useState(markdown);
+  // Keep the save precondition tied to the text this draft was opened from.
+  const [base] = useState(revision);
+  const [draft, setDraft] = useState(base.markdown);
   const t = useT();
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    onSave(draft);
+    onSave({ base_revision_id: base.id, markdown: draft });
   };
   return (
     <form
@@ -54,7 +56,7 @@ export function WikiProfileEditor({
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            disabled={draft === markdown}
+            disabled={draft === base.markdown}
             loading={pending}
             tone="primary"
             type="submit"

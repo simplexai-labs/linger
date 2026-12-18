@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,8 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { LibraryLayout } from "@/features/library/library-layout";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import { personalProfileQueryKey } from "@/features/settings/personal-profile-queries";
 import {
   loggedInWikiRuntime,
   serveWikiDocuments,
@@ -419,6 +422,60 @@ describe("Wiki directory", () => {
     expect(content).toHaveTextContent("Example Lab");
     expect(content).toHaveTextContent("Example University");
   });
+  it("keeps the original save revision and draft when the Profile refreshes", async () => {
+    const profile = profileDocument();
+    const original = {
+      id: "profile_original",
+      markdown: "# Morgan\n\n## Background\n\nAn original Profile.",
+      profile,
+    };
+    const { queryClient, runtime } = await setup(
+      "/t/tenant-northstar/library/wiki/profile",
+      profile,
+      {},
+      { current: original },
+    );
+    const save = vi
+      .spyOn(runtime.client, "replacePersonalProfile")
+      .mockRejectedValue(
+        new TeamHubError({
+          status: 409,
+          code: "CONFLICT",
+          message: "Revision conflict",
+        }),
+      );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit profile" }),
+    );
+    const textbox = await screen.findByRole("textbox", {
+      name: "Profile Markdown",
+    });
+    const draft = original.markdown.replace("An original", "My updated");
+    fireEvent.change(textbox, { target: { value: draft } });
+
+    // A polling refresh updates the current revision without remounting the form.
+    act(() => {
+      queryClient.setQueryData(personalProfileQueryKey("tenant-northstar"), {
+        current: {
+          ...original,
+          id: "profile_generated",
+          markdown: original.markdown.replace("An original", "A generated"),
+        },
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your Profile changed while you were editing",
+    );
+    expect(save).toHaveBeenCalledWith("tenant-northstar", {
+      base_revision_id: "profile_original",
+      markdown: draft,
+    });
+    expect(textbox).toHaveValue(draft);
+  });
+
   it("separates Employment and Education sections newest first when entries carry kind", async () => {
     const entry = (
       kind: "employment" | "education",
