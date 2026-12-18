@@ -100,3 +100,28 @@ func TestExaKeyIsSavedUnverifiedAndRefusedOn401(t *testing.T) {
 		t.Fatalf("Run = %#v, state %q", err, keys.rows[string(Exa)].State)
 	}
 }
+
+func TestExaContentsKeepsLimitSignal(t *testing.T) {
+	text := strings.Repeat("é", MaxMarkdown)
+	for _, tc := range []struct {
+		name, raw string
+		truncated bool
+	}{
+		{"exact character limit", text, false},
+		{"leading space", " " + text, true},
+		{"trailing space", text + " ", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeProviders(t, func(w http.ResponseWriter, r seen) {
+				writeJSON(w, 200, `{"results":[{"url":"https://e.example/page","text":"`+tc.raw+`"}]}`)
+			})
+			outcome, err := newProviders(fake.endpoints()).exaContents(t.Context(), "key", "https://e.example/page")
+			if err != nil || outcome.Page == nil {
+				t.Fatalf("open page: %v", err)
+			}
+			if outcome.Page.Markdown != text || outcome.Page.Truncated != tc.truncated {
+				t.Errorf("got %d bytes, truncated=%t, want %d bytes, truncated=%t", len(outcome.Page.Markdown), outcome.Page.Truncated, len(text), tc.truncated)
+			}
+		})
+	}
+}
