@@ -7,6 +7,7 @@ import {
   sonioxLanguageHints,
   sonioxRealtimeModel,
 } from "./config.js";
+import { createCustomCloudTranscribe } from "./custom-asr.js";
 import { LocalASRProvider } from "./local-asr.js";
 import {
   createLocalTtsStreamer,
@@ -81,6 +82,35 @@ export default defineAgent({
         relay,
         directUrl: config.localAsrUrl,
         warmUp: true,
+      });
+      flushTimeoutMs = dictation
+        ? localAsrFlushTimeoutMs
+        : localRecordingAsrFlushTimeoutMs;
+    } else if (speech?.provider === "custom") {
+      if (
+        !config.customAsrUrl ||
+        !config.customAsrApiKey ||
+        !config.customAsrModel
+      ) {
+        throw new Error(
+          "Custom cloud dictation requires VOICE_ASR_CLOUD_URL, VOICE_ASR_CLOUD_API_KEY and VOICE_ASR_CLOUD_MODEL",
+        );
+      }
+      // The endpoint decodes complete WAV segments like local speech, but it
+      // carries no model load, so there is no warm-up and readiness stays
+      // "Listening" from the first stream. Live partial decodes would POST
+      // the whole accumulating segment on a paid per-request API, so the
+      // endpoint only decodes closed segments.
+      asr = new LocalASRProvider({
+        mode: dictation ? "chat_dictation" : "hardware_control",
+        language: speech.language,
+        turnEndMs: config.localAsrTurnEndMs,
+        partials: false,
+        transcribe: createCustomCloudTranscribe({
+          url: config.customAsrUrl,
+          apiKey: config.customAsrApiKey,
+          model: config.customAsrModel,
+        }),
       });
       flushTimeoutMs = dictation
         ? localAsrFlushTimeoutMs

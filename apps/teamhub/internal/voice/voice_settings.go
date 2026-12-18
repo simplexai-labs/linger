@@ -23,6 +23,10 @@ const (
 	SpeechProviderLocal = "local"
 	// SpeechProviderCloud requires cloud Soniox transcription.
 	SpeechProviderCloud = "cloud"
+	// SpeechProviderCustom requires the deployment's custom cloud ASR endpoint
+	// (VOICE_ASR_CLOUD_*); it serves dictation, while recording keeps the
+	// auto resolution so archive recovery stays on its proven providers.
+	SpeechProviderCustom = "custom"
 
 	// DefaultVoiceKeepLoadedSeconds is the fixed 15-minute idle unload default.
 	DefaultVoiceKeepLoadedSeconds = 900
@@ -278,7 +282,7 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 	}
 	if update.SpeechProvider != nil {
 		provider := strings.TrimSpace(*update.SpeechProvider)
-		if provider != SpeechProviderAuto && provider != SpeechProviderLocal && provider != SpeechProviderCloud {
+		if provider != SpeechProviderAuto && provider != SpeechProviderLocal && provider != SpeechProviderCloud && provider != SpeechProviderCustom {
 			return Settings{}, ErrInvalidVoiceSettings
 		}
 		current.SpeechProvider = provider
@@ -439,6 +443,22 @@ func (s *Service) ResolveSpeechState(
 	localASRURL string,
 	now time.Time,
 ) (SpeechResolution, error) {
+	return s.ResolveSpeechStateForPurpose(ctx, accountID, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, false, "", now)
+}
+
+// ResolveSpeechStateForPurpose resolves the effective transcription backend,
+// with the custom cloud ASR endpoint gated to dictation while cloud Live still
+// uses xAI; recording keeps the auto resolution so meeting transcription and
+// archive recovery stay on their proven providers.
+func (s *Service) ResolveSpeechStateForPurpose(
+	ctx context.Context,
+	accountID, tenantID, actorID string,
+	sonioxConfigured, localSpeech bool,
+	localASRURL string,
+	customConfigured bool,
+	speechPurpose string,
+	now time.Time,
+) (SpeechResolution, error) {
 	settings, err := s.VoiceSettings(ctx, accountID, tenantID)
 	if err != nil {
 		return SpeechResolution{}, err
@@ -453,7 +473,7 @@ func (s *Service) ResolveSpeechState(
 			return SpeechResolution{}, err
 		}
 	}
-	res := evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, now)
+	res := evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, customConfigured, speechPurpose, now)
 	if res.Dispatch != nil && localSpeech && len(computers) > 0 && settings.TtsEngine == TtsEngineLocal {
 		ttsSnapshots := make(map[string][]byte, len(computers))
 		for _, computer := range computers {
@@ -506,6 +526,8 @@ func evaluateSpeechResolution(
 	tenantID, actorID string,
 	sonioxConfigured, localSpeech bool,
 	localASRURL string,
+	customConfigured bool,
+	speechPurpose string,
 	now time.Time,
 ) SpeechResolution {
 	if !localSpeech {
@@ -514,6 +536,16 @@ func evaluateSpeechResolution(
 		// transcription.
 		computers, localASRURL = nil, ""
 		if settings.SpeechProvider == SpeechProviderLocal {
+			settings.SpeechProvider = SpeechProviderAuto
+		}
+	}
+	// The custom cloud endpoint serves dictation; cloud Live still uses xAI,
+	// recording and archive recovery keep the auto resolution, and a deployment
+	// without the endpoint falls back like auto.
+	if settings.SpeechProvider == SpeechProviderCustom {
+		if !customConfigured {
+			settings.SpeechProvider = SpeechProviderAuto
+		} else if speechPurpose != voicemedia.PurposeChatDictation && speechPurpose != voicemedia.PurposeChatLive {
 			settings.SpeechProvider = SpeechProviderAuto
 		}
 	}
@@ -578,6 +610,12 @@ func evaluateSpeechResolution(
 		if sonioxConfigured {
 			res.ActiveSpeechProvider = "cloud"
 		}
+	case SpeechProviderCustom:
+		// Reachable only for dictation on a deployment that configured the
+		// endpoint; every other case was normalized to auto above.
+		if customConfigured {
+			res.ActiveSpeechProvider = "custom"
+		}
 	default:
 		// Downloading a local speech model must not silently take over from a
 		// configured Soniox key until the user explicitly selects a local model.
@@ -606,6 +644,11 @@ func evaluateSpeechResolution(
 	case "cloud":
 		res.Dispatch = &voicemedia.SpeechDispatchConfig{
 			Provider: "cloud",
+			Language: settings.Language,
+		}
+	case "custom":
+		res.Dispatch = &voicemedia.SpeechDispatchConfig{
+			Provider: "custom",
 			Language: settings.Language,
 		}
 	}

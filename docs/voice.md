@@ -21,6 +21,18 @@ without a restart; an environment key wins over a saved one and cannot be
 replaced from the app. Node Services starts the matching voice workers
 within seconds of a save and stops them when a key goes away.
 
+A deployment may also set `VOICE_ASR_CLOUD_URL`, `VOICE_ASR_CLOUD_API_KEY`
+and `VOICE_ASR_CLOUD_MODEL` (all three together) to point dictation at any
+OpenAI-compatible transcription endpoint: Voice Mode then offers "Custom
+endpoint" as a speech provider, and a selected person's dictation decodes
+closed speech segments as non-streaming `POST /audio/transcriptions`
+requests with the deployment's key (no live interim captions, since every
+request bills the whole segment). A request ceils at 30 seconds, a rate
+limit or brief outage retries twice, and an account refusal (401/402/403)
+stops dictation with a generic failure message rather than Soniox guidance.
+Recording and meeting archive recovery keep using Soniox or local speech,
+whatever the selection.
+
 Saved keys are shared by everyone on the server, and any signed-in person can
 save or replace one. Live transcription and archive recovery send the audio to
 the Soniox account whose key is in effect, so on a server several people
