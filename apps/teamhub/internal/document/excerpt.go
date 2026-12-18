@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 const (
@@ -21,7 +23,6 @@ const (
 var (
 	markdownLinkPattern  = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 	orderedListPattern   = regexp.MustCompile(`^\d+[.)]\s+`)
-	htmlTagPattern       = regexp.MustCompile(`<[^>]+>`)
 	excerptableExtension = map[string]bool{
 		".c": true, ".cc": true, ".cfg": true, ".conf": true, ".cpp": true,
 		".css": true, ".csv": true, ".go": true, ".h": true, ".hpp": true,
@@ -76,7 +77,7 @@ func ExtractTextExcerpt(mediaType, filename string, prefix []byte) string {
 	ext := strings.ToLower(path.Ext(filename))
 	isHTML := ext == ".html" || ext == ".htm" || strings.HasPrefix(strings.ToLower(mediaType), "text/html")
 	if isHTML {
-		text = htmlTagPattern.ReplaceAllString(text, " ")
+		return SanitizeExcerpt(htmlExcerptText(text))
 	}
 	stem := normalizeCompareToken(strings.TrimSuffix(path.Base(filename), path.Ext(filename)))
 
@@ -134,6 +135,43 @@ func SanitizeExcerpt(raw string) string {
 	}
 	runes := []rune(collapsed)
 	return strings.TrimRightFunc(string(runes[:ExcerptMaxRunes-1]), unicode.IsSpace) + "\u2026"
+}
+
+func htmlExcerptText(text string) string {
+	// Parse only the bounded preview prefix. Text nodes already have entities decoded.
+	doc, err := html.Parse(strings.NewReader(text))
+	if err != nil {
+		return ""
+	}
+	var out strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.TextNode {
+			out.WriteString(n.Data)
+			return
+		}
+		if n.Type != html.ElementNode && n.Type != html.DocumentNode {
+			return
+		}
+		for _, attr := range n.Attr {
+			if attr.Key == "hidden" {
+				return
+			}
+		}
+		switch n.Data {
+		// Fallback elements can expose raw markup as a single text node.
+		case "head", "script", "style", "template", "noscript", "iframe", "noembed", "noframes", "title":
+			return
+		case "p", "div", "br", "hr", "li", "ul", "ol", "table", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "main", "header", "footer", "blockquote", "pre":
+			out.WriteByte(' ')
+			defer out.WriteByte(' ')
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	return out.String()
 }
 
 func trimIncompleteUTF8Tail(data []byte) []byte {

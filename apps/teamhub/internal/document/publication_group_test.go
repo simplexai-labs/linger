@@ -7,6 +7,39 @@ import (
 	"unicode/utf8"
 )
 
+func TestHTMLExcerptSkipsFallbackMarkupAndTitles(t *testing.T) {
+	for _, hidden := range []string{
+		"<iframe><p>Fallback</p></iframe>",
+		"<noembed><b>Fallback</b></noembed>",
+		"<noframes><div>Fallback</div></noframes>",
+		"<svg><title>Logo</title></svg>",
+		"<title>Late metadata</title>",
+	} {
+		raw := "<body><p>Before</p>" + hidden + "<p>After</p></body>"
+		if got := ExtractTextExcerpt("text/html", "file.html", []byte(raw)); got != "Before After" {
+			t.Errorf("excerpt with %q = %q", hidden, got)
+		}
+	}
+}
+
+func TestHTMLFolderExcerpt(t *testing.T) {
+	raw := `<head><title>Metadata</title><style>p { color: red }</style></head>
+	<body><script>setup()</script><template>Draft</template><div hidden>Secret</div>
+	<h1 data-range="a > b">R&amp;D</h1><p>Re<strong>view</strong><br>3 &lt; 4 &amp;lt;</p></body>`
+	const want = "R&D Review 3 < 4 &lt;"
+	for _, tc := range []struct{ media, filename string }{
+		{"text/html; charset=utf-8", "report"},
+		{"application/octet-stream", "report.HTML"},
+	} {
+		if got := ExtractTextExcerpt(tc.media, tc.filename, []byte(raw)); got != want {
+			t.Errorf("excerpt = %q, want %q", got, want)
+		}
+	}
+	if got := ExtractTextExcerpt("text/html", "file.html", []byte("<p>Lead</p><script>incomplete")); got != "Lead" {
+		t.Errorf("truncated HTML excerpt = %q", got)
+	}
+}
+
 func TestExtractTextExcerpt(t *testing.T) {
 	t.Run("strips frontmatter, redundant heading, markdown formatting, and code fences", func(t *testing.T) {
 		raw := "\uFEFF---\ntitle: Test\ntags: [qa]\n---\n\n# 01-desktop-install\n\n```bash\necho skip\n```\n\nCovers **macOS**, _Windows_, and [Linux](https://example.test) install checklists.\n- Upgrade retention check\n"
