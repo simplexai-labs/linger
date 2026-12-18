@@ -147,18 +147,6 @@ func piFake(mode string, args []string) int {
 		_ = os.WriteFile(path+".node_path", []byte(os.Getenv(piNodePathKey)), 0o600)
 		_ = os.WriteFile(path+".shell_text_hook", []byte(os.Getenv(piShellTextHookEnvKey)), 0o600)
 		_ = os.WriteFile(path+".git_bash_path", []byte(os.Getenv(piGitBashPathEnvKey)), 0o600)
-		fastStopVal := "<unset>"
-		if val, ok := os.LookupEnv(piFastStopEnvKey); ok {
-			fastStopVal = val
-		}
-		_ = os.WriteFile(path+".fast_stop", []byte(fastStopVal), 0o600)
-		var fastStopEntries []string
-		for _, entry := range os.Environ() {
-			if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, piFastStopEnvKey) {
-				fastStopEntries = append(fastStopEntries, entry)
-			}
-		}
-		_ = os.WriteFile(path+".fast_stop_env", []byte(strings.Join(fastStopEntries, "\n")), 0o600)
 	}
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -822,12 +810,6 @@ func piFakePrefixWarmup(mode string, args []string) int {
 				mcpConfigMode = uint32(info.Mode().Perm())
 			}
 		}
-		var fastStopEntries []string
-		for _, entry := range os.Environ() {
-			if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, piFastStopEnvKey) {
-				fastStopEntries = append(fastStopEntries, entry)
-			}
-		}
 		encoded, _ := json.Marshal(map[string]any{
 			"prompt":              prompt,
 			"strata_pin":          os.Getenv(piStrataPinEnvKey),
@@ -837,7 +819,6 @@ func piFakePrefixWarmup(mode string, args []string) int {
 			"mcp_config":          mcpConfig,
 			"mcp_config_mode":     mcpConfigMode,
 			"set_thinking_level":  setThinkingLevel,
-			"fast_stop_env":       strings.Join(fastStopEntries, "\n"),
 		})
 		_ = os.WriteFile(path, encoded, 0o600)
 	}

@@ -54,14 +54,6 @@ func hasEnvKey(env map[string]string, name string) bool {
 	return false
 }
 
-func deleteEnvKey(env map[string]string, name string) {
-	for key := range env {
-		if strings.EqualFold(key, name) {
-			delete(env, key)
-		}
-	}
-}
-
 func hasEnvEntry(entries []string, name string) bool {
 	for _, entry := range entries {
 		if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, name) {

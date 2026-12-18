@@ -870,16 +870,12 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 - Codex runs `linger-computer-daemon shell-text-hook` as a
   PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
   so it gets no hook.
-- Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. For
-  Linger-managed local and BYOK models (when the managed extension is wired),
-  the Daemon injects `LINGER_PI_FAST_STOP=1` (tracked in the resident shape) so
-  standalone successful final `teamhub message send` calls without
-  `--continuing` terminate the Pi turn loop cleanly in one LLM turn. On POSIX,
-  `pi-mcp.mjs` refuses file `read` tool calls targeting non-seekable stdin
-  paths (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) ahead of permission
+- Pi loads the managed extension (`extensions/pi-mcp.mjs`) for every Run. On
+  POSIX, `pi-mcp.mjs` refuses file `read` tool calls targeting non-seekable
+  stdin paths (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) ahead of permission
   review so models never hit `ESPIPE`, and before a `bash` call runs, it runs
-  the shell text check (for calls
-  naming `teamhub` with `$` or a backquote) and permission review on the
+  the shell text check (for calls naming `teamhub` with `$` or a backquote) and
+  permission review on the
   original command, then prepends `pipefail` for bash and zsh (skipping
   unsupported POSIX `sh` fallbacks) only after the call is allowed. Under
   `pipefail`, a producer killed by `SIGPIPE` when a downstream reader closes

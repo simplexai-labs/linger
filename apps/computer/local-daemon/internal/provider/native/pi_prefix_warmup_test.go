@@ -68,11 +68,10 @@ func TestWarmupPiPrefix(t *testing.T) {
 				Program:             program,
 				ManagedMCPExtension: extPath,
 				Env: map[string]string{
-					piFakeEnv:             "prefix-warmup",
-					piFakeArgvEnv:         argvPath,
-					piFakeRecordEnv:       recordPath,
-					"NODE_PATH":           "/existing/node_modules",
-					"linger_pi_fast_stop": "1",
+					piFakeEnv:       "prefix-warmup",
+					piFakeArgvEnv:   argvPath,
+					piFakeRecordEnv: recordPath,
+					"NODE_PATH":     "/existing/node_modules",
 				},
 			}
 			if err := WarmupPiPrefix(t.Context(), profile, workDir, instructionsPath, "localmodels/test-qwen", "", pin, tc.mcpConfig); err != nil {
@@ -114,13 +113,9 @@ func TestWarmupPiPrefix(t *testing.T) {
 				MCPConfigPath     string `json:"mcp_config_path"`
 				MCPConfig         string `json:"mcp_config"`
 				MCPConfigMode     uint32 `json:"mcp_config_mode"`
-				FastStopEnv       string `json:"fast_stop_env"`
 			}
 			if err := json.Unmarshal(rawRecord, &record); err != nil {
 				t.Fatal(err)
-			}
-			if record.FastStopEnv != "" {
-				t.Fatalf("warmup inherited fast_stop env = %q, want stripped", record.FastStopEnv)
 			}
 			if record.Prompt != "." {
 				t.Fatalf("prompt = %q, want \".\"", record.Prompt)

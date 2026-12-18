@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
-import { isAbsolute, win32 } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
@@ -26,13 +27,6 @@ import {
   buildIncompleteResponseRetryPrompt,
   registerIncompleteResponseGuard as registerIncompleteResponseGuardImpl,
 } from "./pi-incomplete-response.mjs";
-import {
-  insertFastStopClosingAssistantMessages,
-  isCleanAgentEndReply,
-  isFastStopEligibleShellCommand as isFastStopEligibleShellCommandImpl,
-  refuseNonSeekableStdinRead,
-  wrapShellToolForFastStop as wrapShellToolForFastStopImpl,
-} from "./pi-fast-stop.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -62,10 +56,6 @@ delete process.env.LINGER_PI_UI_FEATURES;
 // Runs whose Runner Gateway advertised activity_progress.
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
-// Local-model fast-stop toggle for final standalone teamhub send calls;
-// consumed at load so child shells never inherit it.
-const fastStopEnabled = process.env.LINGER_PI_FAST_STOP === "1";
-delete process.env.LINGER_PI_FAST_STOP;
 
 const UI_FEATURE_KEYS = [
   "guide_v2",
@@ -161,7 +151,6 @@ export function registerWindowsPowerShellTool(
     cwd = process.cwd(),
     createToolDefinition = createPowerShellToolDefinition,
     operations,
-    fastStop,
   } = {},
 ) {
   if (
@@ -171,14 +160,11 @@ export function registerWindowsPowerShellTool(
   ) {
     return false;
   }
-  const definition = createToolDefinition(cwd, {
-    commandPrefix: POWERSHELL_UTF8_PREFIX,
-    ...(operations ? { operations } : {}),
-  });
   pi.registerTool(
-    fastStop?.enabled
-      ? wrapShellToolForFastStop(definition, "powershell", fastStop)
-      : definition,
+    createToolDefinition(cwd, {
+      commandPrefix: POWERSHELL_UTF8_PREFIX,
+      ...(operations ? { operations } : {}),
+    }),
   );
   return true;
 }
@@ -232,7 +218,6 @@ export function registerWindowsBashTool(
     createToolDefinition = createBashToolDefinition,
     shellPath = windowsGitBashPath,
     operations,
-    fastStop,
   } = {},
 ) {
   if (
@@ -255,7 +240,7 @@ export function registerWindowsBashTool(
       env: applyWindowsBashEnv(context.env),
     }),
   });
-  const definition = {
+  pi.registerTool({
     ...tool,
     async execute(toolCallId, params, ...rest) {
       if (params?.timeout == null) {
@@ -263,12 +248,7 @@ export function registerWindowsBashTool(
       }
       return tool.execute(toolCallId, params, ...rest);
     },
-  };
-  pi.registerTool(
-    fastStop?.enabled
-      ? wrapShellToolForFastStop(definition, "bash", fastStop)
-      : definition,
-  );
+  });
   return true;
 }
 
@@ -3364,6 +3344,19 @@ export function carryManagedCompactionFileOps(preparation, branchEntries) {
   };
 }
 
+function isCleanAgentEndReply(messages) {
+  if (!Array.isArray(messages)) {
+    return false;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "assistant") {
+      return msg.stopReason === "stop";
+    }
+  }
+  return false;
+}
+
 // What an automatic compaction is asked to keep. Pi passes no instructions
 // when it compacts on its own (`threshold` or `overflow`), so without this the
 // summary of a long Run follows only Pi's generic prompt, while an idle
@@ -3396,7 +3389,7 @@ export function autoCompactionInstructions(customInstructions) {
  */
 export function registerCompactionGuard(
   pi,
-  { compactFn = compact, sleepFn, retryDelayMs, fastStopToolCallIds } = {},
+  { compactFn = compact, sleepFn, retryDelayMs } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
@@ -3674,10 +3667,7 @@ export function registerCompactionGuard(
   pi.on("agent_end", (event) => {
     runPhase = "post_run";
     pendingPreRunOverflow = null;
-    lastAgentEndCleanReply = isCleanAgentEndReply(
-      event?.messages,
-      fastStopToolCallIds,
-    );
+    lastAgentEndCleanReply = isCleanAgentEndReply(event?.messages);
     return undefined;
   });
 
@@ -3734,23 +3724,63 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
   });
 }
 
-export {
-  insertFastStopClosingAssistantMessages,
-  isCleanAgentEndReply,
-  refuseNonSeekableStdinRead,
-};
+const NON_SEEKABLE_STDIN_PATHS = new Set([
+  "/dev/stdin",
+  "/dev/fd/0",
+  "/proc/self/fd/0",
+  "/proc/thread-self/fd/0",
+]);
 
-export function isFastStopEligibleShellCommand(toolName, command) {
-  return isFastStopEligibleShellCommandImpl(toolName, command, {
-    pipefailPrefix: PIPEFAIL_PREFIX,
-  });
-}
+const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
 
-export function wrapShellToolForFastStop(definition, toolName, opts = {}) {
-  return wrapShellToolForFastStopImpl(definition, toolName, {
-    pipefailPrefix: PIPEFAIL_PREFIX,
-    ...opts,
-  });
+/**
+ * Refuses POSIX file `read` calls targeting non-seekable stdin device paths
+ * (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`)
+ * before execution so models do not hit ESPIPE or stall on stdin, guiding them
+ * to standalone `teamhub message send`. Mirrors Pi's `read` path normalization
+ * (Unicode spaces, leading `@`, `file://` URLs, `.`/`..`, redundant slashes,
+ * and relative resolution against `cwd`).
+ */
+export function refuseNonSeekableStdinRead(
+  event,
+  { platform = process.platform, cwd = process.cwd() } = {},
+) {
+  if (platform === "win32" || event?.toolName !== "read") {
+    return undefined;
+  }
+  const rawPath = event?.input?.path;
+  if (typeof rawPath !== "string") {
+    return undefined;
+  }
+  let candidate = rawPath.replace(UNICODE_SPACES_PATTERN, " ").trim();
+  if (candidate.startsWith("@")) {
+    candidate = candidate.slice(1);
+  }
+  if (!candidate) {
+    return undefined;
+  }
+  if (/^file:\/\//iu.test(candidate)) {
+    try {
+      candidate = fileURLToPath(candidate, { windows: false });
+    } catch {
+      return undefined;
+    }
+  }
+  const effectiveCwd =
+    typeof cwd === "string" && cwd.startsWith("/") ? cwd : "/";
+  const normalized = posix
+    .resolve(effectiveCwd, candidate)
+    .replace(/\/+$/u, "");
+  if (!NON_SEEKABLE_STDIN_PATHS.has(normalized)) {
+    return undefined;
+  }
+  return {
+    block: true,
+    reason:
+      `Cannot read "${normalized}" with the file \`read\` tool because stdin is a non-seekable pipe (ESPIPE). ` +
+      'To deliver a visible Room reply, run a standalone shell command such as `teamhub message send --content "<your reply>"`, ' +
+      "write a UTF-8 file and pass `teamhub message send --file <path>`, or pipe a quoted heredoc via `teamhub message send --file - <<'EOF'`.",
+  };
 }
 
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
@@ -3764,81 +3794,12 @@ export default async function managedExtension(
   pi,
   { platform = process.platform } = {},
 ) {
+  registerWindowsPowerShellTool(pi, { platform });
+  registerWindowsBashTool(pi, { platform });
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
-  const fastStopToolCallIds = new Set();
-  const fastStopOptions =
-    fastStopEnabled && !strataPinConfig
-      ? {
-          enabled: true,
-          onFastStop: (toolCallId) => {
-            if (typeof toolCallId === "string" && toolCallId) {
-              fastStopToolCallIds.add(toolCallId);
-            }
-          },
-        }
-      : undefined;
-  if (platform === "win32") {
-    registerWindowsPowerShellTool(pi, { platform, fastStop: fastStopOptions });
-    registerWindowsBashTool(pi, { platform, fastStop: fastStopOptions });
-  } else if (
-    fastStopOptions?.enabled &&
-    typeof pi?.registerTool === "function" &&
-    typeof createBashToolDefinition === "function"
-  ) {
-    const baseCwd = process.cwd();
-    const baseDefinition = createBashToolDefinition(baseCwd);
-    const settingsAwareDefinition = {
-      ...baseDefinition,
-      async execute(toolCallId, params, signal, onUpdate, ctx) {
-        let settings;
-        try {
-          settings = pi.getSettings?.();
-        } catch {
-          settings = undefined;
-        }
-        const shellPath =
-          typeof settings?.shellPath === "string" && settings.shellPath.trim()
-            ? settings.shellPath.trim()
-            : undefined;
-        const commandPrefix =
-          typeof settings?.shellCommandPrefix === "string" &&
-          settings.shellCommandPrefix
-            ? settings.shellCommandPrefix
-            : undefined;
-        const effectiveCwd =
-          typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : baseCwd;
-        const delegate =
-          effectiveCwd !== baseCwd || shellPath || commandPrefix
-            ? createBashToolDefinition(effectiveCwd, {
-                ...(shellPath ? { shellPath } : {}),
-                ...(commandPrefix ? { commandPrefix } : {}),
-              })
-            : baseDefinition;
-        return delegate.execute(toolCallId, params, signal, onUpdate, ctx);
-      },
-    };
-    pi.registerTool(
-      wrapShellToolForFastStop(
-        settingsAwareDefinition,
-        "bash",
-        fastStopOptions,
-      ),
-    );
-  }
-  if (typeof pi?.on === "function") {
-    const clearFastStopIds = () => {
-      fastStopToolCallIds.clear();
-      return undefined;
-    };
-    pi.on("session_start", clearFastStopIds);
-    pi.on("session_switch", clearFastStopIds);
-    pi.on("agent_start", clearFastStopIds);
-    pi.on("turn_start", clearFastStopIds);
-    pi.on("agent_settled", clearFastStopIds);
-  }
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
-  registerCompactionGuard(pi, { fastStopToolCallIds });
+  registerCompactionGuard(pi);
   // Always register so before_provider_headers strips any stray progress
   // headers on pin, disabled, or ineligible runs; opt-in header injection and
   // SSE progress forwarding activate only when explicitly enabled by the Daemon.
@@ -3852,18 +3813,6 @@ export default async function managedExtension(
     registerIncompleteResponseGuard(pi);
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
-  }
-  if (fastStopOptions?.enabled && typeof pi?.on === "function") {
-    // Use context_with_system so leading messages[0] and mid-conversation
-    // system tool-delta messages stay intact without restoreSystemMessages
-    // collapsing tool deltas into token 0.
-    pi.on("context_with_system", (event, ctx) => {
-      const bridged = insertFastStopClosingAssistantMessages(
-        event?.messages,
-        ctx?.model,
-      );
-      return bridged ? { messages: bridged } : undefined;
-    });
   }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
