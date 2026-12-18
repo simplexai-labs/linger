@@ -28,6 +28,7 @@ import {
   tenantAgentsQueryOptions,
 } from "../room-queries";
 import { RoomChat } from "./room-chat";
+import { TEAMHUB_MESSAGE_MAX_LENGTH } from "./use-composer-draft";
 import { roomMessageSender } from "./room-message-sender";
 import { browserRoomMessageOutbox } from "./room-message-outbox";
 import { resolveRoomMessagePresentations } from "./room-message-presentations";
@@ -84,8 +85,11 @@ describe("Room Chat", () => {
     }
   });
 
-  it("warns in a collaboration Room whose member Agent is mentionable", async () => {
+  it("keeps the general hint when the last message came from a Human", async () => {
     const runtime = createTestTeamHubRuntime();
+    const roomId = "room-gtm-launch";
+    runtime.seed.messagesByRoom.get(roomId)![0]!.author =
+      runtime.seed.membersByRoom.get(roomId)![1]!.actor;
     await renderRoomChat(
       runtime,
       await loadedRoomChatQueryClient(runtime),
@@ -101,6 +105,131 @@ describe("Room Chat", () => {
       ),
     ).toBeVisible();
   });
+
+  it("lets the writer address just the last Agent without replacing selected text or sending", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const roomId = "room-gtm-launch";
+    const members = runtime.seed.membersByRoom;
+    members.get(roomId)!.push({
+      ...members
+        .get("room-all")!
+        .find((member) => member.actor.id === "actor-codex")!,
+      room_id: roomId,
+    });
+    await renderRoomChat(
+      runtime,
+      await loadedRoomChatQueryClient(runtime),
+      `/t/tenant-northstar/rooms/${roomId}/chat`,
+    );
+    const editor =
+      await screen.findByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { value: "The short one, please." } });
+    editor.select();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Mention @Lev8 GTM" }),
+    );
+    expect(editor).toHaveValue("@Lev8 GTM The short one, please.");
+    expect(editor).toHaveFocus();
+    expect(editor.selectionStart).toBe(editor.value.length);
+    expect(screen.queryByText(/won’t wake an Agent/)).not.toBeInTheDocument();
+    const messages = () => runtime.seed.messagesByRoom.get(roomId)!;
+    expect(messages()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages().at(-1)?.segments).toEqual([
+      {
+        type: "reference",
+        target_type: "agent",
+        target: "actor-lev8",
+        content: "@Lev8 GTM",
+      },
+      { type: "text", content: " The short one, please." },
+    ]);
+    await waitFor(() => expect(editor).toHaveValue(""));
+    fireEvent.change(editor, { target: { value: "Another thought" } });
+    expect(
+      screen.queryByRole("button", { name: "Mention @Lev8 GTM" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers the latest Agent mention only when the entire prefix fits", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const roomId = "room-gtm-launch";
+    const members = runtime.seed.membersByRoom;
+    const otherAgent = members
+      .get("room-all")!
+      .find((member) => member.actor.id === "actor-codex")!;
+    members.get(roomId)!.push({ ...otherAgent, room_id: roomId });
+    await renderRoomChat(
+      runtime,
+      await loadedRoomChatQueryClient(runtime),
+      `/t/tenant-northstar/rooms/${roomId}/chat`,
+    );
+    const editor =
+      await screen.findByLabelText<HTMLTextAreaElement>("Message Room");
+    const shortcut = { name: "Mention @Lev8 GTM" };
+    const prefix = "@Lev8 GTM ";
+    const fitting =
+      "a".repeat(TEAMHUB_MESSAGE_MAX_LENGTH - prefix.length - 2) + "😀";
+
+    fireEvent.change(editor, { target: { value: fitting } });
+    expect(await screen.findByRole("button", shortcut)).toBeVisible();
+
+    fireEvent.change(editor, { target: { value: fitting + "a" } });
+    expect(screen.queryByRole("button", shortcut)).not.toBeInTheDocument();
+    expect(editor).toHaveValue(fitting + "a");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+
+    fireEvent.change(editor, { target: { value: fitting } });
+    fireEvent.click(await screen.findByRole("button", shortcut));
+    expect(editor).toHaveValue(prefix + fitting);
+    expect(editor.value.length).toBe(TEAMHUB_MESSAGE_MAX_LENGTH);
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(runtime.seed.messagesByRoom.get(roomId)).toHaveLength(1);
+  });
+
+  it.each(["receipt", "runtime"] as const)(
+    "offers to mention the last visible Agent after a hidden %s",
+    async (hiddenKind) => {
+      const runtime = createTestTeamHubRuntime();
+      const roomId = "room-gtm-launch";
+      const members = runtime.seed.membersByRoom;
+      const codex = members
+        .get("room-all")!
+        .find((member) => member.actor.id === "actor-codex")!;
+      members.get(roomId)!.push({ ...codex, room_id: roomId });
+      const messages = runtime.seed.messagesByRoom.get(roomId)!;
+      const hidden = {
+        ...message("hidden-latest", "Hidden test event"),
+        room_id: roomId,
+        created_at: "2099-01-01T00:00:00Z",
+      };
+      messages.push(
+        hiddenKind === "receipt"
+          ? {
+              ...hidden,
+              author: members.get(roomId)![1]!.actor,
+              card_context_message_id: messages[0]!.id,
+            }
+          : { ...hidden, author: codex.actor, message_kind: "agent_runtime" },
+      );
+
+      await renderRoomChat(
+        runtime,
+        await loadedRoomChatQueryClient(runtime),
+        `/t/tenant-northstar/rooms/${roomId}/chat`,
+      );
+      const editor = await screen.findByLabelText("Message Room");
+      fireEvent.change(editor, { target: { value: "The short one, please." } });
+
+      expect(
+        await screen.findByRole("button", { name: "Mention @Lev8 GTM" }),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Mention @Codex" }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("does not warn in a collaboration Room with an Another Me member", async () => {
     const runtime = createTestTeamHubRuntime();

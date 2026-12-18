@@ -210,6 +210,8 @@ export interface MessageComposerProps {
   initialMentions?: TeamHubActorRef[];
   initialSkillReferences?: TeamHubMessageSkillReference[];
   initialValue?: string;
+  /** The latest turn in this Room or Thread, for an optional mention. */
+  latestMessage?: TeamHubMessage;
   mentionOptions?: TeamHubActorRef[];
   onDraftStateChange?: (draft: MessageComposerDraft) => void;
   onVoiceModePresentation?: (presentation: VoiceModePresentation) => void;
@@ -316,6 +318,7 @@ function useMessageComposer(
     initialMentions = EMPTY_MENTION_OPTIONS,
     initialSkillReferences = EMPTY_SKILL_REFERENCES,
     initialValue = "",
+    latestMessage,
     mentionOptions = EMPTY_MENTION_OPTIONS,
     onCancelAttachment,
     onDocumentQueryChange,
@@ -429,6 +432,21 @@ function useMessageComposer(
   });
 
   const { body, currentReferences, updateBody } = draft;
+  const lastAgent =
+    latestMessage?.message_kind === "conversation" &&
+    !latestMessage.card_context_message_id &&
+    latestMessage.author.kind === "agent" &&
+    !selectedContextMessages.length
+      ? mentionOptions.find((actor) => actor.id === latestMessage.author.id)
+      : undefined;
+  const lastAgentPrefix = lastAgent ? `${formatMentionToken(lastAgent)} ` : "";
+  // The same token could already refer to a Document or a Human.
+  const suggestedAgent =
+    lastAgent &&
+    body.length + lastAgentPrefix.length <= TEAMHUB_MESSAGE_MAX_LENGTH &&
+    !teamHubMentionTokenAliases(lastAgent).some((token) => body.includes(token))
+      ? lastAgent
+      : undefined;
   return {
     ...voiceTurn,
     activeMentionIndex: picker.activeMentionIndex,
@@ -489,6 +507,19 @@ function useMessageComposer(
     skillReferences: currentReferences.skillReferences,
     skillTokenMap: picker.skillTokenMap,
     submitting: draft.submitting,
+    suggestedAgent,
+    mentionLastAgent() {
+      if (!suggestedAgent) return;
+      // A selection in the editor is still part of the answer.
+      const next = lastAgentPrefix + body;
+      draft.selectedMentionsRef.current = [
+        ...currentReferences.selectedMentions,
+        suggestedAgent,
+      ];
+      draft.pendingCaretRef.current = next.length;
+      updateBody(next);
+      picker.closePicker();
+    },
     textareaRef: draft.textareaRef,
     updateBody,
     updateMentionQuery: picker.updateMentionQuery,
@@ -528,6 +559,7 @@ function MessageComposerView({
     selectedFiles,
     setDocumentContexts,
     submitting,
+    suggestedAgent,
     textareaRef,
     voiceMode,
     visibleBody,
@@ -616,12 +648,27 @@ function MessageComposerView({
           mentions,
           voiceModeEntered: voiceMode.entered,
         }) ? (
-          <p
-            className="message-composer-agent-hint px-2 text-[12px] leading-4 text-app-muted"
-            role="status"
-          >
-            {t(composerMessages.noAgentMentioned)}
-          </p>
+          <div className="message-composer-agent-hint flex flex-wrap items-center gap-x-2 px-2 text-[12px] leading-4 text-app-muted">
+            <p role="status">
+              {t(
+                suggestedAgent
+                  ? composerMessages.noAgentWillStart
+                  : composerMessages.noAgentMentioned,
+              )}
+            </p>
+            {suggestedAgent ? (
+              <button
+                type="button"
+                className="min-h-6 max-w-full cursor-pointer truncate font-medium text-app-accent underline underline-offset-2 pointer-coarse:min-h-12"
+                disabled={controller.disabled || submitting}
+                onClick={controller.mentionLastAgent}
+              >
+                {t(composerMessages.mentionAgent, {
+                  agent: formatMentionToken(suggestedAgent),
+                })}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         <MessageLengthStatus
           bodyLength={body.length}

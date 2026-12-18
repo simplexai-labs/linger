@@ -396,6 +396,9 @@ describe("ThreadPanel", () => {
 
     const composer = await screen.findByLabelText("Reply in Thread");
     fireEvent.change(composer, { target: { value: "How is this going" } });
+    expect(
+      await screen.findByRole("button", { name: "Mention @Codex" }),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => expect(createMessage).toHaveBeenCalled());

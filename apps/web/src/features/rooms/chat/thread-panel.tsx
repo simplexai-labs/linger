@@ -406,6 +406,13 @@ function ThreadPanelContent({
           historyScope={draftScope}
           initialMentions={initialDraft.mentions}
           initialValue={initialDraft.body}
+          latestMessage={
+            parentRoom.isSuccess &&
+            messagesQuery.isSuccess &&
+            !conversation.delivery.outgoing.length
+              ? threadMessages.at(-1)
+              : undefined
+          }
           mentionOptions={mentionOptions}
           onDraftStateChange={(draft) =>
             writeRoomComposerDraft(draftScope, draft)

@@ -11,6 +11,7 @@ import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
 import { roomDocumentsQueryKey } from "../room-queries";
 import { ChatComposerNotice, ChatNoticeRetryButton } from "./chat-notice-bar";
 import { MessageComposer } from "./message-composer";
+import { isTimelineMessage } from "./message-grouping";
 import type { MessageDocumentOption } from "./message-composer-references";
 import { RoomChatComposerNotices } from "./room-chat-composer-notices";
 import { BackgroundTasksIndicator } from "./background-tasks-indicator";
@@ -247,6 +248,11 @@ export function RoomChatComposerSection({
         initialMentions={initialDraft.mentions}
         initialSkillReferences={initialDraft.skillReferences}
         initialValue={initialDraft.body}
+        latestMessage={
+          delivery.outgoing.length
+            ? undefined
+            : state.orderedMessages.filter(isTimelineMessage).at(-1)
+        }
         mentionOptions={mentionOptions}
         onDocumentQueryChange={onDocumentQueryChange}
         onLoadMoreDocuments={onLoadMoreDocuments}

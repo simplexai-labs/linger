@@ -713,6 +713,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   entered text and adjacent labels on their own text tokens.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
+- In collaboration Rooms and Threads, the no-Agent hint can offer to
+  mention the latest visible message's author if that Agent is still in the
+  picker. The action adds a structured mention to the draft and returns focus
+  to the editor. It never sends or changes the routing of unmentioned messages.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out
