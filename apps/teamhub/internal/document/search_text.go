@@ -7,6 +7,7 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	gmtext "github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 var (
@@ -18,6 +19,7 @@ var (
 	linePrefix         = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
 	emphasis           = regexp.MustCompile("\\*+|~~|__|`+")
 	whitespace         = regexp.MustCompile(`\s+`)
+	characterReference = regexp.MustCompile(`&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});`)
 	codePunctuation    = regexp.MustCompile(`[[:punct:]]`)
 	escapedPunctuation = regexp.MustCompile(`\\[[:punct:]]`)
 )
@@ -45,10 +47,34 @@ func MarkdownToSearchText(markdown string) string {
 	}
 	text = strings.ReplaceAll(text, "|", " ")
 	text = emphasis.ReplaceAllString(text, "")
+	// Decode after stripping syntax and before restoring literals so entities
+	// cannot introduce Markdown syntax or change what a code example displays.
+	text = characterReference.ReplaceAllStringFunc(text, decodeSearchReference)
 	if escapes != nil {
 		text = escapes.Replace(text)
 	}
 	return strings.TrimSpace(whitespace.ReplaceAllString(text, " "))
+}
+
+func decodeSearchReference(reference string) string {
+	var decoded string
+	if reference[1] == '#' {
+		digits := reference[2 : len(reference)-1]
+		base := 10
+		if digits[0] == 'x' || digits[0] == 'X' {
+			base = 16
+			digits = digits[1:]
+		}
+		// The reference pattern bounds the digits. Explicit base 10 preserves
+		// leading-zero decimal entities such as &#039;.
+		codePoint, _ := strconv.ParseUint(digits, base, 32)
+		decoded = string(util.ToValidRune(rune(codePoint)))
+	} else if entity, ok := util.LookUpHTML5EntityByName(reference[1 : len(reference)-1]); ok {
+		decoded = string(entity.Characters)
+	} else {
+		return reference
+	}
+	return strings.ReplaceAll(decoded, "\u00A0", " ")
 }
 
 func protectSearchLiterals(content string) (string, *strings.Replacer) {
