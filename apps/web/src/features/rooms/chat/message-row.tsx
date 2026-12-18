@@ -38,18 +38,21 @@ import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
-import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import {
   knownRoomMessageCard,
-  RoomMessageCard,
-} from "../cards/room-message-card";
+  type RoomCardDecision,
+} from "../cards/room-message-card-contract";
+import { RoomMessageCard } from "../cards/room-message-card";
 import {
   documentCardPresentation,
   type DocumentCardMetadata,
 } from "../files/document-card-metadata";
 import { cn } from "@/lib/cn";
 import { formatDateTime, formatShortTime } from "@/lib/date-format";
-import { artifactFileTypeLabel } from "../files/artifact-file-kind";
+import {
+  artifactFileTypeLabel,
+  fileItemDetail,
+} from "../files/artifact-file-kind";
 import { MessageFileAttachment } from "../files/message-file-attachment";
 import { MessageMailCanvas } from "./message-mail-canvas";
 import { selectArtifactRenderer } from "../files/artifact-renderer-policy";
@@ -57,7 +60,6 @@ import { chatImageSize, useDecodedImage } from "../files/local-message-images";
 import { FolderFanCard } from "../files/folder-fan-card";
 import {
   MessageFileItemSkeleton,
-  fileItemDetail,
   MessageFileItem,
 } from "../files/message-file-item";
 import { ActorAvatar } from "../members/actor-avatar";
@@ -336,11 +338,16 @@ function ConversationMessageRow({
       ),
     ),
   );
-  const hasHtmlFragment = bodyBlocks.some(
-    (block) => block.kind === "html_fragment" || block.kind === "meeting_notes",
+  const hasRichContent = bodyBlocks.some(
+    (block) =>
+      block.kind === "html_fragment" ||
+      block.kind === "meeting_notes" ||
+      block.kind === "artifact_tree" ||
+      (block.kind === "document_card" &&
+        block.segment.presentation === "canvas"),
   );
   // Cards and inline HTML take the full lane on narrow screens.
-  const wideCard = Boolean(card || message.card_title || hasHtmlFragment);
+  const wideCard = Boolean(card || message.card_title || hasRichContent);
   const reactionBar = messageSupportsReactions(message) ? (
     <MessageReactionBar
       actorDisplayNames={actorDisplayNames}
@@ -402,8 +409,8 @@ function ConversationMessageRow({
       ),
     [message.segments],
   );
-  // A typed card shows its own content, and a delivery card only its title,
-  // so neither shows the Message text; their files still show once each.
+  // Cards lay out their own text. Keep it out of the surrounding bubbles
+  // and let the regular file runs deduplicate inline and attached files.
   const bodyRuns = messageBodyRuns(
     card || message.card_title
       ? bodyBlocks.filter((block) => block.kind !== "text")
@@ -526,7 +533,9 @@ function ConversationMessageRow({
             sourceFilename={
               metadata?.version?.filename ??
               attachment?.filename ??
-              `document.${metadata?.representation_format}`
+              (metadata?.representation_format
+                ? `document.${metadata.representation_format}`
+                : undefined)
             }
             versionId={
               metadata?.current_version?.id ??
@@ -591,7 +600,19 @@ function ConversationMessageRow({
     (run): run is Exclude<(typeof bodyRuns)[number], { kind: "bubble" }> =>
       run.kind !== "bubble" && (!profileDelivery || isFileRun(run)),
   );
-  // A Profile delivery's text, folders, and fragments read inside its card.
+  // Ordinary deliveries render non-text runs in their file area. A
+  // Profile keeps folders and fragments in its original body order.
+  const deliveryText =
+    message.card_title && !profileDelivery
+      ? bodyBlocks.filter(
+          (block): block is MessageTextBlock =>
+            block.kind === "text" &&
+            Boolean(
+              block.segments ||
+              block.body.trim() !== message.card_title?.trim(),
+            ),
+        )
+      : [];
   const profileBlocks = bodyBlocks.filter(
     (block) => block.kind !== "document_card" && block.kind !== "file",
   );
@@ -694,7 +715,12 @@ function ConversationMessageRow({
           />
         ) : null}
         <div className="room-message-body-line flex min-w-0 items-end">
-          <div className={cn("room-message-body-main min-w-0")}>
+          <div
+            className={cn(
+              "room-message-body-main min-w-0",
+              card && "space-y-1.5 pt-1.5",
+            )}
+          >
             {message.card_title ? (
               <MessageCard
                 files={
@@ -721,12 +747,17 @@ function ConversationMessageRow({
                     : undefined
                 }
                 title={message.card_title}
+                wide={hasRichContent}
               >
-                {profileDelivery ? profileBlocks.map(renderProfileBlock) : null}
+                {profileDelivery
+                  ? profileBlocks.map(renderProfileBlock)
+                  : deliveryText.length
+                    ? deliveryText.map(renderText)
+                    : null}
               </MessageCard>
             ) : (
               bodyRuns.map((run, index) => {
-                const spaced = index > 0 && "mt-1.5";
+                const spaced = !card && index > 0 && "mt-1.5";
                 if (run.kind !== "bubble") {
                   return (
                     <div

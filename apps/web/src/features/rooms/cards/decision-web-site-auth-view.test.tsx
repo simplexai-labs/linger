@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { WebSiteAuthDecision } from "./decision-web-site-auth-view";
-import type { DecisionMessageCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const pendingCard: DecisionMessageCard = {
   card_type: "personal_notice",
@@ -33,7 +34,9 @@ describe("WebSiteAuthDecision", () => {
   it("submits approval_scope once, always, or deny from its three buttons", async () => {
     const onDecision = vi.fn().mockResolvedValue(undefined);
     render(
-      <WebSiteAuthDecision
+      <RoomMessageCard
+        roomId="room-1"
+        tenantId="tenant-1"
         card={pendingCard}
         currentActorId="human_1"
         messageId="msg_1"
@@ -41,7 +44,10 @@ describe("WebSiteAuthDecision", () => {
       />,
     );
 
-    expect(screen.getByText("github.com")).toBeTruthy();
+    expect(await screen.findByText("github.com")).toBeVisible();
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveAttribute("data-voice-risk", "confirm");
+    }
     fireEvent.click(screen.getByRole("button", { name: "Allow once (1h)" }));
     await waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith({
@@ -77,6 +83,30 @@ describe("WebSiteAuthDecision", () => {
       }),
     );
   });
+
+  it.each([
+    { version: 2 },
+    { status: "answered" as const },
+    { expires_at: "2001-01-01T00:00:00Z" },
+  ])(
+    "retires the submission error when the decision changes to %o",
+    async (change) => {
+      const props = {
+        currentActorId: "human_1",
+        messageId: "msg_1",
+        onDecision: vi.fn().mockRejectedValue(new Error("Could not decline")),
+      };
+      const view = render(
+        <WebSiteAuthDecision card={pendingCard} {...props} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+      expect(await screen.findByText("Could not decline")).toBeVisible();
+      view.rerender(
+        <WebSiteAuthDecision card={{ ...pendingCard, ...change }} {...props} />,
+      );
+      expect(screen.queryByText("Could not decline")).toBeNull();
+    },
+  );
 
   it("renders settled always-allowed, denied, and expired states", () => {
     const { rerender } = render(

@@ -1,8 +1,8 @@
 import DOMPurify from "dompurify";
 import {
+  ArrowRight01Icon,
   ArrowDown01Icon,
   Attachment01Icon,
-  Mail01Icon,
 } from "@hugeicons/core-free-icons";
 import { Fragment, useId, useMemo, useState } from "react";
 
@@ -13,25 +13,171 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { MessageMarkdown } from "../chat/message-markdown";
-import { CardRowDetails, FullCallBlock } from "./approval-card-parts";
+import { ConnectedAppIcon } from "./connected-app-identity";
+import { connectedAppDisplayName } from "./connected-app-names";
+import {
+  MailCardContext,
+  CardRowDetails,
+  FullCallBlock,
+} from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
+import { ApprovalDetails, ApprovalFooter } from "./approval-card";
+import { decisionCardHeading } from "./card-prompts";
+import { CardBox, CardContext } from "./card-shell";
+import { useCardDecision } from "./use-card-decision";
+import type {
+  DecisionMessageCard,
+  RoomMessageCardProps,
+} from "./room-message-card-contract";
 import { SlackMrkdwn } from "./slack-mrkdwn";
 
 type ConnectorWriteView = NonNullable<DecisionMessageCard["connector_write"]>;
 type ConnectorWriteMessage = NonNullable<ConnectorWriteView["message"]>;
 type ConnectorWriteField = NonNullable<ConnectorWriteView["fields"]>[number];
 
+export function ConnectorWriteDecision(props: RoomMessageCardProps) {
+  const t = useT();
+  const decision = useCardDecision(props);
+  const { card, submit } = decision;
+  const [open, setOpen] = useState(false);
+  const write = card.connector_write;
+  if (!write) return null;
+  const email =
+    write.kind === "message" &&
+    (write.app === "gmail" ||
+      write.app === "outlook" ||
+      write.app === "feishu_mail")
+      ? write.message
+      : undefined;
+
+  const app = connectedAppDisplayName(write.app);
+  const operation = write.title?.trim();
+  const recipients = write.message?.to?.join(", ");
+  const subject = write.message?.subject?.trim();
+  const field = write.fields?.[0];
+
+  const caption =
+    operation && operation !== card.title.trim()
+      ? [app, operation].join(" · ")
+      : app;
+  return (
+    <CardBox
+      wide={open}
+      label={t(cardsMessages.labelConfirmationRequest)}
+      heading={email ? undefined : decisionCardHeading(card, t)}
+      context={
+        email ? (
+          <MailCardContext
+            app={app}
+            appKey={write.app}
+            mode="approval"
+            readOnly
+          />
+        ) : (
+          <CardContext>
+            <ConnectedAppIcon
+              appKey={write.app}
+              size={20}
+              className="size-5 shrink-0 object-contain"
+            />
+            <span className="[overflow-wrap:anywhere]">{caption}</span>
+          </CardContext>
+        )
+      }
+    >
+      {email ? (
+        <EmailDecisionView
+          account={write.account}
+          message={email}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      ) : (
+        <ApprovalDetails
+          open={open}
+          onOpenChange={setOpen}
+          detail={[write.account.trim(), recipients, subject]
+            .filter(Boolean)
+            .join(" · ")}
+          title={
+            operation === card.title.trim()
+              ? write.tool
+              : t(cardsMessages.operationDetails)
+          }
+          preview={
+            field ? (
+              <span className="card-inset mt-3.5 flex items-center gap-3">
+                <span className="min-w-0">{field.label}</span>
+                <Icon icon={ArrowRight01Icon} className="shrink-0" size={15} />
+                <span className="min-w-0 line-clamp-2 font-semibold text-app-ink">
+                  {field.value}
+                </span>
+                {write.fields && write.fields.length > 1 ? (
+                  <span className="ml-auto shrink-0">
+                    +{write.fields.length - 1}
+                  </span>
+                ) : null}
+              </span>
+            ) : null
+          }
+        >
+          <ConnectorWriteDecisionView view={write} />
+        </ApprovalDetails>
+      )}
+      <ApprovalFooter
+        decision={decision}
+        reasonMode={email ? "none" : "optional"}
+        remember={
+          !email && write.can_remember
+            ? {
+                label: t(cardsMessages.alwaysAllowApp, { app }),
+                onApprove: () =>
+                  void submit({ decision: "approve", remember: true }),
+              }
+            : undefined
+        }
+        words={
+          write.kind === "message"
+            ? {
+                approve: cardsMessages.approveSend,
+                approveRisk: "never",
+                approved: cardsMessages.sent,
+                deny: cardsMessages.dontSend,
+                denyRisk: "never",
+                denied: cardsMessages.notSent,
+                running: cardsMessages.sending,
+              }
+            : {
+                approve:
+                  write.kind === "change"
+                    ? cardsMessages.approveChange
+                    : cardsMessages.approve,
+                approveRisk: "confirm",
+                approved: cardsMessages.done,
+                deny: cardsMessages.deny,
+                denyRisk: "confirm",
+                denied: cardsMessages.denied,
+                running: cardsMessages.running,
+              }
+        }
+      />
+    </CardBox>
+  );
+}
+
 /** Email headers replace the compact recipient line when the preview opens. */
-export function EmailDecisionView({
+function EmailDecisionView({
   account,
   message,
+  open,
+  onOpenChange,
 }: {
   account: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   message: ConnectorWriteMessage;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const previewId = useId();
   return (
     <>
@@ -39,16 +185,11 @@ export function EmailDecisionView({
         <button
           aria-controls={previewId}
           aria-expanded={open}
-          className="-mx-2 flex min-h-9 w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus motion-reduce:transition-none"
-          onClick={() => setOpen((current) => !current)}
+          className="flex w-full items-center gap-2 rounded-lg text-left"
+          onClick={() => onOpenChange(!open)}
           type="button"
         >
-          <Icon
-            className="shrink-0 text-app-muted"
-            icon={Mail01Icon}
-            size={16}
-          />
-          <span className="min-w-0 flex-1 text-sm font-semibold text-app-ink [overflow-wrap:anywhere]">
+          <span className="card-title min-w-0 flex-1">
             {message.subject?.trim() || t(cardsMessages.noSubject)}
           </span>
           <Icon
@@ -63,12 +204,23 @@ export function EmailDecisionView({
       </h3>
       {message.to?.length ? (
         <AutoHeight open={!open}>
-          <p className="pt-1 text-sm text-app-muted [overflow-wrap:anywhere]">
+          <button
+            type="button"
+            className="mt-2 flex max-w-full items-center gap-2 text-left text-sm text-app-muted [overflow-wrap:anywhere]"
+            aria-controls={previewId}
+            aria-expanded={open}
+            onClick={() => onOpenChange(true)}
+          >
             {t(cardsMessages.emailToLine, {
               recipients: message.to.map(displayEmailAddress).join(", "),
             })}
-          </p>
+          </button>
         </AutoHeight>
+      ) : null}
+      {!open && message.format === "text" && message.body.trim() ? (
+        <p className="mt-4 line-clamp-3 whitespace-pre-wrap border-t border-app-border pt-4 text-app-ink [overflow-wrap:anywhere]">
+          {message.body}
+        </p>
       ) : null}
       <div id={previewId}>
         <CardRowDetails open={open}>
@@ -89,11 +241,7 @@ function displayEmailAddress(address: string) {
  * which is then all there is to see. The app and account it acts as read in
  * the card's summary row.
  */
-export function ConnectorWriteDecisionView({
-  view,
-}: {
-  view: ConnectorWriteView;
-}) {
+function ConnectorWriteDecisionView({ view }: { view: ConnectorWriteView }) {
   const fields = view.fields?.length ? view.fields : undefined;
   return (
     <>
