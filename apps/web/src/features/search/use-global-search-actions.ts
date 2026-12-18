@@ -32,6 +32,8 @@ import {
   type SearchTarget,
 } from "./global-search-recent";
 
+import { searchPrefix } from "./search-text";
+
 type SetStore = Dispatch<SetStateAction<GlobalSearchStore>>;
 
 /** Opens a row: reruns a recent query, enters a scope, or navigates to a hit. */
@@ -103,7 +105,7 @@ export function useOpenResult({
         setOpenError(t(m.openFailed));
         return;
       }
-      const keyword = query.trim().slice(0, HIGHLIGHT_MAX_LENGTH);
+      const keyword = searchPrefix(query.trim(), HIGHLIGHT_MAX_LENGTH);
       // Ordinary Room messages carry the keyword so the timeline can highlight it.
       const path =
         result.kind === "message" &&

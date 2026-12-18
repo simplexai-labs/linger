@@ -1,5 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 
+import { searchSpans } from "./search-text";
+
 /** Wrap every case-insensitive occurrence of the query in <mark>. */
 export function HighlightedText({
   query,
@@ -9,22 +11,20 @@ export function HighlightedText({
   text: string;
 }): ReactNode {
   if (!query) return text;
-  const lower = text.toLocaleLowerCase();
+
   const parts: ReactNode[] = [];
   let cursor = 0;
-  let index = lower.indexOf(query);
-  while (index >= 0) {
+  for (const { start: index, end } of searchSpans(text, query)) {
     if (index > cursor) parts.push(text.slice(cursor, index));
     parts.push(
       <mark
         className="rounded-sm bg-(--app-comment-highlight)/25 px-px text-foreground"
         key={`${index}-${parts.length}`}
       >
-        {text.slice(index, index + query.length)}
+        {text.slice(index, end)}
       </mark>,
     );
-    cursor = index + query.length;
-    index = lower.indexOf(query, cursor);
+    cursor = end;
   }
   if (cursor < text.length) parts.push(text.slice(cursor));
   return parts.map((part, position) => (

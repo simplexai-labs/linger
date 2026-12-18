@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { formatLocale, translate } from "@/i18n/language";
 
-import { relativeTimeLabel } from "./search-text";
+import {
+  relativeTimeLabel,
+  snippetAround,
+  searchSpans,
+  searchPrefix,
+} from "./search-text";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -46,4 +51,27 @@ describe("relativeTimeLabel", () => {
       ),
     ).toBe("now");
   });
+});
+
+it("keeps the snippet centered after expanding case conversions", () => {
+  expect(snippetAround("İİİ word done", "word", 0)).toBe("…word…");
+  expect([...searchSpans("İXİ", "i")]).toEqual([
+    { start: 0, end: 1 },
+    { start: 2, end: 3 },
+  ]);
+});
+
+it("keeps emoji and combining marks whole on both snippet edges", () => {
+  expect(snippetAround("a😀Xe\u0301b", "x", 1)).toBe("…😀Xe\u0301…");
+  expect(snippetAround("a😀b", "missing", 1)).toBe("a");
+});
+
+it("does not leave a partial family emoji at the preview limit", () => {
+  const prefix = "a".repeat(299);
+  expect(searchPrefix(prefix + "👩‍👧", 300)).toBe(prefix);
+});
+
+it("keeps the room highlight parameter URI encodable", () => {
+  const prefix = "a".repeat(199);
+  expect(encodeURIComponent(searchPrefix(prefix + "😀", 200))).toBe(prefix);
 });

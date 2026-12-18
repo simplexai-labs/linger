@@ -28,6 +28,7 @@ import {
 import { type Translate, translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
+import { searchPrefix } from "./search-text";
 import { searchMessages as m } from "./global-search.messages";
 import type { SearchTarget, SearchTargetActor } from "./global-search-recent";
 
@@ -248,8 +249,8 @@ export function resultTarget(
             ? threadPath(tenantId, room.parent_room_id, room.root_message_id)
             : `${roomChatPath(tenantId, room.id)}?message=${encodeURIComponent(message.id)}`,
         roomLabel: messageRoomLabel(room, roomNames, t),
-        text: markdownPlainText(message.raw_message).slice(
-          0,
+        text: searchPrefix(
+          markdownPlainText(message.raw_message),
           MESSAGE_PREVIEW_LENGTH,
         ),
       };
