@@ -132,7 +132,8 @@ describe("MeetingOverviewCard", () => {
             title: "Run latency benchmark",
             owner: "Alex",
             deadline: "Friday",
-            details: "Cover macOS and Windows; depends on QA clips",
+            details:
+              "Cover macOS and Windows; depends on [QA clips](https://example.test/qa_(clips)) and [unsafe](javascript:alert(1))",
           },
           {
             title: "Confirm launch checklist",
@@ -159,9 +160,51 @@ describe("MeetingOverviewCard", () => {
     expect(section).toHaveTextContent(
       "Run latency benchmark (Alex, Friday)Cover macOS and Windows; depends on QA clips",
     );
+    expect(
+      within(section).getByRole("link", { name: "QA clips" }),
+    ).toHaveAttribute("href", "https://example.test/qa_(clips)");
+    const external = within(section).getByRole("link", { name: "QA clips" });
+    expect(external).toHaveAttribute("target", "_blank");
+    expect(external).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(section).queryByRole("link", { name: "unsafe" })).toBeNull();
     expect(section).toHaveTextContent("Confirm launch checklist (Monday)");
     expect(section).toHaveTextContent("Check MR-rate taxonomy");
     expect(section).not.toHaveTextContent("Owner unassigned");
     expect(section).not.toHaveTextContent("Check MR-rate taxonomy (");
+  });
+
+  it("renders unresolved private links as text and preserves focus on resolved links", () => {
+    const steps = [
+      {
+        title: "Review references",
+        owner: null,
+        deadline: null,
+        details:
+          "[Client](../../clients/example.md) [Evidence](../../evidence/room.md) [Details](#details)",
+      },
+    ];
+    const view = render(<MeetingNextSteps steps={steps} />);
+    for (const name of ["Client", "Evidence"]) {
+      expect(screen.queryByRole("link", { name })).toBeNull();
+    }
+    expect(
+      screen.getByRole("region", { name: "Next steps" }),
+    ).toHaveTextContent("Client Evidence");
+    const anchor = screen.getByRole("link", { name: "Details" });
+    expect(anchor).toHaveAttribute("href", "#details");
+    expect(anchor).not.toHaveAttribute("target");
+
+    const resolveLink = (url: string) =>
+      url.startsWith("../../clients/") ? "/t/tenant_1/library" : undefined;
+    view.rerender(<MeetingNextSteps resolveLink={resolveLink} steps={steps} />);
+    const client = screen.getByRole("link", { name: "Client" });
+    expect(client).toHaveAttribute("href", "/t/tenant_1/library");
+    expect(client).not.toHaveAttribute("target");
+    client.focus();
+    view.rerender(
+      <MeetingNextSteps resolveLink={resolveLink} steps={[...steps]} />,
+    );
+    expect(screen.getByRole("link", { name: "Client" })).toBe(client);
+    expect(client).toHaveFocus();
   });
 });

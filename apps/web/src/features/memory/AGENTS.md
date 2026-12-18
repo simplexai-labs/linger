@@ -11,7 +11,11 @@
   source evidence. Deleting a meeting only hides it from the caller's own
   Meetings through TeamHub's
   `DELETE /v0/tenants/{tenantId}/me/meetings/{captureSessionId}`. Web observes Memory generation state; it does not call the
-  Memory service directly or orchestrate generation.
+  Memory service directly or orchestrate generation. The Meeting reader and
+  its Markdown download keep inline resource links in current Next steps
+  details after the normal evidence and citation cleanup. The reader uses
+  the same link policy as the rest of the summary and opens external resources
+  in a new tab.
 - Timeline is the display label for the existing `graph` entry; keep its route
   and data key. Keep/Delete stay browser-local display decisions through
   `features/wiki/wiki-display-state.ts`: filter displayed graph nodes and edges
