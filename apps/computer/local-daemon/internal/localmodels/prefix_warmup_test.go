@@ -9,10 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func TestPrefixWarmupSelectionStateAndDedup(t *testing.T) {
@@ -735,4 +739,233 @@ func TestProbePolyStrataReasoningEffortAndTargetBeginIdleStep(t *testing.T) {
 		t.Fatalf("stale stopGen launched warmup for %+v", extra)
 	case <-time.After(80 * time.Millisecond):
 	}
+}
+
+func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
+	t.Run("library reload, offline unload, cancel, and cancelAll notify after unlocking while Close preserves pins", func(t *testing.T) {
+		var mu sync.Mutex
+		var invalidated []string
+		var lib *Library
+		record := func(piModel string) {
+			if lib != nil {
+				if !lib.mu.TryLock() {
+					t.Errorf("OnPrefixWarmupInvalidated(%q) invoked while Library.mu was held", piModel)
+				} else {
+					lib.mu.Unlock()
+				}
+				_ = lib.Snapshot()
+			}
+			mu.Lock()
+			invalidated = append(invalidated, piModel)
+			mu.Unlock()
+		}
+		takeInvalidated := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]string(nil), invalidated...)
+			invalidated = nil
+			return out
+		}
+
+		warmed := make(chan string, 4)
+		lib = New(Options{
+			WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+				warmed <- target.PiModel
+				return true, nil
+			},
+			OnPrefixWarmupInvalidated: record,
+		})
+
+		const (
+			modelA = "qwen4-24k"
+			piA    = "localmodels-lib-qwen4/Qwen4-24K"
+			modelB = "qwen4-offline-unloaded"
+			piB    = "localmodels-lib-qwen4/Qwen4-Offline"
+		)
+		loadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+				{
+					ID:            modelB,
+					PiModel:       piB,
+					State:         "idle",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(loadedSnap, 0)
+		select {
+		case got := <-warmed:
+			if got != piA {
+				t.Fatalf("warmed = %q, want %q", got, piA)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial warmup")
+		}
+		waitFor(t, "initial warmup recorded", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		// First reconcile evicts stale persisted pins for offline-unloaded models (modelB)
+		// without evicting the still-loaded modelA.
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piB {
+			t.Fatalf("initial reconcile invalidated = %q, want [%q]", got, piB)
+		}
+
+		// Context posture reload (24K -> 128K) invalidates prior warmed pin before re-warming.
+		reloadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 128 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		select {
+		case <-warmed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for reload warmup")
+		}
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piA {
+			t.Fatalf("reload invalidated = %q, want [%q]", got, piA)
+		}
+
+		// Explicit cancelPrefixWarmup invalidates the model's PiModel.
+		waitFor(t, "reload warmup recorded", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		lib.cancelPrefixWarmup(modelA)
+		if got := takeInvalidated(); len(got) != 1 || got[0] != piA {
+			t.Fatalf("cancelPrefixWarmup invalidated = %q, want [%q]", got, piA)
+		}
+
+		// cancelAllPrefixWarmups (used by StopAll and !snapshot.Available) emits empty piModel.
+		lib.cancelAllPrefixWarmups()
+		if got := takeInvalidated(); len(got) != 1 || got[0] != "" {
+			t.Fatalf("cancelAllPrefixWarmups invalidated = %q, want [\"\"]", got)
+		}
+
+		// Process teardown via Close must NOT invalidate persisted pins because
+		// running PolyStrata model processes outlive Daemon restarts.
+		lib.Close()
+		if got := takeInvalidated(); len(got) != 0 {
+			t.Fatalf("Library.Close invalidated = %q, want none", got)
+		}
+	})
+
+	t.Run("reload invalidates prior pin before launching replacement warmup", func(t *testing.T) {
+		const (
+			modelA = "qwen4-24k"
+			piA    = "localmodels-lib-qwen4/Qwen4-24K"
+		)
+		initialEntries := []native.PiSkillEntry{{Name: "alpha", Hint: "Initial hint"}}
+		replacementEntries := []native.PiSkillEntry{{Name: "alpha", Hint: "Replacement hint"}}
+		cache := native.NewPinnedMinimalSkillsCache()
+
+		var warmupCount atomic.Int32
+		replacementDone := make(chan struct{}, 1)
+		lib := New(Options{
+			WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+				n := warmupCount.Add(1)
+				gen := cache.Reserve(target.PiModel)
+				if n == 1 {
+					cache.Commit(target.PiModel, gen, initialEntries)
+					return true, nil
+				}
+				cache.Commit(target.PiModel, gen, replacementEntries)
+				select {
+				case replacementDone <- struct{}{}:
+				default:
+				}
+				return true, nil
+			},
+			OnPrefixWarmupInvalidated: func(piModel string) {
+				// Pause briefly so any premature replacement goroutine launched before
+				// invalidation would race ahead and be wiped by this Invalidate call.
+				time.Sleep(20 * time.Millisecond)
+				if piModel == "" {
+					cache.InvalidateAll()
+					return
+				}
+				cache.Invalidate(piModel)
+			},
+		})
+		defer lib.Close()
+
+		initialSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 24 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(initialSnap, 0)
+		waitFor(t, "initial warmup settled", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			_, ok := lib.prefixWarmed[modelA]
+			return ok
+		})
+		if got := cache.Get(piA); !reflect.DeepEqual(got, initialEntries) {
+			t.Fatalf("initial cache = %#v, want %#v", got, initialEntries)
+		}
+
+		// Reload the same PiModel with a changed fingerprint (32K posture):
+		// OnPrefixWarmupInvalidated must complete BEFORE the replacement warm-up
+		// goroutine starts so the replacement commit is never wiped.
+		reloadedSnap := &wire.LocalModelsSnapshot{
+			Available:   true,
+			ToolVersion: "1.0.0",
+			Models: []wire.LocalModel{
+				{
+					ID:            modelA,
+					PiModel:       piA,
+					State:         "loaded",
+					Engine:        "polystrata",
+					ContextTokens: 32 * 1024,
+				},
+			},
+		}
+		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		select {
+		case <-replacementDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for replacement warmup")
+		}
+		waitFor(t, "replacement warmup settled", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			fp, ok := lib.prefixWarmed[modelA]
+			return ok && fp.ContextTokens == 32*1024
+		})
+		if got := cache.Get(piA); !reflect.DeepEqual(got, replacementEntries) {
+			t.Fatalf("replacement pin wiped by late invalidation: got=%#v want=%#v", got, replacementEntries)
+		}
+	})
 }
