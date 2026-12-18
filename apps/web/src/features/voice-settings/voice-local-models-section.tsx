@@ -59,6 +59,7 @@ import {
   formatDownloadLiveAnnouncement,
   formatSpeechDownloadPercent,
   formatSpeechSize,
+  getVoiceLocalModelErrorMessage,
   resolveSelectedSpeechModel,
   speechActionErrorCopy,
   speechUnavailableMessage,
@@ -492,10 +493,10 @@ export function VoiceLocalModelsSection({
   // start or keeps crashing. The Computer copies the detail onto that model.
   const runtimeFailed = Boolean(view?.available && runtime?.state === "error");
   const failedModelId = runtimeFailed
-    ? (runtime?.active_model ??
-      view?.config?.model_id ??
-      settings.local_model_id ??
-      undefined)
+    ? runtime?.active_model ||
+      view?.config?.model_id ||
+      settings.local_model_id ||
+      undefined
     : undefined;
   const failedModel = view?.models.find((model) => model.id === failedModelId);
   const alternativeModel = runtimeFailed
@@ -856,7 +857,7 @@ function SpeechModelRow({
           >
             {t(m.actionCancel)}
           </Button>
-        ) : isFailed ? (
+        ) : isFailed && !isLoadFailed ? (
           <Button
             aria-label={`${t(m.actionRetry)} ${label}`}
             disabled={!canAct || pendingAction !== undefined}
@@ -884,7 +885,11 @@ function SpeechModelRow({
           </Button>
         ) : undefined
       }
-      alert={isFailed ? model.error?.message : undefined}
+      alert={
+        isFailed && !isLoadFailed
+          ? getVoiceLocalModelErrorMessage(model.error, t)
+          : undefined
+      }
       attributes={{ "data-speech-model": model.id }}
       checked={isInUse}
       danger={isFailed || isLoadFailed}

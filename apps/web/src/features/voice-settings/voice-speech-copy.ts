@@ -63,6 +63,98 @@ const unavailableMessages: Record<UnavailableCode, Message<string>> = {
   TOOL_NOT_INSTALLED: m.unavailableToolNotInstalled,
 };
 
+const RUNTIME_LOAD_ERROR_CODES = new Set(["LOAD_FAILED", "RUNTIME_ERROR"]);
+const NON_RUNTIME_CATALOG_ERROR_CODES = new Set([
+  "CANCELLED",
+  "CHECKSUM_MISMATCH",
+  "DISK_INSUFFICIENT",
+  "DOWNLOAD_FAILED",
+  "MODEL_FILES_MISSING",
+  "NETWORK_UNAVAILABLE",
+]);
+
+const voiceModelDownloadErrorMessages: Readonly<
+  Record<string, Message<string>>
+> = {
+  CANCELLED: m.downloadErrorCancelled,
+  CHECKSUM_MISMATCH: m.downloadErrorChecksumMismatch,
+  DISK_INSUFFICIENT: m.downloadErrorDiskInsufficient,
+  DOWNLOAD_FAILED: m.downloadErrorFailed,
+  ENGINE_START_FAILED: m.downloadErrorEngineUnavailable,
+  ENGINE_UNAVAILABLE: m.downloadErrorEngineUnavailable,
+  INSUFFICIENT_MEMORY: m.downloadErrorMemoryInsufficient,
+  INVALID_STATE: m.downloadErrorInvalidState,
+  JOB_RUNNING: m.downloadErrorJobRunning,
+  LOAD_FAILED: m.modelErrorLoadFailed,
+  MEMORY_INSUFFICIENT: m.downloadErrorMemoryInsufficient,
+  MODEL_FILES_MISSING: m.downloadErrorFilesMissing,
+  MODEL_UNKNOWN: m.downloadErrorModelUnknown,
+  NETWORK_UNAVAILABLE: m.downloadErrorNetworkUnavailable,
+  OUT_OF_MEMORY: m.downloadErrorMemoryInsufficient,
+  PLATFORM_UNSUPPORTED: m.downloadErrorUnsupported,
+  RUNTIME_ERROR: m.modelErrorLoadFailed,
+  SPEECH_UNSUPPORTED: m.downloadErrorUnsupported,
+  TTS_UNSUPPORTED: m.downloadErrorUnsupported,
+  UNSUPPORTED: m.downloadErrorUnsupported,
+};
+
+export interface VoiceLocalModelErrorInput {
+  readonly code?: string | null;
+  readonly message?: string | null;
+}
+
+export interface VoiceLocalModelErrorOptions {
+  readonly fallback?: "download" | "load";
+}
+
+/**
+ * True when `error.code` identifies a runtime load failure on an already
+ * downloaded model rather than a download failure.
+ */
+export function isVoiceLocalModelRuntimeError(
+  error: VoiceLocalModelErrorInput | null | undefined,
+): boolean {
+  const normalizedCode = error?.code?.trim().toUpperCase() ?? "";
+  return RUNTIME_LOAD_ERROR_CODES.has(normalizedCode);
+}
+
+/**
+ * True when `error.code` identifies a catalog or download error rather than an
+ * active runtime load failure, mirroring the daemon's
+ * `isNonRuntimeCatalogErrorCode`.
+ */
+export function isVoiceLocalModelCatalogError(
+  error: VoiceLocalModelErrorInput | null | undefined,
+): boolean {
+  const normalizedCode = error?.code?.trim().toUpperCase() ?? "";
+  return NON_RUNTIME_CATALOG_ERROR_CODES.has(normalizedCode);
+}
+
+/**
+ * Maps a local speech or TTS model error to localized user-facing copy by
+ * structured `error.code` only. Missing, `UNKNOWN_ERROR`, or unrecognized
+ * codes fall back directly to generic localized copy so raw transport, SSL,
+ * or traceback strings never leak onto the row.
+ */
+export function getVoiceLocalModelErrorMessage(
+  error: VoiceLocalModelErrorInput | null | undefined,
+  t: Translate,
+  options?: VoiceLocalModelErrorOptions,
+): string {
+  const normalizedCode = error?.code?.trim().toUpperCase() ?? "";
+  if (
+    normalizedCode &&
+    Object.hasOwn(voiceModelDownloadErrorMessages, normalizedCode)
+  ) {
+    return t(voiceModelDownloadErrorMessages[normalizedCode]!);
+  }
+  return t(
+    options?.fallback === "load"
+      ? m.modelErrorLoadFailed
+      : m.downloadErrorFailed,
+  );
+}
+
 export function fallbackReasonCopy(
   reason: TeamHubLocalSpeechFallbackReason,
   t: Translate,

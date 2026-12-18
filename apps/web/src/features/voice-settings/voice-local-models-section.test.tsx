@@ -1079,9 +1079,11 @@ describe("VoiceLocalModelsSection", () => {
       "2026-11-28T10:00:09Z",
     );
     expect(await within(row).findByText("Failed")).toBeInTheDocument();
-    expect(within(row).getByRole("alert")).toHaveTextContent(
-      "network unreachable",
+    const alert = within(row).getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Could not finish downloading this model. Try again.",
     );
+    expect(alert).not.toHaveTextContent("network unreachable");
   });
 
   it("keeps a download the Computer did not confirm in time pending until it reports the download", async () => {
@@ -1462,5 +1464,117 @@ describe("VoiceLocalModelsSection", () => {
     const row = await findSpeechRow("sensevoice-small");
     expect(within(row).getByText("Loading…")).toBeInTheDocument();
     expect(screen.getAllByText("Loading…")).toHaveLength(1);
+  });
+
+  it("renders friendly error copy instead of raw Python SSL errors for known codes and legacy missing-code payloads", async () => {
+    const rawSslError =
+      "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>";
+    const tinyFailed = senseVoice({
+      disk_size_bytes: 459 * 1024 * 1024,
+      error: {
+        code: "NETWORK_UNAVAILABLE",
+        message: rawSslError,
+      },
+      id: "cohere-transcribe-2.0-nano",
+      language_count: 14,
+      name: "Cohere Transcribe 2 Nano (ONNX)",
+      quality_rating: "high-multilingual",
+      state: "failed",
+    });
+    const legacyFailed = senseVoice({
+      error: {
+        code: "",
+        message: rawSslError,
+      },
+      id: "sensevoice-small",
+      state: "failed",
+    });
+    const checksumFailed = senseVoice({
+      disk_size_bytes: 941 * 1024 * 1024,
+      error: {
+        code: "CHECKSUM_MISMATCH",
+        message: "sha256 mismatch on model.onnx",
+      },
+      id: "qwen3-asr-0.6b",
+      language_count: 30,
+      name: "Qwen3-ASR 0.6B (INT8)",
+      quality_rating: "high-multilingual",
+      state: "failed",
+    });
+    setup(tinyFailed, {
+      ...speechView(tinyFailed, "2026-12-12T08:00:00Z"),
+      models: [checksumFailed, tinyFailed, legacyFailed],
+    });
+
+    const tinyRow = await findSpeechRow("cohere-transcribe-2.0-nano");
+    expect(within(tinyRow).getByRole("alert")).toHaveTextContent(
+      "Network error while downloading. Check your connection or proxy settings and try again.",
+    );
+
+    const legacyRow = speechRow("sensevoice-small");
+    expect(within(legacyRow).getByRole("alert")).toHaveTextContent(
+      "Could not finish downloading this model. Try again.",
+    );
+
+    const accurateRow = speechRow("qwen3-asr-0.6b");
+    expect(within(accurateRow).getByRole("alert")).toHaveTextContent(
+      "Downloaded files failed integrity verification. Try downloading again.",
+    );
+
+    expect(
+      screen.queryByText(/urlopen|UNEXPECTED_EOF_WHILE_READING|_ssl\.c/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/sha256 mismatch/i)).not.toBeInTheDocument();
+  });
+
+  it("lets RuntimeFailureCard own active runtime load failures even when the daemon reports state failed with RUNTIME_ERROR", async () => {
+    const detail = "sensevoice-small worker crashed with exit status 137";
+    const failing = senseVoice({
+      active: true,
+      error: { code: "RUNTIME_ERROR", message: detail },
+      state: "failed",
+    });
+    setup(failing, {
+      ...speechView(failing, "2026-12-12T08:05:00Z"),
+      config: {
+        keep_loaded_seconds: 900,
+        language: "auto",
+        model_id: "sensevoice-small",
+        use_gpu: true,
+      },
+      models: [failing],
+      runtime: {
+        active_model: "sensevoice-small",
+        active_sessions: 0,
+        effective_device: "cpu",
+        keep_loaded_seconds: 900,
+        ram_used_bytes: 0,
+        requested_device: "gpu",
+        running: true,
+        state: "error",
+        vram_used_bytes: 0,
+      },
+    });
+
+    const cardHeading = await screen.findByText(
+      "The Tiny model failed to load",
+    );
+    const card = cardHeading.closest(
+      "[data-speech-runtime-error]",
+    ) as HTMLElement;
+    expect(within(card).getByText(detail)).toBeInTheDocument();
+
+    const row = speechRow("sensevoice-small");
+    expect(within(row).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: /^Retry /u }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(row).getByRole("button", { name: /^Delete /u }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Could not finish downloading/i),
+    ).not.toBeInTheDocument();
   });
 });
