@@ -3298,6 +3298,7 @@
     "loading": "正在加载对话…",
     "empty": "创建这份快照时还没有消息。",
     "loadMore": "加载更多消息",
+    "pageUnavailable": "无法加载更多消息，请重试。",
     "messageFrom": "{name} 的消息",
     "imageUnavailable": "图片不可用：{filename}",
     "loadingImage": "正在加载图片…"

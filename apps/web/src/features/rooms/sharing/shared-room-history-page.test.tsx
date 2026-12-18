@@ -1,7 +1,30 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, it, expect, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  vi,
+  type Mock,
+} from "vitest";
+import {
+  TeamHubError,
+  TeamHubTransportError,
+} from "@/features/teamhub/teamhub-error";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
   createTestTeamHubRuntime,
@@ -15,6 +38,11 @@ beforeEach(() => {
   runtime = createTestTeamHubRuntime();
   read = vi.spyOn(runtime.client.roomHistory, "read") as unknown as typeof read;
 });
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+});
+
 const token = `room_share_${"a".repeat(43)}`;
 const message = {
   id: "message_1",
@@ -38,6 +66,28 @@ const message = {
   ],
   card: { title: "Approval", description: "Details", status: "pending" },
 };
+const firstPage = {
+  share: {
+    room_name: "Snapshot Room",
+    message_count: 2,
+    created_at: message.created_at,
+  },
+  items: [message],
+  next_after: 1,
+};
+const lastPage = {
+  share: firstPage.share,
+  items: [
+    {
+      ...message,
+      id: "message_2",
+      body: "Later in snapshot",
+      attachments: [],
+      card: undefined,
+    },
+  ],
+  next_after: 0,
+};
 function open() {
   return render(
     <QueryClientProvider
@@ -55,33 +105,7 @@ function open() {
 }
 describe("shared Room history", () => {
   it("renders frozen Markdown and attachments without Room actions or internal links, and pages history", async () => {
-    read
-      .mockResolvedValueOnce({
-        share: {
-          room_name: "Snapshot Room",
-          message_count: 2,
-          created_at: message.created_at,
-        },
-        items: [message],
-        next_after: 1,
-      })
-      .mockResolvedValueOnce({
-        share: {
-          room_name: "Snapshot Room",
-          message_count: 2,
-          created_at: message.created_at,
-        },
-        items: [
-          {
-            ...message,
-            id: "message_2",
-            body: "Later in snapshot",
-            attachments: [],
-            card: undefined,
-          },
-        ],
-        next_after: 0,
-      });
+    read.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(lastPage);
     open();
     expect(await screen.findByText("Snapshot")).toHaveProperty(
       "tagName",
@@ -104,6 +128,108 @@ describe("shared Room history", () => {
       expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal)),
     );
   });
+  it.each([
+    new TeamHubTransportError(),
+    ...[408, 429, 503].map(
+      (status) => new TeamHubError({ status, code: "RETRY", message: "Retry" }),
+    ),
+  ])(
+    "keeps loaded messages visible and retries the cursor after $name $status",
+    async (error) => {
+      read
+        .mockResolvedValueOnce(firstPage)
+        .mockRejectedValueOnce(error)
+        .mockResolvedValueOnce(lastPage);
+      open();
+
+      const load = await screen.findByRole("button", {
+        name: "Load more messages",
+      });
+      fireEvent.click(load);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Could not load more messages",
+      );
+      expect(screen.getByText("Snapshot")).toBeVisible();
+
+      fireEvent.click(load);
+      expect(await screen.findByText("Later in snapshot")).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal));
+    },
+  );
+
+  it("keeps loaded pages during a failed focus refresh after a page error", async () => {
+    let rejectRefresh: () => void;
+    read
+      .mockResolvedValueOnce(firstPage)
+      .mockRejectedValueOnce(new TeamHubTransportError())
+      .mockImplementationOnce(
+        () =>
+          new Promise<never>((_, reject) => {
+            rejectRefresh = () => reject(new TeamHubTransportError());
+          }),
+      )
+      .mockResolvedValueOnce(lastPage);
+    open();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more messages" }),
+    );
+    await screen.findByRole("alert");
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(read).toHaveBeenNthCalledWith(
+        3,
+        token,
+        0,
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.getByText("Snapshot")).toBeVisible();
+
+    await act(async () => rejectRefresh());
+    expect(screen.getByText("Snapshot")).toBeVisible();
+    const retry = screen.getByRole("button", { name: "Load more messages" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+
+    expect(await screen.findByText("Later in snapshot")).toBeVisible();
+    expect(read).toHaveBeenLastCalledWith(token, 1, expect.any(AbortSignal));
+  });
+
+  it("hides loaded snapshot content when the link is revoked during paging", async () => {
+    read.mockResolvedValueOnce(firstPage).mockRejectedValueOnce(
+      new TeamHubError({
+        status: 404,
+        code: "NOT_FOUND",
+        message: "Not found",
+      }),
+    );
+    open();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more messages" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "unavailable or has been revoked",
+    );
+    expect(screen.queryByText("Snapshot")).toBeNull();
+    expect(screen.queryByText("Snapshot Room")).toBeNull();
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Snapshot")).toBeNull();
+  });
+
   it("shows a friendly unavailable state without revealing private errors", async () => {
     read.mockRejectedValue(new Error("secret database error"));
     open();
