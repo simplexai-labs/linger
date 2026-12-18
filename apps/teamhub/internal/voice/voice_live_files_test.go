@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"maps"
 	"testing"
 )
 
@@ -21,6 +22,28 @@ func TestVoiceLiveChunksRejectMissingOrInconsistentBoundaries(t *testing.T) {
 		bad[key] = value
 		if _, err := decodeVoiceLiveChunk(bad); err == nil {
 			t.Fatalf("accepted inconsistent %s", key)
+		}
+	}
+}
+
+func TestVoiceLiveChunkRequiresExplicitFields(t *testing.T) {
+	for _, good := range []map[string]any{
+		{"data_base64": "", "size": 0, "modified_ns": "1", "offset": 0, "next_offset": 0, "eof": true},
+		{"data_base64": "YQ==", "size": 2, "modified_ns": "1", "offset": 0, "next_offset": 1, "eof": false},
+	} {
+		if _, err := decodeVoiceLiveChunk(good); err != nil {
+			t.Fatal(err)
+		}
+		for key := range good {
+			bad := maps.Clone(good)
+			delete(bad, key)
+			if _, err := decodeVoiceLiveChunk(bad); err == nil {
+				t.Errorf("accepted missing %s", key)
+			}
+			bad[key] = nil
+			if _, err := decodeVoiceLiveChunk(bad); err == nil {
+				t.Errorf("accepted null %s", key)
+			}
 		}
 	}
 }
