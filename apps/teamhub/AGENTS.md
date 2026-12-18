@@ -116,6 +116,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 ## Important Conventions
 
+- Listener text bodies can use all 8,000 runes after cleaning. When the
+  provider or TeamHub truncates a body, the notice counts toward that limit.
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,
