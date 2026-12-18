@@ -835,6 +835,7 @@ func (f *fakeLocalModelPiSpecProvider) PiSpecForModel(piModel string) (localmode
 func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 	const (
 		qwen4PiModel       = "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B"
+		standardPiModel    = "localmodels-lib-qwen4-stale/Qwen4-35B-A3B"
 		nonThinkingPiModel = "localmodels-lib-lfm2-5-24b-a2b/LFM2.5-24B-A2B"
 		byokPiModel        = "localmodels-byok/remote-model"
 	)
@@ -849,6 +850,13 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 					Efforts:       []string{"low", "high", "xhigh"},
 					DefaultEffort: "low",
 				},
+				standardPiModel: {
+					Provider:      "localmodels-lib-qwen4-stale",
+					Model:         "Qwen4-35B-A3B",
+					PiModel:       standardPiModel,
+					Efforts:       []string{"low", "medium", "high"},
+					DefaultEffort: "medium",
+				},
 				nonThinkingPiModel: {
 					Provider: "localmodels-lib-lfm2-5-24b-a2b",
 					Model:    "LFM2.5-24B-A2B",
@@ -860,7 +868,7 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 
 	for requested, want := range map[string]string{
 		"":       "low",
-		"medium": "low",
+		"medium": "high",
 		"none":   "low",
 		"off":    "low",
 		"low":    "low",
@@ -882,6 +890,12 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 		if got := d.resolveLocalPiThinkingLevel("pi", qwen4PiModel, requested); got != want {
 			t.Fatalf("resolveLocalPiThinkingLevel(%q) = %q, want %q", requested, got, want)
 		}
+	}
+
+	// Three-tier [low, medium, high] models clamp xhigh to nearest high rather
+	// than dropping to medium or low.
+	if got := d.resolveLocalPiThinkingLevel("pi", standardPiModel, "xhigh"); got != "high" {
+		t.Fatalf("resolveLocalPiThinkingLevel(standard, xhigh) = %q, want high", got)
 	}
 
 	// Non-thinking local models and BYOK models keep requested thinking level unchanged.
