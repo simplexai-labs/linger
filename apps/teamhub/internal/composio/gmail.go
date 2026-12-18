@@ -208,10 +208,15 @@ func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if strings.TrimSpace(strings.Join(plain, "\n")) != "" {
-		return strings.Join(plain, "\n\n"), plainTruncated, nil
+	body, truncated := strings.Join(plain, "\n\n"), plainTruncated
+	if strings.TrimSpace(body) == "" {
+		body, truncated = strings.Join(rich, "\n\n"), richTruncated
 	}
-	return strings.Join(rich, "\n\n"), richTruncated, nil
+	if len(body) > maxBodyBytes {
+		body = string(truncateUTF8Bytes([]byte(body), maxBodyBytes))
+		truncated = true
+	}
+	return body, truncated, nil
 }
 
 // authoredBody returns only the text the sender wrote in this message. It
