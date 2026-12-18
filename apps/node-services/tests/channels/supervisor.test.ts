@@ -11,6 +11,7 @@ import type {
   SendOutcome,
   SendPreflight,
 } from "../../src/channels/adapter.js";
+import { filterWeChatMarkdown } from "../../src/channels/providers/wechat-ilink-text.js";
 import { startChannelsService } from "../../src/channels/service.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import {
@@ -430,6 +431,12 @@ describe("ChannelSupervisor", () => {
   });
 
   it("matches quotedText against recent Room messages, throws on failed ingest, queues concurrent reconciles, and restarts crashed runners", async () => {
+    const withImage = "See ![diagram](https://example.com/diagram.png) below.";
+    const listRecentMessages = vi.fn(async () => [
+      { id: "msg_old", rawMessage: "below." },
+      { id: "msg_target", rawMessage: "**Weekly priorities** ready" },
+      { id: "msg_image", rawMessage: withImage },
+    ]);
     const inbounds: InternalIMChannelInboundRequest[] = [];
     const adapters: FakeAdapter[] = [];
     let ingestMode: "ok" | "transient_503" | "permanent_400" = "ok";
@@ -457,12 +464,7 @@ describe("ChannelSupervisor", () => {
           value: { accepted: true, kind: "message", room_id: "room_1" },
         };
       },
-      async listRecentMessages() {
-        return [
-          { id: "msg_old", rawMessage: "Alpha" },
-          { id: "msg_target", rawMessage: "**Weekly priorities** ready" },
-        ];
-      },
+      listRecentMessages,
       async listOutbound() {
         return {
           room_id: "room_1",
@@ -480,6 +482,7 @@ describe("ChannelSupervisor", () => {
       logger: silentLogger(),
       createAdapter: () => {
         const a = new FakeAdapter();
+        a.formatText = filterWeChatMarkdown;
         if (adapters.length === 0) a.crashOnStart = true;
         adapters.push(a);
         return a;
@@ -504,6 +507,27 @@ describe("ChannelSupervisor", () => {
       receivedAtMs: Date.now(),
     });
     expect(inbounds[0]?.context_message_ids).toEqual(["msg_target"]);
+
+    await active.ctx!.onInbound({
+      externalId: "wx_image_quote",
+      senderExternalId: "u@im.wechat",
+      text: "Expand this",
+      quotedText: filterWeChatMarkdown(withImage),
+      receivedAtMs: Date.now(),
+    });
+    expect(inbounds[1]?.context_message_ids).toEqual(["msg_image"]);
+
+    const recentReadCount = listRecentMessages.mock.calls.length;
+    await active.ctx!.onInbound({
+      externalId: "wx_cached_quote",
+      senderExternalId: "u@im.wechat",
+      text: "Expand this",
+      quotedText: filterWeChatMarkdown(withImage),
+      contextMessageIds: ["msg_cached"],
+      receivedAtMs: Date.now(),
+    });
+    expect(inbounds[2]?.context_message_ids).toEqual(["msg_cached"]);
+    expect(listRecentMessages).toHaveBeenCalledTimes(recentReadCount);
 
     // Transient 5xx ingestInbound throws so the adapter does not advance get_updates_buf.
     ingestMode = "transient_503";

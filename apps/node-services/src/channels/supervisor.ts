@@ -498,7 +498,11 @@ export class ChannelSupervisor {
         50,
       );
       if (recent && recent.length > 0) {
-        const matched = matchQuotedRoomMessage(recent, msg.quotedText);
+        const matched = matchQuotedRoomMessage(
+          recent,
+          msg.quotedText,
+          runner.adapter.formatText?.bind(runner.adapter),
+        );
         if (matched) contextMessageIds = [matched];
       }
     }

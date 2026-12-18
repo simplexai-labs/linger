@@ -336,6 +336,22 @@ describe("matchQuotedRoomMessage", () => {
     ).toBe("m3");
   });
 
+  it.each(["below.", "See below."])(
+    "prefers the newer rendered exact match over older raw text %s",
+    (olderText) => {
+      const image = " ![diagram](https://example.com/diagram.png)";
+      const messages = [
+        { id: "older", rawMessage: olderText },
+        { id: "newer", rawMessage: `See${image} below.` },
+      ];
+      const formatText = (markdown: string) => markdown.replace(image, "");
+
+      expect(matchQuotedRoomMessage(messages, "See below.", formatText)).toBe(
+        "newer",
+      );
+    },
+  );
+
   it("matches attachment filenames and multi-chunk or partial substrings", () => {
     const messages = [
       {

@@ -59,7 +59,9 @@
   horizontally); TeamHub itself seals pairing tokens statelessly with
   `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
   matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`
-  as the single source of truth across server and desktop channels. Meta
+  as the single source of truth across server and desktop channels. If a quote
+  has no cached message ID, the matcher considers both the original Room text
+  and the outbound rendering, preferring the newest exact match. Meta
   contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms.
