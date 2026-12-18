@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"maps"
 	"net/http"
 	"regexp"
@@ -274,7 +273,7 @@ func (c *Client) lookupSlackUser(ctx context.Context, connectedAccountID, userID
 	}
 	for _, candidate := range []string{wire.User.Profile.DisplayName, wire.User.Profile.RealName, wire.User.RealName, wire.User.Name} {
 		if strings.TrimSpace(candidate) != "" {
-			return safeSlackText(candidate), nil
+			return strings.TrimSpace(candidate), nil
 		}
 	}
 	return userID, nil
@@ -539,7 +538,6 @@ func fallbackSlackText(blocks, attachments json.RawMessage) string {
 }
 func safeSlackText(value string) string {
 	value = strings.ToValidUTF8(value, "[invalid UTF-8]")
-	value = html.UnescapeString(value)
 	value = strings.ReplaceAll(value, "<!channel>", "@channel")
 	value = strings.ReplaceAll(value, "<!here>", "@here")
 	value = strings.ReplaceAll(value, "<!everyone>", "@everyone")
@@ -561,7 +559,10 @@ func safeSlackText(value string) string {
 		}
 		return target
 	})
-	return strings.TrimSpace(value)
+	// Escaped angle brackets describe literal text, never Slack references.
+	return strings.TrimSpace(slackEscapes.Replace(value))
 }
+
+var slackEscapes = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 var slackReferencePattern = regexp.MustCompile(`<(?:@[^>]+|#[^>]+|https?://[^>]+)>`)
