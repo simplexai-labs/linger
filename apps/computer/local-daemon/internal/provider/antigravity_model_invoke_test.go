@@ -188,7 +188,7 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
-	t.Run("structured_uses_native_json_schema", func(t *testing.T) {
+	t.Run("structured_uses_prompt_guided_json", func(t *testing.T) {
 		metaPath := filepath.Join(t.TempDir(), "meta.json")
 		recordPath := filepath.Join(t.TempDir(), "reqs.jsonl")
 		schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
@@ -212,20 +212,24 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			t.Fatal(err)
 		}
 		var meta struct {
-			Schema string `json:"schema"`
+			Schema string   `json:"schema"`
+			Args   []string `json:"args"`
 		}
 		if err := json.Unmarshal(rawMeta, &meta); err != nil {
 			t.Fatal(err)
 		}
-		if meta.Schema != string(schema) {
-			t.Fatalf("native --json-schema = %q, want %q", meta.Schema, string(schema))
+		// One-shot structured calls must stay on a single upstream turn: native
+		// `--json-schema` routes the final object through an internal `finish`
+		// tool call plus a PreToolUse hook subprocess on every turn (issue #1560).
+		if meta.Schema != "" || slices.Contains(meta.Args, "--json-schema") {
+			t.Fatalf("one-shot structured call must not use native --json-schema, got schema=%q args=%v", meta.Schema, meta.Args)
 		}
 		rawReq, err := os.ReadFile(recordPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(rawReq), structuredSchemaInstructionLead) {
-			t.Fatalf("schema prose must not be appended when native --json-schema is active: %s", rawReq)
+		if !strings.Contains(string(rawReq), "Required JSON Output Schema") || !strings.Contains(string(rawReq), "properties") {
+			t.Fatalf("schema prose must be embedded in the prompt for one-shot structured calls: %s", rawReq)
 		}
 	})
 
