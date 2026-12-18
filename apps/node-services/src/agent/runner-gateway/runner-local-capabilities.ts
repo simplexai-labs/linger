@@ -168,6 +168,12 @@ export class RunnerLocalCapabilities {
       throw new LocalComputerNotFoundError();
     }
     if (!connection.capabilities.has("browser_connection")) {
+      // A Linux Computer has no everyday-Chrome support, so its Daemon never
+      // advertises browser_connection. Answering status with the unsupported
+      // state keeps the page from offering a Connect button that cannot work;
+      // every other action, and every other platform, still needs an upgrade.
+      if (command.action === "status" && connection.hello.platform === "linux")
+        return { mode: "isolated", state: "unsupported", platform: "linux" };
       throw new LocalComputerCapabilityError(
         "Local Computer must be upgraded to connect the user's browser",
       );

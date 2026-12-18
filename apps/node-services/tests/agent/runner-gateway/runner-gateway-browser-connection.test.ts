@@ -37,6 +37,7 @@ afterEach(() => {
 const connect = async (
   capabilities: string[] = ["browser_connection"],
   daemonVersion = "dev",
+  platform: "darwin" | "linux" | "win32" = "darwin",
 ) => {
   const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
   const sent: AgentToDaemonEnvelope[] = [];
@@ -48,7 +49,7 @@ const connect = async (
     },
     {
       type: "runner.hello",
-      platform: "darwin",
+      platform,
       protocol_version: "2",
       daemon_version: daemonVersion,
       ...currentRunnerIdentity(),
@@ -231,6 +232,37 @@ describe("Runner Gateway browser connection", () => {
         (frame) => frame.type === "execute" && frame.kind === "browser_connect",
       ),
     ).toBe(false);
+  });
+
+  it("answers status with unsupported on a Linux Computer that has no browser connection", async () => {
+    // A Linux Daemon leaves browser_connection out of hello.capabilities, so the
+    // gate asked it to upgrade and the page offered a Connect button whose
+    // every action failed. Status now answers with the state the page draws.
+    const linux = await connect([], "dev", "linux");
+    const status = await linux.gateway.connectLocalBrowser({
+      ...target,
+      action: "status",
+    });
+    expect(status).toEqual({
+      mode: "isolated",
+      state: "unsupported",
+      platform: "linux",
+    });
+    expect(
+      linux.sent.some(
+        (frame) => frame.type === "execute" && frame.kind === "browser_connect",
+      ),
+    ).toBe(false);
+
+    // Any other action on that Computer, and status on an outdated macOS
+    // Computer, still ask for an upgrade.
+    await expect(
+      linux.gateway.connectLocalBrowser({ ...target, action: "disconnect" }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    const mac = await connect([], "dev", "darwin");
+    await expect(
+      mac.gateway.connectLocalBrowser({ ...target, action: "status" }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
   });
 
   it("rejects a pending command when the Computer disconnects", async () => {
