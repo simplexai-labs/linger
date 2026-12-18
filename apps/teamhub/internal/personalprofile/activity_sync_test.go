@@ -224,8 +224,9 @@ func TestEnforceActivitySyncPreservationGuards(t *testing.T) {
 
 func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	baseline := validActivitySyncDoc()
+	baseline.Background.Overview = "Ada travaille chez Beta."
 	updated := validActivitySyncDoc()
-	updated.Background.Overview = "Ada is a Staff Engineer at Acme leading backend architecture."
+	updated.Background.Overview = "Ada dirige l'architecture chez Acme."
 
 	var gotSchemaName string
 	var gotInstructions string
@@ -280,14 +281,24 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	if !strings.Contains(gotInstructions, "Personal Profile incremental activity sync") {
 		t.Fatalf("expected activity-sync.md instructions, got %q", gotInstructions[:min(80, len(gotInstructions))])
 	}
+	if !strings.Contains(gotInstructions, "Preserve the language of existing Profile text") {
+		t.Fatal("activity sync must instruct the provider to retain the baseline language")
+	}
+	if !strings.Contains(gotInstructions, "literal `Present`") {
+		t.Fatal("activity sync must retain the sortable ongoing timeline marker")
+	}
 	var parsedInput struct {
 		Capacity ActivitySyncCapacity `json:"capacity"`
+		Baseline Document             `json:"baseline_profile"`
 	}
 	if err := json.Unmarshal([]byte(gotInput), &parsedInput); err != nil {
 		t.Fatalf("unmarshal model input: %v", err)
 	}
 	if parsedInput.Capacity.TargetBytes != ActivitySyncTargetBytes || parsedInput.Capacity.MaxBytes != ActivitySyncMaxBytes || parsedInput.Capacity.Compact {
 		t.Fatalf("unexpected capacity in model input: %+v", parsedInput.Capacity)
+	}
+	if parsedInput.Baseline.Background.Overview != baseline.Background.Overview {
+		t.Fatal("activity sync omitted the Profile text used as the language baseline")
 	}
 	if !res.Changed || res.Profile.Background.Overview != updated.Background.Overview {
 		t.Fatalf("unexpected sync result: %+v", res)
