@@ -434,18 +434,25 @@ function calendarSchema(action: Action): Json {
           },
   );
 }
-export function rfc3339(v: unknown, label: string): string {
+/** Returns an instant only when every RFC3339 date and time component is valid. */
+export function parseRfc3339Instant(value: unknown): number | undefined {
   if (
-    typeof v !== "string" ||
+    typeof value !== "string" ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(
-      v,
+      value,
     ) ||
-    !Number.isFinite(Date.parse(v)) ||
-    !validDate(v.slice(0, 10)) ||
-    Number(v.slice(11, 13)) > 23 ||
-    Number(v.slice(14, 16)) > 59 ||
-    Number(v.slice(17, 19)) > 59
+    !validDate(value.slice(0, 10)) ||
+    Number(value.slice(11, 13)) > 23 ||
+    Number(value.slice(14, 16)) > 59 ||
+    Number(value.slice(17, 19)) > 59
   )
+    return undefined;
+  const instant = Date.parse(value);
+  return Number.isFinite(instant) ? instant : undefined;
+}
+
+export function rfc3339(v: unknown, label: string): string {
+  if (parseRfc3339Instant(v) === undefined)
     usage(
       `${label} requires a valid RFC3339 time with Z or an explicit offset.`,
     );
@@ -471,14 +478,9 @@ export function commonFreeSlots(
   };
   const map = (v: unknown): Json =>
     v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : unknown();
-  const instant = (v: unknown): number =>
-    typeof v === "string" &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(
-      v,
-    ) &&
-    Number.isFinite(Date.parse(v))
-      ? Date.parse(v)
-      : unknown();
+  // Provider timestamps must satisfy the same date rules as command input.
+  const instant = (value: unknown): number =>
+    parseRfc3339Instant(value) ?? unknown();
   const calendars = map(raw.calendars);
   const groups = raw.groups;
   // Group expansion is never requested, so its presence is unexpected.

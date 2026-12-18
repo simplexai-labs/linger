@@ -45,6 +45,7 @@ import {
   dateInZone,
   freeSlotsFromBusy,
   midnight,
+  parseRfc3339Instant,
   rfc3339,
   timeWindow,
   utc,
@@ -764,8 +765,8 @@ function parseOutlookTimeInstant(raw: unknown, label: string): number {
   const dt = requiredString(entry.dateTime, `${label} dateTime`);
   const tz = typeof entry.timeZone === "string" ? entry.timeZone : undefined;
   const normalized = outlookDateTimeToRfc3339(dt, tz).dateTime;
-  const ms = Date.parse(normalized);
-  if (!Number.isFinite(ms))
+  const ms = parseRfc3339Instant(normalized);
+  if (ms === undefined)
     throw new CliError("incomplete_response", `Invalid ${label} timestamp.`);
   return ms;
 }
