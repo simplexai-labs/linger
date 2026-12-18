@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/date-format";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Icon } from "@/components/ui/icon";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -42,15 +43,21 @@ export function RoomHistoryShareDialog({
   const [snapshotLinks, setSnapshotLinks] = useState<Record<string, string>>(
     {},
   );
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<
+    "idle" | "copying" | "copied" | "failed"
+  >("idle");
+  const copying = useRef(false);
   async function copy(value: string) {
+    if (copying.current) return;
+    copying.current = true;
+    setCopyStatus("copying");
     try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setCopyError(false);
+      await writeClipboardText(value);
+      setCopyStatus("copied");
     } catch {
-      setCopyError(true);
+      setCopyStatus("failed");
+    } finally {
+      copying.current = false;
     }
   }
   const create = useMutation({
@@ -117,7 +124,7 @@ export function RoomHistoryShareDialog({
               >
                 {t(m.conversationLink)}
               </label>
-              {copied ? (
+              {copyStatus === "copied" ? (
                 <span className="flex items-center gap-1 text-xs text-app-info">
                   <Icon icon={Tick02Icon} size={14} />{" "}
                   {t(commonMessages.copied)}
@@ -141,7 +148,7 @@ export function RoomHistoryShareDialog({
                 <Icon icon={Copy01Icon} />
               </Button>
             </div>
-            {copyError ? (
+            {copyStatus === "failed" ? (
               <p role="status" className="mt-2 text-xs text-app-muted">
                 {t(m.selectToCopy)}
               </p>

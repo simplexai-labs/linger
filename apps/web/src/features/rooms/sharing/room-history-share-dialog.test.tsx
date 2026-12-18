@@ -71,6 +71,51 @@ describe("Room history share dialog", () => {
     expect(client.roomHistory.link).not.toHaveBeenCalled();
   });
 
+  it("falls back to browser copy and clears stale success when a retry fails", async () => {
+    defineGlobalProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) },
+    });
+    // The modal fixture sets open but does not enter the native top layer.
+    const queryAll = document.querySelectorAll.bind(document);
+    vi.spyOn(document, "querySelectorAll").mockImplementation((selector) =>
+      queryAll(selector === "dialog:modal" ? "dialog[open]" : selector),
+    );
+    const fallbackValues: (string | undefined)[] = [];
+    const legacyCopy = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        fallbackValues.push(
+          document.querySelector<HTMLTextAreaElement>("dialog[open] textarea")
+            ?.value,
+        );
+        return true;
+      })
+      .mockReturnValue(false);
+    defineGlobalProperty(document, "execCommand", { value: legacyCopy });
+    renderDialog({
+      create: vi
+        .fn()
+        .mockResolvedValue({ ...share, token: "room_share_first" }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Create/ }));
+    expect(await screen.findByText("Copied")).toBeVisible();
+    expect(legacyCopy).toHaveBeenCalledWith("copy");
+    expect(fallbackValues).toEqual([
+      screen.getByLabelText<HTMLInputElement>("Conversation link").value,
+    ]);
+
+    const copyButton = screen.getByRole("button", {
+      name: "Copy conversation link",
+    });
+    copyButton.focus();
+    fireEvent.click(copyButton);
+    expect(await screen.findByText(/Select the link/)).toBeVisible();
+    expect(copyButton).toHaveFocus();
+    expect(screen.queryByText("Copied")).not.toBeInTheDocument();
+    expect(legacyCopy).toHaveBeenCalledTimes(2);
+  });
+
   it("issues a link only for a snapshot this session has no token for", async () => {
     const client = renderDialog({
       link: vi.fn().mockResolvedValue({ ...share, token: "room_share_issued" }),
