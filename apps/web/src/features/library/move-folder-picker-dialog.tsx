@@ -21,11 +21,12 @@ export interface MoveFolder {
   parent_id?: string;
 }
 
+const noDisabledFolders: ReadonlySet<string> = new Set();
 const rootId = "__root__";
 
 export function MoveFolderPickerDialog({
   currentParentId,
-  disabledFolderIds = new Set<string>(),
+  disabledFolderIds = noDisabledFolders,
   folders,
   label,
   onCancel,
@@ -56,25 +57,34 @@ export function MoveFolderPickerDialog({
     () => createFolderModel(availableFolders),
     [availableFolders],
   );
+  const validTarget = targetId === rootId || model.byId.has(targetId);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const searchResults: MoveFolder[] = [];
-  if (normalizedQuery) {
-    for (const folder of availableFolders) {
-      if (
-        model.pathsById
-          .get(folder.id)
-          ?.toLocaleLowerCase()
-          .includes(normalizedQuery)
-      ) {
-        searchResults.push(folder);
-      }
-    }
-    searchResults.sort((left, right) =>
-      (model.pathsById.get(left.id) ?? left.name).localeCompare(
-        model.pathsById.get(right.id) ?? right.name,
-      ),
-    );
-  }
+  const searching = Boolean(normalizedQuery);
+  const pathsById = useMemo(
+    () =>
+      searching
+        ? searchPaths(availableFolders, model.byId)
+        : new Map<string, string>(),
+    [availableFolders, model, searching],
+  );
+  const searchIndex = useMemo(
+    () =>
+      searching
+        ? availableFolders.map((folder) => {
+            const path = pathsById.get(folder.id) ?? folder.name;
+            return { folder, path, folded: path.toLocaleLowerCase() };
+          })
+        : [],
+    [availableFolders, pathsById, searching],
+  );
+  const searchResults = useMemo(
+    () =>
+      searchIndex
+        .filter((row) => row.folded.includes(normalizedQuery))
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((row) => row.folder),
+    [normalizedQuery, searchIndex],
+  );
 
   function toggle(folderId: string) {
     setExpanded((current) => {
@@ -97,7 +107,7 @@ export function MoveFolderPickerDialog({
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            disabled={targetId === currentTargetId}
+            disabled={!validTarget || targetId === currentTargetId}
             onClick={() => onMove(targetId)}
             tone="primary"
           >
@@ -141,7 +151,7 @@ export function MoveFolderPickerDialog({
               currentTargetId={currentTargetId}
               folders={searchResults}
               onSelect={setTargetId}
-              pathsById={model.pathsById}
+              pathsById={pathsById}
               targetId={targetId}
             />
           ) : (
@@ -378,7 +388,7 @@ function expandedCurrentPath(folders: MoveFolder[], currentParentId?: string) {
 function createFolderModel(folders: MoveFolder[]) {
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
   const childrenByParent = new Map<string, MoveFolder[]>();
-  const pathsById = new Map<string, string>();
+
   for (const folder of folders) {
     const parentId =
       folder.parent_id && byId.has(folder.parent_id)
@@ -391,6 +401,14 @@ function createFolderModel(folders: MoveFolder[]) {
   for (const children of childrenByParent.values()) {
     children.sort((left, right) => left.name.localeCompare(right.name));
   }
+  return { childrenByParent, byId };
+}
+
+function searchPaths(
+  folders: MoveFolder[],
+  byId: ReadonlyMap<string, MoveFolder>,
+) {
+  const pathsById = new Map<string, string>();
   for (const folder of folders) {
     const names = [folder.name];
     const visited = new Set([folder.id]);
@@ -399,10 +417,10 @@ function createFolderModel(folders: MoveFolder[]) {
       visited.add(parentId);
       const parent = byId.get(parentId);
       if (!parent) break;
-      names.unshift(parent.name);
+      names.push(parent.name);
       parentId = parent.parent_id;
     }
-    pathsById.set(folder.id, names.join(" / "));
+    pathsById.set(folder.id, names.reverse().join(" / "));
   }
-  return { childrenByParent, pathsById };
+  return pathsById;
 }
