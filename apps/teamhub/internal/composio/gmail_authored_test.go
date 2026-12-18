@@ -107,6 +107,34 @@ func TestAuthoredBodyUsesStructureNotWording(t *testing.T) {
 	}
 }
 
+func TestHTMLMailTableBoundaries(t *testing.T) {
+	const table = `<table><tr><th>Item</th><th>Count</th></tr><tr><td>A<b>1</b></td><td hidden>hidden</td><td>20</td></tr></table>`
+	const want = "Item\nCount\nA1\n20"
+	const indented = `<table>
+		<tr>
+			<th>Item</th> <th>Count</th>
+		</tr>
+		<tr>
+			<td>A<b>1</b></td>
+			<td hidden>hidden</td>
+			<td>20</td>
+		</tr>
+	</table>`
+	for _, markup := range []string{table, indented} {
+		if got := PollMailBody(markup, true); got != want {
+			t.Errorf("listener body = %q, want %q", got, want)
+		}
+		full, truncated, err := preferredBody(authoredTestPart("text/html", markup), 1024)
+		if err != nil || truncated || full != want {
+			t.Errorf("full body = %q, truncated = %t, err = %v, want %q", full, truncated, err, want)
+		}
+		body, err := authoredBody(authoredTestPart("text/html", markup+"<blockquote>"+markup+"</blockquote>"), 1024)
+		if err != nil || body != want {
+			t.Errorf("authored body = %q, err = %v, want %q", body, err, want)
+		}
+	}
+}
+
 func TestAuthoredBodyRejectsInvalidBase64(t *testing.T) {
 	part := gmailPart{MimeType: "text/plain"}
 	part.Body.Data = "%%%"

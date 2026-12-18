@@ -156,6 +156,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Large MIME drafts use Gmail resumable uploads in bounded chunks through the
   authenticated proxy, avoiding its request-body limit. Each chunk must be fully
   acknowledged; transport failures do not replay a possibly completed write.
+- HTML mail text keeps table cell boundaries in both full and authored
+  bodies so adjacent values cannot run together.
 - A Human sends a Gmail canvas from its chat card (`internal/mailcanvas`):
   editing only saves the Document; `POST /v0/documents/{id}/mail` carries the
   source digest of the email the card last showed and queues one River
