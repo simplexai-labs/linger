@@ -403,13 +403,15 @@ func advanceSlackCursor(raw string, seen map[string]bool) (string, error) {
 }
 
 func collectSlackUsers(message slackThreadMessage, users map[string]string) {
-	if message.User != "" {
-		users[message.User] = message.User
-	}
-	for _, reply := range message.replies {
-		if reply.User != "" {
-			users[reply.User] = reply.User
+	// Replacing a resolved name with its ID would spend another lookup on the next channel.
+	collect := func(id string) {
+		if id != "" && users[id] == "" {
+			users[id] = id
 		}
+	}
+	collect(message.User)
+	for _, reply := range message.replies {
+		collect(reply.User)
 	}
 }
 
