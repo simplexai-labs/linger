@@ -129,6 +129,29 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 	}
 }
 
+func TestSlackParticipantLabels(t *testing.T) {
+	users := map[string]string{"U1": "Alice"}
+	for _, tc := range []struct {
+		message slackMessage
+		want    string
+	}{
+		{slackMessage{User: "U1", Username: "other"}, "Alice"},
+		{slackMessage{User: "U2"}, "U2"},
+		{slackMessage{Username: "U1", BotID: "B2"}, "U1"},
+		{slackMessage{Username: "  ", BotID: "B2"}, "B2"},
+		{slackMessage{}, "system"},
+	} {
+		tc.message.TS = "1785916800.000100"
+		for _, reply := range []bool{false, true} {
+			var output strings.Builder
+			renderSlackMessage(&output, SlackIdentity{}, SlackConversation{}, tc.message, users, reply)
+			if !strings.Contains(output.String(), "- Participant: "+tc.want+"\n") {
+				t.Errorf("want participant %q, got %s", tc.want, output.String())
+			}
+		}
+	}
+}
+
 func TestSlackProxyReturnsOuterAndInnerRateLimits(t *testing.T) {
 	for _, layer := range []string{"outer", "proxy", "slack"} {
 		t.Run(layer, func(t *testing.T) {

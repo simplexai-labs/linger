@@ -456,12 +456,17 @@ func renderSlackMessage(output *strings.Builder, identity SlackIdentity, convers
 	if reply {
 		heading = "Reply"
 	}
-	author := message.User
-	if author == "" {
-		author = message.Username
+	// Only user IDs are keys in the directory. A webhook name may itself look like an ID.
+	author := strings.TrimSpace(message.User)
+	if author != "" {
+		if display := strings.TrimSpace(users[author]); display != "" {
+			author = display
+		}
+	} else {
+		author = strings.TrimSpace(message.Username)
 	}
 	if author == "" {
-		author = message.BotID
+		author = strings.TrimSpace(message.BotID)
 	}
 	if author == "" {
 		author = "system"
@@ -471,7 +476,7 @@ func renderSlackMessage(output *strings.Builder, identity SlackIdentity, convers
 		domain = "app"
 	}
 	permalink := fmt.Sprintf("https://%s.slack.com/archives/%s/p%s", domain, conversation.ID, strings.ReplaceAll(message.TS, ".", ""))
-	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(users[author]), permalink)
+	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(author), permalink)
 	if message.Edited != nil {
 		output.WriteString("- Edited: true\n")
 	}
