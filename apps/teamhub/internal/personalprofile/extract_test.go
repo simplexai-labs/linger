@@ -79,3 +79,24 @@ func minimalDOCX(t *testing.T, text string) []byte {
 	}
 	return buffer.Bytes()
 }
+
+func TestProfileExtractionUTF8Limit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		prefix     int
+		suffix     string
+		wantSuffix string
+	}{
+		{"crosses limit", MaxExtractedBytes - 1, "€x", ""},
+		{"exactly fits", MaxExtractedBytes - 3, "€", "€"},
+		{"complete before cutoff", MaxExtractedBytes - 3, "€x", "€"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := strings.Repeat("a", tc.prefix)
+			got, err := SniffAndExtract("bio.txt", "text/plain", []byte(prefix+tc.suffix))
+			if err != nil || got != prefix+tc.wantSuffix {
+				t.Fatalf("extracted %d bytes, want %d, err=%v", len(got), len(prefix+tc.wantSuffix), err)
+			}
+		})
+	}
+}
