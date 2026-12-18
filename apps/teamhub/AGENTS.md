@@ -598,6 +598,8 @@ search_key_requested`) with request replay on key save. `include_quota=false`
   search works out of the box. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
   expose usable saved key backend IDs in `web_search_key_backends` and fold
   them into `effective_sha256`.
+  A provider rate limit can specify `Retry-After` as seconds or an HTTP date.
+  TeamHub rounds a future deadline up to the next whole second.
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.
