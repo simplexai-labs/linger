@@ -8,6 +8,9 @@ class FakeHighlight {
   constructor(...ranges: Range[]) {
     this.ranges = ranges;
   }
+  add(range: Range) {
+    this.ranges.push(range);
+  }
 }
 
 const scope = globalThis as {
@@ -65,5 +68,48 @@ describe("applySearchTermHighlight", () => {
     document.body.innerHTML = '<div class="message-row-body">kraken</div>';
     applySearchTermHighlight(document.body.firstElementChild!, "kraken")();
     expect(registry.size).toBe(0);
+  });
+  it("leaves a newer room highlight registered during stale cleanup", () => {
+    const registry = new Map<string, unknown>();
+    scope.CSS = { highlights: registry };
+    scope.Highlight = FakeHighlight;
+    document.body.innerHTML = "<p>first second</p>";
+    const root = document.body.firstElementChild!;
+    const cleanup = applySearchTermHighlight(root, "first");
+    const latest = applySearchTermHighlight(root, "second");
+    cleanup();
+    expect(registry.has("search-term")).toBe(true);
+    latest();
+    expect(registry.size).toBe(0);
+  });
+  it("adds dense hits without a variadic constructor", () => {
+    const registry = new Map<string, unknown>();
+    scope.CSS = { highlights: registry };
+    scope.Highlight = FakeHighlight;
+    document.body.innerHTML = "<p></p>";
+    const root = document.body.firstElementChild!;
+    root.textContent = "a".repeat(512);
+    scope.Highlight = class extends FakeHighlight {
+      constructor(...ranges: Range[]) {
+        super();
+        expect(ranges).toHaveLength(0);
+      }
+    };
+    applySearchTermHighlight(root, "a");
+    expect((registry.get("search-term") as FakeHighlight).ranges).toHaveLength(
+      512,
+    );
+  });
+  it("ignores hidden copies and stylesheet text", () => {
+    const registry = new Map<string, unknown>();
+    scope.CSS = { highlights: registry };
+    scope.Highlight = FakeHighlight;
+    document.body.innerHTML =
+      "<div><div hidden><em>word</em></div><style>.word{}</style>word</div>";
+    const root = document.body.firstElementChild!;
+    applySearchTermHighlight(root, "word");
+    expect((registry.get("search-term") as FakeHighlight).ranges).toHaveLength(
+      1,
+    );
   });
 });

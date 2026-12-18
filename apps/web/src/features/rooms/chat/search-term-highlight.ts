@@ -1,7 +1,7 @@
 const HIGHLIGHT_NAME = "search-term";
 
 type HighlightRegistry = Map<string, unknown>;
-type HighlightConstructor = new (...ranges: Range[]) => unknown;
+type HighlightConstructor = new () => { add(range: Range): unknown };
 
 function highlightSupport(): {
   registry: HighlightRegistry;
@@ -28,7 +28,7 @@ export function applySearchTermHighlight(root: Element, term: string) {
   const support = highlightSupport();
   const needle = term.trim();
   if (!support || !needle) return () => {};
-  const ranges: Range[] = [];
+  let highlight: InstanceType<HighlightConstructor> | undefined;
   const pattern = new RegExp(
     needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
     "giu",
@@ -38,17 +38,20 @@ export function applySearchTermHighlight(root: Element, term: string) {
     NodeFilter.SHOW_TEXT,
   );
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest("script,style,[hidden]")) continue;
     const text = node.textContent ?? "";
     for (const match of text.matchAll(pattern)) {
       const range = root.ownerDocument.createRange();
       range.setStart(node, match.index);
       range.setEnd(node, match.index + match[0].length);
-      ranges.push(range);
+      highlight ??= new support.Highlight();
+      highlight.add(range);
     }
   }
-  if (ranges.length === 0) return () => {};
-  support.registry.set(HIGHLIGHT_NAME, new support.Highlight(...ranges));
+  if (!highlight) return () => {};
+  support.registry.set(HIGHLIGHT_NAME, highlight);
   return () => {
-    support.registry.delete(HIGHLIGHT_NAME);
+    if (support.registry.get(HIGHLIGHT_NAME) === highlight)
+      support.registry.delete(HIGHLIGHT_NAME);
   };
 }
