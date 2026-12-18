@@ -7,18 +7,28 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router";
+import { Suspense, type ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { starterAgentMessages } from "@/features/teamhub/starter-agent.messages";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import {
+  acceptDirectRooms,
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
 } from "@/test/teamhub-test-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import {
+  teamHubIdentityQueryOptions,
+  tenantAgentAvailabilityQueryOptions,
+  tenantAgentsQueryOptions,
+  tenantRoomsQueryKey,
+  tenantRoomsQueryOptions,
+} from "../room-queries";
+import { AgentProfileContent } from "./actor-profile";
 import { AgentInfoContent } from "./agent-info-content";
 import { PanelFooterAction, PanelFooterActions } from "./panel-footer-actions";
 
@@ -352,7 +362,197 @@ describe("Agent Info", () => {
     fireEvent.blur(thirdInput);
     await waitFor(() => expect(onSaveName).toHaveBeenCalledWith(nextName));
   });
+
+  it("shows Open direct chat in a collaboration Room profile and hides it inside the Agent's own Direct Room", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptDirectRooms(runtime);
+
+    const { unmount } = await setupProfile({ runtime, roomId: "room-all" });
+    const button = await screen.findByRole("button", {
+      name: "Open direct chat",
+    });
+    expect(button).toBeVisible();
+
+    await act(() => setLanguage("zh-CN"));
+    expect(
+      screen.getByRole("button", { name: zhCN.agentInfo.openDirectChat }),
+    ).toBeVisible();
+    await act(() => setLanguage("en"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Open direct chat" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("profile-router-location")).toHaveTextContent(
+        '/t/tenant-northstar/rooms/room-dm-codex/chat|{"focusComposer":true}',
+      ),
+    );
+    expect(
+      runtime.server.requestsTo("POST", "/v0/tenants/{tenantId}/direct-rooms"),
+    ).toHaveLength(0);
+
+    unmount();
+    await setupProfile({ runtime, roomId: "room-dm-codex" });
+    await screen.findByRole("tab", { name: "Details" });
+    expect(
+      screen.queryByRole("button", { name: "Open direct chat" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides Open direct chat when the Agent is not in the visible active directory", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const hiddenActor = {
+      created_at: "2026-10-01T00:00:00Z",
+      display_name: "Inactive Agent",
+      id: "actor-inactive",
+      kind: "agent" as const,
+      tenant_id: "tenant-northstar",
+    };
+
+    await setupProfile({
+      actor: hiddenActor,
+      roomId: "room-all",
+      runtime,
+    });
+    await screen.findByRole("tab", { name: "Details" });
+    expect(
+      screen.queryByRole("button", { name: "Open direct chat" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables Open direct chat while pending, invalidates rooms on create, and shows an alert on failure", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.rooms = runtime.seed.rooms.filter(
+      (room) => room.id !== "room-dm-codex",
+    );
+    runtime.seed.directRoomIdByPeerActor.delete("actor-codex");
+
+    let finishCreate!: (response: unknown) => void;
+    const createDirectRoom = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishCreate = resolve;
+          }),
+      )
+      .mockReturnValueOnce(
+        teamHubErrorResponse(503, "DIRECT_ROOM_FAILED", "Cannot open DM now."),
+      );
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/direct-rooms",
+      createDirectRoom,
+    );
+
+    const { queryClient, unmount } = await setupProfile({
+      roomId: "room-all",
+      runtime,
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const button = await screen.findByRole("button", {
+      name: "Open direct chat",
+    });
+    fireEvent.click(button);
+    await waitFor(() => expect(createDirectRoom).toHaveBeenCalledOnce());
+    expect(createDirectRoom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { peer_actor_id: "actor-codex" },
+      }),
+    );
+    await waitFor(() => expect(button).toBeDisabled());
+    expect(button).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(button);
+    expect(createDirectRoom).toHaveBeenCalledOnce();
+
+    finishCreate({
+      id: "room-dm-created",
+      kind: "direct",
+      name: "Codex",
+      tenant_id: "tenant-northstar",
+    });
+
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: tenantRoomsQueryKey("tenant-northstar"),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("profile-router-location")).toHaveTextContent(
+        '/t/tenant-northstar/rooms/room-dm-created/chat|{"focusComposer":true}',
+      ),
+    );
+
+    unmount();
+    await setupProfile({ roomId: "room-all", runtime });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open direct chat" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Cannot open DM now.",
+    );
+    expect(screen.getByTestId("profile-router-location")).toHaveTextContent(
+      "/t/tenant-northstar/rooms/room-all/chat|null",
+    );
+  });
 });
+
+function ProfileLocationObserver() {
+  const location = useLocation();
+  return (
+    <output data-testid="profile-router-location">
+      {`${location.pathname}|${JSON.stringify(location.state)}`}
+    </output>
+  );
+}
+
+async function setupProfile(options: {
+  actor?: Awaited<
+    ReturnType<typeof readTenantAgents>
+  >["items"][number]["actor"];
+  roomId: string;
+  runtime: TestTeamHubRuntime;
+}) {
+  const { roomId, runtime } = options;
+  const actor =
+    options.actor ??
+    (await readTenantAgents(runtime)).items.find(
+      (item) => item.actor.display_name === "Codex",
+    )!.actor;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  await Promise.all([
+    queryClient.ensureQueryData(teamHubIdentityQueryOptions(runtime.client)),
+    queryClient.ensureQueryData(
+      tenantAgentsQueryOptions(runtime.client, "tenant-northstar"),
+    ),
+    queryClient.ensureQueryData(
+      tenantAgentAvailabilityQueryOptions(runtime.client, "tenant-northstar"),
+    ),
+    queryClient.ensureQueryData(
+      tenantRoomsQueryOptions(runtime.client, "tenant-northstar"),
+    ),
+  ]);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter
+          initialEntries={[`/t/tenant-northstar/rooms/${roomId}/chat`]}
+        >
+          <Suspense fallback={<p>Loading profile</p>}>
+            <AgentProfileContent
+              actor={actor}
+              roomId={roomId}
+              tenantId="tenant-northstar"
+            />
+          </Suspense>
+          <ProfileLocationObserver />
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+  return { ...view, queryClient };
+}
 
 function readTenantAgents(runtime: TestTeamHubRuntime) {
   return teamHubData(

@@ -4,7 +4,11 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Delete02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import {
+  Delete02Icon,
+  Message01Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import {
   SettingsGroup,
@@ -25,6 +29,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import type { Message } from "@/i18n/messages";
 import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import {
   roomMembersQueryOptions,
@@ -39,6 +44,7 @@ import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
 import { availabilityLabel } from "./agent-availability-text";
 import { AgentStatus, AgentStatusDot } from "./agent-status";
+import { useOpenDirectChat } from "./use-open-direct-chat";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
 
@@ -135,6 +141,7 @@ export function RoomMembersSection({
       setRemoveTarget(null);
     },
   });
+  const directChat = useOpenDirectChat(tenantId);
 
   return (
     <>
@@ -165,6 +172,11 @@ export function RoomMembersSection({
               : undefined;
           const statusId = `room-member-status-${member.actor.id}`;
           const displayName = actorDisplayName(member.actor, t);
+          const canOpenDirectChat =
+            member.actor.kind === "agent" && Boolean(agent);
+          const openingDirectChat =
+            directChat.pendingActorId === member.actor.id;
+          const canRemove = isOwner && member.actor.id !== currentActorId;
           return (
             <div
               className="group flex w-full items-center transition-colors duration-150 hover:bg-accent/60"
@@ -218,7 +230,32 @@ export function RoomMembersSection({
                   ) : null}
                 </span>
               </button>
-              {isOwner && member.actor.id !== currentActorId ? (
+              {canOpenDirectChat ? (
+                <Button
+                  aria-label={t(m.openDirectChatWith, {
+                    name: displayName,
+                  })}
+                  className={cn(
+                    "opacity-70 group-hover:opacity-100 focus-visible:opacity-100",
+                    canRemove ? "mr-0.5" : "mr-1",
+                  )}
+                  loading={openingDirectChat}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    directChat.openDirectChat(member.actor.id);
+                  }}
+                  size="compactIcon"
+                  title={t(m.openDirectChatWith, {
+                    name: displayName,
+                  })}
+                  tone="ghost"
+                >
+                  {openingDirectChat ? null : (
+                    <Icon icon={Message01Icon} size={16} />
+                  )}
+                </Button>
+              ) : null}
+              {canRemove ? (
                 <Button
                   data-voice-risk="never"
                   aria-label={t(m.removeMember, {
@@ -246,6 +283,11 @@ export function RoomMembersSection({
       {!addOpen && putMember.error ? (
         <p className="px-3 text-sm text-app-danger" role="alert">
           {putMember.error.message}
+        </p>
+      ) : null}
+      {directChat.error ? (
+        <p className="px-3 text-sm text-app-danger" role="alert">
+          {directChat.error.message}
         </p>
       ) : null}
 

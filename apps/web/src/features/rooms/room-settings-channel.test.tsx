@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -21,7 +22,9 @@ describe("A Channel Room's settings guard", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TeamHubRuntimeProvider runtime={runtime}>
-          <RoomSettingsPanel roomId="room-all" tenantId="tenant-northstar" />
+          <MemoryRouter>
+            <RoomSettingsPanel roomId="room-all" tenantId="tenant-northstar" />
+          </MemoryRouter>
         </TeamHubRuntimeProvider>
       </QueryClientProvider>,
     );
