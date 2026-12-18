@@ -399,6 +399,11 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		RichText []struct {
 			PlainText string `json:"plain_text"`
 		} `json:"rich_text"`
+		Date *struct {
+			Start    string `json:"start"`
+			End      string `json:"end"`
+			TimeZone string `json:"time_zone"`
+		} `json:"date"`
 		Select      *option      `json:"select"`
 		Status      *option      `json:"status"`
 		MultiSelect []option     `json:"multi_select"`
@@ -415,6 +420,21 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		return strings.TrimSpace(joinPlainText(property.Title))
 	case "rich_text":
 		return strings.TrimSpace(joinPlainText(property.RichText))
+	case "date":
+		// Dates may be civil days or offset timestamps. Keep the provider's precision.
+		if date := property.Date; date != nil {
+			value := strings.TrimSpace(date.Start)
+			if value == "" {
+				return ""
+			}
+			if end := strings.TrimSpace(date.End); end != "" {
+				value += " to " + end
+			}
+			if zone := strings.TrimSpace(date.TimeZone); zone != "" {
+				value += " (" + zone + ")"
+			}
+			return value
+		}
 	case "select":
 		if property.Select != nil {
 			return strings.TrimSpace(property.Select.Name)

@@ -27,6 +27,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   paired phone session, omit loopback callbacks so Composio renders its own
   completion page instead of redirecting the phone to `localhost`. TeamHub
   verifies connection status independently under the signed-in Account.
+- Notion database rows retain date properties, including range endpoints,
+  time offsets and the time zone when provided.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
   date of an all-day occurrence.
