@@ -32,7 +32,7 @@ export interface paths {
     put?: never;
     /**
      * Give the rules Another Me judges one outside event by
-     * @description Another Me judges the event in its own Run with the same rules as its conversation review: tell the Human now, track it for later, or stay silent. TeamHub keeps dedupe, daily limits, quiet hours and the wake queue; this only renders the rules with the Human's learned rules and open items.
+     * @description Another Me judges the event in its own Run with the same rules as its conversation review: tell the Human now, track it for later, or stay silent. TeamHub keeps dedupe and the wake queue; this only renders the rules with the Human's learned rules and open items.
      */
     post: operations["judgeProactiveEvent"];
     delete?: never;

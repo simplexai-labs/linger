@@ -239,7 +239,7 @@ func TestProactiveQueuedEventsAndWakesRespectGrantRevocation(t *testing.T) {
 	f := newListenerGrantFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected", http.StatusInternalServerError)
 	}, notify)
-	event := proactive.Event{TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "gmail", ExternalID: "queued", Kind: "new_mail", Summary: "authorized mail", Urgent: true, Grant: &f.grant}
+	event := proactive.Event{TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "gmail", ExternalID: "queued", Kind: "new_mail", Summary: "authorized mail", Grant: &f.grant}
 	job := f.enqueue(t, proactive.EventArgs{Event: event}, &river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
 	f.setGranted(t, false)
 	if _, err := f.pool.Exec(t.Context(), `UPDATE river_job SET scheduled_at=now(),state='available' WHERE id=$1`, job); err != nil {

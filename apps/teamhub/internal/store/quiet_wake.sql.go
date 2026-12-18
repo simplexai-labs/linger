@@ -195,26 +195,24 @@ func (q *Queries) GetRoomLastConversationAt(ctx context.Context, roomID string) 
 
 const insertPendingWake = `-- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent)
+                                     fired_routine_id, fired_routine_instruction)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
-        $10, $11, $12, $13)
+        $10, $11)
 `
 
 type InsertPendingWakeParams struct {
-	ID                      string             `json:"id"`
-	TenantID                string             `json:"tenant_id"`
-	RoomID                  string             `json:"room_id"`
-	AuthorActorID           string             `json:"author_actor_id"`
-	AgentActorID            string             `json:"agent_actor_id"`
-	Body                    string             `json:"body"`
-	TrackingItemID          pgtype.Text        `json:"tracking_item_id"`
-	Source                  string             `json:"source"`
-	ConnectionGrant         []byte             `json:"connection_grant"`
-	FiredRoutineID          pgtype.Text        `json:"fired_routine_id"`
-	FiredRoutineInstruction pgtype.Text        `json:"fired_routine_instruction"`
-	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
-	Urgent                  bool               `json:"urgent"`
+	ID                      string      `json:"id"`
+	TenantID                string      `json:"tenant_id"`
+	RoomID                  string      `json:"room_id"`
+	AuthorActorID           string      `json:"author_actor_id"`
+	AgentActorID            string      `json:"agent_actor_id"`
+	Body                    string      `json:"body"`
+	TrackingItemID          pgtype.Text `json:"tracking_item_id"`
+	Source                  string      `json:"source"`
+	ConnectionGrant         []byte      `json:"connection_grant"`
+	FiredRoutineID          pgtype.Text `json:"fired_routine_id"`
+	FiredRoutineInstruction pgtype.Text `json:"fired_routine_instruction"`
 }
 
 func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakeParams) error {
@@ -230,8 +228,6 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 		arg.ConnectionGrant,
 		arg.FiredRoutineID,
 		arg.FiredRoutineInstruction,
-		arg.DeliverAt,
-		arg.Urgent,
 	)
 	return err
 }

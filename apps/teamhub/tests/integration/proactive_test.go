@@ -283,12 +283,9 @@ func TestProactiveRoutinesEventsAndListeners(t *testing.T) {
 	night := proactive.New(pool, judge, nil).WithClock(at(23))
 	mail := proactive.Event{Grant: &grant, TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "gmail", ExternalID: "thread_1", State: "reply_1", Kind: "new_mail", Summary: "Lisa replied: agrees to sign next week"}
 	// AnotherMe judges each event itself with the rules the Agent Service
-	// renders; quiet hours leave it only tracking.
+	// renders, at any hour.
 	wakes := func() int {
-		return countRows(t, env, `SELECT count(*) FROM proactive_pending_wakes WHERE room_id=$1 AND author_actor_id='actor_acme_alice' AND body LIKE '[Proactive event: decide yourself]%<event>%' AND body NOT LIKE '%do not tell them now%'`, roomID)
-	}
-	tracks := func() int {
-		return countRows(t, env, `SELECT count(*) FROM proactive_pending_wakes WHERE room_id=$1 AND author_actor_id='actor_acme_alice' AND body LIKE '[Proactive event: decide yourself]%do not tell them now%<event>%delayed%'`, roomID)
+		return countRows(t, env, `SELECT count(*) FROM proactive_pending_wakes WHERE room_id=$1 AND author_actor_id='actor_acme_alice' AND body LIKE '[Proactive event: decide yourself]%<event>%'`, roomID)
 	}
 	if outcome, err := day.HandleEvent(t.Context(), mail); err != nil || outcome.Skipped != "" || wakes() != 1 || !strings.Contains(states[0], "waiting for Lisa to reply to the quote") {
 		t.Fatalf("first event=%+v err=%v wakes=%d", outcome, err, wakes())
@@ -301,20 +298,15 @@ func TestProactiveRoutinesEventsAndListeners(t *testing.T) {
 		t.Fatalf("new state err=%v wakes=%d", err, wakes())
 	}
 	late := proactive.Event{Grant: &grant, TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "flight", ExternalID: "CA1234", State: "delay_40m", Kind: "delay", Summary: "CA1234 delayed 40 minutes"}
-	if outcome, err := night.HandleEvent(t.Context(), late); err != nil || outcome.Skipped != "gated_to_tracking" || wakes() != 2 || tracks() != 1 {
-		t.Fatalf("night event=%+v err=%v", outcome, err)
+	if outcome, err := night.HandleEvent(t.Context(), late); err != nil || outcome.Skipped != "" || wakes() != 3 {
+		t.Fatalf("night event=%+v err=%v wakes=%d", outcome, err, wakes())
 	}
-	late.State, late.Urgent = "cancelled", true
-	if _, err := night.HandleEvent(t.Context(), late); err != nil || wakes() != 3 {
-		t.Fatalf("urgent night event err=%v wakes=%d", err, wakes())
-	}
-	// The app's own River worker takes an enqueued event to a wake (urgent, so
-	// wall-clock quiet hours do not matter).
+	// The app's own River worker takes an enqueued event to a wake.
 	tx, err := pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := proactive.Event{Grant: &grant, TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "flight", ExternalID: "CA1234", State: "gate_change", Kind: "gate_change", Summary: "CA1234 gate changed to C12", Urgent: true}
+	gate := proactive.Event{Grant: &grant, TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Source: "flight", ExternalID: "CA1234", State: "gate_change", Kind: "gate_change", Summary: "CA1234 gate changed to C12"}
 	if err := proactive.EnqueueEventTx(t.Context(), tx, gate); err != nil {
 		t.Fatal(err)
 	}
