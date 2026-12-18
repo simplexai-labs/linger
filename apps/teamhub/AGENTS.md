@@ -776,6 +776,8 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   immutable input index (`keep`/`remove`/`defer`), reconstructs kept entries
   verbatim in Go, and publishes via revision CAS without enqueueing a new
   `personal_profile.memory_sync` job.
+- Personal Profile DOCX import rejects malformed document XML even if
+  the parser already read some text. A partial document cannot replace a profile source.
 - Dual-channel Personal Profile activity sync
   (`internal/personalprofile/activity_sync.go`) runs a 10-minute sweep over
   online Another Me owners (including chat-only owners who have no Profile
