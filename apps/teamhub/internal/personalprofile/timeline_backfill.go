@@ -39,7 +39,7 @@ const (
 var ErrTimelineBackfillDeferred = errors.New("personal profile timeline backfill deferred")
 
 var (
-	timelineYearRe    = regexp.MustCompile(`\d{4}`)
+	timelineDateRe    = regexp.MustCompile(`(\d{4})(?:[./-](0?[1-9]|1[0-2])\b)?`)
 	timelinePresentRe = regexp.MustCompile(`(?i)\bpresent\b`)
 	timelineEndOnlyRe = regexp.MustCompile(`^\s*[–—-]\s*\d{4}`)
 )
@@ -379,31 +379,35 @@ func sortTimelineNewestFirst(entries []TimelineEntry) []TimelineEntry {
 			rank = 1
 		}
 		trimmed := sanitizeTimelinePeriod(e.Period)
-		rawYears := timelineYearRe.FindAllString(trimmed, -1)
-		years := make([]int, 0, len(rawYears))
-		for _, y := range rawYears {
-			if n, err := strconv.Atoi(y); err == nil {
-				years = append(years, n)
+		matches := timelineDateRe.FindAllStringSubmatch(trimmed, -1)
+		dates := make([]int, 0, len(matches))
+		for _, match := range matches {
+			year, _ := strconv.Atoi(match[1])
+			month := 0
+			if match[2] != "" {
+				month, _ = strconv.Atoi(match[2])
 			}
+			// An unknown month follows known months of the same year.
+			dates = append(dates, year*100+month)
 		}
 		if timelinePresentRe.MatchString(trimmed) {
 			primary := maxRank
-			if len(years) > 0 {
-				primary = years[0]
+			if len(dates) > 0 {
+				primary = dates[0]
 			}
 			return key{rank, 2, primary, 0}
 		}
-		if len(years) == 0 {
+		if len(dates) == 0 {
 			return key{rank, 0, minRank, minRank}
 		}
-		if len(years) >= 2 {
-			return key{rank, 1, years[len(years)-1], years[0]*10 + 1}
+		if len(dates) >= 2 {
+			return key{rank, 1, dates[len(dates)-1], dates[0]*10 + 1}
 		}
 		tie := 1
 		if timelineEndOnlyRe.MatchString(trimmed) {
 			tie = 0
 		}
-		return key{rank, 1, years[0], years[0]*10 + tie}
+		return key{rank, 1, dates[0], dates[0]*10 + tie}
 	}
 	out := slices.Clone(entries)
 	slices.SortStableFunc(out, func(a, b TimelineEntry) int {
