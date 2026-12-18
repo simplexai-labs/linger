@@ -59,7 +59,7 @@ it("stops an earlier release before an install replaces its files", () => {
     "Call StopEarlierLinger",
     "Call CloseLinger",
     'RMDir /r "$INSTDIR\\resources"',
-    'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
+    'File /r /x linger-computer-daemon.exe /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
     "SetCompress off",
     'File /nonfatal /r "${STAGE}\\*.tar.gz"',
     'File /nonfatal /r "${STAGE}\\*.tar.zst"',
@@ -74,7 +74,7 @@ it("stores pre-compressed archives uncompressed while keeping regular files comp
   const section = block('Section "Linger"', "SectionEnd");
   expect(section).not.toContain('\n  File /r "${STAGE}\\*"');
   expect(section).toContain(
-    'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
+    'File /r /x linger-computer-daemon.exe /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
   );
   const offStart = section.indexOf("SetCompress off");
   const autoStart = section.indexOf("SetCompress auto");
@@ -92,6 +92,31 @@ it("stores pre-compressed archives uncompressed while keeping regular files comp
       `File /nonfatal /r "\${STAGE}\\${ext}"`,
     );
   }
+});
+
+it("uses the incoming daemon to release a locked browser host during setup", () => {
+  order(
+    block("Function StopBrowserHosts", "FunctionEnd"),
+    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    "IfErrors locked",
+    "locked:",
+    '"$PLUGINSDIR\\linger-computer-daemon.exe" stop-windows-browser-hosts "$INSTDIR"',
+  );
+  order(
+    expandUn(block("Function ${UN}CloseLinger", "FunctionEnd"), ""),
+    "retry:",
+    "Call StopBrowserHosts",
+    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'Delete "$INSTDIR\\Linger.exe"',
+  );
+  order(
+    block('Section "Linger"', "SectionEnd"),
+    'File "/oname=$PLUGINSDIR\\linger-computer-daemon.exe"',
+    "Call CloseLinger",
+    'RMDir /r "$INSTDIR\\resources"',
+    "File /r /x linger-computer-daemon.exe",
+    'CopyFiles /SILENT /FILESONLY "$PLUGINSDIR\\linger-computer-daemon.exe" "$INSTDIR\\resources\\computer"',
+  );
 });
 
 it("stops Linger before the uninstall removes it", () => {

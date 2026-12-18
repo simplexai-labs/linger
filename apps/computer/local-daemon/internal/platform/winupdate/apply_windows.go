@@ -55,6 +55,7 @@ type Request struct {
 
 type applyDeps struct {
 	renameFn          func(oldpath, newpath string) error
+	stopBrowserHosts  func(context.Context, string) (int, error)
 	chdirFn           func(dir string) error
 	relaunchFn        func(exePath, dir string) error
 	nowFn             func() time.Time
@@ -75,6 +76,7 @@ type applyDeps struct {
 func defaultApplyDeps() applyDeps {
 	return applyDeps{
 		renameFn:          os.Rename,
+		stopBrowserHosts:  StopBrowserHosts,
 		chdirFn:           os.Chdir,
 		relaunchFn:        launchDetached,
 		nowFn:             time.Now,
@@ -185,8 +187,33 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		return err
 	}
 
+	stopBrowserHosts := func() bool {
+		stopped, stopErr := deps.stopBrowserHosts(ctx, validated.installDir)
+		if stopErr != nil {
+			logger.printf("stop browser hosts: %v", stopErr)
+		}
+		if stopped > 0 {
+			logger.printf("stopped %d browser native messaging host(s)", stopped)
+		}
+		return stopped > 0
+	}
+	// An open image may survive a directory rename. Close the previous
+	// version's browser hosts even when the move itself would succeed.
+	stopBrowserHosts()
 	// Move current installDir aside so stagedDir can take its place.
-	if err := renameWithRetry(ctx, deps.renameFn, validated.installDir, oldDir, deps.rename1Timeout, deps.retryInterval); err != nil {
+	moveAside := func(from, to string) error {
+		err := deps.renameFn(from, to)
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return err
+		}
+		// Chrome may reconnect during the retry window. Retry immediately
+		// after stopping a host that relaunched.
+		if !stopBrowserHosts() {
+			return err
+		}
+		return deps.renameFn(from, to)
+	}
+	if err := renameWithRetry(ctx, moveAside, validated.installDir, oldDir, deps.rename1Timeout, deps.retryInterval); err != nil {
 		logger.printf("rename installDir -> oldDir failed: %v", err)
 		relaunchExisting("rename1 failure")
 		return fmt.Errorf("move existing installation aside: %w", err)

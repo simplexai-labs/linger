@@ -227,6 +227,9 @@ FunctionEnd
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
   retry:
+!if "${UN}" == ""
+  Call StopBrowserHosts
+!endif
   ClearErrors
   IfFileExists "${CUA_DRIVER_EXE}" 0 +4
   FileOpen $3 "${CUA_DRIVER_EXE}" a
@@ -394,7 +397,24 @@ Function StopEarlierLinger
   done:
 FunctionEnd
 
+Function StopBrowserHosts
+  IfFileExists "${COMPUTER_DAEMON_EXE}" 0 done
+  ClearErrors
+  FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors locked
+  FileClose $3
+  Goto done
+  locked:
+  nsExec::ExecToLog '"$PLUGINSDIR\linger-computer-daemon.exe" stop-windows-browser-hosts "$INSTDIR"'
+  Pop $3
+  done:
+FunctionEnd
+
 Section "Linger"
+  ; Use the new daemon to stop browser hosts even when the installed daemon
+  ; predates this command. Package the binary once and copy it into place.
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\linger-computer-daemon.exe" "${STAGE}\resources\computer\linger-computer-daemon.exe"
   SetOutPath "$INSTDIR"
   Call StopEarlierLinger
   Call CloseLinger
@@ -404,7 +424,20 @@ Section "Linger"
   RMDir /r "$INSTDIR\resources"
   ; Exclude pre-compressed archives from zlib compression so packaging and
   ; install avoid wasting CPU re-compressing and re-inflating them.
-  File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\*"
+  File /r /x linger-computer-daemon.exe /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\*"
+  CreateDirectory "$INSTDIR\resources\computer"
+  ClearErrors
+  CopyFiles /SILENT /FILESONLY "$PLUGINSDIR\linger-computer-daemon.exe" "$INSTDIR\resources\computer"
+  IfErrors 0 daemon_copied
+  ; Chrome can reconnect after the close check. Try once more after releasing
+  ; any new browser host before reporting a copy failure.
+  Call StopBrowserHosts
+  ClearErrors
+  CopyFiles /SILENT /FILESONLY "$PLUGINSDIR\linger-computer-daemon.exe" "$INSTDIR\resources\computer"
+  IfErrors 0 daemon_copied
+    SetErrorLevel 1
+    Abort
+  daemon_copied:
   SetOutPath "$INSTDIR"
   SetCompress off
   File /nonfatal /r "${STAGE}\*.tar.gz"
