@@ -188,30 +188,28 @@ func visitBodyParts(part gmailPart, yield func(mediaType, text string)) error {
 
 func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
 	plain, rich := make([]string, 0), make([]string, 0)
-	plainTruncated, richTruncated := false, false
 	err := visitBodyParts(root, func(mediaType, text string) {
 		if mediaType == "text/html" {
 			text = htmlText(text)
 		}
-		truncated := len(text) > maxBodyBytes
-		if truncated {
-			text = string(truncateUTF8Bytes([]byte(text), maxBodyBytes))
-		}
 		if mediaType == "text/plain" {
 			plain = append(plain, text)
-			plainTruncated = plainTruncated || truncated
 		} else {
 			rich = append(rich, text)
-			richTruncated = richTruncated || truncated
 		}
 	})
 	if err != nil {
 		return "", false, err
 	}
-	if strings.TrimSpace(strings.Join(plain, "\n")) != "" {
-		return strings.Join(plain, "\n\n"), plainTruncated, nil
+	// Separators and every selected MIME part share one message budget.
+	body := strings.Join(plain, "\n\n")
+	if strings.TrimSpace(body) == "" {
+		body = strings.Join(rich, "\n\n")
 	}
-	return strings.Join(rich, "\n\n"), richTruncated, nil
+	if len(body) > maxBodyBytes {
+		return string(truncateUTF8Bytes([]byte(body), maxBodyBytes)), true, nil
+	}
+	return body, false, nil
 }
 
 // authoredBody returns only the text the sender wrote in this message. It

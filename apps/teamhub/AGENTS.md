@@ -143,6 +143,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   explicit Runtime `PATCH` on a follower clears the flag; a stale runtime-only
   `PATCH` whose target Runtime already matches the synced row settles as a
   no-op so concurrent multi-Agent switches do not fail with a revision conflict.
+- Imported mail applies the body byte limit to the selected MIME parts
+  together, including separators. A truncated body ends on a UTF-8 boundary.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a
