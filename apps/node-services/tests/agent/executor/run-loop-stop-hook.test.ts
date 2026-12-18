@@ -154,8 +154,8 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       ref: ROOM_REF,
     });
     const stateReplySpy = vi
-      .spyOn(state, "hasLocalRunReplied")
-      .mockReturnValue(false);
+      .spyOn(state, "getLocalRunReplyStatus")
+      .mockReturnValue({ replied: false });
     const { logger } = createSilentLogger();
 
     const decisions: Array<{ action: string; reason?: string }> = [];
@@ -209,7 +209,9 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       databasePath: ":memory:",
       ref: ROOM_REF,
     });
-    vi.spyOn(state, "hasLocalRunReplied").mockImplementation(() => repliedInDb);
+    vi.spyOn(state, "getLocalRunReplyStatus").mockImplementation(() => ({
+      replied: repliedInDb,
+    }));
     const { logger, entries } = createSilentLogger();
 
     const decisions: Array<{ action: string; reason?: string }> = [];
@@ -272,7 +274,9 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       databasePath: ":memory:",
       ref: ROOM_REF,
     });
-    vi.spyOn(state, "hasLocalRunReplied").mockReturnValue(false);
+    vi.spyOn(state, "getLocalRunReplyStatus").mockReturnValue({
+      replied: false,
+    });
     const { logger } = createSilentLogger();
 
     const provider = new StopHookFakeProvider(async (spec) => {
@@ -331,7 +335,7 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       ref: ROOM_REF,
     });
     const stateReplySpy = vi
-      .spyOn(state, "hasLocalRunReplied")
+      .spyOn(state, "getLocalRunReplyStatus")
       .mockRejectedValue(new Error("teamhub still unavailable"));
     const { logger } = createSilentLogger();
 
@@ -391,7 +395,7 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       ref: ROOM_REF,
     });
     const stateReplySpy = vi
-      .spyOn(state, "hasLocalRunReplied")
+      .spyOn(state, "getLocalRunReplyStatus")
       .mockRejectedValue(new Error("teamhub 503"));
     const { logger, entries } = createSilentLogger();
 
@@ -467,8 +471,8 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       ref: ROOM_REF,
     });
     const stateReplySpy = vi
-      .spyOn(state, "hasLocalRunReplied")
-      .mockReturnValue(false);
+      .spyOn(state, "getLocalRunReplyStatus")
+      .mockReturnValue({ replied: false });
     const { logger, entries } = createSilentLogger();
 
     const decisions: Array<{ action: string; reason?: string }> = [];
@@ -543,8 +547,8 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       ref: ROOM_REF,
     });
     const stateReplySpy = vi
-      .spyOn(state, "hasLocalRunReplied")
-      .mockReturnValue(false);
+      .spyOn(state, "getLocalRunReplyStatus")
+      .mockReturnValue({ replied: false });
     const { logger, entries } = createSilentLogger();
 
     const decisions: Array<{ action: string; reason?: string }> = [];
@@ -617,7 +621,9 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       databasePath: ":memory:",
       ref: ROOM_REF,
     });
-    vi.spyOn(state, "hasLocalRunReplied").mockReturnValue(false);
+    vi.spyOn(state, "getLocalRunReplyStatus").mockReturnValue({
+      replied: false,
+    });
     const { logger } = createSilentLogger();
 
     const provider = new StopHookFakeProvider(async (spec, emit) => {
