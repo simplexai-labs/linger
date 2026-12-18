@@ -174,12 +174,6 @@ export function userMemoryEditSchema() {
 }
 
 const sectionKeys = new Set<string>(USER_MEMORY_SECTIONS.map(({ key }) => key));
-/** Entries are English, like the Profile; a name may keep its own script. */
-const mostlyCjk = (text: string) =>
-  (text.match(
-    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu,
-  )?.length ?? 0) >
-  0.3 * (text.match(/\p{L}/gu)?.length ?? 0);
 const bracketDate = /\[\d{4}-\d{2}-\d{2}[^\]]*\]\s*$/u;
 const quoteText = (text: string) =>
   text
@@ -268,10 +262,6 @@ export function applyUserMemoryEdits(
         );
       if (bracketDate.test(text))
         throw new Error(`${where}: do not write a bracketed date`);
-      if (mostlyCjk(text))
-        throw new Error(
-          `${where}: write the entry in English; only names keep their own script`,
-        );
       const entries = sections[edit.section];
       if (entries.some((e) => e.text === text))
         throw new Error(

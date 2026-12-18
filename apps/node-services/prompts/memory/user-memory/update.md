@@ -43,8 +43,18 @@ edits supported by the evidence, or an empty list when nothing lasting changed.
   leave it out of milestones. Every milestone line must begin with an ISO event date. Keep outcomes within what the person said. Plans and
   routine activity stay in the Daily and Tracking Items.
 
-Write short English lines, usually under 120 characters and always at most 200. Keep proper names as spelled. Reserve the person's name for their
-introduction. Prefer concrete details that help a future conversation.
+Honor the person's explicit standing preference for the language of memory
+entries, stated in their own evidence or recorded preferences. Otherwise
+preserve the language of an entry when updating it. New entries follow the
+established memory language, or the supplied Profile's language when memory
+has none; if neither provides one, use the person's own evidence. Do not
+translate unrelated entries or rewrite them just to make languages consistent.
+Propose edits solely to translate existing memory only when the person
+explicitly requests that change.
+Keep proper names, code, commands, and software or model names as spelled.
+
+Write short lines, usually under 120 characters and always at most 200.
+Reserve the person's name for their introduction. Prefer concrete details that help a future conversation.
 Record each fact once. The application adds a bracketed confirmation date
 to each line. Never write that date into the text.
 
