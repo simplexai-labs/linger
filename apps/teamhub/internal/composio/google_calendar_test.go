@@ -170,3 +170,18 @@ func TestGoogleCalendarImportsExplicitlyZonedLocalTimes(t *testing.T) {
 		})
 	}
 }
+
+func TestGoogleCalendarAllDayGroupKeys(t *testing.T) {
+	for _, date := range []string{"2024-02-29", "2025-02-29", "2024-13-10", "2024-01-01T00:00:00Z"} {
+		for _, event := range []GoogleCalendarEvent{{StartDate: date}, {OriginalStartDate: date, Status: "cancelled"}} {
+			day, err := googleCalendarEventDay(event, "America/Los_Angeles")
+			if date == "2024-02-29" {
+				if err != nil || day != date {
+					t.Errorf("leap day = %q, %v", day, err)
+				}
+			} else if err == nil || day != "" {
+				t.Errorf("invalid date %q produced key %q, err = %v", date, day, err)
+			}
+		}
+	}
+}

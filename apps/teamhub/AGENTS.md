@@ -29,7 +29,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   verifies connection status independently under the signed-in Account.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
-  date of an all-day occurrence.
+  date of an all-day occurrence. Invalid all-day dates fail the import before
+  TeamHub uses them as document keys.
 - Feishu Mail is the one connected app TeamHub runs itself
   (`internal/feishu`, `externalsource/feishu.go`): Composio has no Feishu
   toolkit. Every call runs through the owner's own lark-cli on the online
