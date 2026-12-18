@@ -532,6 +532,8 @@ describe("ChannelSupervisor", () => {
 
   it("delivers outbound documents, propagates cooldown/conflict from sendMedia, and enforces HTTP guards", async () => {
     const adapter = new FakeAdapter();
+    const logger = silentLogger();
+    const log = vi.spyOn(logger, "log");
     const reports: InternalIMChannelStatusReport[] = [];
     const docs = new Map<string, DownloadedChannelDocument>([
       [
@@ -594,7 +596,7 @@ describe("ChannelSupervisor", () => {
     };
     const supervisor = new ChannelSupervisor({
       teamHub,
-      logger: silentLogger(),
+      logger,
       createAdapter: () => adapter,
     });
     await supervisor.reconcile();
@@ -604,6 +606,52 @@ describe("ChannelSupervisor", () => {
     expect(adapter.sentMedia).toHaveLength(1);
     expect(adapter.sentMedia[0]?.filename).toBe("Q4 Report.md");
     expect(adapter.sentMedia[0]?.mediaType).toBe("text/markdown");
+
+    adapter.sendMediaOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_CDN_UPLOAD_FAILED",
+    };
+    adapter.sendTextOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+    };
+    page = {
+      ...page,
+      latest_room_seq: 12,
+      items: [
+        {
+          ...page.items[0]!,
+          room_seq: 12,
+          message_id: "msg_doc_failed",
+          raw_message: "",
+        },
+      ],
+    };
+    supervisor.wakeRoom("room_1");
+    await vi.waitFor(() =>
+      expect(log).toHaveBeenCalledWith(
+        "warn",
+        "channels.outbound_document_fallback_failed",
+        {
+          binding_id: "imc_1",
+          document_id: "doc_1",
+          room_seq: 12,
+          error_code: "WECHAT_SEND_REJECTED",
+        },
+      ),
+    );
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "channels.outbound_document_send_failed",
+      {
+        binding_id: "imc_1",
+        document_id: "doc_1",
+        room_seq: 12,
+        error_code: "WECHAT_CDN_UPLOAD_FAILED",
+      },
+    );
 
     // Fatal cooldown from sendMedia stops delivery and reports cooldown without fallback text.
     adapter.sendMediaOutcome = {
@@ -616,10 +664,10 @@ describe("ChannelSupervisor", () => {
     const sentBeforeCooldown = adapter.sent.length;
     page = {
       ...page,
-      latest_room_seq: 12,
+      latest_room_seq: 13,
       items: [
         {
-          room_seq: 12,
+          room_seq: 13,
           event_type: "message_created",
           message_id: "msg_doc_2",
           author_actor_id: "act_am",

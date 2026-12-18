@@ -182,6 +182,7 @@ async function deliverDocument(
     ctx.logger.log("warn", "channels.outbound_document_download_failed", {
       binding_id: runner.bindingId,
       document_id: documentId,
+      room_seq: roomSeq,
     });
     return { delivered: false };
   }
@@ -207,6 +208,7 @@ async function deliverDocument(
     ctx.logger.log("warn", "channels.outbound_document_send_failed", {
       binding_id: runner.bindingId,
       document_id: documentId,
+      room_seq: roomSeq,
       error_code: outcome.errorCode,
     });
     const isFatal =
@@ -459,17 +461,25 @@ export async function deliverChannelEvent(
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);
-      } else if (
-        fallback.runtimeStatus === "cooldown" ||
-        fallback.runtimeStatus === "conflict"
-      ) {
-        await reportSendFailure(
-          ctx,
-          runner.bindingId,
-          fallback,
-          adapterStatePatch,
-        );
-        return false;
+      } else {
+        ctx.logger.log("warn", "channels.outbound_document_fallback_failed", {
+          binding_id: runner.bindingId,
+          document_id: doc.document_id,
+          room_seq: event.room_seq,
+          error_code: fallback.errorCode,
+        });
+        if (
+          fallback.runtimeStatus === "cooldown" ||
+          fallback.runtimeStatus === "conflict"
+        ) {
+          await reportSendFailure(
+            ctx,
+            runner.bindingId,
+            fallback,
+            adapterStatePatch,
+          );
+          return false;
+        }
       }
     }
   }
