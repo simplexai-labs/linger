@@ -69,7 +69,7 @@ func (q *Queries) RecordAgentLocalRunOperation(ctx context.Context, arg RecordAg
 const recordAgentLocalRunTurn = `-- name: RecordAgentLocalRunTurn :exec
 UPDATE agent_local_runs
 SET turn_ids=array_append(turn_ids,$1::text),
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=$2::text
   AND NOT $1::text=ANY(turn_ids)
   AND cardinality(turn_ids)<64
@@ -82,6 +82,7 @@ type RecordAgentLocalRunTurnParams struct {
 
 // A Run keeps each Runtime turn its Operations started once; a Run runs a
 // handful of Operations, so the cap only bounds a misbehaving Runtime.
+// Late turn and usage reports must preserve the queued Run's retry anchor.
 func (q *Queries) RecordAgentLocalRunTurn(ctx context.Context, arg RecordAgentLocalRunTurnParams) error {
 	_, err := q.db.Exec(ctx, recordAgentLocalRunTurn, arg.TurnID, arg.RunID)
 	return err
@@ -90,7 +91,7 @@ func (q *Queries) RecordAgentLocalRunTurn(ctx context.Context, arg RecordAgentLo
 const recordAgentLocalRunUsage = `-- name: RecordAgentLocalRunUsage :execrows
 UPDATE agent_local_runs
 SET usage=coalesce(usage,'{}'::jsonb)||jsonb_build_object($1::text,$2::jsonb),
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=$3::text
   AND coalesce(usage->$1::text,'[]'::jsonb)='[]'::jsonb
 `

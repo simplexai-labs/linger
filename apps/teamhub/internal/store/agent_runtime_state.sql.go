@@ -75,23 +75,36 @@ func (q *Queries) AdvanceAgentRuntimeSessionProfileRevision(ctx context.Context,
 	return result.RowsAffected(), nil
 }
 
-const agentContextHasInputBefore = `-- name: AgentContextHasInputBefore :one
+const agentLocalRunClaimContext = `-- name: AgentLocalRunClaimContext :one
 SELECT EXISTS(
     SELECT 1 FROM agent_runtime_inputs
     WHERE context_key=$1::text AND input_sequence<$2::bigint
-)::boolean
+)::boolean AS continues_context,
+    ($3::boolean AND agent_local_run_serves_chat($4::text))::boolean AS serves_chat
 `
 
-type AgentContextHasInputBeforeParams struct {
+type AgentLocalRunClaimContextParams struct {
 	ContextKey    string `json:"context_key"`
 	InputSequence int64  `json:"input_sequence"`
+	Reclaimed     bool   `json:"reclaimed"`
+	RunID         string `json:"run_id"`
 }
 
-func (q *Queries) AgentContextHasInputBefore(ctx context.Context, arg AgentContextHasInputBeforeParams) (bool, error) {
-	row := q.db.QueryRow(ctx, agentContextHasInputBefore, arg.ContextKey, arg.InputSequence)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+type AgentLocalRunClaimContextRow struct {
+	ContinuesContext bool `json:"continues_context"`
+	ServesChat       bool `json:"serves_chat"`
+}
+
+func (q *Queries) AgentLocalRunClaimContext(ctx context.Context, arg AgentLocalRunClaimContextParams) (AgentLocalRunClaimContextRow, error) {
+	row := q.db.QueryRow(ctx, agentLocalRunClaimContext,
+		arg.ContextKey,
+		arg.InputSequence,
+		arg.Reclaimed,
+		arg.RunID,
+	)
+	var i AgentLocalRunClaimContextRow
+	err := row.Scan(&i.ContinuesContext, &i.ServesChat)
+	return i, err
 }
 
 const agentRuntimeContextHasPendingWork = `-- name: AgentRuntimeContextHasPendingWork :one
@@ -101,11 +114,18 @@ SELECT EXISTS(
     UNION ALL
     SELECT 1 FROM agent_local_runs
     WHERE context_key=$1::text AND status IN ('queued','running')
+      AND (status='running' OR NOT $2::boolean
+           OR agent_local_run_claim_not_before(run_id,visibility_kind,attempt_count,updated_at)<=now())
 )::boolean
 `
 
-func (q *Queries) AgentRuntimeContextHasPendingWork(ctx context.Context, contextKey string) (bool, error) {
-	row := q.db.QueryRow(ctx, agentRuntimeContextHasPendingWork, contextKey)
+type AgentRuntimeContextHasPendingWorkParams struct {
+	ContextKey  string `json:"context_key"`
+	RetryPacing bool   `json:"retry_pacing"`
+}
+
+func (q *Queries) AgentRuntimeContextHasPendingWork(ctx context.Context, arg AgentRuntimeContextHasPendingWorkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, agentRuntimeContextHasPendingWork, arg.ContextKey, arg.RetryPacing)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -303,6 +323,8 @@ WHERE run_id=$4::text
   AND context_key=$5::text
   AND status='queued'
   AND agent_document_run_claimable(agent_local_runs.run_id,agent_local_runs.context_key)
+  AND (NOT $6::boolean
+       OR agent_local_run_claim_not_before(run_id,visibility_kind,attempt_count,updated_at)<=clock_timestamp())
 RETURNING run_id, context_key, status, terminal, created_at, updated_at, started_at, finished_at, attempt_count, cancellation_requested, epoch, claim_id, claim_configuration_revision, usage, status_room_id, claim_profile_revision, turn_ids, visibility_kind, queue_ahead, visibility_title
 `
 
@@ -312,6 +334,7 @@ type ClaimAgentLocalRunParams struct {
 	ClaimConfigurationRevision int64  `json:"claim_configuration_revision"`
 	RunID                      string `json:"run_id"`
 	ContextKey                 string `json:"context_key"`
+	RetryPacing                bool   `json:"retry_pacing"`
 }
 
 func (q *Queries) ClaimAgentLocalRun(ctx context.Context, arg ClaimAgentLocalRunParams) (AgentLocalRun, error) {
@@ -321,6 +344,7 @@ func (q *Queries) ClaimAgentLocalRun(ctx context.Context, arg ClaimAgentLocalRun
 		arg.ClaimConfigurationRevision,
 		arg.RunID,
 		arg.ContextKey,
+		arg.RetryPacing,
 	)
 	var i AgentLocalRun
 	err := row.Scan(
@@ -2204,6 +2228,7 @@ const listAgentContextsWithQueuedWork = `-- name: ListAgentContextsWithQueuedWor
 SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
     SELECT run.context_key FROM agent_local_runs run WHERE run.status='queued'
+      AND agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=now()
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering'
@@ -2214,8 +2239,8 @@ ORDER BY 1
 LIMIT 1000
 `
 
-// Contexts a newly started process takes up at once: queued Runs and Message
-// steers, however recent.
+// Pick up ready Runs and Message steers without the fallback scan's grace
+// period. The scan will rediscover delayed Runs once their backoff expires.
 func (q *Queries) ListAgentContextsWithQueuedWork(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, listAgentContextsWithQueuedWork)
 	if err != nil {
@@ -3999,14 +4024,21 @@ SELECT run.run_id, run.context_key, run.status, run.terminal, run.created_at, ru
 FROM agent_local_runs run
 WHERE run.context_key=$1::text AND run.status='queued'
   AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND (NOT $2::boolean
+       OR agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=clock_timestamp())
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1
 FOR UPDATE
 `
 
+type LockNextQueuedAgentLocalRunParams struct {
+	ContextKey  string `json:"context_key"`
+	RetryPacing bool   `json:"retry_pacing"`
+}
+
 // A queued Run that serves a Meta chat goes first; the rest keep arrival order.
-func (q *Queries) LockNextQueuedAgentLocalRun(ctx context.Context, contextKey string) (AgentLocalRun, error) {
-	row := q.db.QueryRow(ctx, lockNextQueuedAgentLocalRun, contextKey)
+func (q *Queries) LockNextQueuedAgentLocalRun(ctx context.Context, arg LockNextQueuedAgentLocalRunParams) (AgentLocalRun, error) {
+	row := q.db.QueryRow(ctx, lockNextQueuedAgentLocalRun, arg.ContextKey, arg.RetryPacing)
 	var i AgentLocalRun
 	err := row.Scan(
 		&i.RunID,
@@ -4124,6 +4156,27 @@ func (q *Queries) MarkAgentRuntimeLocalComputersOffline(ctx context.Context) ([]
 	return items, nil
 }
 
+const nextAgentLocalRunRetryDelay = `-- name: NextAgentLocalRunRetryDelay :one
+SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (
+    agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)-now()
+)) * 1000))::bigint AS delay_ms
+FROM agent_local_runs run
+WHERE run.context_key=$1::text AND run.status='queued'
+  AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)>now()
+ORDER BY agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at),
+         run.created_at,run.run_id
+LIMIT 1
+`
+
+// Remaining delay for the next queued Run that is waiting on retry pacing.
+func (q *Queries) NextAgentLocalRunRetryDelay(ctx context.Context, contextKey string) (int64, error) {
+	row := q.db.QueryRow(ctx, nextAgentLocalRunRetryDelay, contextKey)
+	var delay_ms int64
+	err := row.Scan(&delay_ms)
+	return delay_ms, err
+}
+
 const nextAgentLocalRunSteerOrdinal = `-- name: NextAgentLocalRunSteerOrdinal :one
 SELECT COALESCE(max(ordinal)+1,0)::bigint
 FROM agent_local_run_inputs
@@ -4142,13 +4195,20 @@ SELECT run.run_id
 FROM agent_local_runs run
 WHERE run.context_key=$1::text AND run.status='queued'
   AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND (NOT $2::boolean
+       OR agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=now())
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1
 `
 
+type NextClaimableAgentLocalRunIDParams struct {
+	ContextKey  string `json:"context_key"`
+	RetryPacing bool   `json:"retry_pacing"`
+}
+
 // Read-only counterpart to LockNextQueuedAgentLocalRun for work-state previews.
-func (q *Queries) NextClaimableAgentLocalRunID(ctx context.Context, contextKey string) (string, error) {
-	row := q.db.QueryRow(ctx, nextClaimableAgentLocalRunID, contextKey)
+func (q *Queries) NextClaimableAgentLocalRunID(ctx context.Context, arg NextClaimableAgentLocalRunIDParams) (string, error) {
+	row := q.db.QueryRow(ctx, nextClaimableAgentLocalRunID, arg.ContextKey, arg.RetryPacing)
 	var run_id string
 	err := row.Scan(&run_id)
 	return run_id, err
@@ -4722,7 +4782,7 @@ SET status_room_id=coalesce(status_room_id,$1::text),
         THEN $3::text
         ELSE visibility_title
     END,
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' AND attempt_count>0 THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=$4::text
   AND status IN ('queued','running')
   AND (

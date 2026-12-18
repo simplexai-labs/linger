@@ -405,7 +405,7 @@ export const createTeamHubRuntimeStateClient = (
       ).context_keys,
     claimRun: (body, signal) =>
       request<RuntimeStateSchemas["ClaimAgentLocalRunResult"]>(
-        raw.claimRun(body, signal),
+        raw.claimRun(body, signal, true),
         signal,
       ),
     requeueRun: (body, signal) =>
@@ -452,7 +452,7 @@ export const createTeamHubRuntimeStateClient = (
       ),
     getWorkState: (contextKey, signal) =>
       request<RuntimeStateSchemas["AgentRuntimeWorkState"]>(
-        raw.getWorkState(contextKey, signal),
+        raw.getWorkState(contextKey, signal, true),
         signal,
       ),
     openStatus: (body, signal) =>

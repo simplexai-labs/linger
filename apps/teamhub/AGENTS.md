@@ -239,6 +239,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   conversation/targeted agent_runtime inputs atomically with Local Run and cursor.
   Document reads are live-latest and mutations retain CAS. CLI business
   operations use current Agent/resource authority, not Context/Run prerequisites.
+  A requeued `background_routine` or `background_proactive` Local Run keeps
+  its existing `updated_at` and `attempt_count`; its next claim waits 30, 60,
+  120, then 240 seconds (capped at five minutes) without a new retry-schedule
+  column when the calling Agent opts into `retry_pacing`. Work-state reads then
+  return the remaining durable delay. Late usage does not move the requeue
+  timestamp. A Run serving chat, including an applied chat steer, remains
+  eligible immediately. Epoch startup and the fallback scan omit paced Runs
+  until the delay has elapsed. A delayed Run alone does not count as pending
+  for compaction. An Agent that omits the opt-in retains the
+  previous immediate claim behavior, so a mixed-version rolling deployment
+  cannot strand queued work that an older Agent does not know how to wait for.
 
 - `teamhub task create --skill <name>` selects effective Skills by name.
   Delegation resolves the list under the Skill policy lock and freezes each

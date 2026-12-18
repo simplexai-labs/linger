@@ -78,7 +78,9 @@ func (s *Service) ClaimLocalRun(ctx context.Context, input ClaimLocalRunInput) (
 			return ClaimLocalRunResult{}, nil
 		}
 		for {
-			queued, err := queries.LockNextQueuedAgentLocalRun(ctx, input.ContextKey)
+			queued, err := queries.LockNextQueuedAgentLocalRun(ctx, store.LockNextQueuedAgentLocalRunParams{
+				ContextKey: input.ContextKey, RetryPacing: input.RetryPacing,
+			})
 			if isNoRows(err) {
 				return ClaimLocalRunResult{}, nil
 			}
@@ -109,6 +111,7 @@ func (s *Service) ClaimLocalRun(ctx context.Context, input ClaimLocalRunInput) (
 				Epoch: input.Epoch, ClaimID: input.ClaimID,
 				ClaimConfigurationRevision: registration.ConfigurationRevision,
 				RunID:                      queued.RunID, ContextKey: input.ContextKey,
+				RetryPacing: input.RetryPacing,
 			})
 			if err != nil {
 				return ClaimLocalRunResult{}, err
@@ -225,12 +228,20 @@ func claimedRunResult(ctx context.Context, queries *store.Queries, owner context
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
-	continues, err := continuesContext(ctx, queries, owner.ContextKey, initial)
+	// Initial inputs are nonempty. A reclaim can serve a chat whose steer
+	// is already in the native session, so it is absent from claimedInputs.
+	first := initial[0].Sequence
+	for _, input := range initial[1:] {
+		first = min(first, input.Sequence)
+	}
+	claimContext, err := queries.AgentLocalRunClaimContext(ctx, store.AgentLocalRunClaimContextParams{
+		ContextKey: owner.ContextKey, InputSequence: first, Reclaimed: run.AttemptCount > 1, RunID: run.RunID,
+	})
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
 	var recentMessages *RecentMessages
-	if continues || run.AttemptCount > 1 {
+	if claimContext.ContinuesContext || run.AttemptCount > 1 {
 		if !freshSessionChecked {
 			freshSession, err = runtimeSessionStartsFresh(ctx, queries, owner.ContextKey)
 			if err != nil {
@@ -246,25 +257,9 @@ func claimedRunResult(ctx context.Context, queries *store.Queries, owner context
 	}
 	return ClaimLocalRunResult{Run: &ClaimedLocalRun{
 		RunID: run.RunID, AttemptCount: int(run.AttemptCount), Inputs: claimedInputs,
-		CancellationRequested: run.CancellationRequested, ContinuesContext: continues,
-		RecentMessages: recentMessages,
+		CancellationRequested: run.CancellationRequested, ContinuesContext: claimContext.ContinuesContext,
+		ServesChat: claimContext.ServesChat, RecentMessages: recentMessages,
 	}}, nil
-}
-
-// continuesContext reports whether the Context received input before this
-// Run's first input, so a fresh Runtime Session is told it continues earlier
-// work.
-func continuesContext(ctx context.Context, queries *store.Queries, contextKey string, inputs []StoredRuntimeInput) (bool, error) {
-	if len(inputs) == 0 {
-		return false, nil
-	}
-	first := inputs[0].Sequence
-	for _, input := range inputs[1:] {
-		first = min(first, input.Sequence)
-	}
-	return queries.AgentContextHasInputBefore(ctx, store.AgentContextHasInputBeforeParams{
-		ContextKey: contextKey, InputSequence: first,
-	})
 }
 
 // RequeueLocalRun returns a running Run to the queue for its next claim. Its
@@ -524,7 +519,9 @@ func (s *Service) ContextHasPendingWork(ctx context.Context, contextKey string) 
 	if s == nil || s.pool == nil || contextKey == "" {
 		return false, ErrInvalid
 	}
-	return store.New(s.pool).AgentRuntimeContextHasPendingWork(ctx, contextKey)
+	return store.New(s.pool).AgentRuntimeContextHasPendingWork(ctx, store.AgentRuntimeContextHasPendingWorkParams{
+		ContextKey: contextKey,
+	})
 }
 
 func (s *Service) GetRuntimeSession(ctx context.Context, contextKey string) (*RuntimeSession, error) {

@@ -237,6 +237,18 @@ describe("Room preparation Runtime eligibility", () => {
       expect(ensureContextCalls).toBe(0);
       expect(activationReasons).toContain("queued_input");
       expect(activationReasons).not.toContain("ensure_binding");
+
+      // An epoch reports waiting contexts even while a background Run is paced.
+      inMemory.putWorkState(toWireRef(alterEgoRef), {
+        has_pending_work: true,
+        has_queued_runs: true,
+        next_claim_delay_ms: 30_000,
+      });
+      notifyQueuedInputSpy.mockClear();
+      await application.startRuntimeState();
+      await vi.waitFor(() =>
+        expect(notifyQueuedInputSpy).toHaveBeenCalledWith("steered"),
+      );
     } finally {
       requestActiveSpy.mockRestore();
       notifyQueuedInputSpy.mockRestore();

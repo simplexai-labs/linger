@@ -4617,6 +4617,247 @@ describe("RunLoop restart", () => {
     harness.state.close();
   });
 
+  it("fails a background wake instead of requeueing it after the restart retry budget is exhausted", async () => {
+    const harness = createHarness();
+    const claim = harness.state.claimLocalRun.bind(harness.state);
+    vi.spyOn(harness.state, "claimLocalRun").mockImplementation(() => {
+      const run = claim();
+      return run ? { ...run, attemptCount: 5 } : null;
+    });
+    const requeue = vi.spyOn(harness.state, "requeueLocalRun");
+    const run = new FakeRun();
+    harness.provider.runs.push(run);
+    const runId = enqueue(harness.state, routineMessage("restarting-wake"));
+    harness.execution.start();
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+
+    harness.execution.requestDrain({ cancelActive: true, resumable: true });
+    await harness.execution.drain({ cancelActive: true });
+
+    expect(requeue).not.toHaveBeenCalled();
+    expect(harness.state.getLocalRun(runId)).toMatchObject({
+      status: "failed",
+      terminal: {
+        type: "failed",
+        error: "process_interrupted",
+        failure: { code: "interrupted" },
+      },
+    });
+    expect(run.cancelCalls).toBe(1);
+    harness.state.close();
+  });
+
+  it("keeps requeueing a human chat after a restart beyond the background retry budget", async () => {
+    const harness = createHarness();
+    const claim = harness.state.claimLocalRun.bind(harness.state);
+    vi.spyOn(harness.state, "claimLocalRun").mockImplementation(() => {
+      const run = claim();
+      return run ? { ...run, attemptCount: 5 } : null;
+    });
+    const run = new FakeRun();
+    harness.provider.runs.push(run);
+    const runId = enqueue(harness.state, message("restarting-chat"));
+    harness.execution.start();
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+
+    harness.execution.requestDrain({ cancelActive: true, resumable: true });
+    await harness.execution.drain({ cancelActive: true });
+
+    expect(harness.state.getLocalRun(runId)?.status).toBe("queued");
+    harness.state.close();
+  });
+
+  it.each(["live", "reclaimed"] as const)(
+    "preserves a %s human steer at the background restart limit",
+    async (source) => {
+      const harness = createHarness();
+      const runId = enqueue(harness.state, routineMessage("routine"));
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        expect(harness.state.claimLocalRun()?.attemptCount).toBe(attempt);
+        harness.state.requeueLocalRun(runId);
+      }
+      if (source === "reclaimed") {
+        const claim = harness.state.claimLocalRun.bind(harness.state);
+        vi.spyOn(harness.state, "claimLocalRun").mockImplementation(() => {
+          const run = claim();
+          return run ? { ...run, servesChat: true } : null;
+        });
+      }
+      const run = new FakeRun();
+      harness.provider.runs.push(run);
+      harness.execution.start();
+      await vi.waitFor(() => expect(run.waitCalls).toBe(1));
+      if (source === "live") {
+        const steer = selectSteer(harness.state, chatMessage("urgent"));
+        await harness.execution.steer(
+          steer.groupId,
+          steer.messages,
+          new AbortController().signal,
+          "room:room-1",
+        );
+        expect(harness.state.getSteerOutcome("urgent")).toBe("applied");
+      }
+      harness.execution.requestDrain({ cancelActive: true, resumable: true });
+      await harness.execution.drain({ cancelActive: true });
+      expect(harness.state.getLocalRun(runId)?.status).toBe("queued");
+      expect(harness.provider.starts[0]!.spec.priority!.value).toBe(
+        runPriorities.chat,
+      );
+      harness.state.close();
+    },
+  );
+
+  it("fails a repeatedly preempted routine wake after five real requeue cycles", async () => {
+    const harness = createHarness();
+    harness.provider.placeGate = deferred<void>();
+    const requeue = vi.spyOn(harness.state, "requeueLocalRun");
+    const runId = enqueue(harness.state, routineMessage("restarting-wake"));
+    harness.execution.start();
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      harness.provider.placeGate = undefined;
+      const chatRun = new FakeRun();
+      harness.provider.runs.push(chatRun);
+      const steer = selectSteer(
+        harness.state,
+        chatMessage(`preempting-chat-${attempt}`, "thread:thread-1"),
+      );
+      await harness.execution.steer(
+        steer.groupId,
+        steer.messages,
+        new AbortController().signal,
+        "thread:thread-1",
+      );
+      await vi.waitFor(() =>
+        expect(harness.provider.starts).toHaveLength(attempt * 2),
+      );
+      await vi.waitFor(() => expect(chatRun.waitCalls).toBe(1));
+      if (attempt < 5) {
+        harness.provider.placeGate = deferred<void>();
+      }
+      chatRun.complete("chat answered");
+      if (attempt < 5) {
+        await vi.waitFor(() =>
+          expect(harness.provider.starts).toHaveLength(attempt * 2 + 1),
+        );
+      }
+    }
+
+    await vi.waitFor(() =>
+      expect(harness.state.getLocalRun(runId)?.status).toBe("failed"),
+    );
+    expect(requeue).toHaveBeenCalledTimes(4);
+    expect(harness.state.getLocalRun(runId)).toMatchObject({
+      status: "failed",
+      terminal: {
+        type: "failed",
+        error: "process_interrupted",
+        failure: { code: "interrupted" },
+      },
+    });
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
+
+  it("waits for a durable claim delay without reserving capacity or preparing the model", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const prepareNextRun = vi.fn(async () => true);
+    const harness = createHarness(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { prepareNextRun },
+    );
+    let nextDelay: number | undefined = 30_000;
+    const acquireRunCapacity = vi.fn(async () => () => undefined);
+    harness.provider.acquireRunCapacity = acquireRunCapacity;
+    const state = harness.state as unknown as ContextRuntimeStatePort;
+    const claim = vi
+      .spyOn(state, "claimLocalRun")
+      .mockImplementation(async () => {
+        nextDelay = 30_000;
+        return null;
+      });
+    Object.assign(state, {
+      nextClaimDelayMs: () => nextDelay,
+    });
+    enqueue(harness.state, message("deferred-wake"));
+    try {
+      harness.execution.start();
+      await settleAsyncWork();
+      expect(claim).not.toHaveBeenCalled();
+      expect(acquireRunCapacity).not.toHaveBeenCalled();
+      expect(prepareNextRun).not.toHaveBeenCalled();
+      expect(harness.log).toHaveBeenCalledWith(
+        "info",
+        "local_run.claim_retry_scheduled",
+        { delayMs: 30_000 },
+      );
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(claim).not.toHaveBeenCalled();
+      expect(acquireRunCapacity).not.toHaveBeenCalled();
+      expect(prepareNextRun).not.toHaveBeenCalled();
+      nextDelay = undefined;
+      await vi.advanceTimersByTimeAsync(1);
+      await settleAsyncWork();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(acquireRunCapacity).toHaveBeenCalledTimes(1);
+      expect(prepareNextRun).toHaveBeenCalledTimes(1);
+
+      nextDelay = undefined;
+      harness.execution.notifyWorkAvailable({ workStateAlreadyFresh: true });
+      await settleAsyncWork();
+      expect(claim).toHaveBeenCalledTimes(2);
+      expect(acquireRunCapacity).toHaveBeenCalledTimes(2);
+      expect(prepareNextRun).toHaveBeenCalledTimes(2);
+    } finally {
+      await harness.execution.drain({ cancelActive: true });
+      harness.state.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks work state instead of arming a stale timer when work arrives during a claim", async () => {
+    const harness = createHarness();
+    const firstClaim = deferred<null>();
+    let claimCalls = 0;
+    let nextDelay: number | undefined;
+    const state = harness.state as unknown as ContextRuntimeStatePort;
+    vi.spyOn(state, "claimLocalRun").mockImplementation(async () => {
+      claimCalls += 1;
+      if (claimCalls === 1) return await firstClaim.promise;
+      nextDelay = 30_000;
+      return null;
+    });
+    const refreshWorkState = vi.fn(async () => {
+      nextDelay = undefined;
+    });
+    Object.assign(state, {
+      nextClaimDelayMs: () => nextDelay,
+      refreshWorkState,
+    });
+    enqueue(harness.state, message("in-flight-wake"));
+    try {
+      harness.execution.start({ workStateAlreadyFresh: true });
+      await vi.waitFor(() => expect(claimCalls).toBe(1));
+
+      harness.execution.notifyWorkAvailable();
+      nextDelay = 30_000;
+      firstClaim.resolve(null);
+
+      await vi.waitFor(() => expect(claimCalls).toBe(2));
+      expect(refreshWorkState).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.execution.drain({ cancelActive: true });
+      harness.state.close();
+    }
+  });
+
   it("leaves the Run running for the next epoch when the requeue fails", async () => {
     const harness = createHarness();
     const run = new FakeRun();
@@ -4729,6 +4970,35 @@ describe("RunLoop session compaction", () => {
     await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
     run.complete("done");
     await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
+
+  it("allows idle compaction during backoff and immediately takes up a fresh chat", async () => {
+    const harness = compactingHarness();
+    harness.state.setRuntimeSession({ threadId: "thread-1" });
+    enqueue(harness.state, routineMessage("paced-wake"));
+    const pending = vi
+      .spyOn(harness.state, "hasPendingWork")
+      .mockReturnValue(false);
+    let delayMs: number | undefined = 30_000;
+    Object.assign(harness.state, { nextClaimDelayMs: () => delayMs });
+    harness.execution.start({ workStateAlreadyFresh: true });
+    await settleAsyncWork();
+    const compacting = harness.execution.compactSession({
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(harness.calls).toHaveLength(1));
+    expect(harness.provider.starts).toHaveLength(0);
+    const chat = new FakeRun();
+    harness.provider.runs.push(chat);
+    const chatId = enqueue(harness.state, chatMessage("urgent"));
+    pending.mockRestore();
+    delayMs = undefined;
+    harness.execution.notifyWorkAvailable({ workStateAlreadyFresh: true });
+    await expect(compacting).resolves.toEqual({ status: "input_arrived" });
+    await vi.waitFor(() => expect(chat.waitCalls).toBe(1));
+    expect(harness.execution.activeRunId()).toBe(chatId);
+    await harness.execution.drain({ cancelActive: true });
     harness.state.close();
   });
 
@@ -5668,6 +5938,10 @@ const createHarness = (
     readonly onRunEvent?: ExecutorFeaturePorts["onRunEvent"];
     readonly replyRhythmSettings?: ReplyRhythmSettings;
     readonly taskSkills?: readonly TaskSkill[];
+    readonly prepareNextRun?: (
+      signal: AbortSignal,
+      options?: { readonly onLoadingLocalModel?: () => void },
+    ) => Promise<boolean>;
   },
 ) => {
   const state =
@@ -5700,6 +5974,9 @@ const createHarness = (
   const execution = new RunLoop({
     executionContextRef,
     ...(features?.taskSkills ? { taskSkills: features.taskSkills } : {}),
+    ...(features?.prepareNextRun
+      ? { prepareNextRun: features.prepareNextRun }
+      : {}),
     logger,
     provider,
     runtimeName: "pi",
@@ -5818,6 +6095,26 @@ const message = (
   ...(sourceInboxId ? { sourceInboxIds: [sourceInboxId] } : {}),
   ...(causationMessageId ? { causationMessageId } : {}),
 });
+
+const routineMessage = (messageId: string, inboxId = "room:room-1"): Message =>
+  ({
+    ...message(messageId, inboxId),
+    acceptedNotification: {
+      inboxId,
+      after: "0",
+      through: "1",
+      messages: [
+        {
+          id: `${messageId}-message`,
+          body: messageId,
+          author: "Routine",
+          authorType: "agent",
+          messageKind: "agent_runtime",
+          firedRoutine: true,
+        },
+      ],
+    },
+  }) as Message;
 
 interface Deferred<T> {
   readonly promise: Promise<T>;

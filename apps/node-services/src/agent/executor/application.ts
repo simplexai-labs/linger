@@ -849,9 +849,10 @@ export const createAgentManagerApplication = (
         "contexts.reconciled",
         { ...startup.reconciliation },
       );
-      // Queued work of the previous epoch is taken up like a fresh hint.
+      // A waiting Context may still be in backoff. Like a fallback scan,
+      // refresh its work state instead of trusting a fresh enqueue.
       for (const contextKey of startup.waitingContextKeys)
-        runWakes?.wake(contextKey, "queued");
+        runWakes?.wake(contextKey, "steered");
     },
     ...(runWakes ? { runWakes } : {}),
   };

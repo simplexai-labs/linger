@@ -2732,6 +2732,41 @@ describe("ContextExecutor preflight before activation", () => {
     await harness.executor.stop();
   });
 
+  it("keeps a paced claim timer and the model asleep on restart", async () => {
+    const harness = await createPreflightHarness(new RecordingProvider());
+    await harness.create(harness.createOptions);
+    await harness.executor.submitTrustedTurn([
+      message("paced-activation", "hello"),
+    ]);
+    const state = harness.state();
+    const claim = vi.spyOn(state, "claimLocalRun");
+    const refreshWorkState = vi.fn(async () => undefined);
+    let delayMs: number | undefined = 30_000;
+    Object.assign(state, {
+      nextClaimDelayMs: () => delayMs,
+      refreshWorkState,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await harness.executor.requestActive("queued_input");
+      expect(harness.preflightRequests[0]?.wakeLocalModel).toBeUndefined();
+      expect(harness.activations[0]?.wakeLocalModel).toBeUndefined();
+      expect(refreshWorkState).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      harness.executor.notifyQueuedInput("steered");
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(refreshWorkState).toHaveBeenCalledTimes(2);
+      expect(claim).not.toHaveBeenCalled();
+      delayMs = undefined;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await harness.executor.stop();
+    }
+  });
+
   it("fails queued Runs with local_model_unavailable when preflight cannot load a local model", async () => {
     const provider = new RecordingProvider();
     const harness = await createPreflightHarness(provider, {

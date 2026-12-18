@@ -3815,8 +3815,11 @@ type AgentRuntimeWorkState struct {
 	HasQueuedRuns  bool `json:"has_queued_runs"`
 
 	// MessageSteers Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it.
-	MessageSteers *[]StoredAgentRuntimeInput    `json:"message_steers,omitempty"`
-	NextQueuedRun *AgentRuntimeQueuedRunPreview `json:"next_queued_run,omitempty"`
+	MessageSteers *[]StoredAgentRuntimeInput `json:"message_steers,omitempty"`
+
+	// NextClaimDelayMs Milliseconds until queued retry pacing makes work claimable when no Run is currently claimable. The delay is derived from the durable queue row, so an Agent Service restart resumes the same wait.
+	NextClaimDelayMs *int64                        `json:"next_claim_delay_ms,omitempty"`
+	NextQueuedRun    *AgentRuntimeQueuedRunPreview `json:"next_queued_run,omitempty"`
 }
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
@@ -4085,6 +4088,9 @@ type ClaimedAgentLocalRun struct {
 	// RecentMessages Bounded slice of recent product messages preceding a Run's first input, returned only when the Context currently has no persisted Runtime Session and continues earlier work.
 	RecentMessages *AgentLocalRunRecentMessages `json:"recent_messages,omitempty"`
 	RunId          string                       `json:"run_id"`
+
+	// ServesChat True when a reclaimed Run serves a human chat, including a steer already in the native session.
+	ServesChat *bool `json:"serves_chat,omitempty"`
 }
 
 // ClearAgentRuntimeSessionRequest defines model for ClearAgentRuntimeSessionRequest.
@@ -6677,6 +6683,12 @@ type GetAgentLocalRunParams struct {
 	LocalRunId LocalRunId `form:"local_run_id" json:"local_run_id"`
 }
 
+// ClaimAgentLocalRunParams defines parameters for ClaimAgentLocalRun.
+type ClaimAgentLocalRunParams struct {
+	// RetryPacing Apply durable backoff to requeued background wakes during this claim. Agents opt in explicitly so older Agents retain the previous claim behavior during a rolling deployment.
+	RetryPacing *bool `form:"retry_pacing,omitempty" json:"retry_pacing,omitempty"`
+}
+
 // GetAgentLocalRunReplyStatusParams defines parameters for GetAgentLocalRunReplyStatus.
 type GetAgentLocalRunReplyStatusParams struct {
 	ContextKey ContextKey `form:"context_key" json:"context_key"`
@@ -6691,6 +6703,9 @@ type GetAgentRuntimeSessionParams struct {
 // GetAgentRuntimeWorkStateParams defines parameters for GetAgentRuntimeWorkState.
 type GetAgentRuntimeWorkStateParams struct {
 	ContextKey ContextKey `form:"context_key" json:"context_key"`
+
+	// RetryPacing Report a pacing-delayed background wake as queued with the remaining claim delay instead of as immediately claimable. Agents opt in explicitly so older Agents retain the previous work-state contract during a rolling deployment.
+	RetryPacing *bool `form:"retry_pacing,omitempty" json:"retry_pacing,omitempty"`
 }
 
 // ResolveAgentParticipantTaskByWorkRoomParams defines parameters for ResolveAgentParticipantTaskByWorkRoom.

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 )
@@ -131,6 +132,149 @@ func TestMetaChatIsClaimedBeforeOlderQueuedWork(t *testing.T) {
 	}
 }
 
+func TestBackgroundWakeRetryDelayPersistsAndChatJumpsAhead(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	useAllActionableRuntimeAgent(t, env)
+
+	routine := queueRuntimeRoutineWakeMessage(t, env, "retry-routine", "1")
+	var visibility string
+	if err := env.pool.QueryRow(t.Context(),
+		`SELECT visibility_kind FROM agent_local_runs WHERE run_id=$1`, routine.RunID,
+	).Scan(&visibility); err != nil || visibility != "background_routine" {
+		t.Fatalf("routine visibility=%q err=%v", visibility, err)
+	}
+	first, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "retry-claim-first", ContextKey: env.contextKey, Epoch: env.epoch, RetryPacing: true,
+	})
+	if err != nil || first.Run == nil || first.Run.AttemptCount != 1 {
+		t.Fatalf("first claim=%+v err=%v", first, err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "retry-claim-too-early", ContextKey: env.contextKey, Epoch: env.epoch, RetryPacing: true,
+	})
+	if err != nil || blocked.Run != nil {
+		t.Fatalf("immediate claim=%+v err=%v, want retry pacing", blocked, err)
+	}
+	legacyPreview, err := env.service.NextClaimableRun(t.Context(), env.contextKey)
+	if err != nil || legacyPreview == nil || legacyPreview.RunID != routine.RunID {
+		t.Fatalf("legacy preview=%+v err=%v, want immediate visibility without retry pacing", legacyPreview, err)
+	}
+	pacedState, err := env.service.PacedRunState(t.Context(), env.contextKey)
+	if err != nil || pacedState.Pending || pacedState.Preview != nil || !pacedState.Waiting ||
+		pacedState.Delay <= 29*time.Second || pacedState.Delay > 30*time.Second {
+		t.Fatalf("paced work state=%+v err=%v, want only the first retry delay", pacedState, err)
+	}
+	if _, err := env.pool.Exec(t.Context(),
+		`UPDATE agent_local_runs SET created_at=clock_timestamp()-interval '31 seconds' WHERE run_id=$1`,
+		routine.RunID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	waitingContexts, err := env.service.ListWaitingContexts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, contextKey := range waitingContexts {
+		if contextKey == env.contextKey {
+			t.Fatalf("fallback scan woke a paced Run before its claim delay: %v", waitingContexts)
+		}
+	}
+
+	env.epoch = "paced-wake-restart"
+	started, err := env.service.StartEpoch(t.Context(), env.epoch)
+	if err != nil || len(started.WaitingContextKeys) != 0 {
+		t.Fatalf("restart woke a paced Run: %+v err=%v", started, err)
+	}
+
+	if _, err := env.pool.Exec(t.Context(),
+		`UPDATE agent_local_runs SET updated_at=clock_timestamp()-interval '31 seconds' WHERE run_id=$1`,
+		routine.RunID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	pacedState, err = env.service.PacedRunState(t.Context(), env.contextKey)
+	if err != nil || !pacedState.Pending || pacedState.Preview == nil || pacedState.Preview.RunID != routine.RunID || pacedState.Waiting {
+		t.Fatalf("paced work state=%+v err=%v, want claimable routine %s", pacedState, err, routine.RunID)
+	}
+	second, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "retry-claim-second", ContextKey: env.contextKey, Epoch: env.epoch, RetryPacing: true,
+	})
+	if err != nil || second.Run == nil || second.Run.RunID != routine.RunID || second.Run.AttemptCount != 2 {
+		t.Fatalf("second claim=%+v err=%v", second, err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pacedState, err = env.service.PacedRunState(t.Context(), env.contextKey)
+	if err != nil || pacedState.Preview != nil || !pacedState.Waiting ||
+		pacedState.Delay <= 59*time.Second || pacedState.Delay > 60*time.Second {
+		t.Fatalf("paced work state=%+v err=%v, want only the second retry delay", pacedState, err)
+	}
+
+	chat := queueRuntimeInboxMessage(t, env, "retry-chat", "2", "a question", true)
+	if chat.RunID == "" || chat.RunID == routine.RunID {
+		t.Fatalf("chat did not get its own Run: chat=%+v routine=%s", chat, routine.RunID)
+	}
+	claimed, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "retry-claim-chat", ContextKey: env.contextKey, Epoch: env.epoch, RetryPacing: true,
+	})
+	if err != nil || claimed.Run == nil || claimed.Run.RunID != chat.RunID {
+		t.Fatalf("claim=%+v err=%v, want chat %s before delayed wake %s", claimed, err, chat.RunID, routine.RunID)
+	}
+	pacedState, err = env.service.PacedRunState(t.Context(), env.contextKey)
+	if err != nil || !pacedState.Pending || !pacedState.Waiting {
+		t.Fatalf("running chat must keep the session busy during backoff: %+v err=%v", pacedState, err)
+	}
+}
+
+func TestBackgroundWakeWithChatBypassesRetryDelay(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	useAllActionableRuntimeAgent(t, env)
+	routine := queueRuntimeRoutineWakeMessage(t, env, "routine-with-chat", "1")
+	claim := agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "claim-routine", ContextKey: env.contextKey, Epoch: env.epoch, RetryPacing: true,
+	}
+	first, err := env.service.ClaimLocalRun(t.Context(), claim)
+	if err != nil || first.Run == nil || first.Run.RunID != routine.RunID || first.Run.ServesChat {
+		t.Fatalf("claim routine=%+v err=%v", first, err)
+	}
+	chat := queueRuntimeInboxMessage(t, env, "human-steer", "2", "please help", true)
+	if err := env.service.AssignSteerRun(t.Context(), agentruntimestate.AssignSteerRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, GroupID: chat.SteerGroupID, RunID: routine.RunID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.service.CompleteSteer(t.Context(), agentruntimestate.CompleteSteerInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, GroupID: chat.SteerGroupID, RunID: routine.RunID, Outcome: "applied",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := env.service.PacedRunState(t.Context(), env.contextKey)
+	if err != nil || !state.Pending || state.Waiting || state.Preview == nil || state.Preview.RunID != routine.RunID {
+		t.Fatalf("chat steer must bypass backoff: %+v err=%v", state, err)
+	}
+	claim.ClaimID = "reclaim-routine"
+	second, err := env.service.ClaimLocalRun(t.Context(), claim)
+	if err != nil || second.Run == nil || second.Run.RunID != routine.RunID || !second.Run.ServesChat {
+		t.Fatalf("claim with applied chat=%+v err=%v", second, err)
+	}
+}
+
 // queueRuntimeWakeMessage writes a hidden agent_runtime Message in the test
 // Room, a proactive wake or, when humanWaiting, a Human's card answer, and
 // queues it as targeting the Agent.
@@ -145,6 +289,22 @@ func queueRuntimeWakeMessage(t *testing.T, env runtimeStateTestEnv, messageID, s
 	if _, err := env.pool.Exec(t.Context(), `SELECT queue_agent_inbox_notification($1,$2,'tenant_acme',$3,$4::bigint,true)`,
 		env.contextKey, "room:"+testRuntimeInboxRoom, messageID, sequence); err != nil {
 		t.Fatalf("queue wake %s: %v", messageID, err)
+	}
+	return queuedRuntimeInbox(t, env.pool, env.contextKey, messageID)
+}
+
+func queueRuntimeRoutineWakeMessage(t *testing.T, env runtimeStateTestEnv, messageID, sequence string) queuedRuntimeInboxInput {
+	t.Helper()
+	if _, err := env.pool.Exec(t.Context(), `
+		INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,fired_routine_id,fired_routine_instruction)
+		VALUES($1,'tenant_acme',$2,'actor_acme_alice','routine','[{"type":"text","content":"routine"}]'::jsonb,
+		       'agent_runtime','routine-1','check in')`,
+		messageID, testRuntimeInboxRoom); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `SELECT queue_agent_inbox_notification($1,$2,'tenant_acme',$3,$4::bigint,true)`,
+		env.contextKey, "room:"+testRuntimeInboxRoom, messageID, sequence); err != nil {
+		t.Fatalf("queue routine wake %s: %v", messageID, err)
 	}
 	return queuedRuntimeInbox(t, env.pool, env.contextKey, messageID)
 }

@@ -491,6 +491,16 @@ claimRun:
   post:
     tags: [Agent Runtime State]
     operationId: claimAgentLocalRun
+    parameters:
+      - name: retry_pacing
+        in: query
+        required: false
+        description: >-
+          Apply durable backoff to requeued background wakes during this claim.
+          Agents opt in explicitly so older Agents retain the previous claim
+          behavior during a rolling deployment.
+        schema:
+          type: boolean
     requestBody:
       required: true
       content:
@@ -761,6 +771,16 @@ workState:
     operationId: getAgentRuntimeWorkState
     parameters:
       - $ref: "#/components/parameters/ContextKey"
+      - name: retry_pacing
+        in: query
+        required: false
+        description: >-
+          Report a pacing-delayed background wake as queued with the remaining
+          claim delay instead of as immediately claimable. Agents opt in
+          explicitly so older Agents retain the previous work-state contract
+          during a rolling deployment.
+        schema:
+          type: boolean
     responses:
       "200":
         description: Pending Runtime work projection.

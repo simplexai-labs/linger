@@ -2497,6 +2497,8 @@ export interface components {
       cancellation_requested?: boolean;
       run_id: string;
       attempt_count: number;
+      /** @description True when a reclaimed Run serves a human chat, including a steer already in the native session. */
+      serves_chat?: boolean;
       inputs: components["schemas"]["StoredAgentRuntimeInput"][];
       profile_update?: components["schemas"]["AgentProfileUpdate"];
       /** @description The Context received input before this Run's first input. */
@@ -2675,6 +2677,11 @@ export interface components {
       has_pending_work: boolean;
       /** @description Next claimable queued Run of this Context, when any. */
       next_queued_run?: components["schemas"]["AgentRuntimeQueuedRunPreview"];
+      /**
+       * Format: int64
+       * @description Milliseconds until queued retry pacing makes work claimable when no Run is currently claimable. The delay is derived from the durable queue row, so an Agent Service restart resumes the same wait.
+       */
+      next_claim_delay_ms?: number;
       /** @description Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it. */
       message_steers?: components["schemas"]["StoredAgentRuntimeInput"][];
     };
@@ -5479,7 +5486,10 @@ export interface operations {
   };
   claimAgentLocalRun: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Apply durable backoff to requeued background wakes during this claim. Agents opt in explicitly so older Agents retain the previous claim behavior during a rolling deployment. */
+        retry_pacing?: boolean;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -5822,6 +5832,8 @@ export interface operations {
     parameters: {
       query: {
         context_key: components["parameters"]["ContextKey"];
+        /** @description Report a pacing-delayed background wake as queued with the remaining claim delay instead of as immediately claimable. Agents opt in explicitly so older Agents retain the previous work-state contract during a rolling deployment. */
+        retry_pacing?: boolean;
       };
       header?: never;
       path?: never;

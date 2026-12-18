@@ -288,12 +288,15 @@ func (a *App) getAgentLocalRunReplyStatus(c *gin.Context) {
 }
 
 func (a *App) claimAgentLocalRun(c *gin.Context) {
+	params := contractParams[teamhubinternal.ClaimAgentLocalRunParams](c)
+	retryPacing := params.RetryPacing != nil && *params.RetryPacing
 	var request teamhubinternal.ClaimAgentLocalRunRequest
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
 		return
 	}
 	result, err := a.agentRuntimeState.ClaimLocalRun(c.Request.Context(), agentruntimestate.ClaimLocalRunInput{
 		ContextKey: request.ContextKey, Epoch: request.Epoch, ClaimID: request.ClaimId,
+		RetryPacing: retryPacing,
 	})
 	if a.writeAgentRuntimeStateError(c, "claim Local Run", err) {
 		return
@@ -308,6 +311,9 @@ func (a *App) claimAgentLocalRun(c *gin.Context) {
 			RunId: result.Run.RunID, AttemptCount: result.Run.AttemptCount, Inputs: inputs,
 			CancellationRequested: &result.Run.CancellationRequested,
 			ContinuesContext:      result.Run.ContinuesContext,
+		}
+		if retryPacing && result.Run.ServesChat {
+			response.Run.ServesChat = &result.Run.ServesChat
 		}
 		if update := result.Run.ProfileUpdate; update != nil {
 			response.Run.ProfileUpdate = &teamhubinternal.AgentProfileUpdate{
@@ -528,16 +534,35 @@ func (a *App) clearAgentRuntimeSession(c *gin.Context) {
 
 func (a *App) getAgentRuntimeWorkState(c *gin.Context) {
 	params := contractParams[teamhubinternal.GetAgentRuntimeWorkStateParams](c)
-	pending, err := a.agentRuntimeState.ContextHasPendingWork(c.Request.Context(), params.ContextKey)
-	if a.writeAgentRuntimeStateError(c, "get Runtime pending work", err) {
-		return
-	}
-	preview, err := a.agentRuntimeState.NextClaimableRun(c.Request.Context(), params.ContextKey)
-	if a.writeAgentRuntimeStateError(c, "get Runtime queued Runs", err) {
-		return
-	}
-	queued := preview != nil
+	retryPacing := params.RetryPacing != nil && *params.RetryPacing
+	var preview *agentruntimestate.QueuedRunPreview
+	var pending, queued bool
 	var nextQueuedRun *teamhubinternal.AgentRuntimeQueuedRunPreview
+	var nextClaimDelayMS *int64
+	if retryPacing {
+		state, stateErr := a.agentRuntimeState.PacedRunState(c.Request.Context(), params.ContextKey)
+		if a.writeAgentRuntimeStateError(c, "get Runtime paced work state", stateErr) {
+			return
+		}
+		pending = state.Pending
+		preview = state.Preview
+		queued = preview != nil || state.Waiting
+		if state.Waiting {
+			delayMS := state.Delay.Milliseconds()
+			nextClaimDelayMS = &delayMS
+		}
+	} else {
+		var err error
+		pending, err = a.agentRuntimeState.ContextHasPendingWork(c.Request.Context(), params.ContextKey)
+		if a.writeAgentRuntimeStateError(c, "get Runtime pending work", err) {
+			return
+		}
+		preview, err = a.agentRuntimeState.NextClaimableRun(c.Request.Context(), params.ContextKey)
+		if a.writeAgentRuntimeStateError(c, "get Runtime queued Runs", err) {
+			return
+		}
+		queued = preview != nil
+	}
 	if preview != nil {
 		nextQueuedRun = &teamhubinternal.AgentRuntimeQueuedRunPreview{
 			RunId:            preview.RunID,
@@ -553,7 +578,8 @@ func (a *App) getAgentRuntimeWorkState(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeWorkState{
-		HasPendingWork: pending, HasQueuedRuns: queued, NextQueuedRun: nextQueuedRun, MessageSteers: &messageSteers,
+		HasPendingWork: pending, HasQueuedRuns: queued, NextQueuedRun: nextQueuedRun,
+		NextClaimDelayMs: nextClaimDelayMS, MessageSteers: &messageSteers,
 	})
 }
 

@@ -518,11 +518,12 @@ SET next_input_sequence=greatest(next_input_sequence,coalesce((
     state_revision=state_revision+1,updated_at=clock_timestamp()
 WHERE context_key=sqlc.arg(context_key)::text;
 
--- name: AgentContextHasInputBefore :one
+-- name: AgentLocalRunClaimContext :one
 SELECT EXISTS(
     SELECT 1 FROM agent_runtime_inputs
     WHERE context_key=sqlc.arg(context_key)::text AND input_sequence<sqlc.arg(input_sequence)::bigint
-)::boolean;
+)::boolean AS continues_context,
+    (sqlc.arg(reclaimed)::boolean AND agent_local_run_serves_chat(sqlc.arg(run_id)::text))::boolean AS serves_chat;
 
 -- name: BumpAgentExecutionContextStateRevision :one
 UPDATE agent_execution_contexts
@@ -965,6 +966,8 @@ SELECT run.*
 FROM agent_local_runs run
 WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
   AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND (NOT sqlc.arg(retry_pacing)::boolean
+       OR agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=clock_timestamp())
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1
 FOR UPDATE;
@@ -975,7 +978,22 @@ SELECT run.run_id
 FROM agent_local_runs run
 WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
   AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND (NOT sqlc.arg(retry_pacing)::boolean
+       OR agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=now())
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
+LIMIT 1;
+
+-- name: NextAgentLocalRunRetryDelay :one
+-- Remaining delay for the next queued Run that is waiting on retry pacing.
+SELECT GREATEST(0,CEIL(EXTRACT(EPOCH FROM (
+    agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)-now()
+)) * 1000))::bigint AS delay_ms
+FROM agent_local_runs run
+WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
+  AND agent_document_run_claimable(run.run_id,run.context_key)
+  AND agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)>now()
+ORDER BY agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at),
+         run.created_at,run.run_id
 LIMIT 1;
 
 -- name: LockAgentLocalRunConfiguration :one
@@ -1012,6 +1030,8 @@ WHERE run_id=sqlc.arg(run_id)::text
   AND context_key=sqlc.arg(context_key)::text
   AND status='queued'
   AND agent_document_run_claimable(agent_local_runs.run_id,agent_local_runs.context_key)
+  AND (NOT sqlc.arg(retry_pacing)::boolean
+       OR agent_local_run_claim_not_before(run_id,visibility_kind,attempt_count,updated_at)<=clock_timestamp())
 RETURNING *;
 
 -- name: RequeueAgentLocalRun :execrows
@@ -1042,6 +1062,8 @@ SELECT EXISTS(
     UNION ALL
     SELECT 1 FROM agent_local_runs
     WHERE context_key=sqlc.arg(context_key)::text AND status IN ('queued','running')
+      AND (status='running' OR NOT sqlc.arg(retry_pacing)::boolean
+           OR agent_local_run_claim_not_before(run_id,visibility_kind,attempt_count,updated_at)<=now())
 )::boolean;
 
 -- name: GetAgentRuntimeSession :one
@@ -1539,11 +1561,12 @@ WHERE context_key=sqlc.arg(context_key)::text AND status='running'
 ORDER BY run_id;
 
 -- name: ListAgentContextsWithQueuedWork :many
--- Contexts a newly started process takes up at once: queued Runs and Message
--- steers, however recent.
+-- Pick up ready Runs and Message steers without the fallback scan's grace
+-- period. The scan will rediscover delayed Runs once their backoff expires.
 SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
     SELECT run.context_key FROM agent_local_runs run WHERE run.status='queued'
+      AND agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=now()
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering'
@@ -1621,7 +1644,7 @@ SET status_room_id=coalesce(status_room_id,sqlc.narg(room_id)::text),
         THEN sqlc.narg(visibility_title)::text
         ELSE visibility_title
     END,
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' AND attempt_count>0 THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=sqlc.arg(run_id)::text
   AND status IN ('queued','running')
   AND (

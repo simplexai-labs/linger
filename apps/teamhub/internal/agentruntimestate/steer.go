@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -295,8 +296,13 @@ func (s *Service) NextClaimableRun(ctx context.Context, contextKey string) (*Que
 	if _, err := DecodeContextKey(contextKey); err != nil {
 		return nil, ErrInvalid
 	}
-	queries := store.New(s.pool)
-	runID, err := queries.NextClaimableAgentLocalRunID(ctx, contextKey)
+	return queuedRunPreview(ctx, store.New(s.pool), contextKey, false)
+}
+
+func queuedRunPreview(ctx context.Context, queries *store.Queries, contextKey string, retryPacing bool) (*QueuedRunPreview, error) {
+	runID, err := queries.NextClaimableAgentLocalRunID(ctx, store.NextClaimableAgentLocalRunIDParams{
+		ContextKey: contextKey, RetryPacing: retryPacing,
+	})
 	if isNoRows(err) {
 		return nil, nil
 	}
@@ -316,6 +322,46 @@ func (s *Service) NextClaimableRun(ctx context.Context, contextKey string) (*Que
 		sourceIDs = []string{}
 	}
 	return &QueuedRunPreview{RunID: runID, InitialSourceIDs: sourceIDs}, nil
+}
+
+// PacedRunState reads the next claimable Run and its retry delay against one
+// transaction timestamp, so a backoff boundary cannot make both appear absent.
+func (s *Service) PacedRunState(ctx context.Context, contextKey string) (PacedRunState, error) {
+	if s == nil || s.pool == nil {
+		return PacedRunState{}, ErrInvalid
+	}
+	if _, err := DecodeContextKey(contextKey); err != nil {
+		return PacedRunState{}, ErrInvalid
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return PacedRunState{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	queries := store.New(tx)
+	preview, err := queuedRunPreview(ctx, queries, contextKey, true)
+	if err != nil {
+		return PacedRunState{}, err
+	}
+	if preview != nil {
+		return PacedRunState{Preview: preview, Pending: true}, nil
+	}
+	// A delayed wake alone leaves the session idle for compaction. A
+	// running Run or an unresolved steer in the same Context still owns it.
+	pending, err := queries.AgentRuntimeContextHasPendingWork(ctx, store.AgentRuntimeContextHasPendingWorkParams{
+		ContextKey: contextKey, RetryPacing: true,
+	})
+	if err != nil {
+		return PacedRunState{}, err
+	}
+	delayMS, err := queries.NextAgentLocalRunRetryDelay(ctx, contextKey)
+	if isNoRows(err) {
+		return PacedRunState{Pending: pending}, nil
+	}
+	if err != nil {
+		return PacedRunState{}, err
+	}
+	return PacedRunState{Pending: pending, Delay: time.Duration(delayMS) * time.Millisecond, Waiting: true}, nil
 }
 
 func enqueueSteerRows(

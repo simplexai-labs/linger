@@ -1503,7 +1503,8 @@ describe("TeamHub Context Runtime state", () => {
       claimRun: async () => ({
         claimed: true,
         run: {
-          attempt_count: 1,
+          attempt_count: 2,
+          serves_chat: true,
           continues_context: false,
           inputs: [
             {
@@ -1530,6 +1531,7 @@ describe("TeamHub Context Runtime state", () => {
 
     await expect(state.claimLocalRun()).resolves.toMatchObject({
       runId: "local-run-claimed",
+      servesChat: true,
     });
     expect(state.hasPendingWork()).toBe(true);
     expect(state.hasQueuedRuns()).toBe(false);
@@ -1939,5 +1941,42 @@ describe("earliestInputReceivedAtMs", () => {
     await expect(state.clearRuntimeSession()).resolves.toBe(true);
     expect(onSessionCleared).toHaveBeenCalledOnce();
     await state.close();
+  });
+
+  it("stores TeamHub's durable claim delay until freshly queued work arrives", async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: false,
+        has_queued_runs: true,
+        next_claim_delay_ms: 30_000,
+      }),
+      getSession: async () => ({ available: false }),
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      providerKind: "codex",
+    });
+
+    expect(state.hasQueuedRuns()).toBe(true);
+    expect(state.hasPendingWork()).toBe(false);
+    expect(state.nextClaimDelayMs?.()).toBe(30_000);
+    now += 15_000;
+    expect(state.nextClaimDelayMs?.()).toBe(15_000);
+    now += 15_000;
+    expect(state.nextClaimDelayMs?.()).toBeUndefined();
+
+    now += 10_000;
+    await state.refreshWorkState!();
+    expect(state.nextClaimDelayMs?.()).toBe(30_000);
+    state.noteQueuedRun?.();
+    expect(state.hasPendingWork()).toBe(true);
+    expect(state.nextClaimDelayMs?.()).toBeUndefined();
+    await state.close();
+    clock.mockRestore();
   });
 });

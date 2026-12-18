@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -126,14 +127,8 @@ func TestAgentRuntimeRunnerOperationTurnsLandOnTheRunOnce(t *testing.T) {
 func TestAgentRuntimeLateOperationUsageAfterRequeueLandsOnce(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)
-	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
-		ContextKey: env.contextKey,
-		Epoch:      env.epoch,
-		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("requeue-usage-input", "trusted_turn", "", "requeue")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	useAllActionableRuntimeAgent(t, env)
+	submitted := queueRuntimeRoutineWakeMessage(t, env, "requeue-usage-input", "1")
 	claimed, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
 		ClaimID: "requeue-usage-claim", ContextKey: env.contextKey, Epoch: env.epoch,
 	})
@@ -152,15 +147,23 @@ func TestAgentRuntimeLateOperationUsageAfterRequeueLandsOnce(t *testing.T) {
 		t.Fatalf("requeue run: %v", err)
 	}
 
+	var requeuedAt time.Time
+	if err := env.pool.QueryRow(t.Context(), `SELECT updated_at FROM agent_local_runs WHERE run_id=$1`, submitted.RunID).Scan(&requeuedAt); err != nil {
+		t.Fatal(err)
+	}
 	const lateUsage = `[{"provider":"pi","model":"requeue-late-model","input":42,"cache_read":0,"cache_write":0,"output":18}]`
 	// Late terminal usage for an operation already started on the requeued Run succeeds idempotently.
 	for range 2 {
 		if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
 			ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
-			OperationID: "operation-before-requeue", RuntimeType: "pi", Usage: json.RawMessage(lateUsage),
+			OperationID: "operation-before-requeue", RuntimeType: "pi", TurnID: "late-turn", Usage: json.RawMessage(lateUsage),
 		}); err != nil {
 			t.Fatalf("record late terminal usage on requeued run: %v", err)
 		}
+	}
+	var updatedAt time.Time
+	if err := env.pool.QueryRow(t.Context(), `SELECT updated_at FROM agent_local_runs WHERE run_id=$1`, submitted.RunID).Scan(&updatedAt); err != nil || !updatedAt.Equal(requeuedAt) {
+		t.Fatalf("late usage moved retry anchor from %v to %v: %v", requeuedAt, updatedAt, err)
 	}
 	// Unknown operations on a queued Run must still be rejected.
 	if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{

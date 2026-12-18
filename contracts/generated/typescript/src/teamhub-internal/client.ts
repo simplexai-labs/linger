@@ -277,8 +277,12 @@ export function createTeamHubAgentRuntimeStateClient(options: {
         : { body: JSON.stringify(request.body) }),
     });
   };
-  const post = <T>(path: string, body: T, signal?: AbortSignal) =>
-    send(path, { body, method: "POST", signal });
+  const post = <T>(
+    path: string,
+    body: T,
+    signal?: AbortSignal,
+    query?: Readonly<Record<string, string | undefined>>,
+  ) => send(path, { body, method: "POST", query, signal });
   const get = (
     path: string,
     query: Readonly<Record<string, string | undefined>>,
@@ -368,8 +372,14 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       ),
     listWaitingContexts: (signal?: AbortSignal) =>
       get("runs/waiting", {}, signal),
-    claimRun: (body: ClaimAgentLocalRunRequest, signal?: AbortSignal) =>
-      post("runs/claim", body, signal),
+    claimRun: (
+      body: ClaimAgentLocalRunRequest,
+      signal?: AbortSignal,
+      retryPacing = false,
+    ) =>
+      post("runs/claim", body, signal, {
+        retry_pacing: retryPacing ? "true" : undefined,
+      }),
     requeueRun: (body: RequeueAgentLocalRunRequest, signal?: AbortSignal) =>
       post("runs/requeue", body, signal),
     finishRun: (body: FinishAgentLocalRunRequest, signal?: AbortSignal) =>
@@ -392,8 +402,19 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: ClearAgentRuntimeSessionRequest,
       signal?: AbortSignal,
     ) => post("sessions/clear", body, signal),
-    getWorkState: (contextKey: string, signal?: AbortSignal) =>
-      get("work-state", { context_key: contextKey }, signal),
+    getWorkState: (
+      contextKey: string,
+      signal?: AbortSignal,
+      retryPacing = false,
+    ) =>
+      get(
+        "work-state",
+        {
+          context_key: contextKey,
+          retry_pacing: retryPacing ? "true" : undefined,
+        },
+        signal,
+      ),
     openStatus: (body: OpenAgentRuntimeStatusRequest, signal?: AbortSignal) =>
       post("statuses/open", body, signal),
     offerPresentationEvents: (

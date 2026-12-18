@@ -10,9 +10,10 @@ WHERE run_id=sqlc.arg(run_id)::text
 -- name: RecordAgentLocalRunTurn :exec
 -- A Run keeps each Runtime turn its Operations started once; a Run runs a
 -- handful of Operations, so the cap only bounds a misbehaving Runtime.
+-- Late turn and usage reports must preserve the queued Run's retry anchor.
 UPDATE agent_local_runs
 SET turn_ids=array_append(turn_ids,sqlc.arg(turn_id)::text),
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=sqlc.arg(run_id)::text
   AND NOT sqlc.arg(turn_id)::text=ANY(turn_ids)
   AND cardinality(turn_ids)<64;
@@ -22,7 +23,7 @@ WHERE run_id=sqlc.arg(run_id)::text
 -- the same Operation changes nothing.
 UPDATE agent_local_runs
 SET usage=coalesce(usage,'{}'::jsonb)||jsonb_build_object(sqlc.arg(operation_id)::text,sqlc.arg(usage)::jsonb),
-    updated_at=clock_timestamp()
+    updated_at=CASE WHEN status='queued' THEN updated_at ELSE clock_timestamp() END
 WHERE run_id=sqlc.arg(run_id)::text
   AND coalesce(usage->sqlc.arg(operation_id)::text,'[]'::jsonb)='[]'::jsonb;
 

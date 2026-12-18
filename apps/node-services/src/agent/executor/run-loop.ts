@@ -232,6 +232,9 @@ export interface ActiveExecutionSnapshot {
 }
 
 const MAX_LOCAL_RUN_START_ATTEMPTS = 2;
+const MAX_LOCAL_RUN_RESTART_ATTEMPTS = 5;
+const isBackgroundRunKind = (kind: LocalRunExecution["kind"]): boolean =>
+  kind === "routine" || kind === "proactive";
 const MAX_RUNTIME_ADMISSION_WAIT_MS = 120_000;
 const RUNTIME_ADMISSION_RETRY_MS = 5_000;
 const MAX_PENDING_RUNTIME_STATUS_UPDATES = 1_024;
@@ -257,6 +260,7 @@ interface ActiveExecution {
 }
 
 interface ActiveRunIntent {
+  readonly kind: ReturnType<typeof runKind>;
   readonly controller: AbortController;
   readonly finished: Promise<void>;
   readonly providerReady: Promise<ActiveExecution | null>;
@@ -396,6 +400,7 @@ export class RunLoop {
   #executionPromise: Promise<void> | null = null;
   #executionFailure: { error: unknown } | null = null;
   #loopRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  #claimRetryTimer: ReturnType<typeof setTimeout> | null = null;
   #loopRetryAttempt = 0;
   #workStateRefreshRequested = false;
   readonly #pendingCancellationRunIds = new Set<string>();
@@ -668,6 +673,7 @@ export class RunLoop {
     }
     this.#drainRequested = false;
     this.#cancelLoopRetry();
+    this.#cancelClaimRetry();
     this.#capacityWait = new AbortController();
     this.#stopRequested = false;
     this.#stopError = undefined;
@@ -692,6 +698,7 @@ export class RunLoop {
     if (!options.workStateAlreadyFresh) this.#workStateRefreshRequested = true;
     this.#maintenance?.abort();
     this.#cancelLoopRetry();
+    this.#cancelClaimRetry();
     this.#ensureRunning();
     this.#notifyActivityChanged();
   }
@@ -791,6 +798,7 @@ export class RunLoop {
   }): void {
     this.#drainRequested = true;
     this.#cancelLoopRetry();
+    this.#cancelClaimRetry();
     this.#capacityWait.abort();
     this.#stopRequested ||= options.cancelActive;
     this.#notifyActivityChanged();
@@ -870,7 +878,12 @@ export class RunLoop {
   }
 
   #ensureRunning(): void {
-    if (this.#executionPromise || this.#drainRequested || this.#maintenance)
+    if (
+      this.#executionPromise ||
+      this.#drainRequested ||
+      this.#maintenance ||
+      this.#claimRetryTimer
+    )
       return;
     if (this.#capacityWait.signal.aborted)
       this.#capacityWait = new AbortController();
@@ -894,7 +907,7 @@ export class RunLoop {
             this.#scheduleLoopRetry();
           } else if (
             this.#workStateRefreshRequested ||
-            (!failed && this.#state.hasQueuedRuns())
+            (!failed && this.#state.hasQueuedRuns() && !this.#claimRetryTimer)
           ) {
             setImmediate(() => this.#ensureRunning());
           }
@@ -929,6 +942,15 @@ export class RunLoop {
         }
         // Session compaction owns the native session; it restarts the loop.
         if (this.#maintenance) return;
+        const claimDelayMs = this.#state.nextClaimDelayMs?.();
+        if (
+          claimDelayMs !== undefined &&
+          claimDelayMs > 0 &&
+          this.#scheduleClaimRetry(claimDelayMs)
+        ) {
+          return;
+        }
+        if (this.#workStateRefreshRequested) continue;
         let releaseCapacity: (() => void) | undefined;
         try {
           if (
@@ -951,6 +973,15 @@ export class RunLoop {
         }
         try {
           if (this.#drainRequested) return;
+          const delayedAfterCapacity = this.#state.nextClaimDelayMs?.();
+          if (
+            delayedAfterCapacity !== undefined &&
+            delayedAfterCapacity > 0 &&
+            this.#scheduleClaimRetry(delayedAfterCapacity)
+          ) {
+            return;
+          }
+          if (this.#workStateRefreshRequested) continue;
           let preparationFailure = this.#retiredPreparationFailure;
           let prepareSettled = false;
           let prepareLoadingNotified = false;
@@ -1055,11 +1086,9 @@ export class RunLoop {
                 intent = this.#createRunIntent(
                   next.runId,
                   provenanceOf(mergedMessages).sourceInboxIds,
-                  new RunPriority(
-                    runPriorities[
-                      runKind(this.#executionContextRef, mergedMessages)
-                    ],
-                  ),
+                  next.servesChat
+                    ? "chat"
+                    : runKind(this.#executionContextRef, mergedMessages),
                 );
                 this.#activeRunIntent = intent;
                 return mergedMessages === next.messages
@@ -1073,7 +1102,11 @@ export class RunLoop {
             throw new LocalRunLoopRetryableError(error);
           }
           const claimMs = Math.round(performance.now() - claimStartedAt);
-          if (!claimed) return;
+          if (!claimed) {
+            if (this.#workStateRefreshRequested) continue;
+            this.#scheduleClaimRetry();
+            return;
+          }
           this.#pendingPreStartStatusSessions.delete(claimed.runId);
           if (this.#pendingPreStartStatusSessions.size > 0) {
             void this.#revertPendingPreStartStatus(claimed.runId);
@@ -1187,7 +1220,7 @@ export class RunLoop {
     const initialMessageIds = new Set(
       initialMessages.map(({ messageId }) => messageId),
     );
-    const kind = runKind(this.#executionContextRef, messages);
+    const kind = intent.kind;
     // An earlier attempt may have started and done work before it stopped.
     const resumesAttempt =
       attemptCount > 1 && !this.#unstartedRequeues.delete(runId);
@@ -2116,6 +2149,11 @@ export class RunLoop {
       });
       return;
     }
+    // A steer raises priority before the provider accepts it. Only a chat
+    // that actually joined this Run removes its background retry budget.
+    const backgroundOnly =
+      isBackgroundRunKind(execution.kind) &&
+      !this.#isMetaChat(execution.observedMessages);
     // A chat took this Run's place before its Runtime started it. The Run
     // waits again; the chat, queued by its steer, is claimed first, so the
     // claim must not run before that steer settles.
@@ -2125,16 +2163,26 @@ export class RunLoop {
       !controller.signal.aborted
     ) {
       await this.#settleRuntimeStatusEvents(execution);
-      await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
-      if (execution.yieldCount === 0) this.#unstartedRequeues.add(runId);
-      await Promise.allSettled(intent.preemptingSteers);
-      intent.resolveFinished();
-      this.#logger.log("info", "local_run.preempted", {
-        runId,
-        attemptCount,
-        yielded: execution.yieldCount > 0,
-      });
-      return;
+      if (backgroundOnly && attemptCount >= MAX_LOCAL_RUN_RESTART_ATTEMPTS) {
+        await Promise.allSettled(intent.preemptingSteers);
+        this.#logger.log("warn", "local_run.preempt_retry_exhausted", {
+          runId,
+          attemptCount,
+          maxAttempts: MAX_LOCAL_RUN_RESTART_ATTEMPTS,
+          runKind: execution.kind,
+        });
+      } else {
+        await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
+        if (execution.yieldCount === 0) this.#unstartedRequeues.add(runId);
+        await Promise.allSettled(intent.preemptingSteers);
+        intent.resolveFinished();
+        this.#logger.log("info", "local_run.preempted", {
+          runId,
+          attemptCount,
+          yielded: execution.yieldCount > 0,
+        });
+        return;
+      }
     }
     // A Run the process stops for a restart goes back to the queue; the
     // next process resumes it in the same native session. When the
@@ -2146,20 +2194,31 @@ export class RunLoop {
       controller.signal.reason.resumable
     ) {
       await this.#settleRuntimeStatusEvents(execution);
-      try {
-        await this.#state.requeueLocalRun(runId);
-        this.#logger.log("info", "local_run.requeued_for_restart", {
-          runId,
-          attemptCount,
-        });
-      } catch (requeueError) {
-        this.#logger.log("warn", "local_run.restart_requeue_failed", {
-          runId,
-          error: requeueError,
-        });
+      if (!backgroundOnly || attemptCount < MAX_LOCAL_RUN_RESTART_ATTEMPTS) {
+        try {
+          await this.#state.requeueLocalRun(runId);
+          this.#logger.log("info", "local_run.requeued_for_restart", {
+            runId,
+            attemptCount,
+            ...(backgroundOnly
+              ? { maxAttempts: MAX_LOCAL_RUN_RESTART_ATTEMPTS }
+              : {}),
+          });
+        } catch (requeueError) {
+          this.#logger.log("warn", "local_run.restart_requeue_failed", {
+            runId,
+            error: requeueError,
+          });
+        }
+        intent.resolveFinished();
+        return;
       }
-      intent.resolveFinished();
-      return;
+      this.#logger.log("warn", "local_run.restart_retry_exhausted", {
+        runId,
+        attemptCount,
+        maxAttempts: MAX_LOCAL_RUN_RESTART_ATTEMPTS,
+        runKind: execution.kind,
+      });
     }
     // Opening the Run status lets TeamHub persist and show the failure
     // even when the Run failed before its stream was opened.
@@ -2855,6 +2914,26 @@ export class RunLoop {
     this.#loopRetryTimer.unref?.();
   }
 
+  #scheduleClaimRetry(nextDelayMs?: number): boolean {
+    if (this.#drainRequested || this.#workStateRefreshRequested) return false;
+    if (this.#claimRetryTimer) return true;
+    const delayMs = nextDelayMs ?? this.#state.nextClaimDelayMs?.();
+    if (delayMs === undefined || delayMs <= 0) return false;
+    this.#logger.log("info", "local_run.claim_retry_scheduled", { delayMs });
+    this.#claimRetryTimer = setTimeout(() => {
+      this.#claimRetryTimer = null;
+      this.#ensureRunning();
+    }, delayMs);
+    this.#claimRetryTimer.unref?.();
+    return true;
+  }
+
+  #cancelClaimRetry(): void {
+    if (!this.#claimRetryTimer) return;
+    clearTimeout(this.#claimRetryTimer);
+    this.#claimRetryTimer = null;
+  }
+
   #cancelLoopRetry(): void {
     if (!this.#loopRetryTimer) return;
     clearTimeout(this.#loopRetryTimer);
@@ -2880,7 +2959,7 @@ export class RunLoop {
   #createRunIntent(
     runId: string,
     sourceInboxIds: readonly string[],
-    priority: RunPriority,
+    kind: ActiveRunIntent["kind"],
   ): ActiveRunIntent {
     const controller = new AbortController();
     const providerReady = deferred<ActiveExecution | null>();
@@ -2898,7 +2977,8 @@ export class RunLoop {
       resolveProviderReady: providerReady.resolve,
       runId,
       sourceInboxIds: new Set(sourceInboxIds),
-      priority,
+      kind,
+      priority: new RunPriority(runPriorities[kind]),
       preemption: new AbortController(),
       preemptingSteers: new Set(),
       nextActivation: () =>
@@ -2978,16 +3058,30 @@ const failedRunTerminal = (
         ),
       } as const)
     : signal.reason instanceof LocalRunCancellationRequestedError ||
-        signal.reason instanceof LocalRunStoppedError
+        (signal.reason instanceof LocalRunStoppedError &&
+          !signal.reason.resumable)
       ? ({ type: "canceled" } as const)
-      : ({
-          type: "failed",
-          failure: classifiedRunFailure(error, runtimeType),
-          error:
-            error instanceof ProviderRunInterruptedError
-              ? "process_interrupted"
-              : errorMessage(error),
-        } as const);
+      : signal.reason instanceof LocalRunStoppedError
+        ? ({
+            type: "failed",
+            error: "process_interrupted",
+            failure: runFailure("interrupted", runtimeType),
+          } as const)
+        : error instanceof LocalRunPreemptedError ||
+            signal.reason instanceof LocalRunPreemptedError
+          ? ({
+              type: "failed",
+              error: "process_interrupted",
+              failure: runFailure("interrupted", runtimeType),
+            } as const)
+          : ({
+              type: "failed",
+              failure: classifiedRunFailure(error, runtimeType),
+              error:
+                error instanceof ProviderRunInterruptedError
+                  ? "process_interrupted"
+                  : errorMessage(error),
+            } as const);
 
 /**
  * Every failed Run names its cause for the Room. A Runtime failure keeps the

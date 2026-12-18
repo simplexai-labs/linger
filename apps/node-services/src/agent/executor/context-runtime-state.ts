@@ -36,6 +36,8 @@ export type RuntimeStateAwaitable<T> = T | PromiseLike<T>;
 export type SessionRecoveryReason = "session_not_found" | "context_too_long";
 
 export interface ClaimedLocalRun {
+  /** A reclaimed Run can serve chat without replaying its earlier steer. */
+  readonly servesChat?: boolean;
   /** The Context received input before this Run's first input. */
   readonly continuesContext?: boolean;
   /** Bounded recent product messages preceding this Run when starting a fresh session. */
@@ -147,6 +149,8 @@ export interface ContextRuntimeStatePort {
   takeMessageSteers?(): readonly MessageSteer[];
   /** A run.queued hint proves queued work without another read. */
   noteQueuedRun?(): void;
+  /** Remaining durable wait before queued retry pacing permits a claim. */
+  nextClaimDelayMs?(): number | undefined;
   cancelLocalRun(runId: string): RuntimeStateAwaitable<RunCancellationStatus>;
   getLocalRun(runId: string): RuntimeStateAwaitable<LocalRun | null>;
   /**
@@ -393,6 +397,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   #pendingResources: ExecutionResources | undefined;
   #hasQueuedRuns = false;
   #hasPendingWork = false;
+  #nextClaimDeadlineAt: number | undefined;
   #messageSteers: readonly MessageSteer[] = [];
   // Steers handed to the executor stay here until a later read no longer lists
   // them, so overlapping reads never hand one steer out twice.
@@ -582,6 +587,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     // work, and racing notifications retain their own refresh request.
     this.#hasQueuedRuns = false;
     this.#hasPendingWork = true;
+    this.#nextClaimDeadlineAt = undefined;
     return {
       runId: result.run.run_id,
       continuesContext: result.run.continues_context,
@@ -606,6 +612,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       acceptedAtMonotonicMs: this.#acceptedAt.get(result.run.run_id),
       inputReceivedAtMs: earliestInputReceivedAtMs(result.run.inputs),
       attemptCount: result.run.attempt_count,
+      ...(result.run.serves_chat ? { servesChat: true } : {}),
       cancellationRequested: result.run.cancellation_requested,
       ...(result.run.profile_update
         ? {
@@ -931,6 +938,19 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     return this.#hasQueuedRuns;
   }
 
+  nextClaimDelayMs(): number | undefined {
+    if (this.#nextClaimDeadlineAt === undefined) return undefined;
+    const remainingMs = Math.max(
+      0,
+      Math.ceil(this.#nextClaimDeadlineAt - performance.now()),
+    );
+    if (remainingMs === 0) {
+      this.#nextClaimDeadlineAt = undefined;
+      return undefined;
+    }
+    return remainingMs;
+  }
+
   hasPendingWork(): boolean {
     return this.#hasPendingWork;
   }
@@ -1129,6 +1149,12 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     const queuedMeanwhile = mark !== this.#queuedWorkMark;
     this.#hasQueuedRuns = state.has_queued_runs || queuedMeanwhile;
     this.#hasPendingWork = state.has_pending_work || queuedMeanwhile;
+    this.#nextClaimDeadlineAt =
+      !queuedMeanwhile &&
+      state.has_queued_runs &&
+      state.next_claim_delay_ms !== undefined
+        ? performance.now() + Math.max(0, state.next_claim_delay_ms)
+        : undefined;
     if (!this.#hasQueuedRuns) {
       this.#locallyQueuedRuns.clear();
     }
@@ -1185,6 +1211,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#queuedWorkMark += 1;
     this.#hasQueuedRuns = true;
     this.#hasPendingWork = true;
+    this.#nextClaimDeadlineAt = undefined;
   }
 
   #assertOpen(): void {

@@ -814,6 +814,9 @@ components:
         attempt_count:
           type: integer
           minimum: 1
+        serves_chat:
+          type: boolean
+          description: True when a reclaimed Run serves a human chat, including a steer already in the native session.
         inputs:
           type: array
           minItems: 1
@@ -1153,6 +1156,14 @@ components:
         next_queued_run:
           $ref: "#/components/schemas/AgentRuntimeQueuedRunPreview"
           description: Next claimable queued Run of this Context, when any.
+        next_claim_delay_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Milliseconds until queued retry pacing makes work claimable when no
+            Run is currently claimable. The delay is derived from the durable
+            queue row, so an Agent Service restart resumes the same wait.
         message_steers:
           type: array
           maxItems: 1024

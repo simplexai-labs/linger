@@ -4,6 +4,37 @@ import { createTeamHubRuntimeStateClient } from "../../../src/agent/executor/tea
 import { requestUrlText } from "@linger/service-kit";
 
 describe("TeamHubRuntimeStateClient retries", () => {
+  it("opts claim and work-state reads into durable retry pacing", async () => {
+    const fetchRequest = vi.fn<typeof fetch>(async (input, init) =>
+      jsonResponse(
+        init?.method === "POST"
+          ? { claimed: false }
+          : { has_pending_work: false, has_queued_runs: false },
+      ),
+    );
+    const client = runtimeStateClient(fetchRequest);
+    const contextKey = '["meta","agent-a","room","room-a"]';
+
+    await client.claimRun({
+      context_key: contextKey,
+      epoch: client.epoch,
+      claim_id: "claim-a",
+    });
+    await client.getWorkState(contextKey);
+
+    const urls = fetchRequest.mock.calls.map(
+      ([input]) => new URL(requestUrlText(input)),
+    );
+    expect(urls.map((url) => url.pathname)).toEqual([
+      "/v0/agent-runtime/runs/claim",
+      "/v0/agent-runtime/work-state",
+    ]);
+    expect(urls.map((url) => url.searchParams.get("retry_pacing"))).toEqual([
+      "true",
+      "true",
+    ]);
+  });
+
   it.each([
     { details: undefined },
     {

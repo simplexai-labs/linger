@@ -514,6 +514,27 @@ request. The Live route must not retry it again, with or without tools.
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers
   reject `"pi"` in `SessionCompact.runtime_type` and close the connection.
   Codex and Claude session compaction stay enabled regardless of that gate.
+- A background `background_routine` or `background_proactive` Local Run
+  interrupted by a process restart is requeued for at most five claimed
+  attempts, then finishes as `failed` with the `interrupted` failure code
+  instead of creating another Run attempt. Human chat keeps its existing
+  restart resume behavior. TeamHub paces claims of a
+  requeued `background_routine` or `background_proactive` Run from its
+  persisted `attempt_count` and `updated_at`: 30, 60, 120, and then 240
+  seconds, capped at five minutes if a future attempt budget allows more
+  retries. The Run stays queued while an Agent timer waits for the returned
+  claim delay, so pacing survives a process restart, reserves no execution
+  capacity or model preparation while waiting, and does not delay claimable
+  chat or block idle compaction. An applied human chat steer lifts the
+  background limit across claims, including when resuming a native session.
+  The Agent tracks the deadline on its monotonic clock. Epoch startup and
+  the fallback scan skip paced Runs until they become eligible, so a cold
+  Context may wait up to one scan interval after the deadline. A resumed background
+  wake that repeatedly yields to higher-priority chat also stops at the attempt
+  budget instead of reclaiming its turn forever. Claims and work-state reads
+  opt in to retry pacing explicitly; an older TeamHub ignores the query
+  parameter, and an older Agent omits it, so mixed versions keep their prior
+  behavior.
 - Antigravity idle session compaction (`execute` `session_compact` with
   `runtime_type: "antigravity"`) goes only to Computer 0.66.0 or later
   (`FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION`), because Computers

@@ -195,6 +195,11 @@ type ClaimLocalRunInput struct {
 	// ClaimID names one claim, so a claim repeated after a lost response
 	// receives the same Run.
 	ClaimID string `json:"claim_id"`
+	// RetryPacing opts this Agent into claim-time backoff for requeued
+	// background work. Older Agents omit it, so a mixed-version rollout keeps
+	// their existing immediate-claim behavior instead of observing queued work
+	// that they cannot yet claim.
+	RetryPacing bool `json:"retry_pacing,omitempty"`
 }
 
 type ClaimedLocalRun struct {
@@ -209,6 +214,8 @@ type ClaimedLocalRun struct {
 	// ContinuesContext reports that the Context received input before this
 	// Run's first input.
 	ContinuesContext bool `json:"continues_context"`
+	// ServesChat includes chat steers already present in a resumed session.
+	ServesChat bool `json:"serves_chat,omitempty"`
 	// RecentMessages carries up to five recent product messages preceding this
 	// Run's first input when the Context has no persisted Runtime Session.
 	RecentMessages *RecentMessages `json:"recent_messages,omitempty"`
@@ -334,6 +341,15 @@ type CheckpointSessionInput struct {
 type QueuedRunPreview struct {
 	RunID            string
 	InitialSourceIDs []string
+}
+
+// PacedRunState describes either a claimable queued Run or the remaining
+// retry delay before one becomes claimable.
+type PacedRunState struct {
+	Pending bool
+	Preview *QueuedRunPreview
+	Delay   time.Duration
+	Waiting bool
 }
 
 type OpenStatusInput struct {

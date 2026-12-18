@@ -27,6 +27,7 @@ FROM (
     WHERE run.status='queued' AND run.created_at<clock_timestamp()-interval '30 seconds'
       AND NOT EXISTS (SELECT 1 FROM agent_local_runs active WHERE active.context_key=run.context_key AND active.status='running')
       AND agent_document_run_claimable(run.run_id,run.context_key)
+      AND agent_local_run_claim_not_before(run.run_id,run.visibility_kind,run.attempt_count,run.updated_at)<=now()
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering' AND input.created_at<clock_timestamp()-interval '30 seconds'
