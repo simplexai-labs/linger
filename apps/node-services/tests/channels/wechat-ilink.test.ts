@@ -298,6 +298,61 @@ describe("WeChatPairingManager", () => {
 });
 
 describe("WeChatClawBotAdapter", () => {
+  it.each([
+    {
+      errorCode: "WECHAT_RECIPIENT_UNKNOWN",
+      remoteUserId: undefined,
+      fetch: () => {
+        throw new Error("The provider must not be called");
+      },
+      resumeSafe: true,
+    },
+    {
+      errorCode: "WECHAT_SESSION_COOLDOWN",
+      remoteUserId: "u1@im.wechat",
+      fetch: () => Response.json({ ret: -14 }),
+      resumeSafe: true,
+    },
+    {
+      errorCode: "WECHAT_CONFLICT",
+      remoteUserId: "u1@im.wechat",
+      fetch: () => new Response("", { status: 403 }),
+      resumeSafe: true,
+    },
+    {
+      errorCode: "WECHAT_SEND_REJECTED",
+      remoteUserId: "u1@im.wechat",
+      fetch: () => Response.json({ ret: 2 }),
+      resumeSafe: undefined,
+    },
+    {
+      errorCode: "WECHAT_NETWORK_ERROR",
+      remoteUserId: "u1@im.wechat",
+      fetch: () => {
+        throw new TypeError("Test transport failure");
+      },
+      resumeSafe: undefined,
+    },
+  ])("reports whether $errorCode can resume safely", async (fixture) => {
+    const fetchImpl = vi.fn(async () => fixture.fetch());
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      ...(fixture.remoteUserId ? { remoteUserId: fixture.remoteUserId } : {}),
+      logger: silentLogger(),
+      fetchImpl,
+    });
+
+    const outcome = await adapter.sendText({
+      text: "Test message",
+      roomSeq: 1,
+    });
+    if (outcome.ok) throw new Error("Expected the send to fail");
+    expect(outcome.errorCode).toBe(fixture.errorCode);
+    expect(outcome.resumeSafe).toBe(fixture.resumeSafe);
+    expect(fetchImpl).toHaveBeenCalledTimes(fixture.remoteUserId ? 1 : 0);
+  });
+
   it("avoids idle DB writes on empty polls and commits get_updates_buf only after inbound batch succeeds", async () => {
     const controller = new AbortController();
     let pollCount = 0;

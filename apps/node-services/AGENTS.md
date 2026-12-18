@@ -56,7 +56,14 @@
   supervising process, the `channels` role runs as a single active replica
   (either one `node-services` instance or a dedicated single-replica
   `NODE_SERVICES_ROLES=channels` deployment when scaling stateless roles
-  horizontally); TeamHub itself seals pairing tokens statelessly with
+  horizontally). For a text-only WeChat message with multiple chunks, the
+  outbound Room watermark reserves the event and TeamHub records the next
+  chunk index before each network send. A subsequent drain retries a chunk
+  the provider definitively did not accept and moves past any send with an
+  unknown outcome. Progress belongs to the current binding ID and stores a
+  content digest and chunk index. Re-enabling the binding starts from its
+  new Room watermark.
+  TeamHub seals pairing tokens statelessly with
   `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
   matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`
   as the single source of truth across server and desktop channels. Meta

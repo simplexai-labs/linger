@@ -60,6 +60,8 @@ export type SendOutcome =
   | {
       readonly ok: false;
       readonly retryable: boolean;
+      /** The provider did not accept this item and a later attempt is safe. */
+      readonly resumeSafe?: true;
       readonly errorCode: string;
       readonly runtimeStatus?: ChannelRuntimeStatus;
       readonly cooldownSec?: number;
