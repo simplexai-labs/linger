@@ -14,7 +14,7 @@ import (
 // inherit. Windows needs its folder variables: Playwright locates chrome.exe
 // and Node resolves system paths through them.
 var childEnvironmentKeys = []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR",
-	"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE",
+	"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CONFIG_HOME",
 	"USERPROFILE", "USERNAME", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
 	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "HOMEDRIVE", "HOMEPATH"}
 
@@ -242,8 +242,65 @@ func chromeUserDataDirectory(env []string) string {
 		if local := environmentValue(env, "LOCALAPPDATA"); local != "" {
 			return filepath.Join(local, "Google", "Chrome", "User Data")
 		}
+	case "linux":
+		return chromeUserDataDirectoryLinux(linuxConfigHome(env), linuxChromeFamily(env))
 	}
 	return ""
+}
+
+// linuxConfigHome is the XDG config directory: an absolute XDG_CONFIG_HOME, or
+// ~/.config when it is unset or relative, as the XDG base directory spec says.
+func linuxConfigHome(env []string) string {
+	if config := environmentValue(env, "XDG_CONFIG_HOME"); filepath.IsAbs(config) {
+		return config
+	}
+	if home := environmentValue(env, "HOME"); home != "" {
+		return filepath.Join(home, ".config")
+	}
+	return ""
+}
+
+// linuxChromeFamily is the family of the installed Chrome the Computer would
+// start: "google-chrome" for Google Chrome, "chromium" for Chromium, and ""
+// when neither is installed. The profile directory has to match the binary, or
+// an Agent launches Chrome against Chromium's profile and the extension never
+// connects. Snap and the chromium-browser shim are Chromium.
+func linuxChromeFamily(env []string) string {
+	executable := linuxChromeExecutable(env)
+	if executable == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(filepath.Base(executable)), "chromium") {
+		return "chromium"
+	}
+	return "google-chrome"
+}
+
+// linuxChromeExecutable is the installed Chrome the Computer would start. It is
+// a variable so a test can pin the family it exercises; on every other platform
+// the answer would come from the fixed system paths, which a test cannot
+// control.
+var linuxChromeExecutable = chromeExecutable
+
+// chromeUserDataDirectoryLinux is the profile directory of the installed
+// Chrome family under an XDG config directory. A directory counts only when it
+// holds Chrome's Local State, so an empty folder of that name — one a Native
+// Messaging install may have made — never stands in for a browser's profile.
+func chromeUserDataDirectoryLinux(config, family string) string {
+	if config == "" || family == "" {
+		return ""
+	}
+	data := filepath.Join(config, family)
+	if !fileExists(filepath.Join(data, "Local State")) {
+		return ""
+	}
+	return data
+}
+
+// fileExists reports whether path is an existing regular file.
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 type userChromeInstall struct{ executable, profile string }

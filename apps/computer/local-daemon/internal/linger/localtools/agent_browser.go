@@ -811,8 +811,7 @@ func (c *cuaSession) waitEverydayBrowser(ctx context.Context, b agentBrowser) (i
 // everydayChromeData is the user's Chrome data folder, whose Local State
 // names the profile Chrome last used.
 var everydayChromeData = func() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	return chromeUserDataDirectory(os.Environ())
 }
 
 // everydayBrowserProfile returns the folder name of the profile the user's
