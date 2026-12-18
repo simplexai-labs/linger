@@ -83,6 +83,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Graph's empty 202 acknowledges sending without supplying a sent message ID;
   an uncertain send is never replayed automatically. All three share draft
   bindings and delivery receipts.
+- Discord messages without body text use embed titles, descriptions and
+  fields as a fallback. The text counts toward the same import limits.
 - `internal/urlpreview`: `GET /v0/url-preview/framing` reads a page's
   framing rules (`X-Frame-Options`, CSP `frame-ancestors`) for the Web link
   preview panel, which cannot read a cross-origin frame's headers. It sends
