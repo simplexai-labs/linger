@@ -17,18 +17,36 @@ export function compareTreeItems(
   return left.node_kind === "folder" ? -sortKeyOrder : sortKeyOrder;
 }
 
-function documentOrder(
-  items: readonly TeamHubDocumentPlacementNode[],
-  parentId?: string,
-): string[] {
-  return items
-    .filter((item) => item.parent_id === parentId)
+export function groupByParent<T>(
+  items: readonly T[],
+  parentOf: (item: T) => string | undefined,
+) {
+  const children = new Map<string | undefined, T[]>();
+  for (const item of items) {
+    const parent = parentOf(item);
+    const group = children.get(parent);
+    if (group) group.push(item);
+    else children.set(parent, [item]);
+  }
+  return children;
+}
+
+function* documentOrder(items: readonly TeamHubDocumentPlacementNode[]) {
+  const children = groupByParent(items, (item) => item.parent_id);
+
+  const pending = (children.get(undefined) ?? [])
     .sort(compareTreeItems)
-    .flatMap((item) =>
-      item.node_kind === "folder"
-        ? documentOrder(items, item.id)
-        : [item.document_id],
-    );
+    .reverse();
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (item.node_kind === "document") yield item.document_id;
+    else {
+      const siblings = children.get(item.id);
+      if (!siblings) continue;
+      siblings.sort(compareTreeItems);
+      for (let i = siblings.length - 1; i >= 0; i--) pending.push(siblings[i]!);
+    }
+  }
 }
 
 /**
@@ -39,8 +57,12 @@ export function documentAfterRemoval(
   items: readonly TeamHubDocumentPlacementNode[],
   documentId: string,
 ): string | undefined {
-  const order = documentOrder(items);
-  const index = order.indexOf(documentId);
-  if (index < 0) return undefined;
-  return order[index + 1] ?? order[index - 1];
+  let previous: string | undefined;
+  let found = false;
+  for (const id of documentOrder(items)) {
+    if (found) return id;
+    if (id === documentId) found = true;
+    else previous = id;
+  }
+  return found ? previous : undefined;
 }

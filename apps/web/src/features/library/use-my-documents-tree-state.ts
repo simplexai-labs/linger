@@ -100,7 +100,7 @@ export function useMyDocumentsTreeState({
     );
     const ancestors = new Set<string>();
     let parentId = activePlacement?.parent_id;
-    while (parentId !== undefined) {
+    while (parentId !== undefined && !ancestors.has(parentId)) {
       ancestors.add(parentId);
       parentId = itemsById.get(parentId)?.parent_id;
     }

@@ -423,12 +423,15 @@ function UnifiedDocumentBreadcrumb({
   );
   const ancestors: Array<{ id: string; name: string }> = [];
   let parentId = placement?.parent_id;
-  while (parentId !== undefined) {
+  const visited = new Set<string>();
+  while (parentId !== undefined && !visited.has(parentId)) {
+    visited.add(parentId);
     const folder = folders.get(parentId);
     if (folder === undefined) break;
-    ancestors.unshift(folder);
+    ancestors.push(folder);
     parentId = folder.parent_id;
   }
+  ancestors.reverse();
   const context = document.from[0];
   const contextLabel =
     (context && documentSourceLabel(context, t)) ??

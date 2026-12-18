@@ -42,6 +42,8 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import { DocumentDeleteDialog } from "./document-delete-dialog";
+import { folderSubtree, isFolderMoveCycle } from "./my-documents-tree-helpers";
+import { groupByParent } from "./document-tree-order";
 import { documentFileName } from "./document-display-name";
 import { libraryMessages as m } from "./library.messages";
 import { useLibraryTreeState } from "./use-library-tree-state";
@@ -217,7 +219,7 @@ function useSharedDocumentsTreeModel({
     );
     const ancestors = new Set<string>();
     let parentId = active?.parent_id;
-    while (parentId !== undefined) {
+    while (parentId !== undefined && !ancestors.has(parentId)) {
       ancestors.add(parentId);
       parentId = byId.get(parentId)?.parent_id;
     }
@@ -613,6 +615,10 @@ function SharedDocumentsTreeSurface({
               role="tree"
             >
               {renderSharedTreeLevel({
+                childrenByParent: groupByParent(
+                  items,
+                  (item) => item.parent_id,
+                ),
                 onTrashDocument,
                 activeDocumentId,
                 collapsed,
@@ -648,6 +654,7 @@ function SharedDocumentsTreeSurface({
 }
 
 function renderSharedTreeLevel(input: {
+  childrenByParent: Map<string | undefined, TeamHubDocumentPlacementNode[]>;
   onTrashDocument: (document: TeamHubDocumentTreeSummary) => void;
   activeDocumentId?: string;
   collapsed: ReadonlySet<string>;
@@ -685,14 +692,13 @@ function renderSharedTreeLevel(input: {
       !source ||
       source.id === parentId ||
       (source.node_kind === "folder" &&
-        descendants(source.id, input.items).includes(parentId))
+        isFolderMoveCycle(source.id, parentId, input.items))
     ) {
       return;
     }
     input.onMove(source, parentId);
   };
-  return input.items
-    .filter((item) => item.parent_id === input.parentId)
+  return (input.childrenByParent.get(input.parentId) ?? [])
     .sort(compareSharedTreeItems)
     .map((item) => {
       if (item.node_kind === "folder") {
@@ -966,11 +972,10 @@ function SharedMoveDialog({
   onMove: (parentId: string) => void;
 }) {
   const t = useT();
-  const invalid = new Set<string>(
+  const invalid =
     node.node_kind === "folder"
-      ? [node.id, ...descendants(node.id, items)]
-      : [],
-  );
+      ? folderSubtree(node.id, items)
+      : new Set<string>();
   return (
     <MoveFolderPickerDialog
       currentParentId={node.parent_id}
@@ -982,20 +987,6 @@ function SharedMoveDialog({
       rootLabel={t(m.sharedWithMe)}
     />
   );
-}
-
-function descendants(folderId: string, items: TeamHubDocumentPlacementNode[]) {
-  const result: string[] = [];
-  const pending = [folderId];
-  while (pending.length > 0) {
-    const parentId = pending.pop()!;
-    for (const item of items) {
-      if (item.node_kind !== "folder" || item.parent_id !== parentId) continue;
-      result.push(item.id);
-      pending.push(item.id);
-    }
-  }
-  return result;
 }
 
 function hasDragType(transfer: DataTransfer, type: string) {

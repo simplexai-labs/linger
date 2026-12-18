@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { TeamHubDocumentPlacementNode } from "@/features/teamhub/teamhub-types";
 import { type Translate, translate } from "@/i18n/language";
 
+import { groupByParent } from "./document-tree-order";
 import { documentFileName } from "./document-display-name";
 import type {
   TenantUploadError,
@@ -53,9 +54,11 @@ export function isFolderMoveCycle(
   items: TeamHubDocumentPlacementNode[],
 ) {
   const itemsById = new Map(items.map((item) => [item.id, item]));
+  const visited = new Set<string>();
   let currentId: string | undefined = targetId;
   while (currentId !== undefined) {
-    if (currentId === sourceId) return true;
+    if (currentId === sourceId || visited.has(currentId)) return true;
+    visited.add(currentId);
     currentId = itemsById.get(currentId)?.parent_id;
   }
   return false;
@@ -195,4 +198,20 @@ export async function runSequentially<T>(
 
 export function nextPaint() {
   return new Promise<void>((resolve) => window.setTimeout(resolve, 16));
+}
+
+/** The folder itself and every folder beneath it are invalid move targets. */
+export function folderSubtree(
+  root: string,
+  items: readonly TeamHubDocumentPlacementNode[],
+) {
+  const children = groupByParent(
+    items.filter((item) => item.node_kind === "folder"),
+    (item) => item.parent_id,
+  );
+  const blocked = new Set([root]);
+  // Set iteration includes new entries and visits each folder at most once.
+  for (const id of blocked)
+    for (const child of children.get(id) ?? []) blocked.add(child.id);
+  return blocked;
 }

@@ -32,7 +32,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 
 import { documentFileName } from "./document-display-name";
-import { compareTreeItems } from "./document-tree-order";
+import { compareTreeItems, groupByParent } from "./document-tree-order";
 import { libraryMessages as m } from "./library.messages";
 import {
   readDroppedUploadSources,
@@ -51,7 +51,8 @@ import { canRenameDocument } from "./use-document-rename";
 import { WorkspaceFileIcon } from "./workspace-file-icon";
 import { WORKSPACE_TREE_CHEVRON_SIZE } from "./workspace-sidebar-styles";
 
-export interface TreeLevelInput {
+interface TreeLevelInput {
+  childrenByParent: Map<string | undefined, TeamHubDocumentPlacementNode[]>;
   activeDocumentId?: string;
   collapsed: ReadonlySet<string>;
   documentsById: ReadonlyMap<string, TeamHubDocumentTreeSummary>;
@@ -84,7 +85,7 @@ export interface TreeLevelInput {
   onToggle: (folderId: string) => void;
   onTrashDocument: (document: TeamHubDocumentTreeSummary) => void;
   parentId: string | undefined;
-  pendingUploads: readonly PendingDocumentUpload[];
+  uploadsByParent: Map<string | undefined, PendingDocumentUpload[]>;
   revealDocumentId: string | null;
   renamingFolder: { id: string; name: string } | null;
   /** Words the menus and labels in the language on screen. */
@@ -201,19 +202,31 @@ function moveFromDrag(
 }
 
 /** Renders one level of the personal tree, then the uploads queued into it. */
-export function renderTreeLevel(input: TreeLevelInput): ReactNode[] {
-  const nodes = input.items
-    .filter((item) => item.parent_id === input.parentId)
+export function renderTreeLevel(
+  input: Omit<TreeLevelInput, "childrenByParent" | "uploadsByParent"> & {
+    pendingUploads: readonly PendingDocumentUpload[];
+  },
+): ReactNode[] {
+  return renderLevel({
+    ...input,
+    uploadsByParent: groupByParent(
+      input.pendingUploads,
+      (upload) => upload.parentId,
+    ),
+    childrenByParent: groupByParent(input.items, (item) => item.parent_id),
+  });
+}
+
+function renderLevel(input: TreeLevelInput): ReactNode[] {
+  const nodes = (input.childrenByParent.get(input.parentId) ?? [])
     .sort(compareTreeItems)
     .map((item) =>
       item.node_kind === "folder"
         ? renderFolderNode(item, input)
         : renderDocumentNode(item, input),
     );
-  const uploads = input.pendingUploads.flatMap((upload) =>
-    upload.parentId === input.parentId
-      ? [renderUploadNode(upload, input.t)]
-      : [],
+  const uploads = (input.uploadsByParent.get(input.parentId) ?? []).map(
+    (upload) => renderUploadNode(upload, input.t),
   );
   return [...nodes, ...uploads];
 }
@@ -288,7 +301,7 @@ function renderFolderNode(item: DocumentTreeFolder, input: TreeLevelInput) {
       </div>
       {!isCollapsed ? (
         <div className="ml-4" role="group">
-          {renderTreeLevel({ ...input, parentId: item.id })}
+          {renderLevel({ ...input, parentId: item.id })}
         </div>
       ) : null}
     </div>
