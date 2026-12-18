@@ -167,3 +167,23 @@ func TestParseProfileMarkdownNamesTheLineItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileMarkdownFileBoundaries(t *testing.T) {
+	raw := renderProfileMarkdown(markdownTestDocument())
+	want, err := ParseProfileMarkdown(raw, "Avery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ending := range []string{"\n", "\r\n", "\r"} {
+		text := "\uFEFF" + strings.ReplaceAll(raw, "\n", ending)
+		got, err := ParseProfileMarkdown(text, "Avery")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("changed profile with %q endings: %v", ending, err)
+		}
+		_, err = ParseProfileMarkdown("\uFEFF# Avery"+ending+ending+"## Unknown", "Avery")
+		var issue *MarkdownError
+		if !errors.As(err, &issue) || issue.Line != 3 {
+			t.Errorf("wrong error line with %q endings: %v", ending, err)
+		}
+	}
+}
