@@ -30,7 +30,8 @@ import {
   MAX_CONSECUTIVE_FAILURES,
   MAX_INBOUND_MEDIA_ITEMS,
   MAX_LONG_POLL_TIMEOUT_MS,
-  MAX_QUOTE_CACHE_ENTRIES,
+  MAX_QUOTE_ID_ENTRIES,
+  MAX_QUOTE_TEXT_ENTRIES,
   MAX_QUOTE_CACHE_TEXT_CHARS,
   MESSAGE_STATE_FINISH,
   MESSAGE_TYPE_BOT,
@@ -48,7 +49,6 @@ import {
   type GetUpdatesResp,
   type SendMessageResp,
   type WeChatPersistedQuoteEntry,
-  type WeChatQuoteMemoryEntry,
   type WeixinMessage,
 } from "./wechat-ilink-protocol.js";
 import {
@@ -116,7 +116,8 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   #cooldownUntilMs: number;
   #conflictUntilMs = 0;
   #startReady: Promise<void> | undefined;
-  readonly #quoteCache = new Map<string, WeChatQuoteMemoryEntry>();
+  readonly #quoteTexts = new Map<string, string>();
+  readonly #quoteIds = new Map<string, string>();
 
   constructor(options: WeChatAdapterOptions) {
     this.#bindingId = options.bindingId;
@@ -650,29 +651,26 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     if (!cleanId) return false;
     const cleanText = text?.trim();
     const cleanMessageId = messageId?.trim();
-    const existing = this.#quoteCache.get(cleanId);
-    const nextText = cleanText
-      ? cleanText.length > MAX_QUOTE_CACHE_TEXT_CHARS
-        ? cleanText.slice(0, MAX_QUOTE_CACHE_TEXT_CHARS)
-        : cleanText
-      : existing?.text;
-    const nextMessageId = cleanMessageId || existing?.messageId;
-    if (!nextText && !nextMessageId) return false;
-
-    const idMappingChanged = Boolean(
-      nextMessageId && nextMessageId !== existing?.messageId,
-    );
-    this.#quoteCache.delete(cleanId);
-    this.#quoteCache.set(cleanId, {
-      ...(nextText ? { text: nextText } : {}),
-      ...(nextMessageId ? { messageId: nextMessageId } : {}),
-    });
-    while (this.#quoteCache.size > MAX_QUOTE_CACHE_ENTRIES) {
-      const oldest = this.#quoteCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.#quoteCache.delete(oldest);
+    // Text-only arrivals must not evict persisted ID mappings.
+    if (cleanText) {
+      this.#quoteTexts.delete(cleanId);
+      this.#quoteTexts.set(
+        cleanId,
+        cleanText.slice(0, MAX_QUOTE_CACHE_TEXT_CHARS),
+      );
+      if (this.#quoteTexts.size > MAX_QUOTE_TEXT_ENTRIES) {
+        this.#quoteTexts.delete(this.#quoteTexts.keys().next().value!);
+      }
     }
-    return idMappingChanged;
+    if (!cleanMessageId || this.#quoteIds.get(cleanId) === cleanMessageId) {
+      return false;
+    }
+    this.#quoteIds.delete(cleanId);
+    this.#quoteIds.set(cleanId, cleanMessageId);
+    if (this.#quoteIds.size > MAX_QUOTE_ID_ENTRIES) {
+      this.#quoteIds.delete(this.#quoteIds.keys().next().value!);
+    }
+    return true;
   }
 
   /**
@@ -680,13 +678,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
    * while keeping full text snippets in memory for partial-quote matching.
    */
   #persistedQuoteCacheSnapshot(): WeChatPersistedQuoteEntry[] {
-    const entries: WeChatPersistedQuoteEntry[] = [];
-    for (const [id, entry] of this.#quoteCache) {
-      if (entry.messageId) {
-        entries.push({ id, messageId: entry.messageId });
-      }
-    }
-    return entries;
+    return Array.from(this.#quoteIds, ([id, messageId]) => ({ id, messageId }));
   }
 
   async #handleInboundMessage(
@@ -708,7 +700,10 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
 
     const text = extractWeChatInboundText(msg) ?? "";
     const { contextMessageIds, quotedText, cacheMissReferenceId } =
-      extractWeChatQuoteReference(msg, (id) => this.#quoteCache.get(id));
+      extractWeChatQuoteReference(msg, (id) => ({
+        text: this.#quoteTexts.get(id),
+        messageId: this.#quoteIds.get(id),
+      }));
     if (cacheMissReferenceId) {
       this.#logger.log("debug", "channels.wechat_quote_cache_miss", {
         binding_id: this.#bindingId,
