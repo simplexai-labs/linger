@@ -599,6 +599,163 @@ describe("WeChatClawBotAdapter", () => {
     expect(adapter.canSend().ok).toBe(false);
   });
 
+  it("keeps more than 60 quote references across restarts without retaining their text", async () => {
+    let sentCount = 0;
+    const senderController = new AbortController();
+    const receivedBeforeRestart: Array<{
+      contextMessageIds?: readonly string[];
+      quotedText?: string;
+    }> = [];
+    const sender = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      fetchImpl: vi.fn(async (input) => {
+        const url = String(input);
+        if (url.includes("getupdates")) {
+          return new Response(
+            JSON.stringify({
+              ret: 0,
+              get_updates_buf: "sender_after",
+              msgs: [
+                {
+                  from_user_id: "u1@im.wechat",
+                  message_type: 1,
+                  item_list: [
+                    {
+                      type: 1,
+                      text_item: { text: "What was the first reply?" },
+                      ref_msg: { svr_id: "external_0" },
+                    },
+                  ],
+                },
+                {
+                  from_user_id: "u1@im.wechat",
+                  message_type: 1,
+                  item_list: [
+                    {
+                      type: 1,
+                      text_item: { text: "What was reply five?" },
+                      ref_msg: { svr_id: "external_5" },
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("sendmessage")) {
+          const externalId = `external_${String(sentCount)}`;
+          sentCount += 1;
+          return new Response(
+            JSON.stringify({ ret: 0, message_id: externalId }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 200 });
+      }),
+      logger: silentLogger(),
+    });
+
+    let quoteCache: readonly { id: string; messageId?: string }[] = [];
+    for (let index = 0; index < 65; index += 1) {
+      const sent = await sender.sendText({
+        text: `reply ${String(index)}`,
+        roomSeq: index + 1,
+        teamHubMessageId: `msg_${String(index)}`,
+      });
+      expect(sent.ok).toBe(true);
+      if (sent.ok) {
+        quoteCache =
+          (sent.adapterStatePatch?.quote_cache as
+            | readonly { id: string; messageId?: string }[]
+            | undefined) ?? quoteCache;
+      }
+    }
+
+    expect(quoteCache).toHaveLength(65);
+    expect(quoteCache[0]).toEqual({
+      id: "external_0",
+      messageId: "msg_0",
+    });
+    expect(
+      quoteCache.every((entry) => entry.messageId && !("text" in entry)),
+    ).toBe(true);
+
+    await sender.start({
+      signal: senderController.signal,
+      onInbound: async (message) => {
+        receivedBeforeRestart.push(message);
+        if (receivedBeforeRestart.length === 2) senderController.abort();
+        return true;
+      },
+      onStatus: async () => {},
+    });
+
+    expect(receivedBeforeRestart).toHaveLength(2);
+    expect(receivedBeforeRestart[0]?.contextMessageIds).toEqual(["msg_0"]);
+    expect(receivedBeforeRestart[0]?.quotedText).toBeUndefined();
+    expect(receivedBeforeRestart[1]?.contextMessageIds).toEqual(["msg_5"]);
+    expect(receivedBeforeRestart[1]?.quotedText).toBe("reply 5");
+
+    const controller = new AbortController();
+    let polls = 0;
+    const received: { contextMessageIds?: readonly string[] }[] = [];
+    const restarted = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      initialState: { get_updates_buf: "before", quote_cache: quoteCache },
+      fetchImpl: vi.fn(async (input) => {
+        const url = String(input);
+        if (url.includes("getupdates")) {
+          polls += 1;
+          if (polls === 1) {
+            return new Response(
+              JSON.stringify({
+                ret: 0,
+                get_updates_buf: "after",
+                msgs: [
+                  {
+                    message_id: "incoming_1",
+                    from_user_id: "u1@im.wechat",
+                    message_type: 1,
+                    item_list: [
+                      {
+                        type: 1,
+                        text_item: { text: "What was this about?" },
+                        ref_msg: { svr_id: "external_0" },
+                      },
+                    ],
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          controller.abort();
+        }
+        return new Response(JSON.stringify({ ret: 0, msgs: [] }), {
+          status: 200,
+        });
+      }),
+      logger: silentLogger(),
+    });
+
+    await restarted.start({
+      signal: controller.signal,
+      onInbound: async (message) => {
+        received.push(message);
+        return true;
+      },
+      onStatus: async () => {},
+    });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]?.contextMessageIds).toEqual(["msg_0"]);
+  });
+
   it("blocks blob: URL origin bypass, query/hash redirect_host, 403 conflict sends, and preserves remote_user_id on 503 retry", async () => {
     expect(() =>
       assertSafeWeChatUrl(

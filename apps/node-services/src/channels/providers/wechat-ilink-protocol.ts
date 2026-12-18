@@ -31,6 +31,7 @@ export const MAX_INBOUND_MEDIA_ITEMS = 5;
 export const MAX_INBOUND_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_QUOTE_CACHE_ENTRIES = 60;
 export const MAX_QUOTE_CACHE_TEXT_CHARS = 3800;
+export const MAX_QUOTE_REFERENCE_ENTRIES = 1_000;
 
 export const MESSAGE_TYPE_USER = 1;
 export const MESSAGE_TYPE_BOT = 2;

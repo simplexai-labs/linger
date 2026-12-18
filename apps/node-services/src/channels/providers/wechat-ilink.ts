@@ -32,6 +32,7 @@ import {
   MAX_LONG_POLL_TIMEOUT_MS,
   MAX_QUOTE_CACHE_ENTRIES,
   MAX_QUOTE_CACHE_TEXT_CHARS,
+  MAX_QUOTE_REFERENCE_ENTRIES,
   MESSAGE_STATE_FINISH,
   MESSAGE_TYPE_BOT,
   MESSAGE_TYPE_USER,
@@ -48,7 +49,6 @@ import {
   type GetUpdatesResp,
   type SendMessageResp,
   type WeChatPersistedQuoteEntry,
-  type WeChatQuoteMemoryEntry,
   type WeixinMessage,
 } from "./wechat-ilink-protocol.js";
 import {
@@ -116,7 +116,8 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
   #cooldownUntilMs: number;
   #conflictUntilMs = 0;
   #startReady: Promise<void> | undefined;
-  readonly #quoteCache = new Map<string, WeChatQuoteMemoryEntry>();
+  readonly #quoteTexts = new Map<string, string>();
+  readonly #quoteReferences = new Map<string, string>();
 
   constructor(options: WeChatAdapterOptions) {
     this.#bindingId = options.bindingId;
@@ -650,27 +651,36 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     if (!cleanId) return false;
     const cleanText = text?.trim();
     const cleanMessageId = messageId?.trim();
-    const existing = this.#quoteCache.get(cleanId);
+    const existingText = this.#quoteTexts.get(cleanId);
+    const existingMessageId = this.#quoteReferences.get(cleanId);
     const nextText = cleanText
       ? cleanText.length > MAX_QUOTE_CACHE_TEXT_CHARS
         ? cleanText.slice(0, MAX_QUOTE_CACHE_TEXT_CHARS)
         : cleanText
-      : existing?.text;
-    const nextMessageId = cleanMessageId || existing?.messageId;
+      : existingText;
+    const nextMessageId = cleanMessageId || existingMessageId;
     if (!nextText && !nextMessageId) return false;
 
     const idMappingChanged = Boolean(
-      nextMessageId && nextMessageId !== existing?.messageId,
+      nextMessageId && nextMessageId !== existingMessageId,
     );
-    this.#quoteCache.delete(cleanId);
-    this.#quoteCache.set(cleanId, {
-      ...(nextText ? { text: nextText } : {}),
-      ...(nextMessageId ? { messageId: nextMessageId } : {}),
-    });
-    while (this.#quoteCache.size > MAX_QUOTE_CACHE_ENTRIES) {
-      const oldest = this.#quoteCache.keys().next().value;
-      if (oldest === undefined) break;
-      this.#quoteCache.delete(oldest);
+    if (nextText) {
+      this.#quoteTexts.delete(cleanId);
+      this.#quoteTexts.set(cleanId, nextText);
+      while (this.#quoteTexts.size > MAX_QUOTE_CACHE_ENTRIES) {
+        const oldest = this.#quoteTexts.keys().next().value;
+        if (oldest === undefined) break;
+        this.#quoteTexts.delete(oldest);
+      }
+    }
+    if (nextMessageId) {
+      this.#quoteReferences.delete(cleanId);
+      this.#quoteReferences.set(cleanId, nextMessageId);
+      while (this.#quoteReferences.size > MAX_QUOTE_REFERENCE_ENTRIES) {
+        const oldest = this.#quoteReferences.keys().next().value;
+        if (oldest === undefined) break;
+        this.#quoteReferences.delete(oldest);
+      }
     }
     return idMappingChanged;
   }
@@ -681,10 +691,8 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
    */
   #persistedQuoteCacheSnapshot(): WeChatPersistedQuoteEntry[] {
     const entries: WeChatPersistedQuoteEntry[] = [];
-    for (const [id, entry] of this.#quoteCache) {
-      if (entry.messageId) {
-        entries.push({ id, messageId: entry.messageId });
-      }
+    for (const [id, messageId] of this.#quoteReferences) {
+      entries.push({ id, messageId });
     }
     return entries;
   }
@@ -708,11 +716,22 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
 
     const text = extractWeChatInboundText(msg) ?? "";
     const { contextMessageIds, quotedText, cacheMissReferenceId } =
-      extractWeChatQuoteReference(msg, (id) => this.#quoteCache.get(id));
+      extractWeChatQuoteReference(msg, (id) => {
+        const text = this.#quoteTexts.get(id);
+        const messageId = this.#quoteReferences.get(id);
+        return text || messageId
+          ? {
+              ...(text ? { text } : {}),
+              ...(messageId ? { messageId } : {}),
+            }
+          : undefined;
+      });
     if (cacheMissReferenceId) {
-      this.#logger.log("debug", "channels.wechat_quote_cache_miss", {
+      this.#logger.log("info", "channels.wechat_quote_cache_miss", {
         binding_id: this.#bindingId,
         reference_id: cacheMissReferenceId,
+        has_inline_text: false,
+        cache_size: this.#quoteReferences.size,
       });
     }
     const attachments = await this.#downloadInboundAttachments(msg);
