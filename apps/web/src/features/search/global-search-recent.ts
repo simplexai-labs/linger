@@ -103,7 +103,7 @@ function writeGlobalSearchStore(tenantId: string, store: GlobalSearchStore) {
 export function recordGlobalSearchQuery(tenantId: string, query: string) {
   const text = query.trim();
   const store = readGlobalSearchStore(tenantId);
-  if (!text) return store;
+  if (!text || store.queries[0] === text) return store;
   const normalized = text.toLocaleLowerCase();
   return writeGlobalSearchStore(tenantId, {
     ...store,
@@ -125,10 +125,12 @@ export function removeGlobalSearchQuery(tenantId: string, query: string) {
 }
 
 export function clearGlobalSearchQueries(tenantId: string) {
-  return writeGlobalSearchStore(tenantId, {
-    ...readGlobalSearchStore(tenantId),
-    queries: [],
-  });
+  try {
+    window.localStorage.removeItem(storageKey(tenantId));
+  } catch {
+    // Clearing the visible list should still work if storage becomes unavailable.
+  }
+  return emptyStore();
 }
 
 /** Anything unexpected in the stored value reads as empty. */
@@ -137,13 +139,18 @@ function sanitizeStore(value: unknown): GlobalSearchStore {
     return emptyStore();
   }
   const candidate = value as Partial<GlobalSearchStore>;
-  const queries = Array.isArray(candidate.queries)
-    ? candidate.queries
-        .filter(
-          (query): query is string =>
-            typeof query === "string" && query.trim() !== "",
-        )
-        .slice(0, MAX_QUERIES)
-    : [];
+  if (!Array.isArray(candidate.queries)) return emptyStore();
+  const queries: string[] = [];
+  const seen = new Set<string>();
+  for (const value of candidate.queries) {
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    if (!text) continue;
+    const key = text.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    queries.push(text);
+    if (queries.length === MAX_QUERIES) break;
+  }
   return { queries };
 }
