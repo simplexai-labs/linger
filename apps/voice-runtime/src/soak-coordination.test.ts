@@ -1,8 +1,12 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const loader = createRequire(import.meta.url).resolve("tsx");
+// Node interprets a Windows drive letter as a URL scheme in --import.
+const loader = pathToFileURL(
+  createRequire(import.meta.url).resolve("tsx"),
+).href;
 const coordination = new URL(
   "../acceptance/soak-coordination.ts",
   import.meta.url,

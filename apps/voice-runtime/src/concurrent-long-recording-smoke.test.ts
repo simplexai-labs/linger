@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, join } from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
@@ -19,17 +20,22 @@ afterEach(() => {
 });
 
 describe("concurrent long-recording smoke CLI", { timeout: 15_000 }, () => {
-  it("aggregates zero-gap evidence from every target", () => {
-    const result = runConcurrentSmoke();
+  it.each(["compiled", "source"] as const)(
+    "aggregates zero-gap evidence from every target (%s runner)",
+    (mode) => {
+      const result = runConcurrentSmoke({}, mode);
 
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout.trim().split("\n").at(-1)!)).toMatchObject({
-      concurrency: 3,
-      status: "passed",
-      total_gap_count: 0,
-      total_gap_duration_ms: 0,
-    });
-  });
+      expect(result.status, result.stderr).toBe(0);
+      expect(
+        JSON.parse(result.stdout.trim().split("\n").at(-1)!),
+      ).toMatchObject({
+        concurrency: 3,
+        status: "passed",
+        total_gap_count: 0,
+        total_gap_duration_ms: 0,
+      });
+    },
+  );
 
   it("rejects a child result that omits gap evidence", () => {
     const result = runConcurrentSmoke({ FAKE_OMIT_GAP_DURATION: "alice" });
@@ -77,26 +83,36 @@ describe("concurrent long-recording smoke CLI", { timeout: 15_000 }, () => {
   });
 });
 
-function runConcurrentSmoke(overrides: NodeJS.ProcessEnv = {}) {
+function runConcurrentSmoke(
+  overrides: NodeJS.ProcessEnv = {},
+  mode: "compiled" | "source" = "compiled",
+) {
   const binDirectory = mkdtempSync(join(tmpdir(), "voice-soak-bin-"));
   temporaryDirectories.push(binDirectory);
+  if (mode === "source") {
+    writeFileSync(join(binDirectory, "package.json"), '{"type":"module"}');
+  }
   // Exercise the actual direct-Node launch shape; a fake pnpm executable hid
   // that killing pnpm did not deliver SIGTERM to its recording descendant.
-  const compiledRunner = join(
+  const extension = mode === "source" ? "ts" : "mjs";
+  const runnerPath = join(
     binDirectory,
-    "concurrent-long-recording-smoke.mjs",
+    `concurrent-long-recording-smoke.${extension}`,
+  );
+  const source = readFileSync(runner, "utf8");
+  writeFileSync(
+    runnerPath,
+    mode === "source"
+      ? source
+      : transpileModule(source, {
+          compilerOptions: {
+            target: ScriptTarget.ES2022,
+            module: ModuleKind.ES2022,
+          },
+        }).outputText,
   );
   writeFileSync(
-    compiledRunner,
-    transpileModule(readFileSync(runner, "utf8"), {
-      compilerOptions: {
-        target: ScriptTarget.ES2022,
-        module: ModuleKind.ES2022,
-      },
-    }).outputText,
-  );
-  writeFileSync(
-    join(binDirectory, "long-recording-smoke.mjs"),
+    join(binDirectory, `long-recording-smoke.${extension}`),
     `import {createInterface} from 'node:readline';
 const username = process.env.VOICE_SOAK_USERNAME;
 if (process.env.FAKE_FAIL_BEFORE_START === username) process.exit(1);
@@ -127,10 +143,29 @@ lines.on('line', phase => {
 console.log(JSON.stringify({status:'barrier-ready', phase:'start'}));
 `,
   );
-  return spawnSync(process.execPath, [compiledRunner], {
+  const args =
+    mode === "source"
+      ? [
+          "--import",
+          pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
+          runnerPath,
+        ]
+      : [runnerPath];
+  return spawnSync(process.execPath, args, {
     encoding: "utf8",
     env: {
       ...process.env,
+      ...(mode === "source"
+        ? {
+            // createRequire in the copied runner still resolves the real loader.
+            NODE_PATH: [
+              fileURLToPath(new URL("../node_modules", import.meta.url)),
+              process.env.NODE_PATH,
+            ]
+              .filter(Boolean)
+              .join(delimiter),
+          }
+        : {}),
       FAKE_GAP_COUNT: "0",
       FAKE_GAP_DURATION_MS: "0",
       FAKE_OMIT_GAP_DURATION: "",
