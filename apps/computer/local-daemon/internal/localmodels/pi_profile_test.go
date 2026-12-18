@@ -56,17 +56,58 @@ func assertRawCompatSupportsDeveloperRole(t *testing.T, model map[string]any, wa
 	}
 }
 
+func assertRawLocalSessionAffinityCompat(t *testing.T, model map[string]any, wantQwenThinking bool) {
+	t.Helper()
+	rawCompat, hasCompat := model["compat"]
+	if !hasCompat {
+		t.Fatal("model compat omitted, want local session affinity compat")
+	}
+	compatMap, ok := rawCompat.(map[string]any)
+	if !ok {
+		t.Fatalf("model compat = %T (%#v), want JSON object", rawCompat, rawCompat)
+	}
+	if got, ok := compatMap["supportsDeveloperRole"].(bool); !ok || got {
+		t.Fatalf("model compat.supportsDeveloperRole = %#v, want false", compatMap["supportsDeveloperRole"])
+	}
+	if got, ok := compatMap["supportsStore"].(bool); !ok || got {
+		t.Fatalf("model compat.supportsStore = %#v, want false", compatMap["supportsStore"])
+	}
+	if got, ok := compatMap["sendSessionAffinityHeaders"].(bool); !ok || !got {
+		t.Fatalf("model compat.sendSessionAffinityHeaders = %#v, want true", compatMap["sendSessionAffinityHeaders"])
+	}
+	if got, ok := compatMap["sessionAffinityFormat"].(string); !ok || got != "openrouter" {
+		t.Fatalf("model compat.sessionAffinityFormat = %#v, want \"openrouter\"", compatMap["sessionAffinityFormat"])
+	}
+	if got, ok := compatMap["promptCacheKeyMode"].(string); !ok || got != "enabled" {
+		t.Fatalf("model compat.promptCacheKeyMode = %#v, want \"enabled\"", compatMap["promptCacheKeyMode"])
+	}
+	wantLen := 5
+	if wantQwenThinking {
+		wantLen = 7
+		if got, ok := compatMap["supportsReasoningEffort"].(bool); !ok || got {
+			t.Fatalf("model compat.supportsReasoningEffort = %#v, want false", compatMap["supportsReasoningEffort"])
+		}
+		if got, ok := compatMap["thinkingFormat"].(string); !ok || got != "qwen-chat-template" {
+			t.Fatalf("model compat.thinkingFormat = %#v, want \"qwen-chat-template\"", compatMap["thinkingFormat"])
+		}
+	}
+	if len(compatMap) != wantLen {
+		t.Fatalf("model compat = %#v, want exactly %d keys", compatMap, wantLen)
+	}
+}
+
 func TestWriteByokPiProfileCompat(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		protocol   string
-		baseURL    string
-		path       string
-		endpoint   string
-		piBaseURL  string
-		piAPI      string
-		modelID    string
-		wantCompat bool
+		name              string
+		protocol          string
+		baseURL           string
+		path              string
+		endpoint          string
+		piBaseURL         string
+		piAPI             string
+		modelID           string
+		wantCompat        bool
+		wantLocalAffinity bool
 	}{
 		{
 			name:       "alibaba bailian openai-completions disables developer role",
@@ -91,14 +132,26 @@ func TestWriteByokPiProfileCompat(t *testing.T) {
 			wantCompat: true,
 		},
 		{
-			name:       "loopback self-hosted or path-proxied openai-completions disables developer role",
+			name:              "loopback self-hosted openai-completions disables developer role and enables local session affinity",
+			protocol:          "openai-chat",
+			baseURL:           "http://127.0.0.1:8000",
+			path:              "/v1",
+			endpoint:          "/chat/completions",
+			piBaseURL:         "http://127.0.0.1:8000/v1",
+			piAPI:             "openai-completions",
+			modelID:           "local-qwen",
+			wantCompat:        true,
+			wantLocalAffinity: true,
+		},
+		{
+			name:       "path-proxied public cloud openai-completions disables developer role without local session affinity",
 			protocol:   "openai-chat",
-			baseURL:    "http://127.0.0.1:8000",
-			path:       "/v1",
-			endpoint:   "/chat/completions",
-			piBaseURL:  "http://127.0.0.1:8000/v1",
+			baseURL:    "https://gateway.example.com",
+			path:       "/custom",
+			endpoint:   "/chat",
+			piBaseURL:  "http://127.0.0.1:19999/v1",
 			piAPI:      "openai-completions",
-			modelID:    "local-qwen",
+			modelID:    "proxied-cloud-model",
 			wantCompat: true,
 		},
 		{
@@ -194,7 +247,11 @@ func TestWriteByokPiProfileCompat(t *testing.T) {
 				t.Fatalf("WriteByokPiProfile: %v", err)
 			}
 			model := readRawPiModelJSON(t, piDir, byokPiProviderID)
-			assertRawCompatSupportsDeveloperRole(t, model, tc.wantCompat, false)
+			if tc.wantLocalAffinity {
+				assertRawLocalSessionAffinityCompat(t, model, false)
+			} else {
+				assertRawCompatSupportsDeveloperRole(t, model, tc.wantCompat, false)
+			}
 		})
 	}
 }
@@ -250,10 +307,10 @@ func TestSyncLocalPiProfileCompatAndByokPreservation(t *testing.T) {
 		t.Fatalf("SyncLocalPiProfile: %v", err)
 	}
 
-	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, "localmodels-lib-qwen"), true, false)
-	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, "localmodels-lib-default-api"), true, false)
+	assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, "localmodels-lib-qwen"), false)
+	assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, "localmodels-lib-default-api"), false)
 	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, "localmodels-lib-responses"), false, false)
-	// Existing BYOK compat must survive SyncLocalPiProfile round-trip.
+	// Existing cloud BYOK compat must survive SyncLocalPiProfile round-trip without local session affinity fields.
 	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, byokPiProviderID), true, false)
 }
 
@@ -339,10 +396,38 @@ func TestManagedPiMatchesLocalSpecDetectsMissingCompat(t *testing.T) {
 	if managedPiMatchesLocalSpec(stateDir, spec) {
 		t.Fatal("managedPiMatchesLocalSpec = true for stale local models.json missing compat, want false")
 	}
+	// A pre-upgrade local models.json with only supportsDeveloperRole=false must
+	// also trigger resync so session affinity and supportsStore=false are written.
+	supportsDevFalse := false
+	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{
+		Providers: map[string]piProviderEntry{
+			spec.Provider: {
+				BaseURL: spec.BaseURL,
+				API:     spec.API,
+				APIKey:  defaultDirectAPIKey,
+				Models: []piModelEntry{
+					{
+						ID:               spec.Model,
+						Name:             spec.Name,
+						Reasoning:        true,
+						ThinkingLevelMap: piThinkingLevelMapForControl(spec.Efforts, "", false),
+						ContextWindow:    spec.ContextTokens,
+						MaxTokens:        piMaxTokens(spec.ContextTokens),
+						Compat:           &piModelCompat{SupportsDeveloperRole: &supportsDevFalse},
+					},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if managedPiMatchesLocalSpec(stateDir, spec) {
+		t.Fatal("managedPiMatchesLocalSpec = true for pre-upgrade local models.json missing session affinity compat, want false")
+	}
 	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, ""); err != nil {
 		t.Fatalf("SyncLocalPiProfile: %v", err)
 	}
-	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, spec.Provider), true, false)
+	assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, spec.Provider), false)
 	if !managedPiMatchesLocalSpec(stateDir, spec) {
 		t.Fatal("managedPiMatchesLocalSpec = false after SyncLocalPiProfile, want true")
 	}
@@ -438,7 +523,13 @@ func TestManagedPiProfileUpgradesLegacyMaxTokensAndPreservesOverridesAndByok(t *
         "input": ["text"],
         "contextWindow": 24576,
         "maxTokens": 5120,
-        "compat": {"supportsDeveloperRole": false}
+        "compat": {
+          "supportsDeveloperRole": false,
+          "supportsStore": false,
+          "sendSessionAffinityHeaders": true,
+          "sessionAffinityFormat": "openrouter",
+          "promptCacheKeyMode": "enabled"
+        }
       }]
     },
     "localmodels-byok": {
@@ -1259,7 +1350,7 @@ func TestWriteByokPiProfileThinkingControl(t *testing.T) {
 			t.Fatalf("WriteByokPiProfile: %v", err)
 		}
 		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
-		assertRawCompatSupportsDeveloperRole(t, model, true, false)
+		assertRawLocalSessionAffinityCompat(t, model, false)
 		levelMap, ok := model["thinkingLevelMap"].(map[string]any)
 		if !ok {
 			t.Fatalf("thinkingLevelMap = %#v, want object", model["thinkingLevelMap"])
@@ -1509,6 +1600,295 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
 		if got, _ := levelMap["off"].(string); got != "none" {
 			t.Fatalf("thinkingLevelMap.off = %#v, want \"none\" when efforts explicitly declares none", levelMap["off"])
+		}
+	})
+}
+
+func TestPiProfileSessionAffinityCompatMatrix(t *testing.T) {
+	t.Run("managed local models emit session affinity for qwen, non-qwen reasoning, and non-reasoning models", func(t *testing.T) {
+		stateDir := t.TempDir()
+		specs := []DirectPiModelSpec{
+			{
+				Provider:        "localmodels-lib-qwen",
+				Model:           "qwen3-8b",
+				PiModel:         "localmodels-lib-qwen/qwen3-8b",
+				Name:            "Qwen3 8B",
+				API:             "openai-completions",
+				BaseURL:         "http://127.0.0.1:18100/v1",
+				ContextTokens:   65536,
+				Efforts:         []string{"low", "medium", "high"},
+				DefaultEffort:   "medium",
+				ThinkingControl: piThinkingControlQwenChatTemplate,
+			},
+			{
+				Provider:        "localmodels-lib-inkling",
+				Model:           "inkling-2-mini",
+				PiModel:         "localmodels-lib-inkling/inkling-2-mini",
+				Name:            "Inkling 2 Mini",
+				API:             "openai-completions",
+				BaseURL:         "http://127.0.0.1:18101/v1",
+				ContextTokens:   65536,
+				Efforts:         []string{"low", "medium", "high"},
+				DefaultEffort:   "medium",
+				ThinkingControl: piThinkingControlReasoningEffortNone,
+			},
+			{
+				Provider:      "localmodels-lib-instruct",
+				Model:         "llama-instruct",
+				PiModel:       "localmodels-lib-instruct/llama-instruct",
+				Name:          "Llama Instruct",
+				API:           "openai-completions",
+				BaseURL:       "http://127.0.0.1:18102/v1",
+				ContextTokens: 32768,
+			},
+		}
+		piDir, _, err := SyncLocalPiProfile(stateDir, specs, "")
+		if err != nil {
+			t.Fatalf("SyncLocalPiProfile: %v", err)
+		}
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, "localmodels-lib-qwen"), true)
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, "localmodels-lib-inkling"), false)
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, "localmodels-lib-instruct"), false)
+		for _, spec := range specs {
+			if !managedPiMatchesLocalSpec(stateDir, spec) {
+				t.Fatalf("managedPiMatchesLocalSpec(%s) = false, want true", spec.Provider)
+			}
+		}
+	})
+
+	t.Run("byok enables local session affinity for private endpoints without cloud false positives", func(t *testing.T) {
+		stateDir := t.TempDir()
+
+		// Public cloud providers (including OpenAI, OpenRouter, Anthropic, DeepSeek,
+		// path-proxied cloud endpoints whose piBaseURL is loopback, and public hosts
+		// with stale ProbedSlots) must NOT receive local session affinity overrides.
+		for _, tc := range []struct {
+			name       string
+			creds      ByokCredentials
+			piBaseURL  string
+			piAPI      string
+			wantCompat bool
+		}{
+			{
+				name: "official openai",
+				creds: ByokCredentials{
+					Protocol:      "openai-chat",
+					BaseURL:       "https://api.openai.com",
+					Path:          "/v1",
+					Endpoint:      "/chat/completions",
+					APIKey:        "sk-openai",
+					ModelID:       "gpt-5",
+					ContextWindow: 131072,
+				},
+				piBaseURL:  "https://api.openai.com/v1",
+				piAPI:      "openai-completions",
+				wantCompat: false,
+			},
+			{
+				name: "openrouter",
+				creds: ByokCredentials{
+					Protocol:      "openai-chat",
+					BaseURL:       "https://openrouter.ai",
+					Path:          "/api/v1",
+					Endpoint:      "/chat/completions",
+					APIKey:        "sk-or",
+					ModelID:       "openai/o3",
+					ContextWindow: 131072,
+				},
+				piBaseURL:  "https://openrouter.ai/api/v1",
+				piAPI:      "openai-completions",
+				wantCompat: false,
+			},
+			{
+				name: "anthropic",
+				creds: ByokCredentials{
+					Protocol:      "anthropic",
+					BaseURL:       "https://api.anthropic.com",
+					Path:          "/v1",
+					Endpoint:      "/messages",
+					APIKey:        "sk-ant",
+					ModelID:       "claude-sonnet-4-5",
+					ContextWindow: 200000,
+				},
+				piBaseURL:  "https://api.anthropic.com",
+				piAPI:      "anthropic-messages",
+				wantCompat: false,
+			},
+			{
+				name: "deepseek",
+				creds: ByokCredentials{
+					Protocol:      "openai-chat",
+					BaseURL:       "https://api.deepseek.com",
+					Path:          "/v1",
+					Endpoint:      "/chat/completions",
+					APIKey:        "sk-ds",
+					ModelID:       "deepseek-reasoner",
+					ContextWindow: 131072,
+				},
+				piBaseURL:  "https://api.deepseek.com/v1",
+				piAPI:      "openai-completions",
+				wantCompat: true,
+			},
+			{
+				name: "path-proxied cloud endpoint on loopback proxy",
+				creds: ByokCredentials{
+					Protocol:      "openai-chat",
+					BaseURL:       "https://gateway.example.com",
+					Path:          "/custom",
+					Endpoint:      "/chat",
+					APIKey:        "sk-cloud",
+					ModelID:       "cloud-model",
+					ContextWindow: 131072,
+				},
+				piBaseURL:  "http://127.0.0.1:19999/v1",
+				piAPI:      "openai-completions",
+				wantCompat: true,
+			},
+			{
+				name: "public host with stale ProbedSlots fails closed",
+				creds: ByokCredentials{
+					Protocol:      "openai-chat",
+					BaseURL:       "https://gateway.example.com",
+					Path:          "/v1",
+					Endpoint:      "/chat/completions",
+					APIKey:        "sk-cloud",
+					ModelID:       "cloud-model",
+					ContextWindow: 131072,
+					ProbedSlots:   4,
+				},
+				piBaseURL:  "https://gateway.example.com/v1",
+				piAPI:      "openai-completions",
+				wantCompat: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				subDir := t.TempDir()
+				piDir, _, err := WriteByokPiProfile(subDir, tc.creds, tc.piBaseURL, tc.piAPI)
+				if err != nil {
+					t.Fatalf("WriteByokPiProfile(%s): %v", tc.name, err)
+				}
+				assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, byokPiProviderID), tc.wantCompat, false)
+			})
+		}
+
+		// Private llama.cpp BYOK with manual Concurrency >= 1 (ProbedSlots == 0) receives local session affinity.
+		manualPrivate := ByokCredentials{
+			Protocol:      "openai-chat",
+			BaseURL:       "http://10.0.0.50:18101",
+			Path:          "/v1",
+			Endpoint:      "/chat/completions",
+			APIKey:        "sk-local",
+			ModelID:       "local-manual-slots",
+			ContextWindow: 65536,
+			Concurrency:   2,
+		}
+		piDir, _, err := WriteByokPiProfile(stateDir, manualPrivate, "http://10.0.0.50:18101/v1", "openai-completions")
+		if err != nil {
+			t.Fatalf("WriteByokPiProfile(manualPrivate): %v", err)
+		}
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, byokPiProviderID), false)
+		if !managedPiMatchesByok(stateDir, manualPrivate, "http://10.0.0.50:18101/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok(manualPrivate) = false, want true")
+		}
+
+		// Legacy private BYOK credentials (Concurrency == 0, ProbedSlots == 0, with or without ThinkingControl)
+		// also receive local session affinity.
+		legacyPrivate := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://10.0.0.50:18102",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "legacy-private-model",
+			ContextWindow:   65536,
+			ThinkingControl: piThinkingControlNone,
+		}
+		if _, _, err := WriteByokPiProfile(stateDir, legacyPrivate, "http://10.0.0.50:18102/v1", "openai-completions"); err != nil {
+			t.Fatalf("WriteByokPiProfile(legacyPrivate): %v", err)
+		}
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, byokPiProviderID), false)
+		if !managedPiMatchesByok(stateDir, legacyPrivate, "http://10.0.0.50:18102/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok(legacyPrivate) = false, want true")
+		}
+
+		// Private llama.cpp-probed BYOK with Qwen thinking control receives all 7 compat keys.
+		probedLocal := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://10.0.0.50:18100",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "qwen3-8b",
+			ContextWindow:   65536,
+			ProbedSlots:     2,
+			ThinkingControl: piThinkingControlQwenChatTemplate,
+		}
+		if _, _, err := WriteByokPiProfile(stateDir, probedLocal, "http://10.0.0.50:18100/v1", "openai-completions"); err != nil {
+			t.Fatalf("WriteByokPiProfile(probedLocal): %v", err)
+		}
+		assertRawLocalSessionAffinityCompat(t, readRawPiModelJSON(t, piDir, byokPiProviderID), true)
+		if !managedPiMatchesByok(stateDir, probedLocal, "http://10.0.0.50:18100/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok(probedLocal) = false, want true")
+		}
+
+		// Preserve an unmanaged user compat key while clearing local session affinity keys
+		// when BYOK switches back to an unprobed cloud endpoint.
+		modelsPath := filepath.Join(piDir, "models.json")
+		rawDoc, err := os.ReadFile(modelsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rawDoc, &doc); err != nil {
+			t.Fatal(err)
+		}
+		byokProv := doc["providers"].(map[string]any)[byokPiProviderID].(map[string]any)
+		byokModel := byokProv["models"].([]any)[0].(map[string]any)
+		byokModel["compat"].(map[string]any)["maxTokensField"] = "max_tokens"
+		updatedRaw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(modelsPath, updatedRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cloudSameModel := ByokCredentials{
+			Protocol:      "openai-chat",
+			BaseURL:       "https://dashscope.aliyuncs.com",
+			Path:          "/compatible-mode/v1",
+			Endpoint:      "/chat/completions",
+			APIKey:        "sk-bailian",
+			ModelID:       "qwen3-8b",
+			ContextWindow: 131072,
+		}
+		if _, _, err := WriteByokPiProfile(stateDir, cloudSameModel, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions"); err != nil {
+			t.Fatalf("WriteByokPiProfile(cloudSameModel): %v", err)
+		}
+		switchedCompat := readRawPiModelJSON(t, piDir, byokPiProviderID)["compat"].(map[string]any)
+		for _, cleared := range []string{"supportsStore", "sendSessionAffinityHeaders", "sessionAffinityFormat", "promptCacheKeyMode", "supportsReasoningEffort", "thinkingFormat"} {
+			if _, exists := switchedCompat[cleared]; exists {
+				t.Fatalf("compat.%s leaked after switch to cloud BYOK: %#v", cleared, switchedCompat)
+			}
+		}
+		if got, _ := switchedCompat["supportsDeveloperRole"].(bool); got {
+			t.Fatalf("compat.supportsDeveloperRole = %#v, want false", switchedCompat["supportsDeveloperRole"])
+		}
+		if got, _ := switchedCompat["maxTokensField"].(string); got != "max_tokens" {
+			t.Fatalf("unmanaged compat.maxTokensField = %#v, want preserved \"max_tokens\"", switchedCompat["maxTokensField"])
+		}
+	})
+
+	t.Run("clonePiModelCompat isolates bool pointers", func(t *testing.T) {
+		orig := piModelCompatForEndpointWithThinking("openai-completions", "http://127.0.0.1:18100/v1", piThinkingControlQwenChatTemplate, true)
+		cloned := clonePiModelCompat(orig)
+		if !samePiModelCompat(orig, cloned) {
+			t.Fatalf("cloned compat does not match original: orig=%+v cloned=%+v", orig, cloned)
+		}
+		*cloned.SupportsStore = true
+		*cloned.SendSessionAffinityHeaders = false
+		if *orig.SupportsStore != false || *orig.SendSessionAffinityHeaders != true {
+			t.Fatalf("mutating cloned compat mutated original pointers: orig=%+v", orig)
 		}
 	})
 }
