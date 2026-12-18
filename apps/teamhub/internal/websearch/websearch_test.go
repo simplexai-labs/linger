@@ -618,6 +618,28 @@ func TestOpenReadsThePageThroughEachBackend(t *testing.T) {
 	}
 }
 
+func TestBraveQuotaAcrossFieldLines(t *testing.T) {
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	header := make(http.Header)
+	header.Add("X-RateLimit-Remaining", "0")
+	if got := braveQuota(header, now); got != nil {
+		t.Fatalf("single window reported as monthly: %+v", got)
+	}
+	header.Add("X-RateLimit-Remaining", "2, 1500")
+	header.Add("X-RateLimit-Limit", "1, 20")
+	header.Add("X-RateLimit-Limit", "2000")
+	header.Add("X-RateLimit-Reset", "1, 60")
+	header.Add("X-RateLimit-Reset", "86400")
+	got := braveQuota(header, now)
+	if got == nil || got.Remaining == nil || *got.Remaining != 1500 || got.Limit == nil || *got.Limit != 2000 || got.ResetsAt == nil || !got.ResetsAt.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("monthly quota = %+v", got)
+	}
+	header.Add("X-RateLimit-Remaining", "invalid")
+	if got := braveQuota(header, now); got != nil {
+		t.Fatalf("invalid last window reported as monthly: %+v", got)
+	}
+}
+
 func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 	fake := newFakeProviders(t, func(w http.ResponseWriter, r seen) {
 		switch r.path {
