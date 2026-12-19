@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { clipText } from "@linger/service-kit";
 import type { components } from "@linger/wire-contracts/node-services-internal/types";
 
 import { loadWikiGraphSubjectsForActor } from "./collector.js";
@@ -88,7 +89,7 @@ export async function getMemoryEntry(input: {
   if (!file) throw new MemoryBrowserNotFoundError("Memory entry was not found");
   const content = await fs.readFile(file.absolutePath, "utf8");
   return {
-    ...toEntry(file, content.slice(0, maxContentChars)),
+    ...toEntry(file, clipText(content, maxContentChars)),
   };
 }
 

@@ -1,3 +1,4 @@
+import { clipText } from "@linger/service-kit";
 import type {
   PersonalKnowledgeEvidenceReadRequest,
   PersonalKnowledgeEvidenceReadResponse,
@@ -441,7 +442,7 @@ function entrySections(
     .sort((a, b) => a - b)
     .map((index) => ({
       sectionId: chunks[index]!.id,
-      title: chunks[index]!.heading.slice(0, 512),
+      title: clipText(chunks[index]!.heading, 512),
     }));
 }
 
@@ -468,7 +469,7 @@ function rawDirectory(chunks: SourceChunk[]) {
   return chunks.slice(0, MAX_DIRECTORY_ITEMS).map((chunk) => ({
     id: chunk.id,
     level: 2,
-    title: chunk.heading.slice(0, 512),
+    title: clipText(chunk.heading, 512),
   }));
 }
 
@@ -538,7 +539,7 @@ async function readRawEvidence(
       const truncated = offset + content.length < chunk.content.length;
       return {
         id: chunk.id,
-        title: chunk.heading.slice(0, 512),
+        title: clipText(chunk.heading, 512),
         level: 2,
         offset,
         content,

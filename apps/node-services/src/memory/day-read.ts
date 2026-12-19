@@ -6,6 +6,7 @@
 // memory.md calls.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { clipText } from "@linger/service-kit";
 
 import {
   agentInstructions,
@@ -138,10 +139,12 @@ export async function runDayRead(
               sections,
               applied,
               dropped: edits.length - applied.length,
-              note: (typeof payload.change_note === "string"
-                ? payload.change_note
-                : ""
-              ).slice(0, 1000),
+              note: clipText(
+                typeof payload.change_note === "string"
+                  ? payload.change_note
+                  : "",
+                1000,
+              ),
             };
             return applied;
           };

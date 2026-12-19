@@ -159,6 +159,30 @@ describe("Meetings virtual browser", () => {
       summaryPath,
     ]);
   });
+  it("never cuts a long summary inside a surrogate pair", async () => {
+    await publishSummary();
+    const input = {
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    };
+    const [item] = (await browseMeetings(input)).items;
+    const read = async () =>
+      (await browseMeetings({ ...input, entryId: item!.id })).items[0]
+        ?.content ?? "";
+    const offset = (await read()).indexOf("Decisions.");
+    // The robot lands on units 199,999-200,000 of the content, so the cut at
+    // 200,000 would split it.
+    published.set(
+      summaryPath,
+      published
+        .get(summaryPath)!
+        .replace("Decisions.", `${"a".repeat(199_999 - offset)}🤖 tail`),
+    );
+    const content = await read();
+    expect(content).toHaveLength(199_999);
+    expect(content.endsWith("a")).toBe(true);
+  });
   it("does not expose stale summaries or summaries from another subject", async () => {
     await publishSummary("text_old:old");
     expect(

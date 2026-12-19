@@ -232,6 +232,45 @@ describe("runDayRead", () => {
     expect(report).toContain("Planned the move to Berlin.");
   });
 
+  it("never saves a change note cut inside a surrogate pair", async () => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    answerWith([
+      {
+        actions: [
+          {
+            tool: "propose",
+            object: "memory.md",
+            target: "memory.md",
+            payload: {
+              ...memoryEdit("moving to Berlin next month"),
+              // The robot sits at units 999-1000, so the 1,000-unit cut
+              // would split it.
+              change_note: `${"a".repeat(999)}🤖 more`,
+            },
+          },
+          { tool: "propose", object: "daily", target: "daily", payload: daily },
+          { tool: "finish", summary: "done" },
+        ],
+      },
+      { actions: [{ tool: "finish", summary: "done" }] },
+    ]);
+    const { store } = memoryStore();
+    const notes: string[] = [];
+    const recording: UserMemoryStore = {
+      ...store,
+      save: async (owner, base, next) => {
+        notes.push(next.changeNote);
+        return store.save(owner, base, next);
+      },
+    };
+    await runDayRead(
+      { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+      dayCollection(memoryRoot),
+      recording,
+    );
+    expect(notes).toEqual(["a".repeat(999)]);
+  });
+
   it("writes a standalone Daily for a large conversation and saves the edits in the supplied store", async ({
     onTestFinished,
   }) => {

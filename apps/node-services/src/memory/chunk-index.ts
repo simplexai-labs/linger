@@ -3,6 +3,7 @@ import { withDirectoryLock } from "./filesystem-lock.js";
 import path from "node:path";
 
 import type postgres from "postgres";
+import { clipText } from "@linger/service-kit";
 
 import { memoryDatabase } from "./database.js";
 import { agentWorkspaceRoot } from "./paths.js";
@@ -585,7 +586,7 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
             error instanceof Error ? error.message : "Unknown indexing error";
           await this.#sql`
             UPDATE memory_index.sources
-            SET last_index_error = ${message.slice(0, 2048)}, state = 'failed',
+            SET last_index_error = ${clipText(message, 2048)}, state = 'failed',
                 updated_at = now()
             WHERE tenant_id = ${task.source.identity.tenant_id}
               AND owner_id = ${task.source.identity.user_artifact_owner_actor_id}

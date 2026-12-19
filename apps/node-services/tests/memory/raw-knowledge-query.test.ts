@@ -395,6 +395,46 @@ describe("Raw Chunk search with PG Raw BM25 fallback", () => {
     ]);
   });
 
+  it("never cuts a title or section heading inside a surrogate pair", async () => {
+    const fixtureData = await fixture();
+    // The robot sits at units 511-512, so the 512-unit cut would split it.
+    const long = `${"A".repeat(511)}🤖 decision`;
+    const markdown = [
+      "# Hardware meeting",
+      `## ${long}`,
+      "We drop the speaker; feedback plays through the phone app.",
+    ].join("\n\n");
+    const source = storeDocumentSource(fixtureData.root, {
+      ...meetingDocument,
+      title: long,
+      markdown,
+    });
+    const chunk = chunkSource(markdown).find(
+      (candidate) => candidate.heading === long,
+    )!;
+    const result = await queryPersonalKnowledge(
+      fixtureData.root,
+      request("speaker"),
+      {
+        chunkSearch: {
+          search: async () => [
+            {
+              chunkId: chunk.id,
+              mergedChunkIds: [chunk.id],
+              score: 1 / 61,
+              sourceId: source.id,
+            },
+          ],
+        },
+      },
+    );
+    const [entry] = result.items;
+    expect(entry!.title).toBe("A".repeat(511));
+    expect(
+      entry!.sections.find((section) => section.sectionId === chunk.id)?.title,
+    ).toBe("A".repeat(511));
+  });
+
   it("ranks originals and summaries in separate lists", async () => {
     const fixtureData = await fixture();
     const [room] = await listRawSources(fixtureData.workspace, identity);

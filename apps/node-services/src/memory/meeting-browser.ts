@@ -3,6 +3,7 @@ import { agentWorkspaceRoot } from "./paths.js";
 import crypto from "node:crypto";
 import path from "node:path";
 import { parseOkfFrontmatter } from "@linger/knowledge-format";
+import { clipText } from "@linger/service-kit";
 import type { components } from "@linger/wire-contracts/node-services-internal/types";
 import { loadWikiGraphSubjectsForActor } from "./collector.js";
 import { queryReadyMeetings, type MeetingRow } from "./ready-meetings.js";
@@ -174,7 +175,7 @@ export async function browseMeetings(
       summary: "",
       date: basePath.split("/").slice(1, 4).join("-"),
       updated_at: row.updated_at.toISOString(),
-      content: input.entryId ? (summary?.content ?? "").slice(0, 200_000) : "",
+      content: input.entryId ? clipText(summary?.content ?? "", 200_000) : "",
       meeting: {
         capture_id: row.id,
         started_at: row.started_at.toISOString(),

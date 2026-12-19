@@ -1,3 +1,4 @@
+import { clipText } from "@linger/service-kit";
 import { concurrencyLimit } from "./concurrency.js";
 import type { MemoryScheduleConfig } from "./config.js";
 import {
@@ -291,7 +292,7 @@ export class MemoryScheduler {
     return {
       exhausted: [...this.#failed.values()].map((due) => ({
         ...view(due),
-        terminal_reason: (due.terminalReason ?? "").slice(0, 300),
+        terminal_reason: clipText(due.terminalReason ?? "", 300),
       })),
       pending_retries: [...this.#pending.values()]
         .filter((due) => (due.attempts ?? 0) > 0)
@@ -469,7 +470,7 @@ export class MemoryScheduler {
       failures: failed.slice(0, 200).map((due) => ({
         key: taskKey(due),
         attempts: due.attempts ?? 0,
-        terminal_reason: (due.terminalReason ?? "").slice(0, 300),
+        terminal_reason: clipText(due.terminalReason ?? "", 300),
       })),
     };
   }

@@ -51,4 +51,16 @@ describe("inline content window", () => {
       `${content.slice(0, 799)}…`,
     );
   });
+
+  it("never ends a clipped window inside a surrogate pair", () => {
+    // The robot sits at units 798-799, so the 799-unit cut would split it.
+    const start = `${"a".repeat(798)}🤖${"b".repeat(100)}`;
+    expect(contentWindow(start, terms("zebra"), 800)).toBe(
+      `${"a".repeat(798)}…`,
+    );
+    const match = `zebra ${"a".repeat(792)}🤖 tail`;
+    expect(
+      contentWindow(`${"x ".repeat(50)}\n\n${match}`, terms("zebra"), 800),
+    ).toBe(`…\n\nzebra ${"a".repeat(792)}…`);
+  });
 });

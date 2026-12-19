@@ -11,6 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import type postgres from "postgres";
+import { clipText } from "@linger/service-kit";
 
 import { memoryDatabase } from "./database.js";
 import { requestMemoryStructuredOutput } from "./llm.js";
@@ -233,7 +234,7 @@ export function exchangesFromRows(
       exchange.replies.push({
         author: row.author,
         authorKind: row.author_kind,
-        text: row.body.slice(0, 1_000),
+        text: clipText(row.body, 1_000),
         at: (row.at ?? row.output_at).toISOString(),
       });
   }
@@ -305,7 +306,7 @@ export async function dreamProactiveGuideline(
     reasoningEffort: "low",
   })) as DreamOutput;
   const next = nextGuideline(current, output, today);
-  await store.save(owner, next, output.change_note.slice(0, 2_000));
+  await store.save(owner, next, clipText(output.change_note, 2_000));
   await store.clear(owner, before);
   return {
     status: "updated",

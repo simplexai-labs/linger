@@ -33,6 +33,20 @@ export const displayText = (value: unknown): string => {
   return String(value);
 };
 
+/**
+ * Clips `text` to at most `max` UTF-16 code units without splitting a
+ * surrogate pair: a cut between the halves of a pair drops the whole pair, so
+ * the result never ends in a lone high surrogate. A limit that is not
+ * positive (or NaN) clips to "".
+ */
+export function clipText(text: string, max: number): string {
+  if (!(max > 0)) return "";
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  // A high surrogate at the cut lost its low half; drop the pair.
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 /** Resolves after `ms`; rejects with `signal.reason` when aborted. */
 export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {

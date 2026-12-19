@@ -6,6 +6,7 @@
  * result is what actually happened: an action that changed nothing is
  * no_effect, never done. Risky targets wait for the Human's spoken yes.
  */
+import { clipText } from "@linger/service-kit";
 import { QueryClient } from "@tanstack/react-query";
 
 import { teamHubDone } from "@/features/teamhub/teamhub-api";
@@ -178,7 +179,7 @@ export function readPageTargets(context: VoiceCommandContext, focus = "") {
   listed = new Map();
   const lines: string[] = [];
   const terms = focusTerms(focus);
-  const short = (text: string) => text.slice(0, pageTargetLimits.nameChars);
+  const short = (text: string) => clipText(text, pageTargetLimits.nameChars);
   // Each kind counts from 1, so "the first result" is s1.
   const counts = new Map<string, number>();
   const add = (prefix: string, item: Listed, line: string) => {
@@ -264,7 +265,7 @@ const ambiguous = (options: VoiceCommandOption[]): PageActionResult => ({
   status: "ambiguous",
   detail: `Several match: ${options
     .slice(0, 5)
-    .map((option) => `"${label(option).slice(0, pageTargetLimits.nameChars)}"`)
+    .map((option) => `"${clipText(label(option), pageTargetLimits.nameChars)}"`)
     .join(
       ", ",
     )}. Ask the user which one they mean, or call read_page and click by its id; never pick one yourself.`,
@@ -617,7 +618,7 @@ async function clickOrOpen(
           ) ??
           options.find(
             (option) =>
-              label(option).slice(0, pageTargetLimits.nameChars) === ref.name,
+              clipText(label(option), pageTargetLimits.nameChars) === ref.name,
           ))
         : elementMatches.length === 1
           ? elementMatches[0]

@@ -21,7 +21,7 @@ import {
   InvalidMemoryOutputError,
   memorySectionHeadings,
 } from "./sections.js";
-import { isRecord } from "@linger/service-kit";
+import { clipText, isRecord } from "@linger/service-kit";
 import { sha256Hex } from "@linger/service-kit/node";
 
 // A failed maintenance step waits before retrying: 1, 2, 4 ... 60 minutes.
@@ -163,11 +163,8 @@ export function clipSourceText(
   maxText = MAX_SOURCE_TEXT,
 ): string {
   if (value.length <= maxText) return value;
-  let end = maxText;
-  const last = value.charCodeAt(end - 1);
   // Never keep half of a surrogate pair.
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  const kept = value.slice(0, end);
+  const kept = clipText(value, maxText);
   const omitted = characterCount(value) - characterCount(kept);
   return `${kept}… [${omitted} characters omitted]`;
 }
@@ -199,12 +196,8 @@ function clipStringToBytes(value: string, maxBytes: number): string {
     if (bytes(value.slice(0, mid)) <= budget) low = mid;
     else high = mid - 1;
   }
-  let end = low;
-  if (end > 0) {
-    const lastCode = value.charCodeAt(end - 1);
-    if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
-  }
-  return `${value.slice(0, end)}${suffix}`;
+  // Never keep half of a surrogate pair.
+  return `${clipText(value, low)}${suffix}`;
 }
 
 /**

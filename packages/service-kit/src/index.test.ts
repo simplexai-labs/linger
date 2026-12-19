@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   asError,
+  clipText,
   displayText,
   isNodeError,
   isRecord,
@@ -21,6 +22,38 @@ describe("isRecord", () => {
     expect(isRecord(null)).toBe(false);
     expect(isRecord("text")).toBe(false);
     expect(isRecord(undefined)).toBe(false);
+  });
+});
+
+describe("clipText", () => {
+  it("returns text within the limit untouched", () => {
+    expect(clipText("hello", 120)).toBe("hello");
+    expect(clipText("hello", 5)).toBe("hello");
+  });
+
+  it("cuts ASCII text exactly at the limit", () => {
+    expect(clipText("a".repeat(130), 120)).toBe("a".repeat(120));
+  });
+
+  it("drops a surrogate pair the cut would split", () => {
+    // The robot sits at units 119-120, so the cut at 120 splits it.
+    expect(clipText(`${"a".repeat(119)}🤖tail`, 120)).toBe("a".repeat(119));
+  });
+
+  it("keeps a surrogate pair that ends exactly at the cut", () => {
+    expect(clipText(`${"a".repeat(118)}🤖b`, 120)).toBe(`${"a".repeat(118)}🤖`);
+  });
+
+  it("cuts between characters inside a long emoji run", () => {
+    expect(clipText("🤖".repeat(70), 120)).toBe("🤖".repeat(60));
+    expect(clipText("🤖".repeat(70), 121)).toBe("🤖".repeat(60));
+  });
+
+  it("clips to empty for a limit that is not positive or lands before a pair", () => {
+    expect(clipText("abc", 0)).toBe("");
+    expect(clipText("ab🤖c", -2)).toBe("");
+    expect(clipText("abc", Number.NaN)).toBe("");
+    expect(clipText("🤖ab", 1)).toBe("");
   });
 });
 

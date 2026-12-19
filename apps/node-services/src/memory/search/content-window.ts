@@ -1,3 +1,5 @@
+import { clipText } from "@linger/service-kit";
+
 import { tokenizeSearchText } from "../../bm25.js";
 
 /**
@@ -19,7 +21,8 @@ export function contentWindow(
       new Set(tokenizeSearchText(text).filter((term) => terms.has(term))).size,
   );
   const best = hits.indexOf(Math.max(0, ...hits));
-  if (best < 0 || hits[best] === 0) return `${content.slice(0, maxChars - 1)}…`;
+  if (best < 0 || hits[best] === 0)
+    return `${clipText(content, maxChars - 1)}…`;
   let heading = -1;
   for (let index = best; index >= 0; index -= 1)
     if (paragraphs[index]!.text.startsWith("## ")) {
@@ -37,7 +40,7 @@ export function contentWindow(
     index += 1;
   }
   let window = parts.join("\n\n");
-  if (window.length > maxChars) window = `${window.slice(0, maxChars - 1)}…`;
+  if (window.length > maxChars) window = `${clipText(window, maxChars - 1)}…`;
   else if (index < paragraphs.length) window += "\n\n…";
   return (heading >= 0 ? paragraphs[heading]! : paragraphs[best]!).start > 0
     ? `…\n\n${window}`

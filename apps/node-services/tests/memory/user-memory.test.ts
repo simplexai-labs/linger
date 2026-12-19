@@ -4,6 +4,7 @@ import {
   emptyUserMemory,
   initialUserMemory,
   maintainUserMemory,
+  postgresUserMemoryStore,
   quotedIn,
   renderUserMemory,
   updateUserMemory,
@@ -427,6 +428,16 @@ describe("updateUserMemory", () => {
     });
   });
 
+  it("never cuts the change note inside a surrogate pair", async () => {
+    // The robot sits at units 999-1000, so the 1,000-unit cut would split it.
+    const { request } = answering({
+      edits: [edit({ text: "Prefers short replies" })],
+      change_note: `${"a".repeat(999)}🤖 more`,
+    });
+    const result = await updateUserMemory(input, request);
+    expect(result?.changeNote).toBe("a".repeat(999));
+  });
+
   it("asks for compaction when the file is over the target", async () => {
     const big = {
       ...emptyUserMemory(),
@@ -589,6 +600,45 @@ describe("maintainUserMemory", () => {
     expect(latest()?.sections.interests).toHaveLength(2);
   });
 
+  it("never saves joined change notes cut inside a surrogate pair", async () => {
+    const { store, saves } = memoryStore();
+    const parts = dailyEvidenceParts(
+      [
+        { path: "evidence/d/sessions/a.md", content: "Alice: likes tea" },
+        {
+          path: "evidence/d/sessions/b.md",
+          content: `Alice: plays chess\n${"x".repeat(100_000)}`,
+        },
+      ],
+      "Daily body",
+      "2026-11-03",
+    );
+    // Joined with a space, the robot sits at units 999-1000.
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({
+        edits: [
+          edit({
+            section: "interests",
+            text: "Drinks tea",
+            source_ref: "S1",
+            quote: "likes tea",
+          }),
+        ],
+        change_note: "a".repeat(500),
+      })
+      .mockResolvedValueOnce({
+        edits: [],
+        change_note: `${"b".repeat(498)}🤖c`,
+      });
+    await maintainUserMemory(
+      { owner, human: "Alice", date: "2026-11-03", cadence: "daily", parts },
+      store,
+      request,
+    );
+    expect(saves[0]!.changeNote).toBe(`${"a".repeat(500)} ${"b".repeat(498)}`);
+  });
+
   it("removes a fact the Human dropped from their Profile", async () => {
     const base = {
       version: 3,
@@ -670,6 +720,34 @@ describe("maintainUserMemory", () => {
         request,
       ),
     ).toEqual({ changed: false, edits: 0, dropped: 0 });
+  });
+});
+
+describe("postgresUserMemoryStore", () => {
+  it("never writes a change note cut inside a surrogate pair", async () => {
+    const statements: unknown[][] = [];
+    const tx = Object.assign(
+      async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+        statements.push(values);
+        return [];
+      },
+      { json: (value: unknown) => value },
+    );
+    const sql = {
+      begin: async (work: (transaction: typeof tx) => Promise<unknown>) =>
+        work(tx),
+    };
+    await postgresUserMemoryStore(sql as never).save(owner, null, {
+      sections: memory(),
+      baseProfileRevisionId: null,
+      source: "profile",
+      // The robot sits at units 999-1000, so the 1,000-unit cut would split it.
+      changeNote: `${"a".repeat(999)}🤖 more`,
+      evidence: [],
+    });
+    // record_user_memory_revision(tenant, owner, version, sections, markdown,
+    // base Profile Revision, change note, source, evidence)
+    expect(statements.at(-1)![6]).toBe("a".repeat(999));
   });
 });
 

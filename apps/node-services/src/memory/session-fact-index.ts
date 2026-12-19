@@ -25,6 +25,7 @@ import { isComputerOffline, ModelCallError } from "../runtime-model-call.js";
 import { memoryDatabase } from "./database.js";
 import { localDateWindow } from "./date.js";
 import { memoryLogger } from "./run-telemetry.js";
+import { clipText } from "@linger/service-kit";
 import { sha256Hex } from "@linger/service-kit/node";
 
 /** Facts each recall branch contributes before fusion. Hindsight reads up to
@@ -132,14 +133,15 @@ export function sessionFactText(
   const when = present(fact.when);
   const who = present(fact.who);
   const why = present(fact.why);
-  return [
-    fact.what.trim(),
-    ...(when ? [`When: ${when}`] : []),
-    ...(who ? [`Involving: ${who}`] : []),
-    ...(why ? [why] : []),
-  ]
-    .join(" | ")
-    .slice(0, 1000);
+  return clipText(
+    [
+      fact.what.trim(),
+      ...(when ? [`When: ${when}`] : []),
+      ...(who ? [`Involving: ${who}`] : []),
+      ...(why ? [why] : []),
+    ].join(" | "),
+    1000,
+  );
 }
 
 /**

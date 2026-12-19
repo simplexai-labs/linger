@@ -3,7 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type postgres from "postgres";
-import { isRecord } from "@linger/service-kit";
+import { clipText, isRecord } from "@linger/service-kit";
 import { ModelCallError } from "../runtime-model-call.js";
 import { requestMemoryStructuredOutput } from "./llm.js";
 import { promptRoot } from "./paths.js";
@@ -471,7 +471,7 @@ export async function updateUserMemory(
       sections,
       edits: applied,
       dropped: proposal.edits.length - applied.length,
-      changeNote: (proposal.change_note ?? "").slice(0, 1000),
+      changeNote: clipText(proposal.change_note ?? "", 1000),
     };
   } catch (error) {
     throw new Error(
@@ -568,7 +568,7 @@ export async function maintainUserMemory(
         sections,
         baseProfileRevisionId,
         source: input.cadence,
-        changeNote: notes.join(" ").slice(0, 1000),
+        changeNote: clipText(notes.join(" "), 1000),
         evidence: [
           { edits },
           ...input.parts
@@ -641,7 +641,7 @@ export function postgresUserMemoryStore(sql: postgres.Sql) {
     const markdown = renderUserMemory(next.sections);
     if (Buffer.byteLength(markdown, "utf8") > USER_MEMORY_CAPACITY.max_bytes)
       throw new Error("memory.md exceeds its byte limit");
-    await tx`SELECT memory_source.record_user_memory_revision(${owner.tenantId},${owner.ownerActorId},${next.version},${tx.json(JSON.parse(JSON.stringify(next.sections)))},${markdown},${next.baseProfileRevisionId},${changeNote.slice(0, 1000)},${source},${tx.json(JSON.parse(JSON.stringify(evidence)))})`;
+    await tx`SELECT memory_source.record_user_memory_revision(${owner.tenantId},${owner.ownerActorId},${next.version},${tx.json(JSON.parse(JSON.stringify(next.sections)))},${markdown},${next.baseProfileRevisionId},${clipText(changeNote, 1000)},${source},${tx.json(JSON.parse(JSON.stringify(evidence)))})`;
   };
   const locked = <T>(
     owner: UserMemoryOwner,
