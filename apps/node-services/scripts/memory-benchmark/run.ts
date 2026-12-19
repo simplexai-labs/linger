@@ -34,7 +34,8 @@ import {
   judge,
   judgePrompt,
 } from "./judge.js";
-import { openProduct, type PreparedCorpus, productStages } from "./product.js";
+import { openProduct, prepareCorpora, productStages } from "./product.js";
+import { summarizeAnswers } from "./summary.js";
 
 // Memory's days follow the process time zone; sessions are staged as
 // Asia/Shanghai wall time, as the Memory tests pin.
@@ -273,26 +274,22 @@ async function runOne(arm: Arm, round: number, item: Case) {
 const corpora = [
   ...new Map(cases.map((item) => [item.corpus.id, item.corpus])).values(),
 ];
-let preparedCount = 0;
-const prepared = (
-  await Promise.all(
-    (arms.some((arm) => arm !== "none") ? corpora : []).map(async (corpus) => {
-      const started = performance.now();
-      try {
-        const result = await product.prepare(corpus);
-        console.log(
-          `Prepared history ${++preparedCount}/${corpora.length} (${corpus.sessions.length} sessions) in ${((performance.now() - started) / 1000).toFixed(0)} s`,
-        );
-        return result;
-      } catch (error) {
-        console.error(
-          `ERROR preparing ${corpus.id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return undefined;
-      }
-    }),
-  )
-).filter((item): item is PreparedCorpus => Boolean(item));
+const { prepared, failedFactWindows } = await prepareCorpora(
+  arms.some((arm) => arm !== "none") ? corpora : [],
+  (corpus) => product.prepare(corpus),
+  {
+    onPrepared: (corpus, _result, completed, seconds) => {
+      console.log(
+        `Prepared history ${completed}/${corpora.length} (${corpus.sessions.length} sessions) in ${seconds.toFixed(0)} s`,
+      );
+    },
+    onError: (corpus, error) => {
+      console.error(
+        `ERROR preparing ${corpus.id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  },
+);
 
 const work =
   rounds && arms.length
@@ -331,73 +328,6 @@ async function readAnswers(directory: string): Promise<StoredAnswer[]> {
   return answers;
 }
 
-interface ArmSummary {
-  rounds: number[];
-  mean: number;
-  min: number;
-  max: number;
-  errors: number;
-  by_type: Record<string, number>;
-  tokens: { prompt: number; completion: number };
-  seconds_per_answer: number;
-  tool_calls_per_answer: number;
-}
-
-function summarize(
-  answers: StoredAnswer[],
-  cases: number,
-): Record<string, ArmSummary> {
-  const result: Record<string, ArmSummary> = {};
-  for (const arm of [...new Set(answers.map((answer) => answer.arm))].sort()) {
-    const own = answers.filter((answer) => answer.arm === arm);
-    const roundNumbers = [...new Set(own.map((answer) => answer.round))].sort();
-    const accuracy = roundNumbers.map(
-      (round) =>
-        own.filter(
-          (answer) => answer.round === round && answer.judgment?.correct,
-        ).length / cases,
-    );
-    const types = [...new Set(own.map((answer) => answer.type))].sort();
-    const answered = own.filter((answer) => answer.record);
-    result[arm] = {
-      rounds: accuracy,
-      mean: accuracy.reduce((sum, value) => sum + value, 0) / accuracy.length,
-      min: Math.min(...accuracy),
-      max: Math.max(...accuracy),
-      errors: own.filter((answer) => answer.error).length,
-      by_type: Object.fromEntries(
-        types.map((type) => {
-          const typed = own.filter((answer) => answer.type === type);
-          return [
-            type,
-            typed.filter((answer) => answer.judgment?.correct).length /
-              typed.length,
-          ];
-        }),
-      ),
-      tokens: {
-        prompt: answered.reduce(
-          (sum, answer) => sum + answer.record!.usage.prompt,
-          0,
-        ),
-        completion: answered.reduce(
-          (sum, answer) => sum + answer.record!.usage.completion,
-          0,
-        ),
-      },
-      seconds_per_answer:
-        answered.reduce((sum, answer) => sum + answer.record!.seconds, 0) /
-        Math.max(1, answered.length),
-      tool_calls_per_answer:
-        answered.reduce(
-          (sum, answer) => sum + answer.record!.tool_calls.length,
-          0,
-        ) / Math.max(1, answered.length),
-    };
-  }
-  return result;
-}
-
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
 const summary = {
   plan: args.plan,
@@ -422,13 +352,14 @@ const summary = {
     ),
     wiki_pages: prepared.reduce((sum, item) => sum + item.wiki_pages, 0),
     dailies: prepared.reduce((sum, item) => sum + item.dailies, 0),
+    failed_fact_windows: failedFactWindows,
     seconds: prepared.reduce((sum, item) => sum + item.seconds, 0),
   },
   model_usage: {
     preparation: productGateway.usage,
     judge: judgeGateway.usage,
   },
-  arms: summarize(await readAnswers(out), cases.length),
+  arms: summarizeAnswers(await readAnswers(out), cases.length),
 };
 const baseline = args.baseline
   ? (JSON.parse(
