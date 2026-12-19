@@ -636,6 +636,11 @@ func startCodexOAuth(ctx context.Context, executable, method string, env map[str
 }
 
 func startAntigravityOAuth(ctx context.Context, executable string, env map[string]string) (*OAuthSession, error) {
+	if runtime.GOOS == "windows" {
+		// agy login owns the loopback listener and prints the same authorization
+		// URL it opens. --no-browser would instead require a pasted code.
+		return startBrowserCaptureOAuth(ctx, "antigravity", executable, []string{"login"}, env, false, false, "browser")
+	}
 	session, err := startAntigravityPTYOAuth(ctx, executable, env)
 	if errors.Is(err, errPTYUnsupported) {
 		return nil, &SetupError{
