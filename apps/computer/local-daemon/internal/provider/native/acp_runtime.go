@@ -58,6 +58,13 @@ func (d *acpDialect) providerID() string {
 	return "acp"
 }
 
+func (d *acpDialect) supportsResidency(caps acpCapabilities) bool {
+	if d != nil && (d.WarmPrestart != nil || d.PrepareSessionParams != nil) {
+		return caps.SessionList && caps.SessionResume
+	}
+	return caps.LoadSession || (caps.SessionList && caps.SessionResume)
+}
+
 func (d *acpDialect) residentKey(profile Profile) string {
 	if d != nil && d.ResidentKey != nil {
 		return d.ResidentKey(profile)
@@ -159,7 +166,7 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 	)
 
 	if key != "" && residents != nil && residents.enabled() {
-		proc, adopted, takeErr := residents.take(key, acpMismatch(residents, r.dialect.DefaultModel, wantShape, spec), r.profile.Logger, spec.Readiness)
+		proc, adopted, takeErr := residents.take(key, acpMismatch(residents, r.dialect, wantShape, spec), r.profile.Logger, spec.Readiness)
 		if takeErr != nil {
 			return nil, takeErr
 		}
@@ -264,7 +271,7 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 		authFP, hookDir, cleanHome, "", false,
 	)
 
-	live, fields := residents.peek(key, acpMismatch(residents, r.dialect.DefaultModel, wantShape, spec))
+	live, fields := residents.peek(key, acpMismatch(residents, r.dialect, wantShape, spec))
 	if live && len(fields) == 0 {
 		residents.touch(key)
 		return acpSettledRun(Outcome{Status: statusCompleted, SessionID: spec.ResumeID}), nil
@@ -307,9 +314,9 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 		residents.retire(proc)
 		return nil, fmt.Errorf("initialize %s pre-start: %w", name, err)
 	}
-	if !caps.supportsResidency() {
+	if !r.dialect.supportsResidency(caps) {
 		residents.retire(proc)
-		return nil, fmt.Errorf("%w: %s ACP server lacks session list or resume support", ErrProviderPrepareNotEligible, name)
+		return nil, fmt.Errorf("%w: %s ACP server lacks session load or list/resume support", ErrProviderPrepareNotEligible, name)
 	}
 	if r.dialect.WarmPrestart != nil {
 		if err := r.dialect.WarmPrestart(ctx, proc, r.profile.Env, spec.Dir); err != nil {
@@ -724,7 +731,7 @@ func (t *acpTurn) park(outcome Outcome) bool {
 	clean := !t.background && len(t.tools) == 0 && t.sessionID != ""
 	t.mu.Unlock()
 	if outcome.Status != statusCompleted || t.runCtx.Err() != nil || !clean ||
-		residents == nil || p.shape == nil || !p.caps.supportsResidency() || !p.alive() ||
+		residents == nil || p.shape == nil || !t.dialect.supportsResidency(p.caps) || !p.alive() ||
 		!residents.enabled() {
 		return false
 	}
@@ -810,7 +817,7 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 				return failed("protocol_incompatible", name+" ACP handshake failed: "+err.Error())
 			}
 			t.proc.caps = caps
-			if caps.supportsResidency() && t.parkShape != nil {
+			if t.dialect.supportsResidency(caps) && t.parkShape != nil {
 				t.proc.shape = t.parkShape
 			}
 		} else {

@@ -866,6 +866,26 @@ export function normalizePluginBundleEntries(
     }
   }
 
+  if (id === "workbuddy") {
+    if (
+      hasOtherAspects ||
+      [...entries.keys()].some((key) => key.startsWith("bin/"))
+    ) {
+      throw new Error(
+        'Curated plugin id "workbuddy" cannot bundle local binaries, connectors, or skills.',
+      );
+    }
+    if (
+      command !== "codebuddy" ||
+      JSON.stringify(args ?? []) !==
+        '["--serve","--acp","--acp-transport","stdio","--setting-sources","","--strict-mcp-config"]'
+    ) {
+      throw new Error(
+        'Curated plugin id "workbuddy" must use the curated codebuddy command and args.',
+      );
+    }
+  }
+
   const rawNpmPkg =
     typeof rawManifest.npm_package === "string" &&
     rawManifest.npm_package.trim()
@@ -893,6 +913,11 @@ export function normalizePluginBundleEntries(
   ) {
     throw new Error(
       'Curated plugin id "dsh" must use npm_package "@deepseek-ai/dsh".',
+    );
+  }
+  if (id === "workbuddy" && npmPackage !== undefined) {
+    throw new Error(
+      'Curated plugin id "workbuddy" must not declare npm_package.',
     );
   }
 

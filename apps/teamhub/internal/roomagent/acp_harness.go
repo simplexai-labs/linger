@@ -44,7 +44,11 @@ func (g *HTTPGateway) ConfigureLocalComputerAcpHarness(
 	if !validModelSourceTarget(target) || !acpHarnessIDPattern.MatchString(harnessID) {
 		return nodeservicesinternal.LocalComputerAcpHarness{}, ErrLocalComputerNotFound
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, localModelSourceProbeTimeout)
+	timeout := localModelSourceProbeTimeout
+	if harnessID == "workbuddy" {
+		timeout = localModelSourceRequestTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := g.modelSourceClient.ConfigureLocalComputerAcpHarnessWithResponse(
 		probeCtx,

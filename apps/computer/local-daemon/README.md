@@ -20,7 +20,8 @@ setting from existing Computer configuration on first load. Existing
 - `internal/provider`: Codex/Claude/Pi/Antigravity/ACP execution adapters, sharing
   the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
   Antigravity and external ACP 1.0 CLIs.
-- `internal/acpharness`: curated (`dsh --profile acp`) and owner-only local
+- `internal/acpharness`: curated (`dsh --profile acp` and WorkBuddy
+  `codebuddy --serve --acp --acp-transport stdio`) and owner-only local
   (`~/.linger/harnesses/*.{yaml,yml,json}` or `<id>/manifest.{json,yaml,yml}`,
   `0600`, with managed executables under `<id>/bin/` or
   `<id>/runtime/node_modules/.bin/`) unified plugin registry covering ACP 1.0
@@ -32,6 +33,28 @@ setting from existing Computer configuration on first load. Existing
   local child-process and script-skill gate, double environment-variable lock,
   `0600` secret persistence in `<StateDirectory>/acp-harnesses.json`, uninstall
   cleanup, and live ACP model and MCP tool catalog probing.
+- The curated WorkBuddy adapter discovers `codebuddy` on `PATH` and the verified
+  macOS `/Applications/WorkBuddy.app` or `~/Applications/WorkBuddy.app` bundle;
+  an absolute `LINGER_WORKBUDDY_PATH` is an exclusive override. Its fixed launch
+  adds `--setting-sources ""` and `--strict-mcp-config`, and sets
+  `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1` locally. Each new process authenticates
+  with ACP `authenticate(external)` before opening a session because account
+  sign-in does not skip WorkBuddy's process-level authentication. Only the
+  curated WorkBuddy ID handles `_codebuddy.ai/authUrl`; the URL must be
+  HTTPS on `www.workbuddy.cn/login` with one non-empty login `state`, and is
+  opened through the owned local browser launcher without logging its query.
+  Generic local ACP manifests cannot invoke this browser flow, and a curated
+  harness without an npm runtime rejects every manifest `npm_package` (Desktop
+  enforces the same rule before provisioning). Background discovery and Room
+  turns authenticate silently and return `authentication_required` if a browser
+  is needed; only an explicit Settings > Plugins > Configure action may open it.
+  Agent Service allows 180 seconds and TeamHub 185 seconds for this interactive
+  flow (other ACP configuration keeps 45/50 seconds). The direct-child browser
+  launcher outlives the authentication context. Configure transactions remain
+  serialized, but the global store lock is released during the live probe so
+  Discover and cache commits continue. WorkBuddy's advertised `loadSession`
+  enables warm resident reuse and cold `session/load`
+  recovery; the adapter never calls its unsupported `session/close` method.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module

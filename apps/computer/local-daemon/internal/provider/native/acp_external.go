@@ -73,5 +73,8 @@ func newExternalACPRuntime(profile Profile) Runtime {
 			return slices.Clone(launchArgs), nil, "", "", "", nil
 		},
 	}
+	if strings.TrimSpace(profile.HarnessID) == workBuddyHarnessID {
+		dialect.OpenCall = workBuddyOpenSession(false)
+	}
 	return newACPRuntime(profile, dialect)
 }

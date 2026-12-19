@@ -32,6 +32,9 @@ type ACPProbeOptions struct {
 	Args        []string
 	TempBase    string
 	OpenCall    func(ctx context.Context, conn *acpConn, env map[string]string, open func() (json.RawMessage, error)) (json.RawMessage, error)
+	// InteractiveWorkBuddyAuth permits the curated WorkBuddy browser flow only
+	// for an explicit owner configuration action, never background discovery.
+	InteractiveWorkBuddyAuth bool
 }
 
 type acpSessionUsage struct {
@@ -397,8 +400,12 @@ func ProbeACPCatalog(ctx context.Context, inv Invocation, opts ACPProbeOptions) 
 	env := invocationEnvironment(inv)
 	openCall := opts.OpenCall
 	if openCall == nil {
-		openCall = func(_ context.Context, _ *acpConn, _ map[string]string, open func() (json.RawMessage, error)) (json.RawMessage, error) {
-			return open()
+		if providerID == workBuddyHarnessID {
+			openCall = workBuddyOpenSession(opts.InteractiveWorkBuddyAuth)
+		} else {
+			openCall = func(_ context.Context, _ *acpConn, _ map[string]string, open func() (json.RawMessage, error)) (json.RawMessage, error) {
+				return open()
+			}
 		}
 	}
 	hasModels := func(options []acpConfigOption) bool {

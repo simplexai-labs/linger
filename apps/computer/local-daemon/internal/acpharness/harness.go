@@ -40,14 +40,15 @@ import (
 )
 
 const (
-	storeSchema           = "linger.acp-harnesses/v1"
-	storeFileName         = "acp-harnesses.json"
-	maxManifestBytes      = 64 * 1024
-	maxIconSVGBytes       = 16 * 1024
-	maxStoreBytes         = 256 * 1024
-	maxEnvValueBytes      = 4096
-	defaultProbeTimeout   = 15 * time.Second
-	defaultVersionTimeout = 3 * time.Second
+	storeSchema               = "linger.acp-harnesses/v1"
+	storeFileName             = "acp-harnesses.json"
+	maxManifestBytes          = 64 * 1024
+	maxIconSVGBytes           = 16 * 1024
+	maxStoreBytes             = 256 * 1024
+	maxEnvValueBytes          = 4096
+	defaultProbeTimeout       = 15 * time.Second
+	workBuddyAuthProbeTimeout = 3 * time.Minute
+	defaultVersionTimeout     = 3 * time.Second
 
 	// LocalPolicyHarnessID is the synthetic target used to toggle AllowUnverified
 	// without addressing a single installed plugin.
@@ -56,6 +57,9 @@ const (
 
 // DeepSeekIconSVG is the sanitized brand icon for the curated DeepSeek Harness.
 const DeepSeekIconSVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"/></svg>`
+
+// WorkBuddyIconSVG is the sanitized brand icon for the curated WorkBuddy harness.
+const WorkBuddyIconSVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>WorkBuddy</title><defs><linearGradient id="wb-bg" x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse"><stop stop-color="#08C9B0"/><stop offset="1" stop-color="#75DF72"/></linearGradient></defs><rect x="1" y="1" width="22" height="22" rx="5" fill="url(#wb-bg)"/><path d="M17.7 3.8c.5-.5 1.2-.1 1.4.5l1.2 3.6 2.1 1.1-5.4 1.5-4.8 2.7-6.4 4.2-3.5-1.4 3.3-3.4-3.5-.4c-.8-.1-.9-.9-.2-1.2 2.2-.9 4.3-.4 6.1-.2 2.5-2.4 5.1-3.7 7.2-4.4l2.5-2.6z" fill="#EFFFFB"/><path d="M9 12.1c2.6-2.3 6.1-4 8.5-3.2 2.4.8 3.8 3.4 4.5 6.1-1.7 3.1-5.6 5.2-10.1 6.7-2.6-1.9-4.2-4.3-4-6.5.1-1.2.4-2.2 1.1-3.1z" fill="url(#wb-bg)"/><path d="M11 16.1l1.5 2.2m4-5.4l1.5 2.2" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>`
 
 // Structured refusal codes returned by Manager.Configure.
 const (
@@ -227,6 +231,12 @@ type storedHarnessEntry struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
+func sameStoredHarnessEntry(a, b storedHarnessEntry) bool {
+	enabledEqual := a.Enabled == nil && b.Enabled == nil ||
+		(a.Enabled != nil && b.Enabled != nil && *a.Enabled == *b.Enabled)
+	return enabledEqual && maps.Equal(a.Env, b.Env)
+}
+
 type probeCacheKey struct {
 	harnessID  string
 	executable string
@@ -267,6 +277,7 @@ type Manager struct {
 	skillsMu           sync.Mutex
 	activeSkillDigests map[string]string
 	cacheMu            sync.Mutex
+	cacheGeneration    uint64
 	cache              map[probeCacheKey]cachedProbe
 	connectorCache     map[connectorProbeKey]cachedConnectorProbe
 	active             map[string]resolvedHarness
@@ -365,6 +376,20 @@ func BuiltinSpecs() []Spec {
 				},
 			},
 			HasLocalCredential: dshHasLocalCredential,
+		},
+		{
+			ID:             "workbuddy",
+			Name:           "WorkBuddy",
+			PluginVersion:  "2.176.0",
+			IconSVG:        WorkBuddyIconSVG,
+			Description:    "WorkBuddy coding agent over ACP. Configure to sign in through the official WorkBuddy page.",
+			Source:         "builtin",
+			Command:        "codebuddy",
+			Args:           []string{"--serve", "--acp", "--acp-transport", "stdio", "--setting-sources", "", "--strict-mcp-config"},
+			InstallHint:    "Install WorkBuddy, then use Configure to sign in through its official page.",
+			DocsURL:        "https://www.workbuddy.cn/",
+			DefaultEnabled: true,
+			RequireLabeled: true,
 		},
 	}
 }
@@ -585,6 +610,9 @@ func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]boo
 			return Spec{}, false
 		}
 		if spec.Command != builtin.Command || !slices.Equal(spec.Args, builtin.Args) {
+			return Spec{}, false
+		}
+		if spec.NPMPackage != "" && builtin.NPMPackage == "" {
 			return Spec{}, false
 		}
 		if spec.NPMPackage != "" &&
@@ -880,7 +908,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		rawModel = parsedModel
 	}
 
-	env := augmentHarnessRuntimeEnv(baseEnv)
+	env := curatedHarnessRuntimeEnv(chosen.spec, augmentHarnessRuntimeEnv(baseEnv))
 	for k, v := range chosen.env {
 		if !IsForbiddenEnvKey(k) && v != "" {
 			env[k] = v
@@ -902,6 +930,9 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 // Computer, probes its live ACP catalog when enabled and installed, and
 // returns its redacted diagnostic view.
 func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.AcpHarnessDiagnostic, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "ACP harness configuration was canceled or expired before it started.", Retryable: true}
+	}
 	m.writeMu.Lock()
 	locked := true
 	unlock := func() {
@@ -925,6 +956,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 		}
 		wasAllowed := state.AllowUnverified
 		state.AllowUnverified = *input.AllowUnverified
+		if err := ctx.Err(); err != nil {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "Local plugin policy update was canceled or expired before it could be saved.", Retryable: true}
+		}
 		if err := m.writeStore(state); err != nil {
 			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "Could not save local plugin policy on this Computer."}
 		}
@@ -973,10 +1007,16 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 			state.AllowUnverified = *input.AllowUnverified
 		}
 		delete(state.Harnesses, harnessID)
+		if err := ctx.Err(); err != nil {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "ACP harness uninstall was canceled or expired before it could be saved.", Retryable: true}
+		}
 		if err := m.writeStore(state); err != nil {
 			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "Could not update ACP harness store on this Computer."}
 		}
 		m.mutationSeq.Add(1)
+		if err := ctx.Err(); err != nil {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "ACP harness uninstall was canceled or expired before local files could be removed.", Retryable: true}
+		}
 		m.removeLocalManifestFiles(harnessID)
 		m.invalidateCacheForHarness(harnessID)
 		_ = native.StopParkedExternalACPResidents(harnessID, "uninstalled")
@@ -1074,7 +1114,25 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 
 	baseEnv := m.baseEnvironment()
 	m.invalidateCacheForHarness(harnessID)
+	unlock()
 	resolved := m.evaluateHarness(ctx, *target, candidate, state.AllowUnverified, baseEnv, true)
+	m.writeMu.Lock()
+	locked = true
+	if err := ctx.Err(); err != nil {
+		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "ACP harness configuration was canceled or expired before it could be saved.", Retryable: true}
+	}
+	latest := m.readStore()
+	target = m.lookupSpecForConfigure(harnessID, latest)
+	if target == nil {
+		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeNotFound, Message: fmt.Sprintf("ACP harness %q was removed before its probe completed.", harnessID)}
+	}
+	if !sameStoredHarnessEntry(existing, latest.Harnesses[harnessID]) {
+		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: fmt.Sprintf("%s changed while its probe was running; review and retry the configuration.", target.Name), Retryable: true}
+	}
+	state = latest
+	if input.AllowUnverified != nil {
+		state.AllowUnverified = *input.AllowUnverified
+	}
 	if enabled && resolved.installed && submittedCredentials {
 		if resolved.diagnostic.Status == "authentication_required" {
 			return wire.AcpHarnessDiagnostic{}, &HarnessError{
@@ -1273,6 +1331,7 @@ func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]stri
 
 func (m *Manager) invalidateCacheForHarness(harnessID string) {
 	m.cacheMu.Lock()
+	m.cacheGeneration++
 	for k := range m.cache {
 		if k.harnessID == harnessID {
 			delete(m.cache, k)
@@ -1360,7 +1419,7 @@ func (m *Manager) evaluateHarness(
 	}
 	sort.Strings(configuredKeys)
 
-	mergedEnv := augmentHarnessRuntimeEnv(baseEnv)
+	mergedEnv := curatedHarnessRuntimeEnv(spec, augmentHarnessRuntimeEnv(baseEnv))
 	for k, v := range filteredEnv {
 		mergedEnv[k] = v
 	}
@@ -1552,20 +1611,28 @@ func (m *Manager) evaluateHarness(
 		modUnixNs:  modUnixNs,
 		envDigest:  envDigest,
 	}
+	m.cacheMu.Lock()
+	generation := m.cacheGeneration
 	if !forceLive {
-		m.cacheMu.Lock()
 		cached, ok := m.cache[key]
 		m.cacheMu.Unlock()
 		if ok {
 			applyProbeToDiagnostic(&out.diagnostic, spec, cached)
 			return out
 		}
+	} else {
+		m.cacheMu.Unlock()
 	}
 
-	probed := m.runProbe(ctx, spec, execPath, mergedEnv)
+	probed := m.runProbe(ctx, spec, execPath, mergedEnv, forceLive)
 	if probed.status == "ready" || probed.status == "authentication_required" {
 		m.cacheMu.Lock()
-		m.cache[key] = probed
+		if forceLive || generation == m.cacheGeneration {
+			if forceLive {
+				m.cacheGeneration++
+			}
+			m.cache[key] = probed
+		}
 		m.cacheMu.Unlock()
 	}
 	applyProbeToDiagnostic(&out.diagnostic, spec, probed)
@@ -1618,17 +1685,23 @@ func applyProbeToDiagnostic(diag *wire.AcpHarnessDiagnostic, spec Spec, probed c
 	diag.Models = models
 }
 
-func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string) cachedProbe {
+func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string, interactive bool) cachedProbe {
 	version := probeExecutableVersion(ctx, execPath, env)
 
-	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
+	interactiveWorkBuddy := interactive && spec.Source == "builtin" && spec.ID == "workbuddy"
+	probeTimeout := m.probeTimeout
+	if interactiveWorkBuddy {
+		probeTimeout = workBuddyAuthProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	inv := native.NewInvocation(execPath, nil).WithEnvironment(env)
 	probe, err := native.ProbeACPCatalog(probeCtx, inv, native.ACPProbeOptions{
-		ProviderID:  spec.ID,
-		DisplayName: spec.Name,
-		Args:        spec.Args,
-		TempBase:    m.tempBase,
+		ProviderID:               spec.ID,
+		DisplayName:              spec.Name,
+		Args:                     spec.Args,
+		TempBase:                 m.tempBase,
+		InteractiveWorkBuddyAuth: interactiveWorkBuddy,
 	})
 	if err != nil {
 		msg := fmt.Sprintf("%s ACP handshake failed", spec.Name)
@@ -1738,6 +1811,29 @@ func sortedActiveSlice(active map[string]resolvedHarness) []resolvedHarness {
 }
 
 func findHarnessExecutable(spec Spec, harnessesDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
+	if spec.Source == "builtin" && spec.ID == "workbuddy" {
+		if override := strings.TrimSpace(env["LINGER_WORKBUDDY_PATH"]); override != "" {
+			if !filepath.IsAbs(override) {
+				return "", "", 0
+			}
+			return provider.ResolveHarnessExecutable(override, env)
+		}
+		if entry, resolved, mod := provider.ResolveHarnessExecutable(spec.Command, env); resolved != "" {
+			return entry, resolved, mod
+		}
+		if runtime.GOOS == "darwin" {
+			candidates := []string{"/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"}
+			if home := strings.TrimSpace(env["HOME"]); filepath.IsAbs(home) {
+				candidates = append(candidates, filepath.Join(home, "Applications", "WorkBuddy.app", "Contents", "Resources", "app.asar.unpacked", "cli", "bin", "codebuddy"))
+			}
+			for _, candidate := range candidates {
+				if entry, resolved, mod := provider.ResolveHarnessExecutable(candidate, env); resolved != "" {
+					return entry, resolved, mod
+				}
+			}
+		}
+		return "", "", 0
+	}
 	return findCommandExecutable(spec.Command, spec.ID, harnessesDir, env, spec.Source != "builtin")
 }
 
@@ -1785,6 +1881,20 @@ func findCommandExecutable(rawCommand, pluginID, harnessesDir string, env map[st
 		return candidate, resolved, info.ModTime().UnixNano()
 	}
 	return "", "", 0
+}
+
+func curatedHarnessRuntimeEnv(spec Spec, baseEnv map[string]string) map[string]string {
+	if spec.Source != "builtin" || spec.ID != "workbuddy" {
+		return baseEnv
+	}
+	env := maps.Clone(baseEnv)
+	if env == nil {
+		env = map[string]string{}
+	}
+	// The installed WorkBuddy Lite bundle requires this process-local selector.
+	// It is fixed by the curated spec, never accepted from a manifest or Room.
+	env["CODEBUDDY_FORCE_LITE_WB_BUNDLE"] = "1"
+	return env
 }
 
 func augmentHarnessRuntimeEnv(baseEnv map[string]string) map[string]string {

@@ -606,6 +606,10 @@ export class RunnerLocalCapabilities {
       );
     }
     const commandId = this.context.createId();
+    const timeoutMs =
+      command.harnessId === "workbuddy"
+        ? ACP_HARNESS_INTERACTIVE_AUTH_TIMEOUT_MS
+        : ACP_HARNESS_TIMEOUT_MS;
     const envelope = parseAgentToDaemonEnvelope({
       type: "execute",
       kind: "acp_harness",
@@ -615,7 +619,7 @@ export class RunnerLocalCapabilities {
       tenant_id: command.tenantId,
       owner_actor_id: command.ownerActorId,
       connection_epoch: connection.connectionEpoch,
-      expires_at: new Date(Date.now() + ACP_HARNESS_TIMEOUT_MS).toISOString(),
+      expires_at: new Date(Date.now() + timeoutMs).toISOString(),
       action: "configure",
       harness_id: command.harnessId,
       ...(command.enabled !== undefined ? { enabled: command.enabled } : {}),
@@ -644,7 +648,7 @@ export class RunnerLocalCapabilities {
             true,
           ),
         );
-      }, ACP_HARNESS_TIMEOUT_MS);
+      }, timeoutMs);
       timer.unref();
       onAbort = () => reject(signal?.reason);
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -1022,6 +1026,7 @@ const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
 const ACP_HARNESS_TIMEOUT_MS = 45_000;
+const ACP_HARNESS_INTERACTIVE_AUTH_TIMEOUT_MS = 180_000;
 
 const requireLocalSkillScan = (
   outcome: LocalSkillOutcome,

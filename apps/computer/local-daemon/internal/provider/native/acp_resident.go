@@ -90,15 +90,15 @@ func (s *acpShape) differsBase(want *acpShape) []string {
 // thinking state.
 func acpMismatch(
 	residents *residentTable[*acpProcess],
-	defaultModelSentinel string,
+	dialect *acpDialect,
 	want *acpShape,
 	spec RunSpec,
 ) func(*acpProcess) []string {
 	isDefaultModel := func(m string) bool {
-		return m == "" || (defaultModelSentinel != "" && m == defaultModelSentinel)
+		return dialect.isDefaultModel(m)
 	}
 	return func(p *acpProcess) []string {
-		if p.shape == nil || !p.caps.supportsResidency() {
+		if p.shape == nil || !dialect.supportsResidency(p.caps) {
 			return []string{"shape"}
 		}
 		fields := p.shape.differsBase(want)
