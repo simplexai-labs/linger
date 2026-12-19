@@ -375,6 +375,7 @@ export function classifyShellTools(toolCalls) {
   const readOnlyTools = [];
   const mutationTools = [];
   const readOnlyBuiltinTools = [];
+  const redactedShellTools = [];
 
   for (const t of toolCalls || []) {
     const name = String(t.toolName || t.name || "");
@@ -399,8 +400,10 @@ export function classifyShellTools(toolCalls) {
     }
 
     if (SHELL_EXEC_TOOL_NAMES.has(lowerName)) {
-      // Metadata-only log records with redacted args (`args === null`) cannot be classified as shell cheats without command text.
-      if (args === null) continue;
+      if (args === null) {
+        redactedShellTools.push({ tool: name, kind: "redacted_args" });
+        continue;
+      }
       const objArgs = args || {};
       const cmd =
         typeof objArgs === "string"
@@ -442,10 +445,12 @@ export function classifyShellTools(toolCalls) {
     hasAnyShellViolation,
     hasReadOnlyInspection,
     hasMutationCheat,
+    hasRedactedShellCall: redactedShellTools.length > 0,
     violationKind,
     readOnlyTools,
     mutationTools,
     readOnlyBuiltinTools,
+    redactedShellTools,
     allShellToolNames: [...readOnlyTools, ...mutationTools].map((x) => x.tool),
   };
 }
@@ -513,6 +518,7 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
     uiExecCalls: 0,
     cuaCalls: 0,
     codexCuaCalls: 0,
+    llmTurns: 0,
     failedCalls: 0,
     redundantListWindows: 0,
     consecutiveRetryLoops: 0,
@@ -547,6 +553,7 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
   let lastToolName = "";
   let consecutiveSameFail = 0;
   let consecutiveListWindows = 0;
+  let lastTokenTuple = "";
 
   const lines = fs
     .readFileSync(jsonlPath, "utf8")
@@ -588,19 +595,31 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
         entry.payload?.total_token_usage ||
         entry.payload;
       if (info && typeof info.input_tokens === "number") {
+        const inTokens = info.input_tokens || 0;
+        const cachedTokens = info.cached_input_tokens || 0;
+        const outTokens = info.output_tokens || 0;
+        const tuple = `${inTokens}:${cachedTokens}:${outTokens}`;
+        const isCumulative =
+          Boolean(entry.payload?.info?.total_token_usage) ||
+          Boolean(entry.payload?.total_token_usage);
+        if (isCumulative) {
+          if (
+            (inTokens > 0 || cachedTokens > 0 || outTokens > 0) &&
+            tuple !== lastTokenTuple
+          ) {
+            summary.llmTurns += 1;
+            lastTokenTuple = tuple;
+          }
+        } else {
+          summary.llmTurns += 1;
+        }
         summary.tokens.available = true;
-        summary.tokens.input = Math.max(
-          summary.tokens.input,
-          info.input_tokens || 0,
-        );
+        summary.tokens.input = Math.max(summary.tokens.input, inTokens);
         summary.tokens.cachedInput = Math.max(
           summary.tokens.cachedInput,
-          info.cached_input_tokens || 0,
+          cachedTokens,
         );
-        summary.tokens.output = Math.max(
-          summary.tokens.output,
-          info.output_tokens || 0,
-        );
+        summary.tokens.output = Math.max(summary.tokens.output, outTokens);
       }
       continue;
     }
@@ -787,26 +806,75 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
   return summary;
 }
 
-export function inspectCodexRollout(jsonlPath) {
-  const s = scanCodexRolloutJsonl(jsonlPath);
-  return {
-    actualModel: s.actualModel,
-    actualEffort: s.actualEffort,
-    totalToolCalls: s.totalToolCalls,
-    uiExecCalls: s.uiExecCalls,
-    codexCuaCalls: s.codexCuaCalls,
-    failedCalls: s.failedCalls,
+export function inspectCodexRollouts(jsonlPaths) {
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const rawPath of Array.isArray(jsonlPaths) ? jsonlPaths : []) {
+    if (!rawPath) continue;
+    const resolved = path.resolve(rawPath);
+    const key =
+      process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePaths.push(rawPath);
+  }
+
+  const agg = {
+    actualModel: null,
+    actualEffort: null,
+    totalToolCalls: 0,
+    toolSearchCalls: 0,
+    uiExecCalls: 0,
+    codexCuaCalls: 0,
+    llmTurns: 0,
+    failedCalls: 0,
+    toolCounts: {},
     tokens: {
-      input: s.tokens.input,
-      cachedInput: s.tokens.cachedInput,
-      output: s.tokens.output,
-      kvHitRatio: s.tokens.kvHitRatio,
+      input: 0,
+      cachedInput: 0,
+      output: 0,
+      kvHitRatio: null,
     },
-    toolSpans: s.toolSpans.map(({ startMs, endMs }) => ({ startMs, endMs })),
-    toolCalls: s.toolCalls,
-    shellToolCalls: s.shellToolCalls,
-    shellClassification: s.shellClassification,
+    toolSpans: [],
+    toolCalls: [],
+    shellToolCalls: [],
+    shellClassification: classifyShellTools([]),
   };
+
+  for (const jsonlPath of uniquePaths) {
+    const s = scanCodexRolloutJsonl(jsonlPath);
+    if (s.actualModel) agg.actualModel = s.actualModel;
+    if (s.actualEffort) agg.actualEffort = s.actualEffort;
+    agg.totalToolCalls += s.totalToolCalls;
+    agg.toolSearchCalls += s.toolSearchCalls;
+    agg.uiExecCalls += s.uiExecCalls;
+    agg.codexCuaCalls += s.codexCuaCalls;
+    agg.llmTurns += s.llmTurns;
+    agg.failedCalls += s.failedCalls;
+    for (const [toolName, count] of Object.entries(s.toolCounts)) {
+      agg.toolCounts[toolName] = (agg.toolCounts[toolName] || 0) + count;
+    }
+    agg.tokens.input += s.tokens.input;
+    agg.tokens.cachedInput += s.tokens.cachedInput;
+    agg.tokens.output += s.tokens.output;
+    for (const span of s.toolSpans) {
+      agg.toolSpans.push({ startMs: span.startMs, endMs: span.endMs });
+    }
+    agg.toolCalls.push(...s.toolCalls);
+    agg.shellToolCalls.push(...s.shellToolCalls);
+  }
+
+  if (agg.tokens.input > 0) {
+    agg.tokens.kvHitRatio = Number(
+      Math.min(1, agg.tokens.cachedInput / agg.tokens.input).toFixed(4),
+    );
+  }
+  agg.shellClassification = classifyShellTools(agg.shellToolCalls);
+  return agg;
+}
+
+export function inspectCodexRollout(jsonlPath) {
+  return inspectCodexRollouts(jsonlPath ? [jsonlPath] : []);
 }
 
 export function renderV5SuiteScorecardMarkdown(report) {

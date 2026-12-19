@@ -312,9 +312,11 @@ export function parsePiSessionJsonl(filePath, opts = {}) {
     const msg = entry.message || entry;
     if (msg.usage && typeof msg.usage.input === "number") {
       m.tokens.available = true;
-      m.tokens.input += msg.usage.input || 0;
-      m.tokens.cachedInput += msg.usage.cacheRead || 0;
-      m.tokens.output += msg.usage.output || 0;
+      const cacheRead = Number(msg.usage.cacheRead) || 0;
+      const cacheWrite = Number(msg.usage.cacheWrite) || 0;
+      m.tokens.input += (Number(msg.usage.input) || 0) + cacheRead + cacheWrite;
+      m.tokens.cachedInput += cacheRead;
+      m.tokens.output += Number(msg.usage.output) || 0;
     }
     const content = Array.isArray(msg.content) ? msg.content : [];
     for (const part of content) {
@@ -480,6 +482,7 @@ export function parseLingerTrace(inputPath, opts = {}) {
     }
 
     const runsSet = new Set();
+    const nodeUsageEvents = [];
     for (const logPath of files.nodeLogs) {
       const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
       for (const line of lines) {
@@ -502,11 +505,25 @@ export function parseLingerTrace(inputPath, opts = {}) {
               typeof parsed === "object" &&
               typeof parsed.usage_input === "number"
             ) {
-              if (!opts.runId || parsed.run_id === opts.runId) {
-                m.tokens.available = true;
-                m.tokens.input += Number(parsed.usage_input) || 0;
-                m.tokens.cachedInput += Number(parsed.usage_cache_read) || 0;
-                m.tokens.output += Number(parsed.usage_output) || 0;
+              const usageRunId = String(parsed.run_id || "");
+              if (!opts.runId || usageRunId === opts.runId) {
+                const rawUsageTs =
+                  parsed.timestamp ??
+                  parsed.ts ??
+                  parsed.time ??
+                  parsed.responded_at_unix_ms ??
+                  parsed.started_at_unix_ms ??
+                  null;
+                const uncachedInput = Number(parsed.usage_input) || 0;
+                const cachedInput = Number(parsed.usage_cache_read) || 0;
+                const cacheWrite = Number(parsed.usage_cache_write) || 0;
+                nodeUsageEvents.push({
+                  ts: parseTimestampMs(rawUsageTs),
+                  runId: usageRunId,
+                  input: uncachedInput + cachedInput + cacheWrite,
+                  cachedInput,
+                  output: Number(parsed.usage_output) || 0,
+                });
               }
             }
           } catch {
@@ -543,6 +560,8 @@ export function parseLingerTrace(inputPath, opts = {}) {
 
     let effectiveSinceMs = sinceMs;
     let effectiveUntilMs = untilMs;
+    let usageSinceMs = sinceMs;
+    const usageUntilMs = untilMs;
     if (opts.runId && nodeToolEvents.length > 0) {
       let runMin = Infinity;
       let runMax = 0;
@@ -567,13 +586,32 @@ export function parseLingerTrace(inputPath, opts = {}) {
       for (const ev of nodeToolEvents) {
         if (ev.ts && ev.ts > maxTs) maxTs = ev.ts;
       }
+      for (const ev of nodeUsageEvents) {
+        if (ev.ts && ev.ts > maxTs) maxTs = ev.ts;
+      }
       if (maxTs > 0) {
         const winStart = maxTs - opts.lastWindowMin * 60_000;
         effectiveSinceMs =
           effectiveSinceMs != null
             ? Math.max(effectiveSinceMs, winStart)
             : winStart;
+        usageSinceMs =
+          usageSinceMs != null ? Math.max(usageSinceMs, winStart) : winStart;
       }
+    }
+
+    for (const ev of nodeUsageEvents) {
+      if (usageSinceMs != null && ev.ts != null && ev.ts < usageSinceMs) {
+        continue;
+      }
+      if (usageUntilMs != null && ev.ts != null && ev.ts > usageUntilMs) {
+        continue;
+      }
+      recordTs(m, ev.ts);
+      m.tokens.available = true;
+      m.tokens.input += ev.input;
+      m.tokens.cachedInput += ev.cachedInput;
+      m.tokens.output += ev.output;
     }
 
     let consecutiveUiExecErrors = 0;

@@ -609,7 +609,7 @@ export function resolveLocalDaemonLogPath(
   env = process.env,
 ) {
   if (platform === "darwin" || platform === "macos") {
-    return path.join(
+    return path.posix.join(
       os.homedir(),
       "Library",
       "Application Support",
@@ -620,11 +620,12 @@ export function resolveLocalDaemonLogPath(
   }
   if (platform === "win32" || platform === "windows") {
     const appData =
-      env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-    return path.join(appData, "Linger", "logs", "computer-daemon.log");
+      env.APPDATA || path.win32.join(os.homedir(), "AppData", "Roaming");
+    return path.win32.join(appData, "Linger", "logs", "computer-daemon.log");
   }
-  const xdgConfig = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
-  return path.join(xdgConfig, "Linger", "logs", "computer-daemon.log");
+  const xdgConfig =
+    env.XDG_CONFIG_HOME || path.posix.join(os.homedir(), ".config");
+  return path.posix.join(xdgConfig, "Linger", "logs", "computer-daemon.log");
 }
 
 async function readTailUtf8(filePath, maxBytes) {
