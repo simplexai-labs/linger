@@ -10,7 +10,9 @@ installation core.
 ## Structure
 
 - `src/index.ts`: isomorphic entry (`isRecord`, `isNodeError`, `asError`,
-  `displayText`, `sleep`, fetch test-double text helpers, `sourceRegion`
+  `displayText`, `clipText`, which clips to a UTF-16 length without splitting
+  a surrogate pair for Web and Node services, `sleep`, fetch test-double text
+  helpers, `sourceRegion`
   / `orderByRegion`, which order mirrors of one download by the
   `SIMPLEX_REGION` contract in `scripts/installs/README.md`, and
   `isWindowsReservedName`, which matches Win32 reserved device names across

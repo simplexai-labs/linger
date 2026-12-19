@@ -704,4 +704,34 @@ describe("model page tools", () => {
     ).resolves.toMatchObject({ status: "done" });
     expect(page.ran).toEqual([["click", "el-9"]]);
   });
+
+  it("never cuts a listed or matched name inside a surrogate pair", async () => {
+    // The robot sits at units 39-40, so the 40-unit name clip would split it.
+    const name = `${"A".repeat(pageTargetLimits.nameChars - 1)}🤖 Tail`;
+    const clipped = "A".repeat(pageTargetLimits.nameChars - 1);
+    // JSON writes a whole pair as is and escapes only a lone surrogate.
+    const loneSurrogate = /\\ud[89a-f][0-9a-f]{2}/i;
+    page.elements = [
+      element("el-robot-1", name),
+      element("el-robot-2", `${name} two`),
+    ];
+    const lines = readPageTargets(context).split("\n");
+    expect(lines).toContain(`e1 ${clipped}`);
+    expect(JSON.stringify(lines)).not.toMatch(loneSurrogate);
+
+    const click = await runPageAction(
+      { action: "click", target: "AAAA" },
+      context,
+    );
+    expect(click.status).toBe("ambiguous");
+    expect(click.detail).toContain(`"${clipped}"`);
+    expect(JSON.stringify(click)).not.toMatch(loneSurrogate);
+
+    // A rerendered element is still found by the name it was listed with.
+    page.elements = [element("el-robot-7", name)];
+    await expect(
+      runPageAction({ action: "click", target: "e1" }, context),
+    ).resolves.toMatchObject({ status: "done" });
+    expect(page.ran).toEqual([["click", "el-robot-7"]]);
+  });
 });

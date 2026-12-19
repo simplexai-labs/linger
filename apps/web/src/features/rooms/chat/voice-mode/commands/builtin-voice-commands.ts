@@ -1,3 +1,4 @@
+import { clipText } from "@linger/service-kit";
 import type { InfiniteData } from "@tanstack/react-query";
 import type {
   TeamHubMessage,
@@ -141,7 +142,7 @@ export function sectionOptions() {
     offeredSections.set(id, heading);
     return {
       id,
-      name: `${heading.textContent.trim().slice(0, 100)} (section ${index + 1})`,
+      name: `${clipText(heading.textContent.trim(), 100)} (section ${index + 1})`,
     };
   });
 }
