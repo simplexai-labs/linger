@@ -104,9 +104,11 @@ type Manager struct {
 	opts       Options
 	toolHandle *localmodels.ToolHandle
 
-	mu   sync.Mutex
-	jobs map[string]*runtimeJob
-	gen  uint64
+	// Sign-out must not race setup reservation or another sign-out.
+	setupGate sync.RWMutex
+	mu        sync.Mutex
+	jobs      map[string]*runtimeJob
+	gen       uint64
 }
 
 // New creates a Manager for supported runtime setup flows.
@@ -153,7 +155,7 @@ func (m *Manager) BrowserCaptured(runtimeKind string) bool {
 	return false
 }
 
-// Act dispatches a status, install, update, login, submit_code, or cancel action.
+// Act dispatches a status, install, update, login, logout, submit_code, or cancel action.
 func (m *Manager) Act(ctx context.Context, req ActRequest) (wire.RuntimeSetupStatus, error) {
 	if !isSupportedRuntime(req.Runtime) {
 		return wire.RuntimeSetupStatus{}, &SetupError{
@@ -161,6 +163,15 @@ func (m *Manager) Act(ctx context.Context, req ActRequest) (wire.RuntimeSetupSta
 			Message:   "One-click setup is not supported for this runtime",
 			Retryable: false,
 		}
+	}
+	if req.Action == "logout" {
+		return m.logout(ctx, req)
+	}
+	if req.Action == "login" || req.Action == "install" || req.Action == "update" {
+		if !m.setupGate.TryRLock() {
+			return wire.RuntimeSetupStatus{}, &SetupError{Code: "RUNTIME_SETUP_BUSY", Message: "Wait for sign-out to finish", Retryable: true}
+		}
+		defer m.setupGate.RUnlock()
 	}
 	switch req.Action {
 	case "status":

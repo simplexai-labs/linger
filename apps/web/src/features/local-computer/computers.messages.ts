@@ -9,6 +9,14 @@ export const computersMessages = defineMessages("computers", {
   online: "Online",
   offline: "Offline",
   updateRequired: "Update required",
+  signOutOfApp: "Sign out of {app}",
+  signOutImpact:
+    "This signs out of {app} on {computer}. All Agents using this account on that computer may need you to sign in again.",
+  signOutBusy: "Wait for running tasks and setup to finish before signing out.",
+  signOutStillReady:
+    "The CLI is still authenticated. Check for other credentials, such as an API key in the environment.",
+  signOutFailed:
+    "Couldn't confirm sign-out. Check the CLI and make sure Linger on this computer is up to date.",
   signInToApp: "Sign in to {app}",
   updateApp: "Update {app}",
   couldNotCheckApp: "Couldn't check {app}",

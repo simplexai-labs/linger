@@ -2407,6 +2407,7 @@
                 "install",
                 "update",
                 "login",
+                "logout",
                 "submit_code",
                 "cancel"
               ]
@@ -2456,6 +2457,7 @@
                 "install",
                 "update",
                 "login",
+                "logout",
                 "submit_code",
                 "cancel"
               ]
@@ -2496,6 +2498,7 @@
                 "install",
                 "update",
                 "login",
+                "logout",
                 "submit_code",
                 "cancel"
               ]

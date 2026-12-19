@@ -55,6 +55,9 @@ describe("Agent Management runtime-setup routes", () => {
     const app = createApp(runtimeSetup);
 
     for (const body of [
+      { runtime: "codex", action: "logout" },
+      { runtime: "claude", action: "logout", method: "browser" },
+      { runtime: "antigravity", action: "logout", code: "abc" },
       { runtime: "pi", action: "install" },
       { runtime: "codex", action: "unknown" },
       { runtime: "codex", action: "install", method: "device" },
@@ -78,6 +81,18 @@ describe("Agent Management runtime-setup routes", () => {
     expect(badRuntimeGet.status).toBe(400);
     expect(runtimeSetup).not.toHaveBeenCalled();
 
+    for (const runtime of ["claude", "antigravity"]) {
+      const response = await app.request(postPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runtime, action: "logout" }),
+      });
+      expect(response.status).toBe(200);
+      expect(runtimeSetup).toHaveBeenCalledWith(
+        expect.objectContaining({ runtime, action: "logout" }),
+      );
+    }
+    runtimeSetup.mockClear();
     const validLogin = await app.request(postPath, {
       method: "POST",
       headers: { "content-type": "application/json" },

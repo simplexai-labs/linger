@@ -51,6 +51,10 @@ import {
   type ComputerReadiness,
 } from "./computer-readiness";
 import { StatusDot } from "./computer-row";
+import {
+  RuntimeSignOutDialog,
+  type SignOutRuntime,
+} from "./runtime-sign-out-dialog";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
@@ -123,6 +127,7 @@ export function ComputerDetail({
     preferredRuntime,
   );
   const [setup, setSetup] = useState<AppSetup | null>(null);
+  const [signOut, setSignOut] = useState<SignOutRuntime | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const online = displayStatus === "online";
   const offline = displayStatus === "offline";
@@ -151,16 +156,12 @@ export function ComputerDetail({
 
       <SettingsSection title={t(computersMessages.aiApps)}>
         {/* The Harness set is fixed, so its tiles always share the row evenly. */}
-        <div
-          className="grid gap-2.5"
-          style={{
-            gridTemplateColumns: `repeat(${appOrder.length}, minmax(0, 1fr))`,
-          }}
-        >
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <HarnessRailItems
             activeReadyApp={activeReadyApp}
             cliInstallAvailable={cliInstallAvailable}
             computer={computer}
+            onSignOut={setSignOut}
             modelsHref={localModelsHref}
             onSetUp={(app) => openSetup(app)}
             online={online}
@@ -213,6 +214,14 @@ export function ComputerDetail({
         </div>
       ) : null}
 
+      {signOut && online ? (
+        <RuntimeSignOutDialog
+          app={signOut}
+          computer={computer}
+          onClose={() => setSignOut(null)}
+          tenantId={tenantId}
+        />
+      ) : null}
       {setup ? (
         <AppSetupDialog
           app={setup.app}
@@ -504,6 +513,7 @@ function HarnessRailItems({
   cliInstallAvailable,
   computer,
   modelsHref,
+  onSignOut,
   onSetUp,
   online,
 }: {
@@ -511,6 +521,7 @@ function HarnessRailItems({
   cliInstallAvailable: boolean;
   computer: LocalComputer;
   modelsHref?: string;
+  onSignOut: (app: SignOutRuntime) => void;
   onSetUp: (app: TeamHubLocalRuntimeType) => void;
   online: boolean;
 }) {
@@ -539,6 +550,7 @@ function HarnessRailItems({
           computer={computer}
           key={app}
           modelsHref={modelsHref}
+          onSignOut={onSignOut}
           onSetUp={() => onSetUp(app)}
           online={online}
         />
@@ -553,6 +565,7 @@ function HarnessTile({
   cliInstallAvailable,
   computer,
   modelsHref,
+  onSignOut,
   onSetUp,
   online,
 }: {
@@ -561,6 +574,7 @@ function HarnessTile({
   cliInstallAvailable: boolean;
   computer: LocalComputer;
   modelsHref?: string;
+  onSignOut: (app: SignOutRuntime) => void;
   onSetUp: () => void;
   online: boolean;
 }) {
@@ -594,6 +608,19 @@ function HarnessTile({
       })
     : [name, runtime?.version].filter(Boolean).join(" ") + ` · ${description}`;
 
+  const signOutButton =
+    online && isReady && (app === "claude" || app === "antigravity") ? (
+      <Button
+        data-voice-risk="never"
+        aria-label={t(computersMessages.signOutOfApp, { app: name })}
+        size="compact"
+        tone="subtle"
+        onClick={() => onSignOut(app)}
+      >
+        {t(computersMessages.signOut)}
+      </Button>
+    ) : null;
+
   const topRight = !supported ? null : !installed && isPi ? (
     online && modelsHref ? (
       <Button
@@ -625,7 +652,9 @@ function HarnessTile({
           {t(computersMessages.update)}
         </Button>
       </Hint>
-    ) : null
+    ) : (
+      signOutButton
+    )
   ) : rawStatus === "authentication_required" ? (
     availableVersion ? (
       <Hint
@@ -720,6 +749,9 @@ function HarnessTile({
         </span>
         {topRight ? <span className="shrink-0">{topRight}</span> : null}
       </div>
+      {availableVersion && signOutButton ? (
+        <div className="self-end">{signOutButton}</div>
+      ) : null}
       <Hint align="start" floating fullWidth placement="top" text={hint}>
         <div className="min-w-0">
           <span

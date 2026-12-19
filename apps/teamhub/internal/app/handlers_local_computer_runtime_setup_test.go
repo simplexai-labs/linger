@@ -104,6 +104,28 @@ func TestLocalComputerRuntimeSetupHandlerOwnershipAndValidation(t *testing.T) {
 		return rec
 	}
 
+	t.Run("logout_checks_runtime_and_owner", func(t *testing.T) {
+		mgr := &fakeRuntimeSetupComputerManager{status: nodeservicesinternal.RuntimeSetupStatus{Runtime: "claude", Phase: "installed"}}
+		app := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), localModelRuntimeReader: &fakeRuntimeSetupComputerReader{computer: onlineComputer}, localComputers: mgr}
+		for _, tc := range []struct {
+			actor, runtime string
+			want           int
+		}{
+			{"actor_other", "claude", 403},
+			{"actor_owner", "codex", 400},
+			{"actor_owner", "claude", 200},
+			{"actor_owner", "antigravity", 200},
+		} {
+			rec := callPost(app, "tenant_1", tc.actor, `{"runtime":"`+tc.runtime+`","action":"logout"}`)
+			if rec.Code != tc.want {
+				t.Fatalf("%s %s: got %d, want %d", tc.actor, tc.runtime, rec.Code, tc.want)
+			}
+		}
+		if len(mgr.commands) != 2 || mgr.commands[0].Action != roomagent.LocalRuntimeSetupLogoutAction {
+			t.Fatalf("unexpected commands: %v", mgr.commands)
+		}
+	})
+
 	t.Run("cross_tenant_computer_returns_404_before_checking_online_state", func(t *testing.T) {
 		otherTenantOffline := onlineComputer
 		otherTenantOffline.Status = "offline"

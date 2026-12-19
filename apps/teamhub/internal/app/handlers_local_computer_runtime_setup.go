@@ -177,6 +177,7 @@ func (a *App) actOnLocalComputerRuntimeSetup(c *gin.Context) {
 	validAction := action == roomagent.LocalRuntimeSetupInstallAction ||
 		action == roomagent.LocalRuntimeSetupUpdateAction ||
 		action == roomagent.LocalRuntimeSetupLoginAction ||
+		(action == roomagent.LocalRuntimeSetupLogoutAction && (runtimeKind == "claude" || runtimeKind == "antigravity")) ||
 		action == roomagent.LocalRuntimeSetupSubmitCodeAction ||
 		action == roomagent.LocalRuntimeSetupCancelAction
 	if !isManagedSetupRuntime(runtimeKind) || !validAction {

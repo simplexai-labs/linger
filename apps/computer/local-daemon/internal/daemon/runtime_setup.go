@@ -74,6 +74,8 @@ func (d *Daemon) handleRuntimeSetupCommand(ctx context.Context, stream transport
 		return sendFailed("RUNTIME_SETUP_TIMEOUT", "The runtime setup request expired; try again", true)
 	case !d.runtimeEnabled(request.Runtime):
 		return sendFailed("RUNTIME_NOT_ENABLED", "This AI runtime is not enabled on this Computer", false)
+	case request.Action == "logout" && d.ActiveOperationCount() > 0:
+		return sendFailed("RUNTIME_SETUP_BUSY", "Wait for active operations to finish before signing out", true)
 	case d.runtimeSetup == nil:
 		return sendFailed("RUNTIME_SETUP_UNSUPPORTED", "This Computer cannot run one-click runtime setup", false)
 	}

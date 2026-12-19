@@ -6,6 +6,7 @@ import {
   render as renderUi,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -546,3 +547,72 @@ it("offers a recommended Linger Computer update without calling it required", ()
   fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
   expect(screen.getByRole("dialog", { name: "Update to 0.2.0" })).toBeVisible();
 });
+
+it.each([
+  ["claude", "Claude Code"],
+  ["antigravity", "Antigravity"],
+] as const)(
+  "requires confirmation before signing out of %s",
+  async (type, name) => {
+    const runtime = createTestTeamHubRuntime();
+    const post = vi.fn(() => ({ runtime: type, phase: "installed" }));
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup",
+      post,
+    );
+    const computer: TeamHubLocalComputerPage["items"][number] = {
+      computer_id: "pc",
+      display_name: "Office",
+      status: "online",
+      daemon_version: "0.79.0",
+      active_operations: 0,
+      upgrade_required: false,
+      workspace_grants: [],
+      runtimes: [
+        { type, status: "ready", models: [] },
+        { type: "codex", status: "ready", models: [] },
+        { type: "pi", status: "ready", models: [] },
+      ],
+    };
+    const view = render(
+      <ComputerDetail
+        agents={[]}
+        computer={computer}
+        onRemove={vi.fn()}
+        tenantId="tenant-1"
+      />,
+      runtime,
+    );
+    const label = "Sign out of " + name;
+    const open = () =>
+      fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(screen.getAllByRole("button", { name: /Sign out/ })).toHaveLength(1);
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(post).not.toHaveBeenCalled();
+    open();
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: label })).getByRole("button", {
+        name: "Sign out",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]?.at(0)).toMatchObject({
+      body: { runtime: type, action: "logout" },
+    });
+    view.rerender(
+      <ComputerDetail
+        agents={[]}
+        computer={{ ...computer, active_operations: 1 }}
+        onRemove={vi.fn()}
+        tenantId="tenant-1"
+      />,
+    );
+    open();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeDisabled();
+  },
+);
