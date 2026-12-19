@@ -56,10 +56,14 @@ func (c *Client) ListSlackChannelMessagesPage(ctx context.Context, connectedAcco
 	if err := c.slackProxy(ctx, connectedAccountID, "/conversations.history", parameters, &wire, "list Slack channel messages"); err != nil {
 		return SlackMessagePage{}, err
 	}
-	if wire.HasMore && wire.ResponseMetadata.NextCursor == "" {
+	next := strings.TrimSpace(wire.ResponseMetadata.NextCursor)
+	if next != "" && next == pageCursor {
+		return SlackMessagePage{}, ErrSlackPageTokenInvalid
+	}
+	if wire.HasMore && next == "" {
 		return SlackMessagePage{}, errors.New("Slack history returned an incomplete page without a cursor")
 	}
-	page := SlackMessagePage{NextCursor: wire.ResponseMetadata.NextCursor}
+	page := SlackMessagePage{NextCursor: next}
 	out := make([]SlackMessage, 0, len(wire.Messages))
 	for _, m := range wire.Messages {
 		if m.Ts > page.Newest {
@@ -84,6 +88,7 @@ type SlackChannel struct {
 
 func (c *Client) ListSlackChannels(ctx context.Context, connectedAccountID string) ([]SlackChannel, error) {
 	var channels []SlackChannel
+	seen := map[string]bool{}
 	cursor := ""
 	for {
 		parameters := []proxyParameter{
@@ -102,10 +107,14 @@ func (c *Client) ListSlackChannels(ctx context.Context, connectedAccountID strin
 			return nil, err
 		}
 		channels = append(channels, wire.Channels...)
-		cursor = wire.ResponseMetadata.NextCursor
-		if cursor == "" {
+		next, err := advanceSlackCursor(wire.ResponseMetadata.NextCursor, seen)
+		if err != nil {
+			return nil, err
+		}
+		if next == "" {
 			return channels, nil
 		}
+		cursor = next
 	}
 }
 

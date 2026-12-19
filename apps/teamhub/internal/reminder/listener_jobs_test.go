@@ -299,7 +299,53 @@ func TestSlackEmptyChannelBootstrapsWithoutReplayingLaterMessages(t *testing.T) 
 	}
 }
 
-func TestSlackExpiredPageReplaysTheCommittedChannelCheckpoint(t *testing.T) {
+func TestSlackDiscoveryStopsOnInvalidChannelCursors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cursors []string
+		wantErr error
+	}{
+		{"blank after valid page", []string{"next", " \t "}, nil},
+		{"cycle", []string{"a", "b", "a"}, composio.ErrSlackPageTokenInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			provider := pollTestProvider(t, func(endpoint string, p map[string]string) (int, any) {
+				if endpoint == "/auth.test" {
+					return 200, map[string]any{"ok": true, "team_id": "T", "user_id": "U"}
+				}
+				if endpoint != "/conversations.list" || calls >= len(tc.cursors) {
+					t.Errorf("unexpected extra request %s %v", endpoint, p)
+					return 400, nil
+				}
+				if calls > 0 && p["cursor"] != tc.cursors[calls-1] {
+					t.Errorf("wrong continuation %v", p)
+				}
+				next := tc.cursors[calls]
+				calls++
+				return 200, map[string]any{
+					"ok": true, "channels": []any{map[string]string{"id": strconv.Itoa(calls)}},
+					"response_metadata": map[string]string{"next_cursor": next},
+				}
+			})
+			read, err := fetchSlack(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{})
+			if !errors.Is(err, tc.wantErr) || calls != len(tc.cursors) {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if err == nil && len(read.cursor.Channels) != 2 {
+				t.Fatalf("missing discovered channels: %+v", read.cursor)
+			}
+		})
+	}
+}
+
+func TestSlackInvalidPageReplaysTheCommittedChannelCheckpoint(t *testing.T) {
+	for _, cause := range []string{"expired", "repeated"} {
+		t.Run(cause, func(t *testing.T) { checkSlackPageReplay(t, cause) })
+	}
+}
+
+func checkSlackPageReplay(t *testing.T, cause string) {
 	historyCalls := 0
 	provider := pollTestProvider(t, func(endpoint string, p map[string]string) (int, any) {
 		switch endpoint {
@@ -322,12 +368,15 @@ func TestSlackExpiredPageReplaysTheCommittedChannelCheckpoint(t *testing.T) {
 				if p["cursor"] != "expired" {
 					t.Errorf("expected expired continuation: %v", p)
 				}
+				if cause == "repeated" {
+					return 200, map[string]any{"ok": true, "response_metadata": map[string]string{"next_cursor": " " + p["cursor"] + "\t"}}
+				}
 				return 200, map[string]any{"ok": false, "error": "invalid_cursor"}
 			}
 			if p["cursor"] != "" {
 				t.Errorf("reused expired continuation: %v", p)
 			}
-			return 200, map[string]any{"ok": true, "messages": []any{
+			return 200, map[string]any{"ok": true, "response_metadata": map[string]string{"next_cursor": " \t "}, "messages": []any{
 				map[string]string{"ts": "12", "text": "previously delivered"},
 				map[string]string{"ts": "11", "text": "not yet delivered"},
 			}}

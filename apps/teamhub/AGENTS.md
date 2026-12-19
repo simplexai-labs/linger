@@ -97,6 +97,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   its answer in between.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
+  Slack Routine listeners reject a cursor cycle during channel discovery and
+  replay from the committed channel checkpoint if history repeats its cursor.
 - Composio requests preserve context cancellation when waiting for headers or
   reading a response body, so callers can distinguish stopped work from an
   upstream transport or response failure.
