@@ -520,6 +520,13 @@
 - A failed resident Pi model call logs only allowlisted assistant stop reasons,
   token counts and reuse state alongside sanitized failure diagnostics. Never
   log the prompt, reply, raw provider errors or arbitrary stop reason strings.
+- The managed Pi extension tracks one-character file scans across turns.
+  It requires one Bash or PowerShell call per turn, the same read offset
+  advancing by exactly one with all other arguments unchanged, and a successful
+  one-character result. The `toolResult` message Pi emits after `tool_result`
+  preserves the streak. The third result gets a warning. Pi stops before the
+  sixth call and omits it from future model context. User input, mixed calls,
+  different sources, failed reads and larger results break the streak.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

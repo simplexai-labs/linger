@@ -920,6 +920,15 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   input or result ends the count. `mcp__*` calls are not counted and start the
   count over, since a UI or browser call can move something and still read the
   same; calls made by a script (`parentToolCallId`) are ignored.
+  A separate `registerCharacterScanGuard` watches one Bash or PowerShell call
+  per turn. A scan advances one decimal read offset by exactly one while all
+  other arguments stay fixed. Examples include Python file subscripts and
+  `seek`, PowerShell `Get-Content` subscripts, `cut -c` / `-b` and `dd` with
+  `count=1`. Each successful result must contain one Unicode code point plus
+  an optional line ending. The third result gets a warning. After five reads,
+  `message_end` stops the sixth call before execution and `turn_end` appends a
+  `context_edit` omitting it from future model context. A larger result, error,
+  changed source or tool, mixed call, user message, or new Run breaks the scan.
   An automatic compaction (`threshold` or `overflow`) carries no instructions
   from Pi, so `pi-mcp.mjs` gives it the keep requirements an idle compaction
   gets from the Agent Service (`AUTO_COMPACTION_KEEP_INSTRUCTIONS`, the same

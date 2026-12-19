@@ -2675,6 +2675,10 @@ const stagePiComputerTools = async (root: string): Promise<void> => {
       "extensions/pi-incomplete-response.mjs",
       path.join(computerRoot, "tools/pi-incomplete-response.mjs"),
     ],
+    [
+      "extensions/pi-character-scan-guard.mjs",
+      path.join(computerRoot, "tools/pi-character-scan-guard.mjs"),
+    ],
     ...quickjs.map(
       (f) =>
         [

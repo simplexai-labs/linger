@@ -26,6 +26,7 @@ import {
   buildIncompleteResponseRetryPrompt,
   registerIncompleteResponseGuard as registerIncompleteResponseGuardImpl,
 } from "./pi-incomplete-response.mjs";
+import { registerCharacterScanGuard as registerCharacterScanGuardImpl } from "./pi-character-scan-guard.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -3701,6 +3702,10 @@ export {
   buildIncompleteResponseRetryPrompt,
 };
 
+export function registerCharacterScanGuard(pi) {
+  registerCharacterScanGuardImpl(pi, stableJson);
+}
+
 export function registerIncompleteResponseGuard(pi, opts = {}) {
   return registerIncompleteResponseGuardImpl(pi, opts, {
     extractRequestMaxTokens,
@@ -3768,6 +3773,7 @@ export default async function managedExtension(
     registerStrataPinHooks(pi, strataPinConfig);
   } else {
     registerIncompleteResponseGuard(pi);
+    registerCharacterScanGuard(pi);
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
