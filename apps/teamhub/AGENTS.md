@@ -22,6 +22,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+- For writes carrying the session cookie, TeamHub checks the browser's
+  `Origin` against `WEB_PUBLIC_ORIGIN`. Loopback installations accept
+  `localhost`, `127.0.0.1` and `[::1]` with the configured scheme and port.
+  If `Origin` is absent, only `Sec-Fetch-Site` values `same-origin` and
+  `none` are allowed. Clients that omit both headers can still write.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio. For a
   paired phone session, omit loopback callbacks so Composio renders its own

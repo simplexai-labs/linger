@@ -608,7 +608,7 @@ func validatePublicURL(cfg *Config) error {
 	cfg.CORSAllowedOrigins = []string{cfg.PublicWebURL}
 	switch strings.ToLower(parsed.Hostname()) {
 	case "localhost", "127.0.0.1", "::1":
-		for _, host := range []string{"localhost", "127.0.0.1"} {
+		for _, host := range []string{"localhost", "127.0.0.1", "[::1]"} {
 			origin := scheme + "://" + host
 			if port := parsed.Port(); port != "" {
 				origin += ":" + port

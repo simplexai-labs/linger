@@ -103,7 +103,7 @@ func TestLoadDefaultsAndEnvironmentCompatibility(t *testing.T) {
 	if cfg.NodeServicesURL != "" {
 		t.Fatalf("Node Services URL defaulted without a secret seed: %q", cfg.NodeServicesURL)
 	}
-	if !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"http://localhost:3000", "http://127.0.0.1:3000"}) {
+	if !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"}) {
 		t.Fatalf("unexpected default CORS origins: %v", cfg.CORSAllowedOrigins)
 	}
 }
@@ -122,7 +122,8 @@ func TestLoadDerivesCookieSecureAndCORSFromPublicURL(t *testing.T) {
 }
 
 func TestLoadAddsLoopbackCORSVariants(t *testing.T) {
-	for _, publicURL := range []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"} {
+	loopbackOrigins := []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"}
+	for _, publicURL := range loopbackOrigins {
 		t.Run(publicURL, func(t *testing.T) {
 			clearTeamHubEnvironment(t)
 			t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
@@ -134,7 +135,7 @@ func TestLoadAddsLoopbackCORSVariants(t *testing.T) {
 			if cfg.CookieSecure {
 				t.Fatal("http public URL must not set secure cookies")
 			}
-			for _, want := range []string{publicURL, "http://localhost:3000", "http://127.0.0.1:3000"} {
+			for _, want := range loopbackOrigins {
 				if !slices.Contains(cfg.CORSAllowedOrigins, want) {
 					t.Fatalf("CORS origins %v missing %s", cfg.CORSAllowedOrigins, want)
 				}

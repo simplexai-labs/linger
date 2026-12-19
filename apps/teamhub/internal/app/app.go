@@ -1083,7 +1083,7 @@ func (a *App) CloseContext(ctx context.Context) error {
 
 func (a *App) routes() *gin.Engine {
 	engine := gin.New()
-	engine.Use(a.requestContext(), a.cors(), gin.Recovery(), a.writeFenceMiddleware())
+	engine.Use(a.requestContext(), a.rejectCrossOriginSessionWrites(), a.cors(), gin.Recovery(), a.writeFenceMiddleware())
 	// health, login, and idempotent logout are the only routes that bypass requireSession;
 	// all other resource APIs must be mounted under the authenticated group, and queries narrow permissions for Tenant/Room scopes.
 	engine.GET("/healthz", a.healthz)
