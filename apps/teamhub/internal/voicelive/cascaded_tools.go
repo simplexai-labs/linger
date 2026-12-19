@@ -41,7 +41,7 @@ var cascadedToolDescriptions = map[string]string{
 		"Confirm only when created. Errors: room_name_taken (find_rooms if existing, else new name), member_not_found, member_ambiguous (use candidates).",
 
 	ToolHandOffToRoom: "From AnotherMe private chat, ask yourself in another group Room (room_id) to speak, mention Agents, and follow discussion (runs immediately; never use start_task for Rooms; create_room/add_room_members stay direct). " +
-		"Add yourself via add_room_members if missing; pass replies with same room_id and handoff_id; search_messages reads recent chat.",
+		"Add yourself via add_room_members if missing; pass replies with same room_id and handoff_id; search_messages reads recent chat. " + roomHandoffProgress,
 
 	ToolAddRoomMembers: "Add existing people or Agents to a group Room (room_id from create_room/find_rooms; actor_ids from context/create_agent, or names in members). " +
 		"Agents run immediately; adding a person returns needs_confirmation first, then retry confirmed=true. Confirm only on status=updated.",

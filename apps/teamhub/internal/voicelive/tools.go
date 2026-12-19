@@ -30,6 +30,8 @@ const (
 	ToolCheckReminders   = "check_reminders"
 )
 
+const roomHandoffProgress = "Set report_progress=true on a new handoff only when the user explicitly asks to hear progress as the work happens."
+
 // MaxDocumentRunes bounds the Document text read to the live model.
 const MaxDocumentRunes = 3000
 
@@ -162,11 +164,12 @@ var Tools = append([]Tool{
 	},
 	{
 		Name:        ToolHandOffToRoom,
-		Description: "From the private chat with the user's AnotherMe, ask yourself in another group Room to speak, mention the relevant Agents, and follow the discussion. Use this for Room coordination; create_room and add_room_members stay direct tools. Both the user and you must be members of the target Room; if you are missing, add yourself with add_room_members. Only include the user's instruction and background they want shared. Call it right away when the user asks to pass a request or reply to that Room; no separate confirmation round is needed. Accepted means handed off, not finished. Questions and results arrive as Room reports; pass the user's answer with the same room_id and handoff_id. Use search_messages to read recent discussion when asked. Never use start_task to create a Room or speak in one.",
+		Description: "From the private chat with the user's AnotherMe, ask yourself in another group Room to speak, mention the relevant Agents, and follow the discussion. Use this for Room coordination; create_room and add_room_members stay direct tools. Both the user and you must be members of the target Room; if you are missing, add yourself with add_room_members. Only include the user's instruction and background they want shared. Call it right away when the user asks to pass a request or reply to that Room; no separate confirmation round is needed. Accepted means handed off, not finished. Questions and results arrive as Room reports; pass the user's answer with the same room_id and handoff_id. Use search_messages to read recent discussion when asked. Never use start_task to create a Room or speak in one. " + roomHandoffProgress,
 		Parameters: objectSchema([]string{"room_id", "instruction"}, map[string]any{
-			"room_id":     stringProperty("Target group Room ID from find_rooms or create_room"),
-			"instruction": stringProperty("Self-contained request, at most 8000 characters; share only relevant authorized context"),
-			"handoff_id":  stringProperty("Existing handoff ID when answering a Room report or continuing that request"),
+			"room_id":         stringProperty("Target group Room ID from find_rooms or create_room"),
+			"instruction":     stringProperty("Self-contained request, at most 8000 characters; share only relevant authorized context"),
+			"handoff_id":      stringProperty("Existing handoff ID when answering a Room report or continuing that request"),
+			"report_progress": map[string]any{"type": "boolean", "description": "Opt into one verified progress report during this Live handoff"},
 		}),
 	},
 	{
