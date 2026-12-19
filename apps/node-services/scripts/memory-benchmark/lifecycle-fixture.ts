@@ -71,6 +71,8 @@ Lumen Labs is hiring two senior data engineers for Project Atlas.
     origin: "mail",
     markdown: `# Re: Atlas statement of work
 
+- Class: direct_inbound
+- Thread ID: \`thread_atlas_sow\`
 From: Tom Becker <tom.becker@northwind-logistics.example>
 To: Mira Chen <mira@lumenlabs.example>
 Date: October 30, 2026

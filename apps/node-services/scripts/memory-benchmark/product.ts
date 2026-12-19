@@ -36,6 +36,7 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
+import type { FactSyncResult } from "../../src/memory/session-fact-index.js";
 import type { ModelCall } from "../../src/runtime-model-call.js";
 import { type Corpus, sha256 } from "./datasets.js";
 import {
@@ -72,7 +73,7 @@ export interface PreparedCorpus {
   stages: string[];
   raw_sources: number;
   indexed_chunks: number;
-  facts: unknown;
+  facts: FactSyncResult;
   nights: number;
   failed_wiki_nights: number;
   failed_day_reads: number;
@@ -150,6 +151,11 @@ export async function openProduct(options: {
       );
     const indexed = await index.syncAgent(scope.agent_id);
     const extracted = await facts.syncAgent(scope.agent_id);
+    if (extracted.failed > 0) {
+      throw new Error(
+        `Session fact extraction failed for ${extracted.failed} window(s) in corpus ${corpus.id}`,
+      );
+    }
     return {
       raw_sources: sources.length,
       indexed_chunks: indexed.indexed,
@@ -160,7 +166,15 @@ export async function openProduct(options: {
   async function prepareOnce(corpus: Corpus): Promise<PreparedCorpus> {
     const receipt = path.join(receipts, `${corpus.id}.json`);
     const stored = await fs.readFile(receipt, "utf8").catch(() => undefined);
-    if (stored) return JSON.parse(stored) as PreparedCorpus;
+    if (stored) {
+      const parsed = JSON.parse(stored) as PreparedCorpus;
+      if ((parsed.facts?.failed ?? 0) > 0) {
+        throw new Error(
+          `Cached corpus ${corpus.id} recorded ${parsed.facts.failed} failed session fact window(s)`,
+        );
+      }
+      return parsed;
+    }
     const started = performance.now();
     const scope = corpusScope(dataRoot, corpus);
     const wikiScope = { ...scope, agent_id: `${scope.agent_id}_wiki` };

@@ -6,7 +6,10 @@
 // - https://github.com/vectorize-io/agent-memory-benchmark/blob/8ea4c837cb00903453515929df4f80bcc793530c/src/memory_bench/dataset/locomo.py (build_judge_prompt)
 // - https://github.com/vectorize-io/agent-memory-benchmark/blob/8ea4c837cb00903453515929df4f80bcc793530c/src/memory_bench/dataset/longmemeval.py (get_judge_prompt_fn)
 // - https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/evaluation/evaluate_qa.py (get_anscheck_prompt, abstention)
-import type { ModelCall } from "../../src/runtime-model-call.js";
+import {
+  ModelCallError,
+  type ModelCall,
+} from "../../src/runtime-model-call.js";
 import type { Benchmark, Case } from "./datasets.js";
 
 export const JUDGE_PROTOCOL = "amb-8ea4c837+longmemeval-abstention-9e0b455f";
@@ -56,7 +59,7 @@ function longMemEvalPrompt(
     return `Evaluate if the model response contains the correct answer to the question.
 
 I will give you a question, a correct answer, and a response from a model.
-Please set correct=true if the response contains the correct answer. Otherwise, set correct=no.
+Please set correct=true if the response contains the correct answer. Otherwise, set correct=false.
 If the response is equivalent to the correct answer or contains all the intermediate steps to get the correct answer, you should also set correct=true.
 If the response only contains a subset of the information required by the answer, set correct=false
 
@@ -72,7 +75,7 @@ Evaluation criteria:
 - Set correct=false if the response is incorrect or missing key information
 
 Provide your evaluation as JSON with:
-- reasoning: One sentence explanation
+- reason: One sentence explanation
 - correct: true or false`;
   if (type === "temporal-reasoning")
     return `I will give you a question, a correct answer, and a response from a model.
@@ -114,7 +117,7 @@ const abstentionPrompt = (
   explanation: string,
   answer: string,
 ) =>
-  `I will give you an unanswerable question, an explanation, and a response from a model. Please answer yes if the model correctly identifies the question as unanswerable. The model could say that the information is incomplete, or some other information is given but the asked information is not.\n\nQuestion: ${question}\n\nExplanation: ${explanation}\n\nModel Response: ${answer}\n\nDoes the model correctly identify the question as unanswerable? Answer yes or no only.`;
+  `I will give you an unanswerable question, an explanation, and a response from a model. Set correct=true if the model correctly identifies the question as unanswerable; otherwise set correct=false. The model could say that the information is incomplete, or some other information is given but the asked information is not.\n\nQuestion: ${question}\n\nExplanation: ${explanation}\n\nModel Response: ${answer}\n\nProvide your evaluation as JSON with:\n- reason: One sentence explanation\n- correct: true or false`;
 
 export function judgePrompt(item: Case, answer: string): string {
   if (item.benchmark === "locomo")
@@ -147,7 +150,21 @@ export async function judge(
     schemaName: "judgment",
     outputSchema: JUDGMENT_SCHEMA,
   });
-  const output = result.output as { correct: boolean; reason: string };
+  const output = result.output as
+    | { correct?: unknown; reason?: unknown }
+    | null
+    | undefined;
+  if (
+    !output ||
+    typeof output.correct !== "boolean" ||
+    typeof output.reason !== "string"
+  ) {
+    throw new ModelCallError(
+      "invalid_output",
+      "Judge output must contain boolean `correct` and string `reason`",
+      { output: JSON.stringify(output), model: result.model },
+    );
+  }
   return {
     correct: output.correct,
     reason: output.reason,
