@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import type { PersonalKnowledgeQueryResponse } from "@linger/wire-contracts/node-services-internal/client";
 import type { components as NodeServicesInternal } from "@linger/wire-contracts/node-services-internal/types";
 import type postgres from "postgres";
-import { filterSearchStopwords, tokenizeSearchText } from "../bm25.js";
+import { tokenizeSearchText } from "../bm25.js";
 import { chunkSource, type SourceChunk } from "./search/chunks.js";
 import {
   idfWeightedCoverage,
+  idfWeightedScore,
   LEXICAL_RERANK_POOL_FACTOR,
   rerankLexicalCandidates,
 } from "./search/lexical-rerank.js";
@@ -537,7 +538,7 @@ export class SessionFactIndex {
     input: FactSearchInput,
     tokens: readonly string[],
   ): Promise<SessionFactHit[]> {
-    const uniqueTokens = filterSearchStopwords([...new Set(tokens)]);
+    const uniqueTokens = [...new Set(tokens)];
     if (!uniqueTokens.length) return [];
     const sourceIds = input.sourceIds
       ? [...new Set(input.sourceIds)]
@@ -675,7 +676,7 @@ export class SessionFactIndex {
       {
         matchedTerms: (row) => idfWeightedCoverage(row, uniqueTokens.length),
         titleTerms: (row) => tokenizeSearchText(row.entities.join(" ")),
-        score: (row) => row.score * (1 + row.idf_sum),
+        score: idfWeightedScore,
       },
       FACT_CANDIDATES,
     );

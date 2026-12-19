@@ -14,10 +14,11 @@ import type {
   SessionFactHit,
   SessionFactIndex,
 } from "./session-fact-index.js";
-import { filterSearchStopwords, tokenizeSearchText } from "../bm25.js";
+import { tokenizeSearchText } from "../bm25.js";
 import { HYBRID_SEARCH_CANDIDATES, RRF_K } from "./search/rrf.js";
 import {
   idfWeightedCoverage,
+  idfWeightedScore,
   LEXICAL_RERANK_POOL_FACTOR,
   rerankLexicalCandidates,
 } from "./search/lexical-rerank.js";
@@ -837,6 +838,7 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
     >`
       WITH matched_ids AS MATERIALIZED (
         SELECT
+          chunk.source_id,
           chunk.id AS chunk_id,
           chunk.search_tsv,
           ts_rank_cd(chunk.search_tsv, to_tsquery('simple', ${query}))::float8 AS score
@@ -859,6 +861,7 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
       ),
       doc_terms AS (
         SELECT
+          d.source_id,
           d.chunk_id,
           d.score,
           t.q,
@@ -868,13 +871,14 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
       ),
       scored AS (
         SELECT
+          dt.source_id,
           dt.chunk_id,
           dt.score,
           sum(ln(1.0 + greatest(0.0, mt.total_docs - dt.df + 0.5) / (dt.df + 0.5)))::float8 AS idf_sum,
           count(*)::int AS matched_terms
         FROM doc_terms dt
         CROSS JOIN matched_total mt
-        GROUP BY dt.chunk_id, dt.score
+        GROUP BY dt.source_id, dt.chunk_id, dt.score
       ),
       distinct_terms AS (
         SELECT DISTINCT q, df FROM doc_terms
@@ -887,9 +891,9 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
         CROSS JOIN matched_total mt
       ),
       pool AS (
-        SELECT chunk_id, score, idf_sum, matched_terms
+        SELECT source_id, chunk_id, score, idf_sum, matched_terms
         FROM scored
-        ORDER BY idf_sum DESC, score DESC, chunk_id
+        ORDER BY idf_sum DESC, score DESC, chunk_id, source_id
         LIMIT ${HYBRID_SEARCH_CANDIDATES * LEXICAL_RERANK_POOL_FACTOR}
       )
       SELECT
@@ -907,12 +911,13 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
         total_idf.value AS total_idf,
         total_idf.term_count
       FROM pool
-      JOIN memory_index.chunks chunk ON chunk.id = pool.chunk_id
+      JOIN memory_index.chunks chunk
+        ON chunk.source_id = pool.source_id AND chunk.id = pool.chunk_id
       JOIN memory_index.sources source ON source.id = chunk.source_id
       JOIN memory_index.source_versions version
         ON version.source_id = source.id AND version.sha256 = source.active_sha256
       CROSS JOIN total_idf
-      ORDER BY pool.idf_sum DESC, pool.score DESC, pool.chunk_id
+      ORDER BY pool.idf_sum DESC, pool.score DESC, pool.chunk_id, pool.source_id
     `;
     return rerankLexicalCandidates(
       pool,
@@ -920,7 +925,7 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
       {
         matchedTerms: (row) => idfWeightedCoverage(row, uniqueTokens.length),
         titleTerms: (row) => tokenizeSearchText(row.title ?? ""),
-        score: (row) => row.score * (1 + row.idf_sum),
+        score: idfWeightedScore,
       },
       HYBRID_SEARCH_CANDIDATES,
     ).map((row) => ({
@@ -1157,10 +1162,9 @@ function rawSourceKind(
 }
 
 function lexicalQueryTokens(query: string): string[] {
-  const tokens = [...new Set(tokenizeSearchText(query))].filter((token) =>
-    /^[\p{L}\p{N}_]+$/u.test(token),
-  );
-  return filterSearchStopwords(tokens).slice(0, 64);
+  return [...new Set(tokenizeSearchText(query))]
+    .filter((token) => /^[\p{L}\p{N}_]+$/u.test(token))
+    .slice(0, 64);
 }
 
 function lexicalText(value: string): string {

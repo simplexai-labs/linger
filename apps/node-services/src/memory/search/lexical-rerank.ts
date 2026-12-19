@@ -8,6 +8,11 @@ export interface IdfCoverageRow {
   total_idf: number;
 }
 
+export interface IdfScoreRow {
+  score: number;
+  idf_sum: number;
+}
+
 export function idfWeightedCoverage(
   row: IdfCoverageRow,
   tokenCount: number,
@@ -18,6 +23,11 @@ export function idfWeightedCoverage(
   return row.total_idf > 0
     ? (row.idf_sum / row.total_idf) * tokenCount
     : row.matched_terms;
+}
+
+/** Weight lexical rank by Robertson IDF so repeated common-term spam cannot outrank rare hits within a bucket. */
+export function idfWeightedScore(row: IdfScoreRow): number {
+  return row.idf_sum > 0 ? row.score * row.idf_sum : row.score;
 }
 
 /**

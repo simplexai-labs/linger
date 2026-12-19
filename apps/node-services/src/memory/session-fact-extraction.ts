@@ -276,11 +276,10 @@ function deduplicateBatch(
 }
 
 async function requestBatchFacts(
-  batch: readonly FactBatchWindow[],
+  distinct: readonly FactBatchWindow[],
   chain: ModelChain,
   step: string,
 ): Promise<Map<string, ExtractedFact[]>> {
-  const distinct = deduplicateBatch(batch);
   const shas = distinct.map((item) => item.window.sha256);
   const allowedShas = new Set(shas);
   const { output } = await chain.call({
@@ -328,9 +327,10 @@ export async function extractWindowBatch(
   owner: ModelOwner,
   runChain: MemoryModelChainRunner = runMemoryModelChain,
 ): Promise<Map<string, ExtractedFact[]>> {
+  const distinct = deduplicateBatch(batch);
   return runChain(
-    { kind: "memory", owner, key: factBatchKey(batch) },
-    (chain) => extractInChain(batch, chain, "first"),
+    { kind: "memory", owner, key: factBatchKey(distinct) },
+    (chain) => extractInChain(distinct, chain, "first"),
   );
 }
 

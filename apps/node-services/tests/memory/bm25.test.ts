@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  filterSearchStopwords,
-  searchBm25,
-  tokenizeSearchText,
-} from "../../src/bm25.js";
+import { searchBm25, tokenizeSearchText } from "../../src/bm25.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
 
 // The analyzer splits Han from Latin and indexes Han character pairs, so these
@@ -73,27 +69,6 @@ describe("standard BM25", () => {
       "apple",
     );
     expect(results[0]?.value).toBe("short");
-  });
-
-  it("drops English and Chinese stopwords while keeping content words and all-stopword fallback", () => {
-    expect(
-      filterSearchStopwords(
-        tokenizeSearchText("What did we decide about the ZephyrQuasar rollout"),
-      ),
-    ).toEqual(["decide", "zephyrquasar", "rollout"]);
-    expect(filterSearchStopwords(["what", "did", "we"])).toEqual([
-      "what",
-      "did",
-      "we",
-    ]);
-    expect(
-      filterSearchStopwords([
-        "\u8bb0\u5f97",
-        "\u4ec0\u4e48",
-        "zephyrquasar",
-        "\u7684",
-      ]),
-    ).toEqual(["zephyrquasar"]);
   });
 });
 

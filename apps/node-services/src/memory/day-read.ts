@@ -1,5 +1,6 @@
 // The nightly day read: one memory Agent task reads a day's raw conversations
-// once and writes both memory.md edits and the Daily report, memory.md first.
+// once, proposes memory.md edits and the Daily report, and commits the Daily
+// report before saving memory.md.
 // Each write is checked as its own task does it (the memory.md quote check,
 // the Daily schema and rendering); a rejected one is fixed in the next step.
 // A day too large for one task falls back to the separate Daily and

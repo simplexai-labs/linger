@@ -759,4 +759,53 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
       true,
     );
   }, 20_000);
+
+  it("does not let unmatched alternates or common-term floors evict a rare fact hit", async () => {
+    const noiseFact = (i: number): ExtractedFact => ({
+      what: `decide rollout schedule meeting update budget status review item ${i} decide rollout schedule meeting`,
+      when: "May 2026",
+      where: "N/A",
+      who: "user",
+      why: "N/A",
+      fact_kind: "conversation",
+      fact_type: "world",
+      entities: ["rollout"],
+    });
+    const rareFact: ExtractedFact = {
+      what: "ZephyrQuasar approved",
+      when: "May 2026",
+      where: "N/A",
+      who: "user",
+      why: "N/A",
+      fact_kind: "conversation",
+      fact_type: "world",
+      entities: ["ZephyrQuasar"],
+    };
+    const bulkFacts = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map((item) => [
+            item.window.sha256,
+            [rareFact, ...Array.from({ length: 420 }, (_, i) => noiseFact(i))],
+          ]),
+        ),
+    });
+    await publishRaw("## 2026-05-24T01:00:00.000Z · Ann\n\nRareSignal.\n");
+    expect((await bulkFacts.syncAgent(identity.agent_id)).facts).toBe(421);
+    chunks.factIndex = bulkFacts;
+    const hits = await chunks.searchFacts({
+      ...identity,
+      query:
+        "decide rollout schedule meeting update budget status review ZephyrQuasar",
+      alternates: [
+        "nonexistent_alpha",
+        "nonexistent_beta",
+        "nonexistent_gamma",
+      ],
+    });
+    expect(hits.some((hit) => hit.text.includes("ZephyrQuasar approved"))).toBe(
+      true,
+    );
+  }, 20_000);
 });

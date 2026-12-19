@@ -501,12 +501,15 @@ describe("Session fact extraction", () => {
     );
     expect(calls).toBe(1);
     expect(deduped.get(window!.sha256)).toHaveLength(1);
+    expect(factBatchKey([jan])).not.toBe(factBatchKey([jun]));
+    let rejectedChainRuns = 0;
+    const rejectChain: MemoryModelChainRunner = async () => {
+      rejectedChainRuns += 1;
+      throw new Error("runChain should not be invoked for colliding batches");
+    };
     await expect(
-      extractWindowBatch(
-        [jan, jun],
-        owner,
-        chainOf(async () => ({ windows: [] })),
-      ),
+      extractWindowBatch([jan, jun], owner, rejectChain),
     ).rejects.toThrow(/identical window\.sha256/i);
+    expect(rejectedChainRuns).toBe(0);
   });
 });
