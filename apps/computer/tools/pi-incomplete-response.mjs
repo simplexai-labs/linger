@@ -17,6 +17,9 @@ export const INCOMPLETE_OVERFLOW_RESPONSE_ERROR = JSON.stringify({
   },
 });
 
+export const PERSISTENT_LOOP_RESPONSE_ERROR =
+  "[Linger loop guard] Stopped because the model kept requesting blocked tool calls without making progress.";
+
 export const INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE =
   "linger.incomplete_response_retry";
 
@@ -264,7 +267,11 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
-  const { extractRequestMaxTokens, lengthIndicatesContextOverflow } = deps;
+  const {
+    extractRequestMaxTokens,
+    lengthIndicatesContextOverflow,
+    failureLoop,
+  } = deps;
   const maxConsecutiveRetries =
     nonNegativeSafeInt(opts?.maxConsecutiveRetries) ??
     DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES;
@@ -354,6 +361,17 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
     assistantStreaming = false;
     const requestMeta = lastRequestMeta;
     lastRequestMeta = {};
+    if (failureLoop?.shouldStopRepeatedTurn(message)) {
+      pendingRetry = null;
+      incompleteMessages.add(message);
+      return {
+        message: {
+          ...message,
+          stopReason: "error",
+          errorMessage: PERSISTENT_LOOP_RESPONSE_ERROR,
+        },
+      };
+    }
     if (message.stopReason !== "length") {
       pendingRetry = null;
       if (message.stopReason === "aborted") {
@@ -405,6 +423,7 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
   });
 
   pi.on("turn_end", (event) => {
+    failureLoop?.onTurnEnd(event?.message);
     const priorEntries = Array.isArray(event?.entries) ? event.entries : [];
     const additions = [];
     if (incompleteMessages.delete(event?.message) && event?.messageEntryId) {

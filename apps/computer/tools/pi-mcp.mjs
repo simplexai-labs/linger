@@ -23,6 +23,7 @@ import {
   INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
   INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
   INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+  PERSISTENT_LOOP_RESPONSE_ERROR,
   buildIncompleteResponseRetryPrompt,
   registerIncompleteResponseGuard as registerIncompleteResponseGuardImpl,
 } from "./pi-incomplete-response.mjs";
@@ -636,6 +637,7 @@ function uiExecCodeSignature(input) {
 // to REPEAT_LOOP_MAX_PERIOD calls coming round again with the same results.
 const REPEAT_LOOP_WARN_THRESHOLD = 3;
 const REPEAT_LOOP_BLOCK_THRESHOLD = 5;
+const REPEAT_LOOP_STOP_TURNS = 3;
 const REPEAT_LOOP_MAX_PERIOD = 3;
 const REPEAT_LOOP_HISTORY =
   REPEAT_LOOP_MAX_PERIOD * (REPEAT_LOOP_BLOCK_THRESHOLD + 1);
@@ -663,7 +665,7 @@ function stableJson(value) {
   return JSON.stringify(value) ?? "null";
 }
 
-function repeatLoopCall(event) {
+function repeatLoopInput(event) {
   let input = event.input ?? null;
   // enablePipefail rewrites a bash command in place after the call is
   // checked, so the result's event carries the prefix and the next call's
@@ -675,7 +677,11 @@ function repeatLoopCall(event) {
   ) {
     input = { ...input, command: input.command.slice(PIPEFAIL_PREFIX.length) };
   }
-  return `${event.toolName}\0${stableJson(input)}`;
+  return input;
+}
+
+function repeatLoopCall(event) {
+  return `${event.toolName}\0${stableJson(repeatLoopInput(event))}`;
 }
 
 function repeatLoopResult(event) {
@@ -719,12 +725,71 @@ function repeatLoopOf(history) {
   return found;
 }
 
+function requestedToolCalls(message) {
+  return Array.isArray(message?.content)
+    ? message.content.filter(
+        (block) =>
+          block?.type === "toolCall" &&
+          typeof block.id === "string" &&
+          typeof block.name === "string",
+      )
+    : [];
+}
+
+// Pi applies each tool's schema before tool_call, so validated arguments can
+// change primitive spellings (for example "02", "2.0" and "2" all become 2).
+// Optional null properties can also disappear during validation.
+function looselyEqualToolValue(left, right) {
+  if (Object.is(left, right)) return true;
+  if (left == null && right == null) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => looselyEqualToolValue(value, right[index]))
+    );
+  }
+  if (left && right && typeof left === "object" && typeof right === "object") {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    const keys = new Set([...leftKeys, ...rightKeys]);
+    for (const key of keys) {
+      if (!looselyEqualToolValue(left[key], right[key])) return false;
+    }
+    return true;
+  }
+  if (typeof left === "number" && typeof right === "string") {
+    return (
+      right.trim() !== "" &&
+      Number.isFinite(left) &&
+      Number.isFinite(Number(right)) &&
+      left === Number(right)
+    );
+  }
+  if (typeof right === "number" && typeof left === "string") {
+    return looselyEqualToolValue(right, left);
+  }
+  if (typeof left === "boolean" && typeof right === "string") {
+    return right === String(left);
+  }
+  if (typeof right === "boolean" && typeof left === "string") {
+    return looselyEqualToolValue(right, left);
+  }
+  return false;
+}
+
 class FailureLoopTracker {
   #streakSignature = "";
   #streakCount = 0;
   #uiConsecutiveErrors = 0;
   #repeatHistory = [];
   #repeatWarned = false;
+  #rawEdits = new Map();
+  #blockedRepeatCalls = new Map();
+  #blockedRepeatTurns = 0;
+  #blockedLoop = [];
+  #noProgressReadIds = new Set();
 
   reset() {
     this.#streakSignature = "";
@@ -732,10 +797,76 @@ class FailureLoopTracker {
     this.#uiConsecutiveErrors = 0;
     this.#repeatHistory = [];
     this.#repeatWarned = false;
+    this.#rawEdits.clear();
+    this.#blockedRepeatCalls.clear();
+    this.#blockedRepeatTurns = 0;
+    this.#blockedLoop = [];
+    this.#noProgressReadIds.clear();
   }
 
   beforeToolCall(event) {
-    return this.#blockFailureLoop(event) ?? this.#blockRepeatLoop(event);
+    const failure = this.#blockFailureLoop(event);
+    // A failing shell command can trip both guards. Preserve the failure
+    // guard's message, but still record that this call belongs to a repeated
+    // loop so three fully blocked turns can end the Run.
+    const repeat = this.#blockRepeatLoop(event);
+    return failure ?? repeat;
+  }
+
+  onTurnEnd(message) {
+    const calls = requestedToolCalls(message);
+    if (
+      calls.length &&
+      calls.every((call) => this.#blockedRepeatCalls.has(call.id))
+    ) {
+      // Keep the last few raw spellings too. A model can alternate between
+      // legacy and stringified edits that Pi prepares as the same call.
+      for (const call of calls) {
+        const { rawInputs } = this.#blockedRepeatCalls.get(call.id);
+        rawInputs.push(this.#rawEdits.get(call.id) ?? call.arguments);
+        if (rawInputs.length > REPEAT_LOOP_MAX_PERIOD) rawInputs.shift();
+      }
+      this.#blockedRepeatTurns += 1;
+      if (this.#blockedRepeatTurns >= REPEAT_LOOP_STOP_TURNS - 1) {
+        // A three-call cycle can be longer than the two blocked turns.
+        const { period } = repeatLoopOf(this.#repeatHistory);
+        this.#blockedLoop = this.#repeatHistory.slice(-period);
+      }
+    } else if (calls.length || message?.stopReason === "stop") {
+      // Compare one more response after a changed-limit reread of the same
+      // region and content. A normal stop ends the streak even with queued input.
+      const reread =
+        this.#blockedRepeatTurns >= REPEAT_LOOP_STOP_TURNS - 1 &&
+        calls.length === 1 &&
+        this.#noProgressReadIds.has(calls[0].id);
+      if (!reread) this.#blockedLoop = [];
+      this.#blockedRepeatTurns = 0;
+    }
+    this.#rawEdits.clear();
+    this.#blockedRepeatCalls.clear();
+    this.#noProgressReadIds.clear();
+  }
+
+  shouldStopRepeatedTurn(message) {
+    if (message?.stopReason !== "toolUse") return false;
+    const calls = requestedToolCalls(message);
+    // Pi replaces the edits property in place between message_end and
+    // tool_call. By turn_end a string or single edit has become an array.
+    for (const call of calls) {
+      if (call.name === "edit")
+        this.#rawEdits.set(call.id, { ...call.arguments });
+    }
+    if (!this.#blockedLoop.length || calls.length === 0) return false;
+    return calls.every((call) =>
+      this.#blockedLoop.some(
+        (entry) =>
+          entry.toolName === call.name &&
+          (looselyEqualToolValue(call.arguments, entry.input) ||
+            entry.rawInputs.some((input) =>
+              looselyEqualToolValue(call.arguments, input),
+            )),
+      ),
+    );
   }
 
   onToolResult(event) {
@@ -761,14 +892,12 @@ class FailureLoopTracker {
     // Any call of the round is blocked, not only the one that would start
     // the next: with the first blocked, running the others would break the
     // pattern in the history and let the loop start again.
+    if (rounds < REPEAT_LOOP_BLOCK_THRESHOLD) return undefined;
     const call = repeatLoopCall(event);
-    if (
-      rounds < REPEAT_LOOP_BLOCK_THRESHOLD ||
-      !history
-        .slice(history.length - period)
-        .some((entry) => entry.call === call)
-    ) {
-      return undefined;
+    const blocked = history.slice(-period).find((entry) => entry.call === call);
+    if (!blocked) return undefined;
+    if (typeof event.toolCallId === "string") {
+      this.#blockedRepeatCalls.set(event.toolCallId, blocked);
     }
     return {
       block: true,
@@ -787,7 +916,34 @@ class FailureLoopTracker {
     }
     const call = repeatLoopCall(event);
     const history = this.#repeatHistory;
-    history.push({ call, key: `${call}\0${repeatLoopResult(event)}` });
+    const result = repeatLoopResult(event);
+    const entry = {
+      call,
+      key: `${call}\0${result}`,
+      toolName: event.toolName,
+      input: repeatLoopInput(event),
+      rawInputs: this.#rawEdits.has(event.toolCallId)
+        ? [this.#rawEdits.get(event.toolCallId)]
+        : [],
+    };
+    if (
+      event.toolName === "read" &&
+      event.isError !== true &&
+      typeof event.input?.path === "string"
+    ) {
+      entry.region = stableJson([event.input.path, event.input.offset ?? 1]);
+      entry.result = result;
+      if (
+        typeof event.toolCallId === "string" &&
+        history.some(
+          (prior) =>
+            prior.region === entry.region && prior.result === entry.result,
+        )
+      ) {
+        this.#noProgressReadIds.add(event.toolCallId);
+      }
+    }
+    history.push(entry);
     if (history.length > REPEAT_LOOP_HISTORY) history.shift();
     const { period, rounds } = repeatLoopOf(history);
     if (rounds < REPEAT_LOOP_WARN_THRESHOLD) {
@@ -3698,13 +3854,15 @@ export {
   INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
   INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
   INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+  PERSISTENT_LOOP_RESPONSE_ERROR,
   buildIncompleteResponseRetryPrompt,
 };
 
-export function registerIncompleteResponseGuard(pi, opts = {}) {
+export function registerIncompleteResponseGuard(pi, opts = {}, failureLoop) {
   return registerIncompleteResponseGuardImpl(pi, opts, {
     extractRequestMaxTokens,
     lengthIndicatesContextOverflow,
+    failureLoop,
   });
 }
 
@@ -3757,6 +3915,7 @@ export default async function managedExtension(
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
   registerCompactionGuard(pi);
+  const failureLoop = createFailureLoopTracker();
   // Always register so before_provider_headers strips any stray progress
   // headers on pin, disabled, or ineligible runs; opt-in header injection and
   // SSE progress forwarding activate only when explicitly enabled by the Daemon.
@@ -3767,11 +3926,10 @@ export default async function managedExtension(
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
   } else {
-    registerIncompleteResponseGuard(pi);
+    registerIncompleteResponseGuard(pi, {}, failureLoop);
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
-  const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
   const isPowerShell51 = () => {
     if (cachedPowerShell51 === undefined) {

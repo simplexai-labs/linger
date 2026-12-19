@@ -2441,6 +2441,8 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
 
 describe("Pi repeat loop guard", () => {
   interface Tracker {
+    onTurnEnd: (message: unknown) => void;
+    shouldStopRepeatedTurn: (message: unknown) => boolean;
     reset: () => void;
     beforeToolCall: (
       event: Record<string, unknown>,
@@ -2659,6 +2661,160 @@ describe("Pi repeat loop guard", () => {
         run(guard, { ...read("a.md"), parentToolCallId: "call_1" }),
       ).toEqual({ note: undefined });
     expect(run(guard, read("a.md")).note).toContain("3 times in a row");
+  });
+
+  it("stops equivalent blocked calls after two notices, but keeps mixed batches", async () => {
+    const guard = await tracker();
+    const actualCall = {
+      toolName: "read",
+      input: { path: "a.md", limit: 2 },
+    };
+    for (let index = 0; index < 5; index += 1) {
+      expect(run(guard, actualCall, "same").blocked).toBeUndefined();
+    }
+
+    let sequence = 0;
+    const message = (limit: string, extra?: Record<string, unknown>) => ({
+      stopReason: "toolUse",
+      content: [
+        {
+          type: "toolCall",
+          id: `call_${(sequence += 1)}`,
+          name: "read",
+          arguments: { path: "a.md", limit },
+        },
+        ...(extra
+          ? [
+              {
+                type: "toolCall",
+                id: `call_${(sequence += 1)}`,
+                name: String(extra.name),
+                arguments: extra.arguments,
+              },
+            ]
+          : []),
+      ],
+    });
+    const blockedTurn = (limit: string) => {
+      const assistant = message(limit);
+      const call = assistant.content[0]!;
+      const blocked = guard.beforeToolCall({
+        ...actualCall,
+        toolCallId: call.id,
+      });
+      expect(blocked?.block).toBe(true);
+      guard.onTurnEnd(assistant);
+    };
+
+    // Pi normalizes each of these raw numeric string spellings to 2 before
+    // tool_call, so they all reach the same blocked call.
+    blockedTurn("2");
+    blockedTurn("2.0");
+    expect(guard.shouldStopRepeatedTurn(message("02"))).toBe(true);
+    guard.onTurnEnd({ stopReason: "error", content: [] });
+    expect(guard.shouldStopRepeatedTurn(message("02"))).toBe(true);
+    expect(
+      guard.shouldStopRepeatedTurn(
+        message("2", {
+          name: "read",
+          arguments: { path: "b.md", limit: 2 },
+        }),
+      ),
+    ).toBe(false);
+
+    // One successful reread with a new limit and the same region/content is
+    // tolerated, then the remembered blocked response still ends the loop.
+    const reread = {
+      ...actualCall,
+      input: { path: "a.md", limit: 3 },
+      toolCallId: "reread",
+    };
+    expect(guard.beforeToolCall(reread)).toBeUndefined();
+    expect(
+      guard.onToolResult({
+        ...reread,
+        isError: false,
+        content: [{ type: "text", text: "same" }],
+      }),
+    ).toBeUndefined();
+    guard.onTurnEnd({
+      stopReason: "toolUse",
+      content: [
+        {
+          type: "toolCall",
+          id: "reread",
+          name: "read",
+          arguments: { path: "a.md", limit: "3" },
+        },
+      ],
+    });
+    expect(guard.shouldStopRepeatedTurn(message("2"))).toBe(true);
+  });
+
+  it("lets a queued steer use a tool again after a normal stop", async () => {
+    const guard = await tracker();
+    const call = read("file.txt");
+    for (let index = 0; index < 5; index += 1) run(guard, call);
+    const turn = (id: string) => ({
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read", arguments: call.input }],
+    });
+    for (const id of ["first", "second"]) {
+      expect(guard.beforeToolCall({ ...call, toolCallId: id })?.block).toBe(
+        true,
+      );
+      guard.onTurnEnd(turn(id));
+    }
+    expect(guard.shouldStopRepeatedTurn(turn("repeat"))).toBe(true);
+    guard.onTurnEnd({
+      stopReason: "stop",
+      content: [{ type: "text", text: "done" }],
+    });
+    expect(guard.shouldStopRepeatedTurn(turn("steer"))).toBe(false);
+  });
+
+  it("records a repeat block when the shell failure guard supplies the message", async () => {
+    const guard = await tracker();
+    const call = {
+      toolName: "bash",
+      input: { command: "cat missing.txt" },
+    };
+    for (let index = 0; index < 5; index += 1) {
+      expect(
+        run(guard, { ...call, toolCallId: `ok_${index}` }, "not found", true)
+          .blocked,
+      ).toBeUndefined();
+    }
+    for (let index = 0; index < 2; index += 1) {
+      const id = `blocked_${index}`;
+      const blocked = guard.beforeToolCall({ ...call, toolCallId: id });
+      expect(blocked?.block).toBe(true);
+      expect(blocked?.reason).toContain("Blocked after 5 consecutive failures");
+      guard.onTurnEnd({
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            id,
+            name: "bash",
+            arguments: call.input,
+          },
+        ],
+      });
+    }
+    expect(
+      guard.shouldStopRepeatedTurn({
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            id: "next",
+            name: "bash",
+            arguments: call.input,
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it("counts a failing call of any Pi tool, gives a failing command one note, and resets", async () => {
@@ -6857,6 +7013,249 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
       },
     );
     expect(result.stdout).toContain("incomplete response guard passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("stops a persistent blocked Pi tool loop and resets on a fresh prompt", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-repeat-stop-"));
+  try {
+    const result = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import { mkdirSync, writeFileSync } from "node:fs";
+      import path from "node:path";
+      import {
+        createAgentSession,
+        DefaultResourceLoader,
+        SessionManager,
+        SettingsManager,
+      } from "@earendil-works/pi-coding-agent";
+      import managedExtension, {
+        PERSISTENT_LOOP_RESPONSE_ERROR,
+      } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
+
+      const cwd = ${JSON.stringify(root)};
+      const agentDir = path.join(cwd, "agent");
+      const sessionDir = path.join(cwd, "sessions");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(path.join(cwd, "example.txt"), "stable\\nsecond line\\n");
+      writeFileSync(
+        path.join(agentDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            localmodels: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              api: "openai-completions",
+              apiKey: "fixture",
+              models: [{ id: "localmodels-byok", contextWindow: 65536, maxTokens: 16384 }],
+            },
+          },
+        }),
+      );
+      const model = {
+        id: "localmodels-byok",
+        name: "localmodels-byok",
+        api: "openai-completions",
+        provider: "localmodels",
+        baseUrl: "http://127.0.0.1:1/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 65536,
+        maxTokens: 16384,
+      };
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [managedExtension],
+      });
+      await resourceLoader.reload();
+      const sessionManager = SessionManager.create(cwd, sessionDir);
+      const settingsManager = SettingsManager.inMemory({
+        retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 },
+        compaction: { enabled: false },
+      });
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "off",
+        tools: ["read", "edit"],
+        resourceLoader,
+        sessionManager,
+        settingsManager,
+      });
+
+      const usage = {
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 120,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      };
+      let callId = 0;
+      const toolStep = (name, args) => ({
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: "toolUse",
+        usage,
+        content: [{
+          type: "toolCall",
+          id: name + "_" + (++callId),
+          name,
+          arguments: args,
+        }],
+        timestamp: Date.now(),
+      });
+      const readStep = (limit) => toolStep("read", { path: "example.txt", limit });
+      const stopStep = () => ({
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason: "stop",
+        usage,
+        content: [{ type: "text", text: "done" }],
+        timestamp: Date.now(),
+      });
+      const scripted = [
+        readStep("2"),
+        readStep("2"),
+        readStep("2"),
+        readStep("2"),
+        readStep("2"),
+        readStep("2"),
+        readStep("2.0"),
+        readStep("02"),
+      ];
+      session.agent.streamFunction = (reqModel, _context, options) => {
+        const finalMessage = scripted.shift();
+        assert.ok(finalMessage, "unexpected extra model request");
+        return {
+          async *[Symbol.asyncIterator]() {
+            await options?.onPayload?.({ max_tokens: reqModel.maxTokens }, reqModel);
+            yield { type: "start", partial: { ...finalMessage, content: [] } };
+            yield { type: "done", reason: finalMessage.stopReason, message: finalMessage };
+          },
+          result: async () => finalMessage,
+        };
+      };
+      await session.bindExtensions({
+        mode: "rpc",
+        uiContext: { setStatus() {} },
+      });
+      const assistantEnds = [];
+      const toolResults = [];
+      session.subscribe((event) => {
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          assistantEnds.push(event.message);
+        }
+        if (event.type === "message_end" && event.message.role === "toolResult") {
+          toolResults.push(event.message);
+        }
+      });
+
+      await session.prompt("keep reading the unchanged file");
+      assert.equal(scripted.length, 0, "the third blocked response must not execute");
+      assert.deepEqual(
+        toolResults.map((message) => message.isError),
+        [false, false, false, false, false, true, true],
+      );
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, PERSISTENT_LOOP_RESPONSE_ERROR);
+      assert.deepEqual(
+        toolResults.map((message) => message.content?.[0]?.type),
+        ["text", "text", "text", "text", "text", "text", "text"],
+      );
+      assert.equal(
+        sessionManager.buildSessionContext().messages.some(
+          (message) =>
+            message.role === "assistant" &&
+            message.content.some((block) => block.type === "toolCall" && block.id === "read_8"),
+        ),
+        false,
+        "the stopped response is omitted from future model context",
+      );
+      const stoppedEntry = sessionManager.getBranch().find(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message.role === "assistant" &&
+          entry.message.content.some(
+            (block) => block.type === "toolCall" && block.id === "read_8",
+          ),
+      );
+      assert.ok(stoppedEntry, "the stopped response remains as raw trace evidence");
+      assert.ok(
+        sessionManager.getBranch().some(
+          (entry) =>
+            entry.type === "context_edit" &&
+            entry.targetId === stoppedEntry.id &&
+            entry.replacement === null,
+        ),
+        "a context_edit omits the stopped response",
+      );
+
+      scripted.push(readStep("2"), stopStep());
+      await session.prompt("read the unchanged file in a new prompt");
+      assert.deepEqual(scripted, [], "the fresh prompt should stop cleanly");
+      assert.equal(toolResults.at(-1).isError, false);
+      assert.equal(assistantEnds.at(-1).stopReason, "stop");
+
+      const verifyLoop = async (label, cycle) => {
+        const before = toolResults.length;
+        const expected = 5 * cycle.length + 2;
+        for (let index = 0; index <= expected; index++) {
+          scripted.push(cycle[index % cycle.length](index));
+        }
+        scripted.push(stopStep());
+        await session.prompt(label);
+        assert.equal(assistantEnds.at(-1).errorMessage, PERSISTENT_LOOP_RESPONSE_ERROR, label);
+        assert.equal(toolResults.length - before, expected, label);
+        assert.equal(scripted.length, 1, label);
+        scripted.length = 0;
+      };
+      await verifyLoop("optional null and changing numeric spelling", [
+        (i) => toolStep("read", { path: "example.txt", limit: ["2", "2.0", "02"][i % 3], offset: null }),
+      ]);
+      const edit = { oldText: "missing", newText: "x" };
+      await verifyLoop("legacy edit", [() => toolStep("edit", { path: "example.txt", ...edit })]);
+      await verifyLoop("stringified edits", [
+        () => toolStep("edit", { path: "example.txt", edits: JSON.stringify([edit]) }),
+      ]);
+      await verifyLoop("single edit", [() => toolStep("edit", { path: "example.txt", edits: edit })]);
+      await verifyLoop("alternating edit shapes", [
+        (i) => toolStep("edit", { path: "example.txt", ...(i % 2 ? edit : { edits: JSON.stringify([edit]) }) }),
+      ]);
+      const files = ["a.txt", "b.txt", "c.txt"];
+      for (const file of files) writeFileSync(path.join(cwd, file), file);
+      await verifyLoop("three-file cycle", files.map((file) => () =>
+        toolStep("read", { path: file, limit: "2" })
+      ));
+      session.dispose();
+      console.log("persistent repeat loop stop passed");
+    `,
+      ],
+      {
+        cwd: path.resolve(import.meta.dirname, ".."),
+        env: { ...process.env, LINGER_PI_MANAGED_MCP_CONFIG: "" },
+        timeout: 30_000,
+      },
+    );
+    expect(result.stdout).toContain("persistent repeat loop stop passed");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

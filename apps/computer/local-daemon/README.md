@@ -917,7 +917,15 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   it adds one warning to the result, and after 5 rounds it blocks every call
   of that round until the Run does something else (`REPEAT_LOOP_WARN_THRESHOLD = 3`,
   `REPEAT_LOOP_BLOCK_THRESHOLD = 5`, `REPEAT_LOOP_MAX_PERIOD = 3`). A changed
-  input or result ends the count. `mcp__*` calls are not counted and start the
+  input or result ends the count. After two fully blocked turns, a response
+  that repeats only those blocked calls is converted to a non-retryable loop
+  error and omitted before its tool calls can run (`REPEAT_LOOP_STOP_TURNS = 3`).
+  The guard compares the full cycle against validated inputs and the raw
+  requests Pi normalized, including optional nulls and legacy edits. Mixed
+  batches still run new calls. One changed-limit reread of the same region
+  and content is allowed. A normal stop clears the blocked-turn count before
+  Pi handles any queued steer.
+  `mcp__*` calls are not counted and start the
   count over, since a UI or browser call can move something and still read the
   same; calls made by a script (`parentToolCallId`) are ignored.
   An automatic compaction (`threshold` or `overflow`) carries no instructions
