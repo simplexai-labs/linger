@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ModelBudgetSpentError,
@@ -9,6 +12,12 @@ import { knowledgeOutputBudget } from "../../src/memory/knowledge-query.js";
 import { createGatewayModelCall } from "../../scripts/gateway-model-call.js";
 import { validateSearchInput } from "../../scripts/memory-benchmark/knowledge.js";
 import { judge, judgePrompt } from "../../scripts/memory-benchmark/judge.js";
+import {
+  prepareCorpora,
+  readPreparedReceipt,
+  SessionFactExtractionError,
+  type PreparedCorpus,
+} from "../../scripts/memory-benchmark/product.js";
 import {
   summarizeAnswers,
   type BenchmarkAnswer,
@@ -265,6 +274,212 @@ describe("memory-benchmark harness parity", () => {
     expect(summary.product?.mean).toBeCloseTo(2 / 3);
     expect(summary.product?.answerable).toBeCloseTo(0.5);
     expect(summary.product?.abstention).toBe(1);
+  });
+
+  it("forwards spec.signal in chain.call and stops in-flight or queued calls on abort", async () => {
+    process.env.TEAMHUB_ONBOARDING_LLM_GATEWAY_URL = "http://127.0.0.1:9999";
+    process.env.TEAMHUB_ONBOARDING_LLM_GATEWAY_API_KEY = "test-key";
+
+    let releaseFirstFetch!: () => void;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (fetchMock.mock.calls.length === 1) {
+        return new Promise<Response>((resolve, reject) => {
+          const onAbort = () =>
+            reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+          releaseFirstFetch = () => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(gatewayResponse(JSON.stringify({ value: 1 })));
+          };
+        });
+      }
+      return Promise.resolve(gatewayResponse(JSON.stringify({ value: 2 })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { modelCall } = createGatewayModelCall({
+      model: "mock-model",
+      concurrency: 1,
+    });
+
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already stopped"));
+    await expect(
+      modelCall.chain(
+        { kind: "wiki", key: "test:pre-aborted", signal: preAborted.signal },
+        (chain) =>
+          chain.call({
+            step: "step0",
+            input: "Return value",
+            schemaName: "sample",
+            outputSchema: { type: "object" },
+          }),
+      ),
+    ).rejects.toMatchObject({
+      name: ModelCallError.name,
+      kind: "failed",
+      canceled: true,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const inFlightAbort = new AbortController();
+    const inFlight = modelCall.chain(
+      { kind: "wiki", key: "test:in-flight", signal: inFlightAbort.signal },
+      (chain) =>
+        chain.call({
+          step: "step1",
+          input: "Return value",
+          schemaName: "sample",
+          outputSchema: { type: "object" },
+        }),
+    );
+
+    const queuedAbort = new AbortController();
+    const queued = modelCall.chain(
+      { kind: "wiki", key: "test:queued", signal: queuedAbort.signal },
+      (chain) =>
+        chain.call({
+          step: "step2",
+          input: "Return value",
+          schemaName: "sample",
+          outputSchema: { type: "object" },
+        }),
+    );
+
+    const third = modelCall.chain(
+      { kind: "wiki", key: "test:third" },
+      (chain) =>
+        chain.call({
+          step: "step3",
+          input: "Return value",
+          schemaName: "sample",
+          outputSchema: { type: "object" },
+        }),
+    );
+
+    queuedAbort.abort(new Error("sibling cancelled while queued"));
+    await expect(queued).rejects.toMatchObject({
+      name: ModelCallError.name,
+      kind: "failed",
+      canceled: true,
+    });
+
+    inFlightAbort.abort(new Error("sibling failed"));
+    await expect(inFlight).rejects.toMatchObject({
+      name: ModelCallError.name,
+      kind: "failed",
+      canceled: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(third).resolves.toMatchObject({ output: { value: 2 } });
+    expect(releaseFirstFetch).toBeTypeOf("function");
+  });
+
+  it("propagates failed fact window counts from fresh and cached failures through prepareCorpora", async () => {
+    const tempDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), "linger-bench-receipt-"),
+    );
+    try {
+      const makePrepared = (
+        corpusId: string,
+        failed: number,
+      ): PreparedCorpus => ({
+        scope: {
+          tenant_id: "t1",
+          user_artifact_owner_actor_id: "h1",
+          agent_id: `a_${corpusId}`,
+          agent_actor_id: `actor_${corpusId}`,
+        },
+        wiki_scope: {
+          tenant_id: "t1",
+          user_artifact_owner_actor_id: "h1",
+          agent_id: `a_${corpusId}_wiki`,
+          agent_actor_id: `actor_${corpusId}`,
+        },
+        corpus_id: corpusId,
+        stages: ["room_raw", "raw_index", "session_facts"],
+        raw_sources: 2,
+        indexed_chunks: 10,
+        facts: {
+          sources: 2,
+          windows: 4,
+          extracted: 4 - failed,
+          facts: 4 - failed,
+          failed,
+        },
+        nights: 0,
+        failed_wiki_nights: 0,
+        failed_day_reads: 0,
+        wiki_pages: 0,
+        searchable_wiki_pages: 0,
+        dailies: 0,
+        memory: { version: 0, markdown: "" },
+        seconds: 1,
+      });
+
+      const taintedReceipt = path.join(tempDir, "cached-tainted.json");
+      await fs.writeFile(
+        taintedReceipt,
+        JSON.stringify(makePrepared("cached-tainted", 3)),
+      );
+      await expect(
+        readPreparedReceipt(taintedReceipt, "cached-tainted"),
+      ).rejects.toMatchObject({
+        name: SessionFactExtractionError.name,
+        corpusId: "cached-tainted",
+        failedWindows: 3,
+        cached: true,
+      });
+
+      const healthyReceipt = path.join(tempDir, "healthy.json");
+      await fs.writeFile(
+        healthyReceipt,
+        JSON.stringify(makePrepared("healthy", 0)),
+      );
+      const healthy = await readPreparedReceipt(healthyReceipt, "healthy");
+      expect(healthy?.corpus_id).toBe("healthy");
+
+      const corpora = [
+        { id: "healthy", sessions: [] },
+        { id: "fresh-failed", sessions: [] },
+        { id: "cached-tainted", sessions: [] },
+        { id: "other-error", sessions: [] },
+      ];
+      const errors: string[] = [];
+      const result = await prepareCorpora(
+        corpora,
+        async (corpus) => {
+          if (corpus.id === "healthy") return healthy!;
+          if (corpus.id === "fresh-failed") {
+            throw new SessionFactExtractionError(corpus.id, 2);
+          }
+          if (corpus.id === "cached-tainted") {
+            return (await readPreparedReceipt(taintedReceipt, corpus.id))!;
+          }
+          throw new Error("unrelated failure");
+        },
+        {
+          onError: (corpus) => errors.push(corpus.id),
+        },
+      );
+
+      expect(result.prepared.map((item) => item.corpus_id)).toEqual([
+        "healthy",
+      ]);
+      expect(result.failedFactWindows).toBe(5);
+      expect(errors.sort()).toEqual([
+        "cached-tainted",
+        "fresh-failed",
+        "other-error",
+      ]);
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("includes TeamHub mail class header in Day 0 lifecycle fixture", () => {

@@ -85,6 +85,83 @@ export interface PreparedCorpus {
   seconds: number;
 }
 
+export class SessionFactExtractionError extends Error {
+  override readonly name = "SessionFactExtractionError";
+
+  constructor(
+    readonly corpusId: string,
+    readonly failedWindows: number,
+    readonly cached = false,
+  ) {
+    super(
+      cached
+        ? `Cached corpus ${corpusId} recorded ${failedWindows} failed session fact window(s)`
+        : `Session fact extraction failed for ${failedWindows} window(s) in corpus ${corpusId}`,
+    );
+  }
+}
+
+export interface PrepareCorporaResult {
+  prepared: PreparedCorpus[];
+  failedFactWindows: number;
+}
+
+export async function readPreparedReceipt(
+  receipt: string,
+  corpusId: string,
+): Promise<PreparedCorpus | undefined> {
+  const stored = await fs.readFile(receipt, "utf8").catch(() => undefined);
+  if (!stored) return undefined;
+  const parsed = JSON.parse(stored) as PreparedCorpus;
+  const failed = parsed.facts?.failed ?? 0;
+  if (failed > 0) {
+    throw new SessionFactExtractionError(corpusId, failed, true);
+  }
+  return parsed;
+}
+
+export async function prepareCorpora(
+  corpora: readonly Corpus[],
+  prepare: (corpus: Corpus) => Promise<PreparedCorpus>,
+  callbacks?: {
+    onPrepared?: (
+      corpus: Corpus,
+      result: PreparedCorpus,
+      completed: number,
+      seconds: number,
+    ) => void;
+    onError?: (corpus: Corpus, error: unknown) => void;
+  },
+): Promise<PrepareCorporaResult> {
+  let completed = 0;
+  let failedFactWindows = 0;
+  const prepared = (
+    await Promise.all(
+      corpora.map(async (corpus) => {
+        const started = performance.now();
+        try {
+          const result = await prepare(corpus);
+          completed += 1;
+          callbacks?.onPrepared?.(
+            corpus,
+            result,
+            completed,
+            (performance.now() - started) / 1000,
+          );
+          return result;
+        } catch (error) {
+          if (error instanceof SessionFactExtractionError) {
+            failedFactWindows += error.failedWindows;
+          }
+          callbacks?.onError?.(corpus, error);
+          return undefined;
+        }
+      }),
+    )
+  ).filter((item): item is PreparedCorpus => Boolean(item));
+  return { prepared, failedFactWindows };
+}
+
 export interface Product extends Knowledge {
   /** Stages a corpus's history; repeated calls reuse the stored result. */
   prepare(corpus: Corpus): Promise<PreparedCorpus>;
@@ -152,9 +229,7 @@ export async function openProduct(options: {
     const indexed = await index.syncAgent(scope.agent_id);
     const extracted = await facts.syncAgent(scope.agent_id);
     if (extracted.failed > 0) {
-      throw new Error(
-        `Session fact extraction failed for ${extracted.failed} window(s) in corpus ${corpus.id}`,
-      );
+      throw new SessionFactExtractionError(corpus.id, extracted.failed);
     }
     return {
       raw_sources: sources.length,
@@ -165,16 +240,8 @@ export async function openProduct(options: {
 
   async function prepareOnce(corpus: Corpus): Promise<PreparedCorpus> {
     const receipt = path.join(receipts, `${corpus.id}.json`);
-    const stored = await fs.readFile(receipt, "utf8").catch(() => undefined);
-    if (stored) {
-      const parsed = JSON.parse(stored) as PreparedCorpus;
-      if ((parsed.facts?.failed ?? 0) > 0) {
-        throw new Error(
-          `Cached corpus ${corpus.id} recorded ${parsed.facts.failed} failed session fact window(s)`,
-        );
-      }
-      return parsed;
-    }
+    const cached = await readPreparedReceipt(receipt, corpus.id);
+    if (cached) return cached;
     const started = performance.now();
     const scope = corpusScope(dataRoot, corpus);
     const wikiScope = { ...scope, agent_id: `${scope.agent_id}_wiki` };

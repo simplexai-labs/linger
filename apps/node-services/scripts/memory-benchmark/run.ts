@@ -34,7 +34,7 @@ import {
   judge,
   judgePrompt,
 } from "./judge.js";
-import { openProduct, type PreparedCorpus, productStages } from "./product.js";
+import { openProduct, prepareCorpora, productStages } from "./product.js";
 import { summarizeAnswers } from "./summary.js";
 
 // Memory's days follow the process time zone; sessions are staged as
@@ -274,26 +274,22 @@ async function runOne(arm: Arm, round: number, item: Case) {
 const corpora = [
   ...new Map(cases.map((item) => [item.corpus.id, item.corpus])).values(),
 ];
-let preparedCount = 0;
-const prepared = (
-  await Promise.all(
-    (arms.some((arm) => arm !== "none") ? corpora : []).map(async (corpus) => {
-      const started = performance.now();
-      try {
-        const result = await product.prepare(corpus);
-        console.log(
-          `Prepared history ${++preparedCount}/${corpora.length} (${corpus.sessions.length} sessions) in ${((performance.now() - started) / 1000).toFixed(0)} s`,
-        );
-        return result;
-      } catch (error) {
-        console.error(
-          `ERROR preparing ${corpus.id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return undefined;
-      }
-    }),
-  )
-).filter((item): item is PreparedCorpus => Boolean(item));
+const { prepared, failedFactWindows } = await prepareCorpora(
+  arms.some((arm) => arm !== "none") ? corpora : [],
+  (corpus) => product.prepare(corpus),
+  {
+    onPrepared: (corpus, _result, completed, seconds) => {
+      console.log(
+        `Prepared history ${completed}/${corpora.length} (${corpus.sessions.length} sessions) in ${seconds.toFixed(0)} s`,
+      );
+    },
+    onError: (corpus, error) => {
+      console.error(
+        `ERROR preparing ${corpus.id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  },
+);
 
 const work =
   rounds && arms.length
@@ -356,10 +352,7 @@ const summary = {
     ),
     wiki_pages: prepared.reduce((sum, item) => sum + item.wiki_pages, 0),
     dailies: prepared.reduce((sum, item) => sum + item.dailies, 0),
-    failed_fact_windows: prepared.reduce(
-      (sum, item) => sum + (item.facts?.failed ?? 0),
-      0,
-    ),
+    failed_fact_windows: failedFactWindows,
     seconds: prepared.reduce((sum, item) => sum + item.seconds, 0),
   },
   model_usage: {

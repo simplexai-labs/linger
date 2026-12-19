@@ -3,6 +3,7 @@
 // (TEAMHUB_ONBOARDING_LLM_GATEWAY_URL / _API_KEY, loaded with
 // `node --env-file`), not to an Agent Runtime. Workspace calls are not
 // supported. Usage is counted per call so a run can report its token cost.
+import { isRecord, sleep } from "@linger/service-kit";
 import {
   ModelBudgetSpentError,
   ModelCallError,
@@ -15,14 +16,17 @@ import {
 const MAX_PROBLEM_CHARS = 16_000;
 const MAX_REJECTED_CHARS = 64_000;
 
+function abortError(signal: AbortSignal): ModelCallError {
+  return new ModelCallError("failed", "Gateway call aborted", {
+    canceled: true,
+    cause: signal.reason,
+  });
+}
+
 function unfence(text: string): string {
   const trimmed = text.trim();
   const match = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/iu.exec(trimmed);
   return match ? match[1]!.trim() : trimmed;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 async function validateStructuredOutput(
@@ -93,9 +97,27 @@ export function createGatewayModelCall(options: {
   const limit = options.concurrency ?? 8;
   let active = 0;
   const waiting: (() => void)[] = [];
-  const acquire = async () => {
-    while (active >= limit)
-      await new Promise<void>((resolve) => waiting.push(resolve));
+  const acquire = async (signal?: AbortSignal) => {
+    if (signal?.aborted) throw abortError(signal);
+    while (active >= limit) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const index = waiting.indexOf(wake);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(abortError(signal!));
+        };
+        const wake = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        waiting.push(wake);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      if (signal?.aborted) {
+        waiting.shift()?.();
+        throw abortError(signal);
+      }
+    }
     active += 1;
   };
   const release = () => {
@@ -118,20 +140,23 @@ export function createGatewayModelCall(options: {
         ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
         : AbortSignal.timeout(timeoutMs),
     }).catch((error: unknown) => {
+      if (signal?.aborted) throw abortError(signal);
       throw new ModelCallError(
         "failed",
         `Gateway unreachable: ${String(error)}`,
       );
     });
     const json = (await response.json().catch(() => ({}))) as GatewayResponse;
+    if (signal?.aborted) throw abortError(signal);
     return { status: response.status, json };
   };
   const call = async (request: ModelCallRequest, budget?: ModelRunBudget) => {
-    await acquire();
+    await acquire(request.signal);
     try {
       let last = "";
       let input = request.input;
       for (let attempt = 1; attempt <= 3; attempt += 1) {
+        if (request.signal?.aborted) throw abortError(request.signal);
         if (budget?.spent) {
           throw new ModelBudgetSpentError(
             `Model run budget spent before ${request.key}`,
@@ -167,7 +192,9 @@ export function createGatewayModelCall(options: {
           .finally(() => releaseBudget?.());
         if (!answer) {
           usage.failures += 1;
-          await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
+          await sleep(attempt * 2_000, request.signal).catch(() => {
+            throw abortError(request.signal!);
+          });
           continue;
         }
         const { status, json } = answer;
@@ -180,9 +207,9 @@ export function createGatewayModelCall(options: {
         if (status !== 200) {
           usage.failures += 1;
           if (attempt < 3) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, attempt * 2_000),
-            );
+            await sleep(attempt * 2_000, request.signal).catch(() => {
+              throw abortError(request.signal!);
+            });
             continue;
           }
           throw new ModelCallError("failed", `Gateway call failed: ${last}`);
@@ -230,6 +257,7 @@ export function createGatewayModelCall(options: {
               ...request,
               kind: spec.kind,
               key: `${spec.key}/${request.step}`,
+              ...(spec.signal ? { signal: spec.signal } : {}),
             },
             request.budget,
           ),
