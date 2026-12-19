@@ -1010,8 +1010,13 @@ A hook that cannot run lets the command through.
   `~/Library/Application Support/Claude/claude-code/<version>/…` (newest
   semver first, preferring `.verified` bundles); on Windows, Claude Desktop's
   `%APPDATA%\Claude\claude-code\<version>\claude.exe`.
-- Every 15 seconds the monitor rechecks sign-in. Every fourth tick it runs a
-  full discovery, but not while an Operation runs.
+- Every 15 seconds the monitor checks for executable changes and polls sign-in
+  for Runtimes awaiting authentication. Runtimes in `error` retry recovery
+  every minute (every 4 ticks), steady-state `ready` Runtimes with pending
+  transient failures cap auth rechecks to the same 1-minute (4-tick) interval,
+  healthy `ready` Runtimes recheck sign-in every 5 minutes (every 20 ticks), and
+  a periodic full discovery runs every 10 minutes (every 40 ticks) when no
+  Operation is running.
 - On every tick it also searches again for each Runtime that was not
   installed or too old. When an executable appears, or a new file replaces
   the old one, it runs discovery for those Runtimes alone at once, even
@@ -1043,8 +1048,8 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   out. No prompt is sent, so a probe stores no conversation. Antigravity
   authentication and catalog probes use a 30-second timeout cap; while `ready`
   and its local authentication fingerprint is unchanged, steady-state monitor
-  refreshes run every 4 ticks (and probe immediately on the next tick when
-  local credentials change, invalidating parked residents independently of
+  refreshes run every 20 ticks (5 minutes), probing immediately on the next tick
+  when local credentials change (invalidating parked residents independently of
   public status changes).
 - When `session/new` needs authentication and the environment carries
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`, the adapter selects the

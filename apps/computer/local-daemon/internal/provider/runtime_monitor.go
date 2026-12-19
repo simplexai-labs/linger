@@ -23,9 +23,17 @@ type RuntimeMonitorOptions struct {
 	RefreshInterval       time.Duration
 	FullRefreshEveryTicks int
 	// SteadyAuthRefreshEveryTicks slows authentication probes for ready
-	// Runtimes to every N ticks when > 1; Antigravity bypasses the skip
-	// immediately when its local auth fingerprint changes. Nil probes every tick.
+	// Runtimes (including Shape-promoted ready Runtimes) to every N ticks when
+	// > 1 unless environment or paths changed; Antigravity also bypasses the
+	// skip immediately when its local auth fingerprint changes. Nil probes
+	// every tick.
 	SteadyAuthRefreshEveryTicks map[string]int
+	// ErrorRetryEveryTicks sets a faster retry cadence for Runtimes in status
+	// "error" (via targeted discovery when idle or failed-auth refresh when
+	// busy) and caps the steady-state retry interval of ready Runtimes with
+	// pending transient failures. Zero keeps error recovery on
+	// FullRefreshEveryTicks; negative values are rejected.
+	ErrorRetryEveryTicks int
 	// OnAntigravityCredentialsChanged runs once per distinct local Antigravity
 	// auth fingerprint change so callers can retire stale parked residents even
 	// when the public Runtime diagnostic stays unchanged.
@@ -68,7 +76,7 @@ const transientRuntimeFailureThreshold = 3
 // MonitorRuntimeDiagnostics periodically refreshes Runtime authentication and
 // full discovery state until ctx ends or OnChanged/OnError aborts.
 func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOptions) error {
-	if options.RefreshInterval <= 0 || options.FullRefreshEveryTicks < 1 || options.OnChanged == nil {
+	if options.RefreshInterval <= 0 || options.FullRefreshEveryTicks < 1 || options.ErrorRetryEveryTicks < 0 || options.OnChanged == nil {
 		return errors.New("Runtime diagnostic monitor options are invalid")
 	}
 	resolveDiscovery := func() DiscoveryOptions {
@@ -205,8 +213,9 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 		antigravityConclusive := false
 		sampledAntigravityFP := ""
 		periodic := tick%options.FullRefreshEveryTicks == 0
-		if (requested || envChanged || periodic || executablesChanged) &&
-			(options.FullRefreshAllowed == nil || options.FullRefreshAllowed()) {
+		errorRetryTick := options.ErrorRetryEveryTicks > 0 && tick%options.ErrorRetryEveryTicks == 0
+		canDiscover := options.FullRefreshAllowed == nil || options.FullRefreshAllowed()
+		if (requested || envChanged || periodic || executablesChanged) && canDiscover {
 			if periodic && !requested && options.BeforePeriodicRefresh != nil {
 				options.BeforePeriodicRefresh(ctx)
 			}
@@ -238,10 +247,14 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			skippedAuthRefresh := make(map[string]bool)
 			shouldProbe := func(diagnostic RuntimeDiagnostic, environment map[string]string) bool {
 				every := options.SteadyAuthRefreshEveryTicks[diagnostic.Type]
+				if transientFailures[diagnostic.Type] > 0 && options.ErrorRetryEveryTicks > 0 && every > options.ErrorRetryEveryTicks {
+					every = options.ErrorRetryEveryTicks
+				}
+				ready := diagnostic.Status != "error" && publishedReady(current, published, diagnostic.Type)
 				if diagnostic.Type == "antigravity" {
 					currentFP := localworkspace.AntigravityAuthFingerprint(environment)
 					notifyAntigravityCredentialsIfChanged(currentFP)
-					if diagnostic.Status == "ready" && every > 1 && tick%every != 0 && currentFP != "" && currentFP == lastAntigravityAuthFingerprint {
+					if !envChanged && ready && every > 1 && tick%every != 0 && currentFP != "" && currentFP == lastAntigravityAuthFingerprint {
 						skippedAuthRefresh[diagnostic.Type] = true
 						return false
 					}
@@ -249,13 +262,13 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 					sampledAntigravityFP = currentFP
 					return true
 				}
-				if diagnostic.Status == "ready" && every > 1 && tick%every != 0 {
+				if !envChanged && ready && every > 1 && tick%every != 0 {
 					skippedAuthRefresh[diagnostic.Type] = true
 					return false
 				}
 				return true
 			}
-			next, err = refreshRuntimeAuthenticationWithFilter(ctx, current, activeDiscovery, periodic, shouldProbe)
+			next, err = refreshRuntimeAuthenticationWithFilter(ctx, current, activeDiscovery, periodic || (errorRetryTick && !canDiscover), shouldProbe)
 			if err == nil {
 				if antigravityProbed {
 					antigravityConclusive = antigravityResultConclusive(next)
@@ -270,20 +283,29 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			}
 			// No Operation runs on a Runtime that is not installed or too old,
 			// so its rediscovery waits neither for the full cadence nor for
-			// active Operations to finish.
+			// active Operations to finish; previously errored Runtimes retry on
+			// ErrorRetryEveryTicks when discovery is allowed.
 			if err == nil {
-				if changed := changedInstallations(ctx, next.Diagnostics, activeDiscovery, termCache); len(changed) > 0 {
+				targetedRuntimes := changedInstallations(ctx, next.Diagnostics, activeDiscovery, termCache)
+				if errorRetryTick && canDiscover {
+					for _, runtimeType := range erroredRuntimes(current.Diagnostics) {
+						if !slices.Contains(targetedRuntimes, runtimeType) {
+							targetedRuntimes = append(targetedRuntimes, runtimeType)
+						}
+					}
+				}
+				if len(targetedRuntimes) > 0 {
 					targeted := activeDiscovery
-					targeted.Runtimes = changed
+					targeted.Runtimes = targetedRuntimes
 					targetedAntigravityFP := ""
-					if slices.Contains(changed, "antigravity") {
+					if slices.Contains(targetedRuntimes, "antigravity") {
 						targetedAntigravityFP = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
 						notifyAntigravityCredentialsIfChanged(targetedAntigravityFP)
 					}
 					var found DiscoveryResult
 					if found, err = discover(ctx, targeted, false); err == nil {
-						next = withRuntimeDiagnostics(next, found.Diagnostics, changed)
-						if slices.Contains(changed, "antigravity") {
+						next = withRuntimeDiagnostics(next, found.Diagnostics, targetedRuntimes)
+						if slices.Contains(targetedRuntimes, "antigravity") {
 							antigravityProbed = true
 							sampledAntigravityFP = targetedAntigravityFP
 							antigravityConclusive = antigravityResultConclusive(found)
@@ -733,4 +755,14 @@ func sameDiagnosticError(left, right *DiagnosticError) bool {
 		return left == nil && right == nil
 	}
 	return left.Code == right.Code && left.Message == right.Message
+}
+
+func erroredRuntimes(diagnostics []RuntimeDiagnostic) []string {
+	var runtimes []string
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Status == "error" {
+			runtimes = append(runtimes, diagnostic.Type)
+		}
+	}
+	return runtimes
 }
