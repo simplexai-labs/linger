@@ -16,6 +16,7 @@ import { defineGlobalProperty } from "@/test/global-properties";
 import {
   acceptRoomCreation,
   acceptRoomMembers,
+  acceptTenantAgentUpdates,
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
 } from "@/test/teamhub-test-runtime";
@@ -208,6 +209,23 @@ describe("Room creation", () => {
     fireEvent.click(
       await within(picker).findByRole("button", { name: /Codex/ }),
     );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    expect(within(setup).getByText("Codex")).toBeVisible();
+    const configure = within(setup).getByRole("button", {
+      name: "Configure Codex",
+    });
+    expect(configure).toBeVisible();
+    fireEvent.click(configure);
+    const runtimeDialog = await screen.findByRole("dialog", {
+      name: "Runtime settings",
+    });
+    fireEvent(runtimeDialog, new Event("cancel", { cancelable: true }));
+    expect(
+      screen.getByRole("dialog", { name: "Add Room members" }),
+    ).toBeVisible();
+    expect(
+      within(setup).getByRole("button", { name: "Configure Codex" }),
+    ).toBeVisible();
     fireEvent.keyDown(screen.getByLabelText("Search members"), {
       key: "Escape",
     });
@@ -398,6 +416,97 @@ describe("Room creation", () => {
     ).resolves.toBeVisible();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByText(/ opened$/)).toBeNull();
+  });
+  it("saves a Runtime edit through the Agent setup Configure dialog", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomCreation(runtime);
+    acceptRoomMembers(runtime);
+    acceptTenantAgentUpdates(runtime);
+    const room = await createRoom(runtime, "Team launch");
+    const onClose = vi.fn();
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomAddMembersDialog
+              onClose={onClose}
+              roomId={room.id}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose existing members" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Choose members" });
+    fireEvent.change(screen.getByLabelText("Search members"), {
+      target: { value: "Codex" },
+    });
+    fireEvent.click(
+      await within(picker).findByRole("button", { name: /Codex/ }),
+    );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    fireEvent.click(
+      within(setup).getByRole("button", { name: "Configure Codex" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    const save = await screen.findByRole("button", { name: "Save Runtime" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo(
+          "PATCH",
+          "/v0/tenants/{tenantId}/agents/{agentId}",
+        ),
+      ).toHaveLength(1),
+    );
+    const request = runtime.server.requestsTo(
+      "PATCH",
+      "/v0/tenants/{tenantId}/agents/{agentId}",
+    )[0]!;
+    await expect(request.json()).resolves.toMatchObject({
+      expected_configuration_revision: 1,
+      runtime: { model: "openai/gpt-5.4" },
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("hides Configure for an Agent sponsored by another Human", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomCreation(runtime);
+    acceptRoomMembers(runtime);
+    const room = await createRoom(runtime, "Team launch");
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomAddMembersDialog
+              onClose={vi.fn()}
+              roomId={room.id}
+              tenantId="tenant-northstar"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose existing members" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Choose members" });
+    fireEvent.change(screen.getByLabelText("Search members"), {
+      target: { value: "Lev8" },
+    });
+    fireEvent.click(
+      await within(picker).findByRole("button", { name: /Lev8 GTM/ }),
+    );
+    const setup = await screen.findByRole("region", { name: "Agent setup" });
+    expect(within(setup).getByText("Lev8 GTM")).toBeVisible();
+    expect(
+      within(setup).queryByRole("button", { name: "Configure Lev8 GTM" }),
+    ).toBeNull();
   });
 });
 
