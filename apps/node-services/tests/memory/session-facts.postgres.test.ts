@@ -195,6 +195,40 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     });
   });
 
+  it("recalls each fact at the time of its own message inside one Room chunk", async () => {
+    await publishRaw(
+      [
+        "## 2026-05-24T01:00:00.000Z · Ann",
+        'Message metadata: {"message_id":"Max","author_actor_id":"golden","author_kind":"user"}',
+        "I cleaned my white Adidas sneakers.",
+        "## 2026-05-24T07:00:00.000Z · Bob",
+        'Message metadata: {"message_id":"second","author_actor_id":"bob","author_kind":"user"}',
+        "Golden Retriever.",
+      ].join("\n\n"),
+    );
+    expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
+      windows: 1,
+      extracted: 1,
+      facts: 2,
+      failed: 0,
+    });
+    const rows = await sql<
+      { speaker: string; chunk_id: string; mentioned_at: Date }[]
+    >`
+      SELECT speaker, chunk_id, mentioned_at FROM memory_index.session_facts ORDER BY ordinal`;
+    expect(rows[0]!.chunk_id).toBe(rows[1]!.chunk_id);
+    expect(rows.map((row) => row.speaker)).toEqual(["Ann", "Bob"]);
+    expect(rows.map((row) => row.mentioned_at.toISOString())).toEqual([
+      "2026-05-24T01:00:00.000Z",
+      "2026-05-24T07:00:00.000Z",
+    ]);
+    const [hit] = await chunks.searchFacts({ ...identity, query: "Retriever" });
+    expect(hit).toMatchObject({
+      mentionedAt: "2026-05-24T07:00:00.000Z",
+      sectionId: rows[0]!.chunk_id,
+    });
+  });
+
   it("lists only current, owned, precisely dated past events in the timeline", async () => {
     await publishRaw(morning);
     await facts.syncAgent(identity.agent_id);

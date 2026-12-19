@@ -147,10 +147,10 @@ export function sessionFactText(
  * the fact text and entities. Hindsight binds a fact to its chunk the same way
  * it extracts it; a window holds a few consecutive Raw chunks.
  */
-export function factChunk(
+export function factChunk<T extends Pick<SourceChunk, "content">>(
   fact: Pick<ExtractedFact, "what" | "entities">,
-  chunks: readonly SourceChunk[],
-): SourceChunk {
+  chunks: readonly T[],
+): T {
   const terms = new Set(
     tokenizeSearchText([fact.what, ...fact.entities].join(" ")),
   );
@@ -166,6 +166,36 @@ export function factChunk(
     }
   }
   return best;
+}
+
+/** A Room chunk can pack several short messages. Match their bodies using
+ * the same terms as the chunk selector, keeping the earlier message on ties. */
+export function roomFactMessage(
+  source: string,
+  chunk: SourceChunk,
+  fact: Pick<ExtractedFact, "what" | "entities">,
+) {
+  const starts = [chunk.start];
+  for (const heading of chunk.content.matchAll(MESSAGE_HEADING)) {
+    if (heading.index > 0 && Number.isFinite(Date.parse(heading[1]!)))
+      starts.push(chunk.start + heading.index);
+  }
+  if (starts.length === 1) return messageAt(source, chunk.start);
+  // A chunk boundary may fall between a heading and its generated metadata.
+  // Include that heading when stripping the prefix, so a similar line in
+  // the middle of a message still counts as body text.
+  if (chunk.content.startsWith("Message metadata: ")) {
+    const before = source.slice(0, chunk.start).trimEnd();
+    const previousLine = before.lastIndexOf("\n") + 1;
+    if (before.startsWith("## ", previousLine)) starts[0] = previousLine;
+  }
+  const messages = starts.map((start, index) => ({
+    start,
+    content: source
+      .slice(start, starts[index + 1] ?? chunk.end)
+      .replace(/^## [^\n]*\n+(?:Message metadata: [^\n]*\n+)?/u, ""),
+  }));
+  return messageAt(source, factChunk(fact, messages).start);
 }
 
 /**
@@ -480,7 +510,10 @@ export class SessionFactIndex {
     await this.#sql.begin(async (sql) => {
       for (const [ordinal, fact] of facts.entries()) {
         const chunk = factChunk(fact, window.chunks);
-        const message = roomMessageAt(source, chunk.start);
+        const message =
+          source.origin_kind === "room"
+            ? roomFactMessage(source.content, chunk, fact)
+            : undefined;
         const id = `msf_${createHash("sha256")
           .update(`${source.id}:${window.sha256}:${ordinal}`)
           .digest("hex")
