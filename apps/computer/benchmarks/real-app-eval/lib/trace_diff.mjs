@@ -312,10 +312,11 @@ export function parsePiSessionJsonl(filePath, opts = {}) {
     const msg = entry.message || entry;
     if (msg.usage && typeof msg.usage.input === "number") {
       m.tokens.available = true;
-      const cacheRead = msg.usage.cacheRead || 0;
-      m.tokens.input += (msg.usage.input || 0) + cacheRead;
+      const cacheRead = Number(msg.usage.cacheRead) || 0;
+      const cacheWrite = Number(msg.usage.cacheWrite) || 0;
+      m.tokens.input += (Number(msg.usage.input) || 0) + cacheRead + cacheWrite;
       m.tokens.cachedInput += cacheRead;
-      m.tokens.output += msg.usage.output || 0;
+      m.tokens.output += Number(msg.usage.output) || 0;
     }
     const content = Array.isArray(msg.content) ? msg.content : [];
     for (const part of content) {
@@ -510,14 +511,16 @@ export function parseLingerTrace(inputPath, opts = {}) {
                   parsed.timestamp ??
                   parsed.ts ??
                   parsed.time ??
-                  parsed.called_at_unix_ms ??
+                  parsed.responded_at_unix_ms ??
+                  parsed.started_at_unix_ms ??
                   null;
                 const uncachedInput = Number(parsed.usage_input) || 0;
                 const cachedInput = Number(parsed.usage_cache_read) || 0;
+                const cacheWrite = Number(parsed.usage_cache_write) || 0;
                 nodeUsageEvents.push({
                   ts: parseTimestampMs(rawUsageTs),
                   runId: usageRunId,
-                  input: uncachedInput + cachedInput,
+                  input: uncachedInput + cachedInput + cacheWrite,
                   cachedInput,
                   output: Number(parsed.usage_output) || 0,
                 });

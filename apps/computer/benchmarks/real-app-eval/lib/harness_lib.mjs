@@ -806,27 +806,75 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
   return summary;
 }
 
-export function inspectCodexRollout(jsonlPath) {
-  const s = scanCodexRolloutJsonl(jsonlPath);
-  return {
-    actualModel: s.actualModel,
-    actualEffort: s.actualEffort,
-    totalToolCalls: s.totalToolCalls,
-    uiExecCalls: s.uiExecCalls,
-    codexCuaCalls: s.codexCuaCalls,
-    llmTurns: s.llmTurns,
-    failedCalls: s.failedCalls,
+export function inspectCodexRollouts(jsonlPaths) {
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const rawPath of Array.isArray(jsonlPaths) ? jsonlPaths : []) {
+    if (!rawPath) continue;
+    const resolved = path.resolve(rawPath);
+    const key =
+      process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePaths.push(rawPath);
+  }
+
+  const agg = {
+    actualModel: null,
+    actualEffort: null,
+    totalToolCalls: 0,
+    toolSearchCalls: 0,
+    uiExecCalls: 0,
+    codexCuaCalls: 0,
+    llmTurns: 0,
+    failedCalls: 0,
+    toolCounts: {},
     tokens: {
-      input: s.tokens.input,
-      cachedInput: s.tokens.cachedInput,
-      output: s.tokens.output,
-      kvHitRatio: s.tokens.kvHitRatio,
+      input: 0,
+      cachedInput: 0,
+      output: 0,
+      kvHitRatio: null,
     },
-    toolSpans: s.toolSpans.map(({ startMs, endMs }) => ({ startMs, endMs })),
-    toolCalls: s.toolCalls,
-    shellToolCalls: s.shellToolCalls,
-    shellClassification: s.shellClassification,
+    toolSpans: [],
+    toolCalls: [],
+    shellToolCalls: [],
+    shellClassification: classifyShellTools([]),
   };
+
+  for (const jsonlPath of uniquePaths) {
+    const s = scanCodexRolloutJsonl(jsonlPath);
+    if (s.actualModel) agg.actualModel = s.actualModel;
+    if (s.actualEffort) agg.actualEffort = s.actualEffort;
+    agg.totalToolCalls += s.totalToolCalls;
+    agg.toolSearchCalls += s.toolSearchCalls;
+    agg.uiExecCalls += s.uiExecCalls;
+    agg.codexCuaCalls += s.codexCuaCalls;
+    agg.llmTurns += s.llmTurns;
+    agg.failedCalls += s.failedCalls;
+    for (const [toolName, count] of Object.entries(s.toolCounts)) {
+      agg.toolCounts[toolName] = (agg.toolCounts[toolName] || 0) + count;
+    }
+    agg.tokens.input += s.tokens.input;
+    agg.tokens.cachedInput += s.tokens.cachedInput;
+    agg.tokens.output += s.tokens.output;
+    for (const span of s.toolSpans) {
+      agg.toolSpans.push({ startMs: span.startMs, endMs: span.endMs });
+    }
+    agg.toolCalls.push(...s.toolCalls);
+    agg.shellToolCalls.push(...s.shellToolCalls);
+  }
+
+  if (agg.tokens.input > 0) {
+    agg.tokens.kvHitRatio = Number(
+      Math.min(1, agg.tokens.cachedInput / agg.tokens.input).toFixed(4),
+    );
+  }
+  agg.shellClassification = classifyShellTools(agg.shellToolCalls);
+  return agg;
+}
+
+export function inspectCodexRollout(jsonlPath) {
+  return inspectCodexRollouts(jsonlPath ? [jsonlPath] : []);
 }
 
 export function renderV5SuiteScorecardMarkdown(report) {
