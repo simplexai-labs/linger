@@ -45,7 +45,7 @@ Product design lead.
   Design lead | Leads the design system.
   - Owns the component library
 - 2018 · Studio
-  Freelance work.
+  | Freelance work.
 
 ### Current work
 
@@ -91,7 +91,7 @@ func TestRenderProfileMarkdownSplitsEmploymentAndEducation(t *testing.T) {
 	}
 	got := renderProfileMarkdown(normalized)
 	for _, want := range []string{
-		"\n### Employment\n\n- 2019–Present · Acme\n  Design lead\n- Studio\n  Freelance work.\n- · Research Lab · Beijing\n  Intern\n",
+		"\n### Employment\n\n- 2019–Present · Acme\n  Design lead\n- Studio\n  | Freelance work.\n- · Research Lab · Beijing\n  Intern\n",
 		"\n### Education\n\n- 2014–2018 · Tongji University · Shanghai\n  BA, Industrial Design\n",
 	} {
 		if !strings.Contains(got, want) {
