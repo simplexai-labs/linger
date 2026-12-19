@@ -2076,6 +2076,7 @@ export async function runLocalCodexAgainstMcp({
     let sessionError = null;
     let stderrCombined = "";
     let prevCallCount = 0;
+    let prevRolloutPath = "";
 
     for (let idx = 0; idx < promptList.length; idx++) {
       const lastMsgFile = path.join(root, `reply-${idx + 1}.txt`);
@@ -2194,6 +2195,14 @@ export async function runLocalCodexAgainstMcp({
       const allParsedCalls = Array.isArray(turnStats.toolCalls)
         ? turnStats.toolCalls
         : [];
+      if (
+        latestRollout &&
+        prevRolloutPath &&
+        latestRollout !== prevRolloutPath
+      ) {
+        prevCallCount = 0;
+      }
+      prevRolloutPath = latestRollout;
       const deltaCalls = allParsedCalls.slice(prevCallCount);
       prevCallCount = allParsedCalls.length;
       const turnReply = fs.existsSync(lastMsgFile)
@@ -2258,7 +2267,10 @@ export async function runLocalCodexAgainstMcp({
       reply,
       elapsedMs,
       sec: Number((elapsedMs / 1000).toFixed(1)),
-      llmTurns: rolloutStats.totalToolCalls,
+      llmTurns:
+        rolloutStats.llmTurns > 0
+          ? rolloutStats.llmTurns
+          : rolloutStats.totalToolCalls,
       uiExecCalls: rolloutStats.uiExecCalls,
       failedTools: rolloutStats.failedCalls,
       turn0Clean: null,

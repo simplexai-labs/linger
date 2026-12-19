@@ -890,7 +890,11 @@ test("OS-scoped tool guides, shell guards, JSON node-services trace parsing, and
     assert.ok(md.includes("S3"));
 
     const symLinkDir = path.join(tmpDir, "symlinked-eval");
-    fs.symlinkSync(THIS_DIR, symLinkDir, "dir");
+    fs.symlinkSync(
+      THIS_DIR,
+      symLinkDir,
+      process.platform === "win32" ? "junction" : "dir",
+    );
     assert.equal(
       isDirectEntry(
         import.meta.url,
@@ -974,7 +978,7 @@ test("product_chain exports genuine prompt bundle, parses NDJSON + time-windowed
 
   assert.ok(
     resolveLocalDaemonLogPath("darwin").endsWith(
-      path.join("Linger", "logs", "computer-daemon.log"),
+      path.posix.join("Linger", "logs", "computer-daemon.log"),
     ),
   );
   assert.ok(
@@ -3440,4 +3444,188 @@ test("computeCaseStats and evaluateV5Gates separate guiFunctionalPass and postGu
     md,
     /Dev GUI Functional.*66\.7%.*2\/3.*post-GUI read-only shell: `1`/,
   );
+});
+
+test("trace_diff filters usage events by window, aligns total input tokens, counts distinct Codex llmTurns, and exposes redacted shell calls", () => {
+  const redacted = classifyShellTools([
+    { toolName: "bash", args: null },
+    {
+      toolName: "bash",
+      args: { command: 'teamhub message send --content "Done"' },
+    },
+  ]);
+  assert.equal(redacted.hasAnyShellViolation, false);
+  assert.equal(redacted.hasRedactedShellCall, true);
+  assert.equal(redacted.redactedShellTools.length, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "linger-eval-telem-"));
+  try {
+    const piTrace = path.join(tmpDir, "pi.jsonl");
+    fs.writeFileSync(
+      piTrace,
+      JSON.stringify({
+        timestamp: "2026-12-04T10:00:00.000Z",
+        message: {
+          role: "assistant",
+          usage: { input: 200, cacheRead: 1800, output: 50 },
+          content: [],
+        },
+      }) + "\n",
+    );
+    const pi = parsePiSessionJsonl(piTrace);
+    assert.equal(pi.tokens.input, 2000);
+    assert.equal(pi.tokens.cachedInput, 1800);
+    assert.equal(pi.tokens.output, 50);
+
+    const nodeLog = path.join(tmpDir, "node-services.log");
+    fs.writeFileSync(
+      nodeLog,
+      [
+        JSON.stringify({
+          time: "2026-12-04T09:50:00.000Z",
+          run_id: "r1",
+          usage_input: 500,
+          usage_cache_read: 4500,
+          usage_output: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:00.000Z",
+          run_id: "r1",
+          event: "agent.tool_call",
+          tool_name: "ui_exec",
+          duration_ms: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:01.000Z",
+          run_id: "r1",
+          usage_input: 100,
+          usage_cache_read: 900,
+          usage_output: 25,
+        }),
+      ].join("\n") + "\n",
+    );
+    const windowed = parseLingerTrace(nodeLog, {
+      runId: "r1",
+      since: "2026-12-04T09:59:00.000Z",
+      until: "2026-12-04T10:01:00.000Z",
+    });
+    assert.equal(windowed.tokens.available, true);
+    assert.equal(windowed.tokens.input, 1000);
+    assert.equal(windowed.tokens.cachedInput, 900);
+    assert.equal(windowed.tokens.output, 25);
+
+    const runOnlyLog = path.join(tmpDir, "node-services-run-only.log");
+    fs.writeFileSync(
+      runOnlyLog,
+      [
+        JSON.stringify({
+          time: "2026-12-04T10:00:00.000Z",
+          run_id: "r1",
+          event: "agent.tool_call",
+          tool_name: "ui_exec",
+          duration_ms: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:15.000Z",
+          run_id: "r1",
+          usage_input: 50,
+          usage_cache_read: 450,
+          usage_output: 10,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:15.000Z",
+          run_id: "r2",
+          usage_input: 999,
+          usage_cache_read: 0,
+          usage_output: 999,
+        }),
+      ].join("\n") + "\n",
+    );
+    const byRunId = parseLingerTrace(runOnlyLog, { runId: "r1" });
+    assert.equal(byRunId.tokens.input, 500);
+    assert.equal(byRunId.tokens.output, 10);
+
+    const codexRollout = path.join(tmpDir, "rollout.jsonl");
+    fs.writeFileSync(
+      codexRollout,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-04T09:59:59.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 0,
+                cached_input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.000Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c1" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.100Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c2" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.200Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c3" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.300Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 1000,
+                cached_input_tokens: 800,
+                output_tokens: 40,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.400Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 1000,
+                cached_input_tokens: 800,
+                output_tokens: 40,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:01.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 2200,
+                cached_input_tokens: 1800,
+                output_tokens: 90,
+              },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    const inspected = inspectCodexRollout(codexRollout);
+    assert.equal(inspected.totalToolCalls, 3);
+    assert.equal(inspected.llmTurns, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

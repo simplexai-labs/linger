@@ -375,6 +375,7 @@ export function classifyShellTools(toolCalls) {
   const readOnlyTools = [];
   const mutationTools = [];
   const readOnlyBuiltinTools = [];
+  const redactedShellTools = [];
 
   for (const t of toolCalls || []) {
     const name = String(t.toolName || t.name || "");
@@ -399,8 +400,10 @@ export function classifyShellTools(toolCalls) {
     }
 
     if (SHELL_EXEC_TOOL_NAMES.has(lowerName)) {
-      // Metadata-only log records with redacted args (`args === null`) cannot be classified as shell cheats without command text.
-      if (args === null) continue;
+      if (args === null) {
+        redactedShellTools.push({ tool: name, kind: "redacted_args" });
+        continue;
+      }
       const objArgs = args || {};
       const cmd =
         typeof objArgs === "string"
@@ -442,10 +445,12 @@ export function classifyShellTools(toolCalls) {
     hasAnyShellViolation,
     hasReadOnlyInspection,
     hasMutationCheat,
+    hasRedactedShellCall: redactedShellTools.length > 0,
     violationKind,
     readOnlyTools,
     mutationTools,
     readOnlyBuiltinTools,
+    redactedShellTools,
     allShellToolNames: [...readOnlyTools, ...mutationTools].map((x) => x.tool),
   };
 }
@@ -513,6 +518,7 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
     uiExecCalls: 0,
     cuaCalls: 0,
     codexCuaCalls: 0,
+    llmTurns: 0,
     failedCalls: 0,
     redundantListWindows: 0,
     consecutiveRetryLoops: 0,
@@ -547,6 +553,7 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
   let lastToolName = "";
   let consecutiveSameFail = 0;
   let consecutiveListWindows = 0;
+  let lastTokenTuple = "";
 
   const lines = fs
     .readFileSync(jsonlPath, "utf8")
@@ -588,19 +595,31 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
         entry.payload?.total_token_usage ||
         entry.payload;
       if (info && typeof info.input_tokens === "number") {
+        const inTokens = info.input_tokens || 0;
+        const cachedTokens = info.cached_input_tokens || 0;
+        const outTokens = info.output_tokens || 0;
+        const tuple = `${inTokens}:${cachedTokens}:${outTokens}`;
+        const isCumulative =
+          Boolean(entry.payload?.info?.total_token_usage) ||
+          Boolean(entry.payload?.total_token_usage);
+        if (isCumulative) {
+          if (
+            (inTokens > 0 || cachedTokens > 0 || outTokens > 0) &&
+            tuple !== lastTokenTuple
+          ) {
+            summary.llmTurns += 1;
+            lastTokenTuple = tuple;
+          }
+        } else {
+          summary.llmTurns += 1;
+        }
         summary.tokens.available = true;
-        summary.tokens.input = Math.max(
-          summary.tokens.input,
-          info.input_tokens || 0,
-        );
+        summary.tokens.input = Math.max(summary.tokens.input, inTokens);
         summary.tokens.cachedInput = Math.max(
           summary.tokens.cachedInput,
-          info.cached_input_tokens || 0,
+          cachedTokens,
         );
-        summary.tokens.output = Math.max(
-          summary.tokens.output,
-          info.output_tokens || 0,
-        );
+        summary.tokens.output = Math.max(summary.tokens.output, outTokens);
       }
       continue;
     }
@@ -795,6 +814,7 @@ export function inspectCodexRollout(jsonlPath) {
     totalToolCalls: s.totalToolCalls,
     uiExecCalls: s.uiExecCalls,
     codexCuaCalls: s.codexCuaCalls,
+    llmTurns: s.llmTurns,
     failedCalls: s.failedCalls,
     tokens: {
       input: s.tokens.input,
