@@ -61,7 +61,10 @@ func headerListContains(value, target string) bool {
 
 func TestCORSAllowsArtifactRangePreflightAndExposesRangeMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	a := &App{}
+	origin := "http://10.0.0.5:31037"
+	a := &App{cfg: config.ForTest(func(c *config.Config) {
+		c.CORSAllowedOrigins = []string{origin}
+	})}
 	engine := gin.New()
 	engine.Use(a.cors())
 	engine.GET("/v0/artifacts/:artifactID/content", func(c *gin.Context) {
@@ -71,7 +74,6 @@ func TestCORSAllowsArtifactRangePreflightAndExposesRangeMetadata(t *testing.T) {
 		c.Status(http.StatusPartialContent)
 	})
 
-	origin := "http://10.0.0.5:31037"
 	preflight := httptest.NewRequest(http.MethodOptions, "/v0/artifacts/artifact-1/content", nil)
 	preflight.Header.Set("Origin", origin)
 	preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
@@ -127,9 +129,11 @@ func TestCORSDoesNotAllowUnconfiguredOrigin(t *testing.T) {
 	}
 }
 
-func TestCORSAllowsPrivateNetworkOriginsOnAnyPort(t *testing.T) {
+func TestCORSRejectsUnconfiguredPrivateNetworkOrigins(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	a := &App{}
+	a := &App{cfg: config.ForTest(func(c *config.Config) {
+		c.CORSAllowedOrigins = []string{"http://localhost:3000"}
+	})}
 	engine := gin.New()
 	engine.Use(a.cors())
 	engine.GET("/v0/session", func(c *gin.Context) { c.Status(http.StatusOK) })
@@ -140,11 +144,11 @@ func TestCORSAllowsPrivateNetworkOriginsOnAnyPort(t *testing.T) {
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, request)
 
-		if response.Header().Get("Access-Control-Allow-Origin") != origin {
-			t.Fatalf("origin %q was not allowed", origin)
+		if response.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("unconfigured origin %q received CORS permission", origin)
 		}
-		if response.Header().Get("Access-Control-Allow-Credentials") != "true" {
-			t.Fatalf("origin %q did not allow credentials", origin)
+		if response.Header().Get("Access-Control-Allow-Credentials") != "" {
+			t.Fatalf("unconfigured origin %q received credential permission", origin)
 		}
 	}
 }
