@@ -46,6 +46,25 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+const (
+	// runtimeMonitorRefreshInterval drives lightweight executable/install stat
+	// checks, Antigravity credential-file fingerprinting, sign-in polling for
+	// unauthenticated Runtimes, and in-memory Shape updates.
+	runtimeMonitorRefreshInterval = 15 * time.Second
+	// runtimeMonitorSteadyAuthEveryTicks spaces out steady-state authentication
+	// probes for already-ready Runtimes (5 minutes) so idle hosts avoid
+	// repeatedly cold-starting CLI subprocesses and recreating temporary probe
+	// directories under operation-tmp.
+	runtimeMonitorSteadyAuthEveryTicks = 20
+	// runtimeMonitorErrorRetryEveryTicks keeps error recovery and transient
+	// failure confirmation at 1 minute (4 ticks) without slowing down behind
+	// the steady-state 5-minute or full 10-minute refresh cadences.
+	runtimeMonitorErrorRetryEveryTicks = 4
+	// runtimeMonitorFullRefreshEveryTicks runs periodic full discovery every
+	// 10 minutes, matching TerminalEnvironmentCache's recheck cadence.
+	runtimeMonitorFullRefreshEveryTicks = 40
+)
+
 func main() {
 	closeInheritedFDs()
 	// On Windows, OAuth login sets BROWSER to this executable with
@@ -828,17 +847,23 @@ func run(args []string) (resultErr error) {
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
-			Initial:                     rawDiscovered,
-			InitialPublished:            &discovered,
-			BackfillRuntimes:            backfillRuntimes,
-			Discovery:                   currentDiscoveryOptions(),
-			ResolveDiscovery:            currentDiscoveryOptions,
-			TerminalEnvironment:         terminalCache,
-			Shape:                       shapeDiscovered,
-			RefreshInterval:             15 * time.Second,
-			FullRefreshEveryTicks:       4,
-			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
-			BeforePeriodicRefresh:       modelSource.RefreshAutomaticByokWindow,
+			Initial:               rawDiscovered,
+			InitialPublished:      &discovered,
+			BackfillRuntimes:      backfillRuntimes,
+			Discovery:             currentDiscoveryOptions(),
+			ResolveDiscovery:      currentDiscoveryOptions,
+			TerminalEnvironment:   terminalCache,
+			Shape:                 shapeDiscovered,
+			RefreshInterval:       runtimeMonitorRefreshInterval,
+			FullRefreshEveryTicks: runtimeMonitorFullRefreshEveryTicks,
+			ErrorRetryEveryTicks:  runtimeMonitorErrorRetryEveryTicks,
+			SteadyAuthRefreshEveryTicks: map[string]int{
+				"codex":       runtimeMonitorSteadyAuthEveryTicks,
+				"claude":      runtimeMonitorSteadyAuthEveryTicks,
+				"pi":          runtimeMonitorSteadyAuthEveryTicks,
+				"antigravity": runtimeMonitorSteadyAuthEveryTicks,
+			},
+			BeforePeriodicRefresh: modelSource.RefreshAutomaticByokWindow,
 			RefreshAllowed: func() bool {
 				return runtimeRefreshAllowed(localDaemon.GatewayState())
 			},

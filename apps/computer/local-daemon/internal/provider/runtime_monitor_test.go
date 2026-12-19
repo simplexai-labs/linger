@@ -2716,3 +2716,509 @@ func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
 		}
 	})
 }
+
+func TestRuntimeMonitorSteadyAuthCadenceAllRuntimes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	fixtures := t.TempDir()
+	codex := filepath.Join(fixtures, "codex")
+	codexScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.171.0"; exit 0; fi
+echo called >> "$PROBE_LOG"
+if [ -n "$FAIL_UNTIL" ] && [ -n "$ATTEMPT_FILE" ]; then
+  attempt=0
+  if [ -f "$ATTEMPT_FILE" ]; then read attempt < "$ATTEMPT_FILE"; fi
+  attempt=$((attempt + 1))
+  echo "$attempt" > "$ATTEMPT_FILE"
+  if [ "$attempt" -le "$FAIL_UNTIL" ]; then
+    exit 1
+  fi
+fi
+read initialize
+echo '{"id":1,"result":{"userAgent":"codex-test"}}'
+if read initialized && read account; then
+  if [ -f "$LOGIN_MARKER" ]; then
+    echo '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'
+  else
+    echo '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+  fi
+fi
+`
+	if err := os.WriteFile(codex, []byte(codexScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	primeTestExecutable(t, codex, "PROBE_LOG="+os.DevNull)
+
+	piExecutable := filepath.Join(fixtures, "pi")
+	piScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo '1.5.2'; exit 0; fi
+echo called >> "$PROBE_LOG"
+if [ "$1" = "auth" ] && [ "$2" = "check" ]; then
+  echo '{"status":"ready"}'
+  exit 0
+fi
+while IFS= read -r line; do
+  case "$line" in
+  *linger-state*) echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"thinkingLevel":"off"}}' ;;
+  *linger-models*)
+    if [ -f "$LOGIN_MARKER" ]; then
+      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"id":"m1","name":"Model 1","provider":"localmodels-library","reasoning":false}]}}'
+    else
+      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[]}}'
+    fi
+    ;;
+  esac
+done
+`
+	if err := os.WriteFile(piExecutable, []byte(piScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	primeTestExecutable(t, piExecutable, "PROBE_LOG="+os.DevNull)
+
+	countProbes := func(logPath string) int {
+		data, readErr := os.ReadFile(logPath)
+		if errors.Is(readErr, os.ErrNotExist) {
+			return 0
+		}
+		if readErr != nil {
+			t.Fatalf("read probe log: %v", readErr)
+		}
+		return strings.Count(string(data), "called\n")
+	}
+
+	t.Run("throttles_ready_codex_until_cadence_tick", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "codex",
+			Status:         "ready",
+			Protocol:       "app-server",
+			ExecutablePath: codex,
+			Models:         []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       8,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 4},
+			Discovery: DiscoveryOptions{
+				Timeout:     10 * time.Second,
+				Environment: map[string]string{"HOME": root, "PROBE_LOG": probeLog, "LOGIN_MARKER": loginMarker},
+			},
+			Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+				cancel()
+				return initial, nil
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				t.Fatalf("unexpected OnChanged: %+v", next.Diagnostics)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if probes := countProbes(probeLog); probes != 1 {
+			t.Fatalf("codex auth probes across ticks 1..7 = %d, want 1 (only tick 4)", probes)
+		}
+	})
+
+	t.Run("keeps_fast_polling_for_authentication_required_codex", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "codex",
+			Status:         "authentication_required",
+			Protocol:       "app-server",
+			ExecutablePath: codex,
+			Error:          &DiagnosticError{Code: "RUNTIME_AUTHENTICATION_REQUIRED"},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		shapeCalls := 0
+		var states []string
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       1000,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 100},
+			Discovery: DiscoveryOptions{
+				Timeout:     10 * time.Second,
+				Environment: map[string]string{"HOME": root, "PROBE_LOG": probeLog, "LOGIN_MARKER": loginMarker},
+			},
+			Shape: func(result DiscoveryResult) DiscoveryResult {
+				shapeCalls++
+				return result
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				states = append(states, next.Diagnostics[0].Status)
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if !reflect.DeepEqual(states, []string{"ready"}) {
+			t.Fatalf("published states = %v, want [ready]", states)
+		}
+		if ticks := shapeCalls - 1; ticks != 1 {
+			t.Fatalf("recovered after %d ticks, want 1", ticks)
+		}
+		if probes := countProbes(probeLog); probes != 1 {
+			t.Fatalf("probes = %d, want 1", probes)
+		}
+	})
+
+	t.Run("throttles_shaped_ready_pi_and_resumes_polling_once_unshaped", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		piAgentDir := filepath.Join(root, ".pi", "agent")
+		if err := os.MkdirAll(piAgentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "pi",
+			Status:         "authentication_required",
+			Protocol:       "rpc",
+			ExecutablePath: piExecutable,
+			Models:         []RuntimeModel{},
+			Error:          &DiagnosticError{Code: "RUNTIME_AUTHENTICATION_REQUIRED"},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		shapeCalls := 0
+		probesAtUnshaped := -1
+		var states []string
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       1000,
+			SteadyAuthRefreshEveryTicks: map[string]int{"pi": 100},
+			Discovery: DiscoveryOptions{
+				Timeout:         10 * time.Second,
+				ConfiguredPaths: map[string]string{"pi": piExecutable},
+				Environment: map[string]string{
+					"HOME":                root,
+					"PATH":                fixtures,
+					"PI_CODING_AGENT_DIR": piAgentDir,
+					"PROBE_LOG":           probeLog,
+					"LOGIN_MARKER":        loginMarker,
+				},
+			},
+			Shape: func(result DiscoveryResult) DiscoveryResult {
+				shapeCalls++
+				if shapeCalls >= 5 {
+					return result
+				}
+				diagnostics := append([]RuntimeDiagnostic(nil), result.Diagnostics...)
+				pi := &diagnostics[0]
+				if pi.Status == "authentication_required" && len(pi.Models) == 0 {
+					pi.Models = []RuntimeModel{{ID: "localmodels-library/synthetic", AllowedReasoningEffort: []string{}}}
+					pi.Status, pi.Error = "ready", nil
+				}
+				return DiscoveryResult{Diagnostics: diagnostics, Installations: InstallationsFromDiagnostics(diagnostics)}
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				status := next.Diagnostics[0].Status
+				states = append(states, status)
+				if status == "authentication_required" {
+					probesAtUnshaped = countProbes(probeLog)
+					if writeErr := os.WriteFile(loginMarker, []byte("ok"), 0o600); writeErr != nil {
+						return writeErr
+					}
+					return nil
+				}
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if !reflect.DeepEqual(states, []string{"authentication_required", "ready"}) {
+			t.Fatalf("published states = %v, want [authentication_required ready]", states)
+		}
+		if probesAtUnshaped != 0 {
+			t.Fatalf("probes while shaped-ready = %d, want 0", probesAtUnshaped)
+		}
+		if probes := countProbes(probeLog); probes != 2 {
+			t.Fatalf("probes after unshaped recovery = %d, want 2 (models + auth check)", probes)
+		}
+	})
+
+	t.Run("bypasses_steady_skip_on_env_change_while_busy", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "codex",
+			Status:         "ready",
+			Protocol:       "app-server",
+			ExecutablePath: codex,
+			Models:         []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var resolveCalls atomic.Int32
+		var onChangedProbes int
+		resolveDiscovery := func() DiscoveryOptions {
+			n := resolveCalls.Add(1)
+			env := map[string]string{"HOME": root, "PROBE_LOG": probeLog, "LOGIN_MARKER": loginMarker}
+			if n >= 3 {
+				env["EXTRA_ENV"] = "changed"
+			}
+			return DiscoveryOptions{Timeout: 10 * time.Second, Environment: env}
+		}
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			ResolveDiscovery:            resolveDiscovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       1000,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 100},
+			FullRefreshAllowed:          func() bool { return false },
+			OnChanged: func(DiscoveryResult) error {
+				onChangedProbes = countProbes(probeLog)
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if onChangedProbes != 1 {
+			t.Fatalf("probes when env changed while busy = %d, want 1", onChangedProbes)
+		}
+	})
+
+	t.Run("recovers_error_runtime_on_fast_cadence_without_waiting_for_full_refresh", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{
+			{
+				Type:           "codex",
+				Status:         "error",
+				Protocol:       "app-server",
+				ExecutablePath: codex,
+				Error:          &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "boom"},
+			},
+			{
+				Type:           "pi",
+				Status:         "ready",
+				Protocol:       "rpc",
+				ExecutablePath: piExecutable,
+				Models:         []RuntimeModel{{ID: "m1", Label: "Model 1"}},
+			},
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var resolveCalls atomic.Int32
+		var discoverCalls int
+		var discoverTick int
+		var discoverRuntimes []string
+		var onChangedProbes int
+		var publishedResult DiscoveryResult
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       40,
+			ErrorRetryEveryTicks:        4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 20, "pi": 20},
+			ResolveDiscovery: func() DiscoveryOptions {
+				resolveCalls.Add(1)
+				return DiscoveryOptions{
+					Timeout:     10 * time.Second,
+					Environment: map[string]string{"HOME": root, "PROBE_LOG": probeLog, "LOGIN_MARKER": loginMarker},
+				}
+			},
+			Discover: func(_ context.Context, opts DiscoveryOptions) (DiscoveryResult, error) {
+				discoverCalls++
+				discoverTick = int(resolveCalls.Load()) - 1
+				discoverRuntimes = append([]string(nil), opts.Runtimes...)
+				return DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+					Type:           "codex",
+					Status:         "ready",
+					Protocol:       "app-server",
+					Version:        "0.171.0",
+					ExecutablePath: codex,
+					Models:         []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+				}}}, nil
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				onChangedProbes = countProbes(probeLog)
+				publishedResult = next
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if discoverCalls != 1 || discoverTick != 4 {
+			t.Fatalf("discover calls=%d tick=%d, want 1 at tick 4", discoverCalls, discoverTick)
+		}
+		if !reflect.DeepEqual(discoverRuntimes, []string{"codex"}) {
+			t.Fatalf("targeted runtimes = %v, want [codex]", discoverRuntimes)
+		}
+		if codexDiag := findRuntimeDiagnostic(publishedResult.Diagnostics, "codex"); codexDiag == nil || codexDiag.Status != "ready" {
+			t.Fatalf("codex diagnostic = %+v, want ready", codexDiag)
+		}
+		if onChangedProbes != 0 {
+			t.Fatalf("unexpected steady auth probes = %d, want 0", onChangedProbes)
+		}
+	})
+
+	t.Run("retries_failed_auth_error_on_fast_cadence_while_busy", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:            "codex",
+			Status:          "error",
+			Protocol:        "app-server",
+			Version:         "0.171.0",
+			ExecutablePath:  codex,
+			authProbeFailed: true,
+			Error:           &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "timed out"},
+			Models:          []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var resolveCalls atomic.Int32
+		var changedTick int
+		var onChangedProbes int
+		var publishedResult DiscoveryResult
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       40,
+			ErrorRetryEveryTicks:        4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 20},
+			FullRefreshAllowed:          func() bool { return false },
+			ResolveDiscovery: func() DiscoveryOptions {
+				resolveCalls.Add(1)
+				return DiscoveryOptions{
+					Timeout:     10 * time.Second,
+					Environment: map[string]string{"HOME": root, "PROBE_LOG": probeLog, "LOGIN_MARKER": loginMarker},
+				}
+			},
+			Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+				t.Fatal("unexpected Discover while busy")
+				return DiscoveryResult{}, nil
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				changedTick = int(resolveCalls.Load()) - 1
+				onChangedProbes = countProbes(probeLog)
+				publishedResult = next
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if changedTick != 4 || onChangedProbes != 1 {
+			t.Fatalf("recovered at tick=%d probes=%d, want tick=4 probes=1", changedTick, onChangedProbes)
+		}
+		if codexDiag := findRuntimeDiagnostic(publishedResult.Diagnostics, "codex"); codexDiag == nil || codexDiag.Status != "ready" {
+			t.Fatalf("codex diagnostic = %+v, want ready", codexDiag)
+		}
+	})
+
+	t.Run("caps_ready_retry_interval_during_transient_failure_debounce", func(t *testing.T) {
+		root := t.TempDir()
+		probeLog := filepath.Join(root, "probes")
+		attemptFile := filepath.Join(root, "attempts")
+		loginMarker := filepath.Join(root, "logged-in")
+		if err := os.WriteFile(loginMarker, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "codex",
+			Status:         "ready",
+			Protocol:       "app-server",
+			Version:        "0.171.0",
+			ExecutablePath: codex,
+			Models:         []RuntimeModel{{ID: "gpt-5", Label: "GPT-5", AllowedReasoningEffort: []string{}}},
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var resolveCalls atomic.Int32
+		var changedTick int
+		var onChangedProbes int
+		var publishedResult DiscoveryResult
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       40,
+			ErrorRetryEveryTicks:        4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"codex": 20},
+			ResolveDiscovery: func() DiscoveryOptions {
+				resolveCalls.Add(1)
+				return DiscoveryOptions{
+					Timeout: 10 * time.Second,
+					Environment: map[string]string{
+						"HOME":         root,
+						"PROBE_LOG":    probeLog,
+						"LOGIN_MARKER": loginMarker,
+						"FAIL_UNTIL":   "3",
+						"ATTEMPT_FILE": attemptFile,
+					},
+				}
+			},
+			Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+				t.Fatal("unexpected Discover before FullRefreshEveryTicks")
+				return DiscoveryResult{}, nil
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				changedTick = int(resolveCalls.Load()) - 1
+				onChangedProbes = countProbes(probeLog)
+				publishedResult = next
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if changedTick != 28 || onChangedProbes != 3 {
+			t.Fatalf("published error at tick=%d probes=%d, want tick=28 probes=3", changedTick, onChangedProbes)
+		}
+		if codexDiag := findRuntimeDiagnostic(publishedResult.Diagnostics, "codex"); codexDiag == nil || codexDiag.Status != "error" {
+			t.Fatalf("codex diagnostic = %+v, want error", codexDiag)
+		}
+	})
+}
+
+func TestRuntimeMonitorRejectsNegativeErrorRetryEveryTicks(t *testing.T) {
+	err := MonitorRuntimeDiagnostics(t.Context(), RuntimeMonitorOptions{
+		RefreshInterval:       5 * time.Millisecond,
+		FullRefreshEveryTicks: 40,
+		ErrorRetryEveryTicks:  -1,
+		OnChanged:             func(DiscoveryResult) error { return nil },
+	})
+	if err == nil {
+		t.Fatal("expected MonitorRuntimeDiagnostics to reject negative ErrorRetryEveryTicks")
+	}
+}
