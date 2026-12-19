@@ -1,17 +1,19 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { AppSetupDialog } from "@/features/local-computer/computer-app-setup-dialog";
 import {
   appNames,
   runtimeStatusLabels,
 } from "@/features/local-computer/computer-readiness";
 import { computerSetupMessages } from "@/features/local-computer/computer-setup.messages";
+import { computersMessages } from "@/features/local-computer/computers.messages";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
 import { LocalRuntimeAuthenticationGuidance } from "@/features/local-computer/local-runtime-authentication-guidance";
 import { LocalRuntimeInstallGuidance } from "@/features/local-computer/local-runtime-install-guidance";
@@ -96,6 +98,9 @@ export function EditAgentRuntimeDialog({
 }) {
   const t = useT();
   const formId = useId();
+  const [setupApp, setSetupApp] = useState<TeamHubLocalRuntimeType | null>(
+    null,
+  );
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -182,7 +187,7 @@ export function EditAgentRuntimeDialog({
     onSave({ runtime: agentRuntimeUpdate(target) });
   }
 
-  return (
+  const settings = (
     <ModalDialog
       className="runtime-settings-dialog"
       onClose={onClose}
@@ -363,6 +368,7 @@ export function EditAgentRuntimeDialog({
               modelsLink={modelsLink}
               moving={moving}
               noWritableGrant={noWritableGrant}
+              onSetup={setSetupApp}
               onRetryComputers={() => void computers.refetch()}
               piGuidanceCoversLocalModels={piGuidanceCoversLocalModels}
               piModelsState={piModelsState}
@@ -377,6 +383,21 @@ export function EditAgentRuntimeDialog({
         </fieldset>
       </form>
     </ModalDialog>
+  );
+
+  // Keep the dialogs as siblings so cancelling setup leaves the draft open.
+  return (
+    <>
+      {settings}
+      {setupApp && computer ? (
+        <AppSetupDialog
+          app={setupApp}
+          computer={computer}
+          onClose={() => setSetupApp(null)}
+          tenantId={tenantId}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -394,6 +415,7 @@ function EditAgentRuntimeFeedback({
   modelsLink,
   moving,
   noWritableGrant,
+  onSetup,
   onRetryComputers,
   piGuidanceCoversLocalModels,
   piModelsState,
@@ -417,6 +439,7 @@ function EditAgentRuntimeFeedback({
   modelsLink: (text: string) => ReactNode;
   moving: boolean;
   noWritableGrant: boolean;
+  onSetup: (app: TeamHubLocalRuntimeType) => void;
   onRetryComputers: () => void;
   piGuidanceCoversLocalModels: boolean;
   piModelsState: PiLocalModelsState;
@@ -501,6 +524,7 @@ function EditAgentRuntimeFeedback({
           isLoadingLocalModels={isLoadingLocalModels}
           modelsLink={modelsLink}
           piModelsState={piModelsState}
+          onSetup={onSetup}
           runtime={runtime}
         />
       ) : null}
@@ -555,6 +579,7 @@ function RuntimeSetupGuidance({
   isLoadingLocalModels,
   modelsLink,
   piModelsState,
+  onSetup,
   runtime,
 }: {
   computer: LocalComputer;
@@ -562,6 +587,7 @@ function RuntimeSetupGuidance({
   isLoadingLocalModels: boolean;
   modelsLink: (text: string) => ReactNode;
   piModelsState: PiLocalModelsState;
+  onSetup: (app: TeamHubLocalRuntimeType) => void;
   runtime: LocalComputer["runtimes"][number];
 }) {
   const t = useT();
@@ -623,6 +649,22 @@ function RuntimeSetupGuidance({
         role="status"
       >
         <LocalRuntimeAuthenticationGuidance
+          action={
+            computer.status === "online" ? (
+              <Button
+                onClick={() => onSetup(runtime.type)}
+                size="compact"
+                tone="primary"
+                type="button"
+              >
+                {t(
+                  runtime.available_version
+                    ? computersMessages.update
+                    : computersMessages.signIn,
+                )}
+              </Button>
+            ) : null
+          }
           computer={computer}
           computerName={computer.display_name}
           runtimeType={runtime.type}

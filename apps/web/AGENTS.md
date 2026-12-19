@@ -30,6 +30,12 @@ without issuing extra `background-tasks` requests for idle Rooms. Unsuccessful o
 get a visible row. The frontier stays mounted without shimmer between clean
 tool completions and the next call, until a narrative beat or Run stop.
 
+In Runtime settings, a signed-out managed runtime on an online Computer
+opens the same sign-in or update dialog as Settings > Computers. Closing setup
+keeps the pending runtime selection. The command remains available offline.
+When a Windows Computer reports unsupported Antigravity sign-in, offer the
+terminal command without promising that a Linger update enables it.
+
 ## Structure
 
 - Connector authorization uses the Web completion route or, when the desktop
