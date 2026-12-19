@@ -606,5 +606,114 @@ describe.runIf(Boolean(databaseUrl))(
       });
       expect(matches.map((item) => item.sourceId)).toContain(second!.id);
     });
+
+    it("does not let stopword-heavy chunks evict rare entity hits before rerank", async () => {
+      await publish("# Target Note\n\nZephyrQuasar.", "2025-01-01");
+      const spam = Array.from(
+        { length: 20 },
+        () => "What did we decide about the rollout plan today?",
+      ).join(" ");
+      for (let i = 0; i < 220; i += 1) {
+        const day = new Date(Date.UTC(2025, 2, 1 + i))
+          .toISOString()
+          .slice(0, 10);
+        await publish(`# Noise ${i}\n\n${spam}`, day);
+      }
+      await index.syncAgent(identity.agent_id);
+      const targetRow = (
+        await sql<
+          { document_id: string }[]
+        >`SELECT document_id FROM memory_index.sources WHERE id IN (SELECT source_id FROM memory_index.source_versions WHERE content LIKE '%ZephyrQuasar%')`
+      )[0]!;
+      const matches = await index.search({
+        ...identity,
+        query: "What did we decide about the ZephyrQuasar rollout",
+      });
+      expect(matches.map((item) => item.sourceId)).toContain(
+        targetRow.document_id,
+      );
+    }, 30_000);
+
+    it("does not let unmatched query terms or common-term floors evict rare entity hits", async () => {
+      await publish("# Target Note\n\nZephyrQuasar.", "2025-01-01");
+      const spam = Array.from(
+        { length: 20 },
+        () => "decide rollout schedule meeting update budget status review",
+      ).join(" ");
+      for (let i = 0; i < 220; i += 1) {
+        const day = new Date(Date.UTC(2025, 2, 1 + i))
+          .toISOString()
+          .slice(0, 10);
+        await publish(`# Noise ${i}\n\n${spam}`, day);
+      }
+      await index.syncAgent(identity.agent_id);
+      const targetRow = (
+        await sql<
+          { document_id: string }[]
+        >`SELECT document_id FROM memory_index.sources WHERE id IN (SELECT source_id FROM memory_index.source_versions WHERE content LIKE '%ZephyrQuasar%')`
+      )[0]!;
+      const matches = await index.search({
+        ...identity,
+        query:
+          "decide rollout schedule meeting update budget status review ZephyrQuasar nonexistent_alpha nonexistent_beta nonexistent_gamma",
+      });
+      expect(matches.map((item) => item.sourceId)).toContain(
+        targetRow.document_id,
+      );
+    }, 30_000);
+
+    it("keeps lexical chunk joins scoped by (source_id, chunk_id) when identical chunks exist across sources and tenants", async () => {
+      const sharedMarkdown = "# Shared Note\n\nZephyrQuasar exact payload.\n";
+      const otherTenant = {
+        agent_id: "agent_other",
+        tenant_id: "tenant_other",
+        user_artifact_owner_actor_id: "human_other",
+      };
+      const alpha = wikiPageRawSource({
+        identity,
+        pageKey: "projects/alpha.md",
+        title: "Alpha",
+        documentId: "doc_alpha",
+        documentVersionId: "ver_alpha",
+        publishedAt: "2026-06-15T08:00:00.000Z",
+        revision: "rev_1",
+        markdown: sharedMarkdown,
+      });
+      const beta = wikiPageRawSource({
+        identity,
+        pageKey: "projects/beta.md",
+        title: "Beta",
+        documentId: "doc_beta",
+        documentVersionId: "ver_beta",
+        publishedAt: "2026-06-16T08:00:00.000Z",
+        revision: "rev_1",
+        markdown: sharedMarkdown,
+      });
+      const other = wikiPageRawSource({
+        identity: otherTenant,
+        pageKey: "projects/secret.md",
+        title: "Other Tenant Secret",
+        documentId: "doc_other_tenant",
+        documentVersionId: "ver_other_tenant",
+        publishedAt: "2026-06-17T08:00:00.000Z",
+        revision: "rev_1",
+        markdown: sharedMarkdown,
+      });
+      await index.indexDatabaseSource(alpha, sharedMarkdown);
+      await index.indexDatabaseSource(beta, sharedMarkdown);
+      await index.indexDatabaseSource(other, sharedMarkdown);
+      const distinctChunkIds = await sql<{ id: string }[]>`
+        SELECT DISTINCT id FROM memory_index.chunks
+      `;
+      expect(distinctChunkIds).toHaveLength(1);
+      const matches = await index.search({
+        ...identity,
+        query: "ZephyrQuasar exact payload",
+      });
+      expect(matches.map((item) => item.sourceId).sort()).toEqual(
+        [alpha.id, beta.id].sort(),
+      );
+      expect(matches.map((item) => item.sourceId)).not.toContain(other.id);
+    });
   },
 );
