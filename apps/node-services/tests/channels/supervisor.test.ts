@@ -1,6 +1,6 @@
 import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
 import { createJsonLogger } from "@linger/service-kit/node";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type {
   AdapterRunContext,
@@ -31,6 +31,12 @@ function silentLogger() {
   return createJsonLogger({ service: "test", write: () => {} });
 }
 
+async function settleMicrotasks(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) {
+    await Promise.resolve();
+  }
+}
+
 class FakeAdapter implements ChannelAdapter {
   readonly provider: ChannelProvider = "wechat";
   readonly capabilities = { maxTextChars: 3800, supportsTyping: true };
@@ -39,6 +45,7 @@ class FakeAdapter implements ChannelAdapter {
   readonly typing: boolean[] = [];
   preflight: SendPreflight = { ok: true };
   sendTextOutcome: SendOutcome = { ok: true };
+  sendTextOutcomes: SendOutcome[] = [];
   sendMediaOutcome: SendOutcome = { ok: true };
   formatText?: (markdown: string) => string;
   ctx: AdapterRunContext | undefined;
@@ -66,7 +73,7 @@ class FakeAdapter implements ChannelAdapter {
 
   async sendText(message: OutboundChannelMessage): Promise<SendOutcome> {
     this.sent.push(message);
-    return this.sendTextOutcome;
+    return this.sendTextOutcomes.shift() ?? this.sendTextOutcome;
   }
 
   async sendMedia(media: OutboundChannelMedia): Promise<SendOutcome> {
@@ -365,6 +372,9 @@ describe("ChannelSupervisor", () => {
       cooldownSec: 60,
     };
     const reports: InternalIMChannelStatusReport[] = [];
+    let listCalls = 0;
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
     const outboundPage: InternalIMChannelOutboundPage = {
       room_id: "room_1",
       another_me_actor_id: "act_am",
@@ -399,6 +409,7 @@ describe("ChannelSupervisor", () => {
         };
       },
       async listOutbound(_id, afterSeq) {
+        listCalls += 1;
         return {
           ...outboundPage,
           items: outboundPage.items.filter((ev) => ev.room_seq > afterSeq),
@@ -411,22 +422,655 @@ describe("ChannelSupervisor", () => {
       logger: silentLogger(),
       createAdapter: () => adapter,
     });
+    try {
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(reports.some((r) => r.runtime_status === "cooldown")).toBe(true);
+      });
+
+      // Message was NOT burned while in cooldown.
+      expect(adapter.sent).toHaveLength(0);
+      expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(false);
+      expect(listCalls).toBe(1);
+
+      // A wake during backoff must not poll or report the cooldown again.
+      adapter.preflight = { ok: true };
+      supervisor.wakeRoom("room_1");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(listCalls).toBe(1);
+
+      // The first backoff expires -> wake delivers seq 11 cleanly.
+      now += 20_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent.map((m) => m.text)).toEqual(["Important reply"]);
+        expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(true);
+      });
+    } finally {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    }
+  });
+
+  it("backs off permanent outbound rejections and advances after bounded attempts", async () => {
+    const adapter = new FakeAdapter();
+    adapter.sendTextOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+      diagnostics: { ret: 7, errcode: 9, errmsg: "payload rejected" },
+    };
+    const reports: InternalIMChannelStatusReport[] = [];
+    const logs: Array<Record<string, unknown>> = [];
+    let listCalls = 0;
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const page: InternalIMChannelOutboundPage = {
+      room_id: "room_1",
+      another_me_actor_id: "act_am",
+      human_actor_id: "act_human",
+      latest_room_seq: 11,
+      has_more: false,
+      items: [
+        {
+          room_seq: 11,
+          event_type: "message_created",
+          message_id: "msg_11",
+          author_actor_id: "act_am",
+          author_kind: "agent",
+          message_kind: "conversation",
+          raw_message: "hello",
+        },
+      ],
+    };
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [makeBinding({ outbound_room_seq: 10 })];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async listOutbound(_id, afterSeq) {
+        listCalls += 1;
+        return {
+          ...page,
+          items: page.items.filter((ev) => ev.room_seq > afterSeq),
+        };
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: createJsonLogger({
+        service: "test",
+        write: (line) => logs.push(JSON.parse(line) as Record<string, unknown>),
+      }),
+      createAdapter: () => adapter,
+      outboundIntervalMs: 20_000,
+    });
+    try {
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(1);
+        expect(reports.some((report) => report.outbound_room_seq === 11)).toBe(
+          false,
+        );
+      });
+
+      supervisor.wakeRoom("room_1");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(adapter.sent).toHaveLength(1);
+      expect(listCalls).toBe(1);
+
+      now += 20_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(2);
+      });
+      expect(listCalls).toBe(2);
+
+      now += 39_999;
+      supervisor.wakeRoom("room_1");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(adapter.sent).toHaveLength(2);
+      expect(listCalls).toBe(2);
+
+      now += 1;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(3);
+        expect(reports.some((report) => report.outbound_room_seq === 11)).toBe(
+          true,
+        );
+        expect(logs).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            event: "channels.outbound_send_abandoned",
+            binding_id: "imc_1",
+            room_seq: 11,
+            error_code: "WECHAT_SEND_REJECTED",
+            diagnostics: {
+              ret: 7,
+              errcode: 9,
+              errmsg: "payload rejected",
+            },
+          }),
+        );
+      });
+    } finally {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    }
+  });
+
+  it("clears generic and permanent outage state after a healthy empty page", async () => {
+    const adapter = new FakeAdapter();
+    adapter.sendTextOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+    };
+    const reports: InternalIMChannelStatusReport[] = [];
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const event11 = {
+      room_seq: 11,
+      event_type: "message_created" as const,
+      message_id: "msg_11",
+      author_actor_id: "act_am",
+      author_kind: "agent" as const,
+      message_kind: "conversation" as const,
+      raw_message: "first",
+    };
+    let page: InternalIMChannelOutboundPage = {
+      room_id: "room_1",
+      another_me_actor_id: "act_am",
+      human_actor_id: "act_human",
+      latest_room_seq: 11,
+      has_more: false,
+      items: [event11],
+    };
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [makeBinding({ outbound_room_seq: 10 })];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async listOutbound(_id, afterSeq) {
+        return {
+          ...page,
+          items: page.items.filter((ev) => ev.room_seq > afterSeq),
+        };
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+      outboundIntervalMs: 20_000,
+    });
+    try {
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(1);
+        expect(
+          reports.some(
+            (report) => report.runtime_error_code === "WECHAT_SEND_REJECTED",
+          ),
+        ).toBe(true);
+      });
+      await settleMicrotasks();
+
+      now += 20_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(2);
+        expect(
+          reports.filter(
+            (report) => report.runtime_error_code === "WECHAT_SEND_REJECTED",
+          ),
+        ).toHaveLength(2);
+      });
+      await settleMicrotasks();
+
+      // A healthy idle page clears both the generic backoff and the two
+      // permanent attempts accumulated for seq 11.
+      page = {
+        ...page,
+        latest_room_seq: 11,
+        items: [],
+      };
+      now += 40_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(reports.some((report) => report.outbound_room_seq === 11)).toBe(
+          true,
+        );
+      });
+      await settleMicrotasks();
+
+      // The first rejection for a different event must get the full
+      // three-attempt budget rather than inheriting seq 11's count.
+      page = {
+        ...page,
+        latest_room_seq: 12,
+        items: [
+          {
+            ...event11,
+            room_seq: 12,
+            message_id: "msg_12",
+            raw_message: "second",
+          },
+        ],
+      };
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => expect(adapter.sent).toHaveLength(3));
+      await settleMicrotasks();
+      expect(reports.some((report) => report.outbound_room_seq === 12)).toBe(
+        false,
+      );
+    } finally {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    }
+  });
+
+  it("keeps transient failures separate from the permanent rejection budget", async () => {
+    const adapter = new FakeAdapter();
+    adapter.sendTextOutcomes = [
+      {
+        ok: false,
+        retryable: true,
+        errorCode: "WECHAT_NETWORK_ERROR",
+      },
+      {
+        ok: false,
+        retryable: true,
+        errorCode: "WECHAT_NETWORK_ERROR",
+      },
+      {
+        ok: false,
+        retryable: true,
+        errorCode: "WECHAT_NETWORK_ERROR",
+      },
+      {
+        ok: false,
+        retryable: true,
+        errorCode: "WECHAT_NETWORK_ERROR",
+      },
+      {
+        ok: false,
+        retryable: false,
+        errorCode: "WECHAT_SEND_REJECTED",
+      },
+    ];
+    const reports: InternalIMChannelStatusReport[] = [];
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [makeBinding({ outbound_room_seq: 10 })];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async listOutbound() {
+        return {
+          room_id: "room_1",
+          another_me_actor_id: "act_am",
+          human_actor_id: "act_human",
+          latest_room_seq: 11,
+          has_more: false,
+          items: [
+            {
+              room_seq: 11,
+              event_type: "message_created",
+              message_id: "msg_11",
+              author_actor_id: "act_am",
+              author_kind: "agent",
+              message_kind: "conversation",
+              raw_message: "hello",
+            },
+          ],
+        };
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+      outboundIntervalMs: 20_000,
+    });
+    try {
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(2);
+        expect(
+          reports.some(
+            (report) => report.runtime_error_code === "WECHAT_NETWORK_ERROR",
+          ),
+        ).toBe(true);
+      });
+      await settleMicrotasks();
+
+      now += 20_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(4);
+        expect(
+          reports.filter(
+            (report) => report.runtime_error_code === "WECHAT_NETWORK_ERROR",
+          ),
+        ).toHaveLength(2);
+      });
+      await settleMicrotasks();
+
+      // Generic backoff is now 40s. This is only the first permanent
+      // rejection for seq 11 despite two prior transient failures.
+      now += 40_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(5);
+        expect(
+          reports.some(
+            (report) => report.runtime_error_code === "WECHAT_SEND_REJECTED",
+          ),
+        ).toBe(true);
+      });
+      await settleMicrotasks();
+      expect(reports.some((report) => report.outbound_room_seq === 11)).toBe(
+        false,
+      );
+    } finally {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    }
+  });
+
+  it("backs off after both watermark commit attempts fail", async () => {
+    const adapter = new FakeAdapter();
+    const logs: Array<Record<string, unknown>> = [];
+    let listCalls = 0;
+    let reportCalls = 0;
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [makeBinding({ outbound_room_seq: 10 })];
+      },
+      async reportStatus() {
+        reportCalls += 1;
+        return false;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async listOutbound() {
+        listCalls += 1;
+        return {
+          room_id: "room_1",
+          another_me_actor_id: "act_am",
+          human_actor_id: "act_human",
+          latest_room_seq: 11,
+          has_more: false,
+          items: [
+            {
+              room_seq: 11,
+              event_type: "message_created",
+              message_id: "msg_11",
+              author_actor_id: "act_am",
+              author_kind: "agent",
+              message_kind: "conversation",
+              raw_message: "hello",
+            },
+          ],
+        };
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: createJsonLogger({
+        service: "test",
+        write: (line) => logs.push(JSON.parse(line) as Record<string, unknown>),
+      }),
+      createAdapter: () => adapter,
+      outboundIntervalMs: 20_000,
+    });
+    try {
+      await supervisor.reconcile();
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(1);
+        expect(reportCalls).toBe(2);
+        expect(logs).toContainEqual(
+          expect.objectContaining({
+            event: "channels.outbound_watermark_commit_failed",
+          }),
+        );
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(listCalls).toBe(1);
+
+      supervisor.wakeRoom("room_1");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(adapter.sent).toHaveLength(1);
+      expect(listCalls).toBe(1);
+
+      now += 20_000;
+      supervisor.wakeRoom("room_1");
+      await vi.waitFor(() => {
+        expect(adapter.sent).toHaveLength(2);
+        expect(reportCalls).toBe(4);
+      });
+    } finally {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    }
+  });
+
+  async function rejectTwiceWithLiveCard() {
+    const adapter = new FakeAdapter();
+    adapter.sendTextOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+    };
+    const reports: InternalIMChannelStatusReport[] = [];
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let roomId = "room_1";
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          makeBinding({
+            another_me_room_id: roomId,
+            outbound_room_seq: 0,
+            pending_card: {
+              kind: "approval",
+              decisionId: "dec_live",
+              version: 1,
+              title: "Allow export",
+              decisionKind: "approval",
+            },
+          }),
+        ];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async decideCard() {
+        return "ok";
+      },
+      async listOutbound(_id, afterSeq) {
+        return {
+          room_id: roomId,
+          another_me_actor_id: "act_am",
+          human_actor_id: "act_human",
+          latest_room_seq: 1,
+          has_more: false,
+          items:
+            afterSeq === 0
+              ? [
+                  {
+                    room_seq: 1,
+                    event_type: "message_created",
+                    message_id: `msg_${roomId}`,
+                    author_actor_id: "act_am",
+                    author_kind: "agent",
+                    message_kind: "conversation",
+                    raw_message: roomId,
+                  },
+                ]
+              : [],
+        };
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+      outboundIntervalMs: 20_000,
+    });
+    onTestFinished(async () => {
+      nowSpy.mockRestore();
+      await supervisor.stop();
+    });
+    function retry(delayMs: number) {
+      now += delayMs;
+      supervisor.wakeRoom(roomId);
+    }
+    async function switchRoom() {
+      roomId = "room_2";
+      await supervisor.reconcile();
+    }
     await supervisor.reconcile();
-    await new Promise((r) => setTimeout(r, 30));
+    await settleMicrotasks();
+    expect(adapter.sent).toHaveLength(1);
+    retry(20_000);
+    await settleMicrotasks();
+    expect(adapter.sent).toHaveLength(2);
+    expect(
+      reports.filter((r) => r.runtime_error_code === "WECHAT_SEND_REJECTED"),
+    ).toHaveLength(2);
+    return { adapter, teamHub, reports, retry, switchRoom };
+  }
 
-    // Message was NOT burned while in cooldown.
-    expect(adapter.sent).toHaveLength(0);
-    expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(false);
-    expect(reports.some((r) => r.runtime_status === "cooldown")).toBe(true);
+  it("keeps the live pending card when abandoning a permanently rejected event", async () => {
+    const { adapter, reports, retry } = await rejectTwiceWithLiveCard();
+    retry(40_000);
+    await vi.waitFor(() => {
+      expect(adapter.sent).toHaveLength(3);
+      expect(reports).toContainEqual(
+        expect.objectContaining({
+          outbound_room_id: "room_1",
+          outbound_room_seq: 1,
+          pending_card: expect.objectContaining({ decisionId: "dec_live" }),
+        }),
+      );
+    });
+  });
 
-    // Cooldown ends -> wake delivers seq 11 cleanly!
-    adapter.preflight = { ok: true };
-    supervisor.wakeRoom("room_1");
-    await new Promise((r) => setTimeout(r, 30));
+  it("gives a new room its own rejection budget for the same sequence", async () => {
+    const { adapter, reports, switchRoom, retry } =
+      await rejectTwiceWithLiveCard();
+    await switchRoom();
+    await settleMicrotasks();
+    expect(adapter.sent.map((m) => m.text)).toEqual([
+      "room_1",
+      "room_1",
+      "room_2",
+    ]);
+    expect(reports.some((r) => r.outbound_room_seq === 1)).toBe(false);
 
-    expect(adapter.sent.map((m) => m.text)).toEqual(["Important reply"]);
-    expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(true);
-    await supervisor.stop();
+    adapter.sendTextOutcome = { ok: true };
+    retry(20_000);
+    await vi.waitFor(() =>
+      expect(reports).toContainEqual(
+        expect.objectContaining({
+          outbound_room_id: "room_2",
+          outbound_room_seq: 1,
+          touch_outbound: true,
+        }),
+      ),
+    );
+  });
+
+  it("keeps the new room watermark when a pending card clear finishes in the old room", async () => {
+    const { adapter, teamHub, retry, reports, switchRoom } =
+      await rejectTwiceWithLiveCard();
+    const reportStatus = teamHub.reportStatus;
+    teamHub.reportStatus = async (id, report) => {
+      if (report.outbound_room_id === "room_1" && report.pending_card) {
+        // A reply clears the card while the abandonment report is in flight.
+        await adapter.ctx!.onInbound({
+          externalId: "wx_reply",
+          senderExternalId: "u@im.wechat",
+          text: "1",
+          receivedAtMs: Date.now(),
+        });
+      }
+      if (
+        report.clear_pending_card_decision_id === "dec_live" &&
+        !report.touch_inbound
+      ) {
+        // The corrective clear crosses a binding change.
+        adapter.sendTextOutcome = { ok: true };
+        await switchRoom();
+      }
+      return reportStatus(id, report);
+    };
+    retry(40_000);
+    await vi.waitFor(() =>
+      expect(reports.some((r) => r.outbound_room_id === "room_2")).toBe(true),
+    );
+    expect(adapter.sent.map((m) => m.text)).toEqual([
+      "room_1",
+      "room_1",
+      "room_1",
+      "room_2",
+    ]);
+    expect(reports).toContainEqual(
+      expect.objectContaining({
+        outbound_room_id: "room_2",
+        outbound_room_seq: 1,
+        touch_outbound: true,
+      }),
+    );
   });
 
   it("matches quotedText against recent Room messages, throws on failed ingest, queues concurrent reconciles, and restarts crashed runners", async () => {
@@ -1718,8 +2362,12 @@ describe("ChannelSupervisor", () => {
   it("recovers via wakeRoom when no runners are active and prevents in-flight old-room drains from poisoning a switched room sequence", async () => {
     let currentRoomId = "room_old";
     let releaseOldSend!: () => void;
+    let markOldSendStarted!: () => void;
     const oldSendGate = new Promise<void>((resolve) => {
       releaseOldSend = resolve;
+    });
+    const oldSendStarted = new Promise<void>((resolve) => {
+      markOldSendStarted = resolve;
     });
     const adapter = new FakeAdapter();
     const origSend = adapter.sendText.bind(adapter);
@@ -1727,6 +2375,7 @@ describe("ChannelSupervisor", () => {
     adapter.sendText = async (msg) => {
       if (blockFirstSend && msg.roomSeq === 501) {
         blockFirstSend = false;
+        markOldSendStarted();
         await oldSendGate;
       }
       return origSend(msg);
@@ -1822,14 +2471,8 @@ describe("ChannelSupervisor", () => {
     // wakeRoom when #runners is empty triggers reconcile and starts the binding.
     bindingsAvailable = true;
     supervisor.wakeRoom("room_old");
-    await vi.waitFor(() =>
-      expect(
-        reports.some(
-          (r) =>
-            r.outbound_room_id === "room_old" && r.outbound_room_seq === 501,
-        ),
-      ).toBe(true),
-    );
+    await oldSendStarted;
+    await supervisor.reconcile();
 
     // Switch room while seq 501 is suspended in sendText.
     currentRoomId = "room_new";

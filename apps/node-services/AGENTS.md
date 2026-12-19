@@ -63,6 +63,12 @@
   contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms.
+  Outbound delivery advances the persisted Room watermark only after every
+  projected text chunk and document or fallback delivery succeeds. A crash
+  after a provider accepted a send may replay that event. Transient send
+  failures and runtime cooldown or conflict outcomes stay pending with
+  per-runner exponential backoff. After bounded attempts, a permanently
+  rejected event is logged and skipped so it cannot block every later event.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's

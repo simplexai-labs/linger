@@ -46,11 +46,17 @@ export interface OutboundDeliveryContext {
   ) => void;
 }
 
-interface OutboundSendFailure {
+export interface OutboundSendFailure {
   readonly errorCode: string;
+  readonly retryable?: boolean;
+  readonly diagnostics?: Readonly<Record<string, unknown>>;
   readonly runtimeStatus?: ChannelRuntimeStatus;
   readonly cooldownSec?: number;
 }
+
+export type OutboundDeliveryResult =
+  | { readonly handled: true }
+  | { readonly handled: false; readonly failure?: OutboundSendFailure };
 
 interface DocumentDeliveryResult {
   readonly delivered: boolean;
@@ -205,6 +211,7 @@ async function deliverDocument(
   });
   if (!outcome.ok) {
     ctx.logger.log("warn", "channels.outbound_document_send_failed", {
+      ...(outcome.diagnostics ?? {}),
       binding_id: runner.bindingId,
       document_id: documentId,
       error_code: outcome.errorCode,
@@ -225,9 +232,9 @@ async function deliverDocument(
   };
 }
 
-async function reconcileConcurrentPendingCardChange(
+export async function reconcileConcurrentPendingCardChange(
   runner: OutboundRunnerState,
-  ctx: OutboundDeliveryContext,
+  teamHub: Pick<ChannelsTeamHubClient, "reportStatus">,
   eventRoomId: string,
   persistedCard: PendingCardState,
 ): Promise<void> {
@@ -235,45 +242,59 @@ async function reconcileConcurrentPendingCardChange(
     return;
   }
   if (runner.pendingCard === undefined) {
-    await ctx.teamHub.reportStatus(runner.bindingId, {
+    await teamHub.reportStatus(runner.bindingId, {
       clear_pending_card: true,
       clear_pending_card_decision_id: persistedCard.decisionId,
     });
     return;
   }
-  await ctx.teamHub.reportStatus(runner.bindingId, {
+  await teamHub.reportStatus(runner.bindingId, {
     pending_card: runner.pendingCard as unknown as Record<string, unknown>,
   });
 }
 
 /**
- * Projects and delivers a single outbound Channel Room event with at-most-once
- * watermark semantics and CAS pending-card tracking.
+ * Projects and delivers a single outbound Channel Room event. The watermark
+ * advances only after delivery so a restart may replay a sent event but a
+ * failed send is never skipped.
  */
 export async function deliverChannelEvent(
   runner: OutboundRunnerState,
   event: InternalIMChannelOutboundEvent,
   ctx: OutboundDeliveryContext,
   eventRoomId: string = runner.roomId ?? "",
-): Promise<boolean> {
-  if (runner.roomId !== eventRoomId) return false;
-  if (event.room_seq <= runner.outboundSeq) return true;
+): Promise<OutboundDeliveryResult> {
+  if (runner.roomId !== eventRoomId) return { handled: false };
+  if (event.room_seq <= runner.outboundSeq) return { handled: true };
 
   if (event.event_type === "card_changed") {
-    return deliverCardChanged(runner, event, ctx, eventRoomId);
+    return (await deliverCardChanged(runner, event, ctx, eventRoomId))
+      ? { handled: true }
+      : { handled: false };
   }
 
   const isAnotherMe =
     event.author_actor_id === runner.anotherMeActorId &&
     event.message_kind === "conversation";
   if (!isAnotherMe) {
+    const reason =
+      event.message_kind === "conversation"
+        ? "not_another_me"
+        : "unsupported_message_kind";
     const ok = await ctx.teamHub.reportStatus(runner.bindingId, {
       outbound_room_id: eventRoomId,
       outbound_room_seq: event.room_seq,
     });
-    if (!ok || runner.roomId !== eventRoomId) return false;
+    if (!ok || runner.roomId !== eventRoomId) return { handled: false };
     runner.outboundSeq = event.room_seq;
-    return true;
+    ctx.logger.log("info", "channels.outbound_skipped", {
+      binding_id: runner.bindingId,
+      room_seq: event.room_seq,
+      author_actor_id: event.author_actor_id,
+      message_kind: event.message_kind,
+      reason,
+    });
+    return { handled: true };
   }
 
   const caps = runner.adapter.capabilities;
@@ -324,9 +345,16 @@ export async function deliverChannelEvent(
       outbound_room_id: eventRoomId,
       outbound_room_seq: event.room_seq,
     });
-    if (!ok || runner.roomId !== eventRoomId) return false;
+    if (!ok || runner.roomId !== eventRoomId) return { handled: false };
     runner.outboundSeq = event.room_seq;
-    return true;
+    ctx.logger.log("info", "channels.outbound_skipped", {
+      binding_id: runner.bindingId,
+      room_seq: event.room_seq,
+      author_actor_id: event.author_actor_id,
+      message_kind: event.message_kind,
+      reason: "empty_projection",
+    });
+    return { handled: true };
   }
 
   // Check adapter pre-flight readiness BEFORE advancing outbound_room_seq so
@@ -335,29 +363,8 @@ export async function deliverChannelEvent(
     const preflight = runner.adapter.canSend();
     if (!preflight.ok) {
       await reportSendFailure(ctx, runner.bindingId, preflight);
-      return false;
+      return { handled: false, failure: preflight };
     }
-  }
-
-  // Advance watermark at-most-once so restarts never replay sent messages.
-  // Only clear an older pending card when a new card supersedes it; ordinary
-  // follow-up text leaves an unanswered pending card armed.
-  const committed = await ctx.teamHub.reportStatus(runner.bindingId, {
-    outbound_room_id: eventRoomId,
-    outbound_room_seq: event.room_seq,
-    ...(nextPendingCard ? { clear_pending_card: true } : {}),
-  });
-  if (!committed) {
-    ctx.logger.log("warn", "channels.outbound_watermark_commit_failed", {
-      binding_id: runner.bindingId,
-      room_seq: event.room_seq,
-    });
-    return false;
-  }
-  if (runner.roomId !== eventRoomId) return false;
-  runner.outboundSeq = event.room_seq;
-  if (nextPendingCard) {
-    runner.pendingCard = undefined;
   }
 
   ctx.setTypingBestEffort(runner, false);
@@ -383,7 +390,7 @@ export async function deliverChannelEvent(
         outcome,
         adapterStatePatch,
       );
-      return false;
+      return { handled: false, failure: outcome };
     }
     mergeAdapterStatePatch(outcome.adapterStatePatch);
   }
@@ -392,7 +399,6 @@ export async function deliverChannelEvent(
   // replies arriving while trailing documents upload are never missed. When
   // trailing documents follow, persist pending_card immediately so a fast
   // reply or fatal document send failure cannot clobber or drop DB state.
-  let cardPersisted = false;
   if (nextPendingCard && runner.roomId === eventRoomId) {
     runner.pendingCard = nextPendingCard;
     if (documents.length > 0) {
@@ -403,7 +409,7 @@ export async function deliverChannelEvent(
           ? { adapter_state_patch: adapterStatePatch }
           : {}),
       };
-      cardPersisted = await ctx.teamHub.reportStatus(
+      let cardPersisted = await ctx.teamHub.reportStatus(
         runner.bindingId,
         cardReport,
       );
@@ -421,7 +427,7 @@ export async function deliverChannelEvent(
         adapterStatePatch = undefined;
         await reconcileConcurrentPendingCardChange(
           runner,
-          ctx,
+          ctx.teamHub,
           eventRoomId,
           nextPendingCard,
         );
@@ -430,7 +436,7 @@ export async function deliverChannelEvent(
   }
 
   for (const doc of documents) {
-    if (runner.roomId !== eventRoomId) return false;
+    if (runner.roomId !== eventRoomId) return { handled: false };
     const delivery = await deliverDocument(
       runner,
       ctx,
@@ -448,7 +454,7 @@ export async function deliverChannelEvent(
         delivery.fatalFailure,
         adapterStatePatch,
       );
-      return false;
+      return { handled: false, failure: delivery.fatalFailure };
     }
     if (!delivery.delivered) {
       const fallback = await sendTextWithRetry(
@@ -459,53 +465,57 @@ export async function deliverChannelEvent(
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);
-      } else if (
-        fallback.runtimeStatus === "cooldown" ||
-        fallback.runtimeStatus === "conflict"
-      ) {
+      } else {
         await reportSendFailure(
           ctx,
           runner.bindingId,
           fallback,
           adapterStatePatch,
         );
-        return false;
+        return { handled: false, failure: fallback };
       }
     }
   }
 
-  if (runner.roomId !== eventRoomId) return false;
+  if (runner.roomId !== eventRoomId) return { handled: false };
 
-  const shouldPersistPendingCard =
-    Boolean(nextPendingCard) &&
-    !cardPersisted &&
-    runner.pendingCard === nextPendingCard;
+  const livePendingCard =
+    nextPendingCard &&
+    runner.pendingCard?.decisionId === nextPendingCard.decisionId
+      ? runner.pendingCard
+      : undefined;
   const postReport = {
+    outbound_room_id: eventRoomId,
+    outbound_room_seq: event.room_seq,
     touch_outbound: true,
-    ...(shouldPersistPendingCard
+    ...(livePendingCard
       ? {
-          pending_card: nextPendingCard as unknown as Record<string, unknown>,
+          pending_card: livePendingCard as unknown as Record<string, unknown>,
         }
       : {}),
     ...(adapterStatePatch ? { adapter_state_patch: adapterStatePatch } : {}),
   };
   let saved = await ctx.teamHub.reportStatus(runner.bindingId, postReport);
-  if (
-    !saved &&
-    shouldPersistPendingCard &&
-    runner.roomId === eventRoomId &&
-    runner.pendingCard === nextPendingCard
-  ) {
-    // Retry once so newly sent interactive cards stay armed after restart.
+  if (!saved && runner.roomId === eventRoomId) {
+    // Retry once so a response loss cannot strand an already delivered event.
     saved = await ctx.teamHub.reportStatus(runner.bindingId, postReport);
   }
-  if (saved && shouldPersistPendingCard && nextPendingCard) {
+  if (saved && livePendingCard) {
     await reconcileConcurrentPendingCardChange(
       runner,
-      ctx,
+      ctx.teamHub,
       eventRoomId,
-      nextPendingCard,
+      livePendingCard,
     );
   }
-  return runner.roomId === eventRoomId;
+  if (!saved) {
+    ctx.logger.log("warn", "channels.outbound_watermark_commit_failed", {
+      binding_id: runner.bindingId,
+      room_seq: event.room_seq,
+    });
+    return { handled: false };
+  }
+  if (runner.roomId !== eventRoomId) return { handled: false };
+  runner.outboundSeq = event.room_seq;
+  return { handled: true };
 }

@@ -466,6 +466,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
           type: ITEM_TYPE_TEXT,
           text_item: { text: message.text },
         },
+        roomSeq: message.roomSeq,
         quoteText: message.text,
         teamHubMessageId: message.teamHubMessageId,
         label: "sendMessage",
@@ -506,6 +507,9 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
           ok: false,
           retryable: uploaded.retryable,
           errorCode: uploaded.errorCode,
+          ...(uploaded.diagnostics
+            ? { diagnostics: uploaded.diagnostics }
+            : {}),
           ...(uploaded.runtimeStatus
             ? { runtimeStatus: uploaded.runtimeStatus }
             : {}),
@@ -516,6 +520,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       }
       return await this.#postMessageItem({
         item: uploaded.item,
+        roomSeq: media.roomSeq,
         quoteText: media.filename,
         teamHubMessageId: media.teamHubMessageId,
         label: "sendMediaMessage",
@@ -555,6 +560,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
 
   async #postMessageItem(params: {
     readonly item: Record<string, unknown>;
+    readonly roomSeq: number;
     readonly quoteText: string;
     readonly teamHubMessageId: string | undefined;
     readonly label: string;
@@ -596,10 +602,22 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       };
     }
     if ((resp.ret && resp.ret !== 0) || (resp.errcode && resp.errcode !== 0)) {
+      const diagnostics = {
+        ...(resp.ret !== undefined ? { ret: resp.ret } : {}),
+        ...(resp.errcode !== undefined ? { errcode: resp.errcode } : {}),
+        ...(resp.errmsg !== undefined ? { errmsg: resp.errmsg } : {}),
+      };
+      this.#logger.log("warn", "channels.wechat_send_failed", {
+        binding_id: this.#bindingId,
+        room_seq: params.roomSeq,
+        operation: params.label,
+        ...diagnostics,
+      });
       return {
         ok: false,
         retryable: false,
         errorCode: "WECHAT_SEND_REJECTED",
+        ...(Object.keys(diagnostics).length > 0 ? { diagnostics } : {}),
       };
     }
     const persisted = this.#rememberQuote(

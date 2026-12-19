@@ -599,6 +599,86 @@ describe("WeChatClawBotAdapter", () => {
     expect(adapter.canSend().ok).toBe(false);
   });
 
+  it("keeps provider rejection codes and message in the send outcome and log", async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: createJsonLogger({
+        service: "test",
+        write: (line) => logs.push(JSON.parse(line) as Record<string, unknown>),
+      }),
+      fetchImpl: vi.fn(async () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ret: 7,
+              errcode: 9,
+              errmsg: "payload rejected",
+            }),
+            { status: 200 },
+          ),
+        ),
+      ),
+    });
+
+    await expect(
+      adapter.sendText({ text: "hello", roomSeq: 41 }),
+    ).resolves.toEqual({
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+      diagnostics: { ret: 7, errcode: 9, errmsg: "payload rejected" },
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "channels.wechat_send_failed",
+        binding_id: "imc_1",
+        room_seq: 41,
+        operation: "sendMessage",
+        ret: 7,
+        errcode: 9,
+        errmsg: "payload rejected",
+      }),
+    );
+  });
+
+  it("keeps getuploadurl rejection diagnostics in the media send outcome", async () => {
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_1",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: silentLogger(),
+      fetchImpl: vi.fn(async () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ret: 12,
+              errcode: 34,
+              errmsg: "upload rejected",
+            }),
+            { status: 200 },
+          ),
+        ),
+      ),
+    });
+
+    await expect(
+      adapter.sendMedia({
+        filename: "report.md",
+        mediaType: "text/markdown",
+        bytes: new TextEncoder().encode("# Report"),
+        roomSeq: 42,
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_UPLOAD_URL_REJECTED",
+      diagnostics: { ret: 12, errcode: 34, errmsg: "upload rejected" },
+    });
+  });
+
   it("blocks blob: URL origin bypass, query/hash redirect_host, 403 conflict sends, and preserves remote_user_id on 503 retry", async () => {
     expect(() =>
       assertSafeWeChatUrl(

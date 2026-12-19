@@ -232,6 +232,7 @@ export interface WeChatUploadMediaFailure {
   readonly ok: false;
   readonly retryable: boolean;
   readonly errorCode: string;
+  readonly diagnostics?: Readonly<Record<string, unknown>>;
   readonly runtimeStatus?: "cooldown" | "conflict";
   readonly cooldownSec?: number;
   readonly staleToken?: boolean;
@@ -298,10 +299,18 @@ export async function uploadWeChatMediaToCdn(
     (uploadResp.ret !== undefined && uploadResp.ret !== 0) ||
     (uploadResp.errcode !== undefined && uploadResp.errcode !== 0)
   ) {
+    const diagnostics = {
+      ...(uploadResp.ret !== undefined ? { ret: uploadResp.ret } : {}),
+      ...(uploadResp.errcode !== undefined
+        ? { errcode: uploadResp.errcode }
+        : {}),
+      ...(uploadResp.errmsg !== undefined ? { errmsg: uploadResp.errmsg } : {}),
+    };
     return {
       ok: false,
       retryable: false,
       errorCode: "WECHAT_UPLOAD_URL_REJECTED",
+      ...(Object.keys(diagnostics).length > 0 ? { diagnostics } : {}),
     };
   }
   const rawCdnUrl =

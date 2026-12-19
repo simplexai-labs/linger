@@ -15,7 +15,9 @@ import type {
 } from "./adapter.js";
 import {
   deliverChannelEvent,
+  reconcileConcurrentPendingCardChange,
   sendTextWithRetry,
+  type OutboundSendFailure,
   type OutboundRunnerState,
 } from "./outbound-delivery.js";
 import {
@@ -33,6 +35,8 @@ import type {
 
 const RECONCILE_POLL_MS = 60_000;
 const OUTBOUND_POLL_MS = 20_000;
+const MAX_PERMANENT_OUTBOUND_ATTEMPTS = 3;
+const MAX_OUTBOUND_BACKOFF_MS = 5 * 60_000;
 const MAX_INBOUND_ATTACHMENTS = 5;
 const MAX_HANDLED_CARD_IDS = 100;
 
@@ -49,6 +53,10 @@ interface ActiveRunner extends OutboundRunnerState {
   inboundChain: Promise<unknown>;
   drainPromise: Promise<void> | undefined;
   drainQueued: boolean;
+  outboundFailureCount: number;
+  outboundRetryAtMs: number;
+  permanentFailureSeq: number | undefined;
+  permanentFailureCount: number;
 }
 
 function resolveInitialBindingRoomState(binding: InternalIMChannelBinding): {
@@ -288,6 +296,8 @@ export class ChannelSupervisor {
           runner.pendingCard = hasMatchingPersistedWatermark
             ? parsePendingCardState(next.pending_card)
             : undefined;
+          this.#clearOutboundFailure(runner);
+          this.#clearPermanentFailure(runner);
           runner.anotherMeActorId = next.another_me_actor_id;
           runner.humanActorId = next.human_actor_id;
           void this.#drainOutbound(runner);
@@ -363,6 +373,10 @@ export class ChannelSupervisor {
       inboundChain: Promise.resolve(),
       drainPromise: undefined,
       drainQueued: false,
+      outboundFailureCount: 0,
+      outboundRetryAtMs: 0,
+      permanentFailureSeq: undefined,
+      permanentFailureCount: 0,
     };
 
     const done = adapter
@@ -839,6 +853,74 @@ export class ChannelSupervisor {
     runner.roomId = newRoomId;
     runner.outboundSeq = 0;
     runner.pendingCard = undefined;
+    this.#clearOutboundFailure(runner);
+    this.#clearPermanentFailure(runner);
+  }
+
+  #recordOutboundFailure(runner: ActiveRunner): number {
+    runner.outboundFailureCount += 1;
+    const exponent = Math.min(runner.outboundFailureCount - 1, 8);
+    const baseDelay = Math.max(1, this.#outboundIntervalMs);
+    const delay = Math.min(baseDelay * 2 ** exponent, MAX_OUTBOUND_BACKOFF_MS);
+    runner.outboundRetryAtMs = Date.now() + delay;
+    return runner.outboundFailureCount;
+  }
+
+  #clearOutboundFailure(runner: ActiveRunner): void {
+    runner.outboundFailureCount = 0;
+    runner.outboundRetryAtMs = 0;
+  }
+
+  #clearPermanentFailure(runner: ActiveRunner): void {
+    runner.permanentFailureSeq = undefined;
+    runner.permanentFailureCount = 0;
+  }
+
+  #recordPermanentFailure(runner: ActiveRunner, roomSeq: number): number {
+    if (runner.permanentFailureSeq !== roomSeq) {
+      runner.permanentFailureSeq = roomSeq;
+      runner.permanentFailureCount = 1;
+    } else {
+      runner.permanentFailureCount += 1;
+    }
+    return runner.permanentFailureCount;
+  }
+
+  async #advancePastRejectedEvent(
+    runner: ActiveRunner,
+    eventRoomId: string,
+    roomSeq: number,
+    failure: OutboundSendFailure,
+  ): Promise<boolean> {
+    const livePendingCard = runner.pendingCard;
+    const saved = await this.#teamHub.reportStatus(runner.bindingId, {
+      outbound_room_id: eventRoomId,
+      outbound_room_seq: roomSeq,
+      ...(livePendingCard
+        ? {
+            pending_card: livePendingCard as unknown as Record<string, unknown>,
+          }
+        : {}),
+    });
+    if (!saved || runner.roomId !== eventRoomId) return false;
+    if (livePendingCard) {
+      await reconcileConcurrentPendingCardChange(
+        runner,
+        this.#teamHub,
+        eventRoomId,
+        livePendingCard,
+      );
+      if (runner.roomId !== eventRoomId) return false;
+    }
+    runner.outboundSeq = roomSeq;
+    runner.persistedOutboundRoomId = eventRoomId;
+    this.#logger.log("warn", "channels.outbound_send_abandoned", {
+      binding_id: runner.bindingId,
+      room_seq: roomSeq,
+      error_code: failure.errorCode,
+      diagnostics: failure.diagnostics ?? {},
+    });
+    return true;
   }
 
   async #runDrainLoop(runner: ActiveRunner): Promise<void> {
@@ -853,13 +935,18 @@ export class ChannelSupervisor {
       runner.drainQueued = false;
       let hasMore = true;
       while (hasMore && !this.#stopped && !runner.controller.signal.aborted) {
+        if (Date.now() < runner.outboundRetryAtMs) break;
         const previousSeq = runner.outboundSeq;
         const page = await this.#teamHub.listOutbound(
           runner.bindingId,
           runner.outboundSeq,
           50,
         );
-        if (!page) break;
+        if (!page) {
+          this.#clearPermanentFailure(runner);
+          this.#recordOutboundFailure(runner);
+          break;
+        }
         const eventRoomId = page.room_id;
         const switchedDuringFetch = Boolean(
           runner.roomId && eventRoomId !== runner.roomId,
@@ -892,10 +979,18 @@ export class ChannelSupervisor {
                 ? { clear_pending_card: true }
                 : {}),
             });
-            if (!ok || runner.roomId !== eventRoomId) break;
+            if (!ok) {
+              if (runner.roomId === eventRoomId) {
+                this.#recordOutboundFailure(runner);
+              }
+              break;
+            }
+            if (runner.roomId !== eventRoomId) break;
             runner.outboundSeq = nextSeq;
             runner.persistedOutboundRoomId = eventRoomId;
           }
+          this.#clearOutboundFailure(runner);
+          this.#clearPermanentFailure(runner);
           if (!page.has_more || runner.outboundSeq <= previousSeq) {
             break;
           }
@@ -908,16 +1003,53 @@ export class ChannelSupervisor {
             blocked = true;
             break;
           }
-          const ok = await deliverChannelEvent(
+          const result = await deliverChannelEvent(
             runner,
             event,
             deliveryCtx,
             eventRoomId,
           );
-          if (!ok || runner.roomId !== eventRoomId) {
+          if (!result.handled) {
+            if (runner.roomId !== eventRoomId) {
+              blocked = true;
+              break;
+            }
+            const failure = result.failure;
+            const permanentRejection = Boolean(
+              failure && failure.retryable === false && !failure.runtimeStatus,
+            );
+            if (
+              failure &&
+              failure.retryable === undefined &&
+              !failure.runtimeStatus
+            ) {
+              this.#clearPermanentFailure(runner);
+              blocked = true;
+              break;
+            }
+            this.#recordOutboundFailure(runner);
+            if (
+              permanentRejection &&
+              failure &&
+              this.#recordPermanentFailure(runner, event.room_seq) >=
+                MAX_PERMANENT_OUTBOUND_ATTEMPTS &&
+              (await this.#advancePastRejectedEvent(
+                runner,
+                eventRoomId,
+                event.room_seq,
+                failure,
+              ))
+            ) {
+              this.#clearOutboundFailure(runner);
+              this.#clearPermanentFailure(runner);
+              continue;
+            }
+            if (!permanentRejection) this.#clearPermanentFailure(runner);
             blocked = true;
             break;
           }
+          this.#clearOutboundFailure(runner);
+          this.#clearPermanentFailure(runner);
           runner.persistedOutboundRoomId = eventRoomId;
         }
         if (blocked || runner.roomId !== eventRoomId) break;
@@ -930,7 +1062,13 @@ export class ChannelSupervisor {
             outbound_room_id: eventRoomId,
             outbound_room_seq: nextSeq,
           });
-          if (!ok || runner.roomId !== eventRoomId) break;
+          if (!ok) {
+            if (runner.roomId === eventRoomId) {
+              this.#recordOutboundFailure(runner);
+            }
+            break;
+          }
+          if (runner.roomId !== eventRoomId) break;
           runner.outboundSeq = nextSeq;
           runner.persistedOutboundRoomId = eventRoomId;
         }

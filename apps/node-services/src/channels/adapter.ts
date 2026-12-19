@@ -61,6 +61,7 @@ export type SendOutcome =
       readonly ok: false;
       readonly retryable: boolean;
       readonly errorCode: string;
+      readonly diagnostics?: Readonly<Record<string, unknown>>;
       readonly runtimeStatus?: ChannelRuntimeStatus;
       readonly cooldownSec?: number;
     };
