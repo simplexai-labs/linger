@@ -606,5 +606,65 @@ describe.runIf(Boolean(databaseUrl))(
       });
       expect(matches.map((item) => item.sourceId)).toContain(second!.id);
     });
+
+    it("does not let stopword-heavy chunks evict rare entity hits before rerank", async () => {
+      await publish("# Target Note\n\nZephyrQuasar.", "2025-01-01");
+      const spam = Array.from(
+        { length: 20 },
+        () => "What did we decide about the rollout plan today?",
+      ).join(" ");
+      for (let i = 0; i < 220; i += 1) {
+        const day = new Date(Date.UTC(2025, 2, 1 + i))
+          .toISOString()
+          .slice(0, 10);
+        await publish(`# Noise ${i}\n\n${spam}`, day);
+      }
+      await index.syncAgent(identity.agent_id);
+      const targetRow = (
+        await sql<
+          { document_id: string }[]
+        >`SELECT document_id FROM memory_index.sources WHERE id IN (SELECT source_id FROM memory_index.source_versions WHERE content LIKE '%ZephyrQuasar%')`
+      )[0]!;
+      const matches = await index.search({
+        ...identity,
+        query: "What did we decide about the ZephyrQuasar rollout",
+      });
+      expect(matches.map((item) => item.sourceId)).toContain(
+        targetRow.document_id,
+      );
+    }, 30_000);
+
+    it("does not let unmatched alternates or common-term floors evict rare entity hits", async () => {
+      await publish("# Target Note\n\nZephyrQuasar.", "2025-01-01");
+      const spam = Array.from(
+        { length: 20 },
+        () => "decide rollout schedule meeting update budget status review",
+      ).join(" ");
+      for (let i = 0; i < 220; i += 1) {
+        const day = new Date(Date.UTC(2025, 2, 1 + i))
+          .toISOString()
+          .slice(0, 10);
+        await publish(`# Noise ${i}\n\n${spam}`, day);
+      }
+      await index.syncAgent(identity.agent_id);
+      const targetRow = (
+        await sql<
+          { document_id: string }[]
+        >`SELECT document_id FROM memory_index.sources WHERE id IN (SELECT source_id FROM memory_index.source_versions WHERE content LIKE '%ZephyrQuasar%')`
+      )[0]!;
+      const matches = await index.search({
+        ...identity,
+        query:
+          "decide rollout schedule meeting update budget status review ZephyrQuasar",
+        alternates: [
+          "nonexistent_alpha",
+          "nonexistent_beta",
+          "nonexistent_gamma",
+        ],
+      });
+      expect(matches.map((item) => item.sourceId)).toContain(
+        targetRow.document_id,
+      );
+    }, 30_000);
   },
 );

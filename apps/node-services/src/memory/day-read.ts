@@ -206,6 +206,23 @@ export async function runDayRead(
     duration_ms: Date.now() - startedAt,
   });
 
+  let dailyPath: string | undefined;
+  if (staged.daily) {
+    await applyCheckedDaily(options, collection, staged.daily);
+    dailyPath = collection.requiredOutputs.dailyMemoryPath;
+  } else {
+    writeMemoryLog(
+      "memory_day_read_incomplete",
+      {
+        memory_subject_key: options.subject.memorySubjectKey,
+        date: options.date,
+        missing: "daily",
+      },
+      "ERROR",
+    );
+    dailyPath = await writeDailyReport(options, collection);
+  }
+
   let memory = { changed: false, edits: 0, dropped: 0 };
   if (staged.memory) {
     memory = {
@@ -276,22 +293,6 @@ export async function runDayRead(
       collection.sessionFiles,
       store,
     );
-  }
-  let dailyPath: string | undefined;
-  if (staged.daily) {
-    await applyCheckedDaily(options, collection, staged.daily);
-    dailyPath = collection.requiredOutputs.dailyMemoryPath;
-  } else {
-    writeMemoryLog(
-      "memory_day_read_incomplete",
-      {
-        memory_subject_key: options.subject.memorySubjectKey,
-        date: options.date,
-        missing: "daily",
-      },
-      "ERROR",
-    );
-    dailyPath = await writeDailyReport(options, collection);
   }
   return { dailyPath, memory, merged: true };
 }

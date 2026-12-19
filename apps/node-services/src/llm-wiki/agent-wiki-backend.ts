@@ -1016,6 +1016,7 @@ ${renderExcerpts(
         wikiPageFromStrictPayload(definition, payload),
         this.references,
         previous,
+        this.request.now,
       );
       const file = join(this.directory, path);
       await mkdir(dirname(file), { recursive: true });

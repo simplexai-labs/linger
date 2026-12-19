@@ -69,6 +69,66 @@ describe("Session fact window queue", () => {
     expect(result.windows).toBe(4);
     expect(result).toMatchObject({ extracted: queued.length, failed: 0 });
   });
+
+  it("never places identical-content windows from different dates into the same extraction batch", async () => {
+    const sql = vi.fn().mockResolvedValue([]);
+    Object.assign(sql, {
+      begin: (work: (transaction: typeof sql) => Promise<void>) => work(sql),
+    });
+    const batches: Array<Array<{ sha: string; eventDate?: Date }>> = [];
+    const extract = vi
+      .fn<typeof extractWindowBatch>()
+      .mockImplementation(async (batch) => {
+        batches.push(
+          batch.map((item) => ({
+            sha: item.window.sha256,
+            eventDate: item.eventDate,
+          })),
+        );
+        return new Map(batch.map(({ window }) => [window.sha256, []]));
+      });
+    const index = new SessionFactIndex({
+      sql: sql as unknown as postgres.Sql,
+      extract,
+    });
+    sql.mockResolvedValueOnce([
+      {
+        id: "agent_a_jan",
+        tenant_id: "tenant_a",
+        owner_id: "owner_a",
+        agent_id: "agent_a",
+        active_sha256: "a".repeat(64),
+        content: "Confirmed, let's proceed with the vendor.",
+        date: "2024-01-10",
+        origin_kind: "pocket_note",
+        mail_class: null,
+        replied: false,
+      },
+      {
+        id: "agent_a_jun",
+        tenant_id: "tenant_a",
+        owner_id: "owner_a",
+        agent_id: "agent_a",
+        active_sha256: "b".repeat(64),
+        content: "Confirmed, let's proceed with the vendor.",
+        date: "2024-06-20",
+        origin_kind: "pocket_note",
+        mail_class: null,
+        replied: false,
+      },
+    ]);
+    await index.syncAgent("agent_a");
+    expect(batches).toHaveLength(2);
+    expect(batches[0]![0]!.sha).toBe(batches[1]![0]!.sha);
+    expect(batches[0]![0]!.eventDate?.toISOString()).not.toBe(
+      batches[1]![0]!.eventDate?.toISOString(),
+    );
+    expect(
+      batches.every(
+        (batch) => new Set(batch.map((item) => item.sha)).size === batch.length,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("Session fact store failures", () => {

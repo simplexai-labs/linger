@@ -716,4 +716,47 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
       "Event Date: Friday, July 03, 2026 (2026-07-03T00:00:00+08:00)",
     );
   });
+
+  it("does not let stopword-heavy facts evict a rare entity hit before rerank", async () => {
+    const noiseFact = (i: number): ExtractedFact => ({
+      what: `What did we decide about the rollout plan in meeting ${i} for the rollout and what we did`,
+      when: "May 2026",
+      where: "N/A",
+      who: "user",
+      why: "N/A",
+      fact_kind: "conversation",
+      fact_type: "world",
+      entities: ["rollout"],
+    });
+    const rareFact: ExtractedFact = {
+      what: "ZephyrQuasar approved",
+      when: "May 2026",
+      where: "N/A",
+      who: "user",
+      why: "N/A",
+      fact_kind: "conversation",
+      fact_type: "world",
+      entities: ["ZephyrQuasar"],
+    };
+    const bulkFacts = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map((item) => [
+            item.window.sha256,
+            [rareFact, ...Array.from({ length: 420 }, (_, i) => noiseFact(i))],
+          ]),
+        ),
+    });
+    await publishRaw("## 2026-05-24T01:00:00.000Z · Ann\n\nRareSignal.\n");
+    expect((await bulkFacts.syncAgent(identity.agent_id)).facts).toBe(421);
+    chunks.factIndex = bulkFacts;
+    const hits = await chunks.searchFacts({
+      ...identity,
+      query: "What did we decide about the ZephyrQuasar rollout",
+    });
+    expect(hits.some((hit) => hit.text.includes("ZephyrQuasar approved"))).toBe(
+      true,
+    );
+  }, 20_000);
 });

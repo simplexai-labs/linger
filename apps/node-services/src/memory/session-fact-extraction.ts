@@ -248,16 +248,39 @@ ${batch
   .join("\n\n")}`;
 }
 
+function factBatchItemIdentity(item: FactBatchWindow): string {
+  const dateIso =
+    item.eventDate && Number.isFinite(item.eventDate.getTime())
+      ? item.eventDate.toISOString()
+      : "";
+  return `${item.window.sha256}\0${dateIso}\0${item.context}`;
+}
+
+function deduplicateBatch(
+  batch: readonly FactBatchWindow[],
+): FactBatchWindow[] {
+  const byIdentity = new Map<string, FactBatchWindow>();
+  const identityBySha = new Map<string, string>();
+  for (const item of batch) {
+    const identity = factBatchItemIdentity(item);
+    const existingIdentity = identityBySha.get(item.window.sha256);
+    if (existingIdentity !== undefined && existingIdentity !== identity) {
+      throw new Error(
+        "Fact batch contains identical window.sha256 with differing eventDate or context",
+      );
+    }
+    identityBySha.set(item.window.sha256, identity);
+    if (!byIdentity.has(identity)) byIdentity.set(identity, item);
+  }
+  return [...byIdentity.values()];
+}
+
 async function requestBatchFacts(
   batch: readonly FactBatchWindow[],
   chain: ModelChain,
   step: string,
 ): Promise<Map<string, ExtractedFact[]>> {
-  // Sessions can repeat a window word for word; the answer is keyed by
-  // window_sha256, so each distinct window is asked once.
-  const distinct = [
-    ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
-  ];
+  const distinct = deduplicateBatch(batch);
   const shas = distinct.map((item) => item.window.sha256);
   const allowedShas = new Set(shas);
   const { output } = await chain.call({
@@ -311,10 +334,10 @@ export async function extractWindowBatch(
   );
 }
 
-/** The batch's distinct windows name it, so a restart asks the same key. */
+/** The batch's distinct windows and metadata name it, so a restart asks the same key. */
 export function factBatchKey(batch: readonly FactBatchWindow[]): string {
-  const shas = [...new Set(batch.map((item) => item.window.sha256))].sort();
-  return `memory.facts:${createHash("sha256").update(shas.join("\n")).digest("hex")}`;
+  const keys = [...new Set(batch.map(factBatchItemIdentity))].sort();
+  return `memory.facts:${createHash("sha256").update(keys.join("\n")).digest("hex")}`;
 }
 
 async function extractInChain(
