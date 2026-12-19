@@ -5,6 +5,10 @@ Scripts support existing build, generation, and verification entrypoints.
 ## Common Commands
 
 - `pnpm vitest run --no-file-parallelism scripts/<test-file>`: run one script test.
+- `pnpm dev:check`: check Web, TeamHub, Node Services, and Document Runtime.
+  It reads the checkout's development environment: Web uses `PORT`; the other
+  checks use `TEAMHUB_BASE_URL`, `TEAMHUB_NODE_SERVICES_URL`, and
+  `TEAMHUB_DOCUMENT_RUNTIME_URL`.
 - `pnpm dev:windows`: start the host development stack on Windows, which has
   neither `sh` nor `make`. It runs the steps `pnpm dev` orchestrates.
 - `pnpm computer:release:windows`: build the Local Computer release a Windows

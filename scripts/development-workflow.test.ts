@@ -11,8 +11,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseEnv, promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
+
+import {
+  checkDevelopmentServices,
+  developmentCheckUrls,
+} from "./dev-check.mjs";
 
 const repositoryRoot = new URL("../", import.meta.url);
 const execFileAsync = promisify(execFile);
@@ -545,8 +550,7 @@ describe("active product development commands", () => {
     expect(
       scripts["dev:web"].indexOf("wait-for-http-services.ts"),
     ).toBeLessThan(scripts["dev:web"].indexOf("pnpm --filter @linger/web dev"));
-    expect(scripts["dev:check"]).not.toContain(":4320/");
-    expect(scripts["dev:check"]).not.toContain(":4323/");
+    expect(scripts["dev:check"]).toBe("node scripts/dev-check.mjs");
     expect(preCommit).toContain("pnpm lint:staged");
     expect(scripts["dev:prepare"]).toContain("dev-migrate");
     expect(scripts["dev:prepare"]).not.toContain("personal-cloud");
@@ -566,12 +570,6 @@ describe("active product development commands", () => {
     expect(rootCompose).toContain("LIVEKIT_API_URL: http://livekit:7880");
     expect(scripts["stack:up"]).toContain("docker compose up");
     expect(scripts["stack:up"]).not.toContain("local:config");
-    expect(scripts["dev:check"]).toContain("localhost:3000/healthz");
-    expect(scripts["dev:check"]).toContain("localhost:8080/healthz");
-    expect(scripts["dev:check"]).toContain("localhost:4319/healthz");
-    expect(scripts["dev:check"]).toContain("localhost:4319/readyz");
-    expect(scripts["dev:check"]).toContain("localhost:4321/healthz");
-    expect(scripts["dev:check"]).toContain("localhost:4321/readyz");
     expect(scripts["stack:logs"]).toContain("docker compose logs");
     expect(scripts["stack:down"]).toContain("docker compose down");
     expect(scripts["dev:stack"]).toBeUndefined();
@@ -581,40 +579,32 @@ describe("active product development commands", () => {
   // The script bodies in package.json are POSIX shell, so this case needs a
   // POSIX shell to run them; dev-windows.test.ts covers the Windows path.
   it.skipIf(process.platform === "win32")(
-    "checks only live service URLs and launches Web after TeamHub readiness",
+    "launches Web after TeamHub readiness",
     async () => {
       const { scripts } = JSON.parse(
         await readRepositoryFile("package.json"),
       ) as { scripts: Record<string, string> };
-      for (const name of ["dev:web", "dev:check"]) {
-        const { stdout } = await execFileAsync(
-          "/bin/sh",
-          [
-            "-c",
-            `
+      const { stdout } = await execFileAsync(
+        "/bin/sh",
+        [
+          "-c",
+          `
 node() { printf 'node %s\\n' "$*"; }
 pnpm() { printf 'pnpm %s\\n' "$*"; }
-curl() { for arg do case "$arg" in http://*|https://*) printf 'curl %s\\n' "$arg"; return 0;; esac; done; return 64; }
-${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, "$1")}`,
-          ],
-          {
-            env: {
-              PATH: process.env.PATH,
-              LOCAL_ENV_FILE: "/dev/null",
-              TEAMHUB_BASE_URL: "http://teamhub.test:8080/",
-            },
+${scripts["dev:web"].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, "$1")}`,
+        ],
+        {
+          env: {
+            PATH: process.env.PATH,
+            LOCAL_ENV_FILE: "/dev/null",
+            TEAMHUB_BASE_URL: "http://teamhub.test:8080/",
           },
-        );
-        if (name.startsWith("dev:web")) {
-          expect(stdout.trim().split("\n")[0]).toBe(
-            "node --import tsx scripts/wait-for-http-services.ts http://teamhub.test:8080/healthz",
-          );
-          expect(stdout).toContain("pnpm --filter @linger/web");
-        } else {
-          expect(stdout).toContain("curl http://localhost:8080/healthz");
-          expect(stdout).not.toContain(":4324/");
-        }
-      }
+        },
+      );
+      expect(stdout.trim().split("\n")[0]).toBe(
+        "node --import tsx scripts/wait-for-http-services.ts http://teamhub.test:8080/healthz",
+      );
+      expect(stdout).toContain("pnpm --filter @linger/web");
     },
   );
 
@@ -843,6 +833,107 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
     expect(ciPgvectorImages.length).toBeGreaterThanOrEqual(2);
     for (const image of ciPgvectorImages) {
       expect(image).toBe(testComposeImage);
+    }
+  });
+});
+
+describe("development health checks", () => {
+  const env = {
+    PORT: "13000",
+    WEB_PUBLIC_ORIGIN: "https://unused.invalid",
+    TEAMHUB_BASE_URL: "http://127.0.0.1:18080/",
+    TEAMHUB_NODE_SERVICES_URL: "http://127.0.0.1:14319/api/",
+    TEAMHUB_DOCUMENT_RUNTIME_URL: "http://127.0.0.1:14321",
+  };
+  const configured = [
+    "http://localhost:13000/healthz",
+    "http://127.0.0.1:18080/healthz",
+    "http://127.0.0.1:14319/api/healthz",
+    "http://127.0.0.1:14319/api/readyz",
+    "http://127.0.0.1:14321/healthz",
+    "http://127.0.0.1:14321/readyz",
+  ];
+
+  it("preserves the six default probes", () => {
+    expect(developmentCheckUrls({})).toEqual([
+      "http://localhost:3000/healthz",
+      "http://localhost:8080/healthz",
+      "http://localhost:4319/healthz",
+      "http://localhost:4319/readyz",
+      "http://localhost:4321/healthz",
+      "http://localhost:4321/readyz",
+    ]);
+  });
+
+  it("probes configured URLs in order and prints successful bodies", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response("ready"));
+    const write = vi.fn();
+    await checkDevelopmentServices(env, { fetcher, write });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(configured);
+    expect(write.mock.calls).toEqual(
+      Array.from({ length: 6 }, () => ["ready"]),
+    );
+  });
+
+  it("fails with the requested readiness endpoint on HTTP 503", async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      async (url) =>
+        new Response(null, { status: url === configured[3] ? 503 : 200 }),
+    );
+    await expect(
+      checkDevelopmentServices(env, { fetcher, write: vi.fn() }),
+    ).rejects.toThrow(`${configured[3]} returned HTTP 503`);
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(
+      configured.slice(0, 4),
+    );
+  });
+
+  it.each([
+    { PORT: "0" },
+    { PORT: "65536" },
+    { TEAMHUB_BASE_URL: "file:///tmp" },
+    { TEAMHUB_NODE_SERVICES_URL: "http://127.0.0.1:0" },
+    { TEAMHUB_BASE_URL: "http://127.0.0.1:8080/?" },
+    { TEAMHUB_BASE_URL: "http://127.0.0.1:8080/#" },
+  ])("refuses invalid config %o before probing", async (invalid) => {
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(
+      checkDevelopmentServices({ ...env, ...invalid }, { fetcher }),
+    ).rejects.toThrow(Object.keys(invalid)[0]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("preserves percent-encoded delimiters in service paths", () => {
+    expect(
+      developmentCheckUrls({
+        TEAMHUB_BASE_URL: "http://127.0.0.1:8080/api%3F%23/",
+      })[1],
+    ).toBe("http://127.0.0.1:8080/api%3F%23/healthz");
+  });
+
+  it("loads an explicit local environment file in the CLI", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "linger-dev-check-"));
+    try {
+      const file = path.join(dir, "local.env");
+      await writeFile(file, "PORT=0\n");
+      const run = (localFile: string) =>
+        execFileAsync(process.execPath, ["scripts/dev-check.mjs"], {
+          cwd: repositoryRoot,
+          env: { LOCAL_ENV_FILE: localFile },
+          timeout: 5_000,
+        });
+      await expect(run(file)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining(
+          "PORT must be an integer between 1 and 65535.",
+        ),
+      });
+      await expect(run(path.join(dir, "missing.env"))).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("Missing local environment file:"),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

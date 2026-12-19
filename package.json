@@ -15,7 +15,7 @@
     "dev:web": "node scripts/with-local-env.mjs -- sh -c 'teamhub=\"${TEAMHUB_BASE_URL:-http://127.0.0.1:8080}\"; node --import tsx scripts/wait-for-http-services.ts \"${teamhub%/}/healthz\" && pnpm --filter @linger/web dev'",
     "dev:teamhub:watch": "node scripts/with-local-env.mjs -- sh -c 'GIN_MODE=release make -C apps/teamhub watch'",
     "dev:teamhub": "make -C apps/teamhub dev",
-    "dev:check": "curl --fail --silent --show-error http://localhost:3000/healthz && curl --fail --silent --show-error http://localhost:8080/healthz && curl --fail --silent --show-error http://localhost:4319/healthz && curl --fail --silent --show-error http://localhost:4319/readyz && curl --fail --silent --show-error http://localhost:4321/healthz && curl --fail --silent --show-error http://localhost:4321/readyz",
+    "dev:check": "node scripts/dev-check.mjs",
     "dev:livekit": "node scripts/with-local-env.mjs -- node --import tsx scripts/dev-livekit.ts",
     "dev:rustxng": "node scripts/with-local-env.mjs -- node --import tsx scripts/dev-rustxng.ts",
     "dev:node-services": "node scripts/with-local-env.mjs -- pnpm --filter @linger/node-services start",
