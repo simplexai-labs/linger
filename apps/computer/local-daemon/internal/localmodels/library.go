@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -72,9 +73,6 @@ type Options struct {
 	Environment map[string]string
 	// JobDirectory holds the output file of each running download or load.
 	JobDirectory string
-	// ProbeCacheDirectory holds concurrency-probes.json. When empty, New falls
-	// back to filepath.Dir(JobDirectory), then Tool.StateDirectory.
-	ProbeCacheDirectory string
 	// Publish receives every new snapshot, in order. It is called only from
 	// Act and Refresh and the jobs they start.
 	Publish func(wire.LocalModelsSnapshot)
@@ -92,11 +90,6 @@ type Options struct {
 	EnsureLoadTimeout time.Duration
 	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
 	WarmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	// OnPrefixWarmupInvalidated runs after releasing Library locks whenever a
-	// model's prefix warm-up state is semantically invalidated (empty piModel
-	// invalidates all models). Process teardown via Close does not invoke it so
-	// persisted pins survive restarts while local model engines stay running.
-	OnPrefixWarmupInvalidated func(piModel string)
 	// IdleUnloadTTL is how long a loaded model may sit unused before automatic
 	// `library unload`. Zero or negative disables idle auto-unload (the default);
 	// a positive duration enables the idle sweeper for that idle span.
@@ -180,21 +173,16 @@ type Library struct {
 	// status read (catalogKey); nil before the first one.
 	catalog *string
 	// unreadable is whether the last status read failed.
-	unreadable      bool
-	jobs            map[string]*job
-	downloadTracker *downloadProgressTracker
-	probes          map[string]*activeProbe
-	probeUnknown    map[string]probeFingerprint
-	polySlots       map[string]polySlotResult
-	// polySlotGenerations fences in-flight slot lookups against lifecycle changes.
-	polySlotGenerations       map[string]uint64
-	prober                    *concurrencyProber
-	warmupPrefix              func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	beforeModelTeardown       func()
-	onPrefixWarmupInvalidated func(piModel string)
-	prefixWarmups             map[string]*activePrefixWarmup
-	prefixWarmupInFlight      map[string][]<-chan struct{}
-	prefixWarmed              map[string]prefixWarmupFingerprint
+	unreadable          bool
+	jobs                map[string]*job
+	downloadTracker     *downloadProgressTracker
+	probes              map[string]*activeProbe
+	probeAttempts       map[string]probeTarget
+	runtimeByModel      map[string]runtimeObservation
+	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	prefixWarmups       map[string]*activePrefixWarmup
+	prefixWarmed        map[string]prefixWarmupFingerprint
+	beforeModelTeardown func()
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -242,14 +230,10 @@ type Library struct {
 	// runtime-index.json keyed by model ID so warm-cache health probes honor
 	// custom health paths without extra disk I/O.
 	healthURLs map[string]cachedHealthEndpoint
-	// diskEngines caches normalized serving engine names keyed by canonical
+	// diskEngines caches Kit serving hints keyed by canonical
 	// local Pi model selector for disk-synced models before a Python status
 	// snapshot populates current.
-	diskEngines map[string]string
-	// thinkingControls caches probed thinking-control modes keyed by
-	// "<normalizedBaseURL>|<servedModel>" so disk fast-path checks never hit
-	// the network on the user message -> provider_ready critical path.
-	thinkingControls map[string]string
+	diskEngines map[string]piServingHints
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
 	settleOnce sync.Once
@@ -341,17 +325,14 @@ func New(options Options) *Library {
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
-		ensureLoadTimeout:         options.EnsureLoadTimeout,
-		warmupPrefix:              options.WarmupPrefix,
-		beforeModelTeardown:       options.BeforeModelTeardown,
-		onPrefixWarmupInvalidated: options.OnPrefixWarmupInvalidated,
-		idleUnloadTTL:             idleUnloadTTL, idleSweepInterval: idleSweepInterval,
+		ensureLoadTimeout:   options.EnsureLoadTimeout,
+		warmupPrefix:        options.WarmupPrefix,
+		beforeModelTeardown: options.BeforeModelTeardown,
+		idleUnloadTTL:       idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
-		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
-		polySlots:           make(map[string]polySlotResult),
-		polySlotGenerations: make(map[string]uint64),
-		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmupInFlight: make(map[string][]<-chan struct{}), prefixWarmed: make(map[string]prefixWarmupFingerprint),
+		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeAttempts: make(map[string]probeTarget),
+		prefixWarmups: make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
@@ -361,24 +342,11 @@ func New(options Options) *Library {
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
 		healthURLs:            make(map[string]cachedHealthEndpoint),
-		diskEngines:           make(map[string]string),
-		thinkingControls:      make(map[string]string),
+		diskEngines:           make(map[string]piServingHints),
 		bgRefreshDelay:        250 * time.Millisecond,
 		launchCtx:             launchCtx,
 		launchCancel:          launchCancel,
 	}
-	probeCacheDir := options.ProbeCacheDirectory
-	if probeCacheDir == "" && options.JobDirectory != "" {
-		probeCacheDir = filepath.Dir(options.JobDirectory)
-	}
-	toolStateDir := ""
-	if initialTool != nil {
-		toolStateDir = initialTool.StateDirectory
-	}
-	if probeCacheDir == "" {
-		probeCacheDir = toolStateDir
-	}
-	library.prober = newConcurrencyProber(probeCacheDir, toolStateDir)
 	if library.ensureLoadTimeout <= 0 {
 		library.ensureLoadTimeout = defaultEnsureLoadTimeout
 	}
@@ -534,7 +502,7 @@ func (l *Library) Close() {
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()
 	}
-	l.stopAllPrefixWarmupsLocked()
+	l.cancelAllPrefixWarmupsLocked()
 	l.cancelStartupRestoreLocked()
 	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
@@ -680,22 +648,6 @@ func (l *Library) Specs() []DirectPiModelSpec {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.specs)
-}
-
-// PiSpecForModel returns the cached DirectPiModelSpec for a loaded local model
-// matching piModel, if any.
-func (l *Library) PiSpecForModel(piModel string) (DirectPiModelSpec, bool) {
-	if l == nil || strings.TrimSpace(piModel) == "" {
-		return DirectPiModelSpec{}, false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, spec := range l.specs {
-		if sameLocalPiModel(spec.PiModel, piModel) {
-			return spec, true
-		}
-	}
-	return DirectPiModelSpec{}, false
 }
 
 // RefreshAsync schedules a coalesced background Refresh off the caller's
@@ -925,8 +877,7 @@ func (l *Library) BootstrapDiskFastPath(ctx context.Context) {
 			return
 		}
 		if spec, ok := rec.toDirectPiSpec(); ok {
-			enriched := l.enrichLocalSpecsThinkingControl(ctx, []DirectPiModelSpec{spec}, startStopGen)
-			l.ensureDiskPiProfileSynced(scan.records, enriched[0], startStopGen)
+			l.ensureDiskPiProfileSynced(scan.records, spec, startStopGen)
 		}
 	}
 }
@@ -1062,167 +1013,8 @@ func sameDirectPiSpecConfig(a, b DirectPiModelSpec) bool {
 		strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) &&
 		strings.TrimSpace(a.APIKeyFile) == strings.TrimSpace(b.APIKeyFile) &&
 		strings.TrimSpace(a.DefaultEffort) == strings.TrimSpace(b.DefaultEffort) &&
-		normalizePiThinkingControl(a.ThinkingControl) == normalizePiThinkingControl(b.ThinkingControl) &&
+		reflect.DeepEqual(a.Adapter, b.Adapter) &&
 		slices.Equal(a.Efforts, b.Efforts)
-}
-
-func localThinkingControlKey(spec DirectPiModelSpec) string {
-	return normalizeEndpointURL(spec.BaseURL) + "|" + strings.TrimSpace(spec.Model)
-}
-
-func (l *Library) evictThinkingControlsForModelLocked(modelID string) {
-	if len(l.thinkingControls) == 0 || modelID == "" {
-		return
-	}
-	providerID := localPiProviderID(modelID)
-	var baseURLs []string
-	var piModels []string
-	if l.current != nil {
-		for _, row := range l.current.Models {
-			if row.ID != modelID {
-				continue
-			}
-			if row.Endpoint != nil {
-				if base := normalizeEndpointURL(row.Endpoint.BaseURL); base != "" {
-					baseURLs = append(baseURLs, base)
-				}
-			}
-			if norm := NormalizeLocalPiModel(row.PiModel); norm != "" {
-				piModels = append(piModels, norm)
-			}
-		}
-	}
-	for _, spec := range l.specs {
-		if spec.Provider == providerID || (spec.PiModel != "" && slices.Contains(piModels, NormalizeLocalPiModel(spec.PiModel))) {
-			delete(l.thinkingControls, localThinkingControlKey(spec))
-		}
-	}
-	for key := range l.thinkingControls {
-		base, model, ok := strings.Cut(key, "|")
-		if !ok {
-			continue
-		}
-		if slices.Contains(baseURLs, base) || model == modelID {
-			delete(l.thinkingControls, key)
-			continue
-		}
-		if providerID != "" && slices.Contains(piModels, NormalizeLocalPiModel(providerID+"/"+model)) {
-			delete(l.thinkingControls, key)
-		}
-	}
-}
-
-func (l *Library) pruneThinkingControlsLocked(activeSpecs []DirectPiModelSpec) {
-	if len(l.thinkingControls) == 0 {
-		return
-	}
-	if len(activeSpecs) == 0 {
-		clear(l.thinkingControls)
-		return
-	}
-	activeKeys := make(map[string]struct{}, len(activeSpecs))
-	for _, spec := range activeSpecs {
-		activeKeys[localThinkingControlKey(spec)] = struct{}{}
-	}
-	for key := range l.thinkingControls {
-		if _, ok := activeKeys[key]; !ok {
-			delete(l.thinkingControls, key)
-		}
-	}
-}
-
-func (l *Library) applyCachedThinkingControls(specs []DirectPiModelSpec) []DirectPiModelSpec {
-	if l == nil || len(specs) == 0 {
-		return specs
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.thinkingControls) == 0 {
-		return specs
-	}
-	out := slices.Clone(specs)
-	for i := range out {
-		if out[i].ThinkingControl == "" {
-			if cached, ok := l.thinkingControls[localThinkingControlKey(out[i])]; ok {
-				out[i].ThinkingControl = cached
-			}
-		}
-	}
-	return out
-}
-
-func (l *Library) cachedPolyStrataThinkingControlLocked(baseURL string) string {
-	for _, result := range l.polySlots {
-		if result.status.hasStatus && sameEndpointRoot(result.target.baseURL, baseURL) {
-			return result.status.thinkingControl
-		}
-	}
-	return ""
-}
-
-func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []DirectPiModelSpec, expectedStopGen uint64) []DirectPiModelSpec {
-	if l == nil || len(specs) == 0 {
-		return specs
-	}
-	out := l.applyCachedThinkingControls(specs)
-	for i := range out {
-		spec := out[i]
-		api := strings.TrimSpace(spec.API)
-		if api == "" {
-			api = "openai-completions"
-		}
-		if api != "openai-completions" || len(spec.Efforts) == 0 {
-			continue
-		}
-		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
-			continue
-		}
-		engine := strings.TrimSpace(spec.Engine)
-		if engine == "" {
-			engine = l.EngineForModel(canonicalSpecPiModel(spec))
-		}
-		key := localThinkingControlKey(spec)
-		l.mu.Lock()
-		if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
-			l.mu.Unlock()
-			return out
-		}
-		if isPolyStrataEngine(normalizeEngineName(engine)) {
-			// Only cache authoritative status. Disk bootstrap can precede the probe.
-			if probed := l.cachedPolyStrataThinkingControlLocked(spec.BaseURL); probed != "" {
-				if l.thinkingControls == nil {
-					l.thinkingControls = make(map[string]string)
-				}
-				l.thinkingControls[key] = probed
-				out[i].ThinkingControl = probed
-			} else if spec.ThinkingControl == "" {
-				out[i].ThinkingControl = piThinkingControlReasoningEffortNone
-			}
-			l.mu.Unlock()
-			continue
-		}
-		l.mu.Unlock()
-		if spec.ThinkingControl != "" {
-			continue
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, localLlamaPropsTimeout)
-		detected := probeLlamaThinkingControl(probeCtx, nil, spec.BaseURL, readLocalAPIKey(spec.APIKeyFile), true)
-		cancel()
-		if detected != "" {
-			l.mu.Lock()
-			if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
-				l.mu.Unlock()
-				return out
-			}
-			if l.thinkingControls == nil {
-				l.thinkingControls = make(map[string]string)
-			}
-			l.thinkingControls[key] = detected
-			l.mu.Unlock()
-			out[i].ThinkingControl = detected
-		}
-	}
-	return out
 }
 
 func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpec DirectPiModelSpec, expectedStopGen uint64) {
@@ -1233,9 +1025,6 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 	stateDir := tool.StateDirectory
 	if targetSpec.PiModel == "" && targetSpec.Provider != "" && targetSpec.Model != "" {
 		targetSpec.PiModel = targetSpec.Provider + "/" + targetSpec.Model
-	}
-	if enriched := l.applyCachedThinkingControls([]DirectPiModelSpec{targetSpec}); len(enriched) == 1 {
-		targetSpec = enriched[0]
 	}
 	l.mu.Lock()
 	if l.closed || l.stoppingCount > 0 || l.stopGen != expectedStopGen {
@@ -1357,7 +1146,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 				}
 			}
 		}
-		loadedSpecs := l.applyCachedThinkingControls(collectLoadedDiskSpecs(scan.records, targetSpec))
+		loadedSpecs := collectLoadedDiskSpecs(scan.records, targetSpec)
 		l.mu.Lock()
 		l.recordDiskEnginesLocked(scan.records)
 		l.specs = loadedSpecs
@@ -1394,7 +1183,6 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 	if len(loadedSpecs) == 0 {
 		return nil, "", false
 	}
-	loadedSpecs = l.applyCachedThinkingControls(loadedSpecs)
 	l.mu.Lock()
 	l.recordDiskEnginesLocked(scan.records)
 	l.specs = loadedSpecs
@@ -1513,7 +1301,7 @@ func (l *Library) finishRefreshLocked(
 	var effectiveSpecs []DirectPiModelSpec
 	var refreshGen uint64
 	if snapshot.Available {
-		l.reconcileProbes(ctx, &snapshot)
+		l.reconcileProbes(ctx, &snapshot, parsedSpecs)
 		if ctx.Err() != nil {
 			return snapshot
 		}
@@ -1528,15 +1316,7 @@ func (l *Library) finishRefreshLocked(
 			l.mu.Unlock()
 			return current
 		}
-		l.pruneThinkingControlsLocked(rawSpecs)
-		l.mu.Unlock()
-		effectiveSpecs = l.enrichLocalSpecsThinkingControl(ctx, rawSpecs, startStopGen)
-		l.mu.Lock()
-		if l.stoppingCount > 0 || l.stopGen != startStopGen {
-			current := l.currentSnapshotLocked()
-			l.mu.Unlock()
-			return current
-		}
+		effectiveSpecs = rawSpecs
 		l.specs = effectiveSpecs
 		l.specGen++
 		refreshGen = l.specGen
@@ -1563,9 +1343,6 @@ func (l *Library) finishRefreshLocked(
 	} else {
 		l.cancelAllProbes()
 		l.cancelAllPrefixWarmups()
-		l.mu.Lock()
-		clear(l.thinkingControls)
-		l.mu.Unlock()
 	}
 	var runtimeIndexHealth map[string]cachedHealthEndpoint
 	if snapshot.Available && tool != nil && tool.StateDirectory != "" {
@@ -1639,45 +1416,6 @@ func (l *Library) finishRefreshLocked(
 	}
 	l.reconcile(committed)
 	return committed
-}
-
-// PiModelContextWindow returns the current effective context window in tokens
-// for piModel from the latest local model library snapshot, or 0 if unknown.
-func (l *Library) PiModelContextWindow(piModel string) int {
-	if l == nil || piModel == "" {
-		return 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.current == nil || !l.current.Available {
-		return 0
-	}
-	for _, row := range l.current.Models {
-		if sameLocalPiModel(row.PiModel, piModel) {
-			return effectiveContextWindow(row)
-		}
-	}
-	return 0
-}
-
-// PiModelEffectiveContextWindow returns the clamped loaded effective posture
-// context window in tokens for piModel, or 0 when piModel is not loaded with
-// an effective posture context window.
-func (l *Library) PiModelEffectiveContextWindow(piModel string) int {
-	if l == nil || piModel == "" {
-		return 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.current == nil || !l.current.Available {
-		return 0
-	}
-	for _, row := range l.current.Models {
-		if sameLocalPiModel(row.PiModel, piModel) {
-			return loadedEffectiveContextWindow(row)
-		}
-	}
-	return 0
 }
 
 func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
@@ -1776,11 +1514,10 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		}
 		l.cancelProbe(modelID)
 		l.mu.Lock()
-		invalidated := l.cancelPrefixWarmupLocked(modelID)
+		l.cancelPrefixWarmupLocked(modelID)
 		l.unloading[modelID] = struct{}{}
 		l.mu.Unlock()
 		l.notifyBeforeModelTeardown()
-		l.notifyPrefixWarmupInvalidatedModels(invalidated)
 
 		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
 		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: modelID})
@@ -1853,7 +1590,6 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 	unloadedPiModels := make(map[string]struct{}, len(unloadedIDs))
 	for id := range unloadedIDs {
 		delete(l.piInstances, id)
-		l.evictThinkingControlsForModelLocked(id)
 		if pid := localPiProviderID(id); pid != "" {
 			unloadedProviders[pid] = struct{}{}
 		}
@@ -2124,20 +1860,20 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 		if postSettle {
 			l.postSettleSnapshot = true
 		}
-		nextEngines := make(map[string]string, len(snapshot.Models))
+		nextEngines := make(map[string]piServingHints, len(snapshot.Models))
 		for _, row := range snapshot.Models {
 			if row.State != "loaded" {
 				continue
 			}
-			if engine := normalizeModelTelemetryEngine(row.Engine); engine != "" {
+			if observed := l.runtimeByModel[row.ID]; observed.matches(row) {
 				if norm := NormalizeLocalPiModel(row.PiModel); norm != "" {
-					nextEngines[norm] = engine
+					nextEngines[norm] = piServingHints{observed.engineFamily, observed.progress}
 				}
 			}
 		}
 		l.diskEngines = nextEngines
 	} else {
-		l.diskEngines = make(map[string]string)
+		l.diskEngines = make(map[string]piServingHints)
 	}
 	l.signalLocked()
 	// Progress lines edit current in place; receivers get their own copy
@@ -2251,11 +1987,8 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		defer l.wg.Done()
 		cancelledProbe := false
 		if action.Name == ActionUnload || action.Name == ActionRemove {
-			cancelledProbe = l.cancelProbe(action.Model)
 			l.cancelPrefixWarmup(action.Model)
-			l.mu.Lock()
-			l.evictThinkingControlsForModelLocked(action.Model)
-			l.mu.Unlock()
+			cancelledProbe = l.cancelProbe(action.Model)
 		}
 		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 		defer cancel()
@@ -2689,14 +2422,13 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			// Registered before the answer: a caller that waits for the
 			// accepted job must find it running.
 			if accepted {
-				var invalidated []string
 				l.mu.Lock()
 				if action.Name == ActionLoad {
 					l.cancelProbeLocked(action.Model)
-					invalidated = append(invalidated, l.cancelPrefixWarmupLocked(action.Model)...)
+					l.cancelPrefixWarmupLocked(action.Model)
 					for _, unloadModel := range action.UnloadFirst {
 						l.cancelProbeLocked(unloadModel)
-						invalidated = append(invalidated, l.cancelPrefixWarmupLocked(unloadModel)...)
+						l.cancelPrefixWarmupLocked(unloadModel)
 					}
 				}
 				l.jobs[action.Model] = &job{action: action}
@@ -2705,7 +2437,6 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				if action.Name == ActionLoad {
 					l.notifyBeforeModelTeardown()
 				}
-				l.notifyPrefixWarmupInvalidatedModels(invalidated)
 			}
 			answer.give(refusal)
 		}
@@ -2787,12 +2518,9 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	delete(l.jobs, action.Model)
 	l.downloadTracker.clear(action.Model)
 	l.jobEnded[action.Model] = l.commits
-	if action.Name == ActionLoad {
-		l.evictThinkingControlsForModelLocked(action.Model)
-		if final != nil && final.Event == "result" {
-			delete(l.piInstances, action.Model)
-			l.touchActivityLocked(action.Model)
-		}
+	if action.Name == ActionLoad && final != nil && final.Event == "result" {
+		delete(l.piInstances, action.Model)
+		l.touchActivityLocked(action.Model)
 	}
 	if final != nil && final.Event == "error" {
 		if cause := final.cause(); cause != nil {
@@ -2826,7 +2554,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot, _ := l.read(l.ctx)
+	snapshot, parsedSpecs := l.read(l.ctx)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -2840,7 +2568,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	if event.Phase == "load" || event.Phase == "warm" {
 		applyProgress(&snapshot, event)
 	}
-	l.reconcileProbes(l.ctx, &snapshot)
+	l.reconcileProbes(l.ctx, &snapshot, parsedSpecs)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -3832,7 +3560,6 @@ func (l *Library) AcquireUse(piModel string) func() {
 			}
 			l.mu.Unlock()
 			for _, item := range deferred {
-				l.notifyPrefixWarmupInvalidatedModels(item.invalidated)
 				if item.overlayID != 0 {
 					l.notifyBeforeModelTeardown()
 					l.publishEngineUpgradeSnapshot(true)
@@ -3955,128 +3682,30 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	return l.cachedLoadedHealthy(ctx, *row)
 }
 
-// ManagedPiDirFor returns this Library's managed Pi profile directory when
-// piModel names a known local library model on this Computer, or "" otherwise.
-// Used after EnsureLoaded wakes a standby model so a Pi Run whose admission
-// predated the managed profile write still receives PI_CODING_AGENT_DIR.
-func (l *Library) ManagedPiDirFor(piModel string) string {
-	tool := l.currentTool()
-	if piModel == "" || tool == nil || tool.StateDirectory == "" {
-		return ""
-	}
-	l.mu.Lock()
-	if l.current != nil {
-		if !l.current.Available {
-			l.mu.Unlock()
-			return ""
-		}
-		matched := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }) != nil
-		l.mu.Unlock()
-		if matched {
-			return ManagedPiDir(tool.StateDirectory)
-		}
-		return ""
-	}
-	l.mu.Unlock()
-	if _, _, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
-		return ManagedPiDir(tool.StateDirectory)
-	}
-	return ""
-}
-
-// SupportsNativeJSONSchema reports whether llama.cpp or the loaded PolyStrata
-// deployment enforces JSON Schema and, when requested, streams unbuffered output.
-func (l *Library) SupportsNativeJSONSchema(piModel string, streaming bool) bool {
-	if l == nil || piModel == "" {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.current == nil || !l.current.Available {
-		return false
-	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	if row == nil {
-		return false
-	}
-	if row.Engine == "llama.cpp" {
-		return true
-	}
-	if !isPolyStrataEngine(normalizeEngineName(row.Engine)) || row.State != "loaded" || row.Endpoint == nil {
-		return false
-	}
-	baseURL, ok := parseLoopbackBaseURL(row.Endpoint.BaseURL)
-	if !ok {
-		return false
-	}
-	result, cached := l.polySlots[row.ID]
-	if !cached || !polySlotMatchesRow(result, l.current.ToolVersion, *row, baseURL) {
-		return false
-	}
-	st := result.status
-	return st.hasStructuredOutput && st.constrainedDecoding &&
-		(!streaming || (st.streamBuffered != nil && !*st.streamBuffered))
-}
-
-func normalizeModelTelemetryEngine(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	switch normalizeEngineName(raw) {
-	case "polystrata", "strata":
-		return "polystrata"
-	case "mlx":
-		return "mlx"
-	case "llama.cpp":
-		return "llama.cpp"
-	default:
-		return ""
-	}
-}
-
 func (l *Library) recordDiskEnginesLocked(records []diskModelRecord) {
 	if l.diskEngines == nil {
-		l.diskEngines = make(map[string]string, len(records))
+		l.diskEngines = make(map[string]piServingHints, len(records))
 	}
 	for _, rec := range records {
 		if rec.State != "loaded" {
 			continue
 		}
-		engine := normalizeModelTelemetryEngine(rec.Engine)
+		engine := kitFamily(rec.Engine)
 		if engine == "" {
 			continue
 		}
 		if norm := NormalizeLocalPiModel(rec.PiModel); norm != "" {
-			l.diskEngines[norm] = engine
+			l.diskEngines[norm] = piServingHints{engine, rec.Progress}
 		}
 		if spec, ok := rec.toDirectPiSpec(); ok {
 			if norm := NormalizeLocalPiModel(spec.PiModel); norm != "" {
-				l.diskEngines[norm] = engine
+				l.diskEngines[norm] = piServingHints{engine, rec.Progress}
 			}
 		}
 	}
 }
 
-// EngineForModel returns the normalized serving engine ("polystrata", "mlx",
-// or "llama.cpp") for a known local library model selector, or "" when unknown.
-// Both "polystrata" and CUDA-only "strata" rows normalize to "polystrata".
-func (l *Library) EngineForModel(piModel string) string {
-	if l == nil {
-		return ""
-	}
-	norm := NormalizeLocalPiModel(piModel)
-	if norm == "" {
-		return ""
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.current != nil && l.current.Available {
-		if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, norm) }); row != nil {
-			return normalizeModelTelemetryEngine(row.Engine)
-		}
-	}
-	return l.diskEngines[norm]
-}
+type piServingHints struct{ family, progress string }
 
 func (l *Library) touchActivity(id string) {
 	l.mu.Lock()
@@ -4231,11 +3860,10 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 		l.mu.Unlock()
 		return
 	}
-	invalidated := l.cancelPrefixWarmupLocked(id)
+	l.cancelPrefixWarmupLocked(id)
 	l.unloading[id] = struct{}{}
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
-	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 	defer func() {
 		l.mu.Lock()
 		delete(l.unloading, id)

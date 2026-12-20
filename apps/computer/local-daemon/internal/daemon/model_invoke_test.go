@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
@@ -1698,10 +1700,9 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		},
 	} {
 		library.mu.Lock()
+		adapter := kitpolicy.Preset(tc.thinkingControl, tc.efforts, false)
 		library.piSpecs[normalizedLocal] = localmodels.DirectPiModelSpec{
-			PiModel:         normalizedLocal,
-			Efforts:         tc.efforts,
-			ThinkingControl: tc.thinkingControl,
+			PiModel: normalizedLocal, Efforts: tc.efforts, Adapter: &adapter,
 		}
 		library.mu.Unlock()
 		cmd := modelInvokeCommand(tc.id, map[string]any{
@@ -2168,8 +2169,9 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 			defer source.Close()
 			d := &Daemon{modelSource: source}
 			const model = "localmodels-byok/demo"
-			schema := d.piSupportsNativeJSONSchema("pi", model, true)
-			got, budget := d.resolveModelInvokeThinkingLevel("pi", model, provider.ModelInvokeStructured, "none", true, schema)
+			caps := d.resolvePiModel("pi", model).PiCapabilities
+			schema := caps.SupportsNativeJSONSchema(true)
+			got, budget := caps.InvokeThinking("none", true, schema)
 			wantAttempts := []string{"low+budget", "low"}
 			if !tc.lowOK {
 				wantAttempts = append(wantAttempts, "none")
@@ -2179,97 +2181,52 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 			if !schema || got != tc.want || budget != 0 || !slices.Equal(attempts, wantAttempts) {
 				t.Fatalf("attempts %v, Live schema=%v effort=%q budget=%d, want %v then %q without budget", attempts, schema, got, budget, wantAttempts, tc.want)
 			}
-			if text, _ := d.byokStreamingEffort(model, false); text != "low" {
+			if text, _ := caps.InvokeThinking("none", true, false); text != "low" {
 				t.Fatalf("schema restriction leaked into plain text: %q", text)
 			}
 		})
 	}
 }
 
-func TestModelInvokeWarmupForwardingAndRetainedFailureReceipt(t *testing.T) {
-	stream := &fakeStream{}
+type countingByokSource struct {
+	fakeModelSourceManager
+	calls int
+}
+
+func (s *countingByokSource) ResolvePiModel(model string) localmodels.PiModelBinding {
+	s.calls++
+	if s.calls > 1 || model != "localmodels-byok/demo" {
+		return localmodels.PiModelBinding{}
+	}
+	return localmodels.PiModelBinding{Directory: "fixture-pi-home", PiCapabilities: localmodels.PiCapabilities{Engine: "polystrata", NativeSchema: true, StreamingSchema: true}}
+}
+
+func TestModelInvokeUsesOnePiCapabilitySnapshot(t *testing.T) {
 	invoker := newFakeModelInvoker()
 	close(invoker.release)
-	d, err := newTestDaemon(t, Options{
-		ComputerID:        "computer-1",
-		ControlPlane:      fakeControlPlane{stream: stream},
-		IdentityStore:     fakeStore{},
-		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
-		ModelInvoker:      invoker,
-	})
+	source := &countingByokSource{}
+	d := &Daemon{modelSource: source, modelInvoker: invoker}
+	d.invokeModelWithLease(t.Context(), nil, protocol.Command{RuntimeType: "pi"},
+		modelInvokeRequest{Model: "localmodels-byok/demo", Mode: provider.ModelInvokeStructured, StreamDeltas: true, TimeoutMS: 5000},
+		&modelInvoke{}, func() {})
+	if got := invoker.calls(); got != 1 {
+		t.Fatalf("invocations = %d, want 1", got)
+	}
+	request := invoker.lastRequest()
+	if request.Environment["PI_CODING_AGENT_DIR"] != "fixture-pi-home" {
+		t.Fatal("missing profile directory from selected model")
+	}
+	if source.calls != 1 || request.LocalEngine != "polystrata" || !request.PiNativeJSONSchema {
+		t.Fatalf("reads %d, engine %q, schema %v", source.calls, request.LocalEngine, request.PiNativeJSONSchema)
+	}
+}
+
+func TestMain(m *testing.M) {
+	python, module := kitfixture.Paths()
+	use, err := localmodels.PrepareInferenceKit(context.Background(), python, module)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	d.dialNetwork = func(context.Context, string, string) error { return nil }
-	t.Cleanup(d.WaitForOperations)
-
-	// 1. With model_invoke_delta enabled, warmup: true is forwarded and a failed
-	// retained warmup emits stateful_session + session_instance_id on the receipt.
-	d.modelInvokeDelta.Store(true)
-	invoker.results = []provider.ModelInvokeResult{
-		{
-			Outcome:           provider.ModelInvokeFailed,
-			Reason:            "Pi background response truncated by token limit (stop_reason=length)",
-			StatefulSession:   true,
-			SessionInstanceID: "inst-warm-1",
-		},
-		{
-			Outcome:           provider.ModelInvokeFailed,
-			Reason:            "Resident model session is no longer active",
-			StatefulSession:   true,
-			SessionInstanceID: "inst-should-not-send",
-			SessionMismatch:   true,
-		},
-		{
-			Outcome:           provider.ModelInvokeFailed,
-			Reason:            "Pi background response truncated by token limit (stop_reason=length)",
-			StatefulSession:   true,
-			SessionInstanceID: "inst-no-delta-feature",
-		},
-	}
-
-	cmd1 := modelInvokeCommand("warmup-retained-fail", map[string]any{
-		"warmup":        true,
-		"stream_deltas": true,
-	})
-	if err := d.handleModelInvoke(context.Background(), stream, cmd1); err != nil {
-		t.Fatal(err)
-	}
-	req1 := <-invoker.started
-	if !req1.Warmup {
-		t.Fatal("expected Warmup=true to be forwarded to provider.ModelInvokeRequest")
-	}
-	receipt1 := waitForModelInvoked(t, stream, "warmup-retained-fail")
-	if receipt1["outcome"] != "failed" ||
-		receipt1["stateful_session"] != true ||
-		receipt1["session_instance_id"] != "inst-warm-1" {
-		t.Fatalf("retained warmup failure receipt = %+v, want stateful_session=true session_instance_id=inst-warm-1", receipt1)
-	}
-
-	// 2. SessionMismatch suppresses stateful_session even if set.
-	cmd2 := modelInvokeCommand("warmup-mismatch", map[string]any{
-		"warmup": true,
-	})
-	if err := d.handleModelInvoke(context.Background(), stream, cmd2); err != nil {
-		t.Fatal(err)
-	}
-	<-invoker.started
-	receipt2 := waitForModelInvoked(t, stream, "warmup-mismatch")
-	if receipt2["stateful_session"] != nil || receipt2["session_mismatch"] != true {
-		t.Fatalf("mismatch receipt = %+v, want session_mismatch=true without stateful_session", receipt2)
-	}
-
-	// 3. Without model_invoke_delta advertised, stateful_session is omitted.
-	d.modelInvokeDelta.Store(false)
-	cmd3 := modelInvokeCommand("warmup-no-delta-feature", map[string]any{
-		"warmup": true,
-	})
-	if err := d.handleModelInvoke(context.Background(), stream, cmd3); err != nil {
-		t.Fatal(err)
-	}
-	<-invoker.started
-	receipt3 := waitForModelInvoked(t, stream, "warmup-no-delta-feature")
-	if receipt3["stateful_session"] != nil || receipt3["session_instance_id"] != nil {
-		t.Fatalf("no-delta receipt = %+v, want stateful_session omitted", receipt3)
-	}
+	use()
+	os.Exit(m.Run())
 }

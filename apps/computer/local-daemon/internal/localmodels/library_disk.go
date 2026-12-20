@@ -23,12 +23,19 @@ const (
 	// welcomeSnapshotCacheTTL bounds how long a verified cached snapshot may be
 	// republished on Gateway reconnect without spawning a cold Python refresh.
 	welcomeSnapshotCacheTTL = 30 * time.Second
+	maxDeployRecordBytes    = 1 << 20
 	maxDiskModelFiles       = 256
 	maxSidecarRuntimeBytes  = 64 << 10
 	runtimeIndexFilename    = "runtime-index.json"
 	runtimeIndexSchemaV1    = "localmodels.runtime-index/v1"
 	maxRuntimeIndexBytes    = 1 << 20
 )
+
+var sanitizeModelIDRegexp = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func sanitizeModelFilename(id string) string {
+	return sanitizeModelIDRegexp.ReplaceAllString(id, "_")
+}
 
 var localPiProviderSlugRegexp = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -46,46 +53,26 @@ func localPiProviderID(modelID string) string {
 // $LOCALMODELS_STATE/runtime-index.json (localmodels.runtime-index/v1) or
 // $LOCALMODELS_STATE/library/models/*.json.
 type diskModelRecord struct {
-	ID                    string
-	CatalogID             string
-	State                 string
-	PiModel               string
-	BaseURL               string
-	HealthURL             string
-	ServedModel           string
-	DisplayName           string
-	API                   string
-	DeployDir             string
-	LastDeployDir         string
-	PIDFile               string
-	APIKeyFile            string
-	Engine                string
-	Pool                  string
-	PoolKind              string
-	PoolLimitBytes        uint64
-	FootprintBytes        uint64
-	MemoryBytes           uint64
-	VramBytes             uint64
-	UnifiedBytes          uint64
-	PlacementID           string
-	PlacementPooled       bool
-	PlacementGPUs         []rawPlanPlacementGPU
-	TokensPerSecond       *float64
-	PromptTokensPerSecond *float64
-	UpdatedAt             string
-	SlotsURL              string
-	MetricsURL            string
-	ContextTokens         uint64
-	Vision                bool
-	ReasoningEfforts      []string
-	ErrorCode             string
-	PiSpec                *DirectPiModelSpec
-}
-
-type rawPlanPlacementGPU struct {
-	Index int    `json:"index"`
-	UUID  string `json:"uuid"`
-	Name  string `json:"name"`
+	ID               string
+	State            string
+	PiModel          string
+	BaseURL          string
+	HealthURL        string
+	ServedModel      string
+	DisplayName      string
+	API              string
+	DeployDir        string
+	APIKeyFile       string
+	Engine           string
+	Progress         string
+	Pool             string
+	SlotsURL         string
+	MetricsURL       string
+	ContextTokens    uint64
+	Vision           bool
+	ReasoningEfforts []string
+	ErrorCode        string
+	PiSpec           *DirectPiModelSpec
 }
 
 type diskScanResult struct {
@@ -96,31 +83,29 @@ type diskScanResult struct {
 }
 
 type rawRuntimeIndex struct {
-	Schema   string                 `json:"schema"`
-	Models   []rawRuntimeIndexModel `json:"models"`
-	Sidecars *struct {
+	UpdatedAt   string                 `json:"updated_at"`
+	ToolVersion string                 `json:"tool_version"`
+	Schema      string                 `json:"schema"`
+	Models      []rawRuntimeIndexModel `json:"models"`
+	Sidecars    *struct {
 		Speech *rawRuntimeIndexSidecar `json:"speech"`
 		Tts    *rawRuntimeIndexSidecar `json:"tts"`
 	} `json:"sidecars"`
 }
 
 type rawRuntimeIndexModel struct {
-	ID             string  `json:"id"`
-	State          string  `json:"state"`
-	Pool           string  `json:"pool"`
-	PoolKind       string  `json:"pool_kind"`
-	PoolLimitBytes uint64  `json:"pool_limit_bytes"`
-	FootprintBytes uint64  `json:"footprint_bytes"`
-	Engine         string  `json:"engine"`
-	PiModel        string  `json:"pi_model"`
-	PIDFile        string  `json:"pid_file"`
-	BaseURL        string  `json:"base_url"`
-	HealthURL      string  `json:"health_url"`
-	SlotsURL       *string `json:"slots_url"`
-	MetricsURL     *string `json:"metrics_url"`
-	APIKeyFile     string  `json:"api_key_file"`
-	ErrorCode      string  `json:"error_code"`
-	Error          *struct {
+	ID         string  `json:"id"`
+	State      string  `json:"state"`
+	Pool       string  `json:"pool"`
+	Engine     string  `json:"engine"`
+	PiModel    string  `json:"pi_model"`
+	BaseURL    string  `json:"base_url"`
+	HealthURL  string  `json:"health_url"`
+	SlotsURL   *string `json:"slots_url"`
+	MetricsURL *string `json:"metrics_url"`
+	APIKeyFile string  `json:"api_key_file"`
+	ErrorCode  string  `json:"error_code"`
+	Error      *struct {
 		Code string `json:"code"`
 	} `json:"error"`
 	PiSpec json.RawMessage `json:"pi_spec"`
@@ -148,33 +133,20 @@ type runtimeIndexData struct {
 }
 
 type rawDiskModelRecord struct {
-	Schema                string   `json:"schema"`
-	ID                    string   `json:"id"`
-	CatalogID             string   `json:"catalog_id"`
-	State                 string   `json:"state"`
-	PiModel               string   `json:"pi_model"`
-	Quant                 string   `json:"quant"`
-	Pool                  string   `json:"pool"`
-	Engine                string   `json:"engine"`
-	PIDFile               string   `json:"pid_file"`
-	LastDeployDir         string   `json:"last_deploy_dir"`
-	MemoryBytes           uint64   `json:"memory_bytes"`
-	TokensPerSecond       *float64 `json:"tokens_per_second"`
-	PromptTokensPerSecond *float64 `json:"prompt_tokens_per_second"`
-	UpdatedAt             string   `json:"updated_at"`
-	Plan                  *struct {
+	Schema  string `json:"schema"`
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	PiModel string `json:"pi_model"`
+	Quant   string `json:"quant"`
+	Plan    *struct {
 		Model *struct {
-			ID          string `json:"id"`
 			DisplayName string `json:"display_name"`
 			Quant       string `json:"quant"`
 			ModelID     string `json:"model_id"`
 		} `json:"model"`
 		Launch *struct {
-			Window       any    `json:"window"`
-			Vision       any    `json:"vision"`
-			Runtime      string `json:"runtime"`
-			VramBytes    uint64 `json:"vram_bytes"`
-			UnifiedBytes uint64 `json:"unified_bytes"`
+			Window any `json:"window"`
+			Vision any `json:"vision"`
 		} `json:"launch"`
 		Endpoint *struct {
 			BaseURL     string  `json:"base_url"`
@@ -186,12 +158,8 @@ type rawDiskModelRecord struct {
 			DeployDir string `json:"deploy_dir"`
 		} `json:"service"`
 		Placement *struct {
-			ID     string                `json:"id"`
-			Pool   string                `json:"pool"`
-			Pooled bool                  `json:"pooled"`
-			GPUs   []rawPlanPlacementGPU `json:"gpus"`
+			Pool string `json:"pool"`
 		} `json:"placement"`
-		Engine json.RawMessage `json:"engine"`
 	} `json:"plan"`
 	Registration *struct {
 		Kind       string `json:"kind"`
@@ -349,6 +317,7 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 		}
 		models = append(models, rec)
 	}
+	applyDiskCapabilities(stateDir, doc, models)
 	data := runtimeIndexData{
 		models:         models,
 		hadParseErrors: hadParseErrors,
@@ -384,22 +353,15 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 		return diskModelRecord{}, false
 	}
 	rec := diskModelRecord{
-		ID:             id,
-		State:          strings.TrimSpace(doc.State),
-		Pool:           strings.TrimSpace(doc.Pool),
-		PoolKind:       strings.TrimSpace(doc.PoolKind),
-		PoolLimitBytes: doc.PoolLimitBytes,
-		FootprintBytes: doc.FootprintBytes,
-		PIDFile:        strings.TrimSpace(doc.PIDFile),
-		Engine:         normalizeEngineName(doc.Engine),
-		BaseURL:        strings.TrimSpace(doc.BaseURL),
-		HealthURL:      strings.TrimSpace(doc.HealthURL),
-		SlotsURL:       derefString(doc.SlotsURL),
-		MetricsURL:     derefString(doc.MetricsURL),
-		PiSpec:         piSpec,
-	}
-	if piSpec != nil && piSpec.ContextTokens > 0 {
-		rec.ContextTokens = piSpec.ContextTokens
+		ID:         id,
+		State:      strings.TrimSpace(doc.State),
+		Pool:       strings.TrimSpace(doc.Pool),
+		Engine:     kitFamily(doc.Engine),
+		BaseURL:    strings.TrimSpace(doc.BaseURL),
+		HealthURL:  strings.TrimSpace(doc.HealthURL),
+		SlotsURL:   derefString(doc.SlotsURL),
+		MetricsURL: derefString(doc.MetricsURL),
+		PiSpec:     piSpec,
 	}
 	if apiKeyFile := strings.TrimSpace(doc.APIKeyFile); isSafeAbsolutePath(apiKeyFile) {
 		rec.APIKeyFile = filepath.Clean(apiKeyFile)
@@ -572,19 +534,8 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 		return diskModelRecord{}, false
 	}
 	rec := diskModelRecord{
-		ID:                    id,
-		CatalogID:             strings.TrimSpace(doc.CatalogID),
-		State:                 strings.TrimSpace(doc.State),
-		Pool:                  strings.TrimSpace(doc.Pool),
-		PIDFile:               strings.TrimSpace(doc.PIDFile),
-		LastDeployDir:         strings.TrimSpace(doc.LastDeployDir),
-		MemoryBytes:           doc.MemoryBytes,
-		TokensPerSecond:       doc.TokensPerSecond,
-		PromptTokensPerSecond: doc.PromptTokensPerSecond,
-		UpdatedAt:             strings.TrimSpace(doc.UpdatedAt),
-	}
-	if strings.TrimSpace(doc.Engine) != "" {
-		rec.Engine = normalizeEngineName(doc.Engine)
+		ID:    id,
+		State: strings.TrimSpace(doc.State),
 	}
 	if doc.Plan != nil {
 		if doc.Plan.Endpoint != nil {
@@ -593,31 +544,10 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			rec.SlotsURL = derefString(doc.Plan.Endpoint.SlotsPath)
 			rec.MetricsURL = derefString(doc.Plan.Endpoint.MetricsPath)
 		}
-		launchRuntime := ""
-		if doc.Plan.Launch != nil {
-			launchRuntime = doc.Plan.Launch.Runtime
-		}
-		if launchRuntime == "" && strings.TrimSpace(doc.Engine) != "" {
-			launchRuntime = doc.Engine
-		}
-		if len(bytes.TrimSpace(doc.Plan.Engine)) > 0 || launchRuntime != "" {
-			rec.Engine = engineFromPlan(doc.Plan.Engine, launchRuntime)
-		}
 		if doc.Plan.Placement != nil {
-			if pool := strings.TrimSpace(doc.Plan.Placement.Pool); pool != "" {
-				rec.Pool = pool
-			}
-			rec.PlacementID = strings.TrimSpace(doc.Plan.Placement.ID)
-			rec.PlacementPooled = doc.Plan.Placement.Pooled
-			rec.PlacementGPUs = doc.Plan.Placement.GPUs
+			rec.Pool = strings.TrimSpace(doc.Plan.Placement.Pool)
 		}
 		if doc.Plan.Model != nil {
-			if rec.CatalogID == "" {
-				rec.CatalogID = strings.TrimSpace(doc.Plan.Model.ID)
-			}
-			if rec.CatalogID == "" {
-				rec.CatalogID = strings.TrimSpace(doc.Plan.Model.ModelID)
-			}
 			rec.DisplayName = strings.TrimSpace(doc.Plan.Model.DisplayName)
 			if rec.ServedModel == "" {
 				rec.ServedModel = strings.TrimSpace(doc.Plan.Model.ModelID)
@@ -633,11 +563,9 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 		if doc.Plan.Launch != nil {
 			rec.ContextTokens = parseFlexibleUint64(doc.Plan.Launch.Window)
 			rec.Vision = parseVisionEnabled(doc.Plan.Launch.Vision)
-			rec.VramBytes = doc.Plan.Launch.VramBytes
-			rec.UnifiedBytes = doc.Plan.Launch.UnifiedBytes
 		}
 		if doc.Plan.Service != nil {
-			deployDir := expandHomePath(doc.Plan.Service.DeployDir)
+			deployDir := strings.TrimSpace(doc.Plan.Service.DeployDir)
 			if isSafeAbsolutePath(deployDir) {
 				rec.DeployDir = filepath.Clean(deployDir)
 				rec.APIKeyFile = filepath.Join(rec.DeployDir, "api-key")
@@ -757,9 +685,6 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 	}
 	if rec.PiSpec != nil {
 		spec := *rec.PiSpec
-		if rec.Engine != "" {
-			spec.Engine = rec.Engine
-		}
 		spec.BaseURL = strings.TrimSpace(spec.BaseURL)
 		if spec.BaseURL == "" {
 			spec.BaseURL = strings.TrimSpace(rec.BaseURL)
@@ -848,7 +773,6 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		Efforts:       efforts,
 		DefaultEffort: ResolveLocalDefaultEffort(efforts, ""),
 		APIKeyFile:    rec.APIKeyFile,
-		Engine:        rec.Engine,
 	}, true
 }
 
@@ -899,27 +823,14 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 	if entry.BaseURL != expectedBaseURL || entry.API != expectedAPI || entry.APIKey != expectedKey {
 		return false
 	}
-	thinkingControl := ""
-	if expectedAPI == "openai-completions" && len(spec.Efforts) > 0 {
-		thinkingControl = normalizePiThinkingControl(spec.ThinkingControl)
-		if thinkingControl == "" {
-			thinkingControl = inferExistingPiThinkingControl(entry, expectedBaseURL, expectedAPI, spec.Model)
-		}
-	}
-	expectedCompat := piModelCompatForEndpointWithThinking(expectedAPI, expectedBaseURL, thinkingControl)
-	expectedReasoning := len(normalizedLocalEfforts(spec.Efforts)) > 0
-	expectedMap := piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false)
-	expectedContextWindow := spec.ContextTokens
-	if expectedContextWindow == 0 {
-		expectedContextWindow = defaultLocalContext
-	}
+	caps := spec.PiCapabilities()
 	matchedModel := slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
 		return model.ID == spec.Model &&
-			model.ContextWindow == expectedContextWindow &&
-			model.MaxTokens == resolveManagedPiMaxTokens(expectedContextWindow, &model) &&
-			samePiModelCompat(model.Compat, expectedCompat) &&
-			model.Reasoning == expectedReasoning &&
-			thinkingLevelMapsEqual(model.ThinkingLevelMap, expectedMap)
+			model.ContextWindow == caps.ContextWindow &&
+			model.MaxTokens == caps.tokens.resolve(caps.ContextWindow, &model) &&
+			samePiModelCompat(model.Compat, caps.Adapter.Compat) &&
+			model.Reasoning == caps.Reasoning &&
+			thinkingLevelMapsEqual(model.ThinkingLevelMap, caps.Adapter.Levels)
 	})
 	if !matchedModel {
 		return false
