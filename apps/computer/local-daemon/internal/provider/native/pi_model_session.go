@@ -341,8 +341,6 @@ func startPiModelSession(
 	proc.sessionDir = opTemp.Path
 	proc.cancel = procCancel
 	proc.releaseTemp = releaseResources
-	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
-	proc.strataPinActive = strings.TrimSpace(env[piStrataPinEnvKey]) != ""
 	proc.res.bind(opTemp.Path, profile)
 	proc.run()
 
@@ -537,7 +535,6 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 	}()
 
 	turn := newPiTurn(runCtx, cancel, s.proc, s.turns > 0, releaseFence{}, s.logger)
-	turn.strataPinActive = s.proc.strataPinActive
 	turn.localEngine = s.localEngine
 	turn.oneShot = true
 	turn.contextWindow = s.contextWindow
