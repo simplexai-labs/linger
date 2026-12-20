@@ -377,6 +377,39 @@ describe("Room navigation", () => {
     }
   });
 
+  it("opens the About card from the rail without claiming a build version", async () => {
+    const fixture = await navigationFixture();
+
+    renderNavigation(fixture, new QueryClient());
+
+    const about = within(
+      screen.getByRole("navigation", { name: "Primary navigation" }),
+    ).getByRole("button", { name: "About" });
+    expect(about.querySelector("svg.room-rail-glyph")).not.toBeNull();
+    fireEvent.click(about);
+    const dialog = await screen.findByRole("dialog", { name: "Linger" });
+    expect(within(dialog).queryByText("Version")).toBeNull();
+  });
+
+  it("reports the desktop build version on the About card", async () => {
+    const desktop = window as { lingerDesktop?: unknown };
+    desktop.lingerDesktop = { version: "0.2.7" };
+    try {
+      const fixture = await navigationFixture();
+      renderNavigation(fixture, new QueryClient());
+      fireEvent.click(
+        within(
+          screen.getByRole("navigation", { name: "Primary navigation" }),
+        ).getByRole("button", { name: "About" }),
+      );
+      const dialog = await screen.findByRole("dialog", { name: "Linger" });
+      expect(within(dialog).getByText("Version")).toBeVisible();
+      expect(within(dialog).getByText("0.2.7")).toBeVisible();
+    } finally {
+      delete desktop.lingerDesktop;
+    }
+  });
+
   it("keeps Members inside the shared primary navigation", async () => {
     const fixture = await navigationFixture();
 

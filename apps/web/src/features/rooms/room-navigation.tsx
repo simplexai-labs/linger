@@ -4,6 +4,7 @@ import { Link, useLocation, useParams } from "react-router";
 
 import {
   BookOpen01Icon,
+  InformationCircleIcon,
   LibrariesIcon,
   Message01Icon,
   Plug01Icon,
@@ -28,6 +29,10 @@ import { useRoomActivity } from "./use-room-activity";
 const RoomSecondaryNavigation = lazy(async () => ({
   default: (await import("./room-secondary-navigation"))
     .RoomSecondaryNavigation,
+}));
+
+const AboutDialog = lazy(async () => ({
+  default: (await import("./about-dialog")).AboutDialog,
 }));
 
 /** Matches --app-emphasized-duration in globals.css. */
@@ -62,6 +67,7 @@ export function RoomNavigation({
   const t = useT();
   const spaceName = t(navigationMessages.space, { name: username });
   const [expanded, setExpanded] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   // Width also changes when the Room list is dragged wider; animating only while
   // the rail is toggling keeps the drag following the pointer with no lag.
   const [railToggling, setRailToggling] = useState(false);
@@ -226,6 +232,20 @@ export function RoomNavigation({
               onNavigate={onCloseMobile}
               to={`/t/${tenant.id}/apps`}
             />
+            <button
+              aria-label={t(navigationMessages.about)}
+              className="room-rail-link flex select-none items-center text-app-muted"
+              onClick={() => {
+                setAboutOpen(true);
+                onCloseMobile();
+              }}
+              type="button"
+            >
+              <RoomRailGlyph icon={InformationCircleIcon} />
+              <span className="primary-navigation-label truncate">
+                {t(navigationMessages.about)}
+              </span>
+            </button>
           </div>
           <div className="primary-navigation-footer flex shrink-0 flex-col gap-2.5">
             {accountMenu}
@@ -258,6 +278,11 @@ export function RoomNavigation({
           />
         ) : null}
       </aside>
+      {aboutOpen ? (
+        <Suspense fallback={null}>
+          <AboutDialog onClose={() => setAboutOpen(false)} />
+        </Suspense>
+      ) : null}
     </>
   );
 }

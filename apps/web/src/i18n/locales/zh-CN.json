@@ -84,6 +84,8 @@
     "library": "资料库",
     "wiki": "Wiki",
     "connectors": "连接器",
+    "about": "关于",
+    "aboutVersion": "版本",
     "openNavigation": "打开 Room 导航",
     "closeNavigation": "关闭 Room 导航",
     "resizeChatList": "调整对话列表宽度",
