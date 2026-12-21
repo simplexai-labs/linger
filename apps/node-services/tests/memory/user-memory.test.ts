@@ -5,6 +5,7 @@ import {
   initialUserMemory,
   maintainUserMemory,
   quotedIn,
+  readUserMemorySections,
   renderUserMemory,
   updateUserMemory,
   USER_MEMORY_CAPACITY,
@@ -142,12 +143,48 @@ describe("applyUserMemoryEdits", () => {
       "already exists",
     ],
     [edit({ text: "x".repeat(201) }), "one line"],
-    [edit({ text: "かんけつなレポートとソースリンクをこのむ" }), "in English"],
   ])("rejects %j", (bad, message) => {
     expect(() =>
       applyUserMemoryEdits(memory(), [bad], "2026-11-03", [session, daily]),
     ).toThrow(message);
   });
+
+  it.each([
+    ["\u559c\u6b22\u7ed8\u753b", "\u559c\u6b22\u6c34\u5f69\u753b"],
+    ["\u7d75\u3092\u63cf\u304f", "\u6c34\u5f69\u753b\u3092\u63cf\u304f"],
+    [
+      "\uadf8\ub9bc\uc744 \uadf8\ub9b0\ub2e4",
+      "\uc218\ucc44\ud654\ub97c \uadf8\ub9b0\ub2e4",
+    ],
+  ])(
+    "accepts and updates an entry without restricting its script: %s",
+    (text, updated) => {
+      const added = applyUserMemoryEdits(
+        memory(),
+        [edit({ section: "interests", text })],
+        "2026-11-03",
+        [daily],
+      );
+      const replaced = applyUserMemoryEdits(
+        added.sections,
+        [
+          edit({
+            op: "replace",
+            section: "interests",
+            old: text,
+            text: updated,
+          }),
+        ],
+        "2026-11-04",
+        [daily],
+      );
+      expect(replaced.sections.interests).toEqual([
+        { text: updated, date: "2026-11-04" },
+      ]);
+      expect(replaced.sections.profile).toEqual(memory().profile);
+      expect(replaced.sections.career).toEqual(memory().career);
+    },
+  );
 
   it("seeds only a meaningful display name, independently of the model", () => {
     expect(
@@ -529,6 +566,97 @@ describe("maintainUserMemory", () => {
     };
     return { store, saves, latest: () => latest };
   };
+
+  it("saves non-English edits with an explicit language preference and preserves untouched entries", async () => {
+    const current = memory();
+    current.communication_and_working_style = [
+      { text: "Keep memory entries in Chinese", date: "2026-10-01" },
+    ];
+    const old = "\u559c\u6b22\u7ed8\u753b";
+    const updated = "\u559c\u6b22\u6c34\u5f69\u753b";
+    const career = "\u8d1f\u8d23\u6d77\u6d0b\u7814\u7a76";
+    current.interests = [{ text: old, date: "2026-10-01" }];
+    const { store, saves, latest } = memoryStore({
+      version: 3,
+      sections: current,
+      baseProfileRevisionId: "p1",
+    });
+    const evidence: UserMemoryEvidence = {
+      ref: "S1",
+      kind: "session",
+      content:
+        "Keep my memory in Chinese. I now lead marine research and paint watercolors.",
+    };
+    const proposal = {
+      edits: [
+        edit({
+          op: "replace",
+          section: "interests",
+          old,
+          text: updated,
+          source_ref: "S1",
+          quote: "paint watercolors",
+        }),
+        edit({
+          section: "career",
+          text: career,
+          source_ref: "S1",
+          quote: "I now lead marine research",
+        }),
+      ],
+      change_note: "Updated research and painting interests.",
+    };
+    const request = vi.fn<typeof requestMemoryStructuredOutput>(
+      async (call) => {
+        expect(await call.validate?.(proposal)).toBeUndefined();
+        return proposal;
+      },
+    );
+    const input = {
+      owner,
+      human: "Alice",
+      date: "2026-11-03",
+      cadence: "daily" as const,
+      parts: [[evidence]],
+    };
+
+    expect(await maintainUserMemory(input, store, request)).toEqual({
+      changed: true,
+      version: 4,
+      edits: 2,
+      dropped: 0,
+    });
+    expect(saves).toHaveLength(1);
+    const stored = readUserMemorySections(
+      JSON.parse(JSON.stringify(latest()!.sections)),
+    );
+    expect(stored.interests).toEqual([{ text: updated, date: input.date }]);
+    expect(stored.career).toEqual([
+      ...current.career,
+      { text: career, date: input.date },
+    ]);
+    expect(stored.profile).toEqual(current.profile);
+    expect(stored.communication_and_working_style).toEqual(
+      current.communication_and_working_style,
+    );
+    expect(renderUserMemory(stored)).toContain(`- ${updated} [${input.date}]`);
+    expect(renderUserMemory(stored)).toContain(`- ${career} [${input.date}]`);
+
+    const sent = JSON.parse(request.mock.calls[0]![0].user);
+    expect(sent.memory.communication_and_working_style).toEqual(
+      current.communication_and_working_style,
+    );
+    expect(sent.evidence).toEqual([
+      { ref: evidence.ref, kind: evidence.kind, content: evidence.content },
+    ]);
+    const noChanges = vi.fn().mockResolvedValue({ edits: [], change_note: "" });
+    expect(await maintainUserMemory(input, store, noChanges)).toEqual({
+      changed: false,
+      edits: 0,
+      dropped: 0,
+    });
+    expect(saves).toHaveLength(1);
+  });
 
   it("reads a large day in parts and saves one version", async () => {
     const { store, saves, latest } = memoryStore();

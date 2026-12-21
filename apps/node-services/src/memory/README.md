@@ -63,6 +63,12 @@ configuration with no second Soul call; the weekly step does not rewrite the pro
 
 The Profile does not enter AnotherMe's prompt; `memory/me/memory.md` does: built from the Profile and kept current by the Daily and Weekly steps, it is the read-only projection of TeamHub `user_memory_revisions`.
 
+Memory entry text can use any language. The update prompt respects the represented Human's explicit standing
+memory-language preference; otherwise it preserves an edited entry's language. New entries follow the established
+memory language, then the supplied Profile's language, then the Human's own evidence. Unrelated entries stay unchanged.
+Section headings and empty-section labels remain in English, and confirmation dates keep their fixed format. The same
+evidence checks, character limits and UTF-8 byte budget apply in every language.
+
 Memory does no profile inference and does not rewrite identical content; when the authoritative profile is missing
 it restores the draft projection and clears the old stable body. This file is not a Wiki source and does not enter
 the Subject Graph. The Chunk sync separately reads the current Profile Revision through
