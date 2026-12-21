@@ -26,13 +26,14 @@ describe("imessage-document-render", () => {
 
   it("renders links, code, and emphasis without rewriting hrefs", () => {
     const html = markdownToPrintHtml(
-      "See [Kyoto](https://en.wikipedia.org/wiki/Kyoto_(city)) and [spec](https://example.com/my_file_v2), ``a`b`` and **bold** _em_ ~~old~~ <b>x</b>",
+      "See [Kyoto](https://en.wikipedia.org/wiki/Kyoto_(city)) and [spec](https://example.com/my_file_v2), `npm test` and **bold** _em_ ~~old~~ <b>x</b>",
       "Report",
     );
     expect(html).toContain(
       '<a href="https://en.wikipedia.org/wiki/Kyoto_(city)">Kyoto</a>',
     );
     expect(html).toContain('<a href="https://example.com/my_file_v2">spec</a>');
+    expect(html).toContain("<code>npm test</code>");
     expect(html).toContain("<strong>bold</strong>");
     expect(html).toContain("<em>em</em>");
     expect(html).toContain("<del>old</del>");
