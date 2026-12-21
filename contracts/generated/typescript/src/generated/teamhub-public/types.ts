@@ -2773,7 +2773,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Documents visible to the current Human using a permission-safe smart view. */
+    /**
+     * List Documents visible to the current Human using a permission-safe smart view.
+     * @description Recent lists user-opened My pages and Shared with me Documents by last open, newest first. Metadata reads do not affect this order.
+     */
     get: operations["listLibraryDocuments"];
     put?: never;
     post?: never;
@@ -3859,6 +3862,25 @@ export interface paths {
     put?: never;
     /** Issue one opaque collaboration credential bound to the current Membership epoch. */
     post: operations["createRoomDocumentCollaborationCredential"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/documents/{documentId}/recent-open": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Record a user opening a Library file in a panel without issuing a session. */
+    post: operations["recordDocumentRecentOpen"];
     delete?: never;
     options?: never;
     head?: never;
@@ -17352,7 +17374,10 @@ export interface operations {
   };
   openDocument: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Skip Recent for session renewals and panels whose explicit opens are recorded separately. */
+        background?: boolean;
+      };
       header?: never;
       path: {
         documentId: components["parameters"]["DocumentId"];
@@ -17402,6 +17427,28 @@ export interface operations {
       409: components["responses"]["Conflict"];
       429: components["responses"]["TooManyRequests"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  recordDocumentRecentOpen: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Recorded if the Document is visible in My pages or Shared with me. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      500: components["responses"]["InternalError"];
     };
   };
   createDocumentReadSessionCredential: {
