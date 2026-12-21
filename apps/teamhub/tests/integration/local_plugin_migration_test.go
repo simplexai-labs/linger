@@ -25,7 +25,7 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 930); err != nil {
+	if _, err := provider.UpTo(ctx, 934); err != nil {
 		t.Fatal(err)
 	}
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
@@ -62,7 +62,7 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for first := 924; first <= 930; first++ {
+	for first := 924; first <= 931; first++ {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
 			url := newEmptyDatabase(t, "plugin_preview")
 			db := openMigrationTestDatabase(t, url)
@@ -79,8 +79,13 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch version {
-				case 931, 932:
-					name = fmt.Sprintf("%05d%s", first+version-931, name[5:])
+				case 935, 936:
+					name = fmt.Sprintf("%05d%s", first+version-935, name[5:])
+				case 933, 934:
+					// Only the latest preview included both channel migrations.
+					if first != 931 {
+						continue
+					}
 				default:
 					if version >= first {
 						continue
@@ -115,6 +120,8 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 				AND to_regclass('web_local_search_preferences') IS NOT NULL
 				AND to_regclass('idx_command_replays_completed_scope_op_created_at') IS NOT NULL
 				AND to_regclass('web_site_authorizations') IS NOT NULL
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='accounts' AND column_name='generation_language')
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='personal_profile_revisions' AND column_name='language')
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='runtime_local_computers' AND column_name='plugin_inventory')
 				AND EXISTS (SELECT FROM pg_constraint WHERE conname='agent_registrations_placement_check' AND pg_get_constraintdef(oid) LIKE '%acp%')`).Scan(&restored); err != nil || !restored {
 				t.Fatalf("incomplete upgrade: %v", err)

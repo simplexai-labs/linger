@@ -17,4 +17,3 @@ ALTER TABLE im_channel_bindings DROP CONSTRAINT im_channel_bindings_provider_che
   ADD CONSTRAINT im_channel_bindings_provider_check CHECK (
     provider = 'wechat' OR provider ~ '^plugin\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_-]{0,31}$'
   );
-
