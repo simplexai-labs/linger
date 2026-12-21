@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -37,17 +38,29 @@ type pairingTokenPayload struct {
 // StartPairing starts an interactive pairing session for provider under the signed-in Human
 // and returns a stateless secretbox-sealed pairing token usable across any TeamHub replica.
 func (s *Service) StartPairing(ctx context.Context, tenantID, accountID, humanActorID, provider string) (PairingSession, error) {
-	if !IsSupportedProvider(provider) {
+	return s.StartPairingOnComputer(ctx, tenantID, accountID, humanActorID, provider, "", "")
+}
+
+// StartPairingOnComputer scopes local pairing to the owner of the live Gateway connection.
+func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountID, humanActorID, provider, computerID, fingerprint string) (PairingSession, error) {
+	var target *ChannelTarget
+	if collaboration.IsPluginChannel(provider) {
+		if computerID == "" || len(computerID) > 128 || len(fingerprint) != 64 {
+			return PairingSession{}, ErrInvalid
+		}
+		target = &ChannelTarget{ComputerId: computerID, Fingerprint: fingerprint, OwnerActorId: humanActorID, TenantId: tenantID}
+	}
+	if !s.supported(ctx, provider) {
 		return PairingSession{}, ErrUnsupported
 	}
 	if !s.Available() {
 		return PairingSession{}, ErrUnavailable
 	}
-	result, err := s.node.StartPairing(ctx, provider)
+	result, err := s.node.StartPairing(ctx, provider, target)
 	if err != nil {
 		return PairingSession{}, fmt.Errorf("%w: %w", ErrNodeServicesError, err)
 	}
-	token, err := s.sealPairingToken(pairingTokenPayload{
+	owner := pairingTokenPayload{
 		Kind:          pairingTokenKind,
 		NodePairingID: result.PairingID,
 		BindingID:     idgen.New("imc"),
@@ -56,17 +69,12 @@ func (s *Service) StartPairing(ctx context.Context, tenantID, accountID, humanAc
 		HumanActorID:  humanActorID,
 		Provider:      provider,
 		ExpiresUnix:   s.now().Add(pairingTTL).Unix(),
-	})
+	}
+	token, err := s.sealPairingToken(owner)
 	if err != nil {
 		return PairingSession{}, err
 	}
-	return PairingSession{
-		PairingID: token,
-		Provider:  result.Provider,
-		Status:    result.Status,
-		QRCodeURL: result.QRCodeURL,
-		ErrorCode: result.ErrorCode,
-	}, nil
+	return s.handlePairingOutcome(ctx, owner, token, result)
 }
 
 // PollPairing polls an active pairing session owned by humanActorID and persists the binding on confirmation.
@@ -74,7 +82,7 @@ func (s *Service) PollPairing(ctx context.Context, tenantID, accountID, humanAct
 	if !s.Available() {
 		return PairingSession{}, ErrUnavailable
 	}
-	owner, ok := s.openPairingToken(tenantID, accountID, humanActorID, pairingToken)
+	owner, ok := s.openPairingToken(ctx, tenantID, accountID, humanActorID, pairingToken)
 	if !ok {
 		return PairingSession{}, ErrNotFound
 	}
@@ -101,7 +109,7 @@ func (s *Service) SubmitPairingVerifyCode(ctx context.Context, tenantID, account
 	if !s.Available() {
 		return PairingSession{}, ErrUnavailable
 	}
-	owner, ok := s.openPairingToken(tenantID, accountID, humanActorID, pairingToken)
+	owner, ok := s.openPairingToken(ctx, tenantID, accountID, humanActorID, pairingToken)
 	if !ok {
 		return PairingSession{}, ErrNotFound
 	}
@@ -122,10 +130,19 @@ func (s *Service) handlePairingOutcome(ctx context.Context, owner pairingTokenPa
 		PairingID: publicToken,
 		Provider:  owner.Provider,
 		Status:    result.Status,
-		QRCodeURL: result.QRCodeURL,
+		QRCodeURL: result.QRCodeURL, Challenge: result.Challenge,
 		ErrorCode: result.ErrorCode,
 	}
+	if result.Provider != owner.Provider {
+		return PairingSession{}, ErrInvalid
+	}
 	if result.Status == "confirmed" {
+		if collaboration.IsPluginChannel(owner.Provider) {
+			peer, _ := result.Config["remote_user_id"].(string)
+			if strings.TrimSpace(peer) == "" {
+				return PairingSession{}, ErrInvalid
+			}
+		}
 		// The one-time credential is already gone from Node Services, so the
 		// write gets its own budget instead of the long poll's leftover time.
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pairingPersistTimeout)
@@ -159,7 +176,8 @@ func (s *Service) persistConfirmedBinding(ctx context.Context, owner pairingToke
 	if err != nil {
 		return Binding{}, err
 	}
-	roomID, latestSeq, err := s.resolveOutboundWatermark(ctx, owner.TenantID, owner.AccountID, owner.Provider)
+	label, _ := cfg["display_label"].(string)
+	roomID, latestSeq, err := s.resolveOutboundWatermark(ctx, owner.TenantID, owner.AccountID, owner.Provider, label)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -208,7 +226,7 @@ func (s *Service) sealPairingToken(payload pairingTokenPayload) (string, error) 
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (s *Service) openPairingToken(tenantID, accountID, humanActorID, token string) (pairingTokenPayload, bool) {
+func (s *Service) openPairingToken(ctx context.Context, tenantID, accountID, humanActorID, token string) (pairingTokenPayload, bool) {
 	sealed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(token))
 	if err != nil {
 		return pairingTokenPayload{}, false
@@ -218,7 +236,7 @@ func (s *Service) openPairingToken(tenantID, accountID, humanActorID, token stri
 		return pairingTokenPayload{}, false
 	}
 	var payload pairingTokenPayload
-	if json.Unmarshal(raw, &payload) != nil || payload.Kind != pairingTokenKind || payload.NodePairingID == "" || !IsSupportedProvider(payload.Provider) {
+	if json.Unmarshal(raw, &payload) != nil || payload.Kind != pairingTokenKind || payload.NodePairingID == "" || !s.supported(ctx, payload.Provider) {
 		return pairingTokenPayload{}, false
 	}
 	if payload.TenantID != tenantID || payload.AccountID != accountID || payload.HumanActorID != humanActorID {

@@ -1040,6 +1040,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/channels/plugins": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List installed server channel plugins. */
+    get: operations["listNodeChannelPlugins"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/channels:reconcile": {
     parameters: {
       query?: never;
@@ -2567,7 +2584,7 @@ export interface components {
      * @description Product capability aspect provided by a local plugin bundle.
      * @enum {string}
      */
-    PluginCapability: "runtime" | "connector" | "skill";
+    PluginCapability: "runtime" | "connector" | "skill" | "channel";
     /** @description Metadata of one Agent Skill bundled inside a local plugin. */
     PluginSkill: {
       name: string;
@@ -2640,6 +2657,12 @@ export interface components {
       allowed_env: components["schemas"]["PluginEnvKeySpec"][];
       configured_env_keys: string[];
       models: components["schemas"]["AgentModel"][];
+      channels?: {
+        id: components["schemas"]["PluginId"];
+        name: string;
+        capabilities?: ("text" | "typing" | "image" | "file")[];
+        max_text_chars?: number;
+      }[];
       capabilities?: components["schemas"]["PluginCapability"][];
       skills?: components["schemas"]["PluginSkill"][];
       connectors?: components["schemas"]["PluginConnector"][];
@@ -3227,25 +3250,37 @@ export interface components {
     DisconnectDocumentConnectionsRequest: {
       actor_id?: components["schemas"]["DocumentInternalId"];
     };
+    IMChannelPlugin: {
+      id: string;
+      name: string;
+      icon_svg?: string;
+      capabilities: ("text" | "typing" | "image" | "file")[];
+      max_text_chars: number;
+    };
     InternalIMChannelReconcileResult: {
       active_bindings: number;
     };
     InternalIMChannelWakeRequest: {
       room_id: components["schemas"]["Id"];
     };
-    /**
-     * @description Network IM channel provider identifier.
-     * @enum {string}
-     */
-    IMChannelProvider: "wechat";
+    /** @description Network IM channel provider identifier. */
+    IMChannelProvider: string;
+    InternalIMChannelTarget: {
+      computer_id: string;
+      tenant_id: string;
+      owner_actor_id: string;
+      fingerprint: string;
+    };
     InternalIMChannelPairingStartRequest: {
       provider: components["schemas"]["IMChannelProvider"];
+      target?: components["schemas"]["InternalIMChannelTarget"];
     };
     /**
      * @description Lifecycle state of an interactive IM channel pairing session.
      * @enum {string}
      */
     IMChannelPairingStatus:
+      | "waiting_browser"
       | "waiting_scan"
       | "scanned"
       | "need_verify_code"
@@ -3253,10 +3288,16 @@ export interface components {
       | "confirmed"
       | "expired"
       | "failed";
+    IMChannelAuthChallenge: {
+      /** @enum {string} */
+      type: "qr" | "url" | "code";
+      value?: string;
+    };
     InternalIMChannelPairingPollResult: {
       pairing_id: string;
       provider: components["schemas"]["IMChannelProvider"];
       status: components["schemas"]["IMChannelPairingStatus"];
+      challenge?: components["schemas"]["IMChannelAuthChallenge"];
       qr_code_url?: string;
       error_code?: string;
       credentials?: {
@@ -5217,6 +5258,27 @@ export interface operations {
         content?: never;
       };
       default: components["responses"]["DocumentInternalError"];
+    };
+  };
+  listNodeChannelPlugins: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Public plugin metadata. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IMChannelPlugin"][];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
     };
   };
   reconcileIMChannels: {

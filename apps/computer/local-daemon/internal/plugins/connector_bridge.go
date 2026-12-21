@@ -132,7 +132,7 @@ type connectorBridgeServer struct {
 	readyOnce sync.Once
 
 	mu           sync.Mutex
-	stdioSession *stdioMCPSession
+	stdioSession *stdioRPCSession
 	httpClient   *http.Client
 	httpSession  *httpMCPSession
 	closeOnce    sync.Once

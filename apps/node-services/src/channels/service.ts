@@ -1,3 +1,4 @@
+import { type ChannelExchange } from "./local-channel.js";
 import { randomBytes } from "node:crypto";
 
 import { isRecord } from "@linger/service-kit";
@@ -5,14 +6,10 @@ import type { JsonLogger } from "@linger/service-kit/node";
 
 import { readBodyWithLimit, type HttpHost } from "../http-host.js";
 import { hasBearerToken } from "../service-bearer-auth.js";
-import type { ChannelPairingProvider, PairingPollResult } from "./adapter.js";
+import type { PairingPollResult } from "./adapter.js";
 import { readChannelsConfig, type ChannelsConfig } from "./config.js";
-import { WeChatPairingManager } from "./providers/wechat-ilink.js";
-import {
-  ChannelSupervisor,
-  isSupportedChannelProvider,
-  type AdapterFactory,
-} from "./supervisor.js";
+import { channelPlugins, type ChannelPlugin } from "./plugins.js";
+import { ChannelSupervisor, type AdapterFactory } from "./supervisor.js";
 import {
   HttpChannelsTeamHubClient,
   type ChannelsTeamHubClient,
@@ -30,8 +27,9 @@ export interface ChannelsServiceOptions {
   readonly logger: JsonLogger;
   readonly config?: ChannelsConfig;
   readonly teamHub?: ChannelsTeamHubClient;
-  readonly pairingProviders?: readonly ChannelPairingProvider[];
+  readonly plugins?: readonly ChannelPlugin[];
   readonly createAdapter?: AdapterFactory;
+  readonly exchangeChannel?: ChannelExchange;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -97,11 +95,19 @@ async function readJsonBody(
 function formatPairingResponse(
   result: PairingPollResult,
 ): Record<string, unknown> {
+  const challenge =
+    result.challenge ??
+    (result.status === "need_verify_code"
+      ? { type: "code" }
+      : result.qrCodeUrl
+        ? { type: "qr", value: result.qrCodeUrl }
+        : undefined);
   return {
     pairing_id: result.pairingId,
     provider: result.provider,
     status: result.status,
-    ...(result.qrCodeUrl ? { qr_code_url: result.qrCodeUrl } : {}),
+    ...(challenge ? { challenge } : {}),
+    ...(challenge?.type === "qr" ? { qr_code_url: challenge.value } : {}),
     ...(result.errorCode ? { error_code: result.errorCode } : {}),
     ...(result.credentials ? { credentials: result.credentials } : {}),
     ...(result.config ? { config: result.config } : {}),
@@ -113,16 +119,15 @@ export async function startChannelsService(
   options: ChannelsServiceOptions,
 ): Promise<ChannelsServiceHandle> {
   const config = options.config ?? readChannelsConfig(process.env);
-  const pairingProviders = new Map<string, ChannelPairingProvider>();
-  const providers = options.pairingProviders ?? [
-    new WeChatPairingManager({
-      logger: options.logger,
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    }),
-  ];
-  for (const provider of providers) {
-    pairingProviders.set(provider.provider, provider);
-  }
+  const plugins =
+    options.plugins ??
+    (await channelPlugins(
+      options.logger,
+      options.fetchImpl ?? fetch,
+      options.exchangeChannel,
+    ));
+  const pluginFor = (id: string) =>
+    plugins.find((plugin) => plugin.matches(id));
 
   const teamHub =
     options.teamHub ??
@@ -138,9 +143,9 @@ export async function startChannelsService(
     ? new ChannelSupervisor({
         teamHub,
         logger: options.logger,
-        ...(options.createAdapter
-          ? { createAdapter: options.createAdapter }
-          : {}),
+        createAdapter:
+          options.createAdapter ??
+          ((binding) => pluginFor(binding.provider)?.createAdapter(binding)),
       })
     : undefined;
 
@@ -156,6 +161,11 @@ export async function startChannelsService(
     }
     const url = new URL(request.url);
     const pathname = url.pathname;
+
+    if (pathname === CHANNELS_PREFIX + "/plugins" && request.method === "GET")
+      return Response.json(
+        plugins.flatMap((p) => (p.manifest ? [p.manifest] : [])),
+      );
 
     if (pathname === RECONCILE_PATH && request.method === "POST") {
       const activeBindings = supervisor ? await supervisor.reconcile() : 0;
@@ -181,32 +191,29 @@ export async function startChannelsService(
       const parsed = await readJsonBody(request);
       if (!parsed.ok) return parsed.response;
       const body = parsed.value;
-      if (
-        !isRecord(body) ||
-        typeof body.provider !== "string" ||
-        !isSupportedChannelProvider(body.provider)
-      ) {
+      const provider =
+        isRecord(body) && typeof body.provider === "string"
+          ? pluginFor(body.provider)
+          : undefined;
+      if (!provider || !isRecord(body) || typeof body.provider !== "string") {
         return errorResponse(
           400,
           "CHANNEL_PROVIDER_UNSUPPORTED",
           "Unsupported IM channel provider",
         );
       }
-      const provider = pairingProviders.get(body.provider);
-      if (!provider) {
-        return errorResponse(
-          503,
-          "CHANNEL_UNAVAILABLE",
-          "Pairing provider is unavailable",
-        );
-      }
       try {
-        const started = await provider.startPairing();
+        const started = await provider.start(body.provider, body.target);
+        if (!started)
+          return errorResponse(
+            503,
+            "CHANNEL_UNAVAILABLE",
+            "Pairing provider is unavailable",
+          );
         return Response.json(formatPairingResponse(started), { status: 201 });
-      } catch (err) {
+      } catch {
         options.logger.log("warn", "channels.pairing_start_failed", {
           provider: body.provider,
-          error: String(err),
         });
         return errorResponse(
           503,
@@ -234,7 +241,7 @@ export async function startChannelsService(
       ) {
         return errorResponse(400, "INVALID_REQUEST", "verify_code is required");
       }
-      for (const provider of pairingProviders.values()) {
+      for (const provider of plugins) {
         if (!provider.submitVerifyCode) continue;
         const result = await provider.submitVerifyCode(
           pairingId,
@@ -257,8 +264,8 @@ export async function startChannelsService(
       if (!pairingId) {
         return errorResponse(400, "INVALID_REQUEST", "Invalid pairing_id");
       }
-      for (const provider of pairingProviders.values()) {
-        const result = await provider.pollPairing(pairingId);
+      for (const provider of plugins) {
+        const result = await provider.poll(pairingId);
         if (result) {
           return Response.json(formatPairingResponse(result));
         }

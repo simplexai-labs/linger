@@ -1,3 +1,4 @@
+import { manifest } from "./wechat-manifest.js";
 import { randomUUID } from "node:crypto";
 
 import type { JsonLogger } from "@linger/service-kit/node";
@@ -36,7 +37,7 @@ export interface WeChatPairingOptions {
 
 /** Manages interactive QR-scan pairing sessions against WeChat iLink v2.4.10. */
 export class WeChatPairingManager implements ChannelPairingProvider {
-  readonly provider = "wechat" as const;
+  readonly provider = manifest.id;
   readonly #fetchImpl: typeof fetch;
   readonly #baseUrl: string;
   readonly #allowedOrigin: string;
@@ -79,7 +80,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
     });
     return {
       pairingId,
-      provider: "wechat",
+      provider: manifest.id,
       status: "waiting_scan",
       qrCodeUrl: parsed.qrcode_img_content,
     };
@@ -141,7 +142,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
       if (err instanceof Error && err.name === "TimeoutError") {
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "waiting_scan",
           qrCodeUrl: session.qrCodeUrl,
         };
@@ -152,7 +153,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
       });
       return {
         pairingId: session.pairingId,
-        provider: "wechat",
+        provider: manifest.id,
         status: "waiting_scan",
         qrCodeUrl: session.qrCodeUrl,
       };
@@ -162,7 +163,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
       case "wait":
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "waiting_scan",
           qrCodeUrl: session.qrCodeUrl,
         };
@@ -170,7 +171,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         session.pendingVerifyCode = undefined;
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "scanned",
           qrCodeUrl: session.qrCodeUrl,
         };
@@ -181,7 +182,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
             this.#sessions.delete(session.pairingId);
             return {
               pairingId: session.pairingId,
-              provider: "wechat",
+              provider: manifest.id,
               status: "failed",
               errorCode: "WECHAT_UNTRUSTED_REDIRECT",
             };
@@ -195,7 +196,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
             this.#sessions.delete(session.pairingId);
             return {
               pairingId: session.pairingId,
-              provider: "wechat",
+              provider: manifest.id,
               status: "failed",
               errorCode: "WECHAT_UNTRUSTED_REDIRECT",
             };
@@ -203,7 +204,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         }
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "scanned",
           qrCodeUrl: session.qrCodeUrl,
         };
@@ -211,7 +212,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
       case "need_verifycode":
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "need_verify_code",
           qrCodeUrl: session.qrCodeUrl,
         };
@@ -220,7 +221,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         this.#sessions.delete(session.pairingId);
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "verify_code_blocked",
           errorCode: "WECHAT_VERIFY_CODE_BLOCKED",
         };
@@ -228,7 +229,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         this.#sessions.delete(session.pairingId);
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "failed",
           errorCode: "WECHAT_PAIRING_FAILED",
         };
@@ -236,7 +237,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         this.#sessions.delete(session.pairingId);
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "expired",
           errorCode: "WECHAT_QR_EXPIRED",
         };
@@ -245,7 +246,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         if (!resp.bot_token || !resp.ilink_bot_id) {
           return {
             pairingId: session.pairingId,
-            provider: "wechat",
+            provider: manifest.id,
             status: "failed",
             errorCode: "WECHAT_PAIRING_INCOMPLETE",
           };
@@ -260,7 +261,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
           } catch {
             return {
               pairingId: session.pairingId,
-              provider: "wechat",
+              provider: manifest.id,
               status: "failed",
               errorCode: "WECHAT_UNTRUSTED_REDIRECT",
             };
@@ -268,7 +269,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         }
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "confirmed",
           credentials: {
             bot_token: resp.bot_token,
@@ -279,7 +280,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
             ...(resp.ilink_user_id
               ? { remote_user_id: resp.ilink_user_id }
               : {}),
-            display_label: "WeChat",
+            display_label: manifest.name,
           },
         };
       }
@@ -290,7 +291,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
         });
         return {
           pairingId: session.pairingId,
-          provider: "wechat",
+          provider: manifest.id,
           status: "waiting_scan",
           qrCodeUrl: session.qrCodeUrl,
         };

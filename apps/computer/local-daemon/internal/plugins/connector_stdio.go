@@ -18,7 +18,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
-type stdioMCPSession struct {
+type stdioRPCSession struct {
 	authorization string
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
@@ -39,7 +39,25 @@ type stdioRPCResult struct {
 	err    error
 }
 
-func startStdioMCPSession(ctx context.Context, execPath string, args []string, env map[string]string) (*stdioMCPSession, error) {
+func startStdioMCPSession(ctx context.Context, execPath string, args []string, env map[string]string) (*stdioRPCSession, error) {
+	s, err := startStdioRPC(ctx, execPath, args, env)
+	if err != nil {
+		return nil, err
+	}
+	initCtx, cancel := context.WithTimeout(ctx, defaultConnectorTimeout)
+	defer cancel()
+	initResult, err := s.call(initCtx, "initialize", mcpInitializeParams())
+	if err != nil {
+		_ = s.close()
+		return nil, err
+	}
+	s.authorization = browserAuthorizationState(initResult)
+	_ = s.notify("notifications/initialized", map[string]any{})
+	return s, nil
+}
+
+// startStdioRPC owns only framing and child process cleanup. Protocol handshakes belong to callers.
+func startStdioRPC(ctx context.Context, execPath string, args []string, env map[string]string) (*stdioRPCSession, error) {
 	inv := native.NewInvocation(execPath, nil).WithEnvironment(env)
 	cmd := exec.CommandContext(ctx, inv.Program, inv.Args(args...)...)
 	cmd.Env = inv.Env
@@ -59,7 +77,7 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 		_ = stdin.Close()
 		return nil, err
 	}
-	s := &stdioMCPSession{
+	s := &stdioRPCSession{
 		cmd:     cmd,
 		stdin:   stdin,
 		pending: map[int64]chan stdioRPCResult{},
@@ -68,19 +86,9 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 	}
 	go s.readLoop(stdout)
 
-	initCtx, cancel := context.WithTimeout(ctx, defaultConnectorTimeout)
-	defer cancel()
-	initResult, err := s.call(initCtx, "initialize", mcpInitializeParams())
-	if err != nil {
-		_ = s.close()
-		return nil, err
-	}
-	s.authorization = browserAuthorizationState(initResult)
-	_ = s.notify("notifications/initialized", map[string]any{})
 	return s, nil
 }
-
-func (s *stdioMCPSession) readLoop(stdout io.Reader) {
+func (s *stdioRPCSession) readLoop(stdout io.Reader) {
 	defer func() {
 		s.stop()
 		s.pendMu.Lock()
@@ -128,7 +136,7 @@ func (s *stdioMCPSession) readLoop(stdout io.Reader) {
 	}
 }
 
-func (s *stdioMCPSession) notify(method string, params any) error {
+func (s *stdioRPCSession) notify(method string, params any) error {
 	payload, err := (mcpRequest{Method: method, Params: params}).encode()
 	if err != nil {
 		return err
@@ -140,7 +148,7 @@ func (s *stdioMCPSession) notify(method string, params any) error {
 	return err
 }
 
-func (s *stdioMCPSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+func (s *stdioRPCSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := s.nextID.Add(1)
 	ch := make(chan stdioRPCResult, 1)
 	s.pendMu.Lock()
@@ -182,7 +190,7 @@ func (s *stdioMCPSession) call(ctx context.Context, method string, params any) (
 	}
 }
 
-func (s *stdioMCPSession) stop() {
+func (s *stdioRPCSession) stop() {
 	s.once.Do(func() {
 		close(s.closed)
 		_ = process.Signal(s.cmd, syscall.SIGKILL)
@@ -190,7 +198,7 @@ func (s *stdioMCPSession) stop() {
 	})
 }
 
-func (s *stdioMCPSession) close() error {
+func (s *stdioRPCSession) close() error {
 	s.stop()
 	select {
 	case <-s.reaped:

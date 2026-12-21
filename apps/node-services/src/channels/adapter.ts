@@ -1,6 +1,8 @@
 import type { components as NodeComponents } from "@linger/wire-contracts/node-services-internal/types";
 import type { components } from "@linger/wire-contracts/teamhub-internal/types";
 
+export type ChannelManifest = NodeComponents["schemas"]["IMChannelPlugin"];
+export type AuthChallenge = NodeComponents["schemas"]["IMChannelAuthChallenge"];
 export type ChannelProvider = components["schemas"]["IMChannelProvider"];
 export type ChannelRuntimeStatus =
   components["schemas"]["IMChannelRuntimeStatus"];
@@ -10,6 +12,7 @@ export type ChannelPairingStatus =
 export interface ChannelCapabilities {
   readonly maxTextChars: number;
   readonly supportsTyping: boolean;
+  readonly media?: readonly ("image" | "file")[];
 }
 
 export interface InboundChannelAttachment {
@@ -105,6 +108,7 @@ export interface PairingPollResult {
   readonly pairingId: string;
   readonly provider: ChannelProvider;
   readonly status: ChannelPairingStatus;
+  readonly challenge?: AuthChallenge;
   readonly qrCodeUrl?: string;
   readonly errorCode?: string;
   readonly credentials?: Record<string, unknown>;
@@ -120,4 +124,14 @@ export interface ChannelPairingProvider {
     pairingId: string,
     verifyCode: string,
   ): Promise<PairingPollResult | undefined>;
+}
+
+export function channelCapabilities(
+  manifest: Pick<ChannelManifest, "capabilities" | "max_text_chars">,
+): ChannelCapabilities {
+  return {
+    maxTextChars: manifest.max_text_chars,
+    supportsTyping: manifest.capabilities.includes("typing"),
+    media: manifest.capabilities.filter((c) => c === "image" || c === "file"),
+  };
 }

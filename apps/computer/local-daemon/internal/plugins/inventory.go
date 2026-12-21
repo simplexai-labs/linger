@@ -36,6 +36,7 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 	}
 	m.active = next
 	m.cacheMu.Unlock()
+	m.pruneChannels(next, allowUnverified)
 	for id, old := range previous {
 		if current, ok := next[id]; !ok || current.grant != old.grant || current.executablePath != old.executablePath {
 			_ = native.StopParkedExternalACPResidents(id, "plugin_revoked")

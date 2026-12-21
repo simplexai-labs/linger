@@ -356,8 +356,9 @@ export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
 export type CapabilityPlugin = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "local_plugin";
-  action: "configure";
+  action: "configure" | "channel";
   fingerprint?: string;
+  channel_request?: PluginChannelRequest;
   plugin_id: PluginId;
   disconnect_connector?: PluginId;
   authorize_connector?: PluginId;
@@ -1480,14 +1481,15 @@ export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
 export type CapabilityPluginSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "local_plugin";
-  action: "configure";
+  action: "configure" | "channel";
   outcome: "succeeded";
+  channel_result?: PluginChannelResult;
   plugin: PluginDiagnostic;
 };
 export type CapabilityPluginFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "local_plugin";
-  action: "configure";
+  action: "configure" | "channel";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -1942,6 +1944,20 @@ export interface ByokConfigInput {
    */
   concurrency?: number;
   reuse_saved_key?: boolean;
+}
+export interface PluginChannelRequest {
+  channel_id: PluginId;
+  method: "pair" | "receive" | "send" | "stop" | "typing" | "send_media";
+  session: string;
+  peer?: string;
+  cursor?: string;
+  text?: string;
+  delivery_id?: string;
+  verify_code?: string;
+  filename?: string;
+  media_type?: string;
+  data_base64?: string;
+  active?: boolean;
 }
 export interface PluginEnvEntry {
   key: string;
@@ -2649,16 +2665,68 @@ export interface PluginDiagnostic {
    */
   models: RuntimeModel[];
   /**
-   * @maxItems 3
+   * @maxItems 4
    */
   capabilities?:
     | []
-    | ["runtime" | "connector" | "skill"]
-    | ["runtime" | "connector" | "skill", "runtime" | "connector" | "skill"]
+    | ["runtime" | "connector" | "skill" | "channel"]
     | [
-        "runtime" | "connector" | "skill",
-        "runtime" | "connector" | "skill",
-        "runtime" | "connector" | "skill",
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+      ]
+    | [
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+      ]
+    | [
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+        "runtime" | "connector" | "skill" | "channel",
+      ];
+  /**
+   * @maxItems 8
+   */
+  channels?:
+    | []
+    | [PluginChannel]
+    | [PluginChannel, PluginChannel]
+    | [PluginChannel, PluginChannel, PluginChannel]
+    | [PluginChannel, PluginChannel, PluginChannel, PluginChannel]
+    | [
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+      ]
+    | [
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+      ]
+    | [
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+      ]
+    | [
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
+        PluginChannel,
       ];
   /**
    * @maxItems 32
@@ -2838,6 +2906,32 @@ export interface PluginEnvKeySpec {
   secret: boolean;
   required?: boolean;
   placeholder?: string;
+}
+export interface PluginChannel {
+  id: PluginId;
+  name: string;
+  /**
+   * @maxItems 4
+   */
+  capabilities?:
+    | []
+    | ["text" | "typing" | "image" | "file"]
+    | [
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+      ]
+    | [
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+      ]
+    | [
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+        "text" | "typing" | "image" | "file",
+      ];
+  max_text_chars?: number;
 }
 export interface PluginSkill {
   name: string;
@@ -4546,6 +4640,28 @@ export interface RuntimeSetupStatus {
 export interface RuntimeSetupProgress {
   completed: number;
   total?: number;
+}
+export interface PluginChannelResult {
+  state:
+    | "waiting"
+    | "paired"
+    | "idle"
+    | "message"
+    | "sent"
+    | "rejected"
+    | "unknown"
+    | "stopped"
+    | "failed";
+  qr?: string;
+  peer?: string;
+  cursor?: string;
+  external_id?: string;
+  text?: string;
+  challenge?: PluginChannelChallenge;
+}
+export interface PluginChannelChallenge {
+  type: "qr" | "url" | "code";
+  value?: string;
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;

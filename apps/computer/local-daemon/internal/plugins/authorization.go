@@ -43,6 +43,7 @@ type browserAuthorization struct {
 func (m *Manager) Close() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	m.pruneChannels(nil, false)
 	m.wrappingKey = nil
 	m.oauthClient.CloseIdleConnections()
 	for key, job := range m.authorizations {

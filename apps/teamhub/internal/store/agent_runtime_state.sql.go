@@ -3210,15 +3210,19 @@ func (q *Queries) ListRetirableWorkRoomPerRoomMetaContexts(ctx context.Context, 
 }
 
 const listRoomChannelsByIDs = `-- name: ListRoomChannelsByIDs :many
-SELECT id, channel_kind::text AS channel_kind
-FROM rooms
-WHERE id = ANY($1::text[])
-  AND channel_kind IS NOT NULL
+SELECT r.id, r.channel_kind::text AS channel_kind,
+  COALESCE(b.config_json->'capabilities', '[]'::jsonb)::jsonb AS channel_capabilities
+FROM rooms r
+LEFT JOIN im_channel_bindings b ON b.outbound_room_id = r.id
+  AND b.provider = r.channel_kind AND b.tenant_id = r.tenant_id AND b.enabled
+WHERE r.id = ANY($1::text[])
+  AND r.channel_kind IS NOT NULL
 `
 
 type ListRoomChannelsByIDsRow struct {
-	ID          string `json:"id"`
-	ChannelKind string `json:"channel_kind"`
+	ID                  string `json:"id"`
+	ChannelKind         string `json:"channel_kind"`
+	ChannelCapabilities []byte `json:"channel_capabilities"`
 }
 
 func (q *Queries) ListRoomChannelsByIDs(ctx context.Context, roomIds []string) ([]ListRoomChannelsByIDsRow, error) {
@@ -3230,7 +3234,7 @@ func (q *Queries) ListRoomChannelsByIDs(ctx context.Context, roomIds []string) (
 	items := []ListRoomChannelsByIDsRow{}
 	for rows.Next() {
 		var i ListRoomChannelsByIDsRow
-		if err := rows.Scan(&i.ID, &i.ChannelKind); err != nil {
+		if err := rows.Scan(&i.ID, &i.ChannelKind, &i.ChannelCapabilities); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

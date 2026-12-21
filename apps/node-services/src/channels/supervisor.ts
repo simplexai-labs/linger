@@ -8,11 +8,7 @@ import {
 } from "@linger/service-kit/channel-bridge";
 import type { JsonLogger } from "@linger/service-kit/node";
 
-import type {
-  ChannelAdapter,
-  ChannelProvider,
-  InboundChannelMessage,
-} from "./adapter.js";
+import type { ChannelAdapter, InboundChannelMessage } from "./adapter.js";
 import {
   deliverChannelEvent,
   sendTextWithRetry,
@@ -22,10 +18,6 @@ import {
   bindingFingerprint,
   parsePendingCardState,
 } from "./pending-card-codec.js";
-import {
-  assertSafeWeChatUrl,
-  WeChatClawBotAdapter,
-} from "./providers/wechat-ilink.js";
 import type {
   ChannelsTeamHubClient,
   InternalIMChannelBinding,
@@ -73,56 +65,9 @@ function resolveInitialBindingRoomState(binding: InternalIMChannelBinding): {
 export interface ChannelSupervisorOptions {
   readonly teamHub: ChannelsTeamHubClient;
   readonly logger: JsonLogger;
-  readonly createAdapter?: AdapterFactory;
+  readonly createAdapter: AdapterFactory;
   readonly reconcileIntervalMs?: number;
   readonly outboundIntervalMs?: number;
-}
-
-function defaultAdapterFactory(logger: JsonLogger): AdapterFactory {
-  return (binding: InternalIMChannelBinding): ChannelAdapter | undefined => {
-    if (binding.provider === "wechat") {
-      const botToken =
-        typeof binding.credentials.bot_token === "string"
-          ? binding.credentials.bot_token.trim()
-          : "";
-      if (!botToken) return undefined;
-      const rawBaseUrl =
-        typeof binding.credentials.base_url === "string"
-          ? binding.credentials.base_url.trim()
-          : undefined;
-      let baseUrl: string | undefined;
-      if (rawBaseUrl) {
-        try {
-          baseUrl = assertSafeWeChatUrl(rawBaseUrl);
-        } catch (err) {
-          logger.log("warn", "channels.wechat_untrusted_stored_base_url", {
-            binding_id: binding.id,
-            error: String(err),
-          });
-          return undefined;
-        }
-      }
-      const remoteUserId =
-        typeof binding.config.remote_user_id === "string"
-          ? binding.config.remote_user_id.trim()
-          : undefined;
-      const cooldownMs = binding.cooldown_until
-        ? Date.parse(binding.cooldown_until)
-        : 0;
-      return new WeChatClawBotAdapter({
-        bindingId: binding.id,
-        botToken,
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(remoteUserId ? { remoteUserId } : {}),
-        initialState: binding.adapter_state,
-        ...(Number.isFinite(cooldownMs) && cooldownMs > Date.now()
-          ? { initialCooldownUntilMs: cooldownMs }
-          : {}),
-        logger,
-      });
-    }
-    return undefined;
-  };
 }
 
 /**
@@ -149,8 +94,7 @@ export class ChannelSupervisor {
   constructor(options: ChannelSupervisorOptions) {
     this.#teamHub = options.teamHub;
     this.#logger = options.logger;
-    this.#createAdapter =
-      options.createAdapter ?? defaultAdapterFactory(options.logger);
+    this.#createAdapter = options.createAdapter;
     this.#reconcileIntervalMs =
       options.reconcileIntervalMs ?? RECONCILE_POLL_MS;
     this.#outboundIntervalMs = options.outboundIntervalMs ?? OUTBOUND_POLL_MS;
@@ -958,10 +902,4 @@ export class ChannelSupervisor {
       // Typing indicator is best-effort and must not block delivery.
     }
   }
-}
-
-export function isSupportedChannelProvider(
-  provider: string,
-): provider is ChannelProvider {
-  return provider === "wechat";
 }

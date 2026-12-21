@@ -734,6 +734,27 @@ func (e ExportDocumentResultMediaType) Valid() bool {
 	}
 }
 
+// Defines values for IMChannelAuthChallengeType.
+const (
+	Code IMChannelAuthChallengeType = "code"
+	Qr   IMChannelAuthChallengeType = "qr"
+	Url  IMChannelAuthChallengeType = "url"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelAuthChallengeType enum.
+func (e IMChannelAuthChallengeType) Valid() bool {
+	switch e {
+	case Code:
+		return true
+	case Qr:
+		return true
+	case Url:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IMChannelPairingStatus.
 const (
 	IMChannelPairingStatusConfirmed         IMChannelPairingStatus = "confirmed"
@@ -742,6 +763,7 @@ const (
 	IMChannelPairingStatusNeedVerifyCode    IMChannelPairingStatus = "need_verify_code"
 	IMChannelPairingStatusScanned           IMChannelPairingStatus = "scanned"
 	IMChannelPairingStatusVerifyCodeBlocked IMChannelPairingStatus = "verify_code_blocked"
+	IMChannelPairingStatusWaitingBrowser    IMChannelPairingStatus = "waiting_browser"
 	IMChannelPairingStatusWaitingScan       IMChannelPairingStatus = "waiting_scan"
 )
 
@@ -760,6 +782,8 @@ func (e IMChannelPairingStatus) Valid() bool {
 		return true
 	case IMChannelPairingStatusVerifyCodeBlocked:
 		return true
+	case IMChannelPairingStatusWaitingBrowser:
+		return true
 	case IMChannelPairingStatusWaitingScan:
 		return true
 	default:
@@ -767,15 +791,24 @@ func (e IMChannelPairingStatus) Valid() bool {
 	}
 }
 
-// Defines values for IMChannelProvider.
+// Defines values for IMChannelPluginCapabilities.
 const (
-	Wechat IMChannelProvider = "wechat"
+	IMChannelPluginCapabilitiesFile   IMChannelPluginCapabilities = "file"
+	IMChannelPluginCapabilitiesImage  IMChannelPluginCapabilities = "image"
+	IMChannelPluginCapabilitiesText   IMChannelPluginCapabilities = "text"
+	IMChannelPluginCapabilitiesTyping IMChannelPluginCapabilities = "typing"
 )
 
-// Valid indicates whether the value is a known member of the IMChannelProvider enum.
-func (e IMChannelProvider) Valid() bool {
+// Valid indicates whether the value is a known member of the IMChannelPluginCapabilities enum.
+func (e IMChannelPluginCapabilities) Valid() bool {
 	switch e {
-	case Wechat:
+	case IMChannelPluginCapabilitiesFile:
+		return true
+	case IMChannelPluginCapabilitiesImage:
+		return true
+	case IMChannelPluginCapabilitiesText:
+		return true
+	case IMChannelPluginCapabilitiesTyping:
 		return true
 	default:
 		return false
@@ -890,6 +923,30 @@ func (e InternalErrorCode) Valid() bool {
 	case InternalErrorCodeUnsupportedFormat:
 		return true
 	case InternalErrorCodeValidationFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalComputerPluginChannelsCapabilities.
+const (
+	LocalComputerPluginChannelsCapabilitiesFile   LocalComputerPluginChannelsCapabilities = "file"
+	LocalComputerPluginChannelsCapabilitiesImage  LocalComputerPluginChannelsCapabilities = "image"
+	LocalComputerPluginChannelsCapabilitiesText   LocalComputerPluginChannelsCapabilities = "text"
+	LocalComputerPluginChannelsCapabilitiesTyping LocalComputerPluginChannelsCapabilities = "typing"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsCapabilities enum.
+func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsCapabilitiesFile:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesImage:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesText:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesTyping:
 		return true
 	default:
 		return false
@@ -2092,6 +2149,7 @@ func (e PersonalKnowledgeSessionFactFactType) Valid() bool {
 
 // Defines values for PluginCapability.
 const (
+	PluginCapabilityChannel   PluginCapability = "channel"
 	PluginCapabilityConnector PluginCapability = "connector"
 	PluginCapabilityRuntime   PluginCapability = "runtime"
 	PluginCapabilitySkill     PluginCapability = "skill"
@@ -2100,6 +2158,8 @@ const (
 // Valid indicates whether the value is a known member of the PluginCapability enum.
 func (e PluginCapability) Valid() bool {
 	switch e {
+	case PluginCapabilityChannel:
+		return true
 	case PluginCapabilityConnector:
 		return true
 	case PluginCapabilityRuntime:
@@ -3024,6 +3084,15 @@ type ExportDocumentResult struct {
 // ExportDocumentResultMediaType defines model for ExportDocumentResult.MediaType.
 type ExportDocumentResultMediaType string
 
+// IMChannelAuthChallenge defines model for IMChannelAuthChallenge.
+type IMChannelAuthChallenge struct {
+	Type  IMChannelAuthChallengeType `json:"type"`
+	Value *string                    `json:"value,omitempty"`
+}
+
+// IMChannelAuthChallengeType defines model for IMChannelAuthChallenge.Type.
+type IMChannelAuthChallengeType string
+
 // IMChannelPairingStatus Lifecycle state of an interactive IM channel pairing session.
 type IMChannelPairingStatus string
 
@@ -3032,8 +3101,20 @@ type IMChannelPairingVerifyRequest struct {
 	VerifyCode string `json:"verify_code"`
 }
 
+// IMChannelPlugin defines model for IMChannelPlugin.
+type IMChannelPlugin struct {
+	Capabilities []IMChannelPluginCapabilities `json:"capabilities"`
+	IconSvg      *string                       `json:"icon_svg,omitempty"`
+	Id           string                        `json:"id"`
+	MaxTextChars int                           `json:"max_text_chars"`
+	Name         string                        `json:"name"`
+}
+
+// IMChannelPluginCapabilities defines model for IMChannelPlugin.Capabilities.
+type IMChannelPluginCapabilities string
+
 // IMChannelProvider Network IM channel provider identifier.
-type IMChannelProvider string
+type IMChannelProvider = string
 
 // Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 type Id = string
@@ -3074,6 +3155,7 @@ type InternalErrorCode string
 
 // InternalIMChannelPairingPollResult defines model for InternalIMChannelPairingPollResult.
 type InternalIMChannelPairingPollResult struct {
+	Challenge   *IMChannelAuthChallenge `json:"challenge,omitempty"`
 	Config      *map[string]interface{} `json:"config,omitempty"`
 	Credentials *map[string]interface{} `json:"credentials,omitempty"`
 	ErrorCode   *string                 `json:"error_code,omitempty"`
@@ -3090,12 +3172,21 @@ type InternalIMChannelPairingPollResult struct {
 // InternalIMChannelPairingStartRequest defines model for InternalIMChannelPairingStartRequest.
 type InternalIMChannelPairingStartRequest struct {
 	// Provider Network IM channel provider identifier.
-	Provider IMChannelProvider `json:"provider"`
+	Provider IMChannelProvider        `json:"provider"`
+	Target   *InternalIMChannelTarget `json:"target,omitempty"`
 }
 
 // InternalIMChannelReconcileResult defines model for InternalIMChannelReconcileResult.
 type InternalIMChannelReconcileResult struct {
 	ActiveBindings int `json:"active_bindings"`
+}
+
+// InternalIMChannelTarget defines model for InternalIMChannelTarget.
+type InternalIMChannelTarget struct {
+	ComputerId   string `json:"computer_id"`
+	Fingerprint  string `json:"fingerprint"`
+	OwnerActorId string `json:"owner_actor_id"`
+	TenantId     string `json:"tenant_id"`
 }
 
 // InternalIMChannelWakeRequest defines model for InternalIMChannelWakeRequest.
@@ -3183,16 +3274,24 @@ type LocalComputerPlugin struct {
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
 	// AuthorizationOrigins Exact HTTPS origins declared for the plugin's CLI sign-in links.
-	AuthorizationOrigins *[]string                        `json:"authorization_origins,omitempty"`
-	Capabilities         *[]PluginCapability              `json:"capabilities,omitempty"`
-	ConfiguredEnvKeys    []string                         `json:"configured_env_keys"`
-	Connectors           *[]PluginConnector               `json:"connectors,omitempty"`
-	Description          *string                          `json:"description,omitempty"`
-	DocsUrl              *string                          `json:"docs_url,omitempty"`
-	Enabled              bool                             `json:"enabled"`
-	ErrorCode            *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Fingerprint          *string                          `json:"fingerprint,omitempty"`
-	IconSvg              *string                          `json:"icon_svg,omitempty"`
+	AuthorizationOrigins *[]string           `json:"authorization_origins,omitempty"`
+	Capabilities         *[]PluginCapability `json:"capabilities,omitempty"`
+	Channels             *[]struct {
+		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
+
+		// Id Stable identifier of a curated or locally registered plugin.
+		Id           PluginId `json:"id"`
+		MaxTextChars *int     `json:"max_text_chars,omitempty"`
+		Name         string   `json:"name"`
+	} `json:"channels,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id            PluginId       `json:"id"`
@@ -3215,6 +3314,9 @@ type LocalComputerPlugin struct {
 	Uninstalled     *bool   `json:"uninstalled,omitempty"`
 	Version         *string `json:"version,omitempty"`
 }
+
+// LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
+type LocalComputerPluginChannelsCapabilities string
 
 // LocalComputerToolCall defines model for LocalComputerToolCall.
 type LocalComputerToolCall struct {
@@ -5908,6 +6010,9 @@ type ClientInterface interface {
 
 	SubmitNodeIMChannelPairingVerifyCode(ctx context.Context, pairingId string, body SubmitNodeIMChannelPairingVerifyCodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListNodeChannelPlugins request
+	ListNodeChannelPlugins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ReconcileIMChannels request
 	ReconcileIMChannels(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6628,6 +6733,18 @@ func (c *Client) SubmitNodeIMChannelPairingVerifyCodeWithBody(ctx context.Contex
 
 func (c *Client) SubmitNodeIMChannelPairingVerifyCode(ctx context.Context, pairingId string, body SubmitNodeIMChannelPairingVerifyCodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSubmitNodeIMChannelPairingVerifyCodeRequest(c.Server, pairingId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListNodeChannelPlugins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListNodeChannelPluginsRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -8579,6 +8696,33 @@ func NewSubmitNodeIMChannelPairingVerifyCodeRequestWithBody(server string, pairi
 	return req, nil
 }
 
+// NewListNodeChannelPluginsRequest generates requests for ListNodeChannelPlugins
+func NewListNodeChannelPluginsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/channels/plugins")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewReconcileIMChannelsRequest generates requests for ReconcileIMChannels
 func NewReconcileIMChannelsRequest(server string) (*http.Request, error) {
 	var err error
@@ -10494,6 +10638,9 @@ type ClientWithResponsesInterface interface {
 
 	SubmitNodeIMChannelPairingVerifyCodeWithResponse(ctx context.Context, pairingId string, body SubmitNodeIMChannelPairingVerifyCodeJSONRequestBody, reqEditors ...RequestEditorFn) (*SubmitNodeIMChannelPairingVerifyCodeResponse, error)
 
+	// ListNodeChannelPluginsWithResponse request
+	ListNodeChannelPluginsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListNodeChannelPluginsResponse, error)
+
 	// ReconcileIMChannelsWithResponse request
 	ReconcileIMChannelsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ReconcileIMChannelsResponse, error)
 
@@ -11592,6 +11739,37 @@ func (r SubmitNodeIMChannelPairingVerifyCodeResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r SubmitNodeIMChannelPairingVerifyCodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListNodeChannelPluginsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *[]IMChannelPlugin
+	JSON401      *Unauthenticated
+}
+
+// Status returns HTTPResponse.Status
+func (r ListNodeChannelPluginsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListNodeChannelPluginsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListNodeChannelPluginsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -13173,6 +13351,15 @@ func (c *ClientWithResponses) SubmitNodeIMChannelPairingVerifyCodeWithResponse(c
 		return nil, err
 	}
 	return ParseSubmitNodeIMChannelPairingVerifyCodeResponse(rsp)
+}
+
+// ListNodeChannelPluginsWithResponse request returning *ListNodeChannelPluginsResponse
+func (c *ClientWithResponses) ListNodeChannelPluginsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListNodeChannelPluginsResponse, error) {
+	rsp, err := c.ListNodeChannelPlugins(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListNodeChannelPluginsResponse(rsp)
 }
 
 // ReconcileIMChannelsWithResponse request returning *ReconcileIMChannelsResponse
@@ -14993,6 +15180,39 @@ func ParseSubmitNodeIMChannelPairingVerifyCodeResponse(rsp *http.Response) (*Sub
 			return nil, err
 		}
 		response.JSON413 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListNodeChannelPluginsResponse parses an HTTP response from a ListNodeChannelPluginsWithResponse call
+func ParseListNodeChannelPluginsResponse(rsp *http.Response) (*ListNodeChannelPluginsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListNodeChannelPluginsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []IMChannelPlugin
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 

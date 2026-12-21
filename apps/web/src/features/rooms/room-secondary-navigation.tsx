@@ -360,11 +360,9 @@ export function RoomSecondaryNavigation({
                   <ChannelRoomLink
                     active={room.id === activeRoomId}
                     displayName={
-                      room.channel === "wechat"
-                        ? t(roomListMessages.channelWeChat)
-                        : room.channel === "imessage"
-                          ? t(roomListMessages.channelIMessage)
-                          : room.name
+                      room.channel === "imessage"
+                        ? t(roomListMessages.channelIMessage)
+                        : room.name
                     }
                     failed={failedRooms.has(room.id)}
                     onNavigate={(event) => completeNavigation(event, room.id)}

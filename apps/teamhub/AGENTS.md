@@ -136,8 +136,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
-  credentials via `secretbox`, interactive pairing, and inbound/outbound Another
-  Me routing), and the older feature packages.
+  credentials via `secretbox`, server plugin manifests from the channels
+  role, owner-bound pairing challenges, and inbound/outbound Another Me
+  routing), and the older feature packages.
 - `internal/document` owns Library batch moves and trash. The caller supplies
   one view, the expected folder (omitted for root), and 1–500 unique Document
   IDs. Recheck the entire selection in a single transaction. Personal moves

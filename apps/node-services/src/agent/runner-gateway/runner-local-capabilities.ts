@@ -1,5 +1,6 @@
 import type {
   PluginDiagnostic,
+  PluginChannelRequest,
   ByokModelList,
   ByokTestResult,
   CapabilityPlugin,
@@ -407,6 +408,32 @@ export class RunnerLocalCapabilities {
   async configurePlugin(
     command: LocalPluginConfigureCommand,
   ): Promise<PluginDiagnostic> {
+    return (await this.#executePlugin(command)).plugin;
+  }
+
+  async exchangeChannel(
+    command: LocalPluginConfigureCommand,
+    request: PluginChannelRequest,
+  ) {
+    const reply = await this.#executePlugin(command, request);
+    if (!reply.channel_result)
+      throw new Error("Missing local channel response");
+    const channel = reply.plugin.channels?.find(
+      (item) => item.id === request.channel_id,
+    );
+    if (!channel) throw new Error("Channel descriptor missing");
+    return {
+      ...reply.channel_result,
+      label: channel.name,
+      capabilities: channel.capabilities ?? ["text"],
+      max_text_chars: channel.max_text_chars ?? 3000,
+    };
+  }
+
+  async #executePlugin(
+    command: LocalPluginConfigureCommand,
+    request?: PluginChannelRequest,
+  ) {
     const connection = this.#requireOwnerConnection(command);
     if (
       !isComputerVersionAtLeast(
@@ -425,11 +452,12 @@ export class RunnerLocalCapabilities {
       {
         kind: "local_plugin",
         target: {
-          action: "configure",
+          action: request ? "channel" : "configure",
           plugin_id: command.pluginId,
           ...(command.fingerprint ? { fingerprint: command.fingerprint } : {}),
         },
         fields: {
+          ...(request ? { channel_request: request } : {}),
           ...(command.enabled !== undefined
             ? { enabled: command.enabled }
             : {}),
@@ -450,7 +478,7 @@ export class RunnerLocalCapabilities {
             ? { clear_env_keys: [...command.clearEnvKeys] }
             : {}),
         },
-        timeoutMs: LOCAL_PLUGIN_TIMEOUT_MS,
+        timeoutMs: request ? 20_000 : LOCAL_PLUGIN_TIMEOUT_MS,
         timeoutError: () =>
           new LocalPluginError(
             "LOCAL_PLUGIN_TIMEOUT",
@@ -466,7 +494,7 @@ export class RunnerLocalCapabilities {
         result.error.retryable,
       );
     }
-    return result.plugin;
+    return result;
   }
 
   /** Sends one managed runtime setup command (status, install, login, submit_code, cancel). */

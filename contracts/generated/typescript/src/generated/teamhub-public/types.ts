@@ -5525,11 +5525,8 @@ export interface components {
       background_failure?: components["schemas"]["AnotherMeBackgroundFailure"];
       placement_blocker?: components["schemas"]["AnotherMePlacementBlocker"];
     };
-    /**
-     * @description External messaging channel bridged to this Room.
-     * @enum {string}
-     */
-    RoomChannel: "imessage" | "wechat";
+    /** @description External messaging channel bridged to this Room. */
+    RoomChannel: string;
     /**
      * @description Personal Room participation; leaving preserves membership and its role.
      * @enum {string}
@@ -5626,7 +5623,7 @@ export interface components {
      * @description Product capability aspect provided by a local plugin bundle.
      * @enum {string}
      */
-    PluginCapability: "runtime" | "connector" | "skill";
+    PluginCapability: "runtime" | "connector" | "skill" | "channel";
     /** @description Metadata of one Agent Skill bundled inside a local plugin. */
     PluginSkill: {
       name: string;
@@ -5691,6 +5688,12 @@ export interface components {
       allowed_env: components["schemas"]["PluginEnvKeySpec"][];
       configured_env_keys: string[];
       models: components["schemas"]["AgentModel"][];
+      channels?: {
+        id: components["schemas"]["PluginId"];
+        name: string;
+        capabilities?: ("text" | "typing" | "image" | "file")[];
+        max_text_chars?: number;
+      }[];
       capabilities?: components["schemas"]["PluginCapability"][];
       skills?: components["schemas"]["PluginSkill"][];
       connectors?: components["schemas"]["PluginConnector"][];
@@ -11042,11 +11045,15 @@ export interface components {
       calendars: components["schemas"]["GoogleCalendar"][];
       next_page_token?: string;
     };
-    /**
-     * @description Network IM channel provider identifier.
-     * @enum {string}
-     */
-    IMChannelProvider: "wechat";
+    IMChannelPlugin: {
+      id: string;
+      name: string;
+      icon_svg?: string;
+      capabilities: ("text" | "typing" | "image" | "file")[];
+      max_text_chars: number;
+    };
+    /** @description Network IM channel provider identifier. */
+    IMChannelProvider: string;
     /**
      * @description Live operational state of one IM channel binding.
      * @enum {string}
@@ -11076,6 +11083,7 @@ export interface components {
     IMChannelListResponse: {
       /** @description True when secret storage and Node Services channel supervision are available. */
       available: boolean;
+      plugins?: components["schemas"]["IMChannelPlugin"][];
       supported_providers: components["schemas"]["IMChannelProvider"][];
       bindings: components["schemas"]["IMChannelBinding"][];
     };
@@ -11087,6 +11095,7 @@ export interface components {
      * @enum {string}
      */
     IMChannelPairingStatus:
+      | "waiting_browser"
       | "waiting_scan"
       | "scanned"
       | "need_verify_code"
@@ -11094,10 +11103,16 @@ export interface components {
       | "confirmed"
       | "expired"
       | "failed";
+    IMChannelAuthChallenge: {
+      /** @enum {string} */
+      type: "qr" | "url" | "code";
+      value?: string;
+    };
     IMChannelPairingSession: {
       pairing_id: string;
       provider: components["schemas"]["IMChannelProvider"];
       status: components["schemas"]["IMChannelPairingStatus"];
+      challenge?: components["schemas"]["IMChannelAuthChallenge"];
       qr_code_url?: string;
       error_code?: string;
       binding?: components["schemas"]["IMChannelBinding"];
@@ -19646,7 +19661,10 @@ export interface operations {
   };
   startIMChannelPairing: {
     parameters: {
-      query?: never;
+      query?: {
+        computer_id?: string;
+        fingerprint?: string;
+      };
       header?: never;
       path: {
         provider: components["schemas"]["IMChannelProvider"];

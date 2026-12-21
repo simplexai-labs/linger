@@ -31,7 +31,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/channels", nil, session, a.listIMChannels),
 		route(http.MethodPatch, "/v0/channels/:provider", nil, session, a.updateIMChannel),
 		route(http.MethodDelete, "/v0/channels/:provider", nil, session, a.disconnectIMChannel),
-		route(http.MethodPost, "/v0/channels/:provider/pairings", nil, session, a.startIMChannelPairing),
+		route(http.MethodPost, "/v0/channels/:provider/pairings", httpapi.StartIMChannelPairingParams{}, session, a.startIMChannelPairing),
 		route(http.MethodGet, "/v0/channels/pairings/:pairingId", nil, session, a.getIMChannelPairing),
 		route(http.MethodPost, "/v0/channels/pairings/:pairingId/verify-code", nil, session, a.submitIMChannelPairingVerifyCode),
 		route(http.MethodPost, "/v0/decisions/:decisionId", nil, session, a.decideDecision),

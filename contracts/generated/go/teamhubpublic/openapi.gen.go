@@ -2057,6 +2057,27 @@ func (e GoogleCalendarAccessRole) Valid() bool {
 	}
 }
 
+// Defines values for IMChannelAuthChallengeType.
+const (
+	IMChannelAuthChallengeTypeCode IMChannelAuthChallengeType = "code"
+	IMChannelAuthChallengeTypeQr   IMChannelAuthChallengeType = "qr"
+	IMChannelAuthChallengeTypeUrl  IMChannelAuthChallengeType = "url"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelAuthChallengeType enum.
+func (e IMChannelAuthChallengeType) Valid() bool {
+	switch e {
+	case IMChannelAuthChallengeTypeCode:
+		return true
+	case IMChannelAuthChallengeTypeQr:
+		return true
+	case IMChannelAuthChallengeTypeUrl:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IMChannelPairingStatus.
 const (
 	IMChannelPairingStatusConfirmed         IMChannelPairingStatus = "confirmed"
@@ -2065,6 +2086,7 @@ const (
 	IMChannelPairingStatusNeedVerifyCode    IMChannelPairingStatus = "need_verify_code"
 	IMChannelPairingStatusScanned           IMChannelPairingStatus = "scanned"
 	IMChannelPairingStatusVerifyCodeBlocked IMChannelPairingStatus = "verify_code_blocked"
+	IMChannelPairingStatusWaitingBrowser    IMChannelPairingStatus = "waiting_browser"
 	IMChannelPairingStatusWaitingScan       IMChannelPairingStatus = "waiting_scan"
 )
 
@@ -2083,6 +2105,8 @@ func (e IMChannelPairingStatus) Valid() bool {
 		return true
 	case IMChannelPairingStatusVerifyCodeBlocked:
 		return true
+	case IMChannelPairingStatusWaitingBrowser:
+		return true
 	case IMChannelPairingStatusWaitingScan:
 		return true
 	default:
@@ -2090,15 +2114,24 @@ func (e IMChannelPairingStatus) Valid() bool {
 	}
 }
 
-// Defines values for IMChannelProvider.
+// Defines values for IMChannelPluginCapabilities.
 const (
-	IMChannelProviderWechat IMChannelProvider = "wechat"
+	IMChannelPluginCapabilitiesFile   IMChannelPluginCapabilities = "file"
+	IMChannelPluginCapabilitiesImage  IMChannelPluginCapabilities = "image"
+	IMChannelPluginCapabilitiesText   IMChannelPluginCapabilities = "text"
+	IMChannelPluginCapabilitiesTyping IMChannelPluginCapabilities = "typing"
 )
 
-// Valid indicates whether the value is a known member of the IMChannelProvider enum.
-func (e IMChannelProvider) Valid() bool {
+// Valid indicates whether the value is a known member of the IMChannelPluginCapabilities enum.
+func (e IMChannelPluginCapabilities) Valid() bool {
 	switch e {
-	case IMChannelProviderWechat:
+	case IMChannelPluginCapabilitiesFile:
+		return true
+	case IMChannelPluginCapabilitiesImage:
+		return true
+	case IMChannelPluginCapabilitiesText:
+		return true
+	case IMChannelPluginCapabilitiesTyping:
 		return true
 	default:
 		return false
@@ -2234,6 +2267,30 @@ func (e LocalComputerStatus) Valid() bool {
 	case LocalComputerStatusOffline:
 		return true
 	case LocalComputerStatusOnline:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalComputerPluginChannelsCapabilities.
+const (
+	LocalComputerPluginChannelsCapabilitiesFile   LocalComputerPluginChannelsCapabilities = "file"
+	LocalComputerPluginChannelsCapabilitiesImage  LocalComputerPluginChannelsCapabilities = "image"
+	LocalComputerPluginChannelsCapabilitiesText   LocalComputerPluginChannelsCapabilities = "text"
+	LocalComputerPluginChannelsCapabilitiesTyping LocalComputerPluginChannelsCapabilities = "typing"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsCapabilities enum.
+func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsCapabilitiesFile:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesImage:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesText:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesTyping:
 		return true
 	default:
 		return false
@@ -4681,6 +4738,7 @@ func (e PhonePlatform) Valid() bool {
 
 // Defines values for PluginCapability.
 const (
+	PluginCapabilityChannel   PluginCapability = "channel"
 	PluginCapabilityConnector PluginCapability = "connector"
 	PluginCapabilityRuntime   PluginCapability = "runtime"
 	PluginCapabilitySkill     PluginCapability = "skill"
@@ -4689,6 +4747,8 @@ const (
 // Valid indicates whether the value is a known member of the PluginCapability enum.
 func (e PluginCapability) Valid() bool {
 	switch e {
+	case PluginCapabilityChannel:
+		return true
 	case PluginCapabilityConnector:
 		return true
 	case PluginCapabilityRuntime:
@@ -4943,24 +5003,6 @@ func (e RoomBackgroundTaskStatus) Valid() bool {
 	case RoomBackgroundTaskStatusWaitingForApproval:
 		return true
 	case RoomBackgroundTaskStatusYielded:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomChannel.
-const (
-	RoomChannelImessage RoomChannel = "imessage"
-	RoomChannelWechat   RoomChannel = "wechat"
-)
-
-// Valid indicates whether the value is a known member of the RoomChannel enum.
-func (e RoomChannel) Valid() bool {
-	switch e {
-	case RoomChannelImessage:
-		return true
-	case RoomChannelWechat:
 		return true
 	default:
 		return false
@@ -5389,16 +5431,16 @@ func (e RoutineWeekday) Valid() bool {
 
 // Defines values for RuntimePermissionDecisionViewKind.
 const (
-	RuntimePermissionDecisionViewKindCode RuntimePermissionDecisionViewKind = "code"
-	RuntimePermissionDecisionViewKindGui  RuntimePermissionDecisionViewKind = "gui"
+	Code RuntimePermissionDecisionViewKind = "code"
+	Gui  RuntimePermissionDecisionViewKind = "gui"
 )
 
 // Valid indicates whether the value is a known member of the RuntimePermissionDecisionViewKind enum.
 func (e RuntimePermissionDecisionViewKind) Valid() bool {
 	switch e {
-	case RuntimePermissionDecisionViewKindCode:
+	case Code:
 		return true
-	case RuntimePermissionDecisionViewKindGui:
+	case Gui:
 		return true
 	default:
 		return false
@@ -9060,6 +9102,15 @@ type HumanRoomCreateRequest struct {
 	Name        string  `json:"name"`
 }
 
+// IMChannelAuthChallenge defines model for IMChannelAuthChallenge.
+type IMChannelAuthChallenge struct {
+	Type  IMChannelAuthChallengeType `json:"type"`
+	Value *string                    `json:"value,omitempty"`
+}
+
+// IMChannelAuthChallengeType defines model for IMChannelAuthChallenge.Type.
+type IMChannelAuthChallengeType string
+
 // IMChannelBinding defines model for IMChannelBinding.
 type IMChannelBinding struct {
 	// CooldownUntil UTC timestamp in RFC 3339 format with an explicit offset.
@@ -9096,14 +9147,16 @@ type IMChannelListResponse struct {
 	// Available True when secret storage and Node Services channel supervision are available.
 	Available          bool                `json:"available"`
 	Bindings           []IMChannelBinding  `json:"bindings"`
+	Plugins            *[]IMChannelPlugin  `json:"plugins,omitempty"`
 	SupportedProviders []IMChannelProvider `json:"supported_providers"`
 }
 
 // IMChannelPairingSession defines model for IMChannelPairingSession.
 type IMChannelPairingSession struct {
-	Binding   *IMChannelBinding `json:"binding,omitempty"`
-	ErrorCode *string           `json:"error_code,omitempty"`
-	PairingId string            `json:"pairing_id"`
+	Binding   *IMChannelBinding       `json:"binding,omitempty"`
+	Challenge *IMChannelAuthChallenge `json:"challenge,omitempty"`
+	ErrorCode *string                 `json:"error_code,omitempty"`
+	PairingId string                  `json:"pairing_id"`
 
 	// Provider Network IM channel provider identifier.
 	Provider  IMChannelProvider `json:"provider"`
@@ -9121,8 +9174,20 @@ type IMChannelPairingVerifyRequest struct {
 	VerifyCode string `json:"verify_code"`
 }
 
+// IMChannelPlugin defines model for IMChannelPlugin.
+type IMChannelPlugin struct {
+	Capabilities []IMChannelPluginCapabilities `json:"capabilities"`
+	IconSvg      *string                       `json:"icon_svg,omitempty"`
+	Id           string                        `json:"id"`
+	MaxTextChars int                           `json:"max_text_chars"`
+	Name         string                        `json:"name"`
+}
+
+// IMChannelPluginCapabilities defines model for IMChannelPlugin.Capabilities.
+type IMChannelPluginCapabilities string
+
 // IMChannelProvider Network IM channel provider identifier.
-type IMChannelProvider string
+type IMChannelProvider = string
 
 // IMChannelRuntimeStatus Live operational state of one IM channel binding.
 type IMChannelRuntimeStatus string
@@ -9318,16 +9383,24 @@ type LocalComputerPlugin struct {
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
 	// AuthorizationOrigins Exact HTTPS origins declared for the plugin's CLI sign-in links.
-	AuthorizationOrigins *[]string                        `json:"authorization_origins,omitempty"`
-	Capabilities         *[]PluginCapability              `json:"capabilities,omitempty"`
-	ConfiguredEnvKeys    []string                         `json:"configured_env_keys"`
-	Connectors           *[]PluginConnector               `json:"connectors,omitempty"`
-	Description          *string                          `json:"description,omitempty"`
-	DocsUrl              *string                          `json:"docs_url,omitempty"`
-	Enabled              bool                             `json:"enabled"`
-	ErrorCode            *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Fingerprint          *string                          `json:"fingerprint,omitempty"`
-	IconSvg              *string                          `json:"icon_svg,omitempty"`
+	AuthorizationOrigins *[]string           `json:"authorization_origins,omitempty"`
+	Capabilities         *[]PluginCapability `json:"capabilities,omitempty"`
+	Channels             *[]struct {
+		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
+
+		// Id Stable identifier of a curated or locally registered plugin.
+		Id           PluginId `json:"id"`
+		MaxTextChars *int     `json:"max_text_chars,omitempty"`
+		Name         string   `json:"name"`
+	} `json:"channels,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id            PluginId       `json:"id"`
@@ -9350,6 +9423,9 @@ type LocalComputerPlugin struct {
 	Uninstalled     *bool   `json:"uninstalled,omitempty"`
 	Version         *string `json:"version,omitempty"`
 }
+
+// LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
+type LocalComputerPluginChannelsCapabilities string
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {
@@ -11900,7 +11976,7 @@ type RoomBackgroundTaskList struct {
 type RoomBackgroundTaskStatus string
 
 // RoomChannel External messaging channel bridged to this Room.
-type RoomChannel string
+type RoomChannel = string
 
 // RoomCreationDecisionView defines model for RoomCreationDecisionView.
 type RoomCreationDecisionView struct {
@@ -14253,6 +14329,12 @@ type VoiceProviderKeyRefused = VoiceProviderKeyErrorResponse
 
 // sessionCookieContextKey is the context key for sessionCookie security scheme
 type sessionCookieContextKey string
+
+// StartIMChannelPairingParams defines parameters for StartIMChannelPairing.
+type StartIMChannelPairingParams struct {
+	ComputerId  *string `form:"computer_id,omitempty" json:"computer_id,omitempty"`
+	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+}
 
 // DownloadDocumentPublicationGroupArchiveParams defines parameters for DownloadDocumentPublicationGroupArchive.
 type DownloadDocumentPublicationGroupArchiveParams struct {

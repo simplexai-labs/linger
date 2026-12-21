@@ -79,7 +79,7 @@ export function runtimeBlockedByPolicy(
   return (
     plugin.source === "local" &&
     computer.allow_unverified_plugins === false &&
-    isStandaloneRuntime(plugin)
+    (isStandaloneRuntime(plugin) || !!plugin.channels?.length)
   );
 }
 
@@ -95,7 +95,7 @@ export function pluginRuntimeStatus(plugin: TeamHubLocalComputerPlugin) {
 }
 
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
-  if (!isStandaloneRuntime(plugin)) return false;
+  if (!isStandaloneRuntime(plugin) && !plugin.channels?.length) return false;
   // A running CLI can authenticate through its own login without a saved key.
   return (
     plugin.status === "authentication_required" ||

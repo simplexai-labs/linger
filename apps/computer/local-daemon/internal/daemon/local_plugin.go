@@ -89,24 +89,37 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 		return sendFailed("LOCAL_PLUGIN_EXPIRED", "The local plugin configuration request expired; try again.", true)
 	case d.localPlugin == nil:
 		return sendFailed("LOCAL_PLUGIN_UNAVAILABLE", "External local plugin management is unavailable on this Computer.", false)
-	case request.Action != "configure":
+	case request.Action != "configure" && request.Action != "channel":
 		return sendFailed(plugins.CodeInvalidConfig, "Unsupported local plugin action.", false)
 	}
 
 	commandCtx, cancel := context.WithDeadline(ctx, expiresAt)
 	defer cancel()
 
-	diagnostic, cfgErr := d.localPlugin.Configure(commandCtx, plugins.ConfigureInput{
-		PluginID:            request.PluginID,
-		Fingerprint:         request.Fingerprint,
-		Enabled:             request.Enabled,
-		AuthorizeConnector:  request.AuthorizeConnector,
-		DisconnectConnector: request.DisconnectConnector,
-		AllowUnverified:     request.AllowUnverified,
-		Uninstall:           request.Uninstall != nil && *request.Uninstall,
-		EnvEntries:          request.EnvEntries,
-		ClearEnvKeys:        request.ClearEnvKeys,
-	})
+	var diagnostic wire.PluginDiagnostic
+	var cfgErr error
+	var channelResult *wire.PluginChannelResult
+	if request.Action == "channel" {
+		channels, ok := d.localPlugin.(interface {
+			ExchangeChannel(context.Context, string, string, wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error)
+		})
+		if !ok || request.ChannelRequest == nil {
+			return sendFailed(plugins.CodeInvalidConfig, "Unsupported channel request.", false)
+		}
+		diagnostic, channelResult, cfgErr = channels.ExchangeChannel(commandCtx, request.PluginID, request.Fingerprint, *request.ChannelRequest)
+	} else {
+		diagnostic, cfgErr = d.localPlugin.Configure(commandCtx, plugins.ConfigureInput{
+			PluginID:            request.PluginID,
+			Fingerprint:         request.Fingerprint,
+			Enabled:             request.Enabled,
+			AuthorizeConnector:  request.AuthorizeConnector,
+			DisconnectConnector: request.DisconnectConnector,
+			AllowUnverified:     request.AllowUnverified,
+			Uninstall:           request.Uninstall != nil && *request.Uninstall,
+			EnvEntries:          request.EnvEntries,
+			ClearEnvKeys:        request.ClearEnvKeys,
+		})
+	}
 	if cfgErr != nil {
 		var typed *plugins.PluginError
 		if errors.As(cfgErr, &typed) {
@@ -117,13 +130,16 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 		return sendFailed(plugins.CodeProbeFailed, "Could not configure the local plugin on this Computer.", true)
 	}
 
-	slog.Info("local_plugin.command_succeeded",
-		"plugin_id", diagnostic.ID,
-		"enabled", diagnostic.Enabled,
-		"status", diagnostic.Status,
-		"models", len(diagnostic.Models),
-	)
+	if channelResult == nil {
+		slog.Info("local_plugin.command_succeeded",
+			"plugin_id", diagnostic.ID,
+			"enabled", diagnostic.Enabled,
+			"status", diagnostic.Status,
+			"models", len(diagnostic.Models),
+		)
+	}
 	frame := wire.CapabilityPluginSucceeded{
+		ChannelResult:   channelResult,
 		ProtocolVersion: request.ProtocolVersion,
 		CommandID:       request.CommandID,
 		RunnerID:        request.RunnerID,

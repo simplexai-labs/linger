@@ -868,7 +868,7 @@ components:
       enum: [room, direct, thread]
     RoomChannel:
       type: string
-      enum: [imessage, wechat]
+      pattern: '^([a-z0-9][a-z0-9_-]{0,31}|plugin\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_-]{0,31})$'
       description: External messaging channel bridged to this Room.
     RoomParticipationStatus:
       type: string

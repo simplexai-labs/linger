@@ -57,11 +57,12 @@ components:
     PluginCapability:
       description: Product capability aspect provided by a local plugin bundle.
       type: string
-      enum: [runtime, connector, skill]
+      enum: [runtime, connector, skill, channel]
       x-enum-varnames:
         - PluginCapabilityRuntime
         - PluginCapabilityConnector
         - PluginCapabilitySkill
+        - PluginCapabilityChannel
     PluginSkill:
       description: Metadata of one Agent Skill bundled inside a local plugin.
       type: object
@@ -248,9 +249,24 @@ components:
           maxItems: 100
           items:
             $ref: "./domain.yaml#/components/schemas/AgentModel"
+        channels:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id: { $ref: "#/components/schemas/PluginId" }
+              name: { type: string, maxLength: 120 }
+              capabilities:
+                type: array
+                uniqueItems: true
+                items: { type: string, enum: [text, typing, image, file] }
+              max_text_chars: { type: integer, minimum: 128, maximum: 4096 }
         capabilities:
           type: array
-          maxItems: 3
+          maxItems: 4
           uniqueItems: true
           items:
             $ref: "#/components/schemas/PluginCapability"

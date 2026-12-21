@@ -193,19 +193,19 @@ func (e AgentRuntimeAcceptedContextStateTargetResidency) Valid() bool {
 
 // Defines values for AgentRuntimeActivityContentBlockFormat.
 const (
-	Code AgentRuntimeActivityContentBlockFormat = "code"
-	Json AgentRuntimeActivityContentBlockFormat = "json"
-	Text AgentRuntimeActivityContentBlockFormat = "text"
+	AgentRuntimeActivityContentBlockFormatCode AgentRuntimeActivityContentBlockFormat = "code"
+	AgentRuntimeActivityContentBlockFormatJson AgentRuntimeActivityContentBlockFormat = "json"
+	AgentRuntimeActivityContentBlockFormatText AgentRuntimeActivityContentBlockFormat = "text"
 )
 
 // Valid indicates whether the value is a known member of the AgentRuntimeActivityContentBlockFormat enum.
 func (e AgentRuntimeActivityContentBlockFormat) Valid() bool {
 	switch e {
-	case Code:
+	case AgentRuntimeActivityContentBlockFormatCode:
 		return true
-	case Json:
+	case AgentRuntimeActivityContentBlockFormatJson:
 		return true
-	case Text:
+	case AgentRuntimeActivityContentBlockFormatText:
 		return true
 	default:
 		return false
@@ -782,21 +782,6 @@ func (e FinishAgentLocalRunRequestTerminalType) Valid() bool {
 	}
 }
 
-// Defines values for IMChannelProvider.
-const (
-	IMChannelProviderWechat IMChannelProvider = "wechat"
-)
-
-// Valid indicates whether the value is a known member of the IMChannelProvider enum.
-func (e IMChannelProvider) Valid() bool {
-	switch e {
-	case IMChannelProviderWechat:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for IMChannelRuntimeStatus.
 const (
 	IMChannelRuntimeStatusAuthExpired  IMChannelRuntimeStatus = "auth_expired"
@@ -881,6 +866,30 @@ func (e InternalIMChannelOutboundEventEventType) Valid() bool {
 	case CardChanged:
 		return true
 	case MessageCreated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalComputerPluginChannelsCapabilities.
+const (
+	LocalComputerPluginChannelsCapabilitiesFile   LocalComputerPluginChannelsCapabilities = "file"
+	LocalComputerPluginChannelsCapabilitiesImage  LocalComputerPluginChannelsCapabilities = "image"
+	LocalComputerPluginChannelsCapabilitiesText   LocalComputerPluginChannelsCapabilities = "text"
+	LocalComputerPluginChannelsCapabilitiesTyping LocalComputerPluginChannelsCapabilities = "typing"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsCapabilities enum.
+func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsCapabilitiesFile:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesImage:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesText:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesTyping:
 		return true
 	default:
 		return false
@@ -2248,6 +2257,7 @@ func (e PersonalWikiDocumentRevisionWikiState) Valid() bool {
 
 // Defines values for PluginCapability.
 const (
+	PluginCapabilityChannel   PluginCapability = "channel"
 	PluginCapabilityConnector PluginCapability = "connector"
 	PluginCapabilityRuntime   PluginCapability = "runtime"
 	PluginCapabilitySkill     PluginCapability = "skill"
@@ -2256,6 +2266,8 @@ const (
 // Valid indicates whether the value is a known member of the PluginCapability enum.
 func (e PluginCapability) Valid() bool {
 	switch e {
+	case PluginCapabilityChannel:
+		return true
 	case PluginCapabilityConnector:
 		return true
 	case PluginCapabilityRuntime:
@@ -2384,24 +2396,6 @@ func (e RecordAnotherMeBackgroundCallRequestOutcome) Valid() bool {
 	case RecordAnotherMeBackgroundCallRequestOutcomeCompleted:
 		return true
 	case RecordAnotherMeBackgroundCallRequestOutcomeFailed:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomChannel.
-const (
-	RoomChannelImessage RoomChannel = "imessage"
-	RoomChannelWechat   RoomChannel = "wechat"
-)
-
-// Valid indicates whether the value is a known member of the RoomChannel enum.
-func (e RoomChannel) Valid() bool {
-	switch e {
-	case RoomChannelImessage:
-		return true
-	case RoomChannelWechat:
 		return true
 	default:
 		return false
@@ -3418,7 +3412,8 @@ type AgentExecutionContext struct {
 	Ref               AgentRuntimeContextRef `json:"ref"`
 
 	// RoomChannel External messaging channel bridged to this Room.
-	RoomChannel *RoomChannel `json:"room_channel,omitempty"`
+	RoomChannel             *RoomChannel `json:"room_channel,omitempty"`
+	RoomChannelCapabilities *[]string    `json:"room_channel_capabilities,omitempty"`
 
 	// RoomKind Trusted TeamHub Room shape. Present only for a Room-bound Meta Context and derived from TeamHub Room authority.
 	RoomKind *AgentExecutionContextRoomKind `json:"room_kind,omitempty"`
@@ -4518,7 +4513,7 @@ type GetAgentRuntimeSessionResult struct {
 }
 
 // IMChannelProvider Network IM channel provider identifier.
-type IMChannelProvider string
+type IMChannelProvider = string
 
 // IMChannelRuntimeStatus Live operational state of one IM channel binding.
 type IMChannelRuntimeStatus string
@@ -4694,16 +4689,24 @@ type LocalComputerPlugin struct {
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
 	// AuthorizationOrigins Exact HTTPS origins declared for the plugin's CLI sign-in links.
-	AuthorizationOrigins *[]string                        `json:"authorization_origins,omitempty"`
-	Capabilities         *[]PluginCapability              `json:"capabilities,omitempty"`
-	ConfiguredEnvKeys    []string                         `json:"configured_env_keys"`
-	Connectors           *[]PluginConnector               `json:"connectors,omitempty"`
-	Description          *string                          `json:"description,omitempty"`
-	DocsUrl              *string                          `json:"docs_url,omitempty"`
-	Enabled              bool                             `json:"enabled"`
-	ErrorCode            *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Fingerprint          *string                          `json:"fingerprint,omitempty"`
-	IconSvg              *string                          `json:"icon_svg,omitempty"`
+	AuthorizationOrigins *[]string           `json:"authorization_origins,omitempty"`
+	Capabilities         *[]PluginCapability `json:"capabilities,omitempty"`
+	Channels             *[]struct {
+		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
+
+		// Id Stable identifier of a curated or locally registered plugin.
+		Id           PluginId `json:"id"`
+		MaxTextChars *int     `json:"max_text_chars,omitempty"`
+		Name         string   `json:"name"`
+	} `json:"channels,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id            PluginId       `json:"id"`
@@ -4726,6 +4729,9 @@ type LocalComputerPlugin struct {
 	Uninstalled     *bool   `json:"uninstalled,omitempty"`
 	Version         *string `json:"version,omitempty"`
 }
+
+// LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
+type LocalComputerPluginChannelsCapabilities string
 
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.
 type LocalModel struct {
@@ -5991,7 +5997,7 @@ type RequeueAgentLocalRunRequest struct {
 }
 
 // RoomChannel External messaging channel bridged to this Room.
-type RoomChannel string
+type RoomChannel = string
 
 // RuntimeHumanInteractionCreated defines model for RuntimeHumanInteractionCreated.
 type RuntimeHumanInteractionCreated struct {

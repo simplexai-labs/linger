@@ -40,7 +40,10 @@ func (c probeCache) forget(id string) {
 }
 
 func specCapabilities(spec Spec) []string {
-	caps := make([]string, 0, 3)
+	caps := make([]string, 0, 4)
+	if len(spec.Channels) > 0 {
+		caps = append(caps, "channel")
+	}
 	if spec.Command != "" {
 		caps = append(caps, "runtime")
 	}
@@ -172,6 +175,9 @@ func (m *Manager) evaluatePlugin(
 		},
 	}
 
+	for _, ch := range spec.Channels {
+		out.diagnostic.Channels = append(out.diagnostic.Channels, wire.PluginChannel{ID: ch.ID, Name: ch.Name, Capabilities: ch.Capabilities, MaxTextChars: ch.MaxTextChars})
+	}
 	if stored.locked != nil && stored.Enabled != nil && *stored.Enabled {
 		out.diagnostic.Status = "error"
 		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: lockedCredentialsError().Message}
@@ -180,6 +186,19 @@ func (m *Manager) evaluatePlugin(
 	if !enabled {
 		out.diagnostic.Status = "disabled"
 		return out
+	}
+	if !hasRuntime && len(spec.Channels) > 0 && len(spec.Connectors) == 0 && len(spec.Skills) == 0 {
+		if !allowUnverified {
+			out.diagnostic.Status = "error"
+			out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Allow unverified local plugins to start this channel."}
+			return out
+		}
+		for _, field := range spec.AllowedEnv {
+			if field.Required && filteredEnv[field.Key] == "" {
+				out.diagnostic.Status = "authentication_required"
+				return out
+			}
+		}
 	}
 	if !hasRuntime {
 		return out.evaluateToolsAndSkills(allowUnverified)

@@ -370,14 +370,14 @@ type fakeCollab struct {
 	rejectContext bool
 }
 
-func (f *fakeCollab) OpenAnotherMeChannel(_ context.Context, _, _ string, channel httpapi.RoomChannel) (collaboration.DirectRoom, error) {
+func (f *fakeCollab) OpenAnotherMeChannel(_ context.Context, _, _ string, channel httpapi.RoomChannel, _ string) (collaboration.DirectRoom, error) {
 	f.openCalls++
 	if f.openErr != nil {
 		return collaboration.DirectRoom{}, f.openErr
 	}
 	roomID := f.channelRoom
 	if roomID == "" {
-		roomID = "room_channel_" + string(channel)
+		roomID = "room_channel_" + channel
 	}
 	return collaboration.DirectRoom{Status: 200, Room: httpapi.Room{Id: roomID}}, nil
 }
@@ -470,7 +470,7 @@ func (f *fakeNode) wakeCount() int {
 	return len(f.wakes)
 }
 
-func (f *fakeNode) StartPairing(_ context.Context, provider string) (NodePairingResult, error) {
+func (f *fakeNode) StartPairing(_ context.Context, provider string, _ *ChannelTarget) (NodePairingResult, error) {
 	return NodePairingResult{
 		PairingID: "node_pair_1",
 		Provider:  provider,
@@ -1156,4 +1156,8 @@ func TestSetEnabledFencesWorkersAndShortCircuitsNoOpAndIngestPinsSender(t *testi
 	if err != nil || p2.Binding == nil || p2.Binding.ID != p1.Binding.ID {
 		t.Fatalf("expected duplicate completion of same pairing session to keep binding ID %q, got %+v, %v", p1.Binding.ID, p2, err)
 	}
+}
+
+func (f *fakeNode) Plugins(context.Context) ([]Plugin, error) {
+	return []Plugin{{Id: "wechat", Name: "WeChat", MaxTextChars: 3800}}, nil
 }

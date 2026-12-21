@@ -73,7 +73,7 @@ func roomModel(room store.Room, creator store.Actor) httpapi.Room {
 		model.Description = &value
 	}
 	if room.ChannelKind.Valid && room.ChannelKind.String != "" {
-		channel := httpapi.RoomChannel(room.ChannelKind.String)
+		channel := room.ChannelKind.String
 		model.Channel = &channel
 	}
 	return model
@@ -150,7 +150,7 @@ func roomListItemModel(row store.ListRoomsForTenantAccountRow, creator store.Act
 		model.RootMessageId = &rootMessageID
 	}
 	if row.ChannelKind != "" {
-		channel := httpapi.RoomChannel(row.ChannelKind)
+		channel := row.ChannelKind
 		model.Channel = &channel
 	}
 	if row.PinnedAt.Valid {

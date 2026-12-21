@@ -3216,6 +3216,20 @@ func (PluginEnvKeySpec) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a PluginEnvKeySpec must carry.
 func (PluginEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
 
+// PluginChannel mirrors the PluginChannel schema shape.
+type PluginChannel struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	MaxTextChars *uint64  `json:"max_text_chars,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginChannel.
+func (PluginChannel) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginChannel must carry.
+func (PluginChannel) RequiredFields() []string { return []string{"id", "name"} }
+
 // PluginSkill mirrors the PluginSkill schema shape.
 type PluginSkill struct {
 	Name        string `json:"name"`
@@ -3286,6 +3300,7 @@ type PluginDiagnostic struct {
 	ConfiguredEnvKeys    []string               `json:"configured_env_keys"`
 	Models               []RuntimeModel         `json:"models"`
 	Capabilities         []string               `json:"capabilities,omitempty"`
+	Channels             []PluginChannel        `json:"channels,omitempty"`
 	Skills               []PluginSkill          `json:"skills,omitempty"`
 	Connectors           []PluginConnector      `json:"connectors,omitempty"`
 	Error                *PluginDiagnosticError `json:"error,omitempty"`
@@ -4849,27 +4864,81 @@ func (PluginEnvEntry) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a PluginEnvEntry must carry.
 func (PluginEnvEntry) RequiredFields() []string { return []string{"key", "value"} }
 
+// PluginChannelRequest mirrors the PluginChannelRequest schema shape.
+type PluginChannelRequest struct {
+	ChannelID  string `json:"channel_id"`
+	Method     string `json:"method"`
+	Session    string `json:"session"`
+	Peer       string `json:"peer,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
+	Text       string `json:"text,omitempty"`
+	DeliveryID string `json:"delivery_id,omitempty"`
+	VerifyCode string `json:"verify_code,omitempty"`
+	Filename   string `json:"filename,omitempty"`
+	MediaType  string `json:"media_type,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	Active     *bool  `json:"active,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginChannelRequest.
+func (PluginChannelRequest) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginChannelRequest must carry.
+func (PluginChannelRequest) RequiredFields() []string {
+	return []string{"channel_id", "method", "session"}
+}
+
+// PluginChannelChallenge mirrors the PluginChannelChallenge schema shape.
+type PluginChannelChallenge struct {
+	Type  string `json:"type"`
+	Value string `json:"value,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginChannelChallenge.
+func (PluginChannelChallenge) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginChannelChallenge must carry.
+func (PluginChannelChallenge) RequiredFields() []string { return []string{"type"} }
+
+// PluginChannelResult mirrors the PluginChannelResult schema shape.
+type PluginChannelResult struct {
+	State      string                  `json:"state"`
+	Qr         string                  `json:"qr,omitempty"`
+	Peer       string                  `json:"peer,omitempty"`
+	Cursor     string                  `json:"cursor,omitempty"`
+	ExternalID string                  `json:"external_id,omitempty"`
+	Text       string                  `json:"text,omitempty"`
+	Challenge  *PluginChannelChallenge `json:"challenge,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginChannelResult.
+func (PluginChannelResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginChannelResult must carry.
+func (PluginChannelResult) RequiredFields() []string { return []string{"state"} }
+
 // CapabilityPlugin mirrors the CapabilityPlugin schema shape.
 type CapabilityPlugin struct {
-	ProtocolVersion     string           `json:"protocol_version"`
-	CommandID           string           `json:"command_id"`
-	RunnerID            string           `json:"runner_id"`
-	TenantID            string           `json:"tenant_id"`
-	OwnerActorID        string           `json:"owner_actor_id"`
-	ConnectionEpoch     uint64           `json:"connection_epoch"`
-	ExpiresAt           string           `json:"expires_at"`
-	Type                string           `json:"type"`
-	Kind                string           `json:"kind"`
-	Action              string           `json:"action"`
-	Fingerprint         string           `json:"fingerprint,omitempty"`
-	PluginID            string           `json:"plugin_id"`
-	DisconnectConnector string           `json:"disconnect_connector,omitempty"`
-	AuthorizeConnector  string           `json:"authorize_connector,omitempty"`
-	Enabled             *bool            `json:"enabled,omitempty"`
-	AllowUnverified     *bool            `json:"allow_unverified,omitempty"`
-	Uninstall           *bool            `json:"uninstall,omitempty"`
-	EnvEntries          []PluginEnvEntry `json:"env_entries,omitempty"`
-	ClearEnvKeys        []string         `json:"clear_env_keys,omitempty"`
+	ProtocolVersion     string                `json:"protocol_version"`
+	CommandID           string                `json:"command_id"`
+	RunnerID            string                `json:"runner_id"`
+	TenantID            string                `json:"tenant_id"`
+	OwnerActorID        string                `json:"owner_actor_id"`
+	ConnectionEpoch     uint64                `json:"connection_epoch"`
+	ExpiresAt           string                `json:"expires_at"`
+	Type                string                `json:"type"`
+	Kind                string                `json:"kind"`
+	Action              string                `json:"action"`
+	Fingerprint         string                `json:"fingerprint,omitempty"`
+	ChannelRequest      *PluginChannelRequest `json:"channel_request,omitempty"`
+	PluginID            string                `json:"plugin_id"`
+	DisconnectConnector string                `json:"disconnect_connector,omitempty"`
+	AuthorizeConnector  string                `json:"authorize_connector,omitempty"`
+	Enabled             *bool                 `json:"enabled,omitempty"`
+	AllowUnverified     *bool                 `json:"allow_unverified,omitempty"`
+	Uninstall           *bool                 `json:"uninstall,omitempty"`
+	EnvEntries          []PluginEnvEntry      `json:"env_entries,omitempty"`
+	ClearEnvKeys        []string              `json:"clear_env_keys,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityPlugin.
@@ -4884,18 +4953,19 @@ func (CapabilityPlugin) RequiredFields() []string {
 
 // CapabilityPluginSucceeded mirrors the CapabilityPluginSucceeded schema shape.
 type CapabilityPluginSucceeded struct {
-	ProtocolVersion string           `json:"protocol_version"`
-	CommandID       string           `json:"command_id"`
-	RunnerID        string           `json:"runner_id"`
-	TenantID        string           `json:"tenant_id"`
-	OwnerActorID    string           `json:"owner_actor_id"`
-	ConnectionEpoch uint64           `json:"connection_epoch"`
-	ExpiresAt       string           `json:"expires_at"`
-	Type            string           `json:"type"`
-	Kind            string           `json:"kind"`
-	Action          string           `json:"action"`
-	Outcome         string           `json:"outcome"`
-	Plugin          PluginDiagnostic `json:"plugin"`
+	ProtocolVersion string               `json:"protocol_version"`
+	CommandID       string               `json:"command_id"`
+	RunnerID        string               `json:"runner_id"`
+	TenantID        string               `json:"tenant_id"`
+	OwnerActorID    string               `json:"owner_actor_id"`
+	ConnectionEpoch uint64               `json:"connection_epoch"`
+	ExpiresAt       string               `json:"expires_at"`
+	Type            string               `json:"type"`
+	Kind            string               `json:"kind"`
+	Action          string               `json:"action"`
+	Outcome         string               `json:"outcome"`
+	ChannelResult   *PluginChannelResult `json:"channel_result,omitempty"`
+	Plugin          PluginDiagnostic     `json:"plugin"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityPluginSucceeded.

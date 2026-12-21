@@ -1994,6 +1994,23 @@ paths:
           $ref: ../components/document-errors.yaml#/components/responses/DocumentInternalError
       security:
         - teamHubToRuntimeBearer: []
+  /v1/channels/plugins:
+    get:
+      operationId: listNodeChannelPlugins
+      summary: List installed server channel plugins.
+      responses:
+        "200":
+          description: Public plugin metadata.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: ../components/im-channels.yaml#/components/schemas/IMChannelPlugin
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+      security:
+        - agentManagementBearer: []
   /v1/channels:reconcile:
     post:
       operationId: reconcileIMChannels

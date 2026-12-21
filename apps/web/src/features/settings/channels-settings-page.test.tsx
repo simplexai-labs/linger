@@ -39,6 +39,42 @@ function renderPage(
 }
 
 describe("ChannelsSettingsPage", () => {
+  it("renders an unknown server plugin and its browser challenge without opening it automatically", async () => {
+    const api = {
+      GET: vi.fn(async () => ({
+        data: {
+          available: true,
+          supported_providers: ["sample"],
+          plugins: [
+            {
+              id: "sample",
+              name: "Test Inbox",
+              capabilities: ["text", "file"],
+              max_text_chars: 1024,
+            },
+          ],
+          bindings: [],
+        },
+      })),
+      POST: vi.fn(async () => ({
+        data: {
+          pairing_id: "session",
+          provider: "sample",
+          status: "waiting_browser",
+          challenge: { type: "url", value: "https://example.org/login" },
+        },
+      })),
+    };
+    renderPage(api);
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Use Test Inbox" }),
+    );
+    expect(
+      await screen.findByRole("link", { name: /example.org/ }),
+    ).toHaveAttribute("href", "https://example.org/login");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText("WeChat")).toBeNull();
+  });
   it("shows both WeChat and iMessage cards together on desktop and lets users pair WeChat via QR", async () => {
     const win = window as unknown as { lingerDesktop?: unknown };
     const previous = win.lingerDesktop;
@@ -65,6 +101,14 @@ describe("ChannelsSettingsPage", () => {
         data: {
           available: true,
           supported_providers: ["wechat"],
+          plugins: [
+            {
+              id: "wechat",
+              name: "WeChat",
+              capabilities: ["text"],
+              max_text_chars: 3800,
+            },
+          ],
           bindings: [],
         },
       })),
@@ -123,6 +167,14 @@ describe("ChannelsSettingsPage", () => {
         data: {
           available: true,
           supported_providers: ["wechat"],
+          plugins: [
+            {
+              id: "wechat",
+              name: "WeChat",
+              capabilities: ["text"],
+              max_text_chars: 3800,
+            },
+          ],
           bindings: [
             {
               id: "imc_1",
@@ -195,6 +247,14 @@ describe("ChannelsSettingsPage", () => {
         data: {
           available: true,
           supported_providers: ["wechat"],
+          plugins: [
+            {
+              id: "wechat",
+              name: "WeChat",
+              capabilities: ["text"],
+              max_text_chars: 3800,
+            },
+          ],
           bindings: [
             {
               id: "imc_paused",
@@ -285,6 +345,14 @@ describe("ChannelsSettingsPage", () => {
             data: {
               available: true,
               supported_providers: ["wechat"],
+              plugins: [
+                {
+                  id: "wechat",
+                  name: "WeChat",
+                  capabilities: ["text"],
+                  max_text_chars: 3800,
+                },
+              ],
               bindings: [],
             },
           });
@@ -321,9 +389,7 @@ describe("ChannelsSettingsPage", () => {
       expect(
         screen.queryByRole("img", { name: "WeChat pairing QR code" }),
       ).toBeNull();
-      expect(
-        screen.getByText("Pairing failed. Refresh the QR code to try again."),
-      ).toBeVisible();
+      expect(screen.getByText("Pairing failed. Try again.")).toBeVisible();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);

@@ -210,10 +210,13 @@ FROM agent_execution_contexts
 WHERE context_key=sqlc.arg(context_key)::text;
 
 -- name: ListRoomChannelsByIDs :many
-SELECT id, channel_kind::text AS channel_kind
-FROM rooms
-WHERE id = ANY(sqlc.arg(room_ids)::text[])
-  AND channel_kind IS NOT NULL;
+SELECT r.id, r.channel_kind::text AS channel_kind,
+  COALESCE(b.config_json->'capabilities', '[]'::jsonb)::jsonb AS channel_capabilities
+FROM rooms r
+LEFT JOIN im_channel_bindings b ON b.outbound_room_id = r.id
+  AND b.provider = r.channel_kind AND b.tenant_id = r.tenant_id AND b.enabled
+WHERE r.id = ANY(sqlc.arg(room_ids)::text[])
+  AND r.channel_kind IS NOT NULL;
 
 -- name: LockMetaContextsForRoomMemberships :exec
 -- Meta Contexts are locked in context_key order before any membership write

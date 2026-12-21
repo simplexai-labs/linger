@@ -8,12 +8,16 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 const (
 	nodePairingTimeout   = 45 * time.Second
 	nodeReconcileTimeout = 15 * time.Second
 )
+
+// ChannelTarget binds a reviewed plugin to a specific owner and Computer.
+type ChannelTarget = nodeservicesinternal.InternalIMChannelTarget
 
 // HTTPNodeClient calls the Node Services channels role through the generated
 // node-services-internal OpenAPI client.
@@ -65,9 +69,9 @@ func (c *HTTPNodeClient) WakeRoom(ctx context.Context, roomID string) error {
 }
 
 // StartPairing starts an interactive pairing flow for provider on Node Services.
-func (c *HTTPNodeClient) StartPairing(ctx context.Context, provider string) (NodePairingResult, error) {
+func (c *HTTPNodeClient) StartPairing(ctx context.Context, provider string, target *ChannelTarget) (NodePairingResult, error) {
 	resp, err := c.pairingClient.StartNodeIMChannelPairingWithResponse(ctx, nodeservicesinternal.InternalIMChannelPairingStartRequest{
-		Provider: nodeservicesinternal.IMChannelProvider(provider),
+		Provider: provider, Target: target,
 	})
 	if err != nil {
 		return NodePairingResult{}, err
@@ -113,8 +117,11 @@ func (c *HTTPNodeClient) SubmitPairingVerifyCode(ctx context.Context, pairingID,
 func pairingResultFromContract(r *nodeservicesinternal.InternalIMChannelPairingPollResult) NodePairingResult {
 	out := NodePairingResult{
 		PairingID: r.PairingId,
-		Provider:  string(r.Provider),
+		Provider:  r.Provider,
 		Status:    string(r.Status),
+	}
+	if r.Challenge != nil {
+		out.Challenge = &httpapi.IMChannelAuthChallenge{Type: httpapi.IMChannelAuthChallengeType(r.Challenge.Type), Value: r.Challenge.Value}
 	}
 	if r.QrCodeUrl != nil {
 		out.QRCodeURL = *r.QrCodeUrl
@@ -129,4 +136,24 @@ func pairingResultFromContract(r *nodeservicesinternal.InternalIMChannelPairingP
 		out.Config = *r.Config
 	}
 	return out
+}
+
+// Plugins fetches the manifests registered by the channels role.
+func (c *HTTPNodeClient) Plugins(ctx context.Context) ([]Plugin, error) {
+	resp, err := c.reconcileClient.ListNodeChannelPluginsWithResponse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("list channel plugins returned HTTP %d", resp.StatusCode())
+	}
+	plugins := make([]Plugin, 0, len(*resp.JSON200))
+	for _, item := range *resp.JSON200 {
+		p := Plugin{Id: item.Id, Name: item.Name, IconSvg: item.IconSvg, MaxTextChars: item.MaxTextChars}
+		for _, v := range item.Capabilities {
+			p.Capabilities = append(p.Capabilities, httpapi.IMChannelPluginCapabilities(v))
+		}
+		plugins = append(plugins, p)
+	}
+	return plugins, nil
 }

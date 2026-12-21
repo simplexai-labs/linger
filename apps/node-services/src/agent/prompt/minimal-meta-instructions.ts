@@ -1,5 +1,5 @@
 import {
-  EXTERNAL_CHANNEL_LABELS,
+  channelGuidance,
   type MetaInstructionsInput,
 } from "./meta-instructions.js";
 import {
@@ -109,7 +109,8 @@ const minimalExternalChannelNote = (
   channel: MetaInstructionsInput["roomChannel"],
 ): string => {
   if (!channel) return "";
-  const label = EXTERNAL_CHANNEL_LABELS[channel];
+  const { label, note } = channelGuidance(channel);
+  if (note) return note;
   const iMessageDocNote =
     channel === "imessage"
       ? " (iMessage delivers Document cards as PDF; uploaded files arrive unchanged.)"

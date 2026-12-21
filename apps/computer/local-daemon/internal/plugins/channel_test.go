@@ -1,0 +1,104 @@
+package plugins
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func TestChannelNeedsLiveGrantAndPairedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test transport is a shell script")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "plugins", "example")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"manifest.json": `{"id":"example","name":"Example","channels":[{"id":"private","name":"Test chat","command":"test-channel","transport":"stdio"}]}`,
+		"bin/test-channel": `#!/bin/sh
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
+read -r line
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+	fp := consent(t, m, "example")
+	configure := func(input ConfigureInput) {
+		t.Helper()
+		if _, err := m.Configure(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := wire.PluginChannelRequest{ChannelID: "private", Session: "local-123", Method: "pair"}
+	deny := func(fingerprint string) {
+		t.Helper()
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fingerprint, r); err == nil {
+			t.Fatal("expected refusal")
+		}
+	}
+	deny(fp)
+	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)})
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(true)})
+	defer m.pruneChannels(nil, false)
+	deny(fp + "x")
+	r.Session = "../stale"
+	deny(fp)
+	r.Session = "local-123"
+	r.Method = "send"
+	r.Peer = "self"
+	deny(fp)
+	r.Method = "pair"
+	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	if err != nil || reply == nil || reply.State != "paired" {
+		t.Fatalf("pair: %v %v", reply, err)
+	}
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(false)})
+	deny(fp)
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Uninstall: true})
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example")); !os.IsNotExist(err) {
+		t.Fatal("channel credentials survived uninstall")
+	}
+}
+
+func TestRejectAmbiguousChannelDeclarations(t *testing.T) {
+	spec := ChannelSpec{ID: "private", Name: "Private", Transport: "stdio", Command: "chat"}
+	if validateChannels([]ChannelSpec{spec, spec}) == nil {
+		t.Fatal("accepted duplicate id")
+	}
+	spec.Command = "../chat"
+	if validateChannels([]ChannelSpec{spec}) == nil {
+		t.Fatal("accepted path traversal")
+	}
+}
+
+func TestChannelCapabilitiesEnforceTheReviewedManifest(t *testing.T) {
+	spec := ChannelSpec{ID: "chat", Name: "Inbox", Transport: "stdio", Command: "tool"}
+	for _, bad := range [][]string{{"typing"}, {"text", "text"}, {"text", "unsupported"}} {
+		spec.Capabilities = bad
+		if validateChannels([]ChannelSpec{spec}) == nil {
+			t.Fatalf("accepted invalid capabilities %v", bad)
+		}
+	}
+	spec.Capabilities = []string{"text", "image"}
+	active := true
+	if spec.permits(wire.PluginChannelRequest{Method: "typing", Peer: "owner", Active: &active}) || spec.permits(wire.PluginChannelRequest{Method: "send", Peer: "owner", VerifyCode: "secret"}) {
+		t.Fatal("accepted undeclared method or out of scope verification")
+	}
+	media := wire.PluginChannelRequest{Method: "send_media", Peer: "owner", DataBase64: "AQ==", MediaType: "image/png"}
+	if !spec.permits(media) {
+		t.Fatal("image rejected")
+	}
+	media.MediaType = "application/pdf"
+	if spec.permits(media) {
+		t.Fatal("file accepted without permission")
+	}
+}

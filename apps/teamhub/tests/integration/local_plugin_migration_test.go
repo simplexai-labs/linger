@@ -122,3 +122,51 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelPluginMigrationUpgrade(t *testing.T) {
+	ctx := t.Context()
+	url := newEmptyDatabase(t, "channel_upgrade")
+	db := openMigrationTestDatabase(t, url)
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(teamHubMigrationDirectory(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = provider.UpTo(ctx, 932); err != nil {
+		t.Fatal(err)
+	}
+	if err = demodata.SeedIdentities(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	const insert = `INSERT INTO im_channel_bindings(id,tenant_id,account_id,human_actor_id,provider,sealed_credentials,outbound_room_seq) SELECT $1,tenant_id,account_id,id,$1,'test',37 FROM actors WHERE id='actor_acme_alice'`
+	for i, id := range []string{"wechat", "plugin.example.chat", "example"} {
+		if i > 0 {
+			if _, err = provider.UpTo(ctx, int64(932+i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = db.ExecContext(ctx, insert, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM im_channel_bindings WHERE sealed_credentials='test' AND outbound_room_seq=37`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("expected preserved bindings: %d, %v", n, err)
+	}
+	for _, bad := range []string{"imessage", "plugin.bad.", "Bad provider"} {
+		if _, err = db.ExecContext(ctx, insert, bad); err == nil {
+			t.Fatalf("invalid identifier accepted: %s", bad)
+		}
+	}
+	if _, err := provider.Down(ctx); err == nil {
+		t.Fatal("rollback would orphan a registered channel")
+	}
+	if _, err = db.ExecContext(ctx, `DELETE FROM im_channel_bindings WHERE id='example'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 934); err != nil {
+		t.Fatal(err)
+	}
+}

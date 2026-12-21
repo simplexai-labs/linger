@@ -9771,6 +9771,128 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    PluginChannel: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name"],
+      properties: {
+        id: {
+          $ref: "#/$defs/PluginId",
+        },
+        name: {
+          type: "string",
+          maxLength: 120,
+        },
+        capabilities: {
+          type: "array",
+          items: {
+            enum: ["text", "typing", "image", "file"],
+          },
+          uniqueItems: true,
+          maxItems: 4,
+        },
+        max_text_chars: {
+          type: "integer",
+          minimum: 128,
+          maximum: 4096,
+        },
+      },
+    },
+    PluginChannelRequest: {
+      type: "object",
+      additionalProperties: false,
+      required: ["channel_id", "method", "session"],
+      properties: {
+        channel_id: {
+          $ref: "#/$defs/PluginId",
+        },
+        method: {
+          enum: ["pair", "receive", "send", "stop", "typing", "send_media"],
+        },
+        session: {
+          type: "string",
+          maxLength: 128,
+        },
+        peer: {
+          type: "string",
+          maxLength: 192,
+        },
+        cursor: {
+          type: "string",
+          maxLength: 512,
+        },
+        text: {
+          type: "string",
+          maxLength: 16384,
+        },
+        delivery_id: {
+          type: "string",
+          maxLength: 256,
+        },
+        verify_code: {
+          type: "string",
+          maxLength: 32,
+        },
+        filename: {
+          type: "string",
+          maxLength: 255,
+        },
+        media_type: {
+          type: "string",
+          maxLength: 128,
+        },
+        data_base64: {
+          type: "string",
+          maxLength: 699052,
+        },
+        active: {
+          type: "boolean",
+        },
+      },
+    },
+    PluginChannelResult: {
+      type: "object",
+      additionalProperties: false,
+      required: ["state"],
+      properties: {
+        state: {
+          enum: [
+            "waiting",
+            "paired",
+            "idle",
+            "message",
+            "sent",
+            "rejected",
+            "unknown",
+            "stopped",
+            "failed",
+          ],
+        },
+        qr: {
+          type: "string",
+          maxLength: 3072,
+        },
+        peer: {
+          type: "string",
+          maxLength: 192,
+        },
+        cursor: {
+          type: "string",
+          maxLength: 512,
+        },
+        external_id: {
+          type: "string",
+          maxLength: 256,
+        },
+        text: {
+          type: "string",
+          maxLength: 16384,
+        },
+        challenge: {
+          $ref: "#/$defs/PluginChannelChallenge",
+        },
+      },
+    },
     PluginDiagnostic: {
       type: "object",
       additionalProperties: false,
@@ -9887,10 +10009,17 @@ export const runnerGatewayEnvelopeSchema = {
         },
         capabilities: {
           type: "array",
-          maxItems: 3,
+          maxItems: 4,
           uniqueItems: true,
           items: {
-            enum: ["runtime", "connector", "skill"],
+            enum: ["runtime", "connector", "skill", "channel"],
+          },
+        },
+        channels: {
+          type: "array",
+          maxItems: 8,
+          items: {
+            $ref: "#/$defs/PluginChannel",
           },
         },
         skills: {
@@ -9947,11 +10076,14 @@ export const runnerGatewayEnvelopeSchema = {
               const: "local_plugin",
             },
             action: {
-              enum: ["configure"],
+              enum: ["configure", "channel"],
             },
             fingerprint: {
               type: "string",
               pattern: "^[a-f0-9]{64}$",
+            },
+            channel_request: {
+              $ref: "#/$defs/PluginChannelRequest",
             },
             plugin_id: {
               $ref: "#/$defs/PluginId",
@@ -10010,10 +10142,13 @@ export const runnerGatewayEnvelopeSchema = {
               const: "local_plugin",
             },
             action: {
-              enum: ["configure"],
+              enum: ["configure", "channel"],
             },
             outcome: {
               const: "succeeded",
+            },
+            channel_result: {
+              $ref: "#/$defs/PluginChannelResult",
             },
             plugin: {
               $ref: "#/$defs/PluginDiagnostic",
@@ -10040,7 +10175,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "local_plugin",
             },
             action: {
-              enum: ["configure"],
+              enum: ["configure", "channel"],
             },
             error: {
               $ref: "#/$defs/AgentRunnerError",
@@ -10051,6 +10186,20 @@ export const runnerGatewayEnvelopeSchema = {
           },
         },
       ],
+    },
+    PluginChannelChallenge: {
+      type: "object",
+      additionalProperties: false,
+      required: ["type"],
+      properties: {
+        type: {
+          enum: ["qr", "url", "code"],
+        },
+        value: {
+          type: "string",
+          maxLength: 3072,
+        },
+      },
     },
   },
 } as const;

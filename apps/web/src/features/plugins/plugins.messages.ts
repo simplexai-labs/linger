@@ -2,7 +2,7 @@ import { defineMessages } from "@/i18n/messages";
 
 export const pluginsMessages = defineMessages("plugins", {
   title: "Plugins",
-  subtitle: "Manage runtimes, MCP servers and skills",
+  subtitle: "Manage runtimes, tools, skills and channels",
   all: "All",
   search: "Search plugins",
   noResults: "No matching plugins",
@@ -33,6 +33,8 @@ export const pluginsMessages = defineMessages("plugins", {
   runtime: "Runtime",
   connector: "MCP",
   skill: "Skill",
+  channel: "Channel",
+  openChannels: "Open Channels",
   authorize: "Sign in",
   connect: "Connect",
   connected: "Connected to {app}",

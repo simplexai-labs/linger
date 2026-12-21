@@ -518,6 +518,13 @@ export class RunnerGateway
     return this.#capabilities.runtimeSetup(command);
   }
 
+  exchangeChannel(
+    command: LocalPluginConfigureCommand,
+    request: Parameters<RunnerLocalCapabilities["exchangeChannel"]>[1],
+  ) {
+    return this.#capabilities.exchangeChannel(command, request);
+  }
+
   async configurePlugin(command: LocalPluginConfigureCommand) {
     return this.#capabilities.configurePlugin(command);
   }

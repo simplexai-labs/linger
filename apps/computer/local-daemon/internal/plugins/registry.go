@@ -1,4 +1,4 @@
-// Package plugins manages local runtimes, MCP connectors and Skills
+// Package plugins manages local runtimes, channels, MCP connectors and Skills
 // (owner-only manifests in
 // `~/.linger/plugins/`) and persists owner-configured business credentials
 // in `<state_directory>/local-plugins.json` via `privatefs`. Executable
@@ -162,6 +162,8 @@ type Options struct {
 // Manager discovers locally trusted ACP 1.0 plugins, persists owner-supplied
 // business keys via `privatefs`, and resolves per-model execution profiles.
 type Manager struct {
+	channelMu    sync.Mutex
+	channels     map[connectorKey]*channelProcess
 	computerID   string
 	oauthClient  *http.Client
 	openBrowser  func(string) error
@@ -453,6 +455,9 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
 		}
 		m.revokePlugin(pluginID, state.AllowUnverified)
+		if err := os.RemoveAll(filepath.Join(m.stateDir, "channel-sessions", pluginID)); err != nil {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Local channel data could not be removed. Retry uninstall.", Retryable: true}
+		}
 		var removeErr error
 		if target.sourcePath != "" {
 			removeErr = os.RemoveAll(target.sourcePath)
@@ -502,7 +507,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, probes)
 	// A runtime-only grant is useful only after a successful probe. A
 	// composite package can still supply tools or Skills independently.
-	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 {
+	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 && len(target.Channels) == 0 {
 		if resolved.diagnostic.Status == "authentication_required" {
 			return wire.PluginDiagnostic{}, &PluginError{
 				Code:    CodeAuthFailed,

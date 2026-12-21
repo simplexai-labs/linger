@@ -2242,11 +2242,8 @@ export interface components {
           document_id: components["schemas"]["Id"];
         };
     AgentRuntimeContextKey: string;
-    /**
-     * @description External messaging channel bridged to this Room.
-     * @enum {string}
-     */
-    RoomChannel: "imessage" | "wechat";
+    /** @description External messaging channel bridged to this Room. */
+    RoomChannel: string;
     /** @enum {string} */
     TaskSkillThinkingEffort:
       | "none"
@@ -2293,6 +2290,7 @@ export interface components {
        * @enum {string}
        */
       room_kind?: "direct" | "collaboration";
+      room_channel_capabilities?: string[];
       room_channel?: components["schemas"]["RoomChannel"];
       /** @description Skill pointers frozen for an AlterEgo's Task generation. */
       task_skills?: components["schemas"]["AgentRuntimeTaskSkill"][];
@@ -2965,7 +2963,7 @@ export interface components {
      * @description Product capability aspect provided by a local plugin bundle.
      * @enum {string}
      */
-    PluginCapability: "runtime" | "connector" | "skill";
+    PluginCapability: "runtime" | "connector" | "skill" | "channel";
     /** @description Metadata of one Agent Skill bundled inside a local plugin. */
     PluginSkill: {
       name: string;
@@ -3038,6 +3036,12 @@ export interface components {
       allowed_env: components["schemas"]["PluginEnvKeySpec"][];
       configured_env_keys: string[];
       models: components["schemas"]["AgentModel"][];
+      channels?: {
+        id: components["schemas"]["PluginId"];
+        name: string;
+        capabilities?: ("text" | "typing" | "image" | "file")[];
+        max_text_chars?: number;
+      }[];
       capabilities?: components["schemas"]["PluginCapability"][];
       skills?: components["schemas"]["PluginSkill"][];
       connectors?: components["schemas"]["PluginConnector"][];
@@ -4516,11 +4520,8 @@ export interface components {
       context: components["schemas"]["McpContextReference"];
       document_comment_runtime?: components["schemas"]["McpDocumentCommentRuntimeProjection"];
     };
-    /**
-     * @description Network IM channel provider identifier.
-     * @enum {string}
-     */
-    IMChannelProvider: "wechat";
+    /** @description Network IM channel provider identifier. */
+    IMChannelProvider: string;
     /**
      * @description Live operational state of one IM channel binding.
      * @enum {string}

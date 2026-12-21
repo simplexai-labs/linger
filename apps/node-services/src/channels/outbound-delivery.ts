@@ -196,6 +196,12 @@ async function deliverDocument(
   );
   const mediaType = rawMediaType || (markdown ? "text/markdown" : undefined);
 
+  const allowed = runner.adapter.capabilities.media;
+  if (
+    allowed &&
+    !allowed.includes(mediaType?.startsWith("image/") ? "image" : "file")
+  )
+    return { delivered: false };
   const outcome = await sendMediaWithRetry(runner, {
     filename,
     ...(mediaType ? { mediaType } : {}),

@@ -6205,6 +6205,13 @@ paths:
     post:
       tags: [Channels]
       operationId: startIMChannelPairing
+      parameters:
+        - name: computer_id
+          in: query
+          schema: { type: string }
+        - name: fingerprint
+          in: query
+          schema: { type: string }
       summary: Start an interactive pairing session (such as QR scan) for an IM channel.
       responses:
         '201':

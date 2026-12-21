@@ -30,7 +30,7 @@ export async function parsePluginBundle(
     )
   ) {
     throw new Error(
-      "Repackage this ZIP with a manifest.json declaring its runtime, connectors or skills.",
+      "Repackage this ZIP with a manifest.json declaring its runtime, channels, connectors or skills.",
     );
   }
   const bundledSkills = new Map<string, Map<string, Buffer>>();

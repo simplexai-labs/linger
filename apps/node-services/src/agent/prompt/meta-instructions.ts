@@ -1,3 +1,4 @@
+import { serverPlugins } from "../../channels/server-plugins.js";
 import type {
   AgentRepresentedHuman,
   AgentSponsorIdentity,
@@ -340,14 +341,38 @@ const authority = (agentType: AgentType, roomKind: MetaRoomKind): string => {
   ].join("\n\n");
 };
 
-export const EXTERNAL_CHANNEL_LABELS: Record<MetaRoomChannel, string> = {
-  imessage: "iMessage",
-  wechat: "WeChat",
-};
+export function channelGuidance(channel: MetaRoomChannel) {
+  if (channel === "imessage") return { label: "iMessage" };
+  const plugin =
+    typeof channel === "string"
+      ? serverPlugins.find((p) => p.manifest.id === channel)?.manifest
+      : undefined;
+  const capabilities: readonly string[] =
+    typeof channel === "string"
+      ? (plugin?.capabilities ?? ["text"])
+      : channel.capabilities;
+  const label = plugin?.name ?? "external chat";
+  if (capabilities.includes("file") && capabilities.includes("image"))
+    return { label };
+  const media = capabilities.includes("image")
+    ? "Only image attachments are supported."
+    : capabilities.includes("file")
+      ? "Only non-image files are supported."
+      : "Do not send attachments.";
+  return {
+    label,
+    note: [
+      "External private chat. Use plain text. Do not send HTML or reactions.",
+      media,
+      "Ask the user to finish sign-in and permissions in Linger.",
+    ].join(" "),
+  };
+}
 
 const externalChannelNote = (channel: MetaRoomChannel | undefined): string => {
   if (!channel) return "";
-  const label = EXTERNAL_CHANNEL_LABELS[channel];
+  const { label, note } = channelGuidance(channel);
+  if (note) return note;
   const fileDeliveryLine =
     channel === "imessage"
       ? `- When delivering reports, slides, images, or other artifacts, send them as file attachments or Document cards so they are delivered directly to ${label}. (Transport note: iMessage delivers Document cards as PDF files and uploaded file attachments unchanged; avoid raw .md attachments unless the Human asks for Markdown.)`

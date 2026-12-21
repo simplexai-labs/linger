@@ -71,7 +71,7 @@ function desktopPluginsApi(): DesktopPluginsApi | undefined {
 
 const LOCAL_POLICY_PLUGIN_ID = "local-policy";
 
-const filters = ["all", "runtime", "connector", "skill"] as const;
+const filters = ["all", "runtime", "connector", "skill", "channel"] as const;
 type PluginFilter = "all" | TeamHubPluginCapability;
 
 export function PluginsPage() {
@@ -390,6 +390,7 @@ export function PluginsPage() {
           plugin.name,
           plugin.id,
           plugin.description,
+          ...(plugin.channels?.map((c) => c.name) ?? []),
           ...(plugin.connectors?.map((c) => c.name) ?? []),
           ...(plugin.skills?.map((skill) => skill.name) ?? []),
         ].some((text) => text?.toLowerCase().includes(query))),

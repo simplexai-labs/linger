@@ -35,13 +35,17 @@ func (a *App) openDirectRoom(c *gin.Context) {
 }
 
 func (a *App) openAnotherMeChannel(c *gin.Context) {
-	channel := httpapi.RoomChannel(c.Param("channel"))
-	if _, ok := collaboration.ChannelRoomDisplayName(channel); !ok {
+	channel := c.Param("channel")
+	label, ok := collaboration.ChannelRoomDisplayName(channel)
+	if !ok {
+		label, ok = a.imChannels.PluginName(c.Request.Context(), channel)
+	}
+	if !ok || collaboration.IsPluginChannel(channel) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Channel is invalid")
 		return
 	}
 	result, err := a.collaboration.OpenAnotherMeChannel(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), channel,
+		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), channel, label,
 	)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

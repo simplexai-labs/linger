@@ -4,7 +4,7 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -199,6 +199,7 @@ export function PluginDetails({
   onDisconnect: (id: string) => void;
 }) {
   const t = useT();
+  const [searchParams] = useSearchParams();
   const [confirming, setConfirming] = useState(false);
   const issue = pluginIssue(plugin);
   const canConfigure =
@@ -263,6 +264,24 @@ export function PluginDetails({
           </Button>
         </div>
       </header>
+      {plugin.channels?.map((channel) => (
+        <SettingRow key={channel.id} label={channel.name}>
+          {plugin.enabled ? (
+            <Link
+              className="text-sm underline-offset-4 hover:underline"
+              to={
+                "../channels?" +
+                new URLSearchParams({
+                  open: "plugin." + plugin.id + "." + channel.id,
+                  computer: searchParams.get("computer") ?? "",
+                })
+              }
+            >
+              {t(pluginsMessages.openChannels)}
+            </Link>
+          ) : null}
+        </SettingRow>
+      ))}
       {plugin.connectors?.length ? (
         <SettingsSection title={t(pluginsMessages.connectorSection)}>
           <div className="divide-y divide-border border-t border-border">

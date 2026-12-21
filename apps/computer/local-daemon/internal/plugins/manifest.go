@@ -158,6 +158,7 @@ type Spec struct {
 	NPMPackage      string               `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
 	InstallHint     string               `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
 	Runtime         *RuntimeManifestSpec `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	Channels        []ChannelSpec        `json:"channels,omitempty" yaml:"channels,omitempty"`
 	Connectors      []ConnectorSpec      `json:"connectors,omitempty" yaml:"connectors,omitempty"`
 	Skills          []SkillSpec          `json:"-" yaml:"-"`
 	Authorization   *CLIAuthorization    `json:"authorization,omitempty" yaml:"authorization,omitempty"`
@@ -376,12 +377,15 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, error) {
 		return Spec{}, errors.New("invalid connector definition or data_file")
 	}
 	spec.Connectors = cleanedConnectors
+	if err := validateChannels(spec.Channels); err != nil {
+		return Spec{}, err
+	}
 
 	if spec.Name == "" || len(spec.Name) > 120 {
 		return Spec{}, errors.New("a plugin name of up to 120 bytes is required")
 	}
-	if spec.Command == "" && len(spec.Skills) == 0 && len(spec.Connectors) == 0 {
-		return Spec{}, errors.New("declare a runtime command, a connector or a Skill")
+	if spec.Command == "" && len(spec.Skills) == 0 && len(spec.Connectors) == 0 && len(spec.Channels) == 0 {
+		return Spec{}, errors.New("declare a runtime command, a connector, a channel or a Skill")
 	}
 	if spec.Command != "" {
 		if strings.ContainsRune(spec.Command, '\x00') {

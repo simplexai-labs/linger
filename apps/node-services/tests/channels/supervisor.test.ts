@@ -1,3 +1,4 @@
+import { createWeChatPlugin } from "../../src/channels/providers/wechat-plugin.js";
 import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
 import { createJsonLogger } from "@linger/service-kit/node";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +12,11 @@ import type {
   SendOutcome,
   SendPreflight,
 } from "../../src/channels/adapter.js";
+import {
+  LocalChannelPairings,
+  localChannelAdapter,
+  type ChannelExchange,
+} from "../../src/channels/local-channel.js";
 import { startChannelsService } from "../../src/channels/service.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import {
@@ -911,6 +917,7 @@ describe("ChannelSupervisor", () => {
 
     // Default factory rejects untrusted base_url without aborting reconcile for imc_good.
     const defaultSup = new ChannelSupervisor({
+      createAdapter: createWeChatPlugin(silentLogger(), fetch).createAdapter,
       teamHub,
       logger: silentLogger(),
     });
@@ -1847,5 +1854,180 @@ describe("ChannelSupervisor", () => {
       ),
     ).toBe(false);
     await supervisor.stop();
+  });
+});
+
+describe("local private channels", () => {
+  const provider = "plugin.example.inbox";
+  const target = {
+    computer_id: "pc",
+    owner_actor_id: "human",
+    tenant_id: "team",
+    fingerprint: "a".repeat(64),
+  };
+  it("handles a browser challenge followed by a one-use verification code", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValueOnce({
+        state: "waiting",
+        challenge: { type: "url", value: "https://example.org/approve" },
+      })
+      .mockResolvedValueOnce({ state: "waiting", challenge: { type: "code" } })
+      .mockResolvedValueOnce({
+        state: "paired",
+        peer: "a",
+        capabilities: ["text", "image", "typing"],
+        max_text_chars: 1024,
+      });
+    const manager = new LocalChannelPairings(exchange);
+    const first = await manager.start(provider, target);
+    expect(first).toMatchObject({
+      status: "waiting_browser",
+      challenge: { type: "url", value: "https://example.org/approve" },
+    });
+    const id = first!.pairingId;
+    expect(await manager.submitVerifyCode(id, "123")).toBeUndefined();
+    expect(await manager.poll(id)).toMatchObject({
+      status: "need_verify_code",
+      challenge: { type: "code" },
+    });
+    const result = await manager.submitVerifyCode(id, "123");
+    expect(exchange.mock.calls[2]?.[1]).toMatchObject({
+      verify_code: "123",
+      session: id,
+      method: "pair",
+    });
+    expect(result?.config).toMatchObject({
+      capabilities: ["text", "image", "typing"],
+      max_text_chars: 1024,
+    });
+    expect(await manager.submitVerifyCode(id, "123")).toBeUndefined();
+    const adapter = localChannelAdapter(
+      makeBinding({
+        provider,
+        config: result!.config!,
+        credentials: result!.credentials!,
+      }),
+      exchange,
+    );
+    expect(adapter?.capabilities).toEqual({
+      media: ["image"],
+      maxTextChars: 1024,
+      supportsTyping: true,
+    });
+    expect(adapter?.sendMedia).toBeDefined();
+    expect(adapter?.setTyping).toBeDefined();
+  });
+  it.each([
+    "http://insecure.example",
+    "javascript:alert(1)",
+    "https://user@example.org/",
+  ])("rejects unsafe challenges %s", async (value) => {
+    const manager = new LocalChannelPairings(async () => ({
+      state: "waiting",
+      challenge: { type: "url", value },
+    }));
+    expect(await manager.start(provider, target)).toMatchObject({
+      status: "failed",
+    });
+  });
+  it("uses the reviewed Computer, coalesces concurrent polls and consumes a pairing only once", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValueOnce({ state: "waiting", qr: "one-time" })
+      .mockResolvedValueOnce({
+        state: "paired",
+        peer: "alice",
+        label: "Example inbox",
+        cursor: "55",
+      });
+    const manager = new LocalChannelPairings(exchange);
+    expect(await manager.start(provider, {})).toBeUndefined();
+    const first = await manager.start(provider, target);
+    expect(first).toMatchObject({
+      status: "waiting_scan",
+      qrCodeUrl: "one-time",
+    });
+    const id = first!.pairingId;
+    const [a, b] = await Promise.all([manager.poll(id), manager.poll(id)]);
+    expect(exchange).toHaveBeenCalledTimes(2);
+    expect(exchange).toHaveBeenCalledWith(
+      {
+        computerId: "pc",
+        ownerActorId: "human",
+        tenantId: "team",
+        pluginId: "example",
+        fingerprint: target.fingerprint,
+      },
+      { method: "pair", channel_id: "inbox", session: id },
+    );
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({
+      status: "confirmed",
+      credentials: { session: id },
+      config: {
+        computer_id: "pc",
+        remote_user_id: "alice",
+        display_label: "Example inbox",
+        initial_cursor: "55",
+      },
+    });
+    expect(await manager.poll(id)).toBeUndefined();
+  });
+  it("never routes a stranger, advances only committed cursors and treats an ambiguous send as terminal", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValueOnce({
+        state: "message",
+        peer: "other",
+        text: "yes",
+        external_id: "x",
+        cursor: "3",
+      })
+      .mockResolvedValueOnce({
+        state: "message",
+        peer: "alice",
+        text: "hello",
+        external_id: "y",
+        cursor: "4",
+      })
+      .mockRejectedValueOnce(new Error("lost acknowledgement"));
+    const adapter = localChannelAdapter(
+      makeBinding({
+        provider,
+        credentials: { session: "local-1" },
+        config: { ...target, remote_user_id: "alice", initial_cursor: "1" },
+        adapter_state: { cursor: "2" },
+      }),
+      exchange,
+    )!;
+    const received: string[] = [];
+    const statuses: string[] = [];
+    await adapter.start({
+      signal: new AbortController().signal,
+      onStatus: async (status) => {
+        statuses.push(status.runtimeStatus);
+        return true;
+      },
+      onInbound: async (msg) => {
+        received.push(msg.externalId);
+        expect(
+          await adapter.sendText({ text: "ok", roomSeq: 1 }),
+        ).toMatchObject({
+          ok: false,
+          retryable: false,
+          errorCode: "CHANNEL_SEND_UNKNOWN",
+        });
+        return false;
+      },
+    });
+    expect(received).toEqual(["y"]);
+    expect(exchange.mock.calls.map(([, r]) => [r.method, r.cursor])).toEqual([
+      ["receive", "2"],
+      ["receive", "3"],
+      ["send", undefined],
+    ]);
+    expect(statuses.at(-1)).toBe("error");
+    expect(adapter.canSend?.().ok).toBe(false);
   });
 });

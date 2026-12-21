@@ -1,0 +1,219 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+// ChannelSpec declares a bundled private-chat transport. Only local manifests can name programs.
+type ChannelSpec struct {
+	ID           string   `json:"id" yaml:"id"`
+	Capabilities []string `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
+	MaxTextChars *uint64  `json:"max_text_chars,omitempty" yaml:"max_text_chars,omitempty"`
+	Name         string   `json:"name" yaml:"name"`
+	Transport    string   `json:"transport" yaml:"transport"`
+	Command      string   `json:"command" yaml:"command"`
+	Args         []string `json:"args,omitempty" yaml:"args,omitempty"`
+}
+
+func validateChannels(entries []ChannelSpec) error {
+	seen := map[string]bool{}
+	for _, c := range entries {
+		if len(entries) > 8 || !pluginIDPattern.MatchString(c.ID) || seen[c.ID] || c.Transport != "stdio" || strings.TrimSpace(c.Name) == "" || len(c.Name) > 120 || !dataFileName.MatchString(c.Command) || len(c.Args) > 16 {
+			return errors.New("invalid or duplicate channel; use a bundled stdio command")
+		}
+		if c.MaxTextChars != nil && (*c.MaxTextChars < 128 || *c.MaxTextChars > 4096) {
+			return errors.New("invalid channel text limit")
+		}
+		if c.Capabilities != nil && !slices.Contains(c.Capabilities, "text") {
+			return errors.New("channel must support text")
+		}
+		for i, v := range c.Capabilities {
+			if !slices.Contains([]string{"text", "image", "file", "typing"}, v) || slices.Contains(c.Capabilities[:i], v) {
+				return errors.New("invalid channel capability")
+			}
+		}
+		seen[c.ID] = true
+		for _, arg := range c.Args {
+			if strings.ContainsRune(arg, 0) || len(arg) > 512 {
+				return errors.New("invalid channel argument")
+			}
+		}
+	}
+	return nil
+}
+
+type channelProcess struct {
+	rpc     *stdioRPCSession
+	session string
+	grant   uint64
+	timer   *time.Timer
+}
+
+func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
+	m.channelMu.Lock()
+	defer m.channelMu.Unlock()
+	for k, p := range m.channels {
+		if item, ok := next[k.plugin]; !ok || !allow || item.grant != p.grant || !item.diagnostic.Enabled {
+			m.stopChannel(k, p)
+		}
+	}
+}
+
+func (m *Manager) stopChannel(k connectorKey, p *channelProcess) {
+	if p != nil && m.channels[k] == p {
+		delete(m.channels, k)
+		p.timer.Stop()
+		p.rpc.stop()
+	}
+}
+
+func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
+	if r.Method != "pair" && r.VerifyCode != "" || r.Method != "send_media" && r.DataBase64 != "" {
+		return false
+	}
+	if r.Method == "pair" {
+		return len(r.VerifyCode) <= 32
+	}
+	if r.Method == "stop" {
+		return true
+	}
+	if strings.TrimSpace(r.Peer) == "" {
+		return false
+	}
+	switch r.Method {
+	case "receive", "send":
+		return true
+	case "typing":
+		return r.Active != nil && slices.Contains(c.Capabilities, "typing")
+	case "send_media":
+		kind := "file"
+		if strings.HasPrefix(r.MediaType, "image/") {
+			kind = "image"
+		}
+		return len(r.DataBase64) > 0 && len(r.DataBase64) <= 699052 && slices.Contains(c.Capabilities, kind)
+	}
+	return false
+}
+
+func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *channelProcess, error) {
+	m.channelMu.Lock()
+	defer m.channelMu.Unlock()
+	m.cacheMu.Lock()
+	item, ok := m.active[k.plugin]
+	m.cacheMu.Unlock()
+	d := item.diagnostic
+	denied := &PluginError{Code: CodeInvalidConfig, Message: "Channel unavailable. Check the plugin, local execution policy and required fields."}
+	if !ok || !d.Enabled || d.AllowUnverified == nil || !*d.AllowUnverified || fingerprint == "" || item.spec.fingerprint != fingerprint || !dataFileName.MatchString(r.Session) {
+		return d, nil, denied
+	}
+	i := slices.IndexFunc(item.spec.Channels, func(c ChannelSpec) bool { return c.ID == k.connector })
+	if i < 0 || !item.spec.Channels[i].permits(r) {
+		return d, nil, denied
+	}
+	for _, key := range item.spec.AllowedEnv {
+		if key.Required && item.env[key.Key] == "" {
+			return d, nil, denied
+		}
+	}
+	p := m.channels[k]
+	if r.Method == "stop" {
+		if p != nil && p.session == r.Session {
+			m.stopChannel(k, p)
+		}
+		return d, nil, nil
+	}
+	if p != nil && (p.grant != item.grant || p.session != r.Session) {
+		if p.session != r.Session && r.Method != "pair" {
+			return d, nil, denied
+		}
+		m.stopChannel(k, p)
+		p = nil
+	}
+	if p == nil {
+		c := item.spec.Channels[i]
+		if err := item.spec.verifyPackage(Spec{}); err != nil || item.spec.fingerprint != fingerprint {
+			return d, nil, denied
+		}
+		_, exe, _ := item.spec.bundledExecutable(c.Command)
+		if exe == "" {
+			return d, nil, denied
+		}
+		env := augmentPluginRuntimeEnv(m.baseEnvironment())
+		maps.Copy(env, item.env)
+		path := filepath.Join(m.stateDir, "channel-sessions", k.plugin, fingerprint, k.connector, r.Session)
+		// Only pairing creates a session. Reinstalling the same ZIP cannot silently
+		// reactivate a binding left behind on the server.
+		if r.Method != "pair" {
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+				return d, nil, denied
+			}
+		} else if err := os.MkdirAll(path, 0700); err != nil {
+			return d, nil, denied
+		}
+		env["LINGER_CHANNEL_HOME"] = path
+		rpc, err := startStdioRPC(context.Background(), exe, c.Args, env)
+		if err != nil {
+			return d, nil, denied
+		}
+		p = &channelProcess{rpc: rpc, session: r.Session, grant: item.grant}
+		if m.channels == nil {
+			m.channels = map[connectorKey]*channelProcess{}
+		}
+		m.channels[k] = p
+	}
+	// A disconnected supervisor cannot leave a listener running indefinitely.
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(45*time.Second, func() {
+		m.channelMu.Lock()
+		defer m.channelMu.Unlock()
+		if p.timer == timer {
+			m.stopChannel(k, p)
+		}
+	})
+	p.timer = timer
+	return d, p, nil
+}
+
+// ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or Agent tools.
+func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
+	k := connectorKey{id, r.ChannelID}
+	d, p, err := m.channelProcess(k, fingerprint, r)
+	if err != nil {
+		return d, nil, err
+	}
+	if p == nil {
+		return d, &wire.PluginChannelResult{State: "stopped"}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, p.rpc.stop)
+	defer stop()
+	raw, err := p.rpc.call(ctx, "channel/"+r.Method, r)
+	var result wire.PluginChannelResult
+	if err != nil || json.Unmarshal(raw, &result) != nil || (result.Challenge != nil && (r.Method != "pair" || !slices.Contains([]string{"code", "url", "qr"}, result.Challenge.Type) || len(result.Challenge.Value) > 3072)) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > 192 || len(result.ExternalID) > 256 || len(result.Text) > 16384 || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
+		m.channelMu.Lock()
+		m.stopChannel(k, p)
+		m.channelMu.Unlock()
+		return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel did not return a valid result."}
+	}
+	m.channelMu.Lock()
+	active := m.channels[k] == p
+	m.channelMu.Unlock()
+	if !active {
+		return d, nil, &PluginError{Code: CodeInvalidConfig, Message: "Channel revoked."}
+	}
+	return d, &result, nil
+}

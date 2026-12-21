@@ -349,6 +349,9 @@ components:
           description: >-
             Trusted TeamHub Room shape. Present only for a Room-bound Meta
             Context and derived from TeamHub Room authority.
+        room_channel_capabilities:
+          type: array
+          items: { type: string }
         room_channel:
           $ref: "./domain.yaml#/components/schemas/RoomChannel"
         task_skills:

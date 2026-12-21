@@ -876,6 +876,7 @@ export function projectPluginDiagnostic(plugin: PluginDiagnostic) {
     ...(plugin.capabilities && plugin.capabilities.length > 0
       ? { capabilities: plugin.capabilities }
       : {}),
+    ...(plugin.channels?.length ? { channels: plugin.channels } : {}),
     ...(plugin.skills && plugin.skills.length > 0
       ? { skills: plugin.skills }
       : {}),
