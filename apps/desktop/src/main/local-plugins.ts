@@ -140,8 +140,8 @@ function runPackageManagerCommand(
       env,
       stdio: ["ignore", "ignore", "pipe"],
       shell: false,
-      windowsHide: true,
       ...(isWinBatch ? { windowsVerbatimArguments: true } : {}),
+      windowsHide: true,
     });
     const stderrChunks: Buffer[] = [];
     let settled = false;
