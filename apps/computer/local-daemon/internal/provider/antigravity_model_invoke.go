@@ -62,22 +62,20 @@ func antigravityModelInvokeEffort(models []RuntimeModel, modelID, requested stri
 	return ""
 }
 
-// antigravityStructuredRequest chooses between native `agy --json-schema` and
-// prompt-guided JSON text streaming. `agy --json-schema` routes the final
-// object through an internal `finish` tool call that emits no text_delta chunks
-// during generation and spawns a PreToolUse hook subprocess on every turn.
-// Streaming structured calls (OnDelta != nil, such as cascaded live voice)
-// therefore embed the schema once in cached instructions so `agy` streams JSON
-// text_delta incrementally while all tools stay denied.
+// antigravityStructuredRequest embeds the output schema in prompt-guided JSON
+// instructions. `agy --json-schema` routes the final object through an internal
+// `finish` tool call that emits no text_delta chunks during generation and
+// spawns a PreToolUse hook subprocess on every turn, so a single structured
+// call loops across multiple upstream HTTP turns and re-sends the prompt each
+// time (issue #1560: background wiki/memory calls amplified 3.57x-8.66x).
+// Prompt-guided JSON keeps every structured call — streaming or one-shot — on
+// a single turn with all tools denied.
 func antigravityStructuredRequest(request ModelInvokeRequest) (string, json.RawMessage) {
 	instructions := request.Instructions
 	if request.Mode != ModelInvokeStructured || len(bytes.TrimSpace(request.OutputSchema)) == 0 {
 		return instructions, nil
 	}
-	if request.OnDelta != nil {
-		return structuredModelInvokeInstructions(instructions, request.OutputSchema), nil
-	}
-	return instructions, request.OutputSchema
+	return structuredModelInvokeInstructions(instructions, request.OutputSchema), nil
 }
 
 func invokeAntigravityModel(

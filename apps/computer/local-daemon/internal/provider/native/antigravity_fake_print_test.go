@@ -200,6 +200,7 @@ func agyFakePrint(mode string, args []string) int {
 	})
 
 	var cumInput, cumCacheRead, cumCacheWrite, cumOutput, cumThinking int64
+	structuredTurn := false
 	turn := 0
 	runTurn := func(content string) int {
 		turn++
@@ -394,8 +395,20 @@ func agyFakePrint(mode string, args []string) int {
 			return 0
 		}
 
-		// Text mode (no --json-schema).
+		// Text mode (no --json-schema). A prompt-guided structured turn
+		// (schema embedded in the prompt by the daemon) answers with plain
+		// JSON text instead of echoing the prompt.
 		answer := "Antigravity answer: " + strings.TrimSpace(content)
+		if strings.Contains(content, "Required JSON Output Schema") {
+			structuredTurn = true
+		}
+		if structuredTurn {
+			if inputFmt == "stream-json" {
+				answer = `{"ok":true,"turn":` + strconv.Itoa(turn) + `}`
+			} else {
+				answer = `{"ok":true}`
+			}
+		}
 		if mode == "model-invoke-tool" {
 			runResp := f.callHook(map[string]any{
 				"hookEventName":  "PreToolUse",
