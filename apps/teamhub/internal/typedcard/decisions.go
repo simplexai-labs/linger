@@ -635,14 +635,8 @@ func (s *Service) DecideDecision(
 			return CreateResult{}, err
 		}
 	}
-	if s.browserTakeoverSettler != nil && (command.Decision == "done" || command.Decision == "skipped") {
-		outcome, err := s.settleBrowserTakeoverBeforeDecision(ctx, s.pool, accountID, decisionID, command)
-		if err != nil {
-			return CreateResult{}, err
-		}
-		if outcome != nil {
-			return s.reconcileBrowserTakeoverDecision(ctx, accountID, decisionID, command.ExpectedVersion, *outcome)
-		}
+	if handled, result, err := s.tryDecideBrowserTakeover(ctx, accountID, decisionID, command); handled {
+		return result, err
 	}
 	return s.decideCard(ctx, &decisionAnswerStep{
 		service: s, id: decisionID, command: command, accountID: accountID,
@@ -683,6 +677,9 @@ func (d *decisionAnswerStep) authorize(ctx context.Context, queries *store.Queri
 // off as its kind does.
 func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *store.Queries) (decisionOutcome, error) {
 	authority := d.authority
+	if authority.Kind == DecisionKindBrowserTakeover {
+		return decisionOutcome{}, ErrBrowserTakeoverUnavailable
+	}
 	var runtime decisionRuntimeRequest
 	if err := json.Unmarshal(authority.Request, &runtime); err != nil {
 		return decisionOutcome{}, err
@@ -798,31 +795,17 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 			return decisionOutcome{}, err
 		}
 	}
-	var resultJSON []byte
-	if authority.Kind == DecisionKindBrowserTakeover {
-		outcomeCode, err := browserTakeoverOutcomeForDecision(answer.Decision)
-		if err != nil {
-			return decisionOutcome{}, err
-		}
-		if resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: outcomeCode}); err != nil {
-			return decisionOutcome{}, err
-		}
-	}
 	var expiresAt pgtype.Timestamptz
 	if err := tx.QueryRow(ctx, `UPDATE decisions SET status=$2, answer=$3, decided_at=clock_timestamp(), decided_by_actor_id=$5,
- result=COALESCE($7::jsonb, result),
  finished_at=CASE WHEN $2 IN ('denied','answered','succeeded') THEN clock_timestamp() END,
  expires_at=CASE WHEN $6::boolean THEN NULL WHEN $4::float8>0 THEN clock_timestamp()+make_interval(secs => $4::float8) ELSE expires_at END
- WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID, clearExpiry, resultJSON).Scan(&expiresAt); err != nil {
+ WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID, clearExpiry).Scan(&expiresAt); err != nil {
 		return decisionOutcome{}, err
 	}
 	switch {
 	case status == "authorizing":
 		// The OAuth the Human started settles the card, or it expires.
 		return decisionOutcome{}, jobs.InsertTx(ctx, tx, DecisionExpireArgs{DecisionID: d.id}, &river.InsertOpts{ScheduledAt: expiresAt.Time})
-	case authority.Kind == DecisionKindBrowserTakeover:
-		// The waiting browser takeover tool call resumes the Agent directly.
-		return decisionOutcome{}, nil
 	case authority.Kind == DecisionKindRoomCreation:
 		return d.roomCreationOutcome(ctx, tx, queries, answer)
 	case authority.Kind == DecisionKindProfileSetupApps || authority.Kind == DecisionKindProfileSetupWebSearch || authority.Kind == DecisionKindProfileSetupSources:
@@ -955,17 +938,25 @@ func (s *Service) finishDecision(ctx context.Context, decisionID string, result 
 // meant to tell nobody. When the decision is not due yet it returns how long
 // to wait.
 func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, time.Duration, error) {
+	var peekKind string
+	if err := s.pool.QueryRow(ctx, `SELECT kind FROM decisions WHERE id=$1 AND expires_at IS NOT NULL`, decisionID).Scan(&peekKind); errors.Is(err, pgx.ErrNoRows) {
+		return false, 0, nil
+	} else if err != nil {
+		return false, 0, err
+	}
+	if peekKind == DecisionKindBrowserTakeover {
+		return s.expireBrowserTakeoverDecision(ctx, decisionID)
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, 0, err
 	}
 	defer tx.Rollback(ctx)
-	var kind, status, tenantID, deciderActorID, messageID string
+	var kind, status string
 	var remaining float64
 	var alterEgo bool
-	err = tx.QueryRow(ctx, `SELECT kind, status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL,
- tenant_id, decider_actor_id, message_id
- FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&kind, &status, &remaining, &alterEgo, &tenantID, &deciderActorID, &messageID)
+	err = tx.QueryRow(ctx, `SELECT kind, status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL
+ FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&kind, &status, &remaining, &alterEgo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, 0, nil
 	}
@@ -978,16 +969,9 @@ func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, 
 	case remaining > 0:
 		return false, time.Duration(remaining*float64(time.Second)) + time.Second, nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp(),
- result=CASE WHEN kind='browser_takeover' AND result IS NULL THEN '{"outcome_code":"expired"}'::jsonb ELSE result END
+	if _, err := tx.Exec(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp()
  WHERE id=$1`, decisionID); err != nil {
 		return false, 0, err
-	}
-	if kind == DecisionKindBrowserTakeover {
-		if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, deciderActorID, []string{messageID}); err != nil {
-			return false, 0, err
-		}
-		return true, 0, tx.Commit(ctx)
 	}
 	if err := endSettledDecision(ctx, tx, decisionID, alterEgo); err != nil {
 		return false, 0, err

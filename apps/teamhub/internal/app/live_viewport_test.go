@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -109,4 +111,95 @@ func TestLiveViewportControlRequestValidation(t *testing.T) {
 			t.Errorf("decodeLiveViewportControlRequest(%s) = %v, want %v", tc.body, ok, tc.want)
 		}
 	}
+}
+
+func TestPrepareLiveViewportResponseSingleLookupAndNormalization(t *testing.T) {
+	t.Run("legacy single viewport normalized once", func(t *testing.T) {
+		var lookups atomic.Int32
+		a := &App{
+			browserTakeoverLookupDecisionID: func(_ context.Context, tenantID, takeoverID string) (string, error) {
+				lookups.Add(1)
+				if tenantID != "tenant_1" || takeoverID != "to_legacy" {
+					t.Errorf("unexpected lookup args: (%q, %q)", tenantID, takeoverID)
+				}
+				return "decision_legacy_1", nil
+			},
+		}
+		resp := &httpapi.LiveViewportResponse{
+			Viewport: &httpapi.LiveViewportState{
+				SessionId: "vp_1",
+				Takeover:  &httpapi.BrowserTakeover{Id: "to_legacy"},
+			},
+		}
+		a.prepareLiveViewportResponse(t.Context(), "tenant_1", resp)
+		if got := lookups.Load(); got != 1 {
+			t.Fatalf("decision lookup count = %d, want 1", got)
+		}
+		if len(resp.Viewports) != 1 || resp.Viewport == nil {
+			t.Fatalf("expected 1 normalized viewport, got %+v", resp)
+		}
+		if resp.Viewports[0].Takeover == nil || resp.Viewports[0].Takeover.DecisionId == nil || *resp.Viewports[0].Takeover.DecisionId != "decision_legacy_1" {
+			t.Fatalf("viewports[0] missing decisionId: %+v", resp.Viewports[0].Takeover)
+		}
+		if resp.Viewport.Takeover == nil || resp.Viewport.Takeover.DecisionId == nil || *resp.Viewport.Takeover.DecisionId != *resp.Viewports[0].Takeover.DecisionId {
+			t.Fatalf("viewport and viewports[0] decisionId diverged: %+v vs %+v", resp.Viewport.Takeover, resp.Viewports[0].Takeover)
+		}
+	})
+
+	t.Run("empty array produces nil viewport and zero lookups", func(t *testing.T) {
+		var lookups atomic.Int32
+		a := &App{
+			browserTakeoverLookupDecisionID: func(_ context.Context, _, _ string) (string, error) {
+				lookups.Add(1)
+				return "decision_unexpected", nil
+			},
+		}
+		resp := &httpapi.LiveViewportResponse{}
+		a.prepareLiveViewportResponse(t.Context(), "tenant_1", resp)
+		if got := lookups.Load(); got != 0 {
+			t.Fatalf("decision lookup count = %d, want 0", got)
+		}
+		if resp.Viewport != nil || resp.Viewports == nil || len(resp.Viewports) != 0 {
+			t.Fatalf("expected nil viewport and empty slice, got %+v", resp)
+		}
+	})
+
+	t.Run("concurrent card creation cannot diverge viewport and viewports[0]", func(t *testing.T) {
+		var lookups atomic.Int32
+		a := &App{
+			browserTakeoverLookupDecisionID: func(_ context.Context, _, _ string) (string, error) {
+				// First call sees no card yet; a second call would see a newly
+				// committed card. Single-pass enrichment guarantees parity.
+				if lookups.Add(1) == 1 {
+					return "", nil
+				}
+				return "decision_created_midflight", nil
+			},
+		}
+		resp := &httpapi.LiveViewportResponse{
+			Viewport: &httpapi.LiveViewportState{
+				SessionId: "vp_1",
+				Takeover:  &httpapi.BrowserTakeover{Id: "to_race"},
+			},
+			Viewports: []httpapi.LiveViewportState{
+				{
+					SessionId: "vp_1",
+					Takeover:  &httpapi.BrowserTakeover{Id: "to_race"},
+				},
+				{
+					SessionId: "vp_2",
+				},
+			},
+		}
+		a.prepareLiveViewportResponse(t.Context(), "tenant_1", resp)
+		if got := lookups.Load(); got != 1 {
+			t.Fatalf("decision lookup count = %d, want 1", got)
+		}
+		if resp.Viewport == nil || resp.Viewport.Takeover == nil || resp.Viewports[0].Takeover == nil {
+			t.Fatalf("unexpected nil takeover: %+v", resp)
+		}
+		if resp.Viewport.Takeover.DecisionId != nil || resp.Viewports[0].Takeover.DecisionId != nil {
+			t.Fatalf("viewport and viewports[0] diverged: %v vs %v", resp.Viewport.Takeover.DecisionId, resp.Viewports[0].Takeover.DecisionId)
+		}
+	})
 }

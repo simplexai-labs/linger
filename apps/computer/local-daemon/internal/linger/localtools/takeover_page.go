@@ -78,6 +78,7 @@ func (p *nativeCDPProxy) anyPage() string {
 type takeoverPage struct {
 	mu                          sync.Mutex
 	origin, targetID, sessionID string
+	wsEndpoint                  string
 	ws                          *websocket.Conn
 	seq                         uint64
 	release                     func()
@@ -169,6 +170,7 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 	if err := p.connect(ctx, op.nativeBrowser); err != nil {
 		return nil, err
 	}
+	p.wsEndpoint = op.nativeBrowser.webSocketEndpoint
 	var attached struct{ SessionID string }
 	if p.call(ctx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
 		return nil, errTakeoverPageLost
@@ -184,25 +186,23 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 }
 
 // captureCover takes one read-only static JPEG screenshot of the pinned page
-// before setPhoneViewport resizes it, normalized to the live-viewport width
-// and byte limits so mobile cards can preview the gate without claiming.
+// over an isolated ephemeral CDP WebSocket before setPhoneViewport resizes it,
+// so a slow read timeout or oversized frame on cover capture can never poison
+// the takeover control connection (p.ws).
 func (p *takeoverPage) captureCover(ctx context.Context) ([]byte, int, int, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.ws == nil || p.sessionID == "" {
+	wsEndpoint := p.wsEndpoint
+	targetID := p.targetID
+	connected := p.ws != nil && p.sessionID != ""
+	p.mu.Unlock()
+	if !connected || wsEndpoint == "" || targetID == "" {
 		return nil, 0, 0, errTakeoverPageLost
 	}
-	var shot struct{ Data []byte }
-	params := map[string]any{
-		"format":                "jpeg",
-		"quality":               liveViewportDefaultQuality,
-		"fromSurface":           true,
-		"captureBeyondViewport": false,
+	raw, err := captureChromeTargetReadOnlyJPEG(ctx, wsEndpoint, targetID, liveViewportDefaultQuality)
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	if p.call(ctx, "Page.captureScreenshot", params, &shot) != nil || len(shot.Data) == 0 {
-		return nil, 0, 0, errTakeoverPageLost
-	}
-	return normalizeLiveViewportJPEG(shot.Data, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
+	return normalizeLiveViewportJPEG(raw, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
 }
 
 func (p *takeoverPage) connect(ctx context.Context, browser *nativeBrowser) error {

@@ -1093,23 +1093,16 @@ test("only TeamHub's process gets the server identity key", async () => {
     (options) => options.name === "teamhub",
   )!;
   expect(teamhubService.env.TEAMHUB_LOCAL_IDENTITY_KEY).toBe(key);
-  if (process.platform === "darwin") {
-    const takeoverSecret = (
-      await readFile(path.join(root, "browser-takeover.secret"), "utf8")
-    ).trim();
-    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
-      takeoverSecret,
-    );
-    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBeTruthy();
-    expect(events.join("\n")).not.toContain(takeoverSecret);
-  } else {
-    expect(teamhubService.env).not.toHaveProperty(
-      "LINGER_BROWSER_TAKEOVER_SOCKET",
-    );
-    expect(teamhubService.env).not.toHaveProperty(
-      "LINGER_BROWSER_TAKEOVER_SECRET",
-    );
-  }
+  // Standalone installations preserve explicit paired takeover bridge settings
+  // on TeamHub without auto-generating a Desktop-managed secret file.
+  expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+    "/tmp/inherited.sock",
+  );
+  expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+    "inherited-takeover-secret",
+  );
+  expect(existsSync(path.join(root, "browser-takeover.secret"))).toBe(false);
+  expect(events.join("\n")).not.toContain("inherited-takeover-secret");
   const others = services.filter((options) => options.name !== "teamhub");
   expect(others.map((options) => options.name)).toEqual(
     expect.arrayContaining(["node-services", "web"]),
@@ -5276,7 +5269,6 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
       "env",
       "voice",
       "identity",
-      ...(process.platform === "darwin" ? ["takeover"] : []),
     ]);
     expect(JSON.parse(direct["node-services"]!.settings!)).toEqual(
       JSON.parse(direct.web!.settings!),
@@ -7305,4 +7297,144 @@ test("continues Native startup with RUSTXNG_URL cleared when optional RustXNG fa
     .mock.calls.map(([options]) => options)
     .find((options) => options.name === "teamhub");
   expect(teamhubCall?.env?.RUSTXNG_URL).toBe("");
+});
+
+test("Desktop-managed startup auto-generates private takeover bridge env for TeamHub only", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SOCKET", "/tmp/inherited-manual.sock");
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SECRET", "inherited-manual-secret");
+  const events: string[] = [];
+  try {
+    await installNativeSource({
+      home: f.home,
+      repo: f.repo,
+      name: "desktop-takeover",
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: (event) => events.push(event.message),
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const root = path.join(f.home, "instances", "desktop-takeover");
+  const services = vi
+    .mocked(startNativeProcess)
+    .mock.calls.map(([options]) => options);
+  const teamhubService = services.find(
+    (options) => options.name === "teamhub",
+  )!;
+  if (process.platform === "darwin") {
+    const managedSecret = (
+      await readFile(path.join(root, "browser-takeover.secret"), "utf8")
+    ).trim();
+    expect(managedSecret).toMatch(/^[a-f0-9]{64}$/);
+    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+      managedSecret,
+    );
+    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBeTruthy();
+    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).not.toBe(
+      "/tmp/inherited-manual.sock",
+    );
+    expect(events.join("\n")).not.toContain(managedSecret);
+  } else {
+    expect(existsSync(path.join(root, "browser-takeover.secret"))).toBe(false);
+    expect(teamhubService.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SOCKET",
+    );
+    expect(teamhubService.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SECRET",
+    );
+  }
+  for (const options of services.filter((item) => item.name !== "teamhub")) {
+    expect(options.env).not.toHaveProperty("LINGER_BROWSER_TAKEOVER_SOCKET");
+    expect(options.env).not.toHaveProperty("LINGER_BROWSER_TAKEOVER_SECRET");
+  }
+});
+
+test("standalone deployment preserves explicit paired takeover bridge env across first login and restart", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const manualSocket = "/tmp/standalone-takeover.sock";
+  const manualSecret = "0123456789abcdef0123456789abcdef0123456789abcdef";
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SOCKET", manualSocket);
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SECRET", manualSecret);
+  try {
+    // First installation / login.
+    await installNativeSource({
+      home: f.home,
+      repo: f.repo,
+      name: "standalone-takeover",
+      setupChoice: "pi",
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    });
+    const root = path.join(f.home, "instances", "standalone-takeover");
+    expect(existsSync(path.join(root, "browser-takeover.secret"))).toBe(false);
+    const firstTeamhub = vi
+      .mocked(startNativeProcess)
+      .mock.calls.map(([options]) => options)
+      .find((options) => options.name === "teamhub")!;
+    expect(firstTeamhub.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(manualSocket);
+    expect(firstTeamhub.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(manualSecret);
+
+    // Restart: TeamHub continues receiving the same explicit pair without
+    // generating or overwriting with a Desktop-managed secret.
+    vi.mocked(startNativeProcess).mockClear();
+    f.running.delete("teamhub");
+    await installNativeSource({
+      home: f.home,
+      repo: f.repo,
+      name: "standalone-takeover",
+      setupChoice: "pi",
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    });
+    expect(existsSync(path.join(root, "browser-takeover.secret"))).toBe(false);
+    const restartedTeamhub = vi
+      .mocked(startNativeProcess)
+      .mock.calls.map(([options]) => options)
+      .find((options) => options.name === "teamhub")!;
+    expect(restartedTeamhub.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+      manualSocket,
+    );
+    expect(restartedTeamhub.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+      manualSecret,
+    );
+
+    // Unpaired configuration (socket without secret) is omitted rather than
+    // partially wired or auto-filled.
+    vi.stubEnv("LINGER_BROWSER_TAKEOVER_SECRET", "");
+    vi.mocked(startNativeProcess).mockClear();
+    f.running.delete("teamhub");
+    await installNativeSource({
+      home: f.home,
+      repo: f.repo,
+      name: "standalone-takeover",
+      setupChoice: "pi",
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    });
+    const unpairedTeamhub = vi
+      .mocked(startNativeProcess)
+      .mock.calls.map(([options]) => options)
+      .find((options) => options.name === "teamhub")!;
+    expect(unpairedTeamhub.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SOCKET",
+    );
+    expect(unpairedTeamhub.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SECRET",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -43,6 +45,7 @@ type takeoverLifecycleActive struct {
 }
 
 type takeoverLifecycleEnded struct {
+	Sequence      uint64 `json:"sequence,omitempty"`
 	ID            string `json:"id"`
 	RunID         string `json:"runId"`
 	Status        string `json:"status"`
@@ -50,9 +53,63 @@ type takeoverLifecycleEnded struct {
 }
 
 type takeoverLifecycleSnapshot struct {
-	Sequence uint64                   `json:"sequence"`
-	Active   *takeoverLifecycleActive `json:"active,omitempty"`
-	Ended    *takeoverLifecycleEnded  `json:"ended,omitempty"`
+	Sequence    uint64                   `json:"sequence"`
+	Active      *takeoverLifecycleActive `json:"active,omitempty"`
+	Ended       *takeoverLifecycleEnded  `json:"ended,omitempty"`
+	EndedEvents []takeoverLifecycleEnded `json:"endedEvents,omitempty"`
+}
+
+type pendingTakeoverSettlement struct {
+	ID             string
+	DeciderActorID string
+	Status         string
+	StoppedByUser  bool
+}
+
+func (a *App) takeoverWakeChannel() chan struct{} {
+	a.browserTakeoverSettleMu.Lock()
+	defer a.browserTakeoverSettleMu.Unlock()
+	if a.browserTakeoverWakeCh == nil {
+		a.browserTakeoverWakeCh = make(chan struct{}, 1)
+	}
+	return a.browserTakeoverWakeCh
+}
+
+func (a *App) enqueuePendingTakeoverSettlement(ev pendingTakeoverSettlement) {
+	if a == nil || ev.ID == "" {
+		return
+	}
+	a.browserTakeoverSettleMu.Lock()
+	if a.browserTakeoverPending == nil {
+		a.browserTakeoverPending = map[string]pendingTakeoverSettlement{}
+	}
+	a.browserTakeoverPending[ev.ID] = ev
+	if a.browserTakeoverWakeCh == nil {
+		a.browserTakeoverWakeCh = make(chan struct{}, 1)
+	}
+	wake := a.browserTakeoverWakeCh
+	a.browserTakeoverSettleMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) drainPendingTakeoverSettlements() []pendingTakeoverSettlement {
+	if a == nil {
+		return nil
+	}
+	a.browserTakeoverSettleMu.Lock()
+	defer a.browserTakeoverSettleMu.Unlock()
+	if len(a.browserTakeoverPending) == 0 {
+		return nil
+	}
+	out := make([]pendingTakeoverSettlement, 0, len(a.browserTakeoverPending))
+	for _, ev := range a.browserTakeoverPending {
+		out = append(out, ev)
+	}
+	clear(a.browserTakeoverPending)
+	return out
 }
 
 func pendingTakeover(ctx context.Context, cfg config.MobileConfig) takeoverNotice {
@@ -140,104 +197,285 @@ func (a *App) startBrowserTakeoverLifecycle() {
 	if !liveViewportBridgeConfigured(cfg) || a.typedCards == nil || a.pool == nil {
 		return
 	}
+	consumer := &takeoverLifecycleConsumer{
+		cfg:                    cfg,
+		logger:                 a.logger,
+		ensureCard:             a.ensureTakeoverCardForLifecycle,
+		settleCard:             a.settleTakeoverCardForLifecycle,
+		drainDirectSettlements: a.drainPendingTakeoverSettlements,
+		wakeCh:                 a.takeoverWakeChannel(),
+		initialRetry:           time.Second,
+		maxRetry:               time.Minute,
+	}
 	a.workerWG.Add(1)
 	go func() {
 		defer a.workerWG.Done()
-		ctx := a.workerContext
-		var previousSeq uint64
-		retry := time.Second
-		for ctx.Err() == nil {
-			var snap takeoverLifecycleSnapshot
-			prevHeader := ""
-			if previousSeq > 0 {
-				prevHeader = strconv.FormatUint(previousSeq, 10)
-			}
-			status := takeoverExchangeWithHeader(ctx, cfg, http.MethodGet, takeoverLifecycleWaitPath, nil, &snap, "X-Previous-Sequence", prevHeader)
-			if ctx.Err() != nil {
-				return
-			}
-			switch status {
-			case http.StatusOK:
-				retry = time.Second
-				if snap.Sequence > 0 {
-					previousSeq = snap.Sequence
-				}
-				a.syncTakeoverLifecycleSnapshot(ctx, snap)
-			case http.StatusNotFound:
-				// Older daemon without /browser-takeover/lifecycle/wait.
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Minute):
-				}
-			default:
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(retry):
-				}
-				retry = min(time.Minute, 2*retry)
-			}
-		}
+		consumer.run(a.workerContext)
 	}()
 }
 
-func (a *App) syncTakeoverLifecycleSnapshot(ctx context.Context, snap takeoverLifecycleSnapshot) {
+type takeoverLifecycleConsumer struct {
+	cfg                    config.MobileConfig
+	logger                 *slog.Logger
+	ensureCard             func(context.Context, takeoverLifecycleActive) error
+	settleCard             func(context.Context, pendingTakeoverSettlement) error
+	drainDirectSettlements func() []pendingTakeoverSettlement
+	wakeCh                 <-chan struct{}
+	initialRetry           time.Duration
+	maxRetry               time.Duration
+
+	syncedSeq     uint64
+	hasSynced     bool
+	pendingActive *takeoverLifecycleActive
+	pendingEnded  map[string]pendingTakeoverSettlement
+	retry         time.Duration
+}
+
+func (c *takeoverLifecycleConsumer) run(ctx context.Context) {
+	if c.initialRetry <= 0 {
+		c.initialRetry = time.Second
+	}
+	if c.maxRetry <= 0 {
+		c.maxRetry = time.Minute
+	}
+	c.retry = c.initialRetry
+	for ctx.Err() == nil {
+		c.drainDirect()
+		if len(c.pendingEnded) > 0 || c.pendingActive != nil {
+			c.runRetryStep(ctx)
+			continue
+		}
+		c.runWaitStep(ctx)
+	}
+}
+
+func (c *takeoverLifecycleConsumer) drainDirect() {
+	if c.drainDirectSettlements == nil {
+		return
+	}
+	for _, ev := range c.drainDirectSettlements() {
+		c.mergeEnded(ev)
+	}
+}
+
+func (c *takeoverLifecycleConsumer) mergeEnded(ev pendingTakeoverSettlement) {
+	if ev.ID == "" {
+		return
+	}
+	if c.pendingEnded == nil {
+		c.pendingEnded = map[string]pendingTakeoverSettlement{}
+	}
+	if existing, ok := c.pendingEnded[ev.ID]; ok && ev.DeciderActorID == "" {
+		ev.DeciderActorID = existing.DeciderActorID
+	}
+	c.pendingEnded[ev.ID] = ev
+	if c.pendingActive != nil && c.pendingActive.ID == ev.ID {
+		c.pendingActive = nil
+	}
+}
+
+func (c *takeoverLifecycleConsumer) mergeSnapshot(snap takeoverLifecycleSnapshot) {
+	if len(snap.EndedEvents) > 0 {
+		for _, ev := range snap.EndedEvents {
+			c.mergeEnded(pendingTakeoverSettlement{
+				ID:            ev.ID,
+				Status:        ev.Status,
+				StoppedByUser: ev.StoppedByUser,
+			})
+		}
+	} else if snap.Ended != nil && snap.Ended.ID != "" {
+		c.mergeEnded(pendingTakeoverSettlement{
+			ID:            snap.Ended.ID,
+			Status:        snap.Ended.Status,
+			StoppedByUser: snap.Ended.StoppedByUser,
+		})
+	}
+	if snap.Active != nil && snap.Active.ID != "" && snap.Active.RunID != "" {
+		if _, alreadyEnded := c.pendingEnded[snap.Active.ID]; !alreadyEnded {
+			activeCopy := *snap.Active
+			c.pendingActive = &activeCopy
+		}
+	} else {
+		c.pendingActive = nil
+	}
+}
+
+func (c *takeoverLifecycleConsumer) flushPending(ctx context.Context) bool {
+	c.drainDirect()
 	workCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if snap.Ended != nil && snap.Ended.ID != "" {
-		if err := a.typedCards.SettleBrowserTakeoverDecision(workCtx, snap.Ended.ID, "", snap.Ended.Status, snap.Ended.StoppedByUser); err != nil && workCtx.Err() == nil && a.logger != nil {
-			a.logger.Warn("mobile.takeover_lifecycle_settle_failed", "error", err)
+
+	if len(c.pendingEnded) > 0 && c.settleCard != nil {
+		ids := make([]string, 0, len(c.pendingEnded))
+		for id := range c.pendingEnded {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			ev := c.pendingEnded[id]
+			if err := c.settleCard(workCtx, ev); err != nil {
+				if workCtx.Err() == nil && c.logger != nil {
+					c.logger.Warn("mobile.takeover_lifecycle_settle_failed", "takeover_id", ev.ID, "error", err)
+				}
+				continue
+			}
+			delete(c.pendingEnded, id)
 		}
 	}
-	if snap.Active == nil || snap.Active.ID == "" || snap.Active.RunID == "" {
+	if c.pendingActive != nil && c.ensureCard != nil {
+		if err := c.ensureCard(workCtx, *c.pendingActive); err != nil {
+			if workCtx.Err() == nil && c.logger != nil {
+				c.logger.Warn("mobile.takeover_card_ensure_failed", "takeover_id", c.pendingActive.ID, "error", err)
+			}
+		} else {
+			c.pendingActive = nil
+		}
+	}
+	return len(c.pendingEnded) == 0 && c.pendingActive == nil
+}
+
+func (c *takeoverLifecycleConsumer) previousSequenceHeader() string {
+	if !c.hasSynced {
+		return ""
+	}
+	return strconv.FormatUint(c.syncedSeq, 10)
+}
+
+func (c *takeoverLifecycleConsumer) runRetryStep(ctx context.Context) {
+	var snap takeoverLifecycleSnapshot
+	status := takeoverExchangeWithHeader(ctx, c.cfg, http.MethodGet, takeoverLifecyclePath, nil, &snap, "X-Previous-Sequence", c.previousSequenceHeader())
+	if ctx.Err() != nil {
 		return
 	}
-	target, err := store.New(a.pool).GetBrowserTakeoverCardTarget(workCtx, snap.Active.RunID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if status == http.StatusOK {
+		c.mergeSnapshot(snap)
+	}
+	if c.flushPending(ctx) {
+		if status == http.StatusOK {
+			c.syncedSeq = snap.Sequence
+			c.hasSynced = true
+		}
+		c.retry = c.initialRetry
 		return
+	}
+	c.sleepRetry(ctx)
+}
+
+func (c *takeoverLifecycleConsumer) runWaitStep(ctx context.Context) {
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	woken := make(chan struct{})
+	var stopWake chan struct{}
+	if c.wakeCh != nil {
+		stopWake = make(chan struct{})
+		go func() {
+			select {
+			case <-c.wakeCh:
+				close(woken)
+				cancelWait()
+			case <-stopWake:
+			case <-ctx.Done():
+			}
+		}()
+	}
+	var snap takeoverLifecycleSnapshot
+	status := takeoverExchangeWithHeader(waitCtx, c.cfg, http.MethodGet, takeoverLifecycleWaitPath, nil, &snap, "X-Previous-Sequence", c.previousSequenceHeader())
+	cancelWait()
+	if stopWake != nil {
+		close(stopWake)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	select {
+	case <-woken:
+		return
+	default:
+	}
+	switch status {
+	case http.StatusOK:
+		c.mergeSnapshot(snap)
+		if c.flushPending(ctx) {
+			c.syncedSeq = snap.Sequence
+			c.hasSynced = true
+			c.retry = c.initialRetry
+			return
+		}
+		c.sleepRetry(ctx)
+	case http.StatusNotFound:
+		// Older daemon without /browser-takeover/lifecycle/wait.
+		c.sleepDuration(ctx, time.Minute)
+	default:
+		c.sleepRetry(ctx)
+	}
+}
+
+func (c *takeoverLifecycleConsumer) sleepRetry(ctx context.Context) {
+	c.sleepDuration(ctx, c.retry)
+	c.retry = min(c.maxRetry, 2*c.retry)
+}
+
+func (c *takeoverLifecycleConsumer) sleepDuration(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-c.wakeCh:
+	case <-timer.C:
+	}
+}
+
+func (a *App) settleTakeoverCardForLifecycle(ctx context.Context, ev pendingTakeoverSettlement) error {
+	return a.typedCards.SettleBrowserTakeoverDecision(ctx, ev.ID, ev.DeciderActorID, ev.Status, ev.StoppedByUser)
+}
+
+func (a *App) ensureTakeoverCardForLifecycle(ctx context.Context, active takeoverLifecycleActive) error {
+	target, err := store.New(a.pool).GetBrowserTakeoverCardTarget(ctx, active.RunID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
 	if err != nil {
-		if workCtx.Err() == nil && a.logger != nil {
-			a.logger.Warn("mobile.takeover_card_target_failed", "error", err)
-		}
-		return
+		return err
 	}
-	taskID := snap.Active.TaskID
+	taskID := active.TaskID
 	if taskID == "" {
 		taskID = target.TaskID
 	}
 	agentActorID := target.AgentActorID
 	if agentActorID == "" {
-		agentActorID = snap.Active.AgentActorID
+		agentActorID = active.AgentActorID
 	}
 	_, err = a.typedCards.EnsureBrowserTakeoverDecision(
-		workCtx,
+		ctx,
 		target.TenantID,
 		target.RoomID,
 		agentActorID,
 		target.OwnerActorID,
-		snap.Active.RunID,
+		active.RunID,
 		taskID,
 		typedcard.BrowserTakeoverDecision{
-			TakeoverID:   snap.Active.ID,
+			TakeoverID:   active.ID,
 			AgentActorID: agentActorID,
-			RunID:        snap.Active.RunID,
+			RunID:        active.RunID,
 			TaskID:       taskID,
-			SessionID:    snap.Active.SessionID,
-			Origin:       snap.Active.Origin,
-			Kind:         snap.Active.Kind,
-			Source:       snap.Active.Source,
-			AppName:      snap.Active.AppName,
-			BundleID:     snap.Active.BundleID,
-			CanTakeover:  snap.Active.CanTakeover,
-			HasCover:     snap.Active.HasCover,
+			SessionID:    active.SessionID,
+			Origin:       active.Origin,
+			Kind:         active.Kind,
+			Source:       active.Source,
+			AppName:      active.AppName,
+			BundleID:     active.BundleID,
+			CanTakeover:  active.CanTakeover,
+			HasCover:     active.HasCover,
 		},
-		snap.Active.ExpiresAt,
+		active.ExpiresAt,
 	)
-	if err != nil && workCtx.Err() == nil && a.logger != nil {
-		a.logger.Warn("mobile.takeover_card_ensure_failed", "error", err)
+	if errors.Is(err, typedcard.ErrNotFound) || errors.Is(err, typedcard.ErrConflict) ||
+		errors.Is(err, typedcard.ErrInvalid) || errors.Is(err, typedcard.ErrAssigneeNotMember) {
+		if a.logger != nil {
+			a.logger.Warn("mobile.takeover_card_ensure_skipped", "takeover_id", active.ID, "error", err)
+		}
+		return nil
 	}
+	return err
 }
 
 func (a *App) deliverTakeoverNotice(notice takeoverNotice, alert func(context.Context, string, string, func() bool) error) {

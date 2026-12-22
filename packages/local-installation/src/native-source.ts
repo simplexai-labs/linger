@@ -25,6 +25,7 @@ import {
   ensureBrowserTakeoverBridgeEnv,
   loadInstance,
   privateDirectory,
+  readBrowserTakeoverSecret,
   readLocalIdentityKey,
   withInstanceLock,
   type BrowserTakeoverBridgeEnv,
@@ -1375,9 +1376,19 @@ async function runNativeSource(
     if (!identityKey)
       throw new Error("The instance has no server identity key.");
     secrets.push(identityKey);
-    const browserTakeover = await ensureBrowserTakeoverBridgeEnv(
-      instance.root,
-    ).catch(() => undefined);
+    // Auto-generated takeover bridge credentials belong only to Desktop-managed
+    // instances (where Desktop launches the matching Computer Daemon with the
+    // same managed socket and secret). Standalone installations keep any
+    // explicit paired configuration supplied by the operator so TeamHub and
+    // the standalone Computer stay aligned.
+    const browserTakeover = options.externalComputer
+      ? await ensureBrowserTakeoverBridgeEnv(instance.root).catch(
+          () => undefined,
+        )
+      : resolveExplicitBrowserTakeoverBridgeEnv({
+          ...process.env,
+          ...configured.env,
+        });
     if (browserTakeover)
       secrets.push(browserTakeover.LINGER_BROWSER_TAKEOVER_SECRET);
     for (const message of configured.warnings)
@@ -3530,6 +3541,18 @@ async function resolveCachedVoiceToolsBin(
   return undefined;
 }
 
+function resolveExplicitBrowserTakeoverBridgeEnv(
+  env: NodeJS.ProcessEnv,
+): BrowserTakeoverBridgeEnv | undefined {
+  const socket = env.LINGER_BROWSER_TAKEOVER_SOCKET?.trim();
+  const secret = env.LINGER_BROWSER_TAKEOVER_SECRET?.trim();
+  if (!socket || !secret) return undefined;
+  return {
+    LINGER_BROWSER_TAKEOVER_SOCKET: socket,
+    LINGER_BROWSER_TAKEOVER_SECRET: secret,
+  };
+}
+
 async function loadSwitchServiceEnvironment(
   instance: Instance,
   home: string,
@@ -3545,14 +3568,14 @@ async function loadSwitchServiceEnvironment(
     rawNativeEnv,
     userEnv,
     identityKey,
-    browserTakeover,
+    existingTakeoverSecret,
     liveKit,
     voiceBin,
   ] = await Promise.all([
     readPrivate(path.join(instance.root, "native.env")).catch(() => undefined),
     readUserEnvironment(instance.root).catch(() => ({})),
     readLocalIdentityKey(instance.root).catch(() => undefined),
-    ensureBrowserTakeoverBridgeEnv(instance.root).catch(() => undefined),
+    readBrowserTakeoverSecret(instance.root).catch(() => undefined),
     readLiveKitSettings(instance.root).catch(() => undefined),
     resolveCachedVoiceToolsBin(home, signal),
   ]);
@@ -3563,6 +3586,15 @@ async function loadSwitchServiceEnvironment(
         ),
       )
     : {};
+  const desktopManaged =
+    Boolean(existingTakeoverSecret) || instance.name === "desktop";
+  const browserTakeover = desktopManaged
+    ? await ensureBrowserTakeoverBridgeEnv(instance.root).catch(() => undefined)
+    : resolveExplicitBrowserTakeoverBridgeEnv({
+        ...process.env,
+        ...parsedNativeEnv,
+        ...userEnv,
+      });
   const region =
     parsedNativeEnv.SIMPLEX_REGION ||
     process.env.SIMPLEX_REGION ||
