@@ -42,7 +42,11 @@ import { RoomInfoPanel } from "./room-info-panel";
 import type { PanelTask } from "./panel-task";
 import { PanelTabStrip, type PanelCreateChoice } from "./panel-tab-strip";
 import { isPanelCollectionTab, type PanelTab } from "./panel-tab-types";
-import { clampPanelSidebarWidth, readPanelSidebarWidth } from "./panel-width";
+import {
+  clampPanelSidebarWidth,
+  panelSidebarMaxWidth,
+  readPanelSidebarWidth,
+} from "./panel-width";
 import { selectMountedTaskTabs } from "./task-keep-alive";
 import type { TaskAnchorResolution } from "./task-tab-types";
 import { UrlPreviewPanel } from "./url-preview-panel";
@@ -195,7 +199,18 @@ export function TaskSidebar({
   const sidebarRef = useRef<HTMLElement>(null);
   const focusActiveTabRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
-  const sidebarWidth = clampPanelSidebarWidth(preferredWidth);
+  const [availableWidth, setAvailableWidth] = useState<number>();
+  const maxWidth = panelSidebarMaxWidth(availableWidth);
+  const sidebarWidth = clampPanelSidebarWidth(preferredWidth, maxWidth);
+  useLayoutEffect(() => {
+    const layout = sidebarRef.current?.closest(".app-room-layout");
+    if (!layout) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAvailableWidth(entry.contentRect.width);
+    });
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, []);
   const t = useT();
   const reduceMotion = useReducedMotion();
   const exitAnimationEndRef = useRef(onExitAnimationEnd);
@@ -340,9 +355,10 @@ export function TaskSidebar({
       {!maximized ? (
         <PanelResizeHandle
           accountId={accountId}
+          maxWidth={maxWidth}
           onDraggingChange={setDragging}
           onWidthChange={setPreferredWidth}
-          width={preferredWidth}
+          width={sidebarWidth}
         />
       ) : null}
       <div

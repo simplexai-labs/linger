@@ -39,12 +39,10 @@ describe("panel sidebar width", () => {
     });
   });
 
-  it("keeps the default width and allows expansion beyond half the viewport", () => {
+  it("keeps the default width and reserves room for chat", () => {
     expect(PANEL_SIDEBAR_MIN_WIDTH).toBe(272);
     expect(PANEL_SIDEBAR_DEFAULT_WIDTH).toBe(430);
-    expect(panelSidebarMaxWidth()).toBe(
-      Math.max(540, Math.round(window.innerWidth * 0.6)),
-    );
+    expect(panelSidebarMaxWidth()).toBe(window.innerWidth - 440);
     expect(readPanelSidebarWidth()).toBe(PANEL_SIDEBAR_DEFAULT_WIDTH);
     expect(clampPanelSidebarWidth(200)).toBe(PANEL_SIDEBAR_MIN_WIDTH);
     expect(clampPanelSidebarWidth(2000)).toBe(panelSidebarMaxWidth());
@@ -52,6 +50,40 @@ describe("panel sidebar width", () => {
     globalThis.localStorage.setItem("linger.panel-sidebar.width", "400");
     expect(readPanelSidebarWidth()).toBe(PANEL_SIDEBAR_DEFAULT_WIDTH);
   });
+
+  it.each([
+    [768, 500],
+    [1024, 650],
+  ])(
+    "preserves a saved preference when reopened at %ipx",
+    (viewport, saved) => {
+      defineGlobalProperty(window, "innerWidth", {
+        configurable: true,
+        value: viewport,
+      });
+      globalThis.localStorage.setItem(
+        "linger.panel-sidebar.width:v2:account-a",
+        String(saved),
+      );
+      expect(readPanelSidebarWidth("account-a")).toBe(saved);
+      expect(clampPanelSidebarWidth(saved)).toBe(viewport - 440);
+    },
+  );
+
+  it.each([
+    [957.6, 517],
+    [711.8, 711],
+    [200.9, 200],
+    [-0.5, 0],
+  ])(
+    "floors fractional container width %s to an integer bound %s",
+    (available, expected) => {
+      expect(panelSidebarMaxWidth(available)).toBe(expected);
+      expect(
+        clampPanelSidebarWidth(2000, panelSidebarMaxWidth(available)),
+      ).toBe(expected);
+    },
+  );
 
   it("keeps continuous widths instead of snapping to presets", () => {
     expect(clampPanelSidebarWidth(500)).toBe(500);
@@ -72,5 +104,29 @@ describe("panel sidebar width", () => {
     writePanelSidebarWidth(400, "account-a");
 
     expect(readPanelSidebarWidth("account-a")).toBe(400);
+  });
+  it.each([
+    [958, 518],
+    [824, 384],
+    [778, 338],
+    [712, 272],
+    [702, 702],
+    [240, 240],
+  ])("bounds the panel in %ipx of room space", (available, maximum) => {
+    expect(panelSidebarMaxWidth(available)).toBe(maximum);
+    expect(clampPanelSidebarWidth(1200, maximum)).toBe(maximum);
+  });
+
+  it("does not overwrite the saved preference when the layout shrinks", () => {
+    writePanelSidebarWidth(500, "account-a");
+    expect(
+      clampPanelSidebarWidth(readPanelSidebarWidth("account-a"), 338),
+    ).toBe(338);
+    expect(readPanelSidebarWidth("account-a")).toBe(500);
+  });
+
+  it("persists the rendered bound after an explicit resize", () => {
+    expect(writePanelSidebarWidth(900, "account-a", 338)).toBe(338);
+    expect(readPanelSidebarWidth("account-a")).toBe(338);
   });
 });
