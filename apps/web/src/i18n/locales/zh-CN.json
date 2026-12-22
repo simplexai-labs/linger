@@ -806,6 +806,8 @@
     "skipAndRemember": "跳过，今后使用内置浏览器",
     "skippedBuiltInBrowser": "已跳过 · 内置浏览器",
     "browserConnectionFailed": "失败：连接未完成",
+    "labelBrowserTakeover": "需要你处理浏览器",
+    "browserTakeoverHint": "请在电脑或已配对手机上完成验证，完成后点击下方确认。",
     "labelWebSiteAuth": "请求站点登录态读取权限",
     "allowSiteOnce": "本次允许（1 小时）",
     "alwaysAllowSite": "始终允许此站",

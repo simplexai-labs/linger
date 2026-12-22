@@ -1067,6 +1067,8 @@ test("only TeamHub's process gets the server identity key", async () => {
   });
   // Not even a key the installer itself was started with reaches the others.
   vi.stubEnv("TEAMHUB_LOCAL_IDENTITY_KEY", "inherited");
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SOCKET", "/tmp/inherited.sock");
+  vi.stubEnv("LINGER_BROWSER_TAKEOVER_SECRET", "inherited-takeover-secret");
   const events: string[] = [];
   try {
     await installNativeSource({
@@ -1087,29 +1089,58 @@ test("only TeamHub's process gets the server identity key", async () => {
   const services = vi
     .mocked(startNativeProcess)
     .mock.calls.map(([options]) => options);
-  expect(
-    services.find((options) => options.name === "teamhub")!.env
-      .TEAMHUB_LOCAL_IDENTITY_KEY,
-  ).toBe(key);
+  const teamhubService = services.find(
+    (options) => options.name === "teamhub",
+  )!;
+  expect(teamhubService.env.TEAMHUB_LOCAL_IDENTITY_KEY).toBe(key);
+  if (process.platform === "darwin") {
+    const takeoverSecret = (
+      await readFile(path.join(root, "browser-takeover.secret"), "utf8")
+    ).trim();
+    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+      takeoverSecret,
+    );
+    expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBeTruthy();
+    expect(events.join("\n")).not.toContain(takeoverSecret);
+  } else {
+    expect(teamhubService.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SOCKET",
+    );
+    expect(teamhubService.env).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SECRET",
+    );
+  }
   const others = services.filter((options) => options.name !== "teamhub");
   expect(others.map((options) => options.name)).toEqual(
     expect.arrayContaining(["node-services", "web"]),
   );
-  for (const options of others)
+  for (const options of others) {
     expect(options.env).not.toHaveProperty("TEAMHUB_LOCAL_IDENTITY_KEY");
+    expect(options.env).not.toHaveProperty("LINGER_BROWSER_TAKEOVER_SOCKET");
+    expect(options.env).not.toHaveProperty("LINGER_BROWSER_TAKEOVER_SECRET");
+  }
   // Each of them is restarted by its supervisor when it exits unasked.
   for (const options of services)
     expect(options.restartOnExit).toEqual(SERVICE_RESTART_POLICY);
   const commands = vi.mocked(runProcess).mock.calls;
   expect(commands.some((row) => row[1].includes("migrate"))).toBe(true);
-  for (const [, , options] of commands)
+  for (const [, , options] of commands) {
     expect(options?.env ?? {}).not.toHaveProperty("TEAMHUB_LOCAL_IDENTITY_KEY");
+    expect(options?.env ?? {}).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SOCKET",
+    );
+    expect(options?.env ?? {}).not.toHaveProperty(
+      "LINGER_BROWSER_TAKEOVER_SECRET",
+    );
+  }
   // Compose and the services load native.env; the installer's own secrets
   // file no longer holds the key either.
-  for (const file of ["native.env", "services.env"])
-    expect(await readFile(path.join(root, file), "utf8")).not.toContain(
-      "TEAMHUB_LOCAL_IDENTITY_KEY",
-    );
+  for (const file of ["native.env", "services.env"]) {
+    const contents = await readFile(path.join(root, file), "utf8");
+    expect(contents).not.toContain("TEAMHUB_LOCAL_IDENTITY_KEY");
+    expect(contents).not.toContain("LINGER_BROWSER_TAKEOVER_SECRET");
+    expect(contents).not.toContain("LINGER_BROWSER_TAKEOVER_SOCKET");
+  }
   expect(events.join("\n")).not.toContain(key);
 });
 test("a database from before Linger is reported and the installation goes on", async () => {
@@ -5245,6 +5276,7 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
       "env",
       "voice",
       "identity",
+      ...(process.platform === "darwin" ? ["takeover"] : []),
     ]);
     expect(JSON.parse(direct["node-services"]!.settings!)).toEqual(
       JSON.parse(direct.web!.settings!),

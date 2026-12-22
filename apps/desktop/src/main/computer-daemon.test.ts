@@ -122,6 +122,7 @@ const setup = (
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
     resolveProxy?: ComputerDaemonOptions["resolveProxy"];
+    resolveBrowserTakeoverBridge?: ComputerDaemonOptions["resolveBrowserTakeoverBridge"];
     reconcileLocalmodelsRuntime?: ComputerDaemonOptions["reconcileLocalmodelsRuntime"];
   } = {},
 ) => {
@@ -180,6 +181,9 @@ const setup = (
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
+    ...(options.resolveBrowserTakeoverBridge
+      ? { resolveBrowserTakeoverBridge: options.resolveBrowserTakeoverBridge }
+      : {}),
     ...(options.reconcileLocalmodelsRuntime
       ? { reconcileLocalmodelsRuntime: options.reconcileLocalmodelsRuntime }
       : {}),
@@ -2316,4 +2320,57 @@ describe("ComputerDaemonModule system proxy", () => {
       }
     },
   );
+
+  it("injects browser takeover bridge env only for local server enrollments", async () => {
+    const bridgeEnv = {
+      LINGER_BROWSER_TAKEOVER_SOCKET: "/tmp/lgr-bt-test/s",
+      LINGER_BROWSER_TAKEOVER_SECRET: "a".repeat(64),
+    };
+    const resolveBrowserTakeoverBridge = vi.fn(async () => bridgeEnv);
+
+    const local = setup({
+      env: {
+        LINGER_BROWSER_TAKEOVER_SOCKET: "/tmp/stale.sock",
+        LINGER_BROWSER_TAKEOVER_SECRET: "stale",
+      },
+      resolveBrowserTakeoverBridge,
+    });
+    local.config.update({ localServer: true });
+    try {
+      await local.daemon.start(local.ctx);
+      await vi.waitFor(() => expect(local.children).toHaveLength(1));
+      expect(resolveBrowserTakeoverBridge).toHaveBeenCalledTimes(1);
+      expect(local.children[0]!.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+        bridgeEnv.LINGER_BROWSER_TAKEOVER_SOCKET,
+      );
+      expect(local.children[0]!.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+        bridgeEnv.LINGER_BROWSER_TAKEOVER_SECRET,
+      );
+    } finally {
+      await local.daemon.stop();
+    }
+
+    resolveBrowserTakeoverBridge.mockClear();
+    const remote = setup({
+      env: {
+        LINGER_BROWSER_TAKEOVER_SOCKET: "/tmp/stale.sock",
+        LINGER_BROWSER_TAKEOVER_SECRET: "stale",
+      },
+      resolveBrowserTakeoverBridge,
+    });
+    remote.config.update({ localServer: false });
+    try {
+      await remote.daemon.start(remote.ctx);
+      await vi.waitFor(() => expect(remote.children).toHaveLength(1));
+      expect(resolveBrowserTakeoverBridge).not.toHaveBeenCalled();
+      expect(
+        remote.children[0]!.env.LINGER_BROWSER_TAKEOVER_SOCKET,
+      ).toBeUndefined();
+      expect(
+        remote.children[0]!.env.LINGER_BROWSER_TAKEOVER_SECRET,
+      ).toBeUndefined();
+    } finally {
+      await remote.daemon.stop();
+    }
+  });
 });

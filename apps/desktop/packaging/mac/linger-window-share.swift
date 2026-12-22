@@ -207,33 +207,19 @@ private final class WindowShareManager: @unchecked Sendable {
     func captureFrame(id: String, windowID: UInt32, bundleID: String, maxWidth: Int, quality: Int) {
         let clampedMaxWidth = max(240, min(1280, maxWidth > 0 ? maxWidth : 960))
         let clampedQuality = max(30, min(90, quality > 0 ? quality : 70))
-        let normalizedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxJPEGBytes = 2 * 1024 * 1024
+        guard windowID != 0 else {
+            emitJSON(["frame_result": ["id": id, "error": "window_id_required"]])
+            return
+        }
+        _ = bundleID
         Task {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(
                     false,
                     onScreenWindowsOnly: false
                 )
-                let targetWindow: SCWindow?
-                if windowID != 0 {
-                    targetWindow = content.windows.first(where: { $0.windowID == windowID })
-                } else if !normalizedBundle.isEmpty {
-                    targetWindow = content.windows.first(where: { window in
-                        window.windowLayer == 0
-                            && window.isOnScreen
-                            && window.frame.width >= 120
-                            && window.frame.height >= 120
-                            && (window.owningApplication?.bundleIdentifier.caseInsensitiveCompare(normalizedBundle) == .orderedSame)
-                    }) ?? content.windows.first(where: { window in
-                        window.windowLayer == 0
-                            && window.frame.width >= 120
-                            && window.frame.height >= 120
-                            && (window.owningApplication?.bundleIdentifier.caseInsensitiveCompare(normalizedBundle) == .orderedSame)
-                    })
-                } else {
-                    targetWindow = nil
-                }
-                guard let window = targetWindow else {
+                guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
                     emitJSON(["frame_result": ["id": id, "error": "window_not_found"]])
                     return
                 }
@@ -259,25 +245,39 @@ private final class WindowShareManager: @unchecked Sendable {
                     contentFilter: filter,
                     configuration: config
                 )
-                let mutableData = NSMutableData()
-                guard let dest = CGImageDestinationCreateWithData(
-                    mutableData,
-                    "public.jpeg" as CFString,
-                    1,
-                    nil
-                ) else {
-                    emitJSON(["frame_result": ["id": id, "error": "jpeg_encoder_unavailable"]])
+                var encodedData: Data?
+                var lastEncodeFailed = false
+                let qualitySteps = [clampedQuality, min(clampedQuality, 55), 40]
+                for stepQuality in qualitySteps {
+                    let mutableData = NSMutableData()
+                    guard let dest = CGImageDestinationCreateWithData(
+                        mutableData,
+                        "public.jpeg" as CFString,
+                        1,
+                        nil
+                    ) else {
+                        emitJSON(["frame_result": ["id": id, "error": "jpeg_encoder_unavailable"]])
+                        return
+                    }
+                    let options: [CFString: Any] = [
+                        kCGImageDestinationLossyCompressionQuality: Double(stepQuality) / 100.0,
+                    ]
+                    CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+                    guard CGImageDestinationFinalize(dest) else {
+                        lastEncodeFailed = true
+                        continue
+                    }
+                    lastEncodeFailed = false
+                    let candidate = mutableData as Data
+                    if candidate.count <= maxJPEGBytes {
+                        encodedData = candidate
+                        break
+                    }
+                }
+                guard let jpegData = encodedData else {
+                    emitJSON(["frame_result": ["id": id, "error": lastEncodeFailed ? "jpeg_encode_failed" : "frame_too_large"]])
                     return
                 }
-                let options: [CFString: Any] = [
-                    kCGImageDestinationLossyCompressionQuality: Double(clampedQuality) / 100.0,
-                ]
-                CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
-                guard CGImageDestinationFinalize(dest) else {
-                    emitJSON(["frame_result": ["id": id, "error": "jpeg_encode_failed"]])
-                    return
-                }
-                let jpegData = mutableData as Data
                 emitJSON([
                     "frame_result": [
                         "id": id,

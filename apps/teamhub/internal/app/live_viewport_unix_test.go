@@ -5,6 +5,7 @@ package app
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
 func TestLiveViewportBridgeExchange(t *testing.T) {
@@ -47,7 +49,47 @@ func TestLiveViewportBridgeExchange(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"viewport":{"mode":"observing","sessionId":"vp_1","runId":"run_1","agentActorId":"actor_agent_1","source":"agent_browser","appName":"Google Chrome","paused":false,"pauseBudgetRemainingSec":600,"canPause":true,"canObserveFrame":true,"canTakeover":false}}`))
+			_, _ = w.Write([]byte(`{"viewport":{"mode":"observing","sessionId":"vp_1","runId":"run_1","agentActorId":"actor_agent_1","source":"agent_browser","appName":"Google Chrome","paused":false,"pauseBudgetRemainingSec":600,"canPause":true,"canObserveFrame":true,"canTakeover":false},"viewports":[{"mode":"observing","sessionId":"vp_1","runId":"run_1","agentActorId":"actor_agent_1","source":"agent_browser","appName":"Google Chrome","paused":false,"pauseBudgetRemainingSec":600,"canPause":true,"canObserveFrame":true,"canTakeover":false}]}`))
+		case "/browser-takeover/cover":
+			var req takeoverCoverBridgeRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch req.ID {
+			case "to_not_modified":
+				w.Header().Set("ETag", `"cover-abc"`)
+				w.WriteHeader(http.StatusNotModified)
+			case "to_missing":
+				w.WriteHeader(http.StatusNotFound)
+			case "to_gone":
+				w.WriteHeader(http.StatusGone)
+			default:
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("ETag", `"cover-xyz"`)
+				w.Header().Set("X-Frame-Width", "960")
+				w.Header().Set("X-Frame-Height", "640")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte{0xff, 0xd8, 0xff, 0xd9})
+			}
+		case "/browser-takeover/decision-settle":
+			var req takeoverDecisionSettleBridgeRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch req.ID {
+			case "to_controlled":
+				w.WriteHeader(http.StatusConflict)
+			case "to_ended_lost":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusGone)
+				_, _ = w.Write([]byte(`{"status":"lost","stoppedByUser":false}`))
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"returned"}`))
+			}
 		case "/live-viewport/frame":
 			var req liveViewportFrameBridgeRequest
 			if json.NewDecoder(r.Body).Decode(&req) != nil || req.ViewportSessionID == "" {
@@ -103,8 +145,49 @@ func TestLiveViewportBridgeExchange(t *testing.T) {
 	state, status := callLiveViewportState(t.Context(), cfg, liveViewportBridgeRequest{
 		PhoneID: "phone", SessionID: "conn", RoomID: "room", Runs: runs,
 	})
-	if status != http.StatusOK || state == nil || state.Viewport == nil || state.Viewport.SessionId != "vp_1" || state.Viewport.AgentActorId != "actor_agent_1" {
+	if status != http.StatusOK || state == nil || state.Viewport == nil || state.Viewport.SessionId != "vp_1" || state.Viewport.AgentActorId != "actor_agent_1" || len(state.Viewports) != 1 {
 		t.Fatalf("unexpected live viewport state: (%d, %+v)", status, state)
+	}
+
+	cover, status := callTakeoverCover(t.Context(), cfg, takeoverCoverBridgeRequest{
+		PhoneID: "phone", SessionID: "conn", RoomID: "room", ID: "to_1", Runs: runs,
+	})
+	if status != http.StatusOK || cover == nil || len(cover.JPEG) != 4 || cover.ETag != `"cover-xyz"` || cover.Width != "960" || cover.Height != "640" {
+		t.Fatalf("unexpected takeover cover: (%d, %+v)", status, cover)
+	}
+	coverNM, status := callTakeoverCover(t.Context(), cfg, takeoverCoverBridgeRequest{
+		PhoneID: "phone", SessionID: "conn", RoomID: "room", ID: "to_not_modified", Runs: runs, IfNoneMatch: `"cover-abc"`,
+	})
+	if status != http.StatusNotModified || coverNM == nil || coverNM.ETag != `"cover-abc"` {
+		t.Fatalf("unexpected takeover cover 304: (%d, %+v)", status, coverNM)
+	}
+	if _, status := callTakeoverCover(t.Context(), cfg, takeoverCoverBridgeRequest{
+		PhoneID: "phone", SessionID: "conn", RoomID: "room", ID: "to_missing", Runs: runs,
+	}); status != http.StatusNotFound {
+		t.Fatalf("missing cover status = %d, want 404", status)
+	}
+	if _, status := callTakeoverCover(t.Context(), cfg, takeoverCoverBridgeRequest{
+		PhoneID: "phone", SessionID: "conn", RoomID: "room", ID: "to_gone", Runs: runs,
+	}); status != http.StatusGone {
+		t.Fatalf("gone cover status = %d, want 410", status)
+	}
+
+	outcome, err := callTakeoverDecisionSettle(t.Context(), cfg, takeoverDecisionSettleBridgeRequest{
+		ID: "to_1", RunID: "run_1", Action: "return",
+	})
+	if err != nil || outcome.Status != typedcard.OutcomeCodeReturned || outcome.AlreadyEnded {
+		t.Fatalf("unexpected decision settle: (%+v, %v)", outcome, err)
+	}
+	if _, err := callTakeoverDecisionSettle(t.Context(), cfg, takeoverDecisionSettleBridgeRequest{
+		ID: "to_controlled", RunID: "run_1", Action: "return",
+	}); !errors.Is(err, typedcard.ErrConflict) {
+		t.Fatalf("controlled settle err = %v, want ErrConflict", err)
+	}
+	ended, err := callTakeoverDecisionSettle(t.Context(), cfg, takeoverDecisionSettleBridgeRequest{
+		ID: "to_ended_lost", RunID: "run_1", Action: "return",
+	})
+	if err != nil || !ended.AlreadyEnded || ended.Status != typedcard.OutcomeCodeLost {
+		t.Fatalf("ended settle = (%+v, %v), want AlreadyEnded lost", ended, err)
 	}
 
 	frame, status := callLiveViewportFrame(t.Context(), cfg, liveViewportFrameBridgeRequest{

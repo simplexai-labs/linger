@@ -708,6 +708,18 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 			unpauseCB(false)
 		}
 	}
+	if scanErr := scanner.Err(); scanErr != nil {
+		slog.Warn("computer.window_share.read_failed", "error", scanErr)
+		w.mu.Lock()
+		if w.cmd == cmd && w.stdin != nil {
+			_ = w.stdin.Close()
+			w.stdin = nil
+		}
+		w.mu.Unlock()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
 	_ = cmd.Wait()
 	w.mu.Lock()
 	var orphaned []watchedWindow

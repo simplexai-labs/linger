@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,7 +17,10 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/pairedphone"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
+
+var errBrowserTakeoverBridgeUnavailable = errors.New("browser takeover bridge unavailable")
 
 // Only the command and opaque request ID come from the phone. In particular,
 // neither a phone nor a browser cookie can specify a Run or a connection.
@@ -28,6 +33,33 @@ type takeoverRequest struct {
 	Command   *httpapi.BrowserTakeoverCommand `json:"command,omitempty"`
 }
 
+type takeoverCoverBridgeRequest struct {
+	PhoneID     string                    `json:"phoneId"`
+	SessionID   string                    `json:"sessionId"`
+	RoomID      string                    `json:"roomId"`
+	ID          string                    `json:"id"`
+	Runs        []pairedphone.TakeoverRun `json:"runs"`
+	IfNoneMatch string                    `json:"ifNoneMatch,omitempty"`
+}
+
+type takeoverCoverBridgeResponse struct {
+	JPEG   []byte
+	ETag   string
+	Width  string
+	Height string
+}
+
+type takeoverDecisionSettleBridgeRequest struct {
+	ID     string `json:"id"`
+	RunID  string `json:"runId"`
+	Action string `json:"action"`
+}
+
+type takeoverDecisionSettleBridgeResponse struct {
+	Status        string `json:"status"`
+	StoppedByUser bool   `json:"stoppedByUser,omitempty"`
+}
+
 func (a *App) browserTakeover(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
@@ -38,7 +70,7 @@ func (a *App) browserTakeover(c *gin.Context) {
 		return
 	}
 	cfg := a.cfg.Mobile
-	if cfg.BrowserTakeoverSocket == "" || len(cfg.BrowserTakeoverSecret) < 32 {
+	if !liveViewportBridgeConfigured(cfg) {
 		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "Browser takeover is unavailable")
 		return
 	}
@@ -69,6 +101,13 @@ func (a *App) browserTakeover(c *gin.Context) {
 	result, status := callTakeover(ctx, cfg, req)
 	switch status {
 	case http.StatusOK:
+		if req.Command == nil {
+			if state, ok := result.(*httpapi.BrowserTakeoverState); ok && state != nil && state.Takeover != nil {
+				a.attachTakeoverDecisionID(ctx, runs[0].TenantID, state.Takeover)
+			}
+		} else if req.Command.Action == httpapi.BrowserTakeoverReturn || req.Command.Action == httpapi.BrowserTakeoverCancel {
+			a.settleTakeoverCardAfterCommand(ctx, req.ID, runs[0].OwnerActorID, req.Command.Action)
+		}
 		c.JSON(status, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid browser command")
@@ -83,6 +122,111 @@ func (a *App) browserTakeover(c *gin.Context) {
 	}
 }
 
+func (a *App) getBrowserTakeoverCover(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	ctx := c.Request.Context()
+	phoneID, phone := mobilegateway.PhoneID(ctx)
+	connectionID, connected := mobilegateway.ConnectionID(ctx)
+	if !phone || !connected {
+		a.writeError(c, http.StatusForbidden, "PHONE_ONLY", "Use a paired phone to control this page")
+		return
+	}
+	cfg := a.cfg.Mobile
+	if !liveViewportBridgeConfigured(cfg) {
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "Browser takeover is unavailable")
+		return
+	}
+	id := c.Param("id")
+	if id == "" || len(id) > 64 {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid browser takeover cover request")
+		return
+	}
+	params := contractParams[httpapi.GetBrowserTakeoverCoverParams](c)
+	var ifNoneMatch string
+	if params.IfNoneMatch != nil {
+		ifNoneMatch = strings.TrimSpace(*params.IfNoneMatch)
+	}
+	roomID := c.Param("roomId")
+	session := currentPrincipal(c).Session
+	runs, err := a.pairedPhones.BrowserTakeoverRuns(ctx, session.AccountID, session.ID, phoneID, roomID)
+	if err != nil {
+		a.internalError(c, "authorize browser takeover cover", err)
+		return
+	}
+	if len(runs) == 0 {
+		a.writeError(c, http.StatusGone, "BROWSER_TAKEOVER_GONE", "This page is no longer available")
+		return
+	}
+	cover, status := callTakeoverCover(ctx, cfg, takeoverCoverBridgeRequest{
+		PhoneID:     phoneID,
+		SessionID:   connectionID,
+		RoomID:      roomID,
+		ID:          id,
+		Runs:        runs,
+		IfNoneMatch: ifNoneMatch,
+	})
+	switch status {
+	case http.StatusOK:
+		if cover.ETag != "" {
+			c.Header("ETag", cover.ETag)
+		}
+		if cover.Width != "" {
+			c.Header("X-Frame-Width", cover.Width)
+		}
+		if cover.Height != "" {
+			c.Header("X-Frame-Height", cover.Height)
+		}
+		c.Data(http.StatusOK, "image/jpeg", cover.JPEG)
+	case http.StatusNotModified:
+		if cover.ETag != "" {
+			c.Header("ETag", cover.ETag)
+		}
+		c.Status(http.StatusNotModified)
+	case http.StatusBadRequest:
+		a.writeError(c, status, "INVALID_REQUEST", "Invalid browser takeover cover request")
+	case http.StatusForbidden:
+		a.writeError(c, status, "BROWSER_TAKEOVER_DENIED", "Reopen the request on your paired phone")
+	case http.StatusNotFound:
+		a.writeError(c, status, "BROWSER_TAKEOVER_COVER_UNAVAILABLE", "No preview image is available for this checkpoint")
+	case http.StatusGone:
+		a.writeError(c, status, "BROWSER_TAKEOVER_GONE", "This page is no longer available")
+	default:
+		a.writeError(c, http.StatusServiceUnavailable, "BROWSER_TAKEOVER_UNAVAILABLE", "The browser is unavailable")
+	}
+}
+
+func (a *App) attachTakeoverDecisionID(ctx context.Context, tenantID string, takeover *httpapi.BrowserTakeover) {
+	if a == nil || a.typedCards == nil || takeover == nil || takeover.Id == "" || tenantID == "" {
+		return
+	}
+	if takeover.DecisionId != nil && *takeover.DecisionId != "" {
+		return
+	}
+	decisionID, err := a.typedCards.LookupBrowserTakeoverDecisionID(ctx, tenantID, takeover.Id)
+	if err != nil {
+		if a.logger != nil {
+			a.logger.Warn("mobile.takeover_decision_lookup_failed", "error", err)
+		}
+		return
+	}
+	if decisionID != "" {
+		takeover.DecisionId = &decisionID
+	}
+}
+
+func (a *App) settleTakeoverCardAfterCommand(ctx context.Context, takeoverID, deciderActorID string, action httpapi.BrowserTakeoverCommandAction) {
+	if a == nil || a.typedCards == nil || takeoverID == "" {
+		return
+	}
+	terminalState := typedcard.OutcomeCodeCancelled
+	if action == httpapi.BrowserTakeoverReturn {
+		terminalState = typedcard.OutcomeCodeReturned
+	}
+	if err := a.typedCards.SettleBrowserTakeoverDecision(ctx, takeoverID, deciderActorID, terminalState, false); err != nil && a.logger != nil {
+		a.logger.Warn("mobile.takeover_card_settle_failed", "error", err)
+	}
+}
+
 func validTakeoverCommand(cmd httpapi.BrowserTakeoverCommand) bool {
 	if !cmd.Action.Valid() || (cmd.Lease != nil && len(*cmd.Lease) > 128) || (cmd.Text != nil && len(*cmd.Text) > 1024) {
 		return false
@@ -90,11 +234,14 @@ func validTakeoverCommand(cmd httpapi.BrowserTakeoverCommand) bool {
 	if cmd.Action == httpapi.BrowserTakeoverClaim {
 		return cmd.Lease == nil
 	}
+	if cmd.Action == httpapi.BrowserTakeoverReturn || cmd.Action == httpapi.BrowserTakeoverCancel {
+		return true
+	}
 	if cmd.Lease == nil || *cmd.Lease == "" {
 		return false
 	}
 	switch cmd.Action {
-	case httpapi.BrowserTakeoverFrame, httpapi.BrowserTakeoverRelease, httpapi.BrowserTakeoverReturn, httpapi.BrowserTakeoverCancel:
+	case httpapi.BrowserTakeoverFrame, httpapi.BrowserTakeoverRelease:
 		return true
 	}
 	if cmd.Version == nil || *cmd.Version < 1 {
@@ -130,14 +277,147 @@ func callTakeover(ctx context.Context, cfg config.MobileConfig, req takeoverRequ
 	return result, status
 }
 
+func callTakeoverCover(ctx context.Context, cfg config.MobileConfig, req takeoverCoverBridgeRequest) (*takeoverCoverBridgeResponse, int) {
+	if len(cfg.BrowserTakeoverSecret) < 32 || !privateTakeoverSocket(cfg.BrowserTakeoverSocket) {
+		return nil, http.StatusServiceUnavailable
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, http.StatusBadRequest
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://computer.invalid/browser-takeover/cover", bytes.NewReader(payload))
+	if err != nil {
+		return nil, http.StatusServiceUnavailable
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)
+	transport := http.Transport{
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+		},
+	}
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotModified {
+		return &takeoverCoverBridgeResponse{
+			ETag: strings.TrimSpace(response.Header.Get("ETag")),
+		}, http.StatusNotModified
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, response.StatusCode
+	}
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
+	if contentType != "image/jpeg" {
+		return nil, http.StatusServiceUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, liveViewportMaxFrameBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > liveViewportMaxFrameBytes {
+		return nil, http.StatusServiceUnavailable
+	}
+	return &takeoverCoverBridgeResponse{
+		JPEG:   raw,
+		ETag:   strings.TrimSpace(response.Header.Get("ETag")),
+		Width:  strings.TrimSpace(response.Header.Get("X-Frame-Width")),
+		Height: strings.TrimSpace(response.Header.Get("X-Frame-Height")),
+	}, http.StatusOK
+}
+
+type localBrowserTakeoverSettler struct {
+	cfg config.MobileConfig
+}
+
+func (s localBrowserTakeoverSettler) SettleBrowserTakeover(ctx context.Context, takeoverID, runID, action string) (typedcard.BrowserTakeoverSettleOutcome, error) {
+	return callTakeoverDecisionSettle(ctx, s.cfg, takeoverDecisionSettleBridgeRequest{
+		ID:     takeoverID,
+		RunID:  runID,
+		Action: action,
+	})
+}
+
+func callTakeoverDecisionSettle(ctx context.Context, cfg config.MobileConfig, req takeoverDecisionSettleBridgeRequest) (typedcard.BrowserTakeoverSettleOutcome, error) {
+	if len(cfg.BrowserTakeoverSecret) < 32 || !privateTakeoverSocket(cfg.BrowserTakeoverSocket) {
+		return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return typedcard.BrowserTakeoverSettleOutcome{}, typedcard.ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://computer.invalid/browser-takeover/decision-settle", bytes.NewReader(payload))
+	if err != nil {
+		return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)
+	transport := http.Transport{
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+		},
+	}
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+		var body takeoverDecisionSettleBridgeResponse
+		if decodeStrictJSON(&io.LimitedReader{R: response.Body, N: 8192}, &body, "invalid response") != nil {
+			return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
+		}
+		if body.Status == "" {
+			if req.Action == "return" {
+				body.Status = typedcard.OutcomeCodeReturned
+			} else {
+				body.Status = typedcard.OutcomeCodeCancelled
+			}
+		}
+		return typedcard.BrowserTakeoverSettleOutcome{
+			Status:        body.Status,
+			StoppedByUser: body.StoppedByUser,
+		}, nil
+	case http.StatusGone:
+		var body takeoverDecisionSettleBridgeResponse
+		_ = json.NewDecoder(&io.LimitedReader{R: response.Body, N: 8192}).Decode(&body)
+		if body.Status == "" {
+			body.Status = typedcard.OutcomeCodeExpired
+		}
+		return typedcard.BrowserTakeoverSettleOutcome{
+			Status:        body.Status,
+			StoppedByUser: body.StoppedByUser,
+			AlreadyEnded:  true,
+		}, nil
+	case http.StatusConflict:
+		return typedcard.BrowserTakeoverSettleOutcome{}, typedcard.ErrConflict
+	case http.StatusBadRequest:
+		return typedcard.BrowserTakeoverSettleOutcome{}, typedcard.ErrInvalid
+	default:
+		return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
+	}
+}
+
 // Use one round trip per command. Redirects and transport retries could
 // disclose a credential or repeat a command whose acknowledgement was lost.
 func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any, previous string) int {
+	return takeoverExchangeWithHeader(ctx, cfg, method, path, body, result, "X-Previous-Takeover", previous)
+}
+
+func takeoverExchangeWithHeader(ctx context.Context, cfg config.MobileConfig, method, path string, body io.Reader, result any, headerName, headerValue string) int {
 	if len(cfg.BrowserTakeoverSecret) < 32 || !privateTakeoverSocket(cfg.BrowserTakeoverSocket) {
 		return http.StatusServiceUnavailable
 	}
 	timeout := 8 * time.Second
-	if path == takeoverWaitPath {
+	if path == takeoverWaitPath || path == takeoverLifecycleWaitPath {
 		timeout += time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -146,8 +426,8 @@ func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path
 	if err != nil {
 		return http.StatusServiceUnavailable
 	}
-	if previous != "" {
-		request.Header.Set("X-Previous-Takeover", previous)
+	if headerName != "" && headerValue != "" {
+		request.Header.Set(headerName, headerValue)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)

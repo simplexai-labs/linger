@@ -682,6 +682,9 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 	if a.localComputers != nil {
 		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{app: a})
 	}
+	if liveViewportBridgeConfigured(a.cfg.Mobile) {
+		a.typedCards.SetBrowserTakeoverSettler(localBrowserTakeoverSettler{cfg: a.cfg.Mobile})
+	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
 	// Do not post the heavy profile_setup_web_search card during onboarding;
 	// lightweight web_search_tip notices guide users to Connectors -> Web search
@@ -833,6 +836,9 @@ func (a *App) startWorkersNow(ctx context.Context, skip ...Worker) error {
 		}()
 	} else {
 		a.skillPackageAuditState.Store(skillPackageAuditReady)
+	}
+	if runs(MobileGateway) {
+		a.startBrowserTakeoverLifecycle()
 	}
 	if runs(MobileGateway) && a.mobileGateway != nil {
 		a.startBrowserTakeoverAlerts(push)

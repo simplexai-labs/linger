@@ -254,22 +254,40 @@ or it answers 400 `PUSH_SERVICE_NOT_ALLOWED`.
 ### Browser takeover
 
 A paired phone can control a waiting task tab on a Mac running both TeamHub
-and the Computer Daemon. This feature is off by default. Set
-`LINGER_BROWSER_TAKEOVER_SOCKET` to the same absolute Unix socket path in both
-processes. The socket (0600) and its parent directory (0700) must belong to
-the current user. Supply an independent random `LINGER_BROWSER_TAKEOVER_SECRET`
-of at least 32 bytes to both processes. Keep it out of the phone and Agent
-environment.
+and the Computer Daemon. Linger Desktop on macOS wires
+`LINGER_BROWSER_TAKEOVER_SOCKET` and `LINGER_BROWSER_TAKEOVER_SECRET`
+automatically for its local installation (using a private `0700` directory and
+an instance-scoped `0600` random secret kept outside `services.env`,
+`native.env`, and all Agent environments). Standalone deployments can enable
+it manually by setting `LINGER_BROWSER_TAKEOVER_SOCKET` to the same absolute
+Unix socket path (`0600` socket inside a `0700` user-owned directory) and
+supplying the same random `LINGER_BROWSER_TAKEOVER_SECRET` of at least 32
+bytes to both TeamHub and the Computer Daemon.
 
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
-origin, reason, expiry, status and optional Task ID. The Computer owner must
-be an active member and participate in the Room. A Thread checks the
+origin, reason, expiry, status, optional Task ID, optional `decisionId`
+linking the persisted `browser_takeover` decision card, and `hasCover`
+indicating whether a read-only static cover JPEG is cached. The Computer owner
+must be an active member and participate in the Room. A Thread checks the
 parent Room membership and retains the Thread as the destination. A Task
 accepts its work Room or its origin Room. The owner must also be an active
-participant in the work Room in either case. The query
-excludes cancelled, retired and finished Runs. The request is transient and
-does not create a Message or persistent Decision.
+participant in the work Room in either case. The query excludes cancelled,
+retired and finished Runs.
+
+When the Daemon opens a takeover prompt, it pre-captures one read-only static
+cover JPEG (scaled to at most 960 px wide, quality 70, capped at 2 MiB) right
+after pinning the page and before any phone viewport resize. Phones read this
+cover once via `GET /v0/rooms/{roomId}/browser-takeover/{id}/cover` (with
+optional `If-None-Match` / `304`) without claiming the page or polling.
+TeamHub also subscribes to `GET /browser-takeover/lifecycle/wait` on the
+private socket and mirrors each active checkpoint into a persisted
+`browser_takeover` decision card in the originating Room; when settled via
+`return` / `cancel` (with or without a `lease` while `pending`), via
+`POST /v0/decisions/{decisionId}` (`done` or `skipped`), or on expiry/stop/tab
+loss, TeamHub records the structured `outcome_code` (`returned`, `cancelled`,
+`stopped_by_user`, `expired`, or `lost`) and broadcasts `card.changed` so
+mobile and desktop clients collapse the card in place.
 
 The Mobile Gateway keeps one authenticated long poll on the private socket,
 even without a job queue. `GET /browser-takeover/wait` includes the previous
@@ -343,16 +361,24 @@ same private authenticated Daemon socket and `ListBrowserTakeoverRuns`
 authorization path:
 
 - `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
-  (`{ viewport: LiveViewportState | null }`) without capturing any screenshot
-  frame. When a browser-takeover blocker is pending or controlled for an
-  authorized Run in the Room, `mode` switches to `"takeover"` and includes the
-  current `BrowserTakeover` object so the phone can upgrade in place. When the
-  bridge is unconfigured (older or non-macOS hosts), TeamHub returns `404`.
+  (`{ viewport: LiveViewportState | null, viewports: LiveViewportState[] }`)
+  without capturing any screenshot frame. `viewports` lists every active
+  takeover or observable computer session in the Room ordered with active
+  `takeover` first, then most recently updated `observing` sessions, then
+  `ListBrowserTakeoverRuns` order; `viewport` always equals `viewports[0]` or
+  `null` for backwards compatibility. When a browser-takeover blocker is
+  pending or controlled for an authorized Run in the Room, `mode` switches to
+  `"takeover"` and includes the current `BrowserTakeover` object (with
+  `decisionId` and `hasCover`) so the phone can upgrade in place. `user_chrome`
+  reports `canObserveFrame: false` until per-tab capture is available so
+  unrelated everyday Chrome windows are never captured. When the bridge is
+  unconfigured (older or non-macOS hosts), TeamHub returns `404`.
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
-  (ephemeral read-only CDP session that never modifies viewport metrics or
-  interrupts Playwright), macOS native window, or everyday Chrome window
-  (`SCScreenshotManager.captureImage`). Supports `If-None-Match` and optional
+  (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
+  never modifies viewport metrics or interrupts Playwright) or macOS native
+  window (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
+  `windowID` and capped at 2 MiB). Supports `If-None-Match` and optional
   `sinceVersion` returning `304 Not Modified` when the frame content is
   unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
   `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
@@ -361,7 +387,9 @@ authorization path:
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
   `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
   Operation's `pauseGate` (decoupled from the desktop floating PiP toggle),
-  synchronizes desktop PiP pause state, and returns
+  forwards `{"paused": bool}` to `windowShareWatcher` for compatibility with
+  older desktop PiP helpers (the current buttonless `FloatingPIP.setExternalPaused`
+  is a no-op), and returns
   `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
   budgets or non-pausable states return `409`; ended sessions return `410`.
 

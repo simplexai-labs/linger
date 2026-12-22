@@ -122,9 +122,9 @@ func (s *Service) WithdrawDecision(ctx context.Context, command WithdrawDecision
 	return tx.Commit(ctx)
 }
 
-// ExpireStoppedRunApprovals expires remaining pending connector_write cards
-// created by a Room Run that received an explicit user Stop, refreshing each
-// card in its Room without waking the stopped Run.
+// ExpireStoppedRunApprovals expires remaining pending connector_write and
+// browser_takeover cards created by a Room Run that received an explicit user
+// Stop, refreshing each card in its Room without waking the stopped Run.
 func (s *Service) ExpireStoppedRunApprovals(ctx context.Context, runID string) error {
 	runID = strings.TrimSpace(runID)
 	if s == nil || s.pool == nil || runID == "" {
@@ -133,7 +133,7 @@ func (s *Service) ExpireStoppedRunApprovals(ctx context.Context, runID string) e
 	rows, err := s.pool.Query(ctx, `SELECT decision.id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE msg.local_run_id=$1 AND decision.kind='connector_write' AND decision.status='pending'
+ WHERE msg.local_run_id=$1 AND decision.kind IN ('connector_write','browser_takeover') AND decision.status='pending'
  ORDER BY decision.id`, runID)
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func (s *Service) expireStoppedRunApproval(ctx context.Context, decisionID, runI
 	err = tx.QueryRow(ctx, `SELECT decision.tenant_id, decision.room_id, decision.decider_actor_id, decision.message_id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE decision.id=$1 AND msg.local_run_id=$2 AND decision.kind='connector_write' AND decision.status='pending'
+ WHERE decision.id=$1 AND msg.local_run_id=$2 AND decision.kind IN ('connector_write','browser_takeover') AND decision.status='pending'
  FOR UPDATE OF decision SKIP LOCKED`, decisionID, runID).Scan(&tenantID, &roomID, &deciderActorID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
