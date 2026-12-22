@@ -2141,6 +2141,24 @@ func (e IMChannelRuntimeStatus) Valid() bool {
 	}
 }
 
+// Defines values for LibraryDocumentSelectionView.
+const (
+	LibraryDocumentSelectionViewOwned  LibraryDocumentSelectionView = "owned"
+	LibraryDocumentSelectionViewShared LibraryDocumentSelectionView = "shared"
+)
+
+// Valid indicates whether the value is a known member of the LibraryDocumentSelectionView enum.
+func (e LibraryDocumentSelectionView) Valid() bool {
+	switch e {
+	case LibraryDocumentSelectionViewOwned:
+		return true
+	case LibraryDocumentSelectionViewShared:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LiveViewportControlAction.
 const (
 	LiveViewportControlPause  LiveViewportControlAction = "pause"
@@ -2192,24 +2210,6 @@ func (e LiveViewportSource) Valid() bool {
 	case LiveViewportSourceDesktopWindow:
 		return true
 	case LiveViewportSourceUserChrome:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LibraryDocumentSelectionView.
-const (
-	LibraryDocumentSelectionViewOwned  LibraryDocumentSelectionView = "owned"
-	LibraryDocumentSelectionViewShared LibraryDocumentSelectionView = "shared"
-)
-
-// Valid indicates whether the value is a known member of the LibraryDocumentSelectionView enum.
-func (e LibraryDocumentSelectionView) Valid() bool {
-	switch e {
-	case LibraryDocumentSelectionViewOwned:
-		return true
-	case LibraryDocumentSelectionViewShared:
 		return true
 	default:
 		return false
@@ -9018,6 +9018,24 @@ type LatestMessageSummary struct {
 	RoomSeq RoomSeq `json:"room_seq"`
 }
 
+// LibraryDocumentMoveRequest defines model for LibraryDocumentMoveRequest.
+type LibraryDocumentMoveRequest struct {
+	Destination SharedDocumentMoveRequest `json:"destination"`
+	Selection   LibraryDocumentSelection  `json:"selection"`
+}
+
+// LibraryDocumentSelection defines model for LibraryDocumentSelection.
+type LibraryDocumentSelection struct {
+	DocumentIds []Id `json:"document_ids"`
+
+	// SourceFolderId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceFolderId *Id                          `json:"source_folder_id,omitempty"`
+	View           LibraryDocumentSelectionView `json:"view"`
+}
+
+// LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
+type LibraryDocumentSelectionView string
+
 // LiveViewportControlAction defines model for LiveViewportControlAction.
 type LiveViewportControlAction string
 
@@ -9071,24 +9089,6 @@ type LiveViewportState struct {
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
 }
-
-// LibraryDocumentMoveRequest defines model for LibraryDocumentMoveRequest.
-type LibraryDocumentMoveRequest struct {
-	Destination SharedDocumentMoveRequest `json:"destination"`
-	Selection   LibraryDocumentSelection  `json:"selection"`
-}
-
-// LibraryDocumentSelection defines model for LibraryDocumentSelection.
-type LibraryDocumentSelection struct {
-	DocumentIds []Id `json:"document_ids"`
-
-	// SourceFolderId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	SourceFolderId *Id                          `json:"source_folder_id,omitempty"`
-	View           LibraryDocumentSelectionView `json:"view"`
-}
-
-// LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
-type LibraryDocumentSelectionView string
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
