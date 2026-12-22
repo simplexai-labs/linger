@@ -122,6 +122,13 @@ third_party/licenses/.
      Upstream LICENSE and NOTICE are shipped alongside the RustXNG binary and
      container image.
 
+10. Microsoft Playwright browser extension (microsoft/playwright)
+    Apache License 2.0.
+    Source: https://github.com/microsoft/playwright (packages/extension)
+    Relay, tab ownership, tab group management, and CDP policy patterns in
+    apps/chrome-extension/ are adapted from Playwright's browser extension.
+    License text: third_party/licenses/Apache-2.0.txt
+
 README demo materials
    Files: assets/linger-story.webp, assets/linger-story.mp4
    Metal 011 by ambientCG, released under CC0 1.0 Universal.
