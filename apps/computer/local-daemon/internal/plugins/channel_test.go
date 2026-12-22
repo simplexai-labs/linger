@@ -69,6 +69,35 @@ read -r line
 	}
 }
 
+func TestChannelPairingView(t *testing.T) {
+	c := &wire.PluginChannelChallenge{Type: "view", Components: []wire.PluginPairingComponent{{Type: "qr", Value: "device"}, {Type: "notice", Label: "Scan"}}}
+	if !validChallenge("pair", c) || validChallenge("receive", c) || awaitsPairingInput(c) {
+		t.Fatal("a view must be scoped to pairing")
+	}
+	for _, action := range []string{"input", "select", "confirm"} {
+		c.Components[1].Type = action
+		if !awaitsPairingInput(c) {
+			t.Fatal("paused owner review must keep the plugin alive")
+		}
+	}
+	c.Components = make([]wire.PluginPairingComponent, 9)
+	if validChallenge("pair", c) {
+		t.Fatal("oversized view")
+	}
+	c.Components = nil
+	if validChallenge("pair", c) {
+		t.Fatal("empty view")
+	}
+	c.Type = "script"
+	if validChallenge("pair", c) {
+		t.Fatal("unknown challenge")
+	}
+	c.Type = "code"
+	if !validChallenge("pair", c) || !awaitsPairingInput(c) {
+		t.Fatal("legacy code prompt")
+	}
+}
+
 func TestRejectAmbiguousChannelDeclarations(t *testing.T) {
 	spec := ChannelSpec{ID: "private", Name: "Private", Transport: "stdio", Command: "chat"}
 	if validateChannels([]ChannelSpec{spec, spec}) == nil {

@@ -9831,7 +9831,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         verify_code: {
           type: "string",
-          maxLength: 32,
+          maxLength: 512,
         },
         filename: {
           type: "string",
@@ -10193,11 +10193,84 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["type"],
       properties: {
         type: {
-          enum: ["qr", "url", "code"],
+          enum: ["qr", "url", "code", "view"],
         },
         value: {
           type: "string",
           maxLength: 3072,
+        },
+        components: {
+          type: "array",
+          minItems: 1,
+          maxItems: 8,
+          items: {
+            $ref: "#/$defs/PluginPairingComponent",
+          },
+        },
+      },
+    },
+    PluginPairingComponent: {
+      type: "object",
+      additionalProperties: false,
+      required: ["type"],
+      properties: {
+        type: {
+          enum: ["qr", "link", "notice", "input", "confirm", "select"],
+        },
+        value: {
+          type: "string",
+          maxLength: 3072,
+        },
+        label: {
+          type: "string",
+          maxLength: 256,
+        },
+        translations: {
+          type: "object",
+          maxProperties: 16,
+          additionalProperties: {
+            type: "string",
+            maxLength: 256,
+          },
+        },
+        tone: {
+          enum: ["error", "info"],
+        },
+        secret: {
+          type: "boolean",
+        },
+        options: {
+          type: "array",
+          minItems: 1,
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/PluginPairingOption",
+          },
+        },
+      },
+    },
+    PluginPairingOption: {
+      type: "object",
+      additionalProperties: false,
+      required: ["value", "label"],
+      properties: {
+        value: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        label: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        translations: {
+          type: "object",
+          maxProperties: 16,
+          additionalProperties: {
+            type: "string",
+            maxLength: 128,
+          },
         },
       },
     },

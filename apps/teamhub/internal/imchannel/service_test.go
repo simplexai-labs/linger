@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +20,42 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/secretbox"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
+	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
+
+func TestPluginPairingHintRemainsOptional(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"alpha","name":"Alpha","capabilities":["text"],"max_text_chars":512,"pairing_hint":"scan"},{"id":"beta","name":"Beta","capabilities":["text"],"max_text_chars":512}]`))
+	}))
+	defer server.Close()
+	client, err := NewHTTPNodeClient(server.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins, err := client.Plugins(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plugins) != 2 || plugins[0].PairingHint == nil || *plugins[0].PairingHint != httpapi.Scan || plugins[1].PairingHint != nil {
+		t.Fatalf("unexpected pairing hints: %+v", plugins)
+	}
+}
+
+func TestPairingViewPassesThroughBothContracts(t *testing.T) {
+	const view = `{"type":"view","components":[{"type":"notice","label":"Choose","tone":"info","translations":{"es":"Elige"}},{"type":"select","options":[{"label":"One","value":"id-a","translations":{"es":"Uno"}}]}]}`
+	var challenge nodeservicesinternal.IMChannelAuthChallenge
+	if err := json.Unmarshal([]byte(view), &challenge); err != nil {
+		t.Fatal(err)
+	}
+	result := pairingResultFromContract(&nodeservicesinternal.InternalIMChannelPairingPollResult{Status: "waiting_action", Challenge: &challenge})
+	want, _ := json.Marshal(challenge)
+	got, err := json.Marshal(result.Challenge)
+	if err != nil || result.Status != "waiting_action" || string(got) != string(want) {
+		t.Fatalf("pairing view changed: %s", got)
+	}
+}
 
 type fakeStore struct {
 	bindings          map[string]store.ImChannelBinding

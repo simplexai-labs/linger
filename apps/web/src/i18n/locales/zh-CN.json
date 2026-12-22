@@ -4699,6 +4699,19 @@
     "openFileItem": "打开 {name}",
     "folderMeta": "{files} · {size}"
   },
+  "channelNames": {
+    "wechat": "微信"
+  },
+  "scanPairing": {
+    "pairingStarting": "正在生成二维码…",
+    "pairingVerifyBlocked": "验证码错误次数过多，请刷新二维码。",
+    "pairingExpired": "二维码已过期。",
+    "pairingFailed": "配对失败，请刷新二维码重试。",
+    "pairingRefresh": "刷新二维码",
+    "pairingDescription": "用手机{name}扫码，连接到 Another Me。",
+    "reconnectDescription": "重新扫码刷新连接。",
+    "disconnectDescription": "解除此{name}账号与 Another Me 的绑定。"
+  },
   "channels": {
     "title": "渠道",
     "localError": "请检查插件及所在电脑，然后重新连接。",
@@ -4727,8 +4740,11 @@
     "pairingDescription": "将此私聊连接到另一个我。",
     "pairingStarting": "正在连接…",
     "pairingWaitingScan": "等待扫码…",
+    "pairingContinue": "继续",
+    "pairingChoose": "请选择",
+    "pairingInput": "请输入",
     "pairingScanned": "已扫码，请在手机上确认…",
-    "pairingNeedVerifyCode": "请输入验证码",
+    "pairingNeedVerifyCode": "请输入{name}中显示的验证码：",
     "pairingVerifyPlaceholder": "验证码",
     "pairingVerifySubmit": "验证",
     "pairingVerifySubmitting": "正在验证…",

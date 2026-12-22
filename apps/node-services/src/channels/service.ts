@@ -107,7 +107,7 @@ function formatPairingResponse(
     provider: result.provider,
     status: result.status,
     ...(challenge ? { challenge } : {}),
-    ...(challenge?.type === "qr" ? { qr_code_url: challenge.value } : {}),
+    ...(result.qrCodeUrl ? { qr_code_url: result.qrCodeUrl } : {}),
     ...(result.errorCode ? { error_code: result.errorCode } : {}),
     ...(result.credentials ? { credentials: result.credentials } : {}),
     ...(result.config ? { config: result.config } : {}),

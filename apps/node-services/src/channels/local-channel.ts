@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@linger/service-kit";
 import type {
   PluginChannelRequest,
+  PluginPairingComponent,
   PluginChannelResult,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -41,12 +42,68 @@ function address(provider: string) {
   return match ? { pluginId: match[1]!, channelId: match[2]! } : undefined;
 }
 
+// A view may mix prompts with one response. A second action would make a submission ambiguous.
+function pairingAction(parts?: PluginPairingComponent[]) {
+  if (!parts?.length || parts.length > 8)
+    throw new Error("Invalid pairing view");
+  let action: PluginPairingComponent | undefined;
+  for (const part of parts) {
+    switch (part.type) {
+      case "qr":
+        if (!part.value?.trim() || Buffer.byteLength(part.value) > 2048)
+          throw new Error("Invalid QR payload");
+        continue;
+      case "link":
+        checkedLink(part.value);
+        continue;
+      case "notice":
+        if (!part.label?.trim() && !part.value?.trim())
+          throw new Error("Missing notice");
+        continue;
+      case "confirm":
+      case "select": {
+        const options = part.options ?? [];
+        if (
+          !options.length ||
+          options.length > 32 ||
+          (part.type === "confirm" && options.length !== 2) ||
+          options.some(
+            (o) =>
+              !o.label.trim() ||
+              !o.value ||
+              o.value !== o.value.trim() ||
+              Buffer.byteLength(o.value) > 128,
+          ) ||
+          new Set(options.map((o) => o.value)).size !== options.length
+        )
+          throw new Error("Invalid pairing options");
+        break;
+      }
+      case "input":
+        if (part.options || part.value) throw new Error("Invalid input prompt");
+        break;
+      default:
+        throw new Error("Unknown pairing component");
+    }
+    if (action) throw new Error("Multiple pairing actions");
+    action = part;
+  }
+  return action;
+}
+
+function checkedLink(value?: string) {
+  const url = new URL(value ?? "");
+  if (url.protocol !== "https:" || url.username || url.password)
+    throw new Error("Invalid authorization link");
+  return url.href;
+}
+
 interface Pairing {
   provider: string;
   target: Target;
   channelId: string;
   expires: number;
-  codeRequested?: boolean;
+  action?: PluginPairingComponent | undefined;
   pending?: Promise<PairingPollResult>;
 }
 
@@ -101,13 +158,26 @@ export class LocalChannelPairings {
   }
   async submitVerifyCode(pairingId: string, code: string) {
     const job = this.#sessions.get(pairingId);
-    if (!job?.codeRequested || job.pending || !code.trim() || code.length > 32)
+    if (
+      !job?.action ||
+      job.pending ||
+      !code.trim() ||
+      Buffer.byteLength(code) > 512
+    )
       return;
-    return this.poll(pairingId, code);
+    if (
+      job.action.type !== "input" &&
+      !job.action.options?.some((o) => o.value === code)
+    )
+      return;
+    return this.#poll(pairingId, job, code);
   }
-  async poll(pairingId: string, code?: string) {
+  async poll(pairingId: string) {
     const job = this.#sessions.get(pairingId);
-    if (!job) return;
+    if (job) return this.#poll(pairingId, job);
+    return undefined;
+  }
+  async #poll(pairingId: string, job: Pairing, code?: string) {
     if (job.expires <= Date.now()) {
       this.#sessions.delete(pairingId);
       return { pairingId, provider: job.provider, status: "expired" } as const;
@@ -135,23 +205,31 @@ export class LocalChannelPairings {
           const challenge =
             result.challenge ??
             (result.qr ? { type: "qr" as const, value: result.qr } : undefined);
-          job.codeRequested = challenge?.type === "code";
-          if (job.codeRequested)
+          job.action = undefined;
+          if (challenge?.type === "view") {
+            job.action = pairingAction(challenge.components);
+            return {
+              provider,
+              pairingId,
+              status: job.action ? "waiting_action" : "waiting",
+              challenge,
+            };
+          }
+          if (challenge?.type === "code") {
+            job.action = { type: "input" };
             return {
               provider,
               pairingId,
               status: "need_verify_code",
-              challenge: { type: "code" },
+              challenge,
             };
+          }
           if (challenge?.type === "url") {
-            const url = new URL(challenge.value ?? "");
-            if (url.protocol !== "https:" || url.username || url.password)
-              throw new Error("Invalid authorization link");
             return {
               provider,
               pairingId,
               status: "waiting_browser",
-              challenge: { type: "url", value: url.href },
+              challenge: { type: "url", value: checkedLink(challenge.value) },
             };
           }
           return {

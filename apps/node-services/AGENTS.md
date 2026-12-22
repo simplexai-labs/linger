@@ -50,9 +50,11 @@
 - The `channels` role mounts `/v1/channels` on the shared HTTP listener and
   supervises network IM plugins. The server plugin registry owns bundled
   manifests and lazy loading. The signed-in Computer supplies local plugins.
-  Both implement the same pairing and adapter interface. The bundled WeChat
-  plugin uses iLink
-  v2.4.10 long-polling and AES-128-ECB CDN media with allowlisted HTTPS URL
+  Both implement the same pairing and adapter interface. Plugins declare each
+  pairing view and own its transitions. Channels validates local prompts and
+  restricts responses to the pending input or advertised options. The bundled WeChat
+  plugin declares a scan hint and keeps the same QR component when iLink
+  requests a verification input. It uses iLink v2.4.10 long-polling and AES-128-ECB CDN media with allowlisted HTTPS URL
   checks and streaming byte caps. The role holds no local state on disk:
   credentials, adapter cursors, outbound Room watermarks, and pending
   question/approval cards live in TeamHub (`im_channel_bindings`) and are read

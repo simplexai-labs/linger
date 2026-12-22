@@ -120,8 +120,19 @@ func pairingResultFromContract(r *nodeservicesinternal.InternalIMChannelPairingP
 		Provider:  r.Provider,
 		Status:    string(r.Status),
 	}
-	if r.Challenge != nil {
-		out.Challenge = &httpapi.IMChannelAuthChallenge{Type: httpapi.IMChannelAuthChallengeType(r.Challenge.Type), Value: r.Challenge.Value}
+	if c := r.Challenge; c != nil {
+		out.Challenge = &httpapi.IMChannelAuthChallenge{Type: httpapi.IMChannelAuthChallengeType(c.Type), Value: c.Value}
+		if c.Components != nil {
+			parts := make([]httpapi.IMChannelPairingComponent, 0, len(*c.Components))
+			for _, part := range *c.Components {
+				parts = append(parts, httpapi.IMChannelPairingComponent{
+					Type:  httpapi.IMChannelPairingComponentType(part.Type),
+					Tone:  (*httpapi.IMChannelPairingComponentTone)(part.Tone),
+					Label: part.Label, Value: part.Value, Translations: part.Translations, Options: part.Options, Secret: part.Secret,
+				})
+			}
+			out.Challenge.Components = &parts
+		}
 	}
 	if r.QrCodeUrl != nil {
 		out.QRCodeURL = *r.QrCodeUrl
@@ -149,7 +160,10 @@ func (c *HTTPNodeClient) Plugins(ctx context.Context) ([]Plugin, error) {
 	}
 	plugins := make([]Plugin, 0, len(*resp.JSON200))
 	for _, item := range *resp.JSON200 {
-		p := Plugin{Id: item.Id, Name: item.Name, IconSvg: item.IconSvg, MaxTextChars: item.MaxTextChars}
+		p := Plugin{
+			Id: item.Id, Name: item.Name, IconSvg: item.IconSvg, MaxTextChars: item.MaxTextChars,
+			PairingHint: (*httpapi.IMChannelPluginPairingHint)(item.PairingHint),
+		}
 		for _, v := range item.Capabilities {
 			p.Capabilities = append(p.Capabilities, httpapi.IMChannelPluginCapabilities(v))
 		}

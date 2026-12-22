@@ -736,19 +736,70 @@ func (e ExportDocumentResultMediaType) Valid() bool {
 
 // Defines values for IMChannelAuthChallengeType.
 const (
-	Code IMChannelAuthChallengeType = "code"
-	Qr   IMChannelAuthChallengeType = "qr"
-	Url  IMChannelAuthChallengeType = "url"
+	IMChannelAuthChallengeTypeCode IMChannelAuthChallengeType = "code"
+	IMChannelAuthChallengeTypeQr   IMChannelAuthChallengeType = "qr"
+	IMChannelAuthChallengeTypeUrl  IMChannelAuthChallengeType = "url"
+	IMChannelAuthChallengeTypeView IMChannelAuthChallengeType = "view"
 )
 
 // Valid indicates whether the value is a known member of the IMChannelAuthChallengeType enum.
 func (e IMChannelAuthChallengeType) Valid() bool {
 	switch e {
-	case Code:
+	case IMChannelAuthChallengeTypeCode:
 		return true
-	case Qr:
+	case IMChannelAuthChallengeTypeQr:
 		return true
-	case Url:
+	case IMChannelAuthChallengeTypeUrl:
+		return true
+	case IMChannelAuthChallengeTypeView:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPairingComponentTone.
+const (
+	IMChannelPairingComponentToneError IMChannelPairingComponentTone = "error"
+	IMChannelPairingComponentToneInfo  IMChannelPairingComponentTone = "info"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPairingComponentTone enum.
+func (e IMChannelPairingComponentTone) Valid() bool {
+	switch e {
+	case IMChannelPairingComponentToneError:
+		return true
+	case IMChannelPairingComponentToneInfo:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPairingComponentType.
+const (
+	IMChannelPairingComponentTypeConfirm IMChannelPairingComponentType = "confirm"
+	IMChannelPairingComponentTypeInput   IMChannelPairingComponentType = "input"
+	IMChannelPairingComponentTypeLink    IMChannelPairingComponentType = "link"
+	IMChannelPairingComponentTypeNotice  IMChannelPairingComponentType = "notice"
+	IMChannelPairingComponentTypeQr      IMChannelPairingComponentType = "qr"
+	IMChannelPairingComponentTypeSelect  IMChannelPairingComponentType = "select"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPairingComponentType enum.
+func (e IMChannelPairingComponentType) Valid() bool {
+	switch e {
+	case IMChannelPairingComponentTypeConfirm:
+		return true
+	case IMChannelPairingComponentTypeInput:
+		return true
+	case IMChannelPairingComponentTypeLink:
+		return true
+	case IMChannelPairingComponentTypeNotice:
+		return true
+	case IMChannelPairingComponentTypeQr:
+		return true
+	case IMChannelPairingComponentTypeSelect:
 		return true
 	default:
 		return false
@@ -763,6 +814,8 @@ const (
 	IMChannelPairingStatusNeedVerifyCode    IMChannelPairingStatus = "need_verify_code"
 	IMChannelPairingStatusScanned           IMChannelPairingStatus = "scanned"
 	IMChannelPairingStatusVerifyCodeBlocked IMChannelPairingStatus = "verify_code_blocked"
+	IMChannelPairingStatusWaiting           IMChannelPairingStatus = "waiting"
+	IMChannelPairingStatusWaitingAction     IMChannelPairingStatus = "waiting_action"
 	IMChannelPairingStatusWaitingBrowser    IMChannelPairingStatus = "waiting_browser"
 	IMChannelPairingStatusWaitingScan       IMChannelPairingStatus = "waiting_scan"
 )
@@ -781,6 +834,10 @@ func (e IMChannelPairingStatus) Valid() bool {
 	case IMChannelPairingStatusScanned:
 		return true
 	case IMChannelPairingStatusVerifyCodeBlocked:
+		return true
+	case IMChannelPairingStatusWaiting:
+		return true
+	case IMChannelPairingStatusWaitingAction:
 		return true
 	case IMChannelPairingStatusWaitingBrowser:
 		return true
@@ -809,6 +866,21 @@ func (e IMChannelPluginCapabilities) Valid() bool {
 	case IMChannelPluginCapabilitiesText:
 		return true
 	case IMChannelPluginCapabilitiesTyping:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPluginPairingHint.
+const (
+	Scan IMChannelPluginPairingHint = "scan"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPluginPairingHint enum.
+func (e IMChannelPluginPairingHint) Valid() bool {
+	switch e {
+	case Scan:
 		return true
 	default:
 		return false
@@ -3086,12 +3158,34 @@ type ExportDocumentResultMediaType string
 
 // IMChannelAuthChallenge defines model for IMChannelAuthChallenge.
 type IMChannelAuthChallenge struct {
-	Type  IMChannelAuthChallengeType `json:"type"`
-	Value *string                    `json:"value,omitempty"`
+	Components *[]IMChannelPairingComponent `json:"components,omitempty"`
+	Type       IMChannelAuthChallengeType   `json:"type"`
+	Value      *string                      `json:"value,omitempty"`
 }
 
 // IMChannelAuthChallengeType defines model for IMChannelAuthChallenge.Type.
 type IMChannelAuthChallengeType string
+
+// IMChannelPairingComponent defines model for IMChannelPairingComponent.
+type IMChannelPairingComponent struct {
+	Label   *string `json:"label,omitempty"`
+	Options *[]struct {
+		Label        string             `json:"label"`
+		Translations *map[string]string `json:"translations,omitempty"`
+		Value        string             `json:"value"`
+	} `json:"options,omitempty"`
+	Secret       *bool                          `json:"secret,omitempty"`
+	Tone         *IMChannelPairingComponentTone `json:"tone,omitempty"`
+	Translations *map[string]string             `json:"translations,omitempty"`
+	Type         IMChannelPairingComponentType  `json:"type"`
+	Value        *string                        `json:"value,omitempty"`
+}
+
+// IMChannelPairingComponentTone defines model for IMChannelPairingComponent.Tone.
+type IMChannelPairingComponentTone string
+
+// IMChannelPairingComponentType defines model for IMChannelPairingComponent.Type.
+type IMChannelPairingComponentType string
 
 // IMChannelPairingStatus Lifecycle state of an interactive IM channel pairing session.
 type IMChannelPairingStatus string
@@ -3108,10 +3202,16 @@ type IMChannelPlugin struct {
 	Id           string                        `json:"id"`
 	MaxTextChars int                           `json:"max_text_chars"`
 	Name         string                        `json:"name"`
+
+	// PairingHint Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+	PairingHint *IMChannelPluginPairingHint `json:"pairing_hint,omitempty"`
 }
 
 // IMChannelPluginCapabilities defines model for IMChannelPlugin.Capabilities.
 type IMChannelPluginCapabilities string
+
+// IMChannelPluginPairingHint Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+type IMChannelPluginPairingHint string
 
 // IMChannelProvider Network IM channel provider identifier.
 type IMChannelProvider = string

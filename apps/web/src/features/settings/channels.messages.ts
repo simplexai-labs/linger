@@ -29,8 +29,11 @@ export const channelsMessages = defineMessages("channels", {
   pairingDescription: "Link this private chat to Another Me.",
   pairingStarting: "Starting\u2026",
   pairingWaitingScan: "Waiting for scan\u2026",
+  pairingContinue: "Continue",
+  pairingChoose: "Choose an option",
+  pairingInput: "Enter a value",
   pairingScanned: "Confirm on your phone\u2026",
-  pairingNeedVerifyCode: "Enter your verification code",
+  pairingNeedVerifyCode: "Enter the verification code shown in {name}:",
   pairingVerifyPlaceholder: "Verification code",
   pairingVerifySubmit: "Verify",
   pairingVerifySubmitting: "Verifying\u2026",
@@ -50,4 +53,15 @@ export const channelsMessages = defineMessages("channels", {
   image: "Images",
   typing: "Typing indicator",
   file: "Files",
+});
+
+export const scanPairingMessages = defineMessages("scanPairing", {
+  pairingStarting: "Generating QR code…",
+  pairingVerifyBlocked: "Too many invalid codes. Refresh the QR code.",
+  pairingExpired: "QR code expired.",
+  pairingFailed: "Pairing failed. Refresh the QR code to try again.",
+  pairingRefresh: "Refresh QR code",
+  pairingDescription: "Scan with {name} on your phone to link to Another Me.",
+  reconnectDescription: "Scan a new QR code to refresh this connection.",
+  disconnectDescription: "Remove this {name} account from Another Me.",
 });

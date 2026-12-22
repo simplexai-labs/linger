@@ -32,12 +32,57 @@ outbound methods work. Images and files are limited to 512 KiB before
 base64 encoding per local call. Inbound local messages are text only.
 `max_text_chars` defaults to 3000 and accepts 128 through 4096.
 
-A pairing poll can change the challenge. Use `{"type":"qr","value":"..."}`
-for a QR payload, `{"type":"url","value":"https://..."}` for an explicit
-browser action or `{"type":"code"}` for verification. The next pair call
-carries the submitted code. Do not persist codes. Legacy `qr` is accepted.
-For example, a browser approval can be followed by a verification code.
+## Declarative pairing
+
+The plugin owns the conversation with its provider. Return the current view
+on each `channel/pair` call. The client renders components in order. For example:
+
+```json
+{
+  "state": "waiting",
+  "challenge": {
+    "type": "view",
+    "components": [
+      { "type": "notice", "label": "Choose where to receive updates" },
+      {
+        "type": "select",
+        "label": "Workspace",
+        "options": [
+          { "label": "Design", "value": "request1.design" },
+          { "label": "Support", "value": "request1.support" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Use one to eight components. A `qr` takes the QR payload in `value` (up to
+2048 bytes). A `link` takes an HTTPS URL without credentials. The host shows
+the destination and waits for a click. A `notice` displays plain text from
+`label`, an optional prominent `value` and optional `tone` of `info` or `error`.
+Components and options can override their default label with a
+`translations` map keyed by locale (for example `{"es":"Continuar"}`).
+The host does not execute HTML, CSS or scripts supplied in a view.
+
+Passive views keep polling. Add at most one of these controls to pause
+polling for an owner response:
+
+- `input` asks for text. Use `secret: true` to mask sensitive input.
+- `confirm` displays a label, an optional value and two options, primary first.
+- `select` offers up to 32 options. An option has a label and a unique,
+  non-empty opaque value of up to 128 bytes.
+
+The next pair call carries the chosen option value or trimmed input (up to
+512 bytes) in the existing `verify_code` field. The host restricts replies
+to the pending action. The plugin must bind option values to the exact
+request and recheck authorization before acting. Never echo or persist input
+secrets. Keep pending messages local until the owner approves.
 Only `paired` with a non-empty `peer` creates a local binding.
+
+Single `qr`, `url` and `code` challenges and the legacy `qr` field remain
+supported. A view requires an upgraded host and client. Replace preview
+packages using the experimental sender challenge before pairing again.
 
 Deploy the channels role before TeamHub and the client, then upgrade the
 Computer before installing plugins using these additions. A server plugin

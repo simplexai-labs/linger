@@ -1865,6 +1865,137 @@ describe("local private channels", () => {
     tenant_id: "team",
     fingerprint: "a".repeat(64),
   };
+  const review = {
+    type: "view" as const,
+    components: [
+      {
+        type: "confirm" as const,
+        label: "Continue?",
+        options: [
+          { label: "Continue", value: "go-1" },
+          { label: "Back", value: "back-1" },
+        ],
+      },
+    ],
+  } satisfies NonNullable<Awaited<ReturnType<ChannelExchange>>["challenge"]>;
+  it("binds owner decisions to the advertised choices and serializes submissions", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValueOnce({
+        state: "waiting",
+        challenge: {
+          type: "view",
+          components: [
+            { type: "qr", value: "device" },
+            { type: "notice", label: "Scan" },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ state: "waiting", challenge: review })
+      .mockResolvedValueOnce({
+        state: "waiting",
+        challenge: {
+          type: "view",
+          components: [
+            { type: "select", options: [{ label: "Team", value: "team-2" }] },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ state: "paired", peer: "owner" });
+    const manager = new LocalChannelPairings(exchange);
+    const first = await manager.start(provider, target);
+    expect(first).toMatchObject({ status: "waiting" });
+    const id = first!.pairingId;
+    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    expect(await manager.poll(id)).toMatchObject({
+      status: "waiting_action",
+      challenge: review,
+    });
+    expect(await manager.submitVerifyCode(id, "unknown")).toBeUndefined();
+    const submitted = manager.submitVerifyCode(id, "go-1");
+    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    expect(await submitted).toMatchObject({ status: "waiting_action" });
+    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    expect(await manager.submitVerifyCode(id, "team-2")).toMatchObject({
+      status: "confirmed",
+      config: { remote_user_id: "owner" },
+    });
+    expect(exchange.mock.calls.map(([, r]) => r.verify_code)).toEqual([
+      undefined,
+      undefined,
+      "go-1",
+      "team-2",
+    ]);
+  });
+  it("accepts bounded input without copying it to the next prompt", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValueOnce({
+        state: "waiting",
+        challenge: {
+          type: "view",
+          components: [{ type: "input", secret: true, label: "Token" }],
+        },
+      })
+      .mockResolvedValueOnce({ state: "waiting", challenge: review });
+    const manager = new LocalChannelPairings(exchange);
+    const id = (await manager.start(provider, target))!.pairingId;
+    expect(await manager.submitVerifyCode(id, "x".repeat(513))).toBeUndefined();
+    const next = await manager.submitVerifyCode(id, "x".repeat(100));
+    expect(next?.challenge).toEqual(review);
+    expect(JSON.stringify(next)).not.toContain("x".repeat(100));
+  });
+  it("rejects ambiguous prompts, unsafe links and repeated choice values", async () => {
+    const unsafe = [
+      [{ type: "link", value: "javascript:void(0)" }],
+      [{ type: "link", value: "https://username@example.com" }],
+      [{ type: "input" }, { type: "input" }],
+      [
+        {
+          type: "confirm",
+          options: [
+            { label: "Yes", value: "a" },
+            { label: "No", value: "a" },
+          ],
+        },
+      ],
+      [{ type: "select" }],
+      [{ type: "qr", value: "" }],
+    ];
+    for (const components of unsafe) {
+      const manager = new LocalChannelPairings(
+        async () =>
+          ({
+            state: "waiting",
+            challenge: { type: "view", components },
+          }) as Awaited<ReturnType<ChannelExchange>>,
+      );
+      expect(await manager.start(provider, target)).toMatchObject({
+        status: "failed",
+      });
+    }
+  });
+  it("never forwards a decision after replacement or timeout", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValue({ state: "waiting", challenge: review });
+    const manager = new LocalChannelPairings(exchange);
+    const old = await manager.start(provider, target);
+    const current = await manager.start(provider, target);
+    expect(
+      await manager.submitVerifyCode(old!.pairingId, "go-1"),
+    ).toBeUndefined();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300001);
+    try {
+      expect(
+        await manager.submitVerifyCode(current!.pairingId, "go-1"),
+      ).toMatchObject({ status: "expired" });
+      expect(exchange).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("handles a browser challenge followed by a one-use verification code", async () => {
     const exchange = vi
       .fn<ChannelExchange>()

@@ -103,7 +103,7 @@ func (s *Service) PollPairing(ctx context.Context, tenantID, accountID, humanAct
 // SubmitPairingVerifyCode forwards a verification code for an active pairing session.
 func (s *Service) SubmitPairingVerifyCode(ctx context.Context, tenantID, accountID, humanActorID, pairingToken, verifyCode string) (PairingSession, error) {
 	verifyCode = strings.TrimSpace(verifyCode)
-	if verifyCode == "" || len(verifyCode) > 32 {
+	if verifyCode == "" || len(verifyCode) > 512 {
 		return PairingSession{}, ErrInvalid
 	}
 	if !s.Available() {

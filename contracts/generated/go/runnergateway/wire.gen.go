@@ -4888,10 +4888,41 @@ func (PluginChannelRequest) RequiredFields() []string {
 	return []string{"channel_id", "method", "session"}
 }
 
+// PluginPairingOption mirrors the PluginPairingOption schema shape.
+type PluginPairingOption struct {
+	Value        string          `json:"value"`
+	Label        string          `json:"label"`
+	Translations json.RawMessage `json:"translations,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginPairingOption.
+func (PluginPairingOption) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginPairingOption must carry.
+func (PluginPairingOption) RequiredFields() []string { return []string{"value", "label"} }
+
+// PluginPairingComponent mirrors the PluginPairingComponent schema shape.
+type PluginPairingComponent struct {
+	Type         string                `json:"type"`
+	Value        string                `json:"value,omitempty"`
+	Label        string                `json:"label,omitempty"`
+	Translations json.RawMessage       `json:"translations,omitempty"`
+	Tone         string                `json:"tone,omitempty"`
+	Secret       *bool                 `json:"secret,omitempty"`
+	Options      []PluginPairingOption `json:"options,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginPairingComponent.
+func (PluginPairingComponent) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginPairingComponent must carry.
+func (PluginPairingComponent) RequiredFields() []string { return []string{"type"} }
+
 // PluginChannelChallenge mirrors the PluginChannelChallenge schema shape.
 type PluginChannelChallenge struct {
-	Type  string `json:"type"`
-	Value string `json:"value,omitempty"`
+	Type       string                   `json:"type"`
+	Value      string                   `json:"value,omitempty"`
+	Components []PluginPairingComponent `json:"components,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a PluginChannelChallenge.

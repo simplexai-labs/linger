@@ -11049,6 +11049,11 @@ export interface components {
       id: string;
       name: string;
       icon_svg?: string;
+      /**
+       * @description Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+       * @enum {string}
+       */
+      pairing_hint?: "scan";
       capabilities: ("text" | "typing" | "image" | "file")[];
       max_text_chars: number;
     };
@@ -11095,6 +11100,8 @@ export interface components {
      * @enum {string}
      */
     IMChannelPairingStatus:
+      | "waiting"
+      | "waiting_action"
       | "waiting_browser"
       | "waiting_scan"
       | "scanned"
@@ -11103,10 +11110,30 @@ export interface components {
       | "confirmed"
       | "expired"
       | "failed";
+    IMChannelPairingComponent: {
+      /** @enum {string} */
+      type: "qr" | "link" | "notice" | "input" | "confirm" | "select";
+      value?: string;
+      label?: string;
+      translations?: {
+        [key: string]: string;
+      };
+      /** @enum {string} */
+      tone?: "error" | "info";
+      secret?: boolean;
+      options?: {
+        value: string;
+        label: string;
+        translations?: {
+          [key: string]: string;
+        };
+      }[];
+    };
     IMChannelAuthChallenge: {
       /** @enum {string} */
-      type: "qr" | "url" | "code";
+      type: "qr" | "url" | "code" | "view";
       value?: string;
+      components?: components["schemas"]["IMChannelPairingComponent"][];
     };
     IMChannelPairingSession: {
       pairing_id: string;

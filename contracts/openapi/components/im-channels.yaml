@@ -8,6 +8,10 @@ components:
         id: { type: string }
         name: { type: string }
         icon_svg: { type: string }
+        pairing_hint:
+          type: string
+          description: Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+          enum: [scan]
         capabilities:
           type: array
           uniqueItems: true
@@ -18,8 +22,43 @@ components:
       additionalProperties: false
       required: [type]
       properties:
-        type: { type: string, enum: [qr, url, code] }
+        type: { type: string, enum: [qr, url, code, view] }
         value: { type: string, maxLength: 3072 }
+        components:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/IMChannelPairingComponent"
+    IMChannelPairingComponent:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string, enum: [qr, link, notice, input, confirm, select] }
+        value: { type: string, maxLength: 3072 }
+        label: { type: string, maxLength: 256 }
+        translations:
+          type: object
+          maxProperties: 16
+          additionalProperties: { type: string, maxLength: 256 }
+        tone: { type: string, enum: [error, info] }
+        secret: { type: boolean }
+        options:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            type: object
+            required: [value, label]
+            additionalProperties: false
+            properties:
+              value: { type: string, minLength: 1, maxLength: 128 }
+              label: { type: string, minLength: 1, maxLength: 128 }
+              translations:
+                type: object
+                maxProperties: 16
+                additionalProperties: { type: string, maxLength: 128 }
     IMChannelProvider:
       type: string
       pattern: '^([a-z0-9][a-z0-9_-]{0,31}|plugin\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_-]{0,31})$'
@@ -38,6 +77,8 @@ components:
     IMChannelPairingStatus:
       type: string
       enum:
+        - waiting
+        - waiting_action
         - waiting_browser
         - waiting_scan
         - scanned
@@ -114,7 +155,7 @@ components:
         verify_code:
           type: string
           minLength: 1
-          maxLength: 32
+          maxLength: 512
     IMChannelPairingSession:
       type: object
       additionalProperties: false

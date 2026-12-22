@@ -4660,8 +4660,78 @@ export interface PluginChannelResult {
   challenge?: PluginChannelChallenge;
 }
 export interface PluginChannelChallenge {
-  type: "qr" | "url" | "code";
+  type: "qr" | "url" | "code" | "view";
   value?: string;
+  /**
+   * @minItems 1
+   * @maxItems 8
+   */
+  components?:
+    | [PluginPairingComponent]
+    | [PluginPairingComponent, PluginPairingComponent]
+    | [PluginPairingComponent, PluginPairingComponent, PluginPairingComponent]
+    | [
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+      ]
+    | [
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+      ]
+    | [
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+      ]
+    | [
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+      ]
+    | [
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+        PluginPairingComponent,
+      ];
+}
+export interface PluginPairingComponent {
+  type: "qr" | "link" | "notice" | "input" | "confirm" | "select";
+  value?: string;
+  label?: string;
+  translations?: {
+    [k: string]: string;
+  };
+  tone?: "error" | "info";
+  secret?: boolean;
+  /**
+   * @minItems 1
+   * @maxItems 32
+   */
+  options?: [PluginPairingOption, ...PluginPairingOption[]];
+}
+export interface PluginPairingOption {
+  value: string;
+  label: string;
+  translations?: {
+    [k: string]: string;
+  };
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;

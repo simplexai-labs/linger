@@ -82,7 +82,7 @@ func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
 		return false
 	}
 	if r.Method == "pair" {
-		return len(r.VerifyCode) <= 32
+		return len(r.VerifyCode) <= 512
 	}
 	if r.Method == "stop" {
 		return true
@@ -187,6 +187,26 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	return d, p, nil
 }
 
+// The daemon bounds the wire payload. Channels validates the interaction before forwarding it.
+func validChallenge(method string, c *wire.PluginChannelChallenge) bool {
+	if c == nil {
+		return true
+	}
+	if method != "pair" || len(c.Value) > 3072 {
+		return false
+	}
+	if c.Type != "view" {
+		return len(c.Components) == 0 && slices.Contains([]string{"code", "qr", "url"}, c.Type)
+	}
+	return c.Value == "" && len(c.Components) > 0 && len(c.Components) <= 8
+}
+
+func awaitsPairingInput(c *wire.PluginChannelChallenge) bool {
+	return c != nil && (c.Type == "code" || slices.ContainsFunc(c.Components, func(part wire.PluginPairingComponent) bool {
+		return part.Type == "input" || part.Type == "confirm" || part.Type == "select"
+	}))
+}
+
 // ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or Agent tools.
 func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
 	k := connectorKey{id, r.ChannelID}
@@ -203,7 +223,7 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	defer stop()
 	raw, err := p.rpc.call(ctx, "channel/"+r.Method, r)
 	var result wire.PluginChannelResult
-	if err != nil || json.Unmarshal(raw, &result) != nil || (result.Challenge != nil && (r.Method != "pair" || !slices.Contains([]string{"code", "url", "qr"}, result.Challenge.Type) || len(result.Challenge.Value) > 3072)) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > 192 || len(result.ExternalID) > 256 || len(result.Text) > 16384 || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
+	if err != nil || (r.Method == "pair" && len(raw) > 32768) || json.Unmarshal(raw, &result) != nil || !validChallenge(r.Method, result.Challenge) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > 192 || len(result.ExternalID) > 256 || len(result.Text) > 16384 || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
 		m.channelMu.Lock()
 		m.stopChannel(k, p)
 		m.channelMu.Unlock()
@@ -211,6 +231,10 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	}
 	m.channelMu.Lock()
 	active := m.channels[k] == p
+	// Owner review pauses polling. Keep the plugin alive for the pairing window.
+	if active && result.State == "waiting" && awaitsPairingInput(result.Challenge) {
+		p.timer.Reset(5 * time.Minute)
+	}
 	m.channelMu.Unlock()
 	if !active {
 		return d, nil, &PluginError{Code: CodeInvalidConfig, Message: "Channel revoked."}
