@@ -66,6 +66,7 @@ import {
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
 import {
+  ACTIVE_KIT_FILE_NAME,
   ENV_LOCALMODELS_UPDATE_CHANNEL,
   isValidSemver,
   resolveConfiguredKitChannel,
@@ -1460,6 +1461,21 @@ export class LocalServerModule implements Module {
     );
   }
 
+  // A remote chat source can coexist with a local library or speech. Only
+  // update planning needs to account for those independent installations.
+  async maintainsLocalModels(home = this.home): Promise<boolean> {
+    if (await this.usesLocalModels(home)) return true;
+    const environment = this.#ctx?.config.get().runtimeEnvironment;
+    const installed =
+      environment && localmodelsToolFromEnvironment(environment);
+    if (installed && (await isInstalledLocalmodelsTool(installed))) return true;
+    const tools = path.join(home, "tools", "localmodels");
+    return (
+      (await isFile(path.join(tools, ACTIVE_KIT_FILE_NAME))) ||
+      isFile(path.join(tools, "bundled.json"))
+    );
+  }
+
   // Pre-fetches the updated release's pinned localmodels tool and pre-stages
   // its bundled source checkout, TeamHub binaries, offline runtime, and
   // shared Node.js binary before the user restarts to apply an update.
@@ -1490,7 +1506,7 @@ export class LocalServerModule implements Module {
           "installer",
         );
     const prepareTool = async (): Promise<void> => {
-      if (!(await this.usesLocalModels(record.home))) return;
+      if (!(await this.maintainsLocalModels(record.home))) return;
       const installed = localmodelsToolFromEnvironment(
         config.runtimeEnvironment,
       );
@@ -1521,7 +1537,8 @@ export class LocalServerModule implements Module {
         });
       } catch (error) {
         effectiveSignal.throwIfAborted();
-        if (required)
+        // An optional local workload must not block a remote-only Shell upgrade.
+        if (required && (await this.usesLocalModels(record.home)))
           throw new RequiredKitUpdateError(
             "A verified LocalModels Kit is required before updating this installation.",
             { cause: error },
