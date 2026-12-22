@@ -80,9 +80,32 @@ describe("Runner Gateway credential config", () => {
     expect(parseLocalContextRuntimeConfiguration(configuration, seed)).toEqual({
       publicOrigin: "https://agent.example.test/",
       contentSigningKey: serviceCredential("local-context-file-signing", seed),
+      compactExternalPrompts: false,
     });
     expect(serviceCredential("local-context-file-signing", seed)).not.toBe(
       serviceCredential("runner-signing", seed),
     );
+  });
+
+  it.each([
+    ["auto", false],
+    [" compact ", true],
+  ] as const)("reads the external prompt mode %s", (mode, compact) => {
+    const configuration = { publicOrigin: "https://agent.example.test/" };
+    expect(
+      parseLocalContextRuntimeConfiguration(configuration, {
+        ...seed,
+        AGENT_EXTERNAL_PROMPT_MODE: mode,
+      }).compactExternalPrompts,
+    ).toBe(compact);
+  });
+
+  it("rejects an unknown external prompt mode", () => {
+    expect(() =>
+      parseLocalContextRuntimeConfiguration(
+        { publicOrigin: "https://agent.example.test/" },
+        { ...seed, AGENT_EXTERNAL_PROMPT_MODE: "minimal" },
+      ),
+    ).toThrow("AGENT_EXTERNAL_PROMPT_MODE must be auto or compact");
   });
 });

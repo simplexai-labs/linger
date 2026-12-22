@@ -72,6 +72,19 @@ and **Model**), then **Test** and **Save**. **Test** on the card re-tests the
 saved endpoint. Choose **Save & Switch to BYOK** to use the endpoint, or
 **Save** if BYOK is already active.
 
+### Use shorter instructions for external models
+
+On a self-hosted deployment, set `AGENT_EXTERNAL_PROMPT_MODE=compact` in the
+Node Services environment and restart the service. This uses the existing
+compact Agent instructions for Codex, Claude Code, Antigravity, and Pi BYOK
+models that would otherwise use full instructions (a context window above
+128K tokens or an unknown window). Models with smaller windows use their
+existing tiers. The default, `auto`, selects the tier by model context window.
+
+Compact instructions reduce the fixed system-prompt input. Compare provider
+usage for the same task and model, with fresh sessions in both modes. Cache
+hits, conversation history, and tool results also affect billable usage.
+
 ## Web search
 
 On Subscription, Claude Code and Codex keep their own web search, and agents

@@ -23,6 +23,7 @@ export interface LocalContextRuntimeConfiguration {
   readonly publicOrigin: string;
   /** Signs the per-connection Context View content URL handed to Computers. */
   readonly contentSigningKey: string;
+  readonly compactExternalPrompts: boolean;
 }
 
 export const parseLocalContextRuntimeConfiguration = (
@@ -36,8 +37,13 @@ export const parseLocalContextRuntimeConfiguration = (
   if (!contentSigningKey) {
     throw new TypeError("LINGER_SECRET_SEED must be set");
   }
+  const promptMode = environment.AGENT_EXTERNAL_PROMPT_MODE?.trim() || "auto";
+  if (promptMode !== "auto" && promptMode !== "compact") {
+    throw new TypeError("AGENT_EXTERNAL_PROMPT_MODE must be auto or compact");
+  }
   return {
     publicOrigin: configuration.publicOrigin,
     contentSigningKey,
+    compactExternalPrompts: promptMode === "compact",
   };
 };
