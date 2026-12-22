@@ -115,9 +115,9 @@ func TestBrowserTakeoverAnswerNormalizationAndEncoding(t *testing.T) {
 		{"expired", OutcomeCodeExpired, false, "expired", "", OutcomeCodeExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, answerJSON, resultJSON, err := browserTakeoverTerminalFields(tc.terminalState, tc.stoppedByUser)
-			if err != nil || status != tc.wantStatus {
-				t.Fatalf("terminal fields = (%q, %v), want %q", status, err, tc.wantStatus)
+			status, answerJSON, resultJSON, outcomeCode, err := browserTakeoverTerminalFields(tc.terminalState, tc.stoppedByUser)
+			if err != nil || status != tc.wantStatus || outcomeCode != tc.wantOutcome {
+				t.Fatalf("terminal fields = (%q, %q, %v), want (%q, %q)", status, outcomeCode, err, tc.wantStatus, tc.wantOutcome)
 			}
 			var decidedBy *store.Actor
 			var decidedAt pgtype.Timestamptz

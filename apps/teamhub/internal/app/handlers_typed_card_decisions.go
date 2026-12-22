@@ -55,7 +55,7 @@ func (a *App) decideDecision(c *gin.Context) {
 		a.writeLocalBrowserConnectionError(c, roomagent.LocalBrowserConnectionSkip, err)
 		return
 	}
-	if errors.Is(err, errBrowserTakeoverBridgeUnavailable) {
+	if errors.Is(err, typedcard.ErrBrowserTakeoverUnavailable) {
 		a.writeError(c, http.StatusServiceUnavailable, "BROWSER_TAKEOVER_UNAVAILABLE", "The browser is unavailable")
 		return
 	}

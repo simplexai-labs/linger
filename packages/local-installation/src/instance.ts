@@ -1,5 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, readdir } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  open,
+  readdir,
+  rm,
+  type FileHandle,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { sleep } from "@linger/service-kit";
 import { windowsPrivatePath } from "./windows-private.js";
@@ -102,8 +110,70 @@ export async function ensureBrowserTakeoverSecret(
 ): Promise<string> {
   const existing = await readBrowserTakeoverSecret(root);
   if (existing) return existing;
+  const file = browserTakeoverSecretFile(root);
+  await privateDirectory(path.dirname(file));
   const generated = randomBytes(32).toString("hex");
-  await atomicPrivate(browserTakeoverSecretFile(root), `${generated}\n`);
+  const temp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(temp, "wx", 0o600);
+    await handle.writeFile(`${generated}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await chmod(temp, 0o600);
+    try {
+      // Hard-linking a fully written temp file onto the target is atomic and
+      // never overwrites an existing file, so concurrent startups on an
+      // upgraded instance always converge on the single winning secret.
+      await link(temp, file);
+      return generated;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+      const winner = await readBrowserTakeoverSecret(root);
+      if (winner) return winner;
+      // Only reached if an existing file on disk is corrupt/unreadable:
+      // serialize repair with a dedicated lock file to avoid deadlocking
+      // callers that already hold operation.sqlite.
+      return await repairCorruptBrowserTakeoverSecret(root, file, generated);
+    }
+  } finally {
+    await handle?.close().catch(() => undefined);
+    await rm(temp, { force: true }).catch(() => undefined);
+  }
+}
+
+async function repairCorruptBrowserTakeoverSecret(
+  root: string,
+  file: string,
+  generated: string,
+): Promise<string> {
+  const lockFile = `${file}.lock`;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let lockHandle: FileHandle | undefined;
+    try {
+      lockHandle = await open(lockFile, "wx", 0o600);
+      await lockHandle.close();
+      lockHandle = undefined;
+      try {
+        const current = await readBrowserTakeoverSecret(root);
+        if (current) return current;
+        await atomicPrivate(file, `${generated}\n`);
+        return generated;
+      } finally {
+        await rm(lockFile, { force: true }).catch(() => undefined);
+      }
+    } catch (error) {
+      await lockHandle?.close().catch(() => undefined);
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+      const winner = await readBrowserTakeoverSecret(root);
+      if (winner) return winner;
+      await delay(20);
+    }
+  }
+  const finalSecret = await readBrowserTakeoverSecret(root);
+  if (finalSecret) return finalSecret;
+  await atomicPrivate(file, `${generated}\n`);
   return generated;
 }
 
@@ -352,9 +422,6 @@ export async function initializeInstance(
         await privateDirectory(path.dirname(instance.computerConfig));
         await writeMissingCredentials(root);
         await writeLocalIdentityKey(root);
-        if (process.platform === "darwin") {
-          await ensureBrowserTakeoverSecret(root);
-        }
         await atomicPrivate(
           path.join(root, "instance.json"),
           JSON.stringify(instance, null, 2) + "\n",

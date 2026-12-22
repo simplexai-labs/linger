@@ -98,6 +98,20 @@ func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, 
 // modifying viewport metrics or interrupting Playwright, awaits Target.detachFromTarget,
 // and closes the connection.
 func captureAgentBrowserReadOnlyJPEG(ctx context.Context, wsEndpoint, preferredTargetID string, quality int) ([]byte, error) {
+	return captureChromeReadOnlyJPEG(ctx, wsEndpoint, preferredTargetID, false, quality)
+}
+
+// captureChromeTargetReadOnlyJPEG captures one read-only JPEG strictly from
+// targetID over an isolated ephemeral CDP WebSocket connection without
+// touching any existing control connection or falling back to other tabs.
+func captureChromeTargetReadOnlyJPEG(ctx context.Context, wsEndpoint, targetID string, quality int) ([]byte, error) {
+	if wsEndpoint == "" || targetID == "" {
+		return nil, errors.New("missing browser target endpoint")
+	}
+	return captureChromeReadOnlyJPEG(ctx, wsEndpoint, targetID, true, quality)
+}
+
+func captureChromeReadOnlyJPEG(ctx context.Context, wsEndpoint, preferredTargetID string, strictTarget bool, quality int) ([]byte, error) {
 	ws, _, err := (&websocket.Dialer{HandshakeTimeout: 2 * time.Second}).DialContext(ctx, wsEndpoint, nil) //nolint:bodyclose // WebSocket owns the upgraded connection
 	if err != nil {
 		return nil, err
@@ -147,17 +161,20 @@ func captureAgentBrowserReadOnlyJPEG(ctx context.Context, wsEndpoint, preferredT
 		}
 	}
 
-	var targets struct {
-		TargetInfos []struct {
-			Type     string `json:"type"`
-			TargetID string `json:"targetId"`
-			URL      string `json:"url"`
-		} `json:"targetInfos"`
+	targetID := preferredTargetID
+	if !strictTarget {
+		var targets struct {
+			TargetInfos []struct {
+				Type     string `json:"type"`
+				TargetID string `json:"targetId"`
+				URL      string `json:"url"`
+			} `json:"targetInfos"`
+		}
+		if err := call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
+			return nil, err
+		}
+		targetID = selectReadOnlyPageTarget(targets.TargetInfos, preferredTargetID)
 	}
-	if err := call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
-		return nil, err
-	}
-	targetID := selectReadOnlyPageTarget(targets.TargetInfos, preferredTargetID)
 	if targetID == "" {
 		return nil, errors.New("no observable page target")
 	}

@@ -66,10 +66,20 @@ type BrowserTakeoverSettleOutcome struct {
 	AlreadyEnded  bool
 }
 
-// BrowserTakeoverSettler notifies the local Computer daemon before a
-// browser_takeover decision card is marked answered.
+// BrowserTakeoverStatus reports the local daemon's authoritative view of a
+// takeover prompt so expiration never overwrites an active or completed prompt.
+type BrowserTakeoverStatus struct {
+	Known         bool
+	Active        bool
+	Status        string
+	StoppedByUser bool
+}
+
+// BrowserTakeoverSettler notifies and inspects the local Computer daemon for
+// browser_takeover decision cards.
 type BrowserTakeoverSettler interface {
 	SettleBrowserTakeover(ctx context.Context, takeoverID, runID, action string) (BrowserTakeoverSettleOutcome, error)
+	InspectBrowserTakeover(ctx context.Context, takeoverID, runID string) (BrowserTakeoverStatus, error)
 }
 
 // SetBrowserTakeoverSettler installs the local daemon settlement hook for
@@ -142,43 +152,32 @@ func browserTakeoverTargetLabel(origin, appName string) string {
 	return strings.TrimSpace(appName)
 }
 
-func browserTakeoverOutcomeForDecision(decision string) (string, error) {
-	switch decision {
-	case "done":
-		return OutcomeCodeReturned, nil
-	case "skipped":
-		return OutcomeCodeCancelled, nil
-	default:
-		return "", ErrInvalid
-	}
-}
-
-func browserTakeoverTerminalFields(terminalState string, stoppedByUser bool) (status string, answerJSON []byte, resultJSON []byte, err error) {
+func browserTakeoverTerminalFields(terminalState string, stoppedByUser bool) (status string, answerJSON []byte, resultJSON []byte, outcomeCode string, err error) {
 	if stoppedByUser {
 		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeStoppedByUser})
-		return "expired", nil, resultJSON, err
+		return "expired", nil, resultJSON, OutcomeCodeStoppedByUser, err
 	}
 	switch terminalState {
 	case OutcomeCodeReturned:
 		answerJSON, err = json.Marshal(decisionAnswer{Decision: "done"})
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, "", err
 		}
 		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeReturned})
-		return "answered", answerJSON, resultJSON, err
+		return "answered", answerJSON, resultJSON, OutcomeCodeReturned, err
 	case OutcomeCodeCancelled:
 		answerJSON, err = json.Marshal(decisionAnswer{Decision: "skipped"})
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, "", err
 		}
 		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeCancelled})
-		return "answered", answerJSON, resultJSON, err
+		return "answered", answerJSON, resultJSON, OutcomeCodeCancelled, err
 	case OutcomeCodeLost:
 		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeLost})
-		return "expired", nil, resultJSON, err
+		return "expired", nil, resultJSON, OutcomeCodeLost, err
 	default:
 		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeExpired})
-		return "expired", nil, resultJSON, err
+		return "expired", nil, resultJSON, OutcomeCodeExpired, err
 	}
 }
 
@@ -356,7 +355,7 @@ func (s *Service) SettleBrowserTakeoverDecision(
 	if s == nil || s.pool == nil || takeoverID == "" {
 		return nil
 	}
-	status, answerJSON, resultJSON, err := browserTakeoverTerminalFields(terminalState, stoppedByUser)
+	status, answerJSON, resultJSON, _, err := browserTakeoverTerminalFields(terminalState, stoppedByUser)
 	if err != nil {
 		return err
 	}
@@ -443,49 +442,54 @@ func (s *Service) settleBrowserTakeoverCard(
 	return tx.Commit(ctx)
 }
 
-func (s *Service) settleBrowserTakeoverBeforeDecision(
+// tryDecideBrowserTakeover owns every decision request targeting a
+// browser_takeover card so settlements always reflect authoritative bridge
+// confirmation and fail closed with ErrBrowserTakeoverUnavailable when no
+// bridge settler is available.
+func (s *Service) tryDecideBrowserTakeover(
 	ctx context.Context,
-	db store.DBTX,
 	accountID, decisionID string,
 	command DecisionAnswerCommand,
-) (*BrowserTakeoverSettleOutcome, error) {
-	if strings.TrimSpace(command.Comment) != "" || command.ConnectionID != "" || command.Remember || command.ApprovalScope != "" ||
-		len(command.Answers) > 0 || len(command.Links) > 0 || len(command.AttachmentUploadIDs) > 0 {
-		return nil, nil
-	}
-	var action string
-	switch command.Decision {
-	case "done":
-		action = "return"
-	case "skipped":
-		action = "cancel"
-	default:
-		return nil, nil
-	}
-	authority, err := store.New(db).GetDecisionAuthority(ctx, store.GetDecisionAuthorityParams{
+) (bool, CreateResult, error) {
+	authority, err := store.New(s.pool).GetDecisionAuthority(ctx, store.GetDecisionAuthorityParams{
 		AccountID: accountID, DecisionID: decisionID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+		return true, CreateResult{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return true, CreateResult{}, err
 	}
-	if authority.Kind != DecisionKindBrowserTakeover ||
-		authority.CallerActorID != authority.DeciderActorID ||
-		authority.CardVersion != command.ExpectedVersion ||
-		!authority.Open {
-		return nil, nil
+	if authority.Kind != DecisionKindBrowserTakeover {
+		return false, CreateResult{}, nil
+	}
+	if authority.CallerActorID != authority.DeciderActorID {
+		return true, CreateResult{}, ErrForbidden
+	}
+	if authority.CardVersion != command.ExpectedVersion || authority.Status != "pending" {
+		return true, CreateResult{}, ErrConflict
+	}
+	answer, _, err := normalizeDecisionAnswer(authority.Kind, authority.View, command)
+	if err != nil {
+		return true, CreateResult{}, err
+	}
+	if s.browserTakeoverSettler == nil {
+		return true, CreateResult{}, ErrBrowserTakeoverUnavailable
 	}
 	var view BrowserTakeoverDecision
 	if err := json.Unmarshal(authority.View, &view); err != nil || strings.TrimSpace(view.TakeoverID) == "" {
-		return nil, ErrInvalid
+		return true, CreateResult{}, ErrInvalid
+	}
+	action := "cancel"
+	if answer.Decision == "done" {
+		action = "return"
 	}
 	outcome, err := s.browserTakeoverSettler.SettleBrowserTakeover(ctx, view.TakeoverID, view.RunID, action)
 	if err != nil {
-		return nil, err
+		return true, CreateResult{}, err
 	}
-	return &outcome, nil
+	res, err := s.reconcileBrowserTakeoverDecision(ctx, accountID, decisionID, command.ExpectedVersion, outcome)
+	return true, res, err
 }
 
 func (s *Service) reconcileBrowserTakeoverDecision(
@@ -494,7 +498,7 @@ func (s *Service) reconcileBrowserTakeoverDecision(
 	expectedVersion int64,
 	outcome BrowserTakeoverSettleOutcome,
 ) (CreateResult, error) {
-	status, answerJSON, resultJSON, err := browserTakeoverTerminalFields(outcome.Status, outcome.StoppedByUser)
+	status, answerJSON, resultJSON, wantOutcomeCode, err := browserTakeoverTerminalFields(outcome.Status, outcome.StoppedByUser)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -534,29 +538,45 @@ func (s *Service) reconcileBrowserTakeoverDecision(
 	}); err != nil {
 		return CreateResult{}, err
 	}
-	if authority.Open {
+	if authority.Status == "pending" {
 		if authority.CardVersion != expectedVersion {
 			return CreateResult{}, ErrConflict
 		}
+		var rowsAffected int64
 		if status == "answered" {
-			if _, err := tx.Exec(ctx, `UPDATE decisions
+			tag, execErr := tx.Exec(ctx, `UPDATE decisions
  SET status='answered', answer=$2::jsonb, result=$3::jsonb,
      decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, authority.CallerActorID); err != nil {
-				return CreateResult{}, err
+ WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, authority.CallerActorID)
+			if execErr != nil {
+				return CreateResult{}, execErr
 			}
+			rowsAffected = tag.RowsAffected()
 		} else {
-			if _, err := tx.Exec(ctx, `UPDATE decisions
+			tag, execErr := tx.Exec(ctx, `UPDATE decisions
  SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending'`, decisionID, resultJSON); err != nil {
-				return CreateResult{}, err
+ WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
+			if execErr != nil {
+				return CreateResult{}, execErr
 			}
+			rowsAffected = tag.RowsAffected()
+		}
+		if rowsAffected == 0 {
+			return CreateResult{}, ErrConflict
 		}
 		if err := messagecreation.AdvanceCards(ctx, queries, location.TenantID, authority.CallerActorID, []string{authority.MessageID}); err != nil {
 			return CreateResult{}, err
 		}
-	} else if authority.CardVersion < expectedVersion {
-		return CreateResult{}, ErrConflict
+	} else {
+		var storedOutcome string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(result->>'outcome_code', '') FROM decisions WHERE id=$1`, decisionID).Scan(&storedOutcome); err != nil {
+			return CreateResult{}, err
+		}
+		// Only converge to 200 if another path already persisted the exact same
+		// authoritative terminal outcome and advanced the card version.
+		if authority.CardVersion <= expectedVersion || authority.Status != status || storedOutcome != wantOutcomeCode {
+			return CreateResult{}, ErrConflict
+		}
 	}
 	response, err := loadTypedCardMessageResponse(ctx, queries, authority.MessageID)
 	if err != nil {
@@ -566,4 +586,103 @@ func (s *Service) reconcileBrowserTakeoverDecision(
 		return CreateResult{}, err
 	}
 	return CreateResult{Status: http.StatusOK, Body: response}, nil
+}
+
+// expireBrowserTakeoverDecision settles a due browser_takeover decision card
+// using the local daemon's authoritative status whenever available so an active
+// or just-completed takeover is never falsely marked expired.
+func (s *Service) expireBrowserTakeoverDecision(ctx context.Context, decisionID string) (bool, time.Duration, error) {
+	var status string
+	var remaining float64
+	var viewJSON []byte
+	err := s.pool.QueryRow(ctx, `SELECT status, extract(epoch FROM expires_at-clock_timestamp())::float8, view
+ FROM decisions WHERE id=$1 AND kind='browser_takeover' AND expires_at IS NOT NULL`, decisionID).Scan(&status, &remaining, &viewJSON)
+	if errors.Is(err, pgx.ErrNoRows) || status != "pending" {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if remaining > 0 {
+		return false, time.Duration(remaining*float64(time.Second)) + time.Second, nil
+	}
+
+	terminalState := OutcomeCodeExpired
+	stoppedByUser := false
+	if s.browserTakeoverSettler != nil {
+		var view BrowserTakeoverDecision
+		if json.Unmarshal(viewJSON, &view) == nil && strings.TrimSpace(view.TakeoverID) != "" {
+			if inspect, inspectErr := s.browserTakeoverSettler.InspectBrowserTakeover(ctx, view.TakeoverID, view.RunID); inspectErr == nil {
+				if inspect.Active {
+					return false, 5 * time.Second, nil
+				}
+				if inspect.Known {
+					terminalState = inspect.Status
+					stoppedByUser = inspect.StoppedByUser
+				}
+			}
+		}
+	}
+
+	wantStatus, answerJSON, resultJSON, _, err := browserTakeoverTerminalFields(terminalState, stoppedByUser)
+	if err != nil {
+		return false, 0, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback(ctx)
+	live, err := lockDecisionRoomScan(ctx, tx, decisionID)
+	if err != nil || !live {
+		return false, 0, err
+	}
+	var lockedStatus, tenantID, roomID, deciderActorID, messageID string
+	var lockedRemaining float64
+	err = tx.QueryRow(ctx, `SELECT status, extract(epoch FROM expires_at-clock_timestamp())::float8,
+ tenant_id, room_id, decider_actor_id, message_id
+ FROM decisions WHERE id=$1 AND kind='browser_takeover' AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(
+		&lockedStatus, &lockedRemaining, &tenantID, &roomID, &deciderActorID, &messageID,
+	)
+	if errors.Is(err, pgx.ErrNoRows) || lockedStatus != "pending" {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if lockedRemaining > 0 {
+		return false, time.Duration(lockedRemaining*float64(time.Second)) + time.Second, nil
+	}
+	queries := store.New(tx)
+	if err := queries.LockTenantDeliveryRooms(ctx, store.LockTenantDeliveryRoomsParams{
+		TenantID: tenantID, RoomIds: []string{roomID},
+	}); err != nil {
+		return false, 0, err
+	}
+	var rowsAffected int64
+	if wantStatus == "answered" {
+		tag, execErr := tx.Exec(ctx, `UPDATE decisions
+ SET status='answered', answer=$2::jsonb, result=$3::jsonb,
+     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, deciderActorID)
+		if execErr != nil {
+			return false, 0, execErr
+		}
+		rowsAffected = tag.RowsAffected()
+	} else {
+		tag, execErr := tx.Exec(ctx, `UPDATE decisions
+ SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
+		if execErr != nil {
+			return false, 0, execErr
+		}
+		rowsAffected = tag.RowsAffected()
+	}
+	if rowsAffected == 0 {
+		return false, 0, nil
+	}
+	if err := messagecreation.AdvanceCards(ctx, queries, tenantID, deciderActorID, []string{messageID}); err != nil {
+		return false, 0, err
+	}
+	return true, 0, tx.Commit(ctx)
 }
