@@ -557,6 +557,8 @@ export async function prepareSourceConfiguration(
       "POSTGRES_PORT",
       "HOST",
       "LOCAL_ENV_FILE",
+      "LINGER_BROWSER_TAKEOVER_SOCKET",
+      "LINGER_BROWSER_TAKEOVER_SECRET",
     ]);
     const entries = Object.entries(generated).filter(
       ([key]) => !nativeFileOmissions.has(key),

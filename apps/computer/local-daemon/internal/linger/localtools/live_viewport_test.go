@@ -690,3 +690,440 @@ func (f *fakeHandoffPage) restoreViewport(context.Context) error {
 	f.restoreViewportCalls++
 	return nil
 }
+
+func TestOfferTakeoverReleasesDesktopLaneBeforeSlowCoverAndRejectsConcurrentOffer(t *testing.T) {
+	t.Parallel()
+	b, m, op1, run1 := testLiveViewportFixture(t)
+	op1.ctx = t.Context()
+	op1.nativeBrowser = &nativeBrowser{done: make(chan struct{})}
+
+	run2 := run1
+	run2.RunID = "run_2"
+	run2.AgentID = "agent_2"
+	run2.AgentActorID = "actor_agent_2"
+	op2 := &operation{
+		manager: m,
+		ctx:     t.Context(),
+		spec: provider.OperationSpec{
+			ExecutionRunRef: run2.RunID,
+			ScopeID:         run2.ContextKey,
+			TenantID:        run2.TenantID,
+			OwnerActorID:    run2.OwnerActorID,
+			ComputerID:      run2.ComputerID,
+			AgentID:         run2.AgentID,
+		},
+		label:               "linger-op-2",
+		viewportSessionID:   "vp_test_2",
+		viewportCaptureSlot: make(chan struct{}, 1),
+		nativeBrowser:       &nativeBrowser{done: make(chan struct{})},
+	}
+	m.operations[op2] = true
+
+	var pinCalls atomic.Int32
+	coverStarted := make(chan struct{})
+	releaseCover := make(chan struct{})
+	coverBytes := makeTestJPEG(t, 640, 400, color.RGBA{R: 20, G: 80, B: 140, A: 255})
+
+	m.pinTakeoverPageFn = func(_ context.Context, _ *operation, reportedURL string) (*takeoverPage, error) {
+		pinCalls.Add(1)
+		return &takeoverPage{origin: takeoverOrigin(reportedURL)}, nil
+	}
+	m.captureTakeoverCoverFn = func(ctx context.Context, _ *takeoverPage) ([]byte, int, int, error) {
+		close(coverStarted)
+		select {
+		case <-releaseCover:
+			return coverBytes, 640, 400, nil
+		case <-ctx.Done():
+			return nil, 0, 0, ctx.Err()
+		}
+	}
+
+	args := json.RawMessage(`{"kind":"login_required","url":"https://github.com/login"}`)
+	done1 := make(chan bool, 1)
+	go func() {
+		_, ok := op1.offerTakeover(t.Context(), args)
+		done1 <- ok
+	}()
+
+	select {
+	case <-coverStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for cover capture to start")
+	}
+
+	// Another Agent must be able to acquire desktopLane immediately while cover
+	// capture is still in flight.
+	laneCtx, cancelLane := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	_, releaseLane, err := m.holdLane(laneCtx, desktopLane)
+	cancelLane()
+	if err != nil {
+		t.Fatalf("desktopLane stayed blocked during slow cover capture: %v", err)
+	}
+	releaseLane()
+
+	// A concurrent second offerTakeover must fail cleanly without overwriting
+	// or pinning over the reserved slot.
+	if _, ok := op2.offerTakeover(t.Context(), args); ok {
+		t.Fatal("concurrent second offerTakeover unexpectedly succeeded")
+	}
+	if got := pinCalls.Load(); got != 1 {
+		t.Fatalf("pinTakeoverPageFn called %d times, want 1", got)
+	}
+
+	close(releaseCover)
+	deadline := time.Now().Add(3 * time.Second)
+	var takeoverID string
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		if b.current != nil && b.current.status == "pending" {
+			takeoverID = b.current.id
+			hasCover := len(b.current.coverJPEG) > 0
+			runID := b.current.run.RunID
+			b.mu.Unlock()
+			if runID != run1.RunID || !hasCover {
+				t.Fatalf("published handoff mismatch: runID=%q hasCover=%v", runID, hasCover)
+			}
+			break
+		}
+		b.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if takeoverID == "" {
+		t.Fatal("timed out waiting for handoff to publish")
+	}
+
+	// Finish via cancel (avoids real CDP validate on stub takeoverPage).
+	w := postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+		ID: takeoverID, RunID: run1.RunID, Action: "cancel",
+	}, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("decision-settle cancel status = %d, want 200", w.Code)
+	}
+	select {
+	case ok := <-done1:
+		if !ok {
+			t.Fatal("offerTakeover returned ok=false")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for offerTakeover to exit")
+	}
+}
+
+func TestTakeoverCoverIsolationSurvivesTimeoutAndOversizedFrame(t *testing.T) {
+	t.Parallel()
+	validJPEG := makeTestJPEG(t, 430, 680, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+	validB64 := base64.StdEncoding.EncodeToString(validJPEG)
+	oversizedB64 := strings.Repeat("A", 9<<20)
+
+	for _, tc := range []struct {
+		name         string
+		timeoutCover bool
+	}{
+		{"oversized_frame", false},
+		{"read_timeout", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var connCount atomic.Int32
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			cdpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				connIdx := connCount.Add(1)
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				for {
+					var req struct {
+						ID        uint64          `json:"id"`
+						SessionID string          `json:"sessionId"`
+						Method    string          `json:"method"`
+						Params    json.RawMessage `json:"params"`
+					}
+					if err := conn.ReadJSON(&req); err != nil {
+						return
+					}
+					// Connection #2 is captureCover's isolated ephemeral WebSocket.
+					if connIdx == 2 && req.Method == "Page.captureScreenshot" {
+						if tc.timeoutCover {
+							time.Sleep(4 * time.Second)
+							return
+						}
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result":    map[string]any{"data": oversizedB64},
+						})
+						continue
+					}
+					switch req.Method {
+					case "Target.getTargets":
+						_ = conn.WriteJSON(map[string]any{
+							"id": req.ID,
+							"result": map[string]any{
+								"targetInfos": []map[string]any{
+									{"type": "page", "targetId": "target_page_1", "url": "https://github.com/login", "attached": true},
+								},
+							},
+						})
+					case "Target.attachToTarget":
+						_ = conn.WriteJSON(map[string]any{
+							"id":     req.ID,
+							"result": map[string]any{"sessionId": "cdp_sess_iso"},
+						})
+					case "Target.detachFromTarget":
+						_ = conn.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+					case "Page.getFrameTree":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result": map[string]any{
+								"frameTree": map[string]any{
+									"frame": map[string]any{
+										"id":             "target_page_1",
+										"loaderId":       "loader_1",
+										"url":            "https://github.com/login",
+										"securityOrigin": "https://github.com",
+									},
+								},
+							},
+						})
+					case "Page.getLayoutMetrics":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result": map[string]any{
+								"cssVisualViewport": map[string]any{
+									"clientWidth":  430,
+									"clientHeight": 680,
+									"pageX":        0,
+									"pageY":        0,
+									"scale":        1,
+								},
+								"cssContentSize": map[string]any{"width": 430},
+							},
+						})
+					case "Performance.getMetrics":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result": map[string]any{
+								"metrics": []map[string]any{
+									{"name": "LayoutCount", "value": 1},
+								},
+							},
+						})
+					case "Page.createIsolatedWorld":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result":    map[string]any{"executionContextId": 7},
+						})
+					case "Runtime.evaluate":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result":    map[string]any{"result": map[string]any{"type": "number", "value": 0}},
+						})
+					case "Emulation.setDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled", "Emulation.clearDeviceMetricsOverride":
+						_ = conn.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": map[string]any{}})
+					case "Page.captureScreenshot":
+						_ = conn.WriteJSON(map[string]any{
+							"id":        req.ID,
+							"sessionId": req.SessionID,
+							"result":    map[string]any{"data": validB64},
+						})
+					default:
+						_ = conn.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": map[string]any{}})
+					}
+				}
+			}))
+			defer cdpServer.Close()
+
+			wsURL := "ws" + strings.TrimPrefix(cdpServer.URL, "http")
+			b, m, op, run := testLiveViewportFixture(t)
+			op.ctx = t.Context()
+			op.nativeBrowser = &nativeBrowser{webSocketEndpoint: wsURL, done: make(chan struct{})}
+
+			m.pinTakeoverPageFn = func(ctx context.Context, _ *operation, reportedURL string) (*takeoverPage, error) {
+				ws, _, err := (&websocket.Dialer{HandshakeTimeout: 2 * time.Second}).DialContext(ctx, wsURL, nil)
+				if err != nil {
+					return nil, err
+				}
+				ws.SetReadLimit(4 << 20)
+				return &takeoverPage{
+					origin:     takeoverOrigin(reportedURL),
+					targetID:   "target_page_1",
+					sessionID:  "cdp_control_1",
+					wsEndpoint: wsURL,
+					ws:         ws,
+				}, nil
+			}
+
+			args := json.RawMessage(`{"kind":"login_required","url":"https://github.com/login"}`)
+			done := make(chan json.RawMessage, 1)
+			go func() {
+				res, _ := op.offerTakeover(t.Context(), args)
+				done <- res
+			}()
+
+			deadline := time.Now().Add(6 * time.Second)
+			var takeoverID string
+			for time.Now().Before(deadline) {
+				b.mu.Lock()
+				if b.current != nil && b.current.status == "pending" {
+					takeoverID = b.current.id
+					hasCover := len(b.current.coverJPEG) > 0
+					b.mu.Unlock()
+					if hasCover {
+						t.Fatal("expected hasCover=false after cover failure")
+					}
+					break
+				}
+				b.mu.Unlock()
+				time.Sleep(15 * time.Millisecond)
+			}
+			if takeoverID == "" {
+				t.Fatal("timed out waiting for pending takeover after cover failure")
+			}
+
+			// Claim -> frame -> return on the untouched control WebSocket must all succeed.
+			claimW := postBridge(b, "/browser-takeover", takeoverRequest{
+				PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: takeoverID,
+				Runs:    []takeoverRun{run},
+				Command: &takeoverCommand{Action: "claim"},
+			}, true)
+			if claimW.Code != http.StatusOK {
+				t.Fatalf("claim after cover failure status = %d, want 200", claimW.Code)
+			}
+			var claimResp struct {
+				Lease string `json:"lease"`
+			}
+			if err := json.Unmarshal(claimW.Body.Bytes(), &claimResp); err != nil || claimResp.Lease == "" {
+				t.Fatalf("decode claim lease: (%q, %v)", claimW.Body.String(), err)
+			}
+
+			frameW := postBridge(b, "/browser-takeover", takeoverRequest{
+				PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: takeoverID,
+				Runs:    []takeoverRun{run},
+				Command: &takeoverCommand{Action: "frame", Lease: claimResp.Lease},
+			}, true)
+			if frameW.Code != http.StatusOK {
+				t.Fatalf("frame after cover failure status = %d, want 200", frameW.Code)
+			}
+
+			returnW := postBridge(b, "/browser-takeover", takeoverRequest{
+				PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: takeoverID,
+				Runs:    []takeoverRun{run},
+				Command: &takeoverCommand{Action: "return", Lease: claimResp.Lease},
+			}, true)
+			if returnW.Code != http.StatusOK {
+				t.Fatalf("return after cover failure status = %d, want 200", returnW.Code)
+			}
+
+			select {
+			case res := <-done:
+				if !strings.Contains(string(res), `"takeover":"returned"`) {
+					t.Fatalf("unexpected offerTakeover result: %s", res)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for offerTakeover to finish")
+			}
+		})
+	}
+}
+
+func TestTakeoverEndedHistoryPreservesMultipleOutcomesAndZeroSeqWait(t *testing.T) {
+	t.Parallel()
+	b, _, _, run := testLiveViewportFixture(t)
+
+	// X-Previous-Sequence: 0 must block when bridge lifecycleSeq == 0 and wake
+	// immediately when event 1 arrives.
+	waitDone := make(chan takeoverLifecycleSnapshot, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, "/browser-takeover/lifecycle/wait", nil)
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		req.Header.Set("X-Previous-Sequence", "0")
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, req)
+		var snap takeoverLifecycleSnapshot
+		_ = json.Unmarshal(w.Body.Bytes(), &snap)
+		waitDone <- snap
+	}()
+	select {
+	case snap := <-waitDone:
+		t.Fatalf("wait with X-Previous-Sequence: 0 returned early while seq=0: %+v", snap)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Takeover A ends returned (seq 1); Takeover B ends lost (seq 2).
+	hA := &handoff{
+		ctx: t.Context(), run: normalizeRunKey(run), id: "to_A",
+		origin: "https://github.com", kind: "login_required", status: "pending",
+		expires: time.Now().Add(5 * time.Minute), done: make(chan struct{}), page: &fakeHandoffPage{},
+	}
+	b.mu.Lock()
+	b.current = hA
+	b.finishHandoffLocked(hA, "returned", false)
+	b.mu.Unlock()
+
+	select {
+	case snap := <-waitDone:
+		if snap.Sequence != 1 || len(snap.EndedEvents) != 1 || snap.EndedEvents[0].ID != "to_A" || snap.EndedEvents[0].Status != "returned" {
+			t.Fatalf("unexpected wakeup snapshot: %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for seq=1 wakeup")
+	}
+
+	hB := &handoff{
+		ctx: t.Context(), run: normalizeRunKey(run), id: "to_B",
+		origin: "https://github.com", kind: "verification", status: "pending",
+		expires: time.Now().Add(5 * time.Minute), done: make(chan struct{}), page: &fakeHandoffPage{},
+	}
+	b.mu.Lock()
+	b.current = hB
+	b.finishHandoffLocked(hB, "lost", false)
+	b.mu.Unlock()
+
+	// A reconnecting consumer with seq=0 (or stale seq=7 from pre-restart)
+	// receives BOTH ended events in chronological order.
+	for _, prev := range []string{"", "0", "7"} {
+		req := httptest.NewRequest(http.MethodGet, "/browser-takeover/lifecycle", nil)
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		if prev != "" {
+			req.Header.Set("X-Previous-Sequence", prev)
+		}
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("lifecycle prev=%q status=%d", prev, w.Code)
+		}
+		var snap takeoverLifecycleSnapshot
+		if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
+		}
+		if snap.Sequence != 2 || len(snap.EndedEvents) != 2 ||
+			snap.EndedEvents[0].ID != "to_A" || snap.EndedEvents[0].Status != "returned" ||
+			snap.EndedEvents[1].ID != "to_B" || snap.EndedEvents[1].Status != "lost" {
+			t.Fatalf("lifecycle prev=%q returned %+v, want [to_A:returned, to_B:lost]", prev, snap)
+		}
+	}
+
+	// Querying decision-settle or decision-status for A after B ended must
+	// still return A's true outcome ("returned"), never "expired".
+	settleA := postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+		ID: "to_A", RunID: run.RunID, Action: "return",
+	}, true)
+	if settleA.Code != http.StatusGone || !strings.Contains(settleA.Body.String(), `"returned"`) {
+		t.Fatalf("decision-settle to_A = (%d, %q), want 410 returned", settleA.Code, settleA.Body.String())
+	}
+	statusA := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{ID: "to_A", RunID: run.RunID}, true)
+	if statusA.Code != http.StatusGone || !strings.Contains(statusA.Body.String(), `"returned"`) {
+		t.Fatalf("decision-status to_A = (%d, %q), want 410 returned", statusA.Code, statusA.Body.String())
+	}
+	statusB := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{ID: "to_B", RunID: run.RunID}, true)
+	if statusB.Code != http.StatusGone || !strings.Contains(statusB.Body.String(), `"lost"`) {
+		t.Fatalf("decision-status to_B = (%d, %q), want 410 lost", statusB.Code, statusB.Body.String())
+	}
+}

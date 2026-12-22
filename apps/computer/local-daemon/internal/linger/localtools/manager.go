@@ -158,6 +158,10 @@ type Manager struct {
 	// captureLiveViewportFrameFn is a test seam for on-demand live-viewport
 	// frame capture; nil uses the real CDP / macOS window capture path.
 	captureLiveViewportFrameFn func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error)
+	// pinTakeoverPageFn is a test seam for offerTakeover; nil uses op.pinTakeoverPage.
+	pinTakeoverPageFn func(context.Context, *operation, string) (*takeoverPage, error)
+	// captureTakeoverCoverFn is a test seam for offerTakeover cover capture; nil uses p.captureCover.
+	captureTakeoverCoverFn func(context.Context, *takeoverPage) ([]byte, int, int, error)
 }
 
 func New(options Options) (*Manager, error) {

@@ -110,8 +110,7 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	})
 	switch status {
 	case http.StatusOK:
-		normalizeLiveViewportResponse(result)
-		a.attachLiveViewportDecisionIDs(ctx, runs[0].TenantID, result)
+		a.prepareLiveViewportResponse(ctx, runs[0].TenantID, result)
 		c.JSON(http.StatusOK, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid live viewport request")
@@ -124,34 +123,31 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	}
 }
 
-func normalizeLiveViewportResponse(result *httpapi.LiveViewportResponse) {
+func (a *App) prepareLiveViewportResponse(ctx context.Context, tenantID string, result *httpapi.LiveViewportResponse) {
 	if result == nil {
 		return
 	}
-	if result.Viewports == nil {
+	if len(result.Viewports) == 0 {
 		if result.Viewport != nil {
 			result.Viewports = []httpapi.LiveViewportState{*result.Viewport}
 		} else {
 			result.Viewports = []httpapi.LiveViewportState{}
 		}
 	}
-	if result.Viewport == nil && len(result.Viewports) > 0 {
-		first := result.Viewports[0]
-		result.Viewport = &first
-	}
-}
-
-func (a *App) attachLiveViewportDecisionIDs(ctx context.Context, tenantID string, result *httpapi.LiveViewportResponse) {
-	if result == nil {
-		return
-	}
-	if result.Viewport != nil && result.Viewport.Takeover != nil {
-		a.attachTakeoverDecisionID(ctx, tenantID, result.Viewport.Takeover)
-	}
 	for i := range result.Viewports {
 		if result.Viewports[i].Takeover != nil {
 			a.attachTakeoverDecisionID(ctx, tenantID, result.Viewports[i].Takeover)
 		}
+	}
+	if len(result.Viewports) > 0 {
+		first := result.Viewports[0]
+		if first.Takeover != nil {
+			takeoverCopy := *first.Takeover
+			first.Takeover = &takeoverCopy
+		}
+		result.Viewport = &first
+	} else {
+		result.Viewport = nil
 	}
 }
 
