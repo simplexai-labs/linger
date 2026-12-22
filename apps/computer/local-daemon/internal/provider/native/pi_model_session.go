@@ -77,7 +77,6 @@ type PiModelCall struct {
 	Input                     string
 	OutputSchema              json.RawMessage
 	PiNativeJSONSchema        bool
-	PiReasoningBudgetTokens   int
 	Effort                    string
 	MaxOutputChars            int
 	// Warmup marks a speculative session warm-up call. Excluded from the
@@ -157,7 +156,6 @@ func piModelSessionSignature(runtime PiModelRuntime, call PiModelCall) string {
 		modePart,
 		call.Instructions,
 		string(call.OutputSchema),
-		fmt.Sprint(call.PiReasoningBudgetTokens),
 		strings.TrimSpace(call.Effort),
 	}
 	for _, part := range parts {
@@ -280,7 +278,7 @@ func startPiModelSession(
 	}
 	extensionFile := ""
 	if call.PiNativeJSONSchema && len(bytes.TrimSpace(call.OutputSchema)) > 0 {
-		extensionFile, err = WritePiStructuredOutputExtension(opTemp.Path, call.OutputSchema, call.PiReasoningBudgetTokens)
+		extensionFile, err = WritePiStructuredOutputExtension(opTemp.Path, call.OutputSchema)
 		if err != nil {
 			_ = opTemp.Close()
 			return nil, fmt.Errorf("write Pi structured output extension: %w", err)
