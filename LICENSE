@@ -16,13 +16,20 @@ License 2.0, with the following additional conditions:
         has its own.
 
    b. LOGO and copyright information: In the process of using Linger's
-      frontend, you may not remove or modify the LOGO or copyright information
-      in the Linger console or applications. This restriction does not
-      apply to uses of Linger that do not involve its frontend.
-      - Frontend Definition: For the purposes of this license, the "frontend"
-        of Linger includes all components located in the `apps/web/`
-        directory when running Linger from the raw source code, or the
-        `web` service image when running Linger with Docker Compose.
+      frontend or user-facing clients, you may not remove or modify the LOGO
+      or copyright information in the Linger console, desktop application,
+      browser extension, installer, or other Linger applications. This
+      restriction does not apply to uses of Linger that do not involve its
+      frontend or user-facing clients (such as headless or backend-only API
+      usage).
+      - Frontend and Client Definition: For the purposes of this license,
+        the "frontend" and "user-facing clients" of Linger include all
+        components and brand assets located in `apps/web/`, `apps/desktop/`,
+        `apps/chrome-extension/`, `apps/linger-installer/`, and
+        `apps/assets/logo/` when running or building Linger from source code,
+        as well as the `web` service image (when running with Docker Compose)
+        and any official or derived desktop, mobile, browser-extension, or
+        installer packages built from Linger source code.
 
 2. As a contributor, you agree that:
 
