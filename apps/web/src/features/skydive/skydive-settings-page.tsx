@@ -302,6 +302,9 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
     shortcutControl,
     providerControl,
     modelNameControl,
+    voiceModeControl,
+    spokenRepliesControl,
+    opensWithVoiceControl,
     pointerSpeedControl,
     systemPromptControl,
   } = useMemo(() => {
@@ -310,6 +313,9 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
       shortcutControl: findControl(sections, "launcherShortcut"),
       providerControl: findControl(sections, "provider"),
       modelNameControl: findControl(sections, "modelName"),
+      voiceModeControl: findControl(sections, "voiceMode"),
+      spokenRepliesControl: findControl(sections, "spokenRepliesEnabled"),
+      opensWithVoiceControl: findControl(sections, "opensWithVoice"),
       pointerSpeedControl: findControl(sections, "pointerSpeedMode"),
       systemPromptControl: findControl(sections, "systemPrompt"),
     };
@@ -411,11 +417,14 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
                   handleSaveApiKey(provider, apiKey)
                 }
                 onUpdate={(id, value) => void handleUpdateSetting(id, value)}
+                opensWithVoiceControl={opensWithVoiceControl}
                 pointerSpeedControl={pointerSpeedControl}
                 providerControl={providerControl}
                 savingControlId={savingControlId}
                 shortcutControl={shortcutControl}
+                spokenRepliesControl={spokenRepliesControl}
                 systemPromptControl={systemPromptControl}
+                voiceModeControl={voiceModeControl}
               />
             ) : (
               <SettingsCard divided={false}>
@@ -602,11 +611,14 @@ function SkydiveMinimalSettingsList({
   onClearMemory,
   onSaveApiKey,
   onUpdate,
+  opensWithVoiceControl,
   pointerSpeedControl,
   providerControl,
   savingControlId,
   shortcutControl,
+  spokenRepliesControl,
   systemPromptControl,
+  voiceModeControl,
 }: {
   canSetSecret: boolean;
   clearedNotice: boolean;
@@ -614,11 +626,14 @@ function SkydiveMinimalSettingsList({
   onClearMemory: () => void;
   onSaveApiKey: (provider: string, apiKey: string) => Promise<void>;
   onUpdate: (id: string, value: string) => void;
+  opensWithVoiceControl: SkydiveSettingControl | undefined;
   pointerSpeedControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
   savingControlId: string | null;
   shortcutControl: SkydiveSettingControl | undefined;
+  spokenRepliesControl: SkydiveSettingControl | undefined;
   systemPromptControl: SkydiveSettingControl | undefined;
+  voiceModeControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
   const [customModelOpen, setCustomModelOpen] = useState(false);
@@ -762,6 +777,36 @@ function SkydiveMinimalSettingsList({
     ],
     [t],
   );
+
+  const voiceModeOptions = useMemo(() => {
+    const localizedLabels: Record<string, string> = {
+      off: t(m.voiceModeOff),
+      "local-live": t(m.voiceModeLocalLive),
+      "push-to-talk": t(m.voiceModePushToTalk),
+      "xai-live": t(m.voiceModeXaiLive),
+    };
+    const sourceChoices =
+      voiceModeControl?.choices && voiceModeControl.choices.length > 0
+        ? voiceModeControl.choices
+        : [
+            { value: "off", label: localizedLabels.off! },
+            { value: "local-live", label: localizedLabels["local-live"]! },
+            { value: "push-to-talk", label: localizedLabels["push-to-talk"]! },
+            { value: "xai-live", label: localizedLabels["xai-live"]! },
+          ];
+    const items = sourceChoices.map((choice) => ({
+      value: choice.value,
+      label: localizedLabels[choice.value] ?? choice.label,
+    }));
+    const current = voiceModeControl?.value.trim() ?? "";
+    if (current && !items.some((item) => item.value === current)) {
+      items.push({
+        value: current,
+        label: localizedLabels[current] ?? current,
+      });
+    }
+    return items;
+  }, [t, voiceModeControl?.choices, voiceModeControl?.value]);
 
   return (
     <div
@@ -939,6 +984,101 @@ function SkydiveMinimalSettingsList({
               </Button>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {voiceModeControl ? (
+        <div
+          className="flex items-center justify-between gap-4 py-4"
+          data-skydive-control={voiceModeControl.id}
+        >
+          <span className="text-sm font-medium text-foreground">
+            {t(m.voiceModeLabel)}
+          </span>
+          <Select
+            align="right"
+            aria-label={t(m.voiceModeLabel)}
+            disabled={
+              !voiceModeControl.enabled || savingControlId === "voiceMode"
+            }
+            onValueChange={(value) => onUpdate("voiceMode", value)}
+            value={voiceModeControl.value || "off"}
+            variant="pill"
+          >
+            {voiceModeOptions.map((choice) => (
+              <SelectItem key={choice.value} value={choice.value}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
+      ) : null}
+
+      {spokenRepliesControl ? (
+        <div
+          className="flex items-center justify-between gap-4 py-4"
+          data-skydive-control={spokenRepliesControl.id}
+        >
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">
+              {t(m.spokenRepliesLabel)}
+            </div>
+            <div className="mt-0.5 text-xs text-muted-foreground">
+              {t(m.spokenRepliesDescription)}
+            </div>
+          </div>
+          <input
+            aria-checked={spokenRepliesControl.value === "true"}
+            aria-label={t(m.spokenRepliesLabel)}
+            checked={spokenRepliesControl.value === "true"}
+            className="agent-connector-switch shrink-0"
+            disabled={
+              !spokenRepliesControl.enabled ||
+              savingControlId === "spokenRepliesEnabled"
+            }
+            onChange={(event) =>
+              onUpdate(
+                "spokenRepliesEnabled",
+                event.target.checked ? "true" : "false",
+              )
+            }
+            role="switch"
+            type="checkbox"
+          />
+        </div>
+      ) : null}
+
+      {opensWithVoiceControl ? (
+        <div
+          className="flex items-center justify-between gap-4 py-4"
+          data-skydive-control={opensWithVoiceControl.id}
+        >
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">
+              {t(m.opensWithVoiceLabel)}
+            </div>
+            <div className="mt-0.5 text-xs text-muted-foreground">
+              {t(m.opensWithVoiceDescription)}
+            </div>
+          </div>
+          <input
+            aria-checked={opensWithVoiceControl.value === "true"}
+            aria-label={t(m.opensWithVoiceLabel)}
+            checked={opensWithVoiceControl.value === "true"}
+            className="agent-connector-switch shrink-0"
+            disabled={
+              !opensWithVoiceControl.enabled ||
+              savingControlId === "opensWithVoice"
+            }
+            onChange={(event) =>
+              onUpdate(
+                "opensWithVoice",
+                event.target.checked ? "true" : "false",
+              )
+            }
+            role="switch"
+            type="checkbox"
+          />
         </div>
       ) : null}
 

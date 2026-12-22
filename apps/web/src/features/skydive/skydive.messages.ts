@@ -34,6 +34,17 @@ export const skydiveMessages = defineMessages("skydive", {
   mouseSpeedDefault: "Default",
   mouseSpeedDeliberate: "Deliberate",
   mouseSpeedFast: "Fast",
+  voiceModeLabel: "Voice mode",
+  voiceModeOff: "Off (System dictation)",
+  voiceModeLocalLive: "Local Live (On-device)",
+  voiceModePushToTalk: "Push-to-Talk",
+  voiceModeXaiLive: "xAI Grok Live",
+  spokenRepliesLabel: "Spoken replies",
+  spokenRepliesDescription:
+    "Speak assistant replies aloud instead of showing silent visual bubbles only.",
+  opensWithVoiceLabel: "Start listening on open",
+  opensWithVoiceDescription:
+    "Automatically activate the microphone when opening Skydive.",
   customInstructionsLabel: "Custom instructions",
   customInstructionsPlaceholder: "Add custom instructions for Skydive...",
   clearMemoryLabel: "Clear task memory",

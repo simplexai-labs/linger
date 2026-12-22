@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 import {
+  BINARY_KIND_MIC_PCM16,
+  BINARY_KIND_TTS_PCM16,
   DEFAULT_COMPANION_CAPABILITIES,
   DesktopActuatorLeaseManager,
   FakeModelAdapter,
@@ -2275,7 +2277,7 @@ describe("SkydiveModule", () => {
       });
       const host = testHost(
         [stubModule("Config"), stubModule("PowerGuard"), skydive],
-        { skydive: { opensWithVoice: true, voiceMode: "off" } },
+        { skydive: { opensWithVoice: true } },
         new EventBus(),
       );
       await host.start();
@@ -3293,5 +3295,568 @@ describe("SkydiveModule", () => {
     expect(skydive.getCapturePowerSnapshot()?.hostState).toBe("hibernated");
 
     await host.stop("quit");
+  });
+
+  it("defaults fresh Apple Silicon profiles to local-live, streams single-send PCM audio to bound qwen3-asr-0.6b, honors explicit off across restarts, supports manual & UDS switching, and fails closed on sidecar outage", async () => {
+    const home = tempDirectory();
+    const userData = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    const speechDir = path.join(stateDir, "speech");
+    const ttsDir = path.join(stateDir, "tts");
+    mkdirSync(speechDir, { recursive: true, mode: 0o700 });
+    mkdirSync(ttsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(speechDir, "api-key"), "local-speech-token\n", {
+      mode: 0o600,
+    });
+    writeFileSync(path.join(ttsDir, "api-key"), "local-tts-token\n", {
+      mode: 0o600,
+    });
+
+    let sidecarHealthy = true;
+    const transcriptionRequests: Array<{
+      readonly model: string;
+      readonly wavBytes: number;
+      readonly riffHeader: string;
+    }> = [];
+    const ttsRequests: Array<{
+      readonly model?: string;
+      readonly voice?: string;
+      readonly input?: string;
+    }> = [];
+
+    const sidecarServer = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        if (!sidecarHealthy) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "error", state: "stopped" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "ok",
+            state: "loaded",
+            active_model: "qwen3-asr-0.6b",
+            default_voice: "default",
+          }),
+        );
+        return;
+      }
+      if (req.url === "/tts-health") {
+        if (!sidecarHealthy) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "error", state: "stopped" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "ok",
+            state: "loaded",
+            active_model: "moss-tts-nano-100m",
+            default_voice: "default",
+          }),
+        );
+        return;
+      }
+      if (req.url === "/v1/audio/transcriptions" && req.method === "POST") {
+        if (!sidecarHealthy) {
+          res.writeHead(503);
+          res.end("sidecar down");
+          return;
+        }
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          void (async () => {
+            const raw = Buffer.concat(chunks);
+            const form = await new Request(
+              "http://127.0.0.1/v1/audio/transcriptions",
+              {
+                method: "POST",
+                headers: req.headers as Record<string, string>,
+                body: raw,
+              },
+            ).formData();
+            const model = String(form.get("model") ?? "");
+            const file = form.get("file");
+            const fileBytes =
+              file instanceof Blob
+                ? new Uint8Array(await file.arrayBuffer())
+                : new Uint8Array(0);
+            const riffHeader = Buffer.from(fileBytes.subarray(0, 4)).toString(
+              "ascii",
+            );
+            transcriptionRequests.push({
+              model,
+              wavBytes: fileBytes.byteLength,
+              riffHeader,
+            });
+            if (model !== "qwen3-asr-0.6b") {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  error: { message: `unknown speech model: ${model}` },
+                }),
+              );
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ text: "98 * 98?" }));
+          })();
+        });
+        return;
+      }
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'done "9604"\n' } }],
+            })}\n\n`,
+          );
+          res.end("data: [DONE]\n\n");
+        });
+        return;
+      }
+      if (req.url === "/v1/audio/speech" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          const body = JSON.parse(
+            Buffer.concat(chunks).toString("utf8"),
+          ) as Record<string, unknown>;
+          ttsRequests.push({
+            model: typeof body.model === "string" ? body.model : undefined,
+            voice: typeof body.voice === "string" ? body.voice : undefined,
+            input: typeof body.input === "string" ? body.input : undefined,
+          });
+          res.writeHead(200, {
+            "Content-Type": "audio/pcm",
+            "X-Audio-Sample-Rate": "24000",
+          });
+          res.end(Buffer.alloc(3_840, 1));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) =>
+      sidecarServer.listen(0, "127.0.0.1", resolve),
+    );
+    const port = (sidecarServer.address() as net.AddressInfo).port;
+
+    const makeVoicedFrame16k = (
+      samples = 320,
+      amplitude = 9_000,
+    ): Uint8Array => {
+      const pcm = new Int16Array(samples);
+      for (let i = 0; i < samples; i += 1) {
+        pcm[i] = i % 2 === 0 ? amplitude : -amplitude;
+      }
+      return new Uint8Array(pcm.buffer);
+    };
+    const makeSilenceFrame16k = (samples = 320): Uint8Array =>
+      new Uint8Array(samples * 2);
+
+    try {
+      writeFileSync(
+        path.join(stateDir, "runtime-index.json"),
+        JSON.stringify({
+          schema: "localmodels.runtime-index/v1",
+          models: [
+            {
+              id: "qwen-vl:local",
+              state: "loaded",
+              base_url: `http://127.0.0.1:${port}/v1`,
+              supports_vision: true,
+            },
+          ],
+          sidecars: {
+            speech: {
+              base_url: `http://127.0.0.1:${port}`,
+              health_url: `http://127.0.0.1:${port}/health`,
+            },
+            tts: {
+              base_url: `http://127.0.0.1:${port}`,
+              health_url: `http://127.0.0.1:${port}/tts-health`,
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+
+      const secretFile = path.join(userData, SKYDIVE_SECRETS_FILENAME);
+      const secretStore = new SkydiveSecretStore(
+        secretFile,
+        createFakeCipher(),
+      );
+      // Plant cloud keys so any silent cloud fallback would leak immediately.
+      secretStore.setSecret("openai", "sk-openai-cloud-trap");
+      secretStore.setSecret("xai", "xai-cloud-trap");
+
+      const configFile = path.join(userData, "config.json");
+      const configStore = new ConfigStore(configFile);
+      expect(configStore.get().skydive).toBeUndefined();
+
+      const createBridge = () =>
+        new SkydiveModelBridge({
+          secretStore,
+          home: () => home,
+          platform: "darwin",
+          arch: "arm64",
+          resolveSharedVoiceKeys: async () => ({
+            xaiApiKey: "xai-shared-teamhub-trap",
+            openaiApiKey: "openai-shared-teamhub-trap",
+          }),
+        });
+
+      // (a) Brand-new profile defaults to "local-live" and streams audio bytes once to qwen3-asr-0.6b.
+      const pair1 = createInMemoryCompanionTransportPair({
+        endpoint: "in-memory://skydive/voice-e2e-1",
+      });
+      const skydive1 = new SkydiveModule({
+        platform: "darwin",
+        executablePath:
+          "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+        transport: pair1.hostTransport,
+        modelBridge: createBridge(),
+        spawnCompanion: () => {
+          throw new Error("in-memory transport should not spawn child");
+        },
+      });
+      const host1 = new (await import("./modules.js")).ModuleHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive1],
+        {
+          config: configStore,
+          log: (await import("./test-support.js")).silentLog,
+          bus: new EventBus(),
+        },
+      );
+      await host1.start();
+
+      expect(configStore.get().skydive?.voiceMode).toBe("local-live");
+      expect(configStore.get().skydive?.voiceModeExplicit).toBe(false);
+      const initialSections = await skydive1.getSettings();
+      expect(
+        initialSections
+          .flatMap((s) => s.controls)
+          .find((c) => c.id === "voiceMode")?.value,
+      ).toBe("local-live");
+
+      const companion1 = pair1.createCompanionClient();
+      const observedSttModes: string[] = [];
+      const observedLabels: Array<{ state?: string; label?: string }> = [];
+      let receivedTtsBinaryBytes = 0;
+
+      companion1.on(
+        "message",
+        (msg: {
+          type: string;
+          data: {
+            voice_stt_mode?: string;
+            state?: string;
+            label?: string;
+          };
+        }) => {
+          if (
+            (msg.type === "session.created" ||
+              msg.type === "settings.response") &&
+            typeof msg.data.voice_stt_mode === "string"
+          ) {
+            observedSttModes.push(msg.data.voice_stt_mode);
+          } else if (msg.type === "computer.label.updated") {
+            observedLabels.push({
+              state: msg.data.state,
+              label: msg.data.label,
+            });
+          }
+        },
+      );
+      companion1.on(
+        "binary",
+        (frame: { kind: number; payload: Uint8Array }) => {
+          if (frame.kind === BINARY_KIND_TTS_PCM16) {
+            receivedTtsBinaryBytes += frame.payload.byteLength;
+          }
+        },
+      );
+
+      companion1.connect();
+      companion1.sendEnvelope(
+        "auth",
+        {
+          token: pair1.hostTransport.authToken,
+          app_version: "1.1.0",
+          pid: 7771,
+          protocol_version: 1,
+          protocol_minor: 1,
+          capabilities: [...DEFAULT_COMPANION_CAPABILITIES],
+        },
+        { v: "1.1" },
+      );
+
+      await skydive1.updateSetting("provider", "openai-compatible");
+      await skydive1.updateSetting("spokenRepliesEnabled", "true");
+      await skydive1.open({ x: 120, y: 80, diameter: 32 });
+      expect(observedSttModes.at(-1)).toBe("server");
+
+      // Stream 400 ms voiced 16 kHz PCM16 (20 x 20 ms frames = 12,800 bytes) + 900 ms silence (45 frames)
+      // to exercise speculative pause prefetch + VAD end commit + handleAudioEnd without duplicate POSTs.
+      companion1.sendEnvelope(
+        "input.audio.start",
+        { sample_rate: 16_000, commit: false, until_release: false },
+        { v: "1.1" },
+      );
+      let pcmSeq = 1;
+      for (let i = 0; i < 20; i += 1) {
+        companion1.sendBinary(
+          BINARY_KIND_MIC_PCM16,
+          Date.now(),
+          pcmSeq++,
+          makeVoicedFrame16k(),
+        );
+      }
+      for (let i = 0; i < 45; i += 1) {
+        companion1.sendBinary(
+          BINARY_KIND_MIC_PCM16,
+          Date.now(),
+          pcmSeq++,
+          makeSilenceFrame16k(),
+        );
+      }
+      companion1.sendEnvelope(
+        "input.audio.end",
+        { sample_rate: 16_000, commit: true },
+        { v: "1.1" },
+      );
+
+      await vi.waitFor(
+        () => {
+          expect(transcriptionRequests).toHaveLength(1);
+        },
+        { timeout: 2_500 },
+      );
+      // Settle briefly to guarantee zero duplicate speculative/final/end sends.
+      await new Promise((r) => setTimeout(r, 80));
+      expect(transcriptionRequests).toHaveLength(1);
+      expect(transcriptionRequests[0]?.model).toBe("qwen3-asr-0.6b");
+      expect(transcriptionRequests[0]?.riffHeader).toBe("RIFF");
+      expect(transcriptionRequests[0]?.wavBytes).toBeGreaterThan(44 + 6_400);
+
+      await vi.waitFor(
+        () => {
+          expect(ttsRequests.length).toBeGreaterThanOrEqual(1);
+          expect(receivedTtsBinaryBytes).toBeGreaterThan(0);
+        },
+        { timeout: 2_500 },
+      );
+      expect(ttsRequests[0]).toMatchObject({
+        model: "moss-tts-nano-100m",
+        voice: "default",
+      });
+
+      // (b) & (c) Manual switching: UDS settings.set marks voiceModeExplicit=true, followed by IPC off -> push-to-talk -> local-live + restart persistence.
+      expect(configStore.get().skydive?.voiceModeExplicit).toBe(false);
+      companion1.sendEnvelope(
+        "settings.set",
+        {
+          request_id: "uds-voice-switch-0",
+          id: "voiceMode",
+          value: "push-to-talk",
+        },
+        { v: "1.1" },
+      );
+      await vi.waitFor(() => {
+        expect(configStore.get().skydive?.voiceMode).toBe("push-to-talk");
+        expect(configStore.get().skydive?.voiceModeExplicit).toBe(true);
+      });
+
+      await skydive1.updateSetting("voiceMode", "off");
+      expect(configStore.get().skydive?.voiceMode).toBe("off");
+      expect(configStore.get().skydive?.voiceModeExplicit).toBe(true);
+      await vi.waitFor(() => {
+        expect(observedSttModes.at(-1)).toBe("native");
+      });
+
+      await host1.stop("quit");
+
+      // Restart with saved explicit "off" while BOTH local sidecar AND xAI keys are available -> stays "off" ("native").
+      const reloadedOffConfig = new ConfigStore(configFile);
+      const pair2 = createInMemoryCompanionTransportPair({
+        endpoint: "in-memory://skydive/voice-e2e-2",
+      });
+      const skydive2 = new SkydiveModule({
+        platform: "darwin",
+        executablePath:
+          "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+        transport: pair2.hostTransport,
+        modelBridge: createBridge(),
+        spawnCompanion: () => {
+          throw new Error("in-memory transport should not spawn child");
+        },
+      });
+      const host2 = new (await import("./modules.js")).ModuleHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive2],
+        {
+          config: reloadedOffConfig,
+          log: (await import("./test-support.js")).silentLog,
+          bus: new EventBus(),
+        },
+      );
+      await host2.start();
+      await skydive2.updateSetting("opensWithVoice", "true");
+      const afterOffRestartSections = await skydive2.getSettings();
+      expect(
+        afterOffRestartSections
+          .flatMap((s) => s.controls)
+          .find((c) => c.id === "voiceMode")?.value,
+      ).toBe("off");
+      expect(reloadedOffConfig.get().skydive?.voiceMode).toBe("off");
+      expect(reloadedOffConfig.get().skydive?.voiceModeExplicit).toBe(true);
+
+      const companion2 = pair2.createCompanionClient();
+      const sttModes2: string[] = [];
+      const labels2: Array<{ state?: string; label?: string }> = [];
+      companion2.on(
+        "message",
+        (msg: {
+          type: string;
+          data: { voice_stt_mode?: string; state?: string; label?: string };
+        }) => {
+          if (
+            (msg.type === "session.created" ||
+              msg.type === "settings.response") &&
+            typeof msg.data.voice_stt_mode === "string"
+          ) {
+            sttModes2.push(msg.data.voice_stt_mode);
+          } else if (msg.type === "computer.label.updated") {
+            labels2.push({ state: msg.data.state, label: msg.data.label });
+          }
+        },
+      );
+      companion2.connect();
+      companion2.sendEnvelope(
+        "auth",
+        {
+          token: pair2.hostTransport.authToken,
+          app_version: "1.1.0",
+          pid: 7772,
+          protocol_version: 1,
+          protocol_minor: 1,
+          capabilities: [...DEFAULT_COMPANION_CAPABILITIES],
+        },
+        { v: "1.1" },
+      );
+      await skydive2.open({ x: 120, y: 80, diameter: 32 });
+      expect(sttModes2.at(-1)).toBe("native");
+
+      // Continue manual switching: off -> push-to-talk -> local-live (via companion UDS settings.update).
+      await skydive2.updateSetting("voiceMode", "push-to-talk");
+      expect(reloadedOffConfig.get().skydive?.voiceMode).toBe("push-to-talk");
+      await vi.waitFor(() => {
+        expect(sttModes2.at(-1)).toBe("server");
+      });
+
+      companion2.sendEnvelope(
+        "settings.set",
+        {
+          request_id: "uds-voice-switch-1",
+          id: "voiceMode",
+          value: "local-live",
+        },
+        { v: "1.1" },
+      );
+      await vi.waitFor(() => {
+        expect(reloadedOffConfig.get().skydive?.voiceMode).toBe("local-live");
+        expect(reloadedOffConfig.get().skydive?.voiceModeExplicit).toBe(true);
+      });
+
+      // (d) When local speech sidecar goes down in "local-live", fail closed with local_voice_sidecar_unavailable
+      // and ZERO silent fallback to cloud STT or native system dictation.
+      const countBeforeOutage = transcriptionRequests.length;
+      sidecarHealthy = false;
+      await skydive2.open({ x: 120, y: 80, diameter: 32 });
+      expect(skydive2.getStatus().error).toBe(
+        "local_voice_sidecar_unavailable",
+      );
+      expect(sttModes2.at(-1)).toBe("server");
+
+      companion2.sendEnvelope(
+        "input.audio.start",
+        { sample_rate: 16_000, commit: false, until_release: false },
+        { v: "1.1" },
+      );
+      for (let i = 0; i < 15; i += 1) {
+        companion2.sendBinary(
+          BINARY_KIND_MIC_PCM16,
+          Date.now(),
+          200 + i,
+          makeVoicedFrame16k(),
+        );
+      }
+      companion2.sendEnvelope(
+        "input.audio.end",
+        { sample_rate: 16_000, commit: true },
+        { v: "1.1" },
+      );
+      await new Promise((r) => setTimeout(r, 60));
+      expect(transcriptionRequests).toHaveLength(countBeforeOutage);
+      expect(
+        labels2.some(
+          (entry) =>
+            entry.state === "error" &&
+            typeof entry.label === "string" &&
+            entry.label.length > 0,
+        ),
+      ).toBe(true);
+
+      await host2.stop("quit");
+
+      // Legacy config `{ skydive: { voiceMode: "off", opensWithVoice: true } }` (without voiceModeExplicit)
+      // must also be treated as explicit user "off" and never overwritten by healthy local sidecar or xAI key.
+      sidecarHealthy = true;
+      const legacyDir = tempDirectory();
+      const legacyConfigFile = path.join(legacyDir, "config.json");
+      writeFileSync(
+        legacyConfigFile,
+        JSON.stringify({
+          skydive: { voiceMode: "off", opensWithVoice: true },
+        }),
+        { mode: 0o600 },
+      );
+      const legacyConfig = new ConfigStore(legacyConfigFile);
+      const skydive3 = new SkydiveModule({
+        platform: "darwin",
+        executablePath:
+          "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+        modelBridge: createBridge(),
+        spawnCompanion: () => new FakeChildProcess() as unknown as ChildProcess,
+      });
+      const host3 = new (await import("./modules.js")).ModuleHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive3],
+        {
+          config: legacyConfig,
+          log: (await import("./test-support.js")).silentLog,
+          bus: new EventBus(),
+        },
+      );
+      await host3.start();
+      const legacySections = await skydive3.getSettings();
+      expect(
+        legacySections
+          .flatMap((s) => s.controls)
+          .find((c) => c.id === "voiceMode")?.value,
+      ).toBe("off");
+      expect(legacyConfig.get().skydive?.voiceMode).toBe("off");
+      await host3.stop("quit");
+    } finally {
+      await new Promise<void>((resolve) =>
+        sidecarServer.close(() => resolve()),
+      );
+    }
   });
 });

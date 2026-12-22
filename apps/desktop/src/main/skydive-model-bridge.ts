@@ -369,15 +369,17 @@ const runtimeIndexModelSchema = z.object({
 });
 
 const sidecarEntrySchema = z.object({
-  base_url: z.string().url().optional(),
-  health_url: z.string().url().optional(),
-  status_url: z.string().url().optional(),
-  api_key_file: z.string().optional(),
-  key_file: z.string().optional(),
-  state: z.string().optional(),
-  running: z.boolean().optional(),
-  model: z.string().optional(),
-  voice: z.string().optional(),
+  base_url: z.string().url().nullish(),
+  health_url: z.string().url().nullish(),
+  status_url: z.string().url().nullish(),
+  api_key_file: z.string().nullish(),
+  key_file: z.string().nullish(),
+  state: z.string().nullish(),
+  running: z.boolean().nullish(),
+  model: z.string().nullish(),
+  active_model: z.string().nullish(),
+  voice: z.string().nullish(),
+  default_voice: z.string().nullish(),
 });
 
 const runtimeIndexSchema = z.object({
@@ -390,10 +392,10 @@ const runtimeIndexSchema = z.object({
     .optional(),
   sidecars: z
     .object({
-      speech: sidecarEntrySchema.optional().catch(undefined),
-      tts: sidecarEntrySchema.optional().catch(undefined),
+      speech: sidecarEntrySchema.nullish().catch(undefined),
+      tts: sidecarEntrySchema.nullish().catch(undefined),
     })
-    .optional()
+    .nullish()
     .catch(undefined),
 });
 
@@ -611,18 +613,26 @@ function resolveSameHostLoopbackUrl(
   }
 }
 
+function isStoppedSidecarEntry(
+  entry: z.infer<typeof sidecarEntrySchema> | null | undefined,
+): boolean {
+  if (!entry) return false;
+  const state = entry.state?.trim().toLowerCase();
+  return (
+    entry.running === false ||
+    state === "stopped" ||
+    state === "failed" ||
+    state === "unloaded" ||
+    state === "error"
+  );
+}
+
 function parseVoiceSidecarEntry(
   kind: "speech" | "tts",
   stateDir: string,
-  entry: z.infer<typeof sidecarEntrySchema> | undefined,
+  entry: z.infer<typeof sidecarEntrySchema> | null | undefined,
 ): DiscoveredVoiceSidecar | undefined {
-  if (!entry || !entry.base_url) return undefined;
-  if (
-    entry.running === false ||
-    entry.state === "stopped" ||
-    entry.state === "failed" ||
-    entry.state === "unloaded"
-  ) {
+  if (!entry || !entry.base_url || isStoppedSidecarEntry(entry)) {
     return undefined;
   }
   let baseUrl: string;
@@ -635,12 +645,12 @@ function parseVoiceSidecarEntry(
   }
   const origin = parsedBase.origin;
   const healthUrl = resolveSameHostLoopbackUrl(
-    entry.health_url,
+    entry.health_url ?? undefined,
     `${origin}/health`,
     parsedBase.host,
   );
   const statusUrl = resolveSameHostLoopbackUrl(
-    entry.status_url,
+    entry.status_url ?? undefined,
     `${origin}/v1/${kind}/status`,
     parsedBase.host,
   );
@@ -660,6 +670,11 @@ function parseVoiceSidecarEntry(
     { requireOwnerOnlyMode: true },
   )?.trim();
 
+  const resolvedModel =
+    entry.active_model?.trim() || entry.model?.trim() || undefined;
+  const resolvedVoice =
+    entry.default_voice?.trim() || entry.voice?.trim() || undefined;
+
   return {
     kind,
     baseUrl,
@@ -667,8 +682,27 @@ function parseVoiceSidecarEntry(
     statusUrl,
     ...(entry.status_url?.trim() ? { hasExplicitStatusUrl: true } : {}),
     ...(apiKey ? { apiKey } : {}),
-    ...(entry.model?.trim() ? { model: entry.model.trim() } : {}),
-    ...(entry.voice?.trim() ? { voice: entry.voice.trim() } : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+  };
+}
+
+function mergeSidecarMetadata(
+  primary: DiscoveredVoiceSidecar | undefined,
+  fallback: DiscoveredVoiceSidecar | undefined,
+): DiscoveredVoiceSidecar | undefined {
+  if (!primary) return fallback;
+  if (!fallback || !urlsMatchNormalized(primary.baseUrl, fallback.baseUrl)) {
+    return primary;
+  }
+  const apiKey = primary.apiKey ?? fallback.apiKey;
+  const model = primary.model ?? fallback.model;
+  const voice = primary.voice ?? fallback.voice;
+  return {
+    ...primary,
+    ...(apiKey ? { apiKey } : {}),
+    ...(model ? { model } : {}),
+    ...(voice ? { voice } : {}),
   };
 }
 
@@ -751,6 +785,8 @@ export function discoverLocalModelsState(
     [];
   let speechSidecar: DiscoveredVoiceSidecar | undefined;
   let ttsSidecar: DiscoveredVoiceSidecar | undefined;
+  let speechExplicitlyStopped = false;
+  let ttsExplicitlyStopped = false;
   const rawRuntimeIndex = readPrivateRegularFile(
     path.join(stateDir, "runtime-index.json"),
     MAX_STATE_FILE_BYTES,
@@ -805,24 +841,34 @@ export function discoverLocalModelsState(
             }
           }
         }
+        const rawSpeechSidecar = parsed.data.sidecars?.speech;
+        const rawTtsSidecar = parsed.data.sidecars?.tts;
+        speechExplicitlyStopped = isStoppedSidecarEntry(rawSpeechSidecar);
+        ttsExplicitlyStopped = isStoppedSidecarEntry(rawTtsSidecar);
         speechSidecar = parseVoiceSidecarEntry(
           "speech",
           stateDir,
-          parsed.data.sidecars?.speech,
+          rawSpeechSidecar,
         );
-        ttsSidecar = parseVoiceSidecarEntry(
-          "tts",
-          stateDir,
-          parsed.data.sidecars?.tts,
-        );
+        ttsSidecar = parseVoiceSidecarEntry("tts", stateDir, rawTtsSidecar);
       }
     } catch {
       // Fail closed on malformed JSON.
     }
   }
 
-  speechSidecar ??= discoverFallbackSidecar("speech", stateDir);
-  ttsSidecar ??= discoverFallbackSidecar("tts", stateDir);
+  if (!speechExplicitlyStopped) {
+    speechSidecar = mergeSidecarMetadata(
+      speechSidecar,
+      discoverFallbackSidecar("speech", stateDir),
+    );
+  }
+  if (!ttsExplicitlyStopped) {
+    ttsSidecar = mergeSidecarMetadata(
+      ttsSidecar,
+      discoverFallbackSidecar("tts", stateDir),
+    );
+  }
 
   let byokEndpoint: DiscoveredByokEndpoint | undefined;
   const byokEndpoints: DiscoveredByokEndpoint[] = [];
@@ -1269,10 +1315,77 @@ function isUrlLoopback(rawUrl: string | undefined): boolean {
   }
 }
 
+function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isSidecarPayloadUnhealthy(
+  body: Record<string, unknown> | undefined,
+): boolean {
+  if (!body) return false;
+  if (
+    typeof body.status === "string" &&
+    body.status.trim().length > 0 &&
+    body.status.trim().toLowerCase() !== "ok"
+  ) {
+    return true;
+  }
+  if (body.loaded === false || body.ready === false || body.running === false) {
+    return true;
+  }
+  if (typeof body.state === "string") {
+    const state = body.state.trim().toLowerCase();
+    if (
+      state === "stopped" ||
+      state === "unloaded" ||
+      state === "failed" ||
+      state === "error"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractSidecarModel(
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!body) return undefined;
+  if (typeof body.active_model === "string" && body.active_model.trim()) {
+    return body.active_model.trim();
+  }
+  if (typeof body.model === "string" && body.model.trim()) {
+    return body.model.trim();
+  }
+  return undefined;
+}
+
+function extractSidecarVoice(
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!body) return undefined;
+  if (typeof body.default_voice === "string" && body.default_voice.trim()) {
+    return body.default_voice.trim();
+  }
+  if (typeof body.voice === "string" && body.voice.trim()) {
+    return body.voice.trim();
+  }
+  return undefined;
+}
+
 async function probeLocalVoiceSidecar(
   sidecar: DiscoveredVoiceSidecar,
   timeoutMs = 350,
-): Promise<boolean> {
+): Promise<DiscoveredVoiceSidecar | undefined> {
   const headers: Record<string, string> = {};
   if (sidecar.apiKey) {
     headers.Authorization = `Bearer ${sidecar.apiKey}`;
@@ -1284,35 +1397,54 @@ async function probeLocalVoiceSidecar(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!healthRes.ok) {
-      return false;
+      await healthRes.body?.cancel().catch(() => undefined);
+      return undefined;
     }
-    if (sidecar.hasExplicitStatusUrl) {
+    const healthBody = parseJsonRecord(await healthRes.text().catch(() => ""));
+    if (isSidecarPayloadUnhealthy(healthBody)) {
+      return undefined;
+    }
+
+    let resolvedModel = extractSidecarModel(healthBody) ?? sidecar.model;
+    let resolvedVoice = extractSidecarVoice(healthBody) ?? sidecar.voice;
+    const shouldProbeStatus =
+      Boolean(sidecar.hasExplicitStatusUrl) || !resolvedModel || !resolvedVoice;
+
+    if (shouldProbeStatus) {
       const statusRes = await loopbackFetch(sidecar.statusUrl, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!statusRes.ok) {
-        return false;
-      }
-      const body = (await statusRes.json().catch(() => undefined)) as
-        | Record<string, unknown>
-        | undefined;
-      if (
-        body &&
-        (body.loaded === false ||
-          body.ready === false ||
-          body.running === false ||
-          body.state === "stopped" ||
-          body.state === "unloaded" ||
-          body.state === "failed")
-      ) {
-        return false;
+        await statusRes.body?.cancel().catch(() => undefined);
+        if (
+          sidecar.hasExplicitStatusUrl ||
+          (statusRes.status !== 404 &&
+            statusRes.status !== 405 &&
+            statusRes.status !== 501)
+        ) {
+          return undefined;
+        }
+      } else {
+        const statusBody = parseJsonRecord(
+          await statusRes.text().catch(() => ""),
+        );
+        if (isSidecarPayloadUnhealthy(statusBody)) {
+          return undefined;
+        }
+        resolvedModel = extractSidecarModel(statusBody) ?? resolvedModel;
+        resolvedVoice = extractSidecarVoice(statusBody) ?? resolvedVoice;
       }
     }
-    return true;
+
+    return {
+      ...sidecar,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+    };
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1355,6 +1487,29 @@ export class SkydiveModelBridge {
     return discoverLocalModelsState(this.#home?.(), {
       stateDir: this.#stateDir?.(),
     });
+  }
+
+  async canDefaultToLocalLive(options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly probeSidecarHealth?: boolean;
+    readonly healthTimeoutMs?: number;
+  }): Promise<boolean> {
+    const effectivePlatform = options?.platform ?? this.#platform;
+    if (effectivePlatform !== "darwin" || this.#arch !== "arm64") {
+      return false;
+    }
+    const discovered = this.discoverLocalState();
+    if (!discovered.speechSidecar) {
+      return false;
+    }
+    if (options?.probeSidecarHealth === false) {
+      return true;
+    }
+    const liveSpeech = await probeLocalVoiceSidecar(
+      discovered.speechSidecar,
+      options?.healthTimeoutMs,
+    );
+    return liveSpeech !== undefined;
   }
 
   async refreshSharedVoiceKeys(): Promise<SkydiveSharedVoiceKeys> {
@@ -2209,21 +2364,14 @@ export class SkydiveModelBridge {
       this.#platform === "darwin" &&
       (this.#arch === "x64" || options?.allowNativeFallback === true);
     const timeoutMs = options?.healthTimeoutMs ?? 350;
-    const [speechAlive, ttsAlive] = await Promise.all([
+    const [liveSpeech, liveTts] = await Promise.all([
       discovered.speechSidecar
         ? probeLocalVoiceSidecar(discovered.speechSidecar, timeoutMs)
-        : Promise.resolve(false),
+        : Promise.resolve(undefined),
       discovered.ttsSidecar
         ? probeLocalVoiceSidecar(discovered.ttsSidecar, timeoutMs)
-        : Promise.resolve(false),
+        : Promise.resolve(undefined),
     ]);
-
-    const liveSpeech =
-      speechAlive && discovered.speechSidecar
-        ? discovered.speechSidecar
-        : undefined;
-    const liveTts =
-      ttsAlive && discovered.ttsSidecar ? discovered.ttsSidecar : undefined;
 
     const makeLocalStt = (sidecar: DiscoveredVoiceSidecar) =>
       new OpenAiCompatibleSttAdapter({

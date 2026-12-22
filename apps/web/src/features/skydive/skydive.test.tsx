@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import {
@@ -154,6 +155,29 @@ function installMockSkydive(overrides?: {
           label: "Live Voice Mode",
           kind: "choice",
           value: "off",
+          enabled: true,
+          choices: [
+            { value: "off", label: "Off" },
+            {
+              value: "local-live",
+              label: "Local Live (On-Device ASR + TTS)",
+            },
+            { value: "xai-live", label: "xAI Grok Live (Cloud Realtime)" },
+            { value: "push-to-talk", label: "Push-to-Talk (STT)" },
+          ],
+        },
+        {
+          id: "spokenRepliesEnabled",
+          label: "Speak Assistant Replies Aloud",
+          kind: "toggle",
+          value: "false",
+          enabled: true,
+        },
+        {
+          id: "opensWithVoice",
+          label: "Open With Voice Listening",
+          kind: "toggle",
+          value: "false",
           enabled: true,
         },
       ],
@@ -368,14 +392,67 @@ describe("Skydive launcher and minimalist settings UI", () => {
     // Permissions card stays hidden once all macOS permissions are granted.
     expect(screen.queryByText("Permissions")).toBeNull();
 
-    // Confusing legacy mode/voice controls and separate Runtime row are not shown.
+    // Confusing legacy operating mode selector and separate Runtime row are not shown.
     expect(screen.queryByText("Operating mode")).toBeNull();
     expect(screen.queryByText("Dry-run")).toBeNull();
-    expect(screen.queryByText("Voice mode")).toBeNull();
-    expect(screen.queryByText("Open with voice")).toBeNull();
     expect(screen.queryByText("Advanced")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Runtime" })).toBeNull();
     expect(screen.queryByLabelText("API key")).toBeNull();
+
+    // Voice & Audio controls render and dispatch voiceMode, spokenRepliesEnabled, and opensWithVoice updates.
+    fireEvent.click(screen.getByRole("combobox", { name: "Voice mode" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Local Live (On-device)" }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "voiceMode",
+        "local-live",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Voice mode" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Push-to-Talk" }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "voiceMode",
+        "push-to-talk",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Voice mode" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Off (System dictation)" }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith("voiceMode", "off"),
+    );
+
+    const spokenSwitch = screen.getByRole("switch", { name: "Spoken replies" });
+    expect(spokenSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(spokenSwitch);
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "spokenRepliesEnabled",
+        "true",
+      ),
+    );
+    expect(spokenSwitch.getAttribute("aria-checked")).toBe("true");
+
+    const openVoiceSwitch = screen.getByRole("switch", {
+      name: "Start listening on open",
+    });
+    expect(openVoiceSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(openVoiceSwitch);
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "opensWithVoice",
+        "true",
+      ),
+    );
+    expect(openVoiceSwitch.getAttribute("aria-checked")).toBe("true");
 
     // Hotkey select updates launcherShortcut
     fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));
@@ -507,6 +584,37 @@ describe("Skydive launcher and minimalist settings UI", () => {
         "relaunch",
       ),
     );
+  });
+
+  it("localizes Voice & Audio controls in Simplified Chinese", async () => {
+    await setLanguage("zh-CN");
+    installMockSkydive({
+      permissions: {
+        screen_recording: "granted",
+        accessibility: "granted",
+        microphone: "granted",
+        relaunch_required: false,
+      },
+    });
+
+    render(<SkydiveSettingsPage />);
+
+    const voiceSelect = await screen.findByRole("combobox", {
+      name: zhCN.skydive.voiceModeLabel,
+    });
+    expect(voiceSelect).toBeTruthy();
+    fireEvent.click(voiceSelect);
+    expect(
+      await screen.findByRole("option", {
+        name: zhCN.skydive.voiceModeLocalLive,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: zhCN.skydive.spokenRepliesLabel }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: zhCN.skydive.opensWithVoiceLabel }),
+    ).toBeTruthy();
   });
 
   it("shows desktop-only notice outside Linger Desktop", () => {

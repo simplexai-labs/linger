@@ -82,6 +82,76 @@ const VOICE_RECONFIGURE_SETTINGS = new Set([
   "provider",
 ]);
 
+export interface InitialSkydiveVoiceChoice {
+  readonly voiceMode: SkydiveSettingsState["voiceMode"];
+  readonly voiceModeExplicit: boolean;
+}
+
+export function resolveInitialSkydiveVoiceChoice(
+  rawStored: Record<string, unknown> | undefined,
+  localSpeechAvailable: boolean,
+): InitialSkydiveVoiceChoice {
+  if (!rawStored) {
+    return {
+      voiceMode: localSpeechAvailable ? "local-live" : "off",
+      voiceModeExplicit: false,
+    };
+  }
+  const explicitFlag =
+    typeof rawStored.voiceModeExplicit === "boolean"
+      ? rawStored.voiceModeExplicit
+      : undefined;
+  const hasVoiceMode = Object.hasOwn(rawStored, "voiceMode");
+  const hasVoiceSttEnabled = Object.hasOwn(rawStored, "voiceSttEnabled");
+  const storedVoiceMode =
+    rawStored.voiceMode === "off" ||
+    rawStored.voiceMode === "local-live" ||
+    rawStored.voiceMode === "xai-live" ||
+    rawStored.voiceMode === "push-to-talk"
+      ? rawStored.voiceMode
+      : undefined;
+
+  if (explicitFlag === true) {
+    if (hasVoiceMode) {
+      return { voiceMode: storedVoiceMode ?? "off", voiceModeExplicit: true };
+    }
+    if (hasVoiceSttEnabled) {
+      return {
+        voiceMode: rawStored.voiceSttEnabled === true ? "push-to-talk" : "off",
+        voiceModeExplicit: true,
+      };
+    }
+    return { voiceMode: "off", voiceModeExplicit: true };
+  }
+
+  // Existing profiles can predate `voiceModeExplicit`; any persisted
+  // `voiceMode` or `voiceSttEnabled` key without `voiceModeExplicit: false`
+  // represents an explicit preference (including `"off"` for system dictation).
+  if (explicitFlag === undefined) {
+    if (hasVoiceMode) {
+      return { voiceMode: storedVoiceMode ?? "off", voiceModeExplicit: true };
+    }
+    if (hasVoiceSttEnabled) {
+      return {
+        voiceMode: rawStored.voiceSttEnabled === true ? "push-to-talk" : "off",
+        voiceModeExplicit: true,
+      };
+    }
+    return {
+      voiceMode: localSpeechAvailable ? "local-live" : "off",
+      voiceModeExplicit: false,
+    };
+  }
+
+  if (storedVoiceMode && storedVoiceMode !== "off") {
+    return { voiceMode: storedVoiceMode, voiceModeExplicit: false };
+  }
+  return {
+    voiceMode: localSpeechAvailable ? "local-live" : "off",
+    voiceModeExplicit: false,
+  };
+}
+
 export interface CompanionSpawnOptions {
   readonly executablePath: string;
   readonly socketPath: string;
@@ -478,6 +548,8 @@ export class SkydiveModule implements Module {
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
+  #autoUpdatingVoiceMode = false;
+  #lastEngineVoiceMode: SkydiveSettingsState["voiceMode"] = "off";
 
   constructor(options: SkydiveModuleOptions) {
     this.#options = options;
@@ -659,15 +731,36 @@ export class SkydiveModule implements Module {
       }
     }
 
+    const rawStoredSkydive = ctx.config.get().skydive;
     const {
       enabled = true,
-      voiceModeExplicit = false,
+      voiceModeExplicit: _storedExplicit,
       ...stored
-    } = ctx.config.get().skydive ?? {};
-    this.#voiceModeExplicit = Boolean(voiceModeExplicit);
+    } = rawStoredSkydive ?? {};
+    const needsInitialLocalVoiceProbe =
+      rawStoredSkydive?.voiceModeExplicit !== true &&
+      !(
+        rawStoredSkydive?.voiceModeExplicit === undefined &&
+        (Object.hasOwn(stored, "voiceMode") ||
+          Object.hasOwn(stored, "voiceSttEnabled"))
+      ) &&
+      (stored.voiceMode === undefined || stored.voiceMode === "off");
+    const localSpeechAvailable = needsInitialLocalVoiceProbe
+      ? await this.#options.modelBridge.canDefaultToLocalLive({
+          platform: this.#platform,
+          probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+        })
+      : false;
+    if (this.#stopping || revision !== this.#accountRevision) return;
+    const initialVoice = resolveInitialSkydiveVoiceChoice(
+      rawStoredSkydive,
+      localSpeechAvailable,
+    );
+    this.#voiceModeExplicit = initialVoice.voiceModeExplicit;
     const rawInitialSettings = createSkydiveSettingsState({
       mode: "drive",
       ...stored,
+      voiceMode: initialVoice.voiceMode,
     });
     // Self-heal stale persisted `supportsVision: false` on BYOK/OpenAI-compatible
     // endpoints that are actually vision-capable (older builds cleared it on switch).
@@ -775,6 +868,14 @@ export class SkydiveModule implements Module {
 
     engine.on("settingsUpdated", () => {
       if (this.#engine !== engine) return;
+      const nextVoiceMode = engine.getSettingsState().voiceMode;
+      if (
+        !this.#autoUpdatingVoiceMode &&
+        nextVoiceMode !== this.#lastEngineVoiceMode
+      ) {
+        this.#voiceModeExplicit = true;
+      }
+      this.#lastEngineVoiceMode = nextVoiceMode;
       this.#persistSettingsFromEngine();
       this.#emitStatus();
     });
@@ -808,9 +909,15 @@ export class SkydiveModule implements Module {
       return;
     }
     this.#engine = engine;
+    this.#lastEngineVoiceMode = engine.getSettingsState().voiceMode;
     if (this.#windowShareActive)
       void engine.notifyWindowShareCaptureState(true);
-    if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
+    if (
+      initialSettings.supportsVision !== rawInitialSettings.supportsVision ||
+      (!this.#voiceModeExplicit &&
+        rawStoredSkydive?.voiceMode !== initialSettings.voiceMode &&
+        initialSettings.voiceMode !== "off")
+    ) {
       this.#persistSettingsFromEngine();
     }
     const serverReady = async () => {
@@ -1086,8 +1193,9 @@ export class SkydiveModule implements Module {
     if (!result.ok) {
       throw new Error(result.error ?? `Failed to update setting ${id}`);
     }
-    if (id === "voiceMode") {
+    if (id === "voiceMode" || id === "voiceSttEnabled") {
       this.#voiceModeExplicit = true;
+      this.#lastEngineVoiceMode = engine.getSettingsState().voiceMode;
       this.#persistSettingsFromEngine();
     }
     if (id === "provider") {
@@ -1162,7 +1270,9 @@ export class SkydiveModule implements Module {
           settings.opensWithVoice &&
           settings.voiceMode === "off"
         ) {
-          activeEngine.updateSetting("voiceMode", "xai-live");
+          this.#runAutoVoiceModeUpdate(() => {
+            activeEngine.updateSetting("voiceMode", "xai-live");
+          });
         }
         const effectiveVoiceMode = activeEngine.getSettingsState().voiceMode;
         void (async () => {
@@ -1413,6 +1523,18 @@ export class SkydiveModule implements Module {
     }
   }
 
+  #runAutoVoiceModeUpdate(fn: () => void): void {
+    this.#autoUpdatingVoiceMode = true;
+    try {
+      fn();
+    } finally {
+      this.#autoUpdatingVoiceMode = false;
+    }
+    if (this.#engine) {
+      this.#lastEngineVoiceMode = this.#engine.getSettingsState().voiceMode;
+    }
+  }
+
   async #syncSharedVoiceKeysAndMaybeAutoEnable(): Promise<void> {
     const engine = this.#engine;
     if (!engine || this.#stopping) return;
@@ -1425,13 +1547,38 @@ export class SkydiveModule implements Module {
     ) {
       engine.setModelAdapter(this.#options.modelBridge.createAdapter(current));
     }
+    if (!this.#voiceModeExplicit && current.voiceMode === "off") {
+      const localSpeechReady =
+        await this.#options.modelBridge.canDefaultToLocalLive({
+          platform: this.#platform,
+          probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+        });
+      if (this.#engine !== engine || this.#stopping) return;
+      if (
+        localSpeechReady &&
+        !this.#voiceModeExplicit &&
+        engine.getSettingsState().voiceMode === "off"
+      ) {
+        this.#runAutoVoiceModeUpdate(() => {
+          engine.updateSetting("voiceMode", "local-live");
+        });
+        await engine.reconfigureVoice();
+        if (this.#engine === engine && !this.#stopping) {
+          this.#persistSettingsFromEngine();
+          this.#emitStatus();
+        }
+        return;
+      }
+    }
     if (
       !this.#voiceModeExplicit &&
-      current.voiceMode === "off" &&
-      current.opensWithVoice &&
+      engine.getSettingsState().voiceMode === "off" &&
+      engine.getSettingsState().opensWithVoice &&
       this.#options.modelBridge.hasEffectiveXaiKey()
     ) {
-      engine.updateSetting("voiceMode", "xai-live");
+      this.#runAutoVoiceModeUpdate(() => {
+        engine.updateSetting("voiceMode", "xai-live");
+      });
       await this.#refreshVoiceProxyUrl();
       if (this.#engine === engine && !this.#stopping) {
         await engine.reconfigureVoice();
@@ -1800,11 +1947,11 @@ export class SkydiveModule implements Module {
     const enabled = this.#engine.getStatus().enabled;
     const nextConfig: SkydiveSettingsState & {
       readonly enabled: boolean;
-      readonly voiceModeExplicit?: boolean;
+      readonly voiceModeExplicit: boolean;
     } = {
       ...current,
       enabled,
-      ...(this.#voiceModeExplicit ? { voiceModeExplicit: true } : {}),
+      voiceModeExplicit: this.#voiceModeExplicit,
     };
     if (isDeepStrictEqual(prev, nextConfig)) {
       return;
