@@ -24,6 +24,7 @@ minimumReleaseAgeExclude:
   - livekit-client@2.22.2
   - officeparser@8.2.0
 overrides:
+  "hono@<4.13.16": "^4.13.26"
   xlsx: "npm:@e965/xlsx@0.20.3"
 patchedDependencies:
   # Keep IPv6 URL brackets out of SOCKS addresses and honor SOCKS4 local DNS.

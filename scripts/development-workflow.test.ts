@@ -325,7 +325,7 @@ describe("active product development commands", () => {
       "@linger/voice-runtime": "workspace:*",
       "@linger/wire-contracts": "workspace:*",
       ajv: "8.17.1",
-      hono: "^4.12.31",
+      hono: "^4.13.16",
       jszip: "3.10.1",
       mailparser: "3.10.0",
       officeparser: "8.2.0",
