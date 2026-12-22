@@ -2,18 +2,18 @@
 set -eu
 
 # >>> release pin
-STACK_VERSION='0.2.7'
-STACK_SOURCE_COMMIT='ffc710885a51de3672f7b2c97f4f2e6399ab8e49'
-STACK_NPM_VERSION='0.2.7'
+STACK_VERSION='0.2.7rc1'
+STACK_SOURCE_COMMIT='8b4755d0fd52b9f9f6bcf2a6c07ac116d7c35a00'
+STACK_NPM_VERSION='0.2.7-rc.1'
 STACK_CAPABILITIES='{"anthropicMessages":"1.0","benchmark":"1.0","engineUpgrade":"1.2","fullShutdown":"1.0","idleSleep":"1.0","kitMigrate":"1.0","library":"2.1","localImport":"1.0","memoryReclaim":"1.0","runtimeCapabilities":"1.0","runtimeIndex":"1.0","speech":"1.1","tts":"1.0"}'
 # shellcheck disable=SC2034
 STACK_RUNTIMES='antigravity=1.5.20 claude=2.1.326 codex=0.171.0 pi=1.5.2'
 # shellcheck disable=SC2034
 STACK_RUNTIME_BASELINES='antigravity=1.5.12 claude=2.1.282 codex=0.166.0 pi=1.2.0'
-STACK_KIT_darwin_arm64='a610bb127772ad3a5e4bf5d8bd7e6ef3d73b0ab157de05b6caee903b56659c13'
-STACK_KIT_darwin_x64='ee1d3c74f70456c4b07656a14d60e872e84ce0004967b4946976a24bef5386aa'
-STACK_KIT_linux_arm64='d3485b5e91adc3fbc735901421be228ed6c28b6dc1c8a0eb2663d72e624d5afe'
-STACK_KIT_linux_x64='d9611d07ee07c7f3ba3a0f8b31fc01cfad0ad53336a16496e5aad7f0cda6c55f'
+STACK_KIT_darwin_arm64='4cdcc38debf3e9542d2d653a1bfbfe5d18d28ecbb9786073802c12b228e4f924'
+STACK_KIT_darwin_x64='1ed6e3ca7f890aa59ebe39da5f0cc7faa8ca8dd00caad2a4bb9388267c7994c0'
+STACK_KIT_linux_arm64='e29176b2f0077eb72fe2aa7937c81933e540ca60b3bb3c04d4436c4ac502c3b3'
+STACK_KIT_linux_x64='5a6296b27bd3cd2e55ec2c08545e8fd89e43943cd6600ae3ee2edeace2390351'
 # <<< release pin
 
 die() {
@@ -63,10 +63,10 @@ rt_package='' rt_version='' rt_py_version='' rt_py_release='' rt_source_sha=''
 rt_kit='' rt_manifest='' rt_inventory='' rt_bytes='' rt_files='' rt_entries=''
 # >>> bootstrap targets
 case "$target" in
-  darwin-arm64) manifest='a2086f1f322d6b1e570030753cc4d29ca6792146b0c32dd2028158b57e1f217b'; inventory='19c80b24be02cc9728d98ffd870fe661b1aaf7d849229830a83fae5b8d72a834'; bytes='2689906'; files='398'; entries='412'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-arm64'; rt_version='3.12.16-r20261026.h82f48b18154f'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e'; rt_kit='cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7'; rt_manifest='9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d'; rt_inventory='5947a0bfd5b8e5afc508c3e36a554a067aeb3767bdfb36b9186210b2bdeb7f4e'; rt_bytes='11374357'; rt_files='1012'; rt_entries='1135' ;;
-  darwin-x64) manifest='9ab3d917d2fff382cbfab6d55fbc5e25d40366e2eef94840c4d2861da8dd99ff'; inventory='b77499275315d7a3eef07c000ffcef8cff29d6cf0a4f01f3bbe31e9ac2cfd520'; bytes='2689899'; files='398'; entries='412'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-x64'; rt_version='3.12.16-r20261026.h32fd714fca58'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734'; rt_kit='649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae'; rt_manifest='467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899'; rt_inventory='78896fc4f45f5bc41e84b0bb541bd7555ec40845a7e02f1e090e32749078cb27'; rt_bytes='11218377'; rt_files='1012'; rt_entries='1135' ;;
-  linux-arm64) manifest='f06bb728233accbb95e341ad8153a5c103dcb172ad8cd2d216d7f2bf0fba49d9'; inventory='eabe150cc631fea20915bb9a58ad8ce9a97d82155a2e9f56c94d59089e06e0c9'; bytes='2689911'; files='398'; entries='412'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-arm64'; rt_version='3.12.16-r20261026.h28dca84b1a05'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d'; rt_kit='82bd3cb6225f65c9481f4debfa5ca44d5835978ad409d6421d45729153285679'; rt_manifest='78474c97a4e83631233ed02d58751eef912f46261a53289b38864eb8e9be19c0'; rt_inventory='17c85514b241ff2681da86c1d91c7edafd7ab7bf17ff5c7463ea4a33b3157633'; rt_bytes='12537685'; rt_files='1206'; rt_entries='1345' ;;
-  linux-x64) manifest='13b50d6d7737f711e56d246bdd8877bf1410111934d2708106a47d2120af7137'; inventory='846dbe04c0532e711e2b2a750ca130649b954612ba66d155d170e49a51f9fa2f'; bytes='2689884'; files='398'; entries='412'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-x64'; rt_version='3.12.16-r20261026.h95d6e95f601e'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20'; rt_kit='b60f6e3da0e78a5314a11a4f5f2081d407a07dae49da294b34ac2b33518edc0d'; rt_manifest='3addfa618a2a791f5d18e77ba529d9cb08c891d49b89815e63f23f123846ad4c'; rt_inventory='17855f39c8f82182e7b0c71631fe606a3999833e3100d327fb77d37ebc9aacc3'; rt_bytes='15702527'; rt_files='1206'; rt_entries='1345' ;;
+  darwin-arm64) manifest='d3a452b4b0ded7a90586ec9362d5cbacd8d269e66010cfe23480828f4fb5910a'; inventory='65e029908d234710b82b3d519cf18a5971997b08fa3555b9e746aea3aea67286'; bytes='2684288'; files='404'; entries='418'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-arm64'; rt_version='3.12.16-r20261026.h82f48b18154f'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e'; rt_kit='cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7'; rt_manifest='9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d'; rt_inventory='5947a0bfd5b8e5afc508c3e36a554a067aeb3767bdfb36b9186210b2bdeb7f4e'; rt_bytes='11374357'; rt_files='1012'; rt_entries='1135' ;;
+  darwin-x64) manifest='d8e45b21eb48d112c3a731303ebb5c0da372c8623ebe16e792b2110603e5ab48'; inventory='9c0b3af474e50be1a2c10a0e5aa532c48ad5b3a4428dabc32bffc344f1fbab33'; bytes='2684279'; files='404'; entries='418'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-x64'; rt_version='3.12.16-r20261026.h32fd714fca58'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734'; rt_kit='649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae'; rt_manifest='467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899'; rt_inventory='78896fc4f45f5bc41e84b0bb541bd7555ec40845a7e02f1e090e32749078cb27'; rt_bytes='11218377'; rt_files='1012'; rt_entries='1135' ;;
+  linux-arm64) manifest='1eadde719489772e00a51b7e94b2e71a89e35a28d21bf89e1ff14c68ea9cc91f'; inventory='50457bbf652b52bc3dabe8b45e077a98a5e8f99e7466a2269c721e7ad27c96b6'; bytes='2684294'; files='404'; entries='418'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-arm64'; rt_version='3.12.16-r20261026.h28dca84b1a05'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d'; rt_kit='82bd3cb6225f65c9481f4debfa5ca44d5835978ad409d6421d45729153285679'; rt_manifest='78474c97a4e83631233ed02d58751eef912f46261a53289b38864eb8e9be19c0'; rt_inventory='17c85514b241ff2681da86c1d91c7edafd7ab7bf17ff5c7463ea4a33b3157633'; rt_bytes='12537685'; rt_files='1206'; rt_entries='1345' ;;
+  linux-x64) manifest='c839421df99f657664bb87c28a5e3494228bd1cbcd1fe0f3e011342c07420990'; inventory='f92de19512a7d36fed2290e8f50df40664704a414650e2588f6bfd2d6c8aeee1'; bytes='2684280'; files='404'; entries='418'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-x64'; rt_version='3.12.16-r20261026.h95d6e95f601e'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20'; rt_kit='b60f6e3da0e78a5314a11a4f5f2081d407a07dae49da294b34ac2b33518edc0d'; rt_manifest='3addfa618a2a791f5d18e77ba529d9cb08c891d49b89815e63f23f123846ad4c'; rt_inventory='17855f39c8f82182e7b0c71631fe606a3999833e3100d327fb77d37ebc9aacc3'; rt_bytes='15702527'; rt_files='1206'; rt_entries='1345' ;;
   *) die 'release lacks bootstrap pins' ;;
 esac
 # <<< bootstrap targets

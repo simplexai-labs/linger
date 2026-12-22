@@ -41,8 +41,8 @@ KIT_PYTHON=""
 PROMPT_VALUE=""
 
 # >>> stack release pin
-STACK_PIN_NPM_VERSION='0.2.7'
-STACK_PIN_SHA256='d129f79fca204d29f273dd7ad107699d56be95a64e2031a42dfafc5db69baa95'
+STACK_PIN_NPM_VERSION='0.2.7-rc.1'
+STACK_PIN_SHA256='9ac06135003aad10b254c9d4251a1da446beb5e721e89f87d4331bb9664ff20c'
 # <<< stack release pin
 
 usage() {
