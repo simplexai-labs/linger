@@ -1127,3 +1127,82 @@ func TestTakeoverEndedHistoryPreservesMultipleOutcomesAndZeroSeqWait(t *testing.
 		t.Fatalf("decision-status to_B = (%d, %q), want 410 lost", statusB.Code, statusB.Body.String())
 	}
 }
+
+func TestTakeoverDecisionStatusPreservesFinalOutcomeAfterExpiryAndStoppedByUser(t *testing.T) {
+	t.Parallel()
+	b, _, _, run := testLiveViewportFixture(t)
+
+	// Scenario 1: Last takeover finishes returned and no takeover B replaces
+	// b.current. Even after its original deadline passes and its context cancels,
+	// decision-status and decision-settle must still report returned (never expired).
+	ctxA, cancelA := context.WithCancel(t.Context())
+	hA := &handoff{
+		ctx: ctxA, run: normalizeRunKey(run), id: "to_last_returned",
+		origin: "https://github.com", kind: "login_required", status: "pending",
+		expires: time.Now().Add(5 * time.Minute), done: make(chan struct{}), page: &fakeHandoffPage{},
+	}
+	b.mu.Lock()
+	b.current = hA
+	b.finishHandoffLocked(hA, "returned", false)
+	hA.expires = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	cancelA()
+
+	statusA := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+		ID: "to_last_returned", RunID: run.RunID,
+	}, true)
+	if statusA.Code != http.StatusGone {
+		t.Fatalf("decision-status after expiry code = %d, want 410", statusA.Code)
+	}
+	var bodyA struct {
+		Status        string `json:"status"`
+		StoppedByUser bool   `json:"stoppedByUser"`
+	}
+	if err := json.Unmarshal(statusA.Body.Bytes(), &bodyA); err != nil {
+		t.Fatalf("decode statusA: %v", err)
+	}
+	if bodyA.Status != "returned" || bodyA.StoppedByUser {
+		t.Fatalf("decision-status after expiry = %+v, want {Status:returned StoppedByUser:false}", bodyA)
+	}
+
+	settleA := postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+		ID: "to_last_returned", RunID: run.RunID, Action: "return",
+	}, true)
+	if settleA.Code != http.StatusGone || !strings.Contains(settleA.Body.String(), `"returned"`) {
+		t.Fatalf("decision-settle after expiry = (%d, %q), want 410 returned", settleA.Code, settleA.Body.String())
+	}
+
+	// Scenario 2: Last takeover is stopped by user (revoke) and remains in
+	// b.current across its deadline. decision-status must preserve stoppedByUser=true.
+	ctxStop, cancelStop := context.WithCancel(t.Context())
+	hStop := &handoff{
+		ctx: ctxStop, run: normalizeRunKey(run), id: "to_last_stopped",
+		origin: "https://github.com", kind: "verification", status: "pending",
+		expires: time.Now().Add(5 * time.Minute), done: make(chan struct{}), page: &fakeHandoffPage{},
+	}
+	b.mu.Lock()
+	b.current = hStop
+	b.mu.Unlock()
+	b.revoke()
+	b.mu.Lock()
+	hStop.expires = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	cancelStop()
+
+	statusStop := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{
+		ID: "to_last_stopped", RunID: run.RunID,
+	}, true)
+	if statusStop.Code != http.StatusGone {
+		t.Fatalf("decision-status stopped code = %d, want 410", statusStop.Code)
+	}
+	var bodyStop struct {
+		Status        string `json:"status"`
+		StoppedByUser bool   `json:"stoppedByUser"`
+	}
+	if err := json.Unmarshal(statusStop.Body.Bytes(), &bodyStop); err != nil {
+		t.Fatalf("decode statusStop: %v", err)
+	}
+	if bodyStop.Status != "cancelled" || !bodyStop.StoppedByUser {
+		t.Fatalf("decision-status stopped = %+v, want {Status:cancelled StoppedByUser:true}", bodyStop)
+	}
+}
