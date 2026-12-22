@@ -15,7 +15,6 @@ var prompts = parsePrompts(promptFile)
 // Wake labels in wake_prompts.md.
 const (
 	EventData           = "Event data"
-	EventTrackOnly      = "Event track only"
 	NightlyPlan         = "Nightly plan"
 	RoutineTrackingItem = "Routine tracking item"
 	// Arranging tells an Agent that may create follow-up Routines how to
@@ -45,7 +44,7 @@ func parsePrompts(text string) map[string]string {
 		}
 	}
 	parsed := map[string]string{}
-	for _, name := range []string{EventData, EventTrackOnly, NightlyPlan, RoutineTrackingItem, Arranging} {
+	for _, name := range []string{EventData, NightlyPlan, RoutineTrackingItem, Arranging} {
 		if len(sections[name]) == 0 {
 			panic("wake_prompts.md is missing " + name)
 		}
