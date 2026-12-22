@@ -144,8 +144,10 @@ type Manager struct {
 	// windowShareMu guards windowShare, the shared macOS ScreenCaptureKit +
 	// floating PiP helper across all active Operations so concurrent CUA tasks
 	// stack in one preview deck. Never hold windowShareMu while calling close().
-	windowShareMu sync.Mutex
-	windowShare   *windowShareWatcher
+	windowShareMu            sync.Mutex
+	windowShare              *windowShareWatcher
+	windowShareHelperChecked bool
+	windowShareHelperAvail   bool
 	// routeMu guards persisted per-owner Domain Route Memory.
 	routeMu      sync.Mutex
 	domainRoutes map[string]map[string]domainRouteRecord

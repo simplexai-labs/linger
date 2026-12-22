@@ -9,8 +9,12 @@ import { expectPrivate } from "./test-support/private.js";
 import {
   type Instance,
   atomicPrivate,
+  browserTakeoverSecretFile,
+  browserTakeoverSocketPath,
+  ensureBrowserTakeoverBridgeEnv,
   initializeInstance,
   loadInstance,
+  readBrowserTakeoverSecret,
   readLocalIdentityKey,
   withInstanceLock,
   writeModelConfig,
@@ -91,6 +95,62 @@ it("gives every instance its own private identity key outside services.env", asy
   ).not.toContain("TEAMHUB_LOCAL_IDENTITY_KEY");
   await initializeInstance({ name: "one", home: root });
   expect(await readLocalIdentityKey(one.root)).toBe(first);
+});
+it("creates a private macOS takeover bridge secret and short Unix socket path outside services.env", async () => {
+  const root = await home();
+  const instance = await initializeInstance({ name: "takeover", home: root });
+  expect(
+    browserTakeoverSocketPath(instance.root, { platform: "linux" }),
+  ).toBeUndefined();
+  expect(
+    browserTakeoverSocketPath(instance.root, { platform: "win32" }),
+  ).toBeUndefined();
+
+  const shortTmp = "/tmp";
+  const bridge = await ensureBrowserTakeoverBridgeEnv(instance.root, {
+    platform: "darwin",
+    tempDir: shortTmp,
+  });
+  expect(bridge).toBeDefined();
+  expect(bridge!.LINGER_BROWSER_TAKEOVER_SECRET).toMatch(/^[a-f0-9]{64}$/);
+  expect(
+    Buffer.byteLength(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET, "utf8"),
+  ).toBeLessThanOrEqual(100);
+  expect(await readBrowserTakeoverSecret(instance.root)).toBe(
+    bridge!.LINGER_BROWSER_TAKEOVER_SECRET,
+  );
+  await expectPrivate(browserTakeoverSecretFile(instance.root));
+  await expectPrivate(
+    path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET),
+    "directory",
+  );
+  expect(
+    await readFile(path.join(instance.root, "services.env"), "utf8"),
+  ).not.toContain("LINGER_BROWSER_TAKEOVER_SECRET");
+
+  // Long instance paths fall back to a short user-owned directory under tempDir.
+  const deepRoot = path.join(root, "a".repeat(90), "instances", "desktop");
+  const fallbackSocket = browserTakeoverSocketPath(deepRoot, {
+    platform: "darwin",
+    tempDir: shortTmp,
+  });
+  expect(fallbackSocket).toBeDefined();
+  expect(
+    fallbackSocket!.startsWith(`${path.resolve(shortTmp)}${path.sep}lgr-bt-`),
+  ).toBe(true);
+  expect(Buffer.byteLength(fallbackSocket!, "utf8")).toBeLessThanOrEqual(100);
+
+  // Clean up any fallback socket dir created under /tmp during this test.
+  if (
+    bridge!.LINGER_BROWSER_TAKEOVER_SOCKET.startsWith(
+      `${path.resolve(shortTmp)}${path.sep}lgr-bt-`,
+    )
+  ) {
+    await rm(path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET), {
+      recursive: true,
+      force: true,
+    });
+  }
 });
 it("rejects path traversal names and invalid ports", async () => {
   const root = await home();

@@ -48,6 +48,7 @@ const (
 	DecisionKindComputerPermission    = "computer_permission"
 	DecisionKindSearchKey             = "search_key"
 	DecisionKindWebSiteAuth           = "web_site_auth"
+	DecisionKindBrowserTakeover       = "browser_takeover"
 
 	// OutcomeCodeWithdrawnByAgent marks an expired decision card that its
 	// requesting Agent explicitly withdrew before a Human decided it.
@@ -565,6 +566,11 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 			return decisionAnswer{}, "", ErrInvalid
 		}
 		return decisionAnswer{Decision: "deny", Comment: command.Comment}, "denied", nil
+	case DecisionKindBrowserTakeover:
+		if command.Comment != "" || (command.Decision != "done" && command.Decision != "skipped") {
+			return decisionAnswer{}, "", ErrInvalid
+		}
+		return decisionAnswer{Decision: command.Decision}, "answered", nil
 	case DecisionKindRoomCreation:
 		if command.Decision == "approve" && command.Comment == "" {
 			return decisionAnswer{Decision: "approve"}, "succeeded", nil
@@ -627,6 +633,15 @@ func (s *Service) DecideDecision(
 	if command.Decision == "skipped" && s.browserSkipper != nil {
 		if err := s.skipBrowserConnectionBeforeDecision(ctx, s.pool, accountID, decisionID, command); err != nil {
 			return CreateResult{}, err
+		}
+	}
+	if s.browserTakeoverSettler != nil && (command.Decision == "done" || command.Decision == "skipped") {
+		outcome, err := s.settleBrowserTakeoverBeforeDecision(ctx, s.pool, accountID, decisionID, command)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		if outcome != nil {
+			return s.reconcileBrowserTakeoverDecision(ctx, accountID, decisionID, command.ExpectedVersion, *outcome)
 		}
 	}
 	return s.decideCard(ctx, &decisionAnswerStep{
@@ -783,17 +798,31 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 			return decisionOutcome{}, err
 		}
 	}
+	var resultJSON []byte
+	if authority.Kind == DecisionKindBrowserTakeover {
+		outcomeCode, err := browserTakeoverOutcomeForDecision(answer.Decision)
+		if err != nil {
+			return decisionOutcome{}, err
+		}
+		if resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: outcomeCode}); err != nil {
+			return decisionOutcome{}, err
+		}
+	}
 	var expiresAt pgtype.Timestamptz
 	if err := tx.QueryRow(ctx, `UPDATE decisions SET status=$2, answer=$3, decided_at=clock_timestamp(), decided_by_actor_id=$5,
+ result=COALESCE($7::jsonb, result),
  finished_at=CASE WHEN $2 IN ('denied','answered','succeeded') THEN clock_timestamp() END,
  expires_at=CASE WHEN $6::boolean THEN NULL WHEN $4::float8>0 THEN clock_timestamp()+make_interval(secs => $4::float8) ELSE expires_at END
- WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID, clearExpiry).Scan(&expiresAt); err != nil {
+ WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID, clearExpiry, resultJSON).Scan(&expiresAt); err != nil {
 		return decisionOutcome{}, err
 	}
 	switch {
 	case status == "authorizing":
 		// The OAuth the Human started settles the card, or it expires.
 		return decisionOutcome{}, jobs.InsertTx(ctx, tx, DecisionExpireArgs{DecisionID: d.id}, &river.InsertOpts{ScheduledAt: expiresAt.Time})
+	case authority.Kind == DecisionKindBrowserTakeover:
+		// The waiting browser takeover tool call resumes the Agent directly.
+		return decisionOutcome{}, nil
 	case authority.Kind == DecisionKindRoomCreation:
 		return d.roomCreationOutcome(ctx, tx, queries, answer)
 	case authority.Kind == DecisionKindProfileSetupApps || authority.Kind == DecisionKindProfileSetupWebSearch || authority.Kind == DecisionKindProfileSetupSources:
@@ -931,11 +960,12 @@ func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, 
 		return false, 0, err
 	}
 	defer tx.Rollback(ctx)
-	var status string
+	var kind, status, tenantID, deciderActorID, messageID string
 	var remaining float64
 	var alterEgo bool
-	err = tx.QueryRow(ctx, `SELECT status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL
- FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&status, &remaining, &alterEgo)
+	err = tx.QueryRow(ctx, `SELECT kind, status, extract(epoch FROM expires_at-clock_timestamp())::float8, alter_ego_task_id IS NOT NULL,
+ tenant_id, decider_actor_id, message_id
+ FROM decisions WHERE id=$1 AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(&kind, &status, &remaining, &alterEgo, &tenantID, &deciderActorID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, 0, nil
 	}
@@ -948,8 +978,16 @@ func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, 
 	case remaining > 0:
 		return false, time.Duration(remaining*float64(time.Second)) + time.Second, nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp() WHERE id=$1`, decisionID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp(),
+ result=CASE WHEN kind='browser_takeover' AND result IS NULL THEN '{"outcome_code":"expired"}'::jsonb ELSE result END
+ WHERE id=$1`, decisionID); err != nil {
 		return false, 0, err
+	}
+	if kind == DecisionKindBrowserTakeover {
+		if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, deciderActorID, []string{messageID}); err != nil {
+			return false, 0, err
+		}
+		return true, 0, tx.Commit(ctx)
 	}
 	if err := endSettledDecision(ctx, tx, decisionID, alterEgo); err != nil {
 		return false, 0, err
@@ -1010,7 +1048,7 @@ func handOffDecisionInTx(ctx context.Context, tx pgx.Tx, decisionID string) (Dec
 	if !decisionEnded(decision.Status) && (decision.Kind != DecisionKindRuntimePermission || decision.Status != "approved") {
 		return DecisionNotice{}, nil
 	}
-	if isNonBlockingSearchKeyTip(decision.Kind, decision.View) {
+	if isNonBlockingSearchKeyTip(decision.Kind, decision.View) || decision.Kind == DecisionKindBrowserTakeover {
 		queries := store.New(tx)
 		if err := messagecreation.AdvanceCards(ctx, queries, decision.TenantID, decision.DeciderActorID, []string{decision.MessageID}); err != nil {
 			return DecisionNotice{}, err
@@ -1122,7 +1160,7 @@ func decisionNoticeText(decisionID string, decision decisionRecord) (string, err
 			return "", err
 		}
 		return webSiteAuthNoticeText(decisionID, view, decision.Status, answer, decision.AlterEgoTaskID.Valid), nil
-	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources, DecisionKindRoomCreation:
+	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources, DecisionKindRoomCreation, DecisionKindBrowserTakeover:
 		return "", nil
 	default:
 		return "", fmt.Errorf("unsupported decision kind %q", decision.Kind)
@@ -1168,6 +1206,7 @@ type decisionCard struct {
 	ComputerPermission json.RawMessage `json:"computer_permission,omitempty"`
 	SearchKey          json.RawMessage `json:"search_key,omitempty"`
 	WebSiteAuth        json.RawMessage `json:"web_site_auth,omitempty"`
+	BrowserTakeover    json.RawMessage `json:"browser_takeover,omitempty"`
 }
 
 // encodeDecisionCard projects one decision card. decidedBy is the Human who
@@ -1272,6 +1311,12 @@ func encodeDecisionCard(
 		if card.WebSiteAuth, err = webSiteAuthCardView(view); err != nil {
 			return nil, err
 		}
+	case DecisionKindBrowserTakeover:
+		var view BrowserTakeoverDecision
+		if err := json.Unmarshal(decision.View, &view); err != nil {
+			return nil, err
+		}
+		card.Title, card.BrowserTakeover = browserTakeoverTitle(view), decision.View
 	default:
 		return nil, fmt.Errorf("unsupported decision kind %q", decision.Kind)
 	}

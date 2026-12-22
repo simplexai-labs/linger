@@ -65,12 +65,21 @@ components:
     LiveViewportResponse:
       type: object
       additionalProperties: false
-      required: [viewport]
+      required: [viewport, viewports]
       properties:
         viewport:
           nullable: true
           allOf:
             - $ref: "#/components/schemas/LiveViewportState"
+        viewports:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveViewportState"
+          description: >-
+            All currently observable or takeover-blocked computer viewports in
+            this Room, ordered with active takeover first, then most recently
+            updated observing sessions, then active Run order. viewport always
+            equals viewports[0] or null for backwards compatibility.
     LiveViewportControlAction:
       type: string
       enum: [pause, resume]

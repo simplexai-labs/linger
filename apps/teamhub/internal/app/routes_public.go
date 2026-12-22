@@ -140,6 +140,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/rooms/:roomId/routines", httpapi.ListRoomRoutinesParams{}, session, a.listRoomRoutines),
 		route(http.MethodPost, "/v0/rooms/:roomId/routines", nil, session, a.createRoomRoutine),
 		route(http.MethodGet, "/v0/rooms/:roomId/browser-takeover", nil, session, a.browserTakeover),
+		route(http.MethodGet, "/v0/rooms/:roomId/browser-takeover/:id/cover", httpapi.GetBrowserTakeoverCoverParams{}, session, a.getBrowserTakeoverCover),
 		route(http.MethodPost, "/v0/rooms/:roomId/browser-takeover/:id", httpapi.ControlBrowserTakeoverParams{}, session, idempotencyKeyRequired, a.browserTakeover),
 		route(http.MethodGet, "/v0/rooms/:roomId/live-viewport", nil, session, a.getLiveViewport),
 		route(http.MethodGet, "/v0/rooms/:roomId/live-viewport/:sessionId/frame", httpapi.GetLiveViewportFrameParams{}, session, a.getLiveViewportFrame),

@@ -98,6 +98,8 @@ func TestAllowedLiveViewport(t *testing.T) {
 		{"GET", "/v0/rooms/room_1/live-viewport", true},
 		{"GET", "/v0/rooms/room_1/live-viewport/vp_1/frame", true},
 		{"POST", "/v0/rooms/room_1/live-viewport/vp_1/control", true},
+		{"GET", "/v0/rooms/room_1/browser-takeover/to_1/cover", true},
+		{"POST", "/v0/rooms/room_1/browser-takeover/to_1/cover", false},
 		{"POST", "/v0/rooms/room_1/live-viewport", false},
 		{"POST", "/v0/rooms/room_1/live-viewport/vp_1/frame", false},
 		{"GET", "/v0/rooms/room_1/live-viewport/vp_1/control", false},

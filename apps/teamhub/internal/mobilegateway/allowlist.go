@@ -36,6 +36,7 @@ var mobileRoutes = []struct {
 	{"POST", "/v0/rooms/:/message-attachment-uploads"},
 	{"DELETE", "/v0/rooms/:/message-attachment-uploads/:"},
 	{"GET", "/v0/rooms/:/browser-takeover"},
+	{"GET", "/v0/rooms/:/browser-takeover/:/cover"},
 	{"POST", "/v0/rooms/:/browser-takeover/:"},
 	{"GET", "/v0/rooms/:/live-viewport"},
 	{"GET", "/v0/rooms/:/live-viewport/:/frame"},

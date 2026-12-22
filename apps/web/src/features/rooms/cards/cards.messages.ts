@@ -247,6 +247,11 @@ export const cardsMessages = defineMessages("cards", {
   skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",
 
+  // A browser or computer takeover checkpoint.
+  labelBrowserTakeover: "Browser action required",
+  browserTakeoverHint:
+    "Complete the check on your computer or paired phone, then confirm below.",
+
   // Signed-in website authorization.
   labelWebSiteAuth: "Signed-in site access",
   allowSiteOnce: "Allow once (1h)",
