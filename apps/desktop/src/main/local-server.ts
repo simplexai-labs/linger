@@ -53,8 +53,10 @@ import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import {
+  ensureBrowserTakeoverBridgeEnv,
   loadInstance,
   privateDirectory,
+  type BrowserTakeoverBridgeEnv,
 } from "@linger/local-installation/instance";
 import {
   isStopCoveredByCompletion,
@@ -3522,6 +3524,34 @@ export class LocalServerModule implements Module {
       () => undefined,
     );
     return instance?.source?.ports;
+  }
+
+  /**
+   * Returns the private macOS browser-takeover / live-viewport Unix socket and
+   * shared secret for this Desktop app's active local TeamHub instance, or
+   * `undefined` on non-macOS hosts, when no local instance exists, or when
+   * `serverUrl` points to a different origin.
+   */
+  async browserTakeoverBridgeEnv(
+    serverUrl?: string,
+  ): Promise<BrowserTakeoverBridgeEnv | undefined> {
+    if (process.platform !== "darwin") return undefined;
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    if (!instance?.root) return undefined;
+    if (serverUrl) {
+      try {
+        if (new URL(serverUrl).origin !== new URL(instance.origin).origin) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return ensureBrowserTakeoverBridgeEnv(instance.root);
   }
 
   /**

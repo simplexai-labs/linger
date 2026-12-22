@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,8 +119,8 @@ func TestLiveViewportDiscoveryZeroCaptureOverhead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &idleResp); err != nil {
 		t.Fatalf("decode idle response: %v", err)
 	}
-	if idleResp.Viewport != nil {
-		t.Fatalf("expected nil viewport when idle, got %+v", idleResp.Viewport)
+	if idleResp.Viewport != nil || len(idleResp.Viewports) != 0 {
+		t.Fatalf("expected nil viewport and empty viewports when idle, got %+v", idleResp)
 	}
 
 	// Activate desktop window + sanitized summary.
@@ -134,8 +135,8 @@ func TestLiveViewportDiscoveryZeroCaptureOverhead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode active response: %v", err)
 	}
-	if resp.Viewport == nil {
-		t.Fatal("expected active viewport")
+	if resp.Viewport == nil || len(resp.Viewports) != 1 {
+		t.Fatalf("expected 1 active viewport, got %+v", resp)
 	}
 	v := resp.Viewport
 	if v.Mode != "observing" || v.SessionID != "vp_test_1" || v.RunID != "run_1" || v.TaskID != "task_1" ||
@@ -170,7 +171,7 @@ func TestLiveViewportDiscoveryZeroCaptureOverhead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &tkResp); err != nil {
 		t.Fatalf("decode takeover response: %v", err)
 	}
-	if tkResp.Viewport == nil || tkResp.Viewport.Mode != "takeover" || !tkResp.Viewport.CanTakeover ||
+	if tkResp.Viewport == nil || len(tkResp.Viewports) != 1 || tkResp.Viewport.Mode != "takeover" || !tkResp.Viewport.CanTakeover ||
 		tkResp.Viewport.CanObserveFrame || tkResp.Viewport.CanPause || tkResp.Viewport.SessionID != "vp_test_1" ||
 		tkResp.Viewport.Takeover == nil || tkResp.Viewport.Takeover.ID != "tk_1" || tkResp.Viewport.Takeover.TaskID != "task_1" {
 		t.Fatalf("unexpected takeover viewport state: %+v", tkResp.Viewport)
@@ -312,6 +313,7 @@ func TestLiveViewportFrameOnDemandETagResizeAndErrors(t *testing.T) {
 func TestLiveViewportAgentBrowserReadOnlyCDP(t *testing.T) {
 	t.Parallel()
 	testJPEG := makeTestJPEG(t, 1200, 800, color.RGBA{R: 40, G: 160, B: 80, A: 255})
+	var methodsMu sync.Mutex
 	var methods []string
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	cdpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +332,9 @@ func TestLiveViewportAgentBrowserReadOnlyCDP(t *testing.T) {
 			if err := conn.ReadJSON(&req); err != nil {
 				return
 			}
+			methodsMu.Lock()
 			methods = append(methods, req.Method)
+			methodsMu.Unlock()
 			switch req.Method {
 			case "Target.getTargets":
 				_ = conn.WriteJSON(map[string]any{
@@ -384,10 +388,25 @@ func TestLiveViewportAgentBrowserReadOnlyCDP(t *testing.T) {
 	if w.Header().Get("X-Frame-Width") != "600" || w.Header().Get("X-Frame-Height") != "400" {
 		t.Fatalf("unexpected scaled dimensions: %sx%s", w.Header().Get("X-Frame-Width"), w.Header().Get("X-Frame-Height"))
 	}
+	methodsMu.Lock()
 	joined := strings.Join(methods, ",")
-	if !strings.Contains(joined, "Target.getTargets,Target.attachToTarget,Page.captureScreenshot") {
-		t.Fatalf("unexpected CDP call sequence: %v", methods)
+	methodsMu.Unlock()
+	if joined != "Target.getTargets,Target.attachToTarget,Page.captureScreenshot,Target.detachFromTarget" {
+		t.Fatalf("unexpected CDP call sequence: %q", joined)
 	}
+	// While returnedID is still pending Agent resume, live-viewport frames must
+	// return 409 Conflict instead of reattaching to the returned tab.
+	op.pages.setReturnedTarget("target_page_1", "https://example.com")
+	if w := postBridge(b, "/live-viewport/frame", liveViewportFrameRequest{
+		PhoneID:           "phone_1",
+		SessionID:         "sess_1",
+		RoomID:            "room_1",
+		ViewportSessionID: "vp_test_1",
+		Runs:              []takeoverRun{run},
+	}, true); w.Code != http.StatusConflict {
+		t.Fatalf("frame while returnedID active status = %d, want 409", w.Code)
+	}
+	op.pages.setReturnedTarget("", "")
 }
 
 func TestLiveViewportControlPauseResumeAndBudget(t *testing.T) {
@@ -451,4 +470,223 @@ func TestLiveViewportControlPauseResumeAndBudget(t *testing.T) {
 	if op.pauseGate.IsPaused() {
 		t.Fatal("pauseGate must not enter paused state when budget is exhausted")
 	}
+}
+
+func TestLiveViewportMultiAgentArrayAndOrdering(t *testing.T) {
+	t.Parallel()
+	b, m, op1, run1 := testLiveViewportFixture(t)
+	run2 := takeoverRun{
+		RunID:        "run_2",
+		ContextKey:   `["meta","agent_2","room","room_1"]`,
+		TenantID:     "tenant_1",
+		OwnerActorID: "actor_owner",
+		ComputerID:   "comp_1",
+		AgentID:      "agent_2",
+		AgentActorID: "actor_agent_2",
+	}
+	gate2 := newPauseGate(10 * time.Minute)
+	t.Cleanup(gate2.Close)
+	op2 := &operation{
+		manager: m,
+		spec: provider.OperationSpec{
+			ExecutionRunRef: run2.RunID,
+			ScopeID:         run2.ContextKey,
+			TenantID:        run2.TenantID,
+			OwnerActorID:    run2.OwnerActorID,
+			ComputerID:      run2.ComputerID,
+			AgentID:         run2.AgentID,
+		},
+		label:               "linger-op-2",
+		pauseGate:           gate2,
+		viewportSessionID:   "vp_test_2",
+		viewportCaptureSlot: make(chan struct{}, 1),
+	}
+	m.operations[op2] = true
+	m.captureLiveViewportFrameFn = func(_ context.Context, _ *operation, _ liveViewportCaptureSpec) ([]byte, int, int, error) {
+		return makeTestJPEG(t, 640, 400, color.RGBA{R: 10, G: 20, B: 30, A: 255}), 640, 400, nil
+	}
+
+	m.recordComputerUseWindow(op1, 420, "com.apple.Notes", "Notes", 9001)
+	time.Sleep(2 * time.Millisecond)
+	m.recordComputerUseWindow(op2, 421, "com.apple.Safari", "Safari", 9002)
+
+	w := postBridge(b, "/live-viewport", liveViewportRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run1, run2},
+	}, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("multi-agent discovery status = %d, want 200", w.Code)
+	}
+	var resp liveViewportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Viewports) != 2 || resp.Viewport == nil {
+		t.Fatalf("expected 2 viewports, got %+v", resp)
+	}
+	if resp.Viewport.SessionID != "vp_test_2" || resp.Viewports[0].AgentActorID != "actor_agent_2" || resp.Viewports[1].AgentActorID != "actor_agent_1" {
+		t.Fatalf("unexpected ordering: %+v", resp.Viewports)
+	}
+
+	// Active takeover on op1 jumps ahead of op2 while preserving op2 in viewports[1].
+	b.mu.Lock()
+	b.current = &handoff{
+		ctx:       t.Context(),
+		run:       normalizeRunKey(run1),
+		id:        "tk_multi_1",
+		origin:    "https://github.com",
+		kind:      "login_required",
+		status:    "pending",
+		expires:   time.Now().Add(5 * time.Minute),
+		done:      make(chan struct{}),
+		sessionID: "vp_test_1",
+		coverJPEG: makeTestJPEG(t, 640, 400, color.RGBA{R: 50, G: 60, B: 70, A: 255}),
+	}
+	b.mu.Unlock()
+
+	w = postBridge(b, "/live-viewport", liveViewportRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run1, run2},
+	}, true)
+	var tkResp liveViewportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &tkResp); err != nil {
+		t.Fatalf("decode takeover multi response: %v", err)
+	}
+	if len(tkResp.Viewports) != 2 || tkResp.Viewport == nil {
+		t.Fatalf("expected 2 viewports with takeover first, got %+v", tkResp)
+	}
+	if tkResp.Viewports[0].Mode != "takeover" || tkResp.Viewports[0].AgentActorID != "actor_agent_1" ||
+		tkResp.Viewports[0].Takeover == nil || !tkResp.Viewports[0].Takeover.HasCover ||
+		tkResp.Viewports[1].Mode != "observing" || tkResp.Viewports[1].AgentActorID != "actor_agent_2" {
+		t.Fatalf("unexpected multi-agent takeover response: %+v", tkResp.Viewports)
+	}
+}
+
+func TestTakeoverStaticCoverAndLeaselessSettle(t *testing.T) {
+	t.Parallel()
+	b, _, _, run := testLiveViewportFixture(t)
+	coverBytes := makeTestJPEG(t, 800, 500, color.RGBA{R: 80, G: 120, B: 160, A: 255})
+	page := &fakeHandoffPage{}
+	b.mu.Lock()
+	b.current = &handoff{
+		ctx:         t.Context(),
+		run:         normalizeRunKey(run),
+		id:          "tk_cover_1",
+		origin:      "https://github.com",
+		kind:        "login_required",
+		status:      "pending",
+		expires:     time.Now().Add(5 * time.Minute),
+		done:        make(chan struct{}),
+		page:        page,
+		coverJPEG:   coverBytes,
+		coverWidth:  800,
+		coverHeight: 500,
+		coverETag:   `"cover-abc123"`,
+	}
+	b.mu.Unlock()
+
+	// Cover fetch succeeds without claiming or resizing viewport.
+	coverReq := takeoverCoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		ID:        "tk_cover_1",
+		Runs:      []takeoverRun{run},
+	}
+	w := postBridge(b, "/browser-takeover/cover", coverReq, true)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" ||
+		w.Header().Get("ETag") != `"cover-abc123"` || w.Header().Get("X-Frame-Width") != "800" || w.Header().Get("X-Frame-Height") != "500" {
+		t.Fatalf("cover response = (%d, ct=%q, etag=%q, w=%q, h=%q)", w.Code, w.Header().Get("Content-Type"), w.Header().Get("ETag"), w.Header().Get("X-Frame-Width"), w.Header().Get("X-Frame-Height"))
+	}
+	if !bytes.Equal(w.Body.Bytes(), coverBytes) {
+		t.Fatal("cover JPEG bytes mismatch")
+	}
+	if page.setViewportCalls != 0 {
+		t.Fatalf("cover fetch mutated viewport %d times, want 0", page.setViewportCalls)
+	}
+
+	// Matching If-None-Match returns 304 Not Modified.
+	coverReq.IfNoneMatch = `"cover-abc123"`
+	if w := postBridge(b, "/browser-takeover/cover", coverReq, true); w.Code != http.StatusNotModified {
+		t.Fatalf("cover 304 status = %d, want 304", w.Code)
+	}
+
+	// Lease-less return on pending takeover succeeds without setPhoneViewport.
+	w = postBridge(b, "/browser-takeover", takeoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		ID:        "tk_cover_1",
+		Runs:      []takeoverRun{run},
+		Command:   &takeoverCommand{Action: "return"},
+	}, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("lease-less return status = %d, want 200", w.Code)
+	}
+	if page.setViewportCalls != 0 || page.restoreViewportCalls != 0 {
+		t.Fatalf("lease-less return touched viewport (set=%d, restore=%d)", page.setViewportCalls, page.restoreViewportCalls)
+	}
+	if b.current.status != "returned" {
+		t.Fatalf("handoff status = %q, want returned", b.current.status)
+	}
+	// Cover after terminal returns 410 Gone.
+	if w := postBridge(b, "/browser-takeover/cover", coverReq, true); w.Code != http.StatusGone {
+		t.Fatalf("cover after return status = %d, want 410", w.Code)
+	}
+
+	// Lease-less cancel must return 409 Conflict when controlled by an active lease.
+	page2 := &fakeHandoffPage{}
+	b.mu.Lock()
+	b.current = &handoff{
+		ctx:       t.Context(),
+		run:       normalizeRunKey(run),
+		id:        "tk_ctrl_2",
+		origin:    "https://github.com",
+		kind:      "verification",
+		status:    "controlled",
+		phone:     "phone_1",
+		session:   "sess_1",
+		lease:     "lease_active",
+		last:      time.Now(),
+		lastInput: time.Now(),
+		expires:   time.Now().Add(5 * time.Minute),
+		done:      make(chan struct{}),
+		page:      page2,
+	}
+	b.mu.Unlock()
+	if w := postBridge(b, "/browser-takeover", takeoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		ID:        "tk_ctrl_2",
+		Runs:      []takeoverRun{run},
+		Command:   &takeoverCommand{Action: "cancel"},
+	}, true); w.Code != http.StatusConflict {
+		t.Fatalf("lease-less cancel while controlled status = %d, want 409", w.Code)
+	}
+}
+
+type fakeHandoffPage struct {
+	setViewportCalls     int
+	restoreViewportCalls int
+}
+
+func (f *fakeHandoffPage) frame(context.Context) (takeoverFrame, error) {
+	return takeoverFrame{}, nil
+}
+func (f *fakeHandoffPage) input(context.Context, string, float64, float64, float64, float64, string) error {
+	return nil
+}
+func (f *fakeHandoffPage) validate(context.Context) error { return nil }
+func (f *fakeHandoffPage) setPhoneViewport(context.Context) error {
+	f.setViewportCalls++
+	return nil
+}
+func (f *fakeHandoffPage) restoreViewport(context.Context) error {
+	f.restoreViewportCalls++
+	return nil
 }

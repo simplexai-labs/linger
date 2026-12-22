@@ -1,0 +1,569 @@
+package typedcard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+)
+
+const (
+	// OutcomeCodeReturned marks a browser_takeover decision card completed by
+	// the user ("done").
+	OutcomeCodeReturned = "returned"
+	// OutcomeCodeCancelled marks a browser_takeover decision card skipped by
+	// the user ("skipped").
+	OutcomeCodeCancelled = "cancelled"
+	// OutcomeCodeExpired marks a browser_takeover decision card whose prompt
+	// timed out.
+	OutcomeCodeExpired = "expired"
+	// OutcomeCodeLost marks a browser_takeover decision card whose browser tab
+	// or session closed before completion.
+	OutcomeCodeLost = "lost"
+
+	defaultBrowserTakeoverCardTTL = 5 * time.Minute
+	minBrowserTakeoverCardTTL     = 10 * time.Second
+)
+
+// BrowserTakeoverDecision describes a browser takeover prompt persisted in a
+// Room as a decision card.
+type BrowserTakeoverDecision struct {
+	TakeoverID   string `json:"takeover_id"`
+	AgentActorID string `json:"agent_actor_id"`
+	RunID        string `json:"run_id,omitempty"`
+	TaskID       string `json:"task_id,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	Origin       string `json:"origin,omitempty"`
+	Kind         string `json:"kind"`
+	Source       string `json:"source"`
+	AppName      string `json:"app_name"`
+	BundleID     string `json:"bundle_id,omitempty"`
+	CanTakeover  bool   `json:"can_takeover"`
+	HasCover     bool   `json:"has_cover"`
+}
+
+type browserTakeoverRequest struct {
+	TakeoverID string `json:"takeover_id"`
+	RunID      string `json:"run_id,omitempty"`
+}
+
+// BrowserTakeoverSettleOutcome describes how the local takeover bridge settled
+// (or had already ended) a takeover when a Human answered its card.
+type BrowserTakeoverSettleOutcome struct {
+	Status        string
+	StoppedByUser bool
+	AlreadyEnded  bool
+}
+
+// BrowserTakeoverSettler notifies the local Computer daemon before a
+// browser_takeover decision card is marked answered.
+type BrowserTakeoverSettler interface {
+	SettleBrowserTakeover(ctx context.Context, takeoverID, runID, action string) (BrowserTakeoverSettleOutcome, error)
+}
+
+// SetBrowserTakeoverSettler installs the local daemon settlement hook for
+// browser_takeover cards.
+func (s *Service) SetBrowserTakeoverSettler(settler BrowserTakeoverSettler) {
+	s.browserTakeoverSettler = settler
+}
+
+func (command BrowserTakeoverDecision) normalize() (BrowserTakeoverDecision, error) {
+	view := BrowserTakeoverDecision{
+		TakeoverID:   strings.TrimSpace(command.TakeoverID),
+		AgentActorID: strings.TrimSpace(command.AgentActorID),
+		RunID:        strings.TrimSpace(command.RunID),
+		TaskID:       strings.TrimSpace(command.TaskID),
+		SessionID:    strings.TrimSpace(command.SessionID),
+		Origin:       strings.TrimSpace(command.Origin),
+		Kind:         strings.TrimSpace(command.Kind),
+		Source:       strings.TrimSpace(command.Source),
+		AppName:      strings.TrimSpace(command.AppName),
+		BundleID:     strings.TrimSpace(command.BundleID),
+		CanTakeover:  command.CanTakeover,
+		HasCover:     command.HasCover,
+	}
+	if view.TakeoverID == "" || len(view.TakeoverID) > 64 ||
+		view.AgentActorID == "" || len(view.AgentActorID) > 128 ||
+		view.AppName == "" || utf8.RuneCountInString(view.AppName) > 200 ||
+		len(view.RunID) > 128 || len(view.TaskID) > 128 || len(view.SessionID) > 128 ||
+		utf8.RuneCountInString(view.Origin) > 512 || utf8.RuneCountInString(view.BundleID) > 255 {
+		return BrowserTakeoverDecision{}, ErrInvalid
+	}
+	switch view.Kind {
+	case "login_required", "verification", "captcha":
+	default:
+		return BrowserTakeoverDecision{}, ErrInvalid
+	}
+	switch view.Source {
+	case "agent_browser", "user_chrome", "desktop_window":
+	default:
+		return BrowserTakeoverDecision{}, ErrInvalid
+	}
+	return view, nil
+}
+
+func browserTakeoverTitle(view BrowserTakeoverDecision) string {
+	var base string
+	switch view.Kind {
+	case "login_required":
+		base = "Sign in required"
+	case "captcha":
+		base = "Security check required"
+	case "verification":
+		base = "Verification required"
+	default:
+		base = "Action required in browser"
+	}
+	target := browserTakeoverTargetLabel(view.Origin, view.AppName)
+	if target == "" {
+		return base
+	}
+	return base + " (" + target + ")"
+}
+
+func browserTakeoverTargetLabel(origin, appName string) string {
+	if raw := strings.TrimSpace(origin); raw != "" {
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+			return parsed.Host
+		}
+		return raw
+	}
+	return strings.TrimSpace(appName)
+}
+
+func browserTakeoverOutcomeForDecision(decision string) (string, error) {
+	switch decision {
+	case "done":
+		return OutcomeCodeReturned, nil
+	case "skipped":
+		return OutcomeCodeCancelled, nil
+	default:
+		return "", ErrInvalid
+	}
+}
+
+func browserTakeoverTerminalFields(terminalState string, stoppedByUser bool) (status string, answerJSON []byte, resultJSON []byte, err error) {
+	if stoppedByUser {
+		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeStoppedByUser})
+		return "expired", nil, resultJSON, err
+	}
+	switch terminalState {
+	case OutcomeCodeReturned:
+		answerJSON, err = json.Marshal(decisionAnswer{Decision: "done"})
+		if err != nil {
+			return "", nil, nil, err
+		}
+		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeReturned})
+		return "answered", answerJSON, resultJSON, err
+	case OutcomeCodeCancelled:
+		answerJSON, err = json.Marshal(decisionAnswer{Decision: "skipped"})
+		if err != nil {
+			return "", nil, nil, err
+		}
+		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeCancelled})
+		return "answered", answerJSON, resultJSON, err
+	case OutcomeCodeLost:
+		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeLost})
+		return "expired", nil, resultJSON, err
+	default:
+		resultJSON, err = json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeExpired})
+		return "expired", nil, resultJSON, err
+	}
+}
+
+// LookupBrowserTakeoverDecisionID returns the persisted decision ID for a
+// takeover prompt, or an empty string if no card has been created yet.
+func (s *Service) LookupBrowserTakeoverDecisionID(ctx context.Context, tenantID, takeoverID string) (string, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	takeoverID = strings.TrimSpace(takeoverID)
+	if s == nil || s.pool == nil || tenantID == "" || takeoverID == "" {
+		return "", nil
+	}
+	var id string
+	err := s.pool.QueryRow(ctx, `SELECT id FROM decisions
+ WHERE tenant_id=$1 AND kind='browser_takeover' AND view->>'takeover_id'=$2
+ ORDER BY created_at DESC LIMIT 1`, tenantID, takeoverID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// EnsureBrowserTakeoverDecision idempotently persists a browser_takeover
+// decision card in roomID for takeover_id and publishes its Room message.
+func (s *Service) EnsureBrowserTakeoverDecision(
+	ctx context.Context,
+	tenantID, roomID, agentActorID, deciderActorID, runID, alterEgoTaskID string,
+	command BrowserTakeoverDecision,
+	expiresAt time.Time,
+) (string, error) {
+	if s == nil || s.pool == nil {
+		return "", ErrInvalid
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	roomID = strings.TrimSpace(roomID)
+	agentActorID = strings.TrimSpace(agentActorID)
+	deciderActorID = strings.TrimSpace(deciderActorID)
+	runID = strings.TrimSpace(runID)
+	alterEgoTaskID = strings.TrimSpace(alterEgoTaskID)
+	if tenantID == "" || roomID == "" || agentActorID == "" || deciderActorID == "" {
+		return "", ErrInvalid
+	}
+	if command.AgentActorID == "" {
+		command.AgentActorID = agentActorID
+	}
+	if command.RunID == "" {
+		command.RunID = runID
+	}
+	if command.TaskID == "" {
+		command.TaskID = alterEgoTaskID
+	}
+	view, err := command.normalize()
+	if err != nil {
+		return "", err
+	}
+	requestJSON, err := json.Marshal(browserTakeoverRequest{
+		TakeoverID: view.TakeoverID,
+		RunID:      view.RunID,
+	})
+	if err != nil {
+		return "", err
+	}
+	viewJSON, err := json.Marshal(view)
+	if err != nil {
+		return "", err
+	}
+	lifetime := defaultBrowserTakeoverCardTTL
+	if !expiresAt.IsZero() {
+		lifetime = max(time.Until(expiresAt), minBrowserTakeoverCardTTL)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDecisionRoom(ctx, tx, roomID, ""); err != nil {
+		return "", err
+	}
+	var existingID string
+	err = tx.QueryRow(ctx, `SELECT id FROM decisions
+ WHERE tenant_id=$1 AND kind='browser_takeover' AND view->>'takeover_id'=$2
+ ORDER BY created_at DESC LIMIT 1`, tenantID, view.TakeoverID).Scan(&existingID)
+	if err == nil {
+		return existingID, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+
+	var live bool
+	if err := tx.QueryRow(ctx, `SELECT deletion_started_at IS NULL FROM rooms WHERE id=$1 AND tenant_id=$2`, roomID, tenantID).Scan(&live); errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	} else if err != nil {
+		return "", err
+	}
+	if !live {
+		return "", ErrConflict
+	}
+
+	queries := store.New(tx)
+	author, err := queries.GetActor(ctx, store.GetActorParams{ID: agentActorID, TenantID: tenantID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	decider, err := queries.GetHumanRoomMemberActor(ctx, store.GetHumanRoomMemberActorParams{
+		RoomID: roomID, ActorID: deciderActorID, TenantID: tenantID, Kind: "human",
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrAssigneeNotMember
+	}
+	if err != nil {
+		return "", err
+	}
+
+	title := browserTakeoverTitle(view)
+	content, err := messagecreation.Normalize([]messagecreation.Segment{
+		{Type: "reference", Content: messagecreation.MentionToken(decider.DisplayName), Target: decider.ID, TargetType: "user"},
+		{Type: "text", Content: " " + title},
+	})
+	if err != nil {
+		return "", err
+	}
+	trustedRunID := runID
+	if alterEgoTaskID != "" {
+		trustedRunID = ""
+	}
+	message, err := messagecreation.Persist(ctx, queries, messagecreation.Draft{
+		TenantID: tenantID, RoomID: roomID, Author: author, Content: content,
+		Mentions: []store.Actor{decider},
+		Card: &messagecreation.Card{
+			DecisionOwnerActorID: decider.ID, CardType: "personal_notice", Intent: "decision_requested",
+		},
+		TrustedRunID: trustedRunID,
+	})
+	if err != nil {
+		return "", err
+	}
+	decisionID := idgen.New("decision")
+	insertedExpiresAt, err := queries.InsertDecision(ctx, store.InsertDecisionParams{
+		ID: decisionID, TenantID: tenantID, RoomID: roomID, MessageID: message.Message.ID,
+		Kind: DecisionKindBrowserTakeover, RequestedByActorID: author.ID, DeciderActorID: decider.ID,
+		AlterEgoTaskID: optionalText(alterEgoTaskID), Request: requestJSON, View: viewJSON,
+		LifetimeSeconds: lifetime.Seconds(),
+	})
+	if err != nil {
+		return "", err
+	}
+	if insertedExpiresAt.Valid {
+		if err := jobs.InsertTx(ctx, tx, DecisionExpireArgs{DecisionID: decisionID}, &river.InsertOpts{ScheduledAt: insertedExpiresAt.Time}); err != nil {
+			return "", err
+		}
+	}
+	if _, err := publishCardMessage(ctx, queries, message); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return decisionID, nil
+}
+
+// SettleBrowserTakeoverDecision settles any pending browser_takeover decision
+// card for takeoverID to its terminal status and outcome_code, advancing the
+// card version so clients collapse it in place without waking the Agent.
+func (s *Service) SettleBrowserTakeoverDecision(
+	ctx context.Context,
+	takeoverID, deciderActorID, terminalState string,
+	stoppedByUser bool,
+) error {
+	takeoverID = strings.TrimSpace(takeoverID)
+	deciderActorID = strings.TrimSpace(deciderActorID)
+	if s == nil || s.pool == nil || takeoverID == "" {
+		return nil
+	}
+	status, answerJSON, resultJSON, err := browserTakeoverTerminalFields(terminalState, stoppedByUser)
+	if err != nil {
+		return err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM decisions
+ WHERE kind='browser_takeover' AND view->>'takeover_id'=$1 AND status='pending'
+ ORDER BY id`, takeoverID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var settleErr error
+	for _, id := range ids {
+		settleErr = errors.Join(settleErr, s.settleBrowserTakeoverCard(ctx, id, deciderActorID, status, answerJSON, resultJSON))
+	}
+	return settleErr
+}
+
+func (s *Service) settleBrowserTakeoverCard(
+	ctx context.Context,
+	decisionID, deciderActorID, status string,
+	answerJSON, resultJSON []byte,
+) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	live, err := lockDecisionRoomScan(ctx, tx, decisionID)
+	if err != nil || !live {
+		return err
+	}
+	var tenantID, roomID, cardDeciderID, messageID string
+	err = tx.QueryRow(ctx, `SELECT tenant_id, room_id, decider_actor_id, message_id
+ FROM decisions WHERE id=$1 AND kind='browser_takeover' AND status='pending' FOR UPDATE`, decisionID).Scan(
+		&tenantID, &roomID, &cardDeciderID, &messageID,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	queries := store.New(tx)
+	if err := queries.LockTenantDeliveryRooms(ctx, store.LockTenantDeliveryRoomsParams{
+		TenantID: tenantID, RoomIds: []string{roomID},
+	}); err != nil {
+		return err
+	}
+	if status == "answered" {
+		actorID := deciderActorID
+		if actorID == "" {
+			actorID = cardDeciderID
+		}
+		tag, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='answered', answer=$2::jsonb, result=$3::jsonb,
+     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, actorID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		if err := messagecreation.AdvanceCards(ctx, queries, tenantID, actorID, []string{messageID}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, resultJSON)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	if err := messagecreation.AdvanceCards(ctx, queries, tenantID, cardDeciderID, []string{messageID}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) settleBrowserTakeoverBeforeDecision(
+	ctx context.Context,
+	db store.DBTX,
+	accountID, decisionID string,
+	command DecisionAnswerCommand,
+) (*BrowserTakeoverSettleOutcome, error) {
+	if strings.TrimSpace(command.Comment) != "" || command.ConnectionID != "" || command.Remember || command.ApprovalScope != "" ||
+		len(command.Answers) > 0 || len(command.Links) > 0 || len(command.AttachmentUploadIDs) > 0 {
+		return nil, nil
+	}
+	var action string
+	switch command.Decision {
+	case "done":
+		action = "return"
+	case "skipped":
+		action = "cancel"
+	default:
+		return nil, nil
+	}
+	authority, err := store.New(db).GetDecisionAuthority(ctx, store.GetDecisionAuthorityParams{
+		AccountID: accountID, DecisionID: decisionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if authority.Kind != DecisionKindBrowserTakeover ||
+		authority.CallerActorID != authority.DeciderActorID ||
+		authority.CardVersion != command.ExpectedVersion ||
+		!authority.Open {
+		return nil, nil
+	}
+	var view BrowserTakeoverDecision
+	if err := json.Unmarshal(authority.View, &view); err != nil || strings.TrimSpace(view.TakeoverID) == "" {
+		return nil, ErrInvalid
+	}
+	outcome, err := s.browserTakeoverSettler.SettleBrowserTakeover(ctx, view.TakeoverID, view.RunID, action)
+	if err != nil {
+		return nil, err
+	}
+	return &outcome, nil
+}
+
+func (s *Service) reconcileBrowserTakeoverDecision(
+	ctx context.Context,
+	accountID, decisionID string,
+	expectedVersion int64,
+	outcome BrowserTakeoverSettleOutcome,
+) (CreateResult, error) {
+	status, answerJSON, resultJSON, err := browserTakeoverTerminalFields(outcome.Status, outcome.StoppedByUser)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	queries := store.New(tx)
+	location, err := queries.LocateDecision(ctx, decisionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CreateResult{}, ErrNotFound
+	}
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if err := queries.AcquireAdvisoryTransactionLock(ctx, "room-membership|"+location.RoomID); err != nil {
+		return CreateResult{}, err
+	}
+	authority, err := queries.GetDecisionAuthority(ctx, store.GetDecisionAuthorityParams{
+		AccountID: accountID, DecisionID: decisionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CreateResult{}, ErrNotFound
+	}
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if authority.CallerActorID != authority.DeciderActorID {
+		return CreateResult{}, ErrForbidden
+	}
+	if authority.Kind != DecisionKindBrowserTakeover {
+		return CreateResult{}, ErrConflict
+	}
+	if err := queries.LockTenantDeliveryRooms(ctx, store.LockTenantDeliveryRoomsParams{
+		TenantID: location.TenantID, RoomIds: []string{location.RoomID},
+	}); err != nil {
+		return CreateResult{}, err
+	}
+	if authority.Open {
+		if authority.CardVersion != expectedVersion {
+			return CreateResult{}, ErrConflict
+		}
+		if status == "answered" {
+			if _, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='answered', answer=$2::jsonb, result=$3::jsonb,
+     decided_at=clock_timestamp(), decided_by_actor_id=$4, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, answerJSON, resultJSON, authority.CallerActorID); err != nil {
+				return CreateResult{}, err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `UPDATE decisions
+ SET status='expired', result=$2::jsonb, finished_at=clock_timestamp()
+ WHERE id=$1 AND status='pending'`, decisionID, resultJSON); err != nil {
+				return CreateResult{}, err
+			}
+		}
+		if err := messagecreation.AdvanceCards(ctx, queries, location.TenantID, authority.CallerActorID, []string{authority.MessageID}); err != nil {
+			return CreateResult{}, err
+		}
+	} else if authority.CardVersion < expectedVersion {
+		return CreateResult{}, ErrConflict
+	}
+	response, err := loadTypedCardMessageResponse(ctx, queries, authority.MessageID)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CreateResult{}, err
+	}
+	return CreateResult{Status: http.StatusOK, Body: response}, nil
+}

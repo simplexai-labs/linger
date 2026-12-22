@@ -1,0 +1,533 @@
+package localtools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type liveViewportRequest struct {
+	PhoneID   string        `json:"phoneId"`
+	SessionID string        `json:"sessionId"`
+	RoomID    string        `json:"roomId"`
+	Runs      []takeoverRun `json:"runs"`
+}
+
+type liveViewportFrameRequest struct {
+	PhoneID           string        `json:"phoneId"`
+	SessionID         string        `json:"sessionId"`
+	RoomID            string        `json:"roomId"`
+	ViewportSessionID string        `json:"viewportSessionId"`
+	Runs              []takeoverRun `json:"runs"`
+	MaxWidth          int           `json:"maxWidth,omitempty"`
+	Quality           int           `json:"quality,omitempty"`
+	IfNoneMatch       string        `json:"ifNoneMatch,omitempty"`
+	SinceVersion      uint64        `json:"sinceVersion,omitempty"`
+}
+
+type liveViewportControlRequest struct {
+	PhoneID           string        `json:"phoneId"`
+	SessionID         string        `json:"sessionId"`
+	RoomID            string        `json:"roomId"`
+	ViewportSessionID string        `json:"viewportSessionId"`
+	Runs              []takeoverRun `json:"runs"`
+	Action            string        `json:"action"`
+}
+
+type liveViewportTakeover struct {
+	ID        string    `json:"id"`
+	Origin    string    `json:"origin"`
+	Kind      string    `json:"kind"`
+	Status    string    `json:"status"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	TaskID    string    `json:"taskId,omitempty"`
+	HasCover  bool      `json:"hasCover,omitempty"`
+}
+
+type liveViewportState struct {
+	Mode                    string                `json:"mode"`
+	SessionID               string                `json:"sessionId"`
+	RunID                   string                `json:"runId"`
+	TaskID                  string                `json:"taskId,omitempty"`
+	AgentActorID            string                `json:"agentActorId"`
+	Source                  string                `json:"source"`
+	AppName                 string                `json:"appName"`
+	BundleID                string                `json:"bundleId,omitempty"`
+	Summary                 string                `json:"summary,omitempty"`
+	Paused                  bool                  `json:"paused"`
+	PauseBudgetRemainingSec int                   `json:"pauseBudgetRemainingSec"`
+	CanPause                bool                  `json:"canPause"`
+	CanObserveFrame         bool                  `json:"canObserveFrame"`
+	CanTakeover             bool                  `json:"canTakeover"`
+	Takeover                *liveViewportTakeover `json:"takeover,omitempty"`
+}
+
+type liveViewportResponse struct {
+	Viewport  *liveViewportState  `json:"viewport"`
+	Viewports []liveViewportState `json:"viewports"`
+}
+
+type liveViewportControlResponse struct {
+	Paused                  bool `json:"paused"`
+	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
+}
+
+func (b *takeoverBridge) activeOperations() []*operation {
+	if b == nil || b.manager == nil {
+		return nil
+	}
+	b.manager.mu.Lock()
+	ops := make([]*operation, 0, len(b.manager.operations))
+	for op := range b.manager.operations {
+		ops = append(ops, op)
+	}
+	b.manager.mu.Unlock()
+	return ops
+}
+
+func (b *takeoverBridge) canObserveOperationFrame(snap operationViewportSnapshot) bool {
+	if b == nil || b.manager == nil || snap.closing || snap.source == "" {
+		return false
+	}
+	if b.manager.captureLiveViewportFrameFn != nil {
+		return true
+	}
+	switch snap.source {
+	case liveViewportSourceAgentBrowser:
+		return nativeBrowserAlive(snap.nativeBrowser)
+	case liveViewportSourceDesktopWindow:
+		if snap.windowID == 0 {
+			return false
+		}
+		return b.manager.windowShareHelperAvailable()
+	case liveViewportSourceUserChrome:
+		// Everyday Chrome runs without a verified tab-scoped ScreenCaptureKit
+		// window ID, so keep live-frame observation disabled until tab-scoped
+		// capture is wired rather than capturing an arbitrary Chrome window.
+		return false
+	default:
+		return false
+	}
+}
+
+func (b *takeoverBridge) findOperationForRun(key takeoverRun) *operation {
+	if !completeRunKey(key) {
+		return nil
+	}
+	for _, op := range b.activeOperations() {
+		if op.takeoverRunKey() == key {
+			return op
+		}
+	}
+	return nil
+}
+
+func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewportState, *handoff) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.current
+	if h == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	if h.ctx.Err() != nil || !now.Before(h.expires) {
+		b.finishHandoffLocked(h, "expired", false)
+		return nil, nil
+	}
+	wasControlled := h.status == "controlled"
+	h.releaseInactive(now)
+	if wasControlled && h.status == "pending" {
+		b.notifyPending()
+		b.notifyLifecycleLocked()
+	} else if wasControlled && h.status == "lost" {
+		b.recordEndedLocked(h, false)
+	}
+	if h.status != "pending" && h.status != "controlled" {
+		return nil, nil
+	}
+	for _, run := range runs {
+		if normalizeRunKey(run) != h.run {
+			continue
+		}
+		sessionID := h.sessionID
+		if sessionID == "" {
+			sessionID = "vp_" + h.id
+		}
+		appName := h.appName
+		if appName == "" {
+			appName = "Google Chrome"
+		}
+		bundleID := h.bundleID
+		if bundleID == "" {
+			bundleID = "com.google.Chrome"
+		}
+		summary := ""
+		remainingSec := 0
+		if op := b.findOperationForRun(h.run); op != nil {
+			snap := op.viewportSnapshot()
+			sessionID = snap.sessionID
+			if snap.appName != "" {
+				appName = snap.appName
+			}
+			if snap.bundleID != "" {
+				bundleID = snap.bundleID
+			}
+			summary = snap.summary
+			if op.pauseGate != nil {
+				_, rem, closed := op.pauseGate.State()
+				if !closed {
+					remainingSec = durationToRemainingSec(rem)
+				}
+			}
+		}
+		takeover := &liveViewportTakeover{
+			ID:        h.id,
+			Origin:    h.origin,
+			Kind:      h.kind,
+			Status:    h.status,
+			ExpiresAt: h.expires.UTC(),
+			TaskID:    run.TaskID,
+			HasCover:  len(h.coverJPEG) > 0,
+		}
+		return &liveViewportState{
+			Mode:                    liveViewportModeTakeover,
+			SessionID:               sessionID,
+			RunID:                   run.RunID,
+			TaskID:                  run.TaskID,
+			AgentActorID:            run.AgentActorID,
+			Source:                  liveViewportSourceAgentBrowser,
+			AppName:                 appName,
+			BundleID:                bundleID,
+			Summary:                 summary,
+			Paused:                  false,
+			PauseBudgetRemainingSec: remainingSec,
+			CanPause:                false,
+			CanObserveFrame:         false,
+			CanTakeover:             true,
+			Takeover:                takeover,
+		}, h
+	}
+	return nil, nil
+}
+
+func (b *takeoverBridge) resolveViewportState(req liveViewportRequest) liveViewportResponse {
+	viewports := make([]liveViewportState, 0)
+	var takeoverRunKey *takeoverRun
+	if state, h := b.activeTakeoverForRuns(req.Runs); state != nil {
+		viewports = append(viewports, *state)
+		if h != nil {
+			key := h.run
+			takeoverRunKey = &key
+		}
+	}
+
+	type candidate struct {
+		op       *operation
+		snap     operationViewportSnapshot
+		run      takeoverRun
+		runOrder int
+	}
+	runIndex := make(map[takeoverRun]struct {
+		run   takeoverRun
+		order int
+	}, len(req.Runs))
+	for i, run := range req.Runs {
+		key := normalizeRunKey(run)
+		if !completeRunKey(key) {
+			continue
+		}
+		if _, exists := runIndex[key]; !exists {
+			runIndex[key] = struct {
+				run   takeoverRun
+				order int
+			}{run: run, order: i}
+		}
+	}
+
+	var candidates []candidate
+	for _, op := range b.activeOperations() {
+		key := op.takeoverRunKey()
+		if takeoverRunKey != nil && key == *takeoverRunKey {
+			continue
+		}
+		matched, ok := runIndex[key]
+		if !ok {
+			continue
+		}
+		snap := op.viewportSnapshot()
+		if snap.closing || snap.source == "" {
+			continue
+		}
+		if snap.source == liveViewportSourceAgentBrowser && b.manager.captureLiveViewportFrameFn == nil && !nativeBrowserAlive(snap.nativeBrowser) {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			op:       op,
+			snap:     snap,
+			run:      matched.run,
+			runOrder: matched.order,
+		})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if !a.snap.updatedAt.Equal(b.snap.updatedAt) {
+			if a.snap.updatedAt.After(b.snap.updatedAt) {
+				return -1
+			}
+			return 1
+		}
+		if a.runOrder != b.runOrder {
+			if a.runOrder < b.runOrder {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.snap.sessionID, b.snap.sessionID)
+	})
+
+	for _, c := range candidates {
+		paused, remaining, closed := c.op.pauseGate.State()
+		remainingSec := durationToRemainingSec(remaining)
+		canPause := !closed && (paused || remainingSec > 0)
+		appName := c.snap.appName
+		if appName == "" {
+			appName = "Desktop"
+		}
+		viewports = append(viewports, liveViewportState{
+			Mode:                    liveViewportModeObserving,
+			SessionID:               c.snap.sessionID,
+			RunID:                   c.run.RunID,
+			TaskID:                  c.run.TaskID,
+			AgentActorID:            c.run.AgentActorID,
+			Source:                  c.snap.source,
+			AppName:                 appName,
+			BundleID:                c.snap.bundleID,
+			Summary:                 c.snap.summary,
+			Paused:                  paused,
+			PauseBudgetRemainingSec: remainingSec,
+			CanPause:                canPause,
+			CanObserveFrame:         b.canObserveOperationFrame(c.snap),
+			CanTakeover:             false,
+		})
+	}
+
+	var primary *liveViewportState
+	if len(viewports) > 0 {
+		first := viewports[0]
+		primary = &first
+	}
+	return liveViewportResponse{
+		Viewport:  primary,
+		Viewports: viewports,
+	}
+}
+
+func (b *takeoverBridge) matchAuthorizedSession(runs []takeoverRun, viewportSessionID string) (*operation, operationViewportSnapshot, takeoverRun, bool) {
+	if viewportSessionID == "" {
+		return nil, operationViewportSnapshot{}, takeoverRun{}, false
+	}
+	runSet := make(map[takeoverRun]takeoverRun, len(runs))
+	for _, run := range runs {
+		key := normalizeRunKey(run)
+		if completeRunKey(key) {
+			runSet[key] = run
+		}
+	}
+	for _, op := range b.activeOperations() {
+		matchedRun, ok := runSet[op.takeoverRunKey()]
+		if !ok {
+			continue
+		}
+		snap := op.viewportSnapshot()
+		if snap.closing || snap.sessionID != viewportSessionID {
+			continue
+		}
+		return op, snap, matchedRun, true
+	}
+	return nil, operationViewportSnapshot{}, takeoverRun{}, false
+}
+
+func (b *takeoverBridge) isTakeoverSession(runs []takeoverRun, viewportSessionID string) bool {
+	state, _ := b.activeTakeoverForRuns(runs)
+	return state != nil && state.SessionID == viewportSessionID
+}
+
+func (b *takeoverBridge) serveLiveViewport(w http.ResponseWriter, r *http.Request) {
+	var req liveViewportRequest
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil || req.PhoneID == "" || req.SessionID == "" || req.RoomID == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	resp := b.resolveViewportState(req)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func clampLiveViewportMaxWidth(v int) int {
+	if v <= 0 {
+		return liveViewportDefaultMaxWidth
+	}
+	if v < liveViewportMinMaxWidth {
+		return liveViewportMinMaxWidth
+	}
+	if v > liveViewportMaxMaxWidth {
+		return liveViewportMaxMaxWidth
+	}
+	return v
+}
+
+func clampLiveViewportQuality(v int) int {
+	if v <= 0 {
+		return liveViewportDefaultQuality
+	}
+	if v < liveViewportMinQuality {
+		return liveViewportMinQuality
+	}
+	if v > liveViewportMaxQuality {
+		return liveViewportMaxQuality
+	}
+	return v
+}
+
+func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.Request) {
+	var req liveViewportFrameRequest
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil ||
+		req.PhoneID == "" || req.SessionID == "" || req.RoomID == "" || req.ViewportSessionID == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if b.isTakeoverSession(req.Runs, req.ViewportSessionID) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	op, snap, _, ok := b.matchAuthorizedSession(req.Runs, req.ViewportSessionID)
+	if !ok {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if returnedID, _ := op.pages.returnedTarget(); returnedID != "" {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if snap.source == "" || !b.canObserveOperationFrame(snap) || op.viewportTakeoverBusy.Load() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	captureCtx, cancel := context.WithTimeout(r.Context(), liveViewportCaptureTimeout)
+	defer cancel()
+	releaseSlot, err := op.acquireViewportCaptureSlot(captureCtx)
+	if err != nil {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	defer releaseSlot()
+	if op.viewportTakeoverBusy.Load() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if returnedID, _ := op.pages.returnedTarget(); returnedID != "" {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	// Re-snapshot inside the capture slot so source transitions are current.
+	snap = op.viewportSnapshot()
+	if snap.closing {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if snap.source == "" || !b.canObserveOperationFrame(snap) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	spec := liveViewportCaptureSpec{
+		Source:   snap.source,
+		WindowID: snap.windowID,
+		BundleID: snap.bundleID,
+		MaxWidth: clampLiveViewportMaxWidth(req.MaxWidth),
+		Quality:  clampLiveViewportQuality(req.Quality),
+	}
+	jpegBytes, width, height, err := b.captureLiveViewportFrame(captureCtx, op, snap, spec)
+	if err != nil || len(jpegBytes) == 0 || width < 1 || height < 1 || len(jpegBytes) > liveViewportMaxFrameBytes {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	sum := sha256.Sum256(jpegBytes)
+	op.viewportFrameMu.Lock()
+	if !op.viewportHasFrame || sum != op.viewportFrameHash {
+		op.viewportFrameVer++
+		op.viewportFrameHash = sum
+		op.viewportFrameETag = fmt.Sprintf(`"vp-%d-%x"`, op.viewportFrameVer, sum[:8])
+		op.viewportHasFrame = true
+	}
+	version := op.viewportFrameVer
+	etag := op.viewportFrameETag
+	op.viewportFrameMu.Unlock()
+
+	if etagMatches(req.IfNoneMatch, etag) || (req.SinceVersion > 0 && req.SinceVersion == version) {
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Frame-Width", strconv.Itoa(width))
+	w.Header().Set("X-Frame-Height", strconv.Itoa(height))
+	w.Header().Set("X-Frame-Version", strconv.FormatUint(version, 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(jpegBytes)
+}
+
+func (b *takeoverBridge) serveLiveViewportControl(w http.ResponseWriter, r *http.Request) {
+	var req liveViewportControlRequest
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil ||
+		req.PhoneID == "" || req.SessionID == "" || req.RoomID == "" || req.ViewportSessionID == "" ||
+		(req.Action != "pause" && req.Action != "resume") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if b.isTakeoverSession(req.Runs, req.ViewportSessionID) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	op, _, _, ok := b.matchAuthorizedSession(req.Runs, req.ViewportSessionID)
+	if !ok {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	wantPaused := req.Action == "pause"
+	paused, remaining, err := op.pauseGate.TrySetPaused(wantPaused)
+	if err != nil {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	op.syncWindowSharePaused(paused)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(liveViewportControlResponse{
+		Paused:                  paused,
+		PauseBudgetRemainingSec: durationToRemainingSec(remaining),
+	})
+}
+
+func etagMatches(headerValue, current string) bool {
+	if strings.TrimSpace(headerValue) == "" || current == "" {
+		return false
+	}
+	normCurrent := strings.TrimPrefix(strings.TrimSpace(current), "W/")
+	for _, part := range strings.Split(headerValue, ",") {
+		token := strings.TrimSpace(part)
+		if token == "*" {
+			return true
+		}
+		if strings.TrimPrefix(token, "W/") == normCurrent {
+			return true
+		}
+	}
+	return false
+}

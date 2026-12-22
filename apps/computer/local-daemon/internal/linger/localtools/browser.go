@@ -107,7 +107,8 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if stopped {
 		return nil, errors.New("COMPUTER_SITE_BLOCKED: browser takeover ended without return")
 	}
-	resuming := op.pages.returnedID != ""
+	returnedID, returnedOrigin := op.pages.returnedTarget()
+	resuming := returnedID != ""
 	if resuming && name != "browser_snapshot" {
 		return nil, fmt.Errorf("BROWSER_OBSERVE_REQUIRED: read the returned tab with ui.page() without a URL first: %w", errNotSent)
 	}
@@ -270,10 +271,10 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	confirmed = !errors.Is(err, errOutcomeUnknown)
 	if resuming {
 		url, _ := op.pages.current()
-		if err != nil || toolResultError(result) != nil || op.pages.currentTargetID() != op.pages.returnedID || takeoverOrigin(url) != op.pages.returnedOrigin {
+		if err != nil || toolResultError(result) != nil || op.pages.currentTargetID() != returnedID || takeoverOrigin(url) != returnedOrigin {
 			return nil, op.stopTakeoverResume()
 		}
-		op.pages.returnedID, op.pages.returnedOrigin = "", ""
+		op.pages.setReturnedTarget("", "")
 	}
 	if err == nil {
 		result = op.annotateBotWall(result, botWallChannelAgentCDP, requestedURL)
@@ -501,6 +502,7 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 		if err := op.dropBrowserSession(); err != nil {
 			return nil, err
 		}
+		op.clearViewportUserChrome()
 		op.userChrome = nil
 		op.userChromeVerified = false
 		op.userChromeRejected.Store(false)
@@ -509,12 +511,14 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 	// Each configure writes a new ConfiguredAt, even with the same token;
 	// a verdict on the old one does not.
 	case connection == nil && disconnected:
+		op.clearViewportUserChrome()
 		if dropErr := op.dropBrowserSession(); dropErr != nil {
 			return nil, errors.Join(errUserChromeDisconnected, dropErr)
 		}
 		return nil, errUserChromeDisconnected
 	case connection == nil, connection.State == browserTokenInvalid,
 		rejected && op.userChrome != nil && !connection.ConfiguredAt.After(op.userChrome.ConfiguredAt):
+		op.clearViewportUserChrome()
 		return nil, errUserChromeRejected
 	}
 	// The owner connected: end the session this Operation ran before, either

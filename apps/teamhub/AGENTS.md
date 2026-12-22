@@ -711,17 +711,26 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   content-free verification alert or the request ends. A desktop left
   open defers the alert for at most 30 seconds. Notification handles
   never contain Run or takeover IDs. See `docs/mobile.md` for the protocol.
-- Live computer viewport (`internal/app/handlers_live_viewport.go`) reuses the
-  paired-phone Noise session guard, `ListBrowserTakeoverRuns` (which also
-  projects `ctx.agent_actor_id`), and the private `BrowserTakeoverSocket`
-  bridge for `GET /v0/rooms/:roomId/live-viewport`,
-  `GET /v0/rooms/:roomId/live-viewport/:sessionId/frame`, and
-  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`. Metadata discovery
-  never triggers frame capture; `/frame` and `/control` return `410` for ended
-  sessions and `409` for transient capture/budget/takeover conflicts (reserving
-  `404` strictly for unconfigured/unsupported hosts so mobile `WeakSet`
-  downgrade caches are never poisoned). Frame responses are bounded to 2 MiB
-  and never persisted or cached (`Cache-Control: no-store`).
+- Live computer viewport (`internal/app/handlers_live_viewport.go`) and
+  browser takeover (`internal/app/handlers_browser_takeover.go`,
+  `internal/typedcard/decision_browser_takeover.go`) reuse the paired-phone
+  Noise session guard, `ListBrowserTakeoverRuns` (which also projects
+  `ctx.agent_actor_id`), and the private `BrowserTakeoverSocket` bridge for
+  `GET /v0/rooms/:roomId/live-viewport` (returning both `viewports[]` and
+  backwards-compatible `viewport`),
+  `GET /v0/rooms/:roomId/live-viewport/:sessionId/frame`,
+  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`, and
+  `GET /v0/rooms/:roomId/browser-takeover/:id/cover` (read-only static cover
+  JPEG without claiming). Metadata discovery never triggers frame capture;
+  `/frame` and `/control` return `410` for ended sessions and `409` for
+  transient capture/budget/takeover conflicts (reserving `404` strictly for
+  unconfigured/unsupported hosts so mobile `WeakSet` downgrade caches are never
+  poisoned). Frame and cover responses are bounded to 2 MiB and never
+  persisted or cached (`Cache-Control: no-store`). TeamHub also subscribes to
+  `/browser-takeover/lifecycle/wait` to persist `browser_takeover` decision
+  cards and collapse them with structured `outcome_code` (`returned`,
+  `cancelled`, `stopped_by_user`, `expired`, `lost`) on lease-less or leased
+  settlement and `POST /v0/decisions/:decisionId` (`done` / `skipped`).
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

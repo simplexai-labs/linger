@@ -178,9 +178,31 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		p.call(ctx, "Performance.enable", nil, nil) != nil || p.validate(ctx) != nil {
 		return nil, errTakeoverPageLost
 	}
-	op.pages.returnedID, op.pages.returnedOrigin = p.targetID, p.origin
+	op.pages.setReturnedTarget(p.targetID, p.origin)
 	success = true
 	return p, nil
+}
+
+// captureCover takes one read-only static JPEG screenshot of the pinned page
+// before setPhoneViewport resizes it, normalized to the live-viewport width
+// and byte limits so mobile cards can preview the gate without claiming.
+func (p *takeoverPage) captureCover(ctx context.Context) ([]byte, int, int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ws == nil || p.sessionID == "" {
+		return nil, 0, 0, errTakeoverPageLost
+	}
+	var shot struct{ Data []byte }
+	params := map[string]any{
+		"format":                "jpeg",
+		"quality":               liveViewportDefaultQuality,
+		"fromSurface":           true,
+		"captureBeyondViewport": false,
+	}
+	if p.call(ctx, "Page.captureScreenshot", params, &shot) != nil || len(shot.Data) == 0 {
+		return nil, 0, 0, errTakeoverPageLost
+	}
+	return normalizeLiveViewportJPEG(shot.Data, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
 }
 
 func (p *takeoverPage) connect(ctx context.Context, browser *nativeBrowser) error {
@@ -204,9 +226,27 @@ func (op *operation) originalBrowserAvailable(ctx context.Context) bool {
 		return false
 	default:
 	}
-	p := &takeoverPage{targetID: op.pages.returnedID, origin: op.pages.returnedOrigin}
+	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	if err != nil {
+		return false
+	}
+	defer releaseObserve()
+	returnedID, returnedOrigin := op.pages.returnedTarget()
+	p := &takeoverPage{targetID: returnedID, origin: returnedOrigin}
 	defer p.close()
 	return p.connect(ctx, op.nativeBrowser) == nil
+}
+
+func (p *browserPages) returnedTarget() (string, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.returnedID, p.returnedOrigin
+}
+
+func (p *browserPages) setReturnedTarget(id, origin string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.returnedID, p.returnedOrigin = id, origin
 }
 
 func (p *browserPages) forgetBeforeReturn() {

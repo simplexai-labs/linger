@@ -580,6 +580,52 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+    BrowserTakeoverDecisionView:
+      type: object
+      additionalProperties: false
+      description: >-
+        The view of a browser_takeover decision: an active computer or browser
+        checkpoint that asks the owner to sign in, pass verification, or solve a
+        challenge on their paired phone or desktop. Settling records done or
+        skipped with a structured outcome_code so every client collapses the
+        card to a single-line receipt.
+      required:
+        - takeover_id
+        - agent_actor_id
+        - kind
+        - source
+        - app_name
+        - can_takeover
+        - has_cover
+      properties:
+        takeover_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        agent_actor_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        run_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        task_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        session_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        origin:
+          type: string
+          description: The pinned page's HTTP(S) origin, without path or credentials.
+        kind:
+          $ref: "./browser-takeover.yaml#/components/schemas/BrowserTakeoverKind"
+        source:
+          $ref: "./live-viewport.yaml#/components/schemas/LiveViewportSource"
+        app_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        bundle_id:
+          type: string
+          maxLength: 200
+        can_takeover:
+          type: boolean
+        has_cover:
+          type: boolean
     RoomCreationDecisionView:
       description: >-
         The view of a room_creation decision: the Room TeamHub froze when the
@@ -608,6 +654,7 @@ components:
           computer_permission,
           search_key,
           web_site_auth,
+          browser_takeover,
         ]
       x-enum-varnames:
         [
@@ -625,6 +672,7 @@ components:
           DecisionKindComputerPermission,
           DecisionKindSearchKey,
           DecisionKindWebSiteAuth,
+          DecisionKindBrowserTakeover,
         ]
       description: >-
         profile_setup_apps, profile_setup_web_search, and profile_setup_sources
@@ -728,7 +776,7 @@ components:
             the Computer reports every permission granted) for
             computer_permission; submit for question; connected or skipped for
             profile_setup_apps and profile_setup_web_search; done or skipped
-            for profile_setup_sources.
+            for profile_setup_sources and browser_takeover.
         comment:
           type: string
           minLength: 1
@@ -826,8 +874,9 @@ components:
           type: string
           maxLength: 64
           description: >-
-            Optional structured terminal reason code when status is expired
-            (for example withdrawn_by_agent or stopped_by_user).
+            Optional structured terminal reason code (for example
+            withdrawn_by_agent, stopped_by_user, returned, cancelled, expired,
+            or lost).
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: >-
@@ -865,6 +914,8 @@ components:
           $ref: "#/components/schemas/SearchKeyDecisionView"
         web_site_auth:
           $ref: "#/components/schemas/WebSiteAuthDecisionView"
+        browser_takeover:
+          $ref: "#/components/schemas/BrowserTakeoverDecisionView"
     DecisionRequest:
       type: object
       additionalProperties: false

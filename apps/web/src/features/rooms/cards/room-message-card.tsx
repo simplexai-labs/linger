@@ -28,6 +28,10 @@ const views = {
     default: (await import("./decision-browser-connection-view"))
       .BrowserConnectionDecision,
   })),
+  browser_takeover: lazy(async () => ({
+    default: (await import("./decision-browser-takeover-view"))
+      .BrowserTakeoverDecision,
+  })),
   computer_permission: lazy(async () => ({
     default: (await import("./decision-computer-permission-view"))
       .ComputerPermissionDecision,

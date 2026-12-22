@@ -2761,6 +2761,59 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Gone'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/rooms/{roomId}/browser-takeover/{id}/cover:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    get:
+      tags: [Messages]
+      operationId: getBrowserTakeoverCover
+      summary: Read the pre-captured static JPEG cover for a waiting browser takeover without claiming or resizing the tab.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One pre-captured static JPEG cover image. Never persist or cache this frame.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            ETag:
+              description: Strong quoted cover content hash.
+              schema: { type: string }
+            X-Frame-Width:
+              schema: { type: integer }
+            X-Frame-Height:
+              schema: { type: integer }
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '304':
+          description: The cached cover matches If-None-Match.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            ETag:
+              schema: { type: string }
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '410':
+          $ref: '../components/common.yaml#/components/responses/Gone'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/rooms/{roomId}/live-viewport:
     parameters:
       - $ref: '#/components/parameters/RoomId'

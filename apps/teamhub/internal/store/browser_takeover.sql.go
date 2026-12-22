@@ -37,6 +37,48 @@ func (q *Queries) GetBrowserTakeoverAlertRoom(ctx context.Context, runID string)
 	return i, err
 }
 
+const getBrowserTakeoverCardTarget = `-- name: GetBrowserTakeoverCardTarget :one
+SELECT ctx.tenant_id,
+       registration.created_by_actor_id AS owner_actor_id,
+       ctx.agent_actor_id,
+       COALESCE(origin.room_id,live.home_room_id,run.status_room_id)::text AS room_id,
+       COALESCE(ctx.task_id,'')::text AS task_id
+FROM agent_local_runs run
+JOIN agent_execution_contexts ctx ON ctx.context_key=run.context_key
+JOIN agent_registrations registration
+  ON registration.actor_id=ctx.agent_actor_id
+ AND registration.tenant_id=ctx.tenant_id
+ AND registration.agent_management_id=ctx.agent_management_id
+LEFT JOIN work_item_room_links origin
+  ON origin.work_item_id=ctx.task_id AND origin.tenant_id=ctx.tenant_id AND origin.link_type='origin'
+LEFT JOIN voice_live_tasks live ON live.work_item_id=ctx.task_id
+WHERE run.run_id=$1 AND run.status='running' AND NOT run.cancellation_requested
+  AND run.status_room_id IS NOT NULL AND ctx.terminal_reason IS NULL
+`
+
+type GetBrowserTakeoverCardTargetRow struct {
+	TenantID     string `json:"tenant_id"`
+	OwnerActorID string `json:"owner_actor_id"`
+	AgentActorID string `json:"agent_actor_id"`
+	RoomID       string `json:"room_id"`
+	TaskID       string `json:"task_id"`
+}
+
+// Resolves the destination Room, Human owner, requesting Agent, and optional
+// AlterEgo Task ID for persisting a browser_takeover decision card.
+func (q *Queries) GetBrowserTakeoverCardTarget(ctx context.Context, runID string) (GetBrowserTakeoverCardTargetRow, error) {
+	row := q.db.QueryRow(ctx, getBrowserTakeoverCardTarget, runID)
+	var i GetBrowserTakeoverCardTargetRow
+	err := row.Scan(
+		&i.TenantID,
+		&i.OwnerActorID,
+		&i.AgentActorID,
+		&i.RoomID,
+		&i.TaskID,
+	)
+	return i, err
+}
+
 const listBrowserTakeoverRuns = `-- name: ListBrowserTakeoverRuns :many
 SELECT run.run_id,ctx.context_key,ctx.tenant_id,owner.id AS owner_actor_id,
        computer.computer_id,ctx.agent_management_id,ctx.agent_actor_id,COALESCE(ctx.task_id,'')::text AS task_id

@@ -55,6 +55,10 @@ func (a *App) decideDecision(c *gin.Context) {
 		a.writeLocalBrowserConnectionError(c, roomagent.LocalBrowserConnectionSkip, err)
 		return
 	}
+	if errors.Is(err, errBrowserTakeoverBridgeUnavailable) {
+		a.writeError(c, http.StatusServiceUnavailable, "BROWSER_TAKEOVER_UNAVAILABLE", "The browser is unavailable")
+		return
+	}
 	// A sources card's uploads fail as they do on ordinary message creation.
 	if errors.Is(err, collaboration.ErrAttachmentUploadUnavailable) {
 		a.writeError(c, http.StatusConflict, "ATTACHMENT_UPLOAD_UNAVAILABLE", "message attachment upload is unavailable")

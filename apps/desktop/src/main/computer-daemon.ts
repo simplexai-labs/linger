@@ -99,6 +99,16 @@ export interface ComputerDaemonOptions {
   // into standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY when the environment has
   // no explicit HTTPS_PROXY.
   readonly resolveProxy?: (url: string) => Promise<string>;
+  // Resolves the private macOS Unix socket and shared secret used to bridge
+  // TeamHub and the local Computer Daemon for browser takeover and live
+  // computer viewport supervision.
+  readonly resolveBrowserTakeoverBridge?: (config: DesktopConfig) => Promise<
+    | Readonly<{
+        LINGER_BROWSER_TAKEOVER_SOCKET: string;
+        LINGER_BROWSER_TAKEOVER_SECRET: string;
+      }>
+    | undefined
+  >;
   // Reconciles persisted localmodels runtimeEnvironment against distribution.json
   // and active.json before writing computer/config.json on daemon launch/restart.
   readonly reconcileLocalmodelsRuntime?: (
@@ -762,6 +772,30 @@ export class ComputerDaemonModule implements Module {
         }
       }
       let env = this.#launchEnvironment(this.#env, config);
+      if (this.#options.resolveBrowserTakeoverBridge) {
+        delete env.LINGER_BROWSER_TAKEOVER_SOCKET;
+        delete env.LINGER_BROWSER_TAKEOVER_SECRET;
+        if (config.localServer !== false) {
+          try {
+            const bridge =
+              await this.#options.resolveBrowserTakeoverBridge(config);
+            if (
+              this.#stopping ||
+              this.#child ||
+              this.#driver ||
+              generation !== this.#launchGeneration
+            )
+              return;
+            if (bridge) {
+              env = { ...env, ...bridge };
+            }
+          } catch (error) {
+            ctx.log.warn("computer_daemon.takeover_bridge_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
       this.#launchedKitChannel = resolveConfiguredKitChannel(
         config.updateChannel,
         env,

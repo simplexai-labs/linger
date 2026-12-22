@@ -638,6 +638,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       initialDaemon.appVersion || shellVersion,
     ),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    ...(process.platform === "darwin"
+      ? {
+          resolveBrowserTakeoverBridge: (desktopConfig) =>
+            localServer.browserTakeoverBridgeEnv(desktopConfig.serverUrl),
+        }
+      : {}),
     reconcileLocalmodelsRuntime: async (ctx, env) => {
       await localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx, env });
     },

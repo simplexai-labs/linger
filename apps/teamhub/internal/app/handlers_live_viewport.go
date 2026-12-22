@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -100,7 +99,7 @@ func (a *App) getLiveViewport(c *gin.Context) {
 		return
 	}
 	if len(runs) == 0 {
-		c.JSON(http.StatusOK, httpapi.LiveViewportResponse{})
+		c.JSON(http.StatusOK, httpapi.LiveViewportResponse{Viewports: []httpapi.LiveViewportState{}})
 		return
 	}
 	result, status := callLiveViewportState(ctx, cfg, liveViewportBridgeRequest{
@@ -111,6 +110,8 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	})
 	switch status {
 	case http.StatusOK:
+		normalizeLiveViewportResponse(result)
+		a.attachLiveViewportDecisionIDs(ctx, runs[0].TenantID, result)
 		c.JSON(http.StatusOK, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid live viewport request")
@@ -123,31 +124,62 @@ func (a *App) getLiveViewport(c *gin.Context) {
 	}
 }
 
-func parseLiveViewportFrameParams(c *gin.Context) (maxWidth, quality int, sinceVersion uint64, ok bool) {
-	maxWidth = liveViewportDefaultMaxWidth
-	if raw := strings.TrimSpace(c.Query("maxWidth")); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < liveViewportMinMaxWidth || parsed > liveViewportMaxMaxWidth {
-			return 0, 0, 0, false
+func normalizeLiveViewportResponse(result *httpapi.LiveViewportResponse) {
+	if result == nil {
+		return
+	}
+	if result.Viewports == nil {
+		if result.Viewport != nil {
+			result.Viewports = []httpapi.LiveViewportState{*result.Viewport}
+		} else {
+			result.Viewports = []httpapi.LiveViewportState{}
 		}
-		maxWidth = parsed
+	}
+	if result.Viewport == nil && len(result.Viewports) > 0 {
+		first := result.Viewports[0]
+		result.Viewport = &first
+	}
+}
+
+func (a *App) attachLiveViewportDecisionIDs(ctx context.Context, tenantID string, result *httpapi.LiveViewportResponse) {
+	if result == nil {
+		return
+	}
+	if result.Viewport != nil && result.Viewport.Takeover != nil {
+		a.attachTakeoverDecisionID(ctx, tenantID, result.Viewport.Takeover)
+	}
+	for i := range result.Viewports {
+		if result.Viewports[i].Takeover != nil {
+			a.attachTakeoverDecisionID(ctx, tenantID, result.Viewports[i].Takeover)
+		}
+	}
+}
+
+func parseLiveViewportFrameParams(params httpapi.GetLiveViewportFrameParams) (maxWidth, quality int, sinceVersion uint64, ifNoneMatch string, ok bool) {
+	maxWidth = liveViewportDefaultMaxWidth
+	if params.MaxWidth != nil {
+		if *params.MaxWidth < liveViewportMinMaxWidth || *params.MaxWidth > liveViewportMaxMaxWidth {
+			return 0, 0, 0, "", false
+		}
+		maxWidth = *params.MaxWidth
 	}
 	quality = liveViewportDefaultQuality
-	if raw := strings.TrimSpace(c.Query("quality")); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < liveViewportMinQuality || parsed > liveViewportMaxQuality {
-			return 0, 0, 0, false
+	if params.Quality != nil {
+		if *params.Quality < liveViewportMinQuality || *params.Quality > liveViewportMaxQuality {
+			return 0, 0, 0, "", false
 		}
-		quality = parsed
+		quality = *params.Quality
 	}
-	if raw := strings.TrimSpace(c.Query("sinceVersion")); raw != "" {
-		parsed, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || parsed == 0 {
-			return 0, 0, 0, false
+	if params.SinceVersion != nil {
+		if *params.SinceVersion < 1 {
+			return 0, 0, 0, "", false
 		}
-		sinceVersion = parsed
+		sinceVersion = uint64(*params.SinceVersion)
 	}
-	return maxWidth, quality, sinceVersion, true
+	if params.IfNoneMatch != nil {
+		ifNoneMatch = strings.TrimSpace(*params.IfNoneMatch)
+	}
+	return maxWidth, quality, sinceVersion, ifNoneMatch, true
 }
 
 func (a *App) getLiveViewportFrame(c *gin.Context) {
@@ -156,7 +188,8 @@ func (a *App) getLiveViewportFrame(c *gin.Context) {
 		return
 	}
 	sessionID := c.Param("sessionId")
-	maxWidth, quality, sinceVersion, validParams := parseLiveViewportFrameParams(c)
+	params := contractParams[httpapi.GetLiveViewportFrameParams](c)
+	maxWidth, quality, sinceVersion, ifNoneMatch, validParams := parseLiveViewportFrameParams(params)
 	if sessionID == "" || len(sessionID) > 128 || !validParams {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid live viewport frame parameters")
 		return
@@ -181,7 +214,7 @@ func (a *App) getLiveViewportFrame(c *gin.Context) {
 		Runs:              runs,
 		MaxWidth:          maxWidth,
 		Quality:           quality,
-		IfNoneMatch:       strings.TrimSpace(c.GetHeader("If-None-Match")),
+		IfNoneMatch:       ifNoneMatch,
 		SinceVersion:      sinceVersion,
 	})
 	switch status {

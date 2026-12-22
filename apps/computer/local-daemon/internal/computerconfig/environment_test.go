@@ -13,9 +13,20 @@ func TestRuntimeEnvironmentRejectsControlPlaneCredentials(t *testing.T) {
 		"LINGER_GATEWAY_TOKEN":            "linger-token",
 		"UNRELATED_GATEWAY_TOKEN_COPY":    "linger-token",
 		"LINGER_COMPUTER_SERVICE_COMMAND": `["/bin/linger-computer","--config","/c.json"]`,
+		"LINGER_BROWSER_TAKEOVER_SOCKET":  "/tmp/lgr-bt-test/s",
+		"LINGER_BROWSER_TAKEOVER_SECRET":  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	got := RuntimeEnvironment(source, "linger-token")
-	for _, key := range []string{"LINGER_SERVER_URL", "linger_token", "LINGER_LLM_API_KEY", "LINGER_GATEWAY_TOKEN", "UNRELATED_GATEWAY_TOKEN_COPY", "LINGER_COMPUTER_SERVICE_COMMAND"} {
+	for _, key := range []string{
+		"LINGER_SERVER_URL",
+		"linger_token",
+		"LINGER_LLM_API_KEY",
+		"LINGER_GATEWAY_TOKEN",
+		"UNRELATED_GATEWAY_TOKEN_COPY",
+		"LINGER_COMPUTER_SERVICE_COMMAND",
+		"LINGER_BROWSER_TAKEOVER_SOCKET",
+		"LINGER_BROWSER_TAKEOVER_SECRET",
+	} {
 		if _, exists := got[key]; exists {
 			t.Fatalf("control value %q reached Runtime environment", key)
 		}
