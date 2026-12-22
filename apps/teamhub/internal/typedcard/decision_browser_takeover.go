@@ -594,18 +594,16 @@ func (s *Service) reconcileBrowserTakeoverDecision(
 
 // expireBrowserTakeoverDecision settles a due browser_takeover decision card
 // using the local daemon's authoritative status whenever available so an active
-// or just-completed takeover is never falsely marked expired.
-func (s *Service) expireBrowserTakeoverDecision(ctx context.Context, decisionID string) (bool, time.Duration, error) {
-	var status string
-	var remaining float64
-	var viewJSON []byte
-	err := s.pool.QueryRow(ctx, `SELECT status, extract(epoch FROM expires_at-clock_timestamp())::float8, view
- FROM decisions WHERE id=$1 AND kind='browser_takeover' AND expires_at IS NOT NULL`, decisionID).Scan(&status, &remaining, &viewJSON)
-	if errors.Is(err, pgx.ErrNoRows) || status != "pending" {
+// or just-completed takeover is never falsely marked expired. Transient bridge
+// or database errors are returned to the caller so the job retries cleanly.
+func (s *Service) expireBrowserTakeoverDecision(
+	ctx context.Context,
+	decisionID, status string,
+	remaining float64,
+	viewJSON []byte,
+) (bool, time.Duration, error) {
+	if status != "pending" {
 		return false, 0, nil
-	}
-	if err != nil {
-		return false, 0, err
 	}
 	if remaining > 0 {
 		return false, time.Duration(remaining*float64(time.Second)) + time.Second, nil
@@ -616,14 +614,18 @@ func (s *Service) expireBrowserTakeoverDecision(ctx context.Context, decisionID 
 	if s.browserTakeoverSettler != nil {
 		var view BrowserTakeoverDecision
 		if json.Unmarshal(viewJSON, &view) == nil && strings.TrimSpace(view.TakeoverID) != "" {
-			if inspect, inspectErr := s.browserTakeoverSettler.InspectBrowserTakeover(ctx, view.TakeoverID, view.RunID); inspectErr == nil {
-				if inspect.Active {
-					return false, 5 * time.Second, nil
-				}
-				if inspect.Known {
-					terminalState = inspect.Status
-					stoppedByUser = inspect.StoppedByUser
-				}
+			inspect, inspectErr := s.browserTakeoverSettler.InspectBrowserTakeover(ctx, view.TakeoverID, view.RunID)
+			if inspectErr != nil {
+				// Return transient bridge errors so River retries instead of
+				// permanently writing expired over a completed takeover.
+				return false, 0, inspectErr
+			}
+			if inspect.Active {
+				return false, 5 * time.Second, nil
+			}
+			if inspect.Known {
+				terminalState = inspect.Status
+				stoppedByUser = inspect.StoppedByUser
 			}
 		}
 	}
@@ -648,11 +650,14 @@ func (s *Service) expireBrowserTakeoverDecision(ctx context.Context, decisionID 
  FROM decisions WHERE id=$1 AND kind='browser_takeover' AND expires_at IS NOT NULL FOR UPDATE`, decisionID).Scan(
 		&lockedStatus, &lockedRemaining, &tenantID, &roomID, &deciderActorID, &messageID,
 	)
-	if errors.Is(err, pgx.ErrNoRows) || lockedStatus != "pending" {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, 0, nil
 	}
 	if err != nil {
 		return false, 0, err
+	}
+	if lockedStatus != "pending" {
+		return false, 0, nil
 	}
 	if lockedRemaining > 0 {
 		return false, time.Duration(lockedRemaining*float64(time.Second)) + time.Second, nil

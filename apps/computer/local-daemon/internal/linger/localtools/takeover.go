@@ -701,12 +701,12 @@ func (b *takeoverBridge) serveDecisionSettle(w http.ResponseWriter, r *http.Requ
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
+		return
+	}
 	h := b.current
 	if h == nil || h.id != req.ID || h.run.RunID != req.RunID || h.page == nil {
-		if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
-			writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
-			return
-		}
 		writeTakeoverDecisionGone(w, "expired", false)
 		return
 	}
@@ -764,8 +764,19 @@ func (b *takeoverBridge) serveDecisionStatus(w http.ResponseWriter, r *http.Requ
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// Check immutable ended history before inspecting b.current so a completed
+	// or user-stopped takeover that remains in b.current never gets reported as
+	// expired (or loses stoppedByUser) once its original deadline passes.
+	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
+		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
+		return
+	}
 	h := b.current
 	if h != nil && h.id == req.ID && (req.RunID == "" || h.run.RunID == req.RunID) {
+		if h.status != "pending" && h.status != "controlled" {
+			writeTakeoverDecisionGone(w, h.status, false)
+			return
+		}
 		now := time.Now()
 		if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 			b.finishHandoffLocked(h, "expired", false)
@@ -789,10 +800,6 @@ func (b *takeoverBridge) serveDecisionStatus(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeTakeoverDecisionGone(w, h.status, false)
-		return
-	}
-	if ev, ok := b.findEndedLocked(req.ID); ok && (req.RunID == "" || ev.RunID == req.RunID) {
-		writeTakeoverDecisionGone(w, ev.Status, ev.StoppedByUser)
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)
