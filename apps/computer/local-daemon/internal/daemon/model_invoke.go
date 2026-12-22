@@ -65,7 +65,6 @@ type modelInvokeRequest struct {
 	ExpectedSessionInstanceID string                     `json:"expected_session_instance_id,omitempty"`
 	WakeLocalModel            *bool                      `json:"wake_local_model,omitempty"`
 	StreamDeltas              bool                       `json:"stream_deltas,omitempty"`
-	Warmup                    bool                       `json:"warmup,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -224,7 +223,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 	}
 	caps := binding.PiCapabilities
 	piNativeJSONSchema := caps.SupportsNativeJSONSchema(request.StreamDeltas)
-	reasoningEffort, reasoningBudget := caps.InvokeThinking(request.ReasoningEffort, request.StreamDeltas, request.Mode == provider.ModelInvokeStructured && piNativeJSONSchema)
+	reasoningEffort := caps.InvokeThinking(request.ReasoningEffort, request.StreamDeltas, request.Mode == provider.ModelInvokeStructured && piNativeJSONSchema)
 	timeout := time.Duration(request.TimeoutMS) * time.Millisecond
 	invokeCtx, cancelInvoke := context.WithTimeout(ctx, provider.ModelInvokeTimeout(timeout))
 	var (
@@ -278,23 +277,14 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: timeout,
 		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
-		PiNativeJSONSchema:      piNativeJSONSchema,
-		PiReasoningBudgetTokens: reasoningBudget,
-		LocalEngine:             caps.Engine,
-		Environment:             envOverrides,
-		StreamDeltas:            request.StreamDeltas,
-		Warmup:                  request.Warmup,
-		OnDelta:                 onDelta,
+		PiNativeJSONSchema: piNativeJSONSchema,
+		LocalEngine:        caps.Engine,
+		Environment:        envOverrides,
+		StreamDeltas:       request.StreamDeltas,
+		OnDelta:            onDelta,
 	}
-	if specs, ok := d.localModels.(localModelPiSpecProvider); ok && invokeReq.LocalEngine == "polystrata" &&
-		localmodels.IsLocalRuntimeModel(model) && request.Mode == provider.ModelInvokeStructured &&
-		!request.StreamDeltas && request.SessionKey == "" {
-		if spec, found := specs.PiSpecForModel(model); found {
-			if limit := d.resolveLocalModelContextWindow(command.RuntimeType, model, int(spec.ContextTokens)); limit > 0 {
-				spec.ContextTokens = uint64(limit)
-			}
-			invokeReq.PiPromptExceedsContext = spec.PolyStrataPromptExceedsContext
-		}
+	if request.Mode == provider.ModelInvokeStructured && !request.StreamDeltas && request.SessionKey == "" {
+		invokeReq.PiPromptExceedsContext = binding.PromptExceedsContext
 	}
 	result := d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, d.modelInvoker.Invoke(ctx, invokeReq))
 	if piNativeJSONSchema &&
@@ -465,7 +455,7 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 		payload["runtime_version"] = result.RuntimeVersion
 	}
 	if d.modelInvokeDelta.Load() {
-		if result.StatefulSession && !result.SessionMismatch {
+		if outcome == provider.ModelInvokeCompleted && result.StatefulSession {
 			payload["stateful_session"] = true
 			if result.SessionInstanceID != "" && len(result.SessionInstanceID) <= 128 {
 				payload["session_instance_id"] = result.SessionInstanceID
