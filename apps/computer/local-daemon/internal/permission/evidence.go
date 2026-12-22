@@ -14,9 +14,10 @@ import (
 // evidence; a longer script is cut and marked so the judge stays cautious.
 const maxScriptBytes = 64 << 10
 
+// scriptInterpreters are the interpreters other than the shells in shellEvidence.
 var scriptInterpreters = map[string]bool{
-	"python": true, "python3": true, "node": true, "bash": true, "sh": true, "zsh": true,
-	"ruby": true, "perl": true, "deno": true, "bun": true, "tsx": true, "ts-node": true,
+	"python": true, "python3": true, "node": true, "ruby": true, "perl": true,
+	"deno": true, "bun": true, "tsx": true, "ts-node": true,
 }
 
 // ScriptEvidence attaches the script a shell command runs, so the judge sees
@@ -25,8 +26,18 @@ var scriptInterpreters = map[string]bool{
 // judge works from the command alone. A named script that cannot be read from
 // the workspace is reported missing.
 func ScriptEvidence(command, workspace string) *Evidence {
+	if workspace == "" {
+		return nil
+	}
+	if evidence, shell := shellEvidence(command, workspace); shell {
+		return evidence
+	}
 	fields := strings.Fields(command)
 	if len(fields) < 2 || !scriptInterpreters[filepath.Base(fields[0])] {
+		return nil
+	}
+	// A comment, redirect or assignment such as >out/node is not the interpreter.
+	if strings.HasPrefix(fields[0], "#") || strings.ContainsAny(fields[0], ";&|<>=") {
 		return nil
 	}
 	script := ""
@@ -40,6 +51,11 @@ func ScriptEvidence(command, workspace string) *Evidence {
 		script = strings.Trim(field, `"'`)
 		break
 	}
+	return readScript(script, workspace)
+}
+
+// readScript reads the script a command names from the workspace.
+func readScript(script, workspace string) *Evidence {
 	if script == "" || workspace == "" {
 		return nil
 	}
