@@ -14,13 +14,12 @@ import (
 )
 
 var (
-	ErrNotFound                   = errors.New("typed card source not found")
-	ErrForbidden                  = errors.New("typed card decision forbidden")
-	ErrInvalid                    = errors.New("typed card command invalid")
-	ErrConflict                   = errors.New("typed card state conflict")
-	ErrIdempotencyConflict        = errors.New("typed card idempotency key reused")
-	ErrRuntimeModelRequired       = errors.New("typed card runtime model required")
-	ErrBrowserTakeoverUnavailable = errors.New("browser takeover bridge unavailable")
+	ErrNotFound             = errors.New("typed card source not found")
+	ErrForbidden            = errors.New("typed card decision forbidden")
+	ErrInvalid              = errors.New("typed card command invalid")
+	ErrConflict             = errors.New("typed card state conflict")
+	ErrIdempotencyConflict  = errors.New("typed card idempotency key reused")
+	ErrRuntimeModelRequired = errors.New("typed card runtime model required")
 	// ErrAssigneeNotMember is the ErrInvalid a caller can name: the card's
 	// assignee is not a human member of its Room.
 	ErrAssigneeNotMember = fmt.Errorf("%w: assignee is not a human Room member", ErrInvalid)
