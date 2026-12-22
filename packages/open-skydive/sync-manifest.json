@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "efa5322af41cbdb01c63c2483b9ebfab0e275e02",
+  "upstreamCommit": "382a8eb4fb60814a25ac5c06f37cd3ff0e7538a3",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
-  "fileCount": 135,
+  "fileCount": 137,
   "files": {
     "apps/desktop/packaging/mac/skydive/ActionSettler.swift": {
-      "bytes": 26629,
-      "sha256": "ccb29d77e3cd86b95252674e541a0a3f7e8da34edc95e0bd8a06bd0285a89d02",
+      "bytes": 32147,
+      "sha256": "02624b1b0b7d40b04c9d4f5de1467910fd9b9a4d6a8932964a4e8e92adb36227",
       "source": "native/macos/Sources/SkydiveKit/ActionSettler.swift"
     },
     "apps/desktop/packaging/mac/skydive/AEC3/build-aec3.py": {
@@ -56,8 +56,8 @@
       "source": "native/macos/Sources/SkydiveKit/AXWindowAccess.swift"
     },
     "apps/desktop/packaging/mac/skydive/Blossom.swift": {
-      "bytes": 12255,
-      "sha256": "2666ff73f6657c8986d7db5e8fd479a4d9d2866c7e14678af952c1f1d9c8466b",
+      "bytes": 12305,
+      "sha256": "76e2e019168f95c135df76679ede4b345c4da9dd0d226e0e00fa6c9c0899cb01",
       "source": "native/macos/Sources/SkydiveKit/Blossom.swift"
     },
     "apps/desktop/packaging/mac/skydive/BlossomSurface.swift": {
@@ -76,8 +76,8 @@
       "source": "native/macos/Sources/SkydiveKit/ComposerEditor.swift"
     },
     "apps/desktop/packaging/mac/skydive/ComposerFocus.swift": {
-      "bytes": 3315,
-      "sha256": "356e499cd54af702824ade8fa3044249c55d5998ad948884cce28409b0a5a1c9",
+      "bytes": 12200,
+      "sha256": "6ce30756189a7648de99ab3332e473a2b8f6d6ecf5a7c9ee9a0f88abfa6e9ded",
       "source": "native/macos/Sources/SkydiveKit/ComposerFocus.swift"
     },
     "apps/desktop/packaging/mac/skydive/ComposerMenu.swift": {
@@ -111,8 +111,8 @@
       "source": "native/macos/Sources/SkydiveKit/GettingStarted.swift"
     },
     "apps/desktop/packaging/mac/skydive/Guardian.swift": {
-      "bytes": 30799,
-      "sha256": "1145ddacdbe41c654a2167fa93b0e56ad06eb06314cea4a6a21c927ce978a780",
+      "bytes": 31617,
+      "sha256": "9d367068b32c53c996168c0b7cce46354dc28193d291b20b6bd979974191b564",
       "source": "native/macos/Sources/SkydiveKit/Guardian.swift"
     },
     "apps/desktop/packaging/mac/skydive/GuardianCard.swift": {
@@ -146,13 +146,13 @@
       "source": "native/macos/Sources/SkydiveKit/InkSelection.swift"
     },
     "apps/desktop/packaging/mac/skydive/InkTracking.swift": {
-      "bytes": 22861,
-      "sha256": "0795d788fea4e10a2d8e26395cef28f7f0c9a45708328b71bfb3da9a9e35e397",
+      "bytes": 22998,
+      "sha256": "295a1a037b534804a029542bd9313665a530fc61a104d87bdf0663b98b2f9edd",
       "source": "native/macos/Sources/SkydiveKit/InkTracking.swift"
     },
     "apps/desktop/packaging/mac/skydive/InputAndSafetyMonitor.swift": {
-      "bytes": 258009,
-      "sha256": "ad87201a89993392d649b37f81eea3f302032b6eceda4e2f1f50b64a0a8f1c65",
+      "bytes": 260766,
+      "sha256": "95888aca215f465c3d3746c3f919995f13e8762515c648ea7addfaa38e32eb20",
       "source": "native/macos/Sources/SkydiveKit/InputAndSafetyMonitor.swift"
     },
     "apps/desktop/packaging/mac/skydive/KeyboardLayout.swift": {
@@ -176,8 +176,8 @@
       "source": "native/macos/Sources/SkydiveKit/MultiDisplayComposition.swift"
     },
     "apps/desktop/packaging/mac/skydive/OverlayUI.swift": {
-      "bytes": 170871,
-      "sha256": "003797ffc95719cbdc7f84f4e0c4a2d10963d9f6133f1b487fbaee793f539e3f",
+      "bytes": 182718,
+      "sha256": "0d5ddf4e975a09a519ac2b9275e624356b7e2fd31b91e3079df40904d46ea11e",
       "source": "native/macos/Sources/SkydiveKit/OverlayUI.swift"
     },
     "apps/desktop/packaging/mac/skydive/PermissionAccessory.swift": {
@@ -221,13 +221,13 @@
       "source": "native/macos/Sources/SkydiveKit/ReplyReader.swift"
     },
     "apps/desktop/packaging/mac/skydive/ScreenCaptureManager.swift": {
-      "bytes": 172496,
-      "sha256": "4ebd02804611847439b924f9f44891a798a7c389aeae98709e50d9ec3ff03b6b",
+      "bytes": 182933,
+      "sha256": "63970e086c5879132cb63d871bb2b0af88c8ce0e8dbdffad6ef75a3639a5515a",
       "source": "native/macos/Sources/SkydiveKit/ScreenCaptureManager.swift"
     },
     "apps/desktop/packaging/mac/skydive/SharedPointer.swift": {
-      "bytes": 9589,
-      "sha256": "cb5f4ba6e6d1666d740cc95a13e820c885500b0d9f05550c02148372bab698b7",
+      "bytes": 23093,
+      "sha256": "adb3421ff795ed1cce0cdd38755e727399dd8e1607afa61384cc368703748ddd",
       "source": "native/macos/Sources/SkydiveKit/SharedPointer.swift"
     },
     "apps/desktop/packaging/mac/skydive/ShortcutAgent.swift": {
@@ -236,8 +236,8 @@
       "source": "native/macos/Sources/SkydiveKit/ShortcutAgent.swift"
     },
     "apps/desktop/packaging/mac/skydive/SkydiveCoordinator.swift": {
-      "bytes": 177919,
-      "sha256": "16e8ccec40d224f253a75c134b34639c46a4128ba5187a9ffc682ad31da75b92",
+      "bytes": 181939,
+      "sha256": "635ccf14e9dce2607ddbad20b836aa2dd4be5cb3518fbc820d212683c240ba10",
       "source": "native/macos/Sources/SkydiveKit/SkydiveCoordinator.swift"
     },
     "apps/desktop/packaging/mac/skydive/Takeover.swift": {
@@ -286,18 +286,18 @@
       "source": "packages/core/src/core.test.ts"
     },
     "packages/open-skydive/src/display/ax-differ.ts": {
-      "bytes": 7974,
-      "sha256": "22259a71fe6471dda250d38d71a729cfd5b04bc9c4fde3d22319fb2a66900d84",
+      "bytes": 8821,
+      "sha256": "2833d99335b805c28ab07a36f9ca98636f5e728c904fce5ab54cd0e489696d74",
       "source": "packages/core/src/display/ax-differ.ts"
     },
     "packages/open-skydive/src/display/composition.ts": {
-      "bytes": 21267,
-      "sha256": "c016898f715d1d319e9e9e5447ea555e216e0cf1620d2c7d63064bd939c9aa88",
+      "bytes": 33520,
+      "sha256": "2bdb38772e5cd53fb6aaf37419190016c48d26232934213c4a695c9576533e45",
       "source": "packages/core/src/display/composition.ts"
     },
     "packages/open-skydive/src/display/grounding-refine.ts": {
-      "bytes": 16359,
-      "sha256": "653251b5a04d235cd098f4ffbd84d0ae73f54214b96e18361518d0f24fa3e685",
+      "bytes": 31454,
+      "sha256": "380b6c1ae264eaacb9d9c4dad8105759a89ca97cfa9c16d87290746fcd258c6a",
       "source": "packages/core/src/display/grounding-refine.ts"
     },
     "packages/open-skydive/src/display/index.ts": {
@@ -314,6 +314,11 @@
       "bytes": 3383,
       "sha256": "6956608fdff700ff64e1f0dd4d7bdc21c7cce539f6d234080e1fe8cff6cce85a",
       "source": "packages/core/src/engine/app-launch.ts"
+    },
+    "packages/open-skydive/src/engine/ax-candidate-selector.ts": {
+      "bytes": 51823,
+      "sha256": "3e80160b07e7154b61aa0406511a94df116ec505ecce84e93b2b36a5956cda33",
+      "source": "packages/core/src/engine/ax-candidate-selector.ts"
     },
     "packages/open-skydive/src/engine/c0a-safety-roi.test.ts": {
       "bytes": 27816,
@@ -351,8 +356,8 @@
       "source": "packages/core/src/engine/calculation.ts"
     },
     "packages/open-skydive/src/engine/context-compactor.ts": {
-      "bytes": 6292,
-      "sha256": "45ec07fc5c14aec9767bf26b9fe409f3c63a04fa71d5b14a0407e536bb8f70d6",
+      "bytes": 10892,
+      "sha256": "5960308ae002b5a27f30cf691be70492f706931063c53e8a03cffc95b1ffd28a",
       "source": "packages/core/src/engine/context-compactor.ts"
     },
     "packages/open-skydive/src/engine/follow.ts": {
@@ -366,8 +371,8 @@
       "source": "packages/core/src/engine/host-event-bus.ts"
     },
     "packages/open-skydive/src/engine/index.ts": {
-      "bytes": 265,
-      "sha256": "4d7553e7b8bc11503e4614b049a754780953942c3e4518e4c90acb8b401b801e",
+      "bytes": 343,
+      "sha256": "153eb9c505b35c7dde10d9ba332660e806bed362bc3da2cef349e3106e8f9c25",
       "source": "packages/core/src/engine/index.ts"
     },
     "packages/open-skydive/src/engine/instant-commands.ts": {
@@ -391,8 +396,8 @@
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 263950,
-      "sha256": "a32b9dff53a9d179ee9bb21e99a33a2c65e755a596eb8c34c70816b54cffdfd6",
+      "bytes": 366756,
+      "sha256": "ade75f54ad3e8b314bb446dace77a9e9617d1972caa2a44b5e1ccfab65c8dbc3",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.test.ts": {
@@ -406,8 +411,8 @@
       "source": "packages/core/src/engine/single-activation.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
-      "bytes": 164741,
-      "sha256": "c56f07d467f0a08f3fb843a8e11b40da7660d34adab846cad06896dd695501c7",
+      "bytes": 191804,
+      "sha256": "5f4861a944ef66d78179005b1e04b5cbaa32879106a1bbc68c7cfab0d2490092",
       "source": "packages/core/src/engine/skydive-engine.ts"
     },
     "packages/open-skydive/src/engine/steer.test.ts": {
@@ -441,8 +446,8 @@
       "source": "packages/core/src/engine/ui-progress.test.ts"
     },
     "packages/open-skydive/src/engine/ui-progress.ts": {
-      "bytes": 5182,
-      "sha256": "8c988cf0effff52aed2c08d050ed5b4620f6e3d9a100f1ae728afa2eae1673e5",
+      "bytes": 11742,
+      "sha256": "508528ef81692b140d6c640e4f4855d56630659fe23e28c8b1b67be498762425",
       "source": "packages/core/src/engine/ui-progress.ts"
     },
     "packages/open-skydive/src/host-bridge/settings-socket.ts": {
@@ -456,8 +461,8 @@
       "source": "packages/core/src/index.ts"
     },
     "packages/open-skydive/src/models/adapters.ts": {
-      "bytes": 140856,
-      "sha256": "23e2aa206c9a912890f7e7a82cde5cfaac53bbce66186edf8d83bec869d6c9dc",
+      "bytes": 167435,
+      "sha256": "087a5c55bf07aaefd47f4b0ba4e77948668d699cbb302cfa3916fda10ff15336",
       "source": "packages/core/src/models/adapters.ts"
     },
     "packages/open-skydive/src/models/astra-stream.test.ts": {
@@ -466,18 +471,18 @@
       "source": "packages/core/src/models/astra-stream.test.ts"
     },
     "packages/open-skydive/src/models/codex-app-server.ts": {
-      "bytes": 41422,
-      "sha256": "ee9416d44a6479f4de515422d5c0a1215ab98b5f2f87415dc6a0f628f0fd1263",
+      "bytes": 45486,
+      "sha256": "a44e5b4521d7278d9276be5c107b1df016653f7f21dc8f7e64a0bab8e69a0cd1",
       "source": "packages/core/src/models/codex-app-server.ts"
     },
     "packages/open-skydive/src/models/index.ts": {
-      "bytes": 70,
-      "sha256": "e9e3c9a128332f85514427e4106dca90eb03b3ba2a999478504089bf75d075fb",
+      "bytes": 104,
+      "sha256": "b7d5af51a1fc9e62356cb2df6dd1480caaa85c50db105704a3e01a78253df143",
       "source": "packages/core/src/models/index.ts"
     },
     "packages/open-skydive/src/models/token-usage.ts": {
-      "bytes": 813,
-      "sha256": "b56cc9fadc1eec953f763e2e44713419871f9ac71d92108281e5963c4eed35f7",
+      "bytes": 2757,
+      "sha256": "f1ee152d4db1d0d115754fc0f5c9562b34b35806e87caab5e860a9e8c7296851",
       "source": "packages/core/src/models/token-usage.ts"
     },
     "packages/open-skydive/src/parser/index.ts": {
@@ -486,8 +491,8 @@
       "source": "packages/core/src/parser/index.ts"
     },
     "packages/open-skydive/src/parser/line-parser.ts": {
-      "bytes": 49737,
-      "sha256": "da7f8a78a744f22ccfbd9edf63a5c32516accc967cf068982f9fd84de5310610",
+      "bytes": 51254,
+      "sha256": "4806a7f6b5277938a5f54c75501f2f9d957874f1d8e918c8660a5eb9a62562e2",
       "source": "packages/core/src/parser/line-parser.ts"
     },
     "packages/open-skydive/src/protocol/codec.ts": {
@@ -521,14 +526,19 @@
       "source": "packages/core/src/safety/fast-decider.ts"
     },
     "packages/open-skydive/src/safety/index.ts": {
-      "bytes": 102,
-      "sha256": "c079d86bbe13b5b1eeb22f39bacbecfe4ca17d2d6718a5719982855df756096d",
+      "bytes": 142,
+      "sha256": "490db0fa8667fee7ed200c44c08bd738fc09d6e25879c57dd8ecf75ef7114934",
       "source": "packages/core/src/safety/index.ts"
     },
     "packages/open-skydive/src/safety/safety-gate.ts": {
-      "bytes": 38789,
-      "sha256": "2ba8636dc5c84eb694c0071bf44d385c3f7affa4db1dd17d2a7c98d7981a51d9",
+      "bytes": 43044,
+      "sha256": "c020868f4ffef876378cfde24e31c36f08ecc5a86b976bf36ffeb38bc5760e8a",
       "source": "packages/core/src/safety/safety-gate.ts"
+    },
+    "packages/open-skydive/src/safety/target-luma-patch.ts": {
+      "bytes": 17407,
+      "sha256": "f8e114b46b1c9c3b55516ce3bf5531e371acbbebd15c70f2d0d126ae6bd2363d",
+      "source": "packages/core/src/safety/target-luma-patch.ts"
     },
     "packages/open-skydive/src/settings/app-notes.ts": {
       "bytes": 5708,
@@ -651,13 +661,13 @@
       "source": "packages/core/src/voice/voice-intent-router.test.ts"
     },
     "packages/open-skydive/src/voice/voice-intent-router.ts": {
-      "bytes": 21078,
-      "sha256": "54b17c1bc47dcade5eef3c20ecad76efc6cbad20e11b603d07b793abcfeeef19",
+      "bytes": 25813,
+      "sha256": "86fa2efc6b940a6e9208f4b1b438aa11da6dd593189e7ed46f8dc55d133ffc8c",
       "source": "packages/core/src/voice/voice-intent-router.ts"
     },
     "packages/open-skydive/src/voice/voice-session.ts": {
-      "bytes": 40062,
-      "sha256": "8c0d3e0cbae990556c7715875bc1fbe07e360d175570bfa82c01550ce03c2c78",
+      "bytes": 43132,
+      "sha256": "600148b41ca1c511ab442a7242e9ce78d0ea0b6077dbc9f6fff0c3898593a67c",
       "source": "packages/core/src/voice/voice-session.ts"
     },
     "packages/open-skydive/src/voice/xai-realtime.ts": {
