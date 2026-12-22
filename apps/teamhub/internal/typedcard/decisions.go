@@ -938,14 +938,20 @@ func (s *Service) finishDecision(ctx context.Context, decisionID string, result 
 // meant to tell nobody. When the decision is not due yet it returns how long
 // to wait.
 func (s *Service) ExpireDecision(ctx context.Context, decisionID string) (bool, time.Duration, error) {
-	var peekKind string
-	if err := s.pool.QueryRow(ctx, `SELECT kind FROM decisions WHERE id=$1 AND expires_at IS NOT NULL`, decisionID).Scan(&peekKind); errors.Is(err, pgx.ErrNoRows) {
+	var peekKind, peekStatus string
+	var peekRemaining float64
+	var peekView []byte
+	err := s.pool.QueryRow(ctx, `SELECT kind, status, extract(epoch FROM expires_at-clock_timestamp())::float8,
+ CASE WHEN kind='browser_takeover' THEN view ELSE '{}'::jsonb END
+ FROM decisions WHERE id=$1 AND expires_at IS NOT NULL`, decisionID).Scan(&peekKind, &peekStatus, &peekRemaining, &peekView)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, 0, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return false, 0, err
 	}
 	if peekKind == DecisionKindBrowserTakeover {
-		return s.expireBrowserTakeoverDecision(ctx, decisionID)
+		return s.expireBrowserTakeoverDecision(ctx, decisionID, peekStatus, peekRemaining, peekView)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

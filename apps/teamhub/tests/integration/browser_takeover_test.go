@@ -540,4 +540,98 @@ func TestBrowserTakeoverDecisionSettlementAcrossDeadlineOrderings(t *testing.T) 
 			t.Fatalf("state while active = (%q, %q, v%d), want (pending, '', v1)", status, outcome, version)
 		}
 	})
+
+	t.Run("expire retries on bridge timeout and settles returned once after recovery", func(t *testing.T) {
+		cards, settler, decisionID := createCard("to_order_bridge_timeout_retry")
+		var inspectCalls atomic.Int32
+		settler.inspectFn = func(_ context.Context, _, _ string) (typedcard.BrowserTakeoverStatus, error) {
+			if inspectCalls.Add(1) == 1 {
+				return typedcard.BrowserTakeoverStatus{}, typedcard.ErrBrowserTakeoverUnavailable
+			}
+			return typedcard.BrowserTakeoverStatus{Known: true, Active: false, Status: typedcard.OutcomeCodeReturned}, nil
+		}
+		expireDeadlineNow(decisionID)
+
+		// First attempt hits transient bridge error: must return error so River
+		// retries and must leave the card pending at version 1.
+		expired, retryAfter, err := cards.ExpireDecision(ctx, decisionID)
+		if !errors.Is(err, typedcard.ErrBrowserTakeoverUnavailable) || expired || retryAfter != 0 {
+			t.Fatalf("first ExpireDecision = (%v, %v, %v), want (false, 0, ErrBrowserTakeoverUnavailable)", expired, retryAfter, err)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "pending" || outcome != "" || version != 1 {
+			t.Fatalf("state after transient bridge timeout = (%q, %q, v%d), want (pending, '', v1)", status, outcome, version)
+		}
+
+		// Recovery retry settles returned and advances version strictly once.
+		expired, retryAfter, err = cards.ExpireDecision(ctx, decisionID)
+		if err != nil || !expired || retryAfter != 0 {
+			t.Fatalf("retry ExpireDecision = (%v, %v, %v), want (true, 0, nil)", expired, retryAfter, err)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "answered" || outcome != typedcard.OutcomeCodeReturned || version != 2 {
+			t.Fatalf("state after recovery = (%q, %q, v%d), want (answered, returned, v2)", status, outcome, version)
+		}
+
+		// Subsequent lifecycle replay and expiry calls must be idempotent no-ops.
+		if err := cards.SettleBrowserTakeoverDecision(ctx, "to_order_bridge_timeout_retry", "", typedcard.OutcomeCodeReturned, false); err != nil {
+			t.Fatalf("lifecycle settle after recovery: %v", err)
+		}
+		if expired, _, err := cards.ExpireDecision(ctx, decisionID); err != nil || expired {
+			t.Fatalf("second ExpireDecision after recovery = (%v, %v), want (false, nil)", expired, err)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "answered" || outcome != typedcard.OutcomeCodeReturned || version != 2 {
+			t.Fatalf("final state = (%q, %q, v%d), want (answered, returned, v2)", status, outcome, version)
+		}
+	})
+
+	t.Run("expire returns both initial and locked query failures for retry", func(t *testing.T) {
+		cards, settler, decisionID := createCard("to_order_query_failures")
+		settler.inspectFn = func(_ context.Context, _, _ string) (typedcard.BrowserTakeoverStatus, error) {
+			return typedcard.BrowserTakeoverStatus{Known: true, Active: false, Status: typedcard.OutcomeCodeReturned}, nil
+		}
+		expireDeadlineNow(decisionID)
+
+		// Query 1 failure (initial peek query): must return error instead of
+		// treating empty status as already-settled.
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if expired, _, err := cards.ExpireDecision(cancelledCtx, decisionID); err == nil || expired {
+			t.Fatalf("initial query failure = (%v, %v), want (false, non-nil err)", expired, err)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "pending" || outcome != "" || version != 1 {
+			t.Fatalf("state after initial query failure = (%q, %q, v%d), want (pending, '', v1)", status, outcome, version)
+		}
+
+		// Query 2 failure (locked FOR UPDATE query inside tx): hold a row lock on
+		// decisions in another transaction without holding the room advisory lock
+		// so ExpireDecision passes the initial peek, inspect, and room lock, then
+		// hits context.DeadlineExceeded on FOR UPDATE.
+		blockerTx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin blocker tx: %v", err)
+		}
+		var lockedID string
+		if err := blockerTx.QueryRow(ctx, `SELECT id FROM decisions WHERE id=$1 FOR UPDATE`, decisionID).Scan(&lockedID); err != nil {
+			_ = blockerTx.Rollback(ctx)
+			t.Fatalf("lock decision row: %v", err)
+		}
+		shortCtx, shortCancel := context.WithTimeout(ctx, 120*time.Millisecond)
+		expired, _, lockErr := cards.ExpireDecision(shortCtx, decisionID)
+		shortCancel()
+		_ = blockerTx.Rollback(ctx)
+		if lockErr == nil || expired {
+			t.Fatalf("locked query failure = (%v, %v), want (false, non-nil err)", expired, lockErr)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "pending" || outcome != "" || version != 1 {
+			t.Fatalf("state after locked query failure = (%q, %q, v%d), want (pending, '', v1)", status, outcome, version)
+		}
+
+		// After the lock clears, retrying ExpireDecision succeeds and settles once.
+		expired, _, err = cards.ExpireDecision(ctx, decisionID)
+		if err != nil || !expired {
+			t.Fatalf("retry after query failures = (%v, %v), want (true, nil)", expired, err)
+		}
+		if status, outcome, version := queryBrowserTakeoverCardState(t, env, decisionID); status != "answered" || outcome != typedcard.OutcomeCodeReturned || version != 2 {
+			t.Fatalf("state after retry = (%q, %q, v%d), want (answered, returned, v2)", status, outcome, version)
+		}
+	})
 }
