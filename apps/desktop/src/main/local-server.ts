@@ -76,6 +76,8 @@ import {
   localmodelsToolFromEnvironment,
   type LocalmodelsComputerTool,
 } from "@linger/local-installation/localmodels-computer";
+import { RequiredKitUpdateError } from "./update-download.js";
+import { readSetupChoice } from "@linger/local-installation/setup-selection";
 import { readByokEnvironment } from "@linger/local-installation/byok-source";
 import {
   bundledToolArchivePath,
@@ -1448,6 +1450,16 @@ export class LocalServerModule implements Module {
     return false;
   }
 
+  async usesLocalModels(home = this.home): Promise<boolean> {
+    const source = await readByokEnvironment(home);
+    if (source) return source.mode === "local";
+    return (
+      (await readSetupChoice({
+        root: path.join(home, "instances", LOCAL_INSTANCE),
+      })) === "local-models"
+    );
+  }
+
   // Pre-fetches the updated release's pinned localmodels tool and pre-stages
   // its bundled source checkout, TeamHub binaries, offline runtime, and
   // shared Node.js binary before the user restarts to apply an update.
@@ -1478,27 +1490,44 @@ export class LocalServerModule implements Module {
           "installer",
         );
     const prepareTool = async (): Promise<void> => {
-      const distributionFile = path.join(
-        installerDirectory,
-        "distribution.json",
+      if (!(await this.usesLocalModels(record.home))) return;
+      const installed = localmodelsToolFromEnvironment(
+        config.runtimeEnvironment,
       );
-      const source = await readPublishedTool(distributionFile);
-      if (!source) return;
-      const startedAt = Date.now();
-      await ensureLocalmodelsTool(
-        record.home,
-        { signal: effectiveSignal },
-        {
-          source,
-          origin: "bundled",
-          bundledArchivePath: bundledToolArchivePath(distributionFile),
-          fetcher: followHttps(this.#options.fetch ?? fetch),
-        },
-      );
-      this.#ctx?.log.info("local_server.update_tool_prepared", {
-        sha256: source.sha256.slice(0, 12),
-        ms: Date.now() - startedAt,
-      });
+      const required = !installed || !(await isReadyLocalmodelsTool(installed));
+      try {
+        const distributionFile = path.join(
+          installerDirectory,
+          "distribution.json",
+        );
+        const source = await readPublishedTool(distributionFile);
+        if (!source) throw new Error("Missing LocalModels distribution");
+        const startedAt = Date.now();
+        const verified = await ensureLocalmodelsTool(
+          record.home,
+          { signal: effectiveSignal },
+          {
+            source,
+            origin: "bundled",
+            bundledArchivePath: bundledToolArchivePath(distributionFile),
+            fetcher: followHttps(this.#options.fetch ?? fetch),
+          },
+        );
+        if (!(await hasNativeInferenceKit(verified.moduleDir)))
+          throw new Error("Missing inference adapter");
+        this.#ctx?.log.info("local_server.update_tool_prepared", {
+          sha256: source.sha256.slice(0, 12),
+          ms: Date.now() - startedAt,
+        });
+      } catch (error) {
+        effectiveSignal.throwIfAborted();
+        if (required)
+          throw new RequiredKitUpdateError(
+            "A verified LocalModels Kit is required before updating this installation.",
+            { cause: error },
+          );
+        throw error;
+      }
     };
     const results = await Promise.allSettled([
       prepareTool(),
@@ -2061,10 +2090,8 @@ export class LocalServerModule implements Module {
     this.#cancelPrestage("setup_closed");
   }
 
-  // Asks the installer whether this computer can serve a local model; the
-  // setup window asks as it opens, before anything is installed, and again
-  // through recheck(). Then fetches the Node runtime an installation starts
-  // with.
+  // Local model selection and explicit retries can prepare a Kit. Opening
+  // Setup only probes subscription runtimes and disk space.
   inspect(): void {
     if (
       this.#check.state !== "unchecked" ||
@@ -2362,12 +2389,6 @@ export class LocalServerModule implements Module {
     const home = this.#location ?? this.#home;
     try {
       const targetUrl = byokProxyTargetUrl(input.baseUrl);
-      // A first Kit download must not consume the endpoint's timeout.
-      await this.#initialKit(
-        home,
-        this.#abort.signal,
-        this.#ctx?.config.get().runtimeEnvironment,
-      );
       this.#abort.signal.throwIfAborted();
       const [daemonEnv, proxyEnv] = await Promise.all([
         this.#daemonEnv(),
@@ -3063,10 +3084,10 @@ export class LocalServerModule implements Module {
             : this.#runtimeOf(installer, lookupSignal),
         );
         const preferredRuntime = setupRuntime(runtime.setupChoice);
-        const managed =
-          runtime.setupChoice === "local-models" ||
-          (!runtime.setupChoice &&
-            (await readByokEnvironment(home))?.mode === "local");
+        const source = await readByokEnvironment(home);
+        const managed = source
+          ? source.mode === "local"
+          : runtime.setupChoice === "local-models";
         const initial = managed
           ? await this.#initialKit(home, lookupSignal, runtime.environment)
           : undefined;
@@ -3074,7 +3095,7 @@ export class LocalServerModule implements Module {
         const runtimeEnvironment = { ...runtime.environment, ...initial };
         const installed = localmodelsToolFromEnvironment(runtimeEnvironment);
         this.#runtimeToolVerifiedByInstaller = Boolean(
-          installed && (await isExistingLocalmodelsTool(installed)),
+          installed && (await isReadyLocalmodelsTool(installed)),
         );
         lookupSignal.throwIfAborted();
         this.#ctx?.config.update({
@@ -5783,17 +5804,14 @@ export class LocalServerModule implements Module {
     const windows = this.#ctx?.get<WindowManagerModule>("WindowManager");
     this.#acquireBusy();
     try {
-      // Saved BYOK and subscription profiles can resume while a signed Kit
-      // is staged in the background. A managed load requires the live adapter.
-      const source = await readByokEnvironment(currentRecord.home);
-      const initial =
-        source?.mode === "local"
-          ? await this.#initialKit(
-              currentRecord.home,
-              signal,
-              this.#ctx?.config.get().runtimeEnvironment,
-            )
-          : undefined;
+      // Only a local deployment needs a live adapter to resume.
+      const initial = (await this.usesLocalModels(currentRecord.home))
+        ? await this.#initialKit(
+            currentRecord.home,
+            signal,
+            this.#ctx?.config.get().runtimeEnvironment,
+          )
+        : undefined;
       signal.throwIfAborted();
       if (initial && this.#ctx) {
         const config = this.#ctx.config.get();
@@ -6533,7 +6551,7 @@ export class LocalServerModule implements Module {
     let preservedTool = false;
     if (!adoptedTool) {
       const previousTool = localmodelsToolFromEnvironment(previousEnv);
-      if (previousTool && (await isExistingLocalmodelsTool(previousTool))) {
+      if (previousTool && (await isInstalledLocalmodelsTool(previousTool))) {
         nextEnv = {
           ...nextEnv,
           ...localmodelsToolEnvironment(previousTool),
@@ -6647,7 +6665,7 @@ export class LocalServerModule implements Module {
       effective.origin === "bundled" &&
       !effective.retiredStale &&
       sameKitDirectory(configuredKitDir, expectedKitDir, platform) &&
-      (await isExistingLocalmodelsTool(configuredTool))
+      (await isReadyLocalmodelsTool(configuredTool))
     ) {
       return false;
     }
@@ -6904,14 +6922,14 @@ export class LocalServerModule implements Module {
     };
   }
 
-  // Only managed loads and explicit BYOK discovery need a live Kit before use.
+  // Only on-device models require an inference Kit before Ready.
   async #initialKit(
     home: string,
     signal: AbortSignal,
     env?: Record<string, string>,
   ) {
     const existing = localmodelsToolFromEnvironment(env);
-    if (existing && (await isExistingLocalmodelsTool(existing))) return;
+    if (existing && (await isReadyLocalmodelsTool(existing))) return;
     const prepared = await this.#prepareInferenceKit(home, signal);
     signal.throwIfAborted();
     if (!prepared) return;
@@ -6935,6 +6953,7 @@ export class LocalServerModule implements Module {
     ) {
       return;
     }
+    if (!(await this.usesLocalModels(home)) || signal.aborted) return;
     const prepared = await this.#prepareInferenceKit(home, signal);
     if (!prepared || signal.aborted) return;
     const { tool, effective, stateDirectory, baseDirectory, startedAt } =
@@ -9567,7 +9586,18 @@ function kitDirForModuleDirectory(moduleDirectory: string): string | undefined {
   return undefined;
 }
 
-async function isExistingLocalmodelsTool(
+async function isReadyLocalmodelsTool(
+  tool: LocalmodelsComputerTool,
+): Promise<boolean> {
+  return (
+    (await isInstalledLocalmodelsTool(tool)) &&
+    hasNativeInferenceKit(tool.moduleDirectory)
+  );
+}
+
+// Offline upgrades retain the installed paths even when the next local
+// action needs a signed upgrade before this Kit can be activated.
+async function isInstalledLocalmodelsTool(
   tool: LocalmodelsComputerTool,
 ): Promise<boolean> {
   const [pyInfo, modInfo] = await Promise.all([
@@ -9588,7 +9618,7 @@ async function isExistingLocalmodelsTool(
       return false;
     }
   }
-  return hasNativeInferenceKit(tool.moduleDirectory);
+  return true;
 }
 
 export interface QuitStopRuntime {

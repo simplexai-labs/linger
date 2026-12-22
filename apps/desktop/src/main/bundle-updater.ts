@@ -90,6 +90,7 @@ export interface BundleUpdaterOptions {
    * bundle checks stay idle and never download local backend/web bundles.
    */
   readonly isLocalMode?: () => Promise<boolean> | boolean;
+  readonly usesLocalModels?: () => Promise<boolean>;
   readonly defaultInfra?: ReleaseInfraPaths;
   readonly fetch?: typeof fetch;
   readonly publicKey?: string;
@@ -935,7 +936,13 @@ export class BundleUpdaterModule implements Module {
       readonly id: OptionalBundleModuleId;
       readonly artifact: ArtifactRef;
     }> = [];
-    if (!lmArtifact || !lmBundle || !lmTargetChanged) {
+    if (
+      !lmArtifact ||
+      !lmBundle ||
+      !lmTargetChanged ||
+      (this.#options.usesLocalModels &&
+        !(await this.#options.usesLocalModels()))
+    ) {
       return {
         lmTargetChanged,
         readyToStage: false,
@@ -964,9 +971,7 @@ export class BundleUpdaterModule implements Module {
       };
     }
 
-    // Even when currentPy.sha256 matches (e.g. BYOK/Subscription shell-seed
-    // that never unpacked Python), stage the localmodels-python archive unless
-    // <home>/tools/localmodels/python/<sha256>/runtime.json is on disk.
+    // A matching shell seed can still lack the extracted Python runtime.
     const pythonNeedsArchive = Boolean(
       pyArtifact &&
       pyBundle &&

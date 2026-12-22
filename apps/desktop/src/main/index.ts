@@ -656,6 +656,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     target: bundleTarget,
     enabled: app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1",
     isLocalMode: isLocalServerMode,
+    usesLocalModels: () => localServer.usesLocalModels(),
     fetch: outboundFetch,
     onShellUpgradeRequired: async ({ manifest, background }) => {
       if (

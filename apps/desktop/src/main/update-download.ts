@@ -27,6 +27,8 @@ export class UpdateError extends Error {
   }
 }
 
+export class RequiredKitUpdateError extends UpdateError {}
+
 class FatalDownloadError extends UpdateError {}
 
 class TruncatedDownloadError extends UpdateError {
