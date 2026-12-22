@@ -36,6 +36,10 @@ const (
 	minBrowserTakeoverCardTTL     = 10 * time.Second
 )
 
+// ErrBrowserTakeoverUnavailable reports that the local Computer daemon bridge
+// is unconfigured or unreachable, so a browser_takeover card cannot settle.
+var ErrBrowserTakeoverUnavailable = errors.New("browser takeover bridge unavailable")
+
 // BrowserTakeoverDecision describes a browser takeover prompt persisted in a
 // Room as a decision card.
 type BrowserTakeoverDecision struct {
