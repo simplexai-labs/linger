@@ -694,7 +694,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
   files and counts omitted changes.
   While writing a denial, only Cancel and Deny are available. Cancel keeps
   the draft for that decision. Expiry retires pending approval controls even
-  without a Room event. TeamHub owns the recorded outcome.
+  without a Room event. A settled card unmounts its controls immediately.
+  Only the receipt animates in. TeamHub owns the recorded outcome.
   Room members and the first message are visible inline.
 - Delivery cards group the title, original message text and file items.
   File rows fill the delivery width. In Voice Mode, adding a file shares the
@@ -711,9 +712,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   The Composio and web search key cards use `CardDockedInput` inside the
   owner's card and hide the `Get key` link when key storage is disabled.
   Search key cards omit filler subtitles on routine `missing` requests while
-  surfacing failure/quota/retired reasons and non-owner context. Keys go
-  directly to provider settings and never into a message or a decision. After
-  a key save, read the Message again.
+  surfacing failure/quota/retired reasons and non-owner context. The owner
+  can choose the provider in the title. Key detection only suggests a switch.
+  Keys go directly to provider settings and never into a message or a decision.
+  After a key save, read the Message again.
   A successful save does not guarantee that TeamHub settled the request.
   Retry only the status read and keep a confirmed pending request dismissible.
 - The optional AnotherMe web search step lets the owner skip without a key.
@@ -738,13 +740,16 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Send again and Don't send). Only members who can edit see the actions; with several active
   accounts for the target app, a left-slot pill chooses the sender, and when disconnected the
   connect-account note occupies that same left slot. Send binds to the real collaboration
-  session's durable save generation (`room-document-local-copies.ts` + `canvas-mail-send.tsx`),
-  waits for a version-matched `GET /v0/documents/{documentId}/mail` digest refresh (with an
-  inline GET-only `Retry` shown only alongside the digest-refresh failure note), probes
-  IndexedDB for a persisted unsaved-changes marker before enabling Send on cold start (even
-  without opening the side panel), and never unlocks when closed with unpersisted local
-  edits or restored offline changes. Clicking Send uploads to the mail provider; the
-  side-panel canvas has no Send.
+  session's durable save generation. The chat card and sidebar share a versioned
+  `GET /v0/documents/{documentId}/mail` refresh through React Query. The card checks
+  the active account's local copies on first use, on focus, and again before sending,
+  even if the sidebar is closed. Unconfirmed edits require reopening the draft to
+  finish saving. A failed local check or digest refresh offers an inline Retry that
+  only repeats the failed read. Send and decline share one decision mutation.
+  Its result retires older reads and belongs only to the originating cache
+  entry. Retire earlier reads when a save refresh starts. A later focus
+  refresh or poll owns the newer delivery state, even for an unknown outcome.
+  Only the chat card can send mail to the provider.
 - Active product data comes from TeamHub, never retired Workspace APIs. Web has
   no fixture backend and no build mode that swaps TeamHub out.
 - Unit tests that need TeamHub use `createTestTeamHubRuntime`

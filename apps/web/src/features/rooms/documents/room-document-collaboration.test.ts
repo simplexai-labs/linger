@@ -7,6 +7,7 @@ import {
   fingerprintRoomDocumentState,
   fingerprintRoomDocumentDeletes,
 } from "@linger/document-model";
+import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
@@ -18,7 +19,6 @@ import {
 } from "./room-document-local-copies";
 
 const fakes = vi.hoisted(() => ({
-  persistenceCustomStore: new Map<string, Map<string, unknown>>(),
   persistenceDestroy: vi.fn(async () => undefined),
   persistenceInputs: [] as Array<{ document: Y.Doc; name: string }>,
   providerConfigurations: [] as Array<Record<string, unknown>>,
@@ -35,36 +35,41 @@ const fakes = vi.hoisted(() => ({
   webSocketPolyfill: undefined as unknown,
 }));
 
+let copies: IDBFactory;
+
 vi.mock("y-indexeddb", () => ({
   IndexeddbPersistence: class IndexeddbPersistenceFake {
-    readonly #name: string;
-    destroy = fakes.persistenceDestroy;
-    whenSynced = new Promise<void>((resolve, reject) => {
-      fakes.rejectPersistence = reject;
-      fakes.resolvePersistence = resolve;
-    });
+    db?: IDBDatabase;
+    readonly whenSynced: Promise<void>;
 
     constructor(name: string, document: Y.Doc) {
-      this.#name = name;
       fakes.persistenceInputs.push({ document, name });
-    }
-
-    async get(key: string) {
-      return fakes.persistenceCustomStore.get(this.#name)?.get(key);
+      this.whenSynced = new Promise((resolve, reject) => {
+        fakes.rejectPersistence = reject;
+        fakes.resolvePersistence = () => {
+          const request = copies.open(name);
+          request.onupgradeneeded = () =>
+            request.result.createObjectStore("custom");
+          request.onerror = () =>
+            reject(request.error ?? new Error("open failed"));
+          request.onsuccess = () => {
+            this.db = request.result;
+            resolve();
+          };
+        };
+      });
     }
 
     async set(key: string, value: unknown) {
-      let store = fakes.persistenceCustomStore.get(this.#name);
-      if (!store) {
-        store = new Map();
-        fakes.persistenceCustomStore.set(this.#name, store);
-      }
-      store.set(key, value);
-      return value;
+      this.db
+        ?.transaction("custom", "readwrite")
+        .objectStore("custom")
+        .put(value, key);
     }
 
-    async del(key: string) {
-      fakes.persistenceCustomStore.get(this.#name)?.delete(key);
+    destroy() {
+      this.db?.close();
+      return fakes.persistenceDestroy();
     }
   },
 }));
@@ -147,7 +152,7 @@ class BlackHoleWebSocket {
 
 describe("Room Document collaboration", () => {
   beforeEach(() => {
-    fakes.persistenceCustomStore.clear();
+    copies = new IDBFactory();
     fakes.persistenceDestroy.mockClear();
     fakes.persistenceInputs.length = 0;
     fakes.providerConfigurations.length = 0;
@@ -882,6 +887,57 @@ describe("Room Document collaboration", () => {
     },
   );
 
+  it("restores the closed edit even when IndexedDB still has the last saved version", async () => {
+    const documentId = "dropped-update";
+    const input = {
+      actorId: "owner",
+      documentId,
+      collaborationCredential: "credential",
+      readOnly: false,
+      runtimeUrl: "wss://documents.example.test/collaboration",
+      schemaVersion: 1,
+      stateHashVersion: 1,
+      user: { actorId: "owner", color: "#0f766e", name: "Owner" },
+    };
+    const opening = openRoomDocumentSession(input);
+    fakes.resolvePersistence?.();
+    const session = await opening;
+    session.document.getText("draft").insert(0, "Original");
+    const original = Y.encodeStateAsUpdate(session.document);
+    const ack = JSON.stringify(envelope(session.document, 1, documentId));
+    providerCallbacks().onSynced({ state: true });
+    providerCallbacks().onStateless({ payload: ack });
+    expect(session.getSaveSnapshot().status).toBe("Saved");
+    await Promise.resolve();
+    providerCallbacks().onClose();
+    session.document.getText("draft").insert(0, "Edited ");
+    await session.destroy();
+
+    fakes.providerConfigurations.length = 0;
+    const reopening = openRoomDocumentSession(input);
+    Y.applyUpdate(fakes.persistenceInputs[1]!.document, original);
+    fakes.resolvePersistence?.();
+    const reopened = await reopening;
+    try {
+      const provider = providerCallbacks();
+      provider.onSynced({ state: true });
+      provider.onStateless({ payload: ack });
+      expect(reopened.document.getText("draft").toJSON()).toBe(
+        "Edited Original",
+      );
+      expect(reopened.getSaveSnapshot().status).toBe("Local pending");
+      provider.onStateless({
+        payload: JSON.stringify(envelope(reopened.document, 2, documentId)),
+      });
+      expect(reopened.getSaveSnapshot().status).toBe("Saved");
+    } finally {
+      await reopened.destroy();
+    }
+    expect(
+      getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+    ).toBe(false);
+  });
+
   it("keeps offline edits locked across a cold restart when closed before the first ACK arrives", async () => {
     fakes.webSocketPolyfill = BlackHoleWebSocket;
     const documentId = "document/cold-start-unsaved-before-ack";
@@ -915,6 +971,8 @@ describe("Room Document collaboration", () => {
       provider.receiveStateless(JSON.stringify(oldAck));
       expect(session1.getSaveSnapshot().status).toBe("Saved");
 
+      // The old tab must not schedule a reconnect across the simulated restart.
+      websocket.disconnect();
       websocket.onClose({ event: { code: 4408, reason: "offline" } });
       session1.document.getText("content").insert(0, "offline before restart");
       offlineSnapshot = Y.encodeStateAsUpdate(session1.document);
@@ -971,8 +1029,8 @@ describe("Room Document collaboration", () => {
       "unsaved_closed",
     );
 
-    // 3) Reopen: old ACK must not unlock; only a matching newer ACK clears the
-    // IndexedDB unsaved marker and unlocks Send.
+    // 3) Reopen: old ACK must not unlock; only a matching newer ACK confirms
+    // the IndexedDB copy and unlocks Send.
     fakes.persistenceInputs.length = 0;
     fakes.realProviders.length = 0;
     BlackHoleWebSocket.instances.length = 0;
@@ -1029,7 +1087,7 @@ describe("Room Document collaboration", () => {
     };
 
     // 1) Session 1 edits and durably saves so IndexedDB holds history and the
-    // unsaved marker is cleared before exit.
+    // matching checkpoint before exit.
     const opening1 = openRoomDocumentSession(baseInput);
     fakes.resolvePersistence?.();
     const session1 = await opening1;
