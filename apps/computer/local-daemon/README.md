@@ -957,7 +957,42 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Pre-run and mid-run transient compaction failures and post-run `threshold` or
   clean-reply `overflow` checks cancel cleanly without emitting a failure status
   or aborting, whereas post-run `overflow` failures after an error/`length`
-  reply emit `linger.compaction_failure` with `abortRequested: false`. Across
+  reply emit `linger.compaction_failure` with `abortRequested: false`. For
+  managed local models (`isLocalManagedModel`, excluding cloud and loopback
+  `localmodels-byok` proxies), `registerCompactionGuard` delegates to
+  `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs`. Single-turn
+  splits take one pass. Two-part splits favor intact inputs over soft clipping
+  and retry a size or output-limit failure with the original split if admitted.
+  Retry from the original messages so omission counts remain accurate. If
+  level 1 was already applied, target 65% of the first request's estimated
+  size, with a 1,024-token floor. Preserve clipped user requests in order.
+  Keep the prior history and at least one current-turn message in a merged
+  request. If they cannot fit together, budget the two parts separately.
+  If user text alone exceeds a separate budget, retain the opening request
+  and the newest requests that fit. Non-split Tier-2 inputs get a
+  clipping attempt before emergency compaction. Tier-1 non-split inputs skip
+  directly to emergency compaction. Managed local models disable thinking via explicit
+  `thinkingLevelMap.off` / Qwen
+  controls (or step down to the lowest non-null level when
+  `thinkingLevelMap.off === null`), cap output at `max_tokens <= 2048`, attempt
+  hot-KV prefix-preserving in-context compaction on eligible `threshold` turns
+  within the 180 s TTL (accepting the result only when all 6 requested handoff
+  sections are present with nonempty content and at least one section contains
+  substantive content beyond the `"None"` placeholder). During guarded
+  summarization, both `threshold` and `overflow` cancel on the first empty
+  or placeholder-only response, including either part of a split retry.
+  Pi retains the original context and does not resume an interrupted turn
+  with a partial summary. Deterministic zero-LLM emergency compaction runs
+  only on an explicit allowlist of
+  context/output-limit failures (`unexecutable` `admission` on any reason,
+  `unexecutable` `too_long` on `overflow`, or `overflow` with
+  `length_exhausted`), cancelling proactive `threshold` `too_long` (HTTP 413)
+  cleanly without aborting or writing a lossy checkpoint (skipping one
+  immediately following pre-run `threshold` check on the same unchanged branch
+  tip and model after a `post_run` cancellation for `too_long`,
+  `length_exhausted`, or an empty/placeholder summary) while letting transient,
+  endpoint-fatal, and unclassified stream/provider errors cancel cleanly through
+  the same phase-aware path to preserve intact history. Across
   all Pi runs, `pi-mcp.mjs` (`registerKvCacheTelemetry`) also emits non-mutating
   per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
   (guarded against mid-stream `CacheWarmer` requests and falling back to SSE
