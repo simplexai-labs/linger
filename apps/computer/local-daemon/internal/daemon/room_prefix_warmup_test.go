@@ -5185,3 +5185,36 @@ func TestRoomPrefixWarmupOlderComposeCannotCancelNewerRoom(t *testing.T) {
 		assertOnlyWarmedFingerprint(t, f.daemon, fpA, fpC)
 	})
 }
+
+func TestRoomPrefixWarmupSkipsWhenAcquireUseReturnsNil(t *testing.T) {
+	var acquireCalls atomic.Int32
+	var warmCalls atomic.Int32
+	f := newPiRoomWarmupFixture(t, func(opts *Options) {
+		opts.LocalModels = fakePolyStrataLibrary{
+			engine: "polystrata",
+			onAcquireUse: func(string) func() {
+				acquireCalls.Add(1)
+				return nil
+			},
+		}
+		opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+			warmCalls.Add(1)
+			return 400, nil
+		}
+	})
+
+	cmd := piProviderPrepareCmd("prep-nil-lease", "agent-1", "room-nil-lease", true)
+	if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, cmd); err != nil {
+		t.Fatal(err)
+	}
+	waitForProviderPrepared(t, f.stream, "prep-nil-lease")
+	f.daemon.preparationWG.Wait()
+	f.daemon.roomWarmupWG.Wait()
+
+	if acquireCalls.Load() != 1 {
+		t.Fatalf("acquireCalls = %d, want 1", acquireCalls.Load())
+	}
+	if warmCalls.Load() != 0 {
+		t.Fatalf("warmCalls = %d, want 0 when AcquireUse returns nil", warmCalls.Load())
+	}
+}
