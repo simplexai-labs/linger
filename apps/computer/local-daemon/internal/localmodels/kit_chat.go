@@ -76,6 +76,16 @@ func (spec DirectPiModelSpec) kitExited() bool {
 	return false
 }
 
+func (spec DirectPiModelSpec) matchesLiveRuntime(ctx context.Context) (bool, error) {
+	probe, cancel := context.WithTimeout(ctx, firstReadTimeout)
+	defer cancel()
+	live, _, err := spec.kit.runtimeFor(probe, spec.libraryID, false)
+	if errors.Is(err, errKitLoadMissing) {
+		return false, nil
+	}
+	return err == nil && live.InstanceID == spec.runtime.instanceID && live.Revision == spec.runtime.revision, err
+}
+
 // A healthy port can be reused by a different load. Check the selected Kit
 // runtime instead of probing the engine separately, even for non-waking calls.
 func (l *Library) ensureChatBinding(ctx context.Context, selector string) (bool, error) {
@@ -101,13 +111,11 @@ func (l *Library) ensureChatBinding(ctx context.Context, selector string) (bool,
 	l.mu.Unlock()
 	failed := &LocalModelLoadError{Code: CodeToolFailed, ModelID: selector}
 	if bound != nil && bound.kit != nil {
-		probe, cancel := context.WithTimeout(ctx, firstReadTimeout)
-		live, _, err := bound.kit.runtimeFor(probe, bound.libraryID, false)
-		cancel()
-		if err != nil && !errors.Is(err, errKitLoadMissing) {
+		matched, err := bound.matchesLiveRuntime(ctx)
+		if err != nil {
 			return false, failed
 		}
-		if err == nil && live.InstanceID == bound.runtime.instanceID && live.Revision == bound.runtime.revision {
+		if matched {
 			return true, nil
 		}
 		refresh = true

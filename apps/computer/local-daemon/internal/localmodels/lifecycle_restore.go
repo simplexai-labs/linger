@@ -93,7 +93,7 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 		defer stopAfter()
 		defer cleanupRestore()
 		// Populate the scheduler and prewarm the saved deployment off the startup path.
-		if source := ReadOverlay(l.stateDirectory); source != nil && source.Mode == "local" && IsRemoteKitModel(source.RuntimeModel) {
+		if source := ReadOverlay(l.stateDirectory); source.usesIndependentKit() {
 			_ = l.ensureRemoteKit(restoreCtx, NormalizeLocalPiModel(source.RuntimeModel))
 		}
 		res, err := l.RestoreOnStartup(restoreCtx, opts)
@@ -112,14 +112,17 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 	}()
 }
 
-// RestoreOnStartup reconciles resume-models.json and on-disk loaded model
-// records on Daemon startup: already-healthy engines are reused via loopback
-// GET /health with zero Python forks, stopped or crashed models are reloaded
-// cleanly without switching away from subscription or BYOK sources,
-// resume-models.json is cleared atomically once settled, and snapshots and Pi
-// catalogs are republished in-place without restarting the Daemon.
+// RestoreOnStartup delegates managed deployment recovery to Kit. The Daemon
+// owns the user's source selection, Pi profile and catalog publication.
 func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	tool := l.currentTool()
+	state := l.stateDirectory
+	if state == "" && tool != nil {
+		state = tool.StateDirectory
+	}
+	if ReadOverlay(state).usesIndependentKit() {
+		return RestoreResult{}, nil
+	}
 	if tool == nil && opts.ModelSource != nil && hasWorkloadToRestore(opts.ModelSource.stateDir) {
 		if err := l.toolHandle.activate(ctx, false); err != nil {
 			return RestoreResult{}, err
@@ -160,6 +163,14 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 	if l.ctx.Err() != nil {
 		return RestoreResult{}, errLibraryClosed
 	}
+	if tool.ownsLifecycle() {
+		return l.restoreManaged(ctx, tool, opts, ReadOverlay(stateDir), readSavedPlanModelID(stateDir))
+	}
+	return l.restoreLegacy(ctx, opts, stateDir)
+}
+
+// Installed Kits without a lifecycle entry point still need the old upgrade path.
+func (l *Library) restoreLegacy(ctx context.Context, opts RestoreOptions, stateDir string) (RestoreResult, error) {
 	resumeFileModels, hasResumeRecord := ReadResumeLocalModels(stateDir)
 	explicitlyEmptyResume := hasResumeRecord && len(resumeFileModels) == 0
 
@@ -412,6 +423,13 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 		}
 	}
 
+	return l.finishRestore(ctx, opts, stateDir, savedPlanModelID, activeModelIDs, result)
+}
+
+func (l *Library) finishRestore(ctx context.Context, opts RestoreOptions, stateDir, savedPlanModelID string, activeModelIDs []string, result RestoreResult) (RestoreResult, error) {
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	// Re-read model-source.json after the loading loop so an owner switch to
 	// subscription or BYOK during a long load is never overwritten back to local.
 	currentOverlay := ReadOverlay(stateDir)

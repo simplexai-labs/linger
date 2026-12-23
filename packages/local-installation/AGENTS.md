@@ -417,12 +417,13 @@ point for Desktop quit and installer `--stop`: it verifies any installed pinned
 kit first (`LOCALMODELS_KIT_VERIFICATION_FAILED` on tamper) and delegates to
 `linger-computer-daemon localmodels stop`, which routes to the live Daemon's
 owner-only `POST /localmodels/stop` or runs Go's offline `StopAllOffline` under
-a lightweight file lock without acquiring `operation.sqlite` (falling back to
-legacy `stopLocalmodels` only when no compatible daemon binary is available).
-Cold and warm resumes (`native-source.ts`, `resume.ts`) do not run
-TypeScript `prepareLocalModels` or local-model restoration on resume; the Go
-Computer Daemon owns startup restore from `<home>/runtime/localmodels/resume-models.json`
-and on-disk `loaded` records across every model source mode.
+a lightweight file lock without acquiring `operation.sqlite`. If the Daemon
+binary is missing or too old, the installer passes the verified Kit to
+`stopLocalmodels`. All three paths delegate to `localmodels.model_lifecycle`
+when present. Only older Kits require the legacy shutdown steps.
+Cold and warm resumes leave managed model recovery to Kit via the Daemon.
+Kit preserves `<home>/runtime/localmodels/resume-models.json`, including
+explicit standby. Independent server URLs convey no shutdown authority.
 Model ID validation across `localmodels-tool.ts`, `local-models.ts`,
 `setup-models.ts`, and Desktop setup commands shares
 `@linger/service-kit/local-model-id` (aligned with Go `ValidModelID`).

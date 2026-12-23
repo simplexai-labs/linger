@@ -409,7 +409,7 @@ func (t *TtsLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	if t == nil {
 		return false
 	}
-	if t.library.remoteAudioSelector() != "" {
+	if t.kitOwnsSidecars() {
 		return false
 	}
 	tool := t.currentTool()
@@ -1019,8 +1019,10 @@ func (t *TtsLibrary) loadTtsModel(ctx context.Context, action TtsAction, deadlin
 	if !t.stopSupersededLoad(ctx, deadline) {
 		return nil, false
 	}
-	if refusal, proceed := t.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
-		return refusal, proceed
+	if !t.kitOwnsSidecars() {
+		if refusal, proceed := t.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
+			return refusal, proceed
+		}
 	}
 	if t.requestExpired(ctx, deadline) {
 		return nil, false
@@ -1737,6 +1739,9 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 }
 
 func (t *TtsLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
+	if t.kitOwnsSidecars() {
+		return nil, nil
+	}
 	stateDir := ""
 	if tool := t.currentTool(); tool != nil {
 		stateDir = tool.StateDirectory
@@ -1863,10 +1868,12 @@ func (t *TtsLibrary) tryDirectUnload(
 	return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
 }
 
-// ShutdownSidecar stops a live local TTS sidecar via direct loopback HTTP
-// (`POST /v1/tts/shutdown`), falling back to `localmodels tts stop` when direct
-// HTTP is unavailable or unsupported by the installed kit.
+// ShutdownSidecar asks the installed Kit to stop its local worker.
+// Only legacy Kits permit direct loopback control.
 func (t *TtsLibrary) ShutdownSidecar(ctx context.Context) error {
+	if t.library.remoteAudioSelector() != "" {
+		return nil
+	}
 	tool := t.currentTool()
 	if tool == nil {
 		return errors.New("localmodels tool is not installed")
@@ -2033,6 +2040,9 @@ func (t *TtsLibrary) tryRefreshRuntimeFromSidecarAllowDownloads(ctx context.Cont
 }
 
 func (t *TtsLibrary) tryRefreshRuntimeFromSidecarInternal(ctx context.Context, allowDownloads bool) (wire.LocalTtsSnapshot, bool) {
+	if t.kitOwnsSidecars() {
+		return wire.LocalTtsSnapshot{}, false
+	}
 	tool := t.currentTool()
 	if tool == nil {
 		return wire.LocalTtsSnapshot{}, false

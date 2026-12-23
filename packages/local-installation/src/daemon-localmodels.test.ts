@@ -41,6 +41,57 @@ afterEach(async () => {
 });
 
 describe("stopLocalmodelsWithDaemon", () => {
+  it("uses the verified Kit for offline quit and never retries a failed lifecycle through legacy commands", async () => {
+    const home = await makeHome();
+    const moduleDir = path.join(home, "kit");
+    await mkdir(path.join(moduleDir, "localmodels"), { recursive: true });
+    await writeFile(
+      path.join(moduleDir, "localmodels", "model_lifecycle.py"),
+      "",
+    );
+    await mkdir(localmodelsStateDirectory(home), { recursive: true });
+    const run = vi.fn(
+      async (
+        _file: string,
+        _args: string[],
+        _options?: { input?: string },
+      ) => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.model-lifecycle/v1",
+          result: { ok: true },
+        }),
+        stderr: "",
+      }),
+    );
+    const opts = {
+      signal: new AbortController().signal,
+      env: {},
+      keepController: true,
+    };
+    const deps = {
+      run,
+      resolveTool: async () => ({
+        python: "kit-python",
+        moduleDir,
+        sourceCommit: "a".repeat(40),
+      }),
+    };
+    await stopLocalmodelsWithDaemon(home, opts, deps);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[1]).toContain("localmodels.model_lifecycle");
+    expect(JSON.parse(run.mock.calls[0]?.[2]?.input ?? "")).toMatchObject({
+      action: "stop",
+      base_dir: localmodelsBaseDirectory(home),
+      keep_controller: true,
+    });
+    run.mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" });
+    await expect(stopLocalmodelsWithDaemon(home, opts, deps)).rejects.toThrow(
+      "Kit shutdown failed",
+    );
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
   it("delegates to linger-computer-daemon localmodels stop with verified tool and daemon state dir", async () => {
     const home = await makeHome();
     const daemonStateDir = path.join(home, "computer", "state");

@@ -395,7 +395,7 @@ func (s *SpeechLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	if s == nil {
 		return false
 	}
-	if s.library.remoteAudioSelector() != "" {
+	if s.kitOwnsSidecars() {
 		return false
 	}
 	tool := s.currentTool()
@@ -1012,8 +1012,10 @@ func (s *SpeechLibrary) loadSpeechModel(ctx context.Context, action SpeechAction
 	if !s.stopSupersededLoad(ctx, deadline) {
 		return nil, false
 	}
-	if refusal, proceed := s.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
-		return refusal, proceed
+	if !s.kitOwnsSidecars() {
+		if refusal, proceed := s.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
+			return refusal, proceed
+		}
 	}
 	if s.requestExpired(ctx, deadline) {
 		return nil, false
@@ -1688,6 +1690,9 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 }
 
 func (s *SpeechLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
+	if s.kitOwnsSidecars() {
+		return nil, nil
+	}
 	stateDir := ""
 	if tool := s.currentTool(); tool != nil {
 		stateDir = tool.StateDirectory
@@ -1805,10 +1810,12 @@ func (s *SpeechLibrary) tryDirectUnload(
 	return sidecarEndpoint{}, sidecarRuntimePayload{}, sidecarHTTPFallback, nil
 }
 
-// ShutdownSidecar stops a live local speech sidecar via direct loopback HTTP
-// (`POST /v1/speech/shutdown`), falling back to `localmodels speech stop` when
-// direct HTTP is unavailable or unsupported by the installed kit.
+// ShutdownSidecar asks the installed Kit to stop its local worker.
+// Only legacy Kits permit direct loopback control.
 func (s *SpeechLibrary) ShutdownSidecar(ctx context.Context) error {
+	if s.library.remoteAudioSelector() != "" {
+		return nil
+	}
 	tool := s.currentTool()
 	if tool == nil {
 		return errors.New("localmodels tool is not installed")
@@ -1965,6 +1972,9 @@ func (s *SpeechLibrary) tryRefreshRuntimeFromSidecarAllowDownloads(ctx context.C
 }
 
 func (s *SpeechLibrary) tryRefreshRuntimeFromSidecarInternal(ctx context.Context, allowDownloads bool) (wire.LocalSpeechSnapshot, bool) {
+	if s.kitOwnsSidecars() {
+		return wire.LocalSpeechSnapshot{}, false
+	}
 	tool := s.currentTool()
 	if tool == nil {
 		return wire.LocalSpeechSnapshot{}, false

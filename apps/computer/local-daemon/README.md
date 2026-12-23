@@ -246,11 +246,23 @@ recorded a shared tools directory in the sibling `tools-dir` file (a home from
 before per-home isolation), the Daemon reuses that directory as
 `LOCALMODELS_TOOLS_DIR`.
 
-For Kits shipping `localmodels.model_server`, a Library starts one supervised
-loopback server on demand. A private startup pipe provides its ephemeral port
-and bearer token. The server exits on parent EOF. The Daemon retires the child
-when the Library closes, the active Kit changes or the last model unloads.
-If audio is in flight at unload, retirement waits for the final response.
+The Daemon starts one supervised loopback server for the selected managed
+deployment when the library opens. A private pipe carries its ephemeral
+port and bearer token. Closing the pipe retires the server. A restart,
+candidate verification or Kit swap leaves model processes intact.
+
+On startup and explicit Desktop quit, the Daemon calls the installed
+`localmodels.model_lifecycle` entry point under the same lifecycle lock
+as offline quit. Kit restores selected loads, handles stale engines, and
+saves the resume list before shutting down jobs, models and both voice
+sidecars. The Daemon keeps the source selection, Agent use leases, Pi
+bindings and UI snapshots. Older installations retain their original
+restore and stop paths until the new module is installed.
+
+An explicit Kit URL always selects an independent HTTP connection, even
+on loopback. Closing that client never requests shutdown. Local voice
+remains opt-in separately from forwarding audio to the selected Kit.
+
 A server advertising `chat: true` receives Pi's JSON and streaming requests at
 `POST /v1/chat/completions`. The Daemon publishes the server origin and
 bearer token in the private managed Pi profile. It keeps existing Agent

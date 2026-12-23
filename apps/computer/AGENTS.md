@@ -86,28 +86,24 @@
   `progress`.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
-  `localmodels` tool, and is the sole owner of localmodels stop and startup
-  restore (`internal/localmodels/lifecycle_stop.go`,
-  `internal/localmodels/lifecycle_restore.go`):
-  - On stop (`Library.StopAll`, exposed via owner-only `POST /localmodels/stop`,
-    optional `{"stop_localmodels": true}` on `POST /shutdown`, and stateless
-    `linger-computer-daemon localmodels stop`), the Daemon records active LLM
-    models into `<home>/runtime/localmodels/resume-models.json` atomically,
-    stops Speech and TTS sidecars via direct loopback HTTP `POST /v1/{speech,tts}/shutdown`
-    when runtime metadata exists, prefers `stack down --all --json` /
-    `library unload --all --json` with automatic fallback on older kits, and
-    clears in-memory snapshots.
+  `localmodels` tool. The Daemon starts and closes only its supervised Kit
+  server. An explicitly configured server, including a loopback URL, is an
+  independent deployment. Its HTTP client has no lifecycle authority.
+  - Desktop quit (`Library.StopAll`, owner-only `POST /localmodels/stop`,
+    `stop_localmodels: true` on `POST /shutdown` or the offline Daemon CLI)
+    fences pending requests, closes the supervised child, and asks the local
+    Kit to save resume state, cancel jobs and shut down engines and voice.
+    Only installations without `localmodels.model_lifecycle` use legacy
+    Daemon recovery and shutdown. A failed operation cannot switch paths.
   - Headless `linger-computer daemon stop` and self-updates default to
     `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
     to unload them. Desktop `before-quit` explicitly stops local models before
     terminating the Daemon.
-  - On startup (`Library.StartStartupRestore`), the Daemon waits read-only for
-    any existing legacy `operation.sqlite` (`installer_lock.go`, never creating
-    it), reuses already-healthy engines without reloading, restores models from
-    `resume-models.json` or stale on-disk `loaded` records while respecting an
-    explicit empty `resume-models.json` (Standby), clears `resume-models.json`
-    atomically, and republishes snapshots and Pi catalog in-place with zero
-    Daemon restart.
+  - On startup, `Library.StartStartupRestore` waits for the installer lock,
+    starts the selected managed server, and requests recovery from Kit. Kit
+    reuses healthy engines and honors explicit standby. The Daemon owns the
+    selected source, Agent activity leases and Pi catalog publication.
+    A plain server restart, hot swap or validation never initiates shutdown.
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     `--antigravity-path`, and the legacy no-op `--bundled-pi-path` flag.

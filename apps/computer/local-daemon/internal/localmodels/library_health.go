@@ -122,10 +122,26 @@ func (l *Library) resolvedCachedHealthURL(row wire.LocalModel) string {
 	return fallback
 }
 
-// cachedLoadedHealthy probes a cached loaded model's loopback engine endpoint.
+// cachedLoadedHealthy validates the bound Kit load, or the legacy loopback endpoint.
 // Used only on the cached fast path to decide whether to run library status;
 // the tool's own status decides whether the engine itself failed.
 func (l *Library) cachedLoadedHealthy(ctx context.Context, row wire.LocalModel) bool {
+	if l.currentTool().ownsLifecycle() {
+		l.mu.Lock()
+		var bound DirectPiModelSpec
+		for _, spec := range l.specs {
+			if spec.libraryID == row.ID && spec.kit != nil && !spec.kitExited() {
+				bound = spec
+				break
+			}
+		}
+		l.mu.Unlock()
+		if bound.kit == nil {
+			return false
+		}
+		matched, _ := bound.matchesLiveRuntime(ctx)
+		return matched
+	}
 	healthURL := l.resolvedCachedHealthURL(row)
 	if healthURL == "" {
 		return false
