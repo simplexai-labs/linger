@@ -215,6 +215,10 @@ const desktopConfig = z.object({
         .enum(["off", "local-live", "xai-live", "push-to-talk"])
         .optional()
         .catch(undefined),
+      voiceCloudProvider: z
+        .enum(["auto", "xai", "openai", "gemini"])
+        .optional()
+        .catch(undefined),
       voiceModeExplicit: z.boolean().optional().catch(undefined),
       xaiVoice: z.string().min(1).max(64).optional().catch(undefined),
       voiceSttEnabled: z.boolean().optional().catch(undefined),

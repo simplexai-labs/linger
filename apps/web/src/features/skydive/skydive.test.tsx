@@ -156,6 +156,27 @@ function installMockSkydive(overrides?: {
           value: "off",
           enabled: true,
         },
+        {
+          id: "voiceCloudProvider",
+          label: "Cloud Realtime Provider",
+          kind: "choice",
+          value: "auto",
+          enabled: true,
+        },
+        {
+          id: "opensWithVoice",
+          label: "Open With Voice Listening",
+          kind: "toggle",
+          value: "false",
+          enabled: true,
+        },
+        {
+          id: "spokenRepliesEnabled",
+          label: "Speak Assistant Replies Aloud",
+          kind: "toggle",
+          value: "false",
+          enabled: true,
+        },
       ],
     },
   ];
@@ -368,14 +389,55 @@ describe("Skydive launcher and minimalist settings UI", () => {
     // Permissions card stays hidden once all macOS permissions are granted.
     expect(screen.queryByText("Permissions")).toBeNull();
 
-    // Confusing legacy mode/voice controls and separate Runtime row are not shown.
+    // Confusing legacy operating-mode controls and separate Runtime row are not shown.
     expect(screen.queryByText("Operating mode")).toBeNull();
     expect(screen.queryByText("Dry-run")).toBeNull();
-    expect(screen.queryByText("Voice mode")).toBeNull();
-    expect(screen.queryByText("Open with voice")).toBeNull();
     expect(screen.queryByText("Advanced")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Runtime" })).toBeNull();
     expect(screen.queryByLabelText("API key")).toBeNull();
+
+    // Voice selector switches to Cloud Realtime, reveals provider (xAI / GPT-Live / Gemini) + voice API key
+    fireEvent.click(screen.getByRole("combobox", { name: "Voice" }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: "Cloud Realtime (xAI / GPT-Live / Gemini)",
+      }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "voiceMode",
+        "xai-live",
+      ),
+    );
+    fireEvent.click(
+      await screen.findByRole("combobox", { name: "Cloud voice provider" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Google Gemini Live" }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "voiceCloudProvider",
+        "gemini",
+      ),
+    );
+    const voiceKeyInput = await screen.findByLabelText("Voice API key");
+    fireEvent.change(voiceKeyInput, {
+      target: { value: "AIza-gemini-live-test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.api.setSecret).toHaveBeenCalledWith(
+        "gemini",
+        "AIza-gemini-live-test",
+      ),
+    );
+    // Switch voice back to Off so subsequent model API key Save button stays unambiguous
+    fireEvent.click(screen.getByRole("combobox", { name: "Voice" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Off" }));
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith("voiceMode", "off"),
+    );
 
     // Hotkey select updates launcherShortcut
     fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));

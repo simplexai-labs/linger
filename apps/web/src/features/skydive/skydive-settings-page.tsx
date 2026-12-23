@@ -302,6 +302,10 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
     shortcutControl,
     providerControl,
     modelNameControl,
+    voiceModeControl,
+    voiceCloudProviderControl,
+    opensWithVoiceControl,
+    spokenRepliesControl,
     pointerSpeedControl,
     systemPromptControl,
   } = useMemo(() => {
@@ -310,6 +314,10 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
       shortcutControl: findControl(sections, "launcherShortcut"),
       providerControl: findControl(sections, "provider"),
       modelNameControl: findControl(sections, "modelName"),
+      voiceModeControl: findControl(sections, "voiceMode"),
+      voiceCloudProviderControl: findControl(sections, "voiceCloudProvider"),
+      opensWithVoiceControl: findControl(sections, "opensWithVoice"),
+      spokenRepliesControl: findControl(sections, "spokenRepliesEnabled"),
       pointerSpeedControl: findControl(sections, "pointerSpeedMode"),
       systemPromptControl: findControl(sections, "systemPrompt"),
     };
@@ -411,11 +419,15 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
                   handleSaveApiKey(provider, apiKey)
                 }
                 onUpdate={(id, value) => void handleUpdateSetting(id, value)}
+                opensWithVoiceControl={opensWithVoiceControl}
                 pointerSpeedControl={pointerSpeedControl}
                 providerControl={providerControl}
                 savingControlId={savingControlId}
                 shortcutControl={shortcutControl}
+                spokenRepliesControl={spokenRepliesControl}
                 systemPromptControl={systemPromptControl}
+                voiceCloudProviderControl={voiceCloudProviderControl}
+                voiceModeControl={voiceModeControl}
               />
             ) : (
               <SettingsCard divided={false}>
@@ -602,11 +614,15 @@ function SkydiveMinimalSettingsList({
   onClearMemory,
   onSaveApiKey,
   onUpdate,
+  opensWithVoiceControl,
   pointerSpeedControl,
   providerControl,
   savingControlId,
   shortcutControl,
+  spokenRepliesControl,
   systemPromptControl,
+  voiceCloudProviderControl,
+  voiceModeControl,
 }: {
   canSetSecret: boolean;
   clearedNotice: boolean;
@@ -614,16 +630,22 @@ function SkydiveMinimalSettingsList({
   onClearMemory: () => void;
   onSaveApiKey: (provider: string, apiKey: string) => Promise<void>;
   onUpdate: (id: string, value: string) => void;
+  opensWithVoiceControl: SkydiveSettingControl | undefined;
   pointerSpeedControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
   savingControlId: string | null;
   shortcutControl: SkydiveSettingControl | undefined;
+  spokenRepliesControl: SkydiveSettingControl | undefined;
   systemPromptControl: SkydiveSettingControl | undefined;
+  voiceCloudProviderControl: SkydiveSettingControl | undefined;
+  voiceModeControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
   const [customModelOpen, setCustomModelOpen] = useState(false);
   const [customModelDraft, setCustomModelDraft] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [voiceApiKeyDraft, setVoiceApiKeyDraft] = useState("");
+  const [voiceApiKeySaved, setVoiceApiKeySaved] = useState(false);
   const activeProvider = providerControl?.value || "openai-compatible";
   const [prevProvider, setPrevProvider] = useState(activeProvider);
 
@@ -762,6 +784,50 @@ function SkydiveMinimalSettingsList({
     ],
     [t],
   );
+
+  const voiceModeOptions = useMemo(
+    () => [
+      { value: "off", label: t(m.voiceModeOff) },
+      { value: "local-live", label: t(m.voiceModeLocalLive) },
+      { value: "xai-live", label: t(m.voiceModeCloudLive) },
+      { value: "push-to-talk", label: t(m.voiceModePushToTalk) },
+    ],
+    [t],
+  );
+
+  const voiceCloudProviderOptions = useMemo(
+    () => [
+      { value: "auto", label: t(m.voiceCloudProviderAuto) },
+      { value: "xai", label: t(m.voiceCloudProviderXai) },
+      { value: "openai", label: t(m.voiceCloudProviderOpenai) },
+      { value: "gemini", label: t(m.voiceCloudProviderGemini) },
+    ],
+    [t],
+  );
+
+  const activeVoiceMode = voiceModeControl?.value || "off";
+  const activeVoiceCloudProvider = voiceCloudProviderControl?.value || "auto";
+  const voiceKeyProviderTarget =
+    activeVoiceCloudProvider === "openai" ||
+    activeVoiceCloudProvider === "gemini"
+      ? activeVoiceCloudProvider
+      : "xai";
+  const voiceKeyProviderLabel =
+    voiceKeyProviderTarget === "openai"
+      ? t(m.voiceCloudProviderOpenai)
+      : voiceKeyProviderTarget === "gemini"
+        ? t(m.voiceCloudProviderGemini)
+        : t(m.voiceCloudProviderXai);
+
+  const commitVoiceApiKey = () => {
+    const trimmed = voiceApiKeyDraft.trim();
+    if (!trimmed) return;
+    setVoiceApiKeySaved(false);
+    void onSaveApiKey(voiceKeyProviderTarget, trimmed).then(() => {
+      setVoiceApiKeyDraft("");
+      setVoiceApiKeySaved(true);
+    });
+  };
 
   return (
     <div
@@ -937,6 +1003,187 @@ function SkydiveMinimalSettingsList({
               >
                 {t(m.modelCustomSave)}
               </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {voiceModeControl ? (
+        <div
+          className="flex flex-col gap-3 py-4"
+          data-skydive-control={voiceModeControl.id}
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-foreground">
+                {t(m.voiceLabel)}
+              </div>
+              {voiceModeControl.hint ? (
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {voiceModeControl.hint}
+                </div>
+              ) : null}
+            </div>
+            <div className="w-full min-w-0 sm:w-[292px] sm:shrink-0">
+              <Select
+                align="right"
+                aria-label={t(m.voiceLabel)}
+                className="h-9 w-full min-w-0 text-xs"
+                disabled={
+                  !voiceModeControl.enabled || savingControlId === "voiceMode"
+                }
+                onValueChange={(value) => {
+                  setVoiceApiKeySaved(false);
+                  onUpdate("voiceMode", value);
+                }}
+                value={activeVoiceMode}
+                variant="field"
+              >
+                {voiceModeOptions.map((choice) => (
+                  <SelectItem key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </SelectItem>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {activeVoiceMode === "xai-live" ? (
+            <div className="flex flex-col gap-2.5">
+              {voiceCloudProviderControl ? (
+                <div
+                  className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                  data-skydive-control={voiceCloudProviderControl.id}
+                >
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t(m.voiceCloudProviderLabel)}
+                  </span>
+                  <div className="w-full min-w-0 sm:w-[292px] sm:shrink-0">
+                    <Select
+                      align="right"
+                      aria-label={t(m.voiceCloudProviderLabel)}
+                      className="h-8 w-full min-w-0 text-xs"
+                      disabled={
+                        !voiceCloudProviderControl.enabled ||
+                        savingControlId === "voiceCloudProvider"
+                      }
+                      onValueChange={(value) => {
+                        setVoiceApiKeySaved(false);
+                        onUpdate("voiceCloudProvider", value);
+                      }}
+                      value={activeVoiceCloudProvider}
+                      variant="field"
+                    >
+                      {voiceCloudProviderOptions.map((choice) => (
+                        <SelectItem key={choice.value} value={choice.value}>
+                          {choice.label}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+              ) : null}
+
+              {canSetSecret ? (
+                <div
+                  className="flex items-center gap-2"
+                  data-skydive-voice-api-key={voiceKeyProviderTarget}
+                >
+                  <input
+                    aria-label={t(m.voiceApiKeyLabel)}
+                    autoComplete="off"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/30 focus:ring-2 focus:ring-ring/30 focus:outline-none"
+                    onChange={(event) => {
+                      setVoiceApiKeySaved(false);
+                      setVoiceApiKeyDraft(event.target.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitVoiceApiKey();
+                      }
+                    }}
+                    placeholder={t(m.voiceApiKeyPlaceholder, {
+                      provider: voiceKeyProviderLabel,
+                    })}
+                    type="password"
+                    value={voiceApiKeyDraft}
+                  />
+                  <Button
+                    disabled={
+                      !voiceApiKeyDraft.trim() || savingControlId === "apiKey"
+                    }
+                    onClick={commitVoiceApiKey}
+                    size="compact"
+                    tone="primary"
+                  >
+                    {t(m.modelCustomSave)}
+                  </Button>
+                </div>
+              ) : null}
+              {voiceApiKeySaved ? (
+                <div className="text-xs text-muted-foreground" role="status">
+                  {t(m.voiceApiKeySaved)}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeVoiceMode !== "off" &&
+          (opensWithVoiceControl || spokenRepliesControl) ? (
+            <div className="flex flex-col gap-2 pt-1">
+              {opensWithVoiceControl ? (
+                <label
+                  className="flex items-center justify-between gap-4 text-xs text-muted-foreground"
+                  data-skydive-control={opensWithVoiceControl.id}
+                >
+                  <span>{t(m.voiceOpensListeningLabel)}</span>
+                  <input
+                    aria-checked={opensWithVoiceControl.value === "true"}
+                    aria-label={t(m.voiceOpensListeningLabel)}
+                    checked={opensWithVoiceControl.value === "true"}
+                    className="agent-connector-switch"
+                    disabled={
+                      !opensWithVoiceControl.enabled ||
+                      savingControlId === "opensWithVoice"
+                    }
+                    onChange={(event) =>
+                      onUpdate(
+                        "opensWithVoice",
+                        event.target.checked ? "true" : "false",
+                      )
+                    }
+                    role="switch"
+                    type="checkbox"
+                  />
+                </label>
+              ) : null}
+              {spokenRepliesControl ? (
+                <label
+                  className="flex items-center justify-between gap-4 text-xs text-muted-foreground"
+                  data-skydive-control={spokenRepliesControl.id}
+                >
+                  <span>{t(m.voiceSpokenRepliesLabel)}</span>
+                  <input
+                    aria-checked={spokenRepliesControl.value === "true"}
+                    aria-label={t(m.voiceSpokenRepliesLabel)}
+                    checked={spokenRepliesControl.value === "true"}
+                    className="agent-connector-switch"
+                    disabled={
+                      !spokenRepliesControl.enabled ||
+                      savingControlId === "spokenRepliesEnabled"
+                    }
+                    onChange={(event) =>
+                      onUpdate(
+                        "spokenRepliesEnabled",
+                        event.target.checked ? "true" : "false",
+                      )
+                    }
+                    role="switch"
+                    type="checkbox"
+                  />
+                </label>
+              ) : null}
             </div>
           ) : null}
         </div>

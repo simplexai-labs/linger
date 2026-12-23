@@ -645,6 +645,14 @@ describe("SkydiveModule", () => {
         platform: "win32",
         arch: "x64",
       }),
+    ).toBe("/repo/apps/desktop/dist/skydive/skydive-helper.exe");
+    expect(
+      resolveSkydiveExecutablePath({
+        isPackaged: false,
+        mainDir: "/repo/apps/desktop/dist/main",
+        platform: "linux",
+        arch: "x64",
+      }),
     ).toBeUndefined();
   });
 

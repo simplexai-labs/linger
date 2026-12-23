@@ -84,12 +84,19 @@ const STOP_SIGKILL_MS = 250;
 
 const VOICE_RECONFIGURE_SETTINGS = new Set([
   "voiceMode",
+  "voiceCloudProvider",
   "xaiVoice",
   "voiceSttEnabled",
   "systemPrompt",
   "baseUrl",
   "provider",
 ]);
+
+const SKYDIVE_WINDOWS_HELPER_EXECUTABLE = "skydive-helper.exe";
+const SKYDIVE_WINDOWS_RESOURCES_EXECUTABLE_REL_PATH = path.join(
+  "skydive",
+  SKYDIVE_WINDOWS_HELPER_EXECUTABLE,
+);
 
 export interface CompanionSpawnOptions {
   readonly executablePath: string;
@@ -321,6 +328,19 @@ function defaultExecutablePath(
   platform: NodeJS.Platform,
   arch: string,
 ): string | undefined {
+  if (platform === "win32") {
+    if (isPackaged && resourcesPath) {
+      return path.join(
+        resourcesPath,
+        SKYDIVE_WINDOWS_RESOURCES_EXECUTABLE_REL_PATH,
+      );
+    }
+    return path.join(
+      mainDir,
+      "../skydive",
+      SKYDIVE_WINDOWS_HELPER_EXECUTABLE,
+    );
+  }
   if (platform !== "darwin") return undefined;
   if (isPackaged && resourcesPath) {
     return path.join(resourcesPath, SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH);
@@ -496,10 +516,21 @@ export class SkydiveModule implements Module {
 
   getFullDuplexCapabilities(): DesktopFullDuplexCapabilities | undefined {
     const skydiveCfg = this.#ctx?.config.get().skydive;
+    let resolvedProvider: string | undefined = skydiveCfg?.provider;
+    let resolvedBaseUrl: string | undefined = skydiveCfg?.baseUrl;
+    try {
+      const adapterCfg = this.#options.modelBridge.resolveAdapterConfig(
+        createSkydiveSettingsState(skydiveCfg ?? {}),
+      );
+      resolvedProvider = adapterCfg.provider;
+      resolvedBaseUrl = adapterCfg.baseUrl ?? resolvedBaseUrl;
+    } catch {
+      // Fall back to raw persisted config when secret/adapter resolution is not ready.
+    }
     return getSkydiveFullDuplexCapabilities({
       platform: this.#platform,
-      provider: skydiveCfg?.provider,
-      baseUrl: skydiveCfg?.baseUrl,
+      provider: resolvedProvider,
+      baseUrl: resolvedBaseUrl,
     });
   }
 
@@ -513,6 +544,10 @@ export class SkydiveModule implements Module {
         targetOs: fullDuplex.targetOs,
         providerProfile: fullDuplex.providerProfile.key,
         supportsDualGear: fullDuplex.supportsDualGear,
+        supportsDualTemplatePrefill:
+          fullDuplex.providerProfile.supportsDualTemplatePrefill,
+        supportsProactiveWatch: fullDuplex.supportsProactiveWatch,
+        maxInlineFrames: fullDuplex.providerProfile.maxInlineFrames,
         supportsEncryptedEpisodicTimeline:
           fullDuplex.supportsEncryptedEpisodicTimeline,
         supportsGeminiLive: fullDuplex.supportsGeminiLive,
@@ -733,12 +768,39 @@ export class SkydiveModule implements Module {
       });
     }
 
+    const targetOs = resolveDesktopTargetOs(this.#platform);
+    const resolvedAdapterCfg =
+      this.#options.modelBridge.resolveAdapterConfig(initialSettings);
+    const resolvedFullDuplex = getSkydiveFullDuplexCapabilities({
+      platform: this.#platform,
+      provider: resolvedAdapterCfg.provider,
+      baseUrl: resolvedAdapterCfg.baseUrl ?? initialSettings.baseUrl,
+    });
+    const episodicVaultPath = storagePath
+      ? path.join(storagePath, "episodic-timeline.sqlite")
+      : undefined;
+    const episodicVaultKey = episodicVaultPath
+      ? createHash("sha256")
+          .update("linger-skydive-episodic-v1:")
+          .update(this.#options.userData ?? "")
+          .update(":")
+          .update(episodicVaultPath)
+          .digest()
+      : undefined;
+
     const engine = new SkydiveEngine({
       enabled,
       allowHardwareVerifiedSpeakerFullDuplex: true,
       awaitCommandResults: true,
       // Preserve action receipts even outside a persisted account profile.
       ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
+      ...(targetOs ? { targetOs } : {}),
+      ...(resolvedFullDuplex?.providerProfile.supportsDualTemplatePrefill
+        ? { enableDualGearInMainLoop: true }
+        : {}),
+      ...(episodicVaultPath && episodicVaultKey
+        ? { episodicVaultPath, episodicVaultKey }
+        : {}),
       transport: this.#options.transport,
       baseDir: this.#options.socketBaseDir,
       idleCaptureHibernateMs: this.#options.idleCaptureHibernateMs ?? 15_000,
@@ -767,19 +829,60 @@ export class SkydiveModule implements Module {
       getModelChoices: (settings) =>
         this.#options.modelBridge.getModelChoices(settings),
       voiceConfigResolver: async (settings) => {
-        const cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
+        const cloudProvider =
+          settings.voiceCloudProvider && settings.voiceCloudProvider !== "auto"
+            ? settings.voiceCloudProvider
+            : undefined;
+        let cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
           settings,
           {
             proxyUrl: this.#voiceProxyUrl,
             trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
             probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
-            allowNativeFallback: this.#platform === "darwin",
+            cloudProvider,
+            allowNativeFallback: false,
           },
         );
+        // When a local speech model is installed on disk but its sidecar is stopped
+        // after restart/idle unload, auto-wake `localmodels speech start` once before
+        // falling back to macOS on-device native speech.
+        if (
+          (settings.voiceMode === "local-live" ||
+            settings.voiceMode === "push-to-talk") &&
+          !cfg.sttAdapter
+        ) {
+          const woke =
+            await this.#options.modelBridge.ensureLocalSpeechSidecarRunning();
+          if (woke) {
+            cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
+              settings,
+              {
+                proxyUrl: this.#voiceProxyUrl,
+                trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
+                probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+                cloudProvider,
+                allowNativeFallback: this.#platform === "darwin",
+              },
+            );
+          } else if (this.#platform === "darwin") {
+            cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
+              settings,
+              {
+                proxyUrl: this.#voiceProxyUrl,
+                trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
+                probeSidecarHealth: false,
+                cloudProvider,
+                allowNativeFallback: true,
+              },
+            );
+          }
+        }
         // Avoid logging a transient missing-key warning on cold boot before
         // LocalServer finishes resuming TeamHub; `local-server.changed` re-syncs.
         if (
-          cfg.configError === "xai_missing_api_key" &&
+          (cfg.configError === "xai_missing_api_key" ||
+            cfg.configError === "openai_missing_api_key" ||
+            cfg.configError === "gemini_missing_api_key") &&
           !this.#engine?.transport.isClientConnected &&
           (await this.#isLocalServerStarting())
         ) {
@@ -932,10 +1035,14 @@ export class SkydiveModule implements Module {
   }
 
   isAvailable(): boolean {
-    if (this.#platform !== "darwin") return false;
+    if (this.#platform !== "darwin" && this.#platform !== "win32") return false;
     const exe = this.#resolveExecutable();
     if (!exe) return false;
     return this.#options.spawnCompanion !== undefined || existsSync(exe);
+  }
+
+  getFullDuplexRuntimeSnapshot() {
+    return this.#engine?.getFullDuplexRuntimeSnapshot();
   }
 
   getStatus(): SkydiveStatus {
@@ -1184,9 +1291,8 @@ export class SkydiveModule implements Module {
       );
       activeEngine.clearError();
       this.#lastError = undefined;
-      if (provider === "xai" || provider === "openai") {
+      if (provider === "xai" || provider === "openai" || provider === "gemini") {
         if (
-          provider === "xai" &&
           apiKey.trim().length > 0 &&
           !this.#voiceModeExplicit &&
           settings.opensWithVoice &&

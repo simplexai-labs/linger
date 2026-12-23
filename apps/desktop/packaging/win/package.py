@@ -29,9 +29,11 @@ and match their manifests and that package (../native_bundle.py).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -249,6 +251,60 @@ def write_icon(output):
 
 KEPT_LOCALES = {"en-US.pak", "zh-CN.pak"}
 
+HELPER_NAME = "skydive-helper.exe"
+SKYDIVE_HELPER_DIST = os.path.join(DESKTOP, "dist", "skydive", HELPER_NAME)
+SKYDIVE_HELPER_MANIFEST = os.path.join(
+    os.path.dirname(HERE), "skydive-helper", "Cargo.toml"
+)
+
+
+def resolve_skydive_helper():
+    """Return the path to the built Windows x64 Skydive helper, or None if not built."""
+    if os.path.isfile(SKYDIVE_HELPER_DIST) and os.path.getsize(SKYDIVE_HELPER_DIST) > 0:
+        return SKYDIVE_HELPER_DIST
+    cargo_release = os.path.join(
+        os.path.dirname(HERE),
+        "skydive-helper",
+        "target",
+        "x86_64-pc-windows-msvc",
+        "release",
+        HELPER_NAME,
+    )
+    if os.path.isfile(cargo_release) and os.path.getsize(cargo_release) > 0:
+        return cargo_release
+    return None
+
+
+def verify_skydive_archive(path, stage):
+    """Verify the portable Windows zip ships a single valid PE64 x64 skydive-helper.exe."""
+    staged_helper = os.path.join(stage, "resources", "skydive", HELPER_NAME)
+    if not os.path.isfile(staged_helper):
+        return
+    with zipfile.ZipFile(path) as archive:
+        helpers = [
+            i.filename
+            for i in archive.infolist()
+            if i.filename.split("/")[-1].lower() in ("skydive-helper", HELPER_NAME)
+        ]
+        if helpers != [f"Linger/resources/skydive/{HELPER_NAME}"]:
+            sys.exit("Expected a single Skydive helper in the portable archive")
+        with archive.open(helpers[0]) as helper:
+            header = helper.read(4096)
+            if (
+                header[:2] != b"MZ"
+                or len(header) < 64
+                or not header.startswith(
+                    b"PE\x00\x00\x64\x86", struct.unpack_from("<I", header, 60)[0]
+                )
+            ):
+                sys.exit("Expected a Windows x64 Skydive helper")
+        digest = hashlib.sha256()
+        with archive.open(helpers[0]) as member:
+            for chunk in iter(lambda: member.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != sha256(staged_helper):
+            sys.exit(f"Portable archive does not match the finalized resources/skydive/{HELPER_NAME}")
+
 
 def stage_app(version, electron_version, workdir, cache):
     stage = os.path.join(workdir, "Linger")
@@ -271,13 +327,18 @@ def stage_app(version, electron_version, workdir, cache):
     dist = os.path.join(DESKTOP, "dist")
     app_dir = os.path.join(resources, "app")
     shutil.copytree(dist, os.path.join(app_dir, "dist"),
-                    ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools"))
+                    ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools", "skydive"))
     with open(os.path.join(app_dir, "package.json"), "w") as out:
         json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
                    "type": "module", "main": ELECTRON_MAIN}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(DAEMON, computer)
+    skydive_helper = resolve_skydive_helper()
+    if skydive_helper:
+        helper_dir = os.path.join(resources, "skydive")
+        os.makedirs(helper_dir, exist_ok=True)
+        shutil.copy2(skydive_helper, os.path.join(helper_dir, HELPER_NAME))
     computer_tools.copy(resources, "win32-x64")
     extract_pwsh(pwsh_zip(cache), os.path.join(resources, "runtime", "pwsh"))
     extract_git_bash(git_bash_archive(cache), os.path.join(resources, "runtime", "git-bash"))
@@ -375,6 +436,7 @@ def main():
             verify_teamhub_cli_archive(archive)
             verify_pwsh_archive(archive)
             verify_git_bash_archive(archive)
+            verify_skydive_archive(archive, stage)
             report(archive)
 
         # Both read the finalized stage folder and write distinct outputs.

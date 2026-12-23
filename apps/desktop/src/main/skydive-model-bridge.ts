@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   renameSync,
@@ -1334,6 +1337,8 @@ export class SkydiveModelBridge {
   readonly #arch: string;
   readonly #platform: NodeJS.Platform;
   #cachedSharedVoiceKeys: SkydiveSharedVoiceKeys = {};
+  #speechWakeInFlight: Promise<boolean> | undefined;
+  #lastSpeechWakeAttemptAt = 0;
   #probedModelsCache = new Map<
     string,
     { readonly fetchedAt: number; readonly models: readonly string[] }
@@ -1377,7 +1382,150 @@ export class SkydiveModelBridge {
     );
   }
 
-  getReusedVoiceKeyProvider(): "xai" | "openai" | undefined {
+  hasEffectiveCloudVoiceKey(): boolean {
+    return (
+      this.hasEffectiveXaiKey() ||
+      this.#secretStore.hasSecret("openai") ||
+      Boolean(this.#cachedSharedVoiceKeys.openaiApiKey) ||
+      this.#secretStore.hasSecret("gemini")
+    );
+  }
+
+  /**
+   * Attempts to wake Linger's installed localmodels speech sidecar on demand
+   * when an ASR model is already downloaded on disk (`state/speech/models/*.json`)
+   * and the sidecar is stopped after an app restart or idle unload.
+   */
+  async ensureLocalSpeechSidecarRunning(timeoutMs = 12_000): Promise<boolean> {
+    if (this.#speechWakeInFlight) {
+      return this.#speechWakeInFlight;
+    }
+    const now = Date.now();
+    if (now - this.#lastSpeechWakeAttemptAt < 10_000) {
+      return false;
+    }
+    const home = this.#home?.()?.trim();
+    if (!home) return false;
+    const stateDir =
+      this.#stateDir?.()?.trim() || localmodelsStateDirectory(home);
+    const speechModelsDir = path.join(stateDir, "speech", "models");
+    let hasInstalledSpeechModel = false;
+    try {
+      if (existsSync(speechModelsDir)) {
+        hasInstalledSpeechModel = readdirSync(speechModelsDir).some((name) =>
+          name.endsWith(".json"),
+        );
+      }
+    } catch {
+      return false;
+    }
+    if (!hasInstalledSpeechModel) return false;
+
+    const toolsRoot = path.join(home, "tools", "localmodels");
+    const kitLauncher = this.#findLocalmodelsKitLauncher(toolsRoot);
+    if (!kitLauncher) return false;
+
+    const modelsBaseDir = path.join(localmodelsBaseDirectory(home), "models");
+    this.#lastSpeechWakeAttemptAt = now;
+    const wakePromise = new Promise<boolean>((resolve) => {
+      execFile(
+        kitLauncher.pythonBin,
+        [
+          "-P",
+          "-s",
+          kitLauncher.kitPy,
+          "run",
+          "speech",
+          "start",
+          "--base-dir",
+          modelsBaseDir,
+          "--standby",
+          "--json",
+        ],
+        {
+          env: {
+            ...process.env,
+            LOCALMODELS_STATE: stateDir,
+            PYTHONPATH: kitLauncher.modulesDir,
+          },
+          timeout: timeoutMs,
+          windowsHide: true,
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve(false);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(stdout) as { ok?: boolean };
+            resolve(parsed.ok === true);
+          } catch {
+            resolve(false);
+          }
+        },
+      );
+    }).finally(() => {
+      this.#speechWakeInFlight = undefined;
+    });
+    this.#speechWakeInFlight = wakePromise;
+    return wakePromise;
+  }
+
+  #findLocalmodelsKitLauncher(toolsRoot: string):
+    | {
+        readonly pythonBin: string;
+        readonly kitPy: string;
+        readonly modulesDir: string;
+      }
+    | undefined {
+    try {
+      if (!existsSync(toolsRoot)) return undefined;
+      const entries = readdirSync(toolsRoot, { withFileTypes: true });
+      const kitCandidates: Array<{
+        readonly kitPy: string;
+        readonly modulesDir: string;
+        readonly mtimeMs: number;
+      }> = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === "python" || entry.name === "lock" || entry.name.startsWith(".")) {
+          continue;
+        }
+        const dir = path.join(toolsRoot, entry.name);
+        const kitPy = path.join(dir, "kit.py");
+        const modulesDir = path.join(dir, "modules");
+        if (existsSync(kitPy) && existsSync(modulesDir)) {
+          const st = lstatSync(kitPy);
+          kitCandidates.push({ kitPy, modulesDir, mtimeMs: st.mtimeMs });
+        }
+      }
+      kitCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const bestKit = kitCandidates[0];
+      if (!bestKit) return undefined;
+
+      const pyRoot = path.join(toolsRoot, "python");
+      if (!existsSync(pyRoot)) return undefined;
+      const pyEntries = readdirSync(pyRoot, { withFileTypes: true });
+      for (const entry of pyEntries) {
+        if (!entry.isDirectory()) continue;
+        const bin =
+          this.#platform === "win32"
+            ? path.join(pyRoot, entry.name, "python", "python.exe")
+            : path.join(pyRoot, entry.name, "python", "bin", "python3.12");
+        if (existsSync(bin)) {
+          return {
+            pythonBin: bin,
+            kitPy: bestKit.kitPy,
+            modulesDir: bestKit.modulesDir,
+          };
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  getReusedVoiceKeyProvider(): "xai" | "openai" | "gemini" | undefined {
     if (
       !this.#secretStore.hasSecret("xai") &&
       this.#cachedSharedVoiceKeys.xaiApiKey
@@ -2045,6 +2193,38 @@ export class SkydiveModelBridge {
           configError: "realtime_invalid_proxy_url",
         };
       }
+      if (options?.cloudProvider === "gemini") {
+        const geminiLiveKey = this.#secretStore.getSecret("gemini");
+        if (!geminiLiveKey) {
+          return {
+            voiceMode: "xai-live",
+            handsFree: true,
+            configError: "gemini_missing_api_key",
+          };
+        }
+        return {
+          voiceMode: "xai-live",
+          handsFree: true,
+          realtimeConfig: {
+            provider: "gemini",
+            apiKey: geminiLiveKey,
+            ...(settings.systemPrompt.trim()
+              ? { instructions: settings.systemPrompt.trim() }
+              : {}),
+            ...(validatedProxyUrl
+              ? {
+                  proxyUrl: validatedProxyUrl,
+                  ...(options?.trustedSystemProxyToken
+                    ? {
+                        trustedSystemProxyToken:
+                          options.trustedSystemProxyToken,
+                      }
+                    : {}),
+                }
+              : {}),
+          },
+        };
+      }
       if (options?.cloudProvider === "openai") {
         const openaiLiveKey =
           this.#cachedSharedVoiceKeys.openaiApiKey ||
@@ -2084,14 +2264,52 @@ export class SkydiveModelBridge {
         this.#secretStore.getSecret("xai") ||
         this.#cachedSharedVoiceKeys.xaiApiKey;
       if (!xaiKey) {
-        if (this.#cachedSharedVoiceKeys.openaiApiKey) {
+        if (options?.cloudProvider === "xai") {
+          return {
+            voiceMode: "xai-live",
+            handsFree: true,
+            configError: "xai_missing_api_key",
+          };
+        }
+        if (
+          this.#cachedSharedVoiceKeys.openaiApiKey ||
+          this.#secretStore.getSecret("openai")
+        ) {
+          const fallbackOpenaiKey =
+            this.#cachedSharedVoiceKeys.openaiApiKey ||
+            this.#secretStore.getSecret("openai")!;
           return {
             voiceMode: "xai-live",
             handsFree: true,
             realtimeConfig: {
               provider: "openai",
               model: "gpt-live-1.1",
-              apiKey: this.#cachedSharedVoiceKeys.openaiApiKey,
+              apiKey: fallbackOpenaiKey,
+              ...(settings.systemPrompt.trim()
+                ? { instructions: settings.systemPrompt.trim() }
+                : {}),
+              ...(validatedProxyUrl
+                ? {
+                    proxyUrl: validatedProxyUrl,
+                    ...(options?.trustedSystemProxyToken
+                      ? {
+                          trustedSystemProxyToken:
+                            options.trustedSystemProxyToken,
+                        }
+                      : {}),
+                  }
+                : {}),
+            },
+          };
+        }
+        const fallbackGeminiKey = this.#secretStore.getSecret("gemini");
+        if (fallbackGeminiKey) {
+          return {
+            voiceMode: "xai-live",
+            handsFree: true,
+            realtimeConfig: {
+              provider: "gemini",
+              apiKey: fallbackGeminiKey,
               ...(settings.systemPrompt.trim()
                 ? { instructions: settings.systemPrompt.trim() }
                 : {}),
