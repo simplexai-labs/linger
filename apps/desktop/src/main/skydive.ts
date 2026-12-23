@@ -17,22 +17,30 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   DesktopActuatorLeaseManager,
+  EpisodicTimelineVault,
+  FullDuplexSessionOrchestrator,
+  GeminiLiveVoiceProvider,
   PROTECTED_MAC_BUNDLE_IDS,
+  PrefixLedger,
   SKYDIVE_COMPANION_APP_NAME,
   SKYDIVE_COMPANION_EXECUTABLE,
   SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH,
   SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
   SkydiveEngine,
+  buildSharedDualGearSystemPrompt,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
   isLoopbackHostname,
+  resolveProviderProfile,
   type ConnectorActionCatalog,
   type DelegationExecutionResult,
   type DelegationOperation,
   type DelegationTargetResource,
   type DelegationTier,
   type DelegationToolScope,
+  type FullDuplexOrchestratorOptions,
   type IssuedConfirmationToken,
+  type ProviderCapabilityProfile,
   type RegisteredDelegationGrant,
   type RendererDelegationIntent,
   type SkydiveAnchor,
@@ -48,6 +56,7 @@ import {
   type SkydiveSnapshotConsentState,
   type SkydiveStatus,
   type SkydiveStopReason,
+  type TargetDesktopOS,
 } from "@open-skydive/core";
 
 import type { SignedInHuman } from "./enrollment.js";
@@ -485,10 +494,30 @@ export class SkydiveModule implements Module {
     this.#spawnCompanion = options.spawnCompanion ?? defaultCompanionSpawner;
   }
 
+  getFullDuplexCapabilities(): DesktopFullDuplexCapabilities | undefined {
+    const skydiveCfg = this.#ctx?.config.get().skydive;
+    return getSkydiveFullDuplexCapabilities({
+      platform: this.#platform,
+      provider: skydiveCfg?.provider,
+      baseUrl: skydiveCfg?.baseUrl,
+    });
+  }
+
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
     this.#stopping = false;
     this.#signedOut = false;
+    const fullDuplex = this.getFullDuplexCapabilities();
+    if (fullDuplex) {
+      ctx.log.info("skydive.full_duplex_capabilities", {
+        targetOs: fullDuplex.targetOs,
+        providerProfile: fullDuplex.providerProfile.key,
+        supportsDualGear: fullDuplex.supportsDualGear,
+        supportsEncryptedEpisodicTimeline:
+          fullDuplex.supportsEncryptedEpisodicTimeline,
+        supportsGeminiLive: fullDuplex.supportsGeminiLive,
+      });
+    }
     const account = () => {
       const { tenantId, ownerActorId, computerId, localServer, serverUrl } =
         ctx.config.get();
@@ -1817,3 +1846,62 @@ export class SkydiveModule implements Module {
     this.#ctx.bus.emit("skydive.changed", this.getStatus());
   }
 }
+
+export interface DesktopFullDuplexCapabilities {
+  readonly targetOs: TargetDesktopOS;
+  readonly providerProfile: ProviderCapabilityProfile;
+  readonly supportsDualGear: true;
+  readonly supportsEncryptedEpisodicTimeline: true;
+  readonly supportsGeminiLive: true;
+  readonly supportsSpeculativePartial: true;
+  readonly supportsProactiveWatch: boolean;
+  readonly systemPromptChars: number;
+}
+
+export function resolveDesktopTargetOs(
+  platform: NodeJS.Platform = process.platform,
+): TargetDesktopOS | undefined {
+  if (platform === "darwin") return "macos";
+  if (platform === "win32") return "windows";
+  return undefined;
+}
+
+export function getSkydiveFullDuplexCapabilities(options: {
+  readonly platform?: NodeJS.Platform;
+  readonly provider?: string;
+  readonly baseUrl?: string;
+}): DesktopFullDuplexCapabilities | undefined {
+  const targetOs = resolveDesktopTargetOs(options.platform);
+  if (!targetOs) return undefined;
+  const providerProfile = resolveProviderProfile(
+    options.provider ?? "openai-compatible",
+    options.baseUrl,
+  );
+  const prompt = buildSharedDualGearSystemPrompt({
+    targetOs,
+    coordSpace: "pixel",
+  });
+  return {
+    targetOs,
+    providerProfile,
+    supportsDualGear: true,
+    supportsEncryptedEpisodicTimeline: true,
+    supportsGeminiLive: true,
+    supportsSpeculativePartial: true,
+    supportsProactiveWatch: providerProfile.allowProactiveWatchByDefault,
+    systemPromptChars: prompt.length,
+  };
+}
+
+export function createDesktopFullDuplexOrchestrator(
+  options: FullDuplexOrchestratorOptions,
+): FullDuplexSessionOrchestrator {
+  return new FullDuplexSessionOrchestrator(options);
+}
+
+export {
+  EpisodicTimelineVault,
+  FullDuplexSessionOrchestrator,
+  GeminiLiveVoiceProvider,
+  PrefixLedger,
+};
