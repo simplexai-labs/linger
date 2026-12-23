@@ -103,6 +103,10 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "The local speech runtime reported an error on this Computer. Try refreshing or switch to Cloud.",
   unavailableNotReported:
     "Waiting for this Computer to report its local speech status. Try refreshing or switch to Cloud.",
+  remoteTranscription:
+    "Recordings are sent to the remote Kit for transcription. Manage models on its host.",
+  remoteSynthesis:
+    "Text is sent to the remote Kit for speech synthesis. Manage models on its host.",
   unavailableReadOnly:
     "Only this Computer's owner can download or remove local speech models.",
   loadFailedTitle: "Could not load local speech models",

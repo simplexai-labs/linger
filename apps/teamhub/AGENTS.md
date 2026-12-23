@@ -579,7 +579,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts`,
   `POST .../local-tts/actions`, `POST .../local-tts/synthesize`, and internal
   `POST /v0/agent-runtime/local-computers/local-tts` publishing `local-tts`
-  invalidations). `voice_sessions.speech_config` persists the
+  invalidations). Both views pass through the optional `remote` flag so the
+  client can distinguish a read-only Kit catalog from a host it can manage.
+  `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
   stays identical across reconnects and reconciles. Its `tts` part is set when
   the account's read-aloud engine is `local` and an online Computer

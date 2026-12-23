@@ -3681,6 +3681,8 @@ export interface components {
       error?: components["schemas"]["LocalSpeechModelError"];
     };
     LocalSpeechSnapshot: {
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalSpeechUnavailableReason"];
       observed_at: components["schemas"]["Timestamp"];
@@ -3789,6 +3791,8 @@ export interface components {
       error?: components["schemas"]["LocalSpeechModelError"];
     };
     LocalTtsSnapshot: {
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalTtsUnavailableReason"];
       observed_at: components["schemas"]["Timestamp"];

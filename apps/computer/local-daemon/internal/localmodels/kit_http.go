@@ -17,11 +17,14 @@ import (
 // KitClient is scoped to one configured Model Runtime origin. The Kit owns
 // engine credentials and paths. Never resolve a URL supplied in a response.
 type KitClient struct {
-	origin, token string
-	chat          bool
-	done          <-chan struct{}
-	http          *http.Client
+	origin, token         string
+	chat, audio, capacity bool
+	done                  <-chan struct{}
+	http                  *http.Client
 }
+
+var errKitLoadMissing = errors.New("missing Kit load")
+var errKitRouteMissing = errors.New("unsupported Kit route")
 
 var kitToken = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,256}$`)
 
@@ -66,6 +69,14 @@ func (c *KitClient) request(ctx context.Context, method, path, instance string, 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		var msg struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&msg) == nil && msg.Error == "not_found" {
+			return nil, errKitRouteMissing
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Kit HTTP status %d", resp.StatusCode)
 	}
@@ -94,16 +105,46 @@ func (l *Library) libraryStatus(ctx context.Context, tool *Tool, gen uint64) ([]
 
 // Runtimes returns only the validated public projection of each loaded model.
 func (c *KitClient) Runtimes(ctx context.Context) ([]ModelRuntime, error) {
-	data, err := c.get(ctx, "/v1/runtimes", "", maxStatusOutputBytes)
+	return c.runtimes(ctx, "/v1/runtimes", false)
+}
+
+// Only a structured unknown-route reply from an older Kit permits list discovery.
+// New servers return an empty selection when the requested load is missing.
+func (c *KitClient) runtimeFor(ctx context.Context, id string, requireAudio bool) (ModelRuntime, bool, error) {
+	if !ValidModelID(id) {
+		return ModelRuntime{}, false, errors.New("invalid Kit model ID")
+	}
+	models, err := c.runtimes(ctx, "/v1/runtimes/"+id, requireAudio)
+	legacy := errors.Is(err, errKitRouteMissing)
+	if legacy {
+		models, err = c.runtimes(ctx, "/v1/runtimes", requireAudio)
+	}
+	if err != nil {
+		return ModelRuntime{}, false, err
+	}
+	for _, r := range models {
+		if r.ModelID == id && (legacy || len(models) == 1) {
+			return r, legacy, nil
+		}
+	}
+	return ModelRuntime{}, false, errKitLoadMissing
+}
+
+func (c *KitClient) runtimes(ctx context.Context, path string, requireAudio bool) ([]ModelRuntime, error) {
+	data, err := c.get(ctx, path, "", maxStatusOutputBytes)
 	if err != nil {
 		return nil, err
 	}
 	var doc struct {
 		Schema string            `json:"schema"`
+		Audio  bool              `json:"audio"`
 		Models []json.RawMessage `json:"models"`
 	}
 	if json.Unmarshal(data, &doc) != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {
 		return nil, errors.New("invalid Kit runtime list")
+	}
+	if requireAudio && !doc.Audio {
+		return nil, errors.New("Kit does not offer audio")
 	}
 	models := make([]ModelRuntime, 0, len(doc.Models))
 	seen := make(map[string]bool, len(doc.Models))

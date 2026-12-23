@@ -218,6 +218,7 @@ type Daemon struct {
 	// localSpeechForwardCompat holds whether the current Agent Service declared
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool
+	remoteAudioMetadata      atomic.Bool
 	downloadSourceFile       string
 	legacyDownloadSourceFile string
 	downloadSourceEnv        map[string]string

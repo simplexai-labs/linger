@@ -6639,6 +6639,8 @@ export interface components {
     LocalSpeechView: {
       computer: components["schemas"]["LocalModelsComputer"];
       viewer_is_owner: boolean;
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalSpeechViewUnavailableReason"];
       observed_at?: components["schemas"]["Timestamp"];
@@ -6804,6 +6806,8 @@ export interface components {
     LocalTtsView: {
       computer: components["schemas"]["LocalModelsComputer"];
       viewer_is_owner: boolean;
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalTtsViewUnavailableReason"];
       observed_at?: components["schemas"]["Timestamp"];

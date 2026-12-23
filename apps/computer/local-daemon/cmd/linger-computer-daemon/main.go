@@ -559,14 +559,14 @@ func run(args []string) (resultErr error) {
 	}
 	warmupPrefixFn = prefixWarmupRunner.Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
-		ToolHandle:   localModelsToolHandle,
+		Library:      localModels,
 		Environment:  baseProviderEnvironment,
 		JobDirectory: filepath.Join(computer.StateDirectory, "local-speech", "jobs"),
 		Publish:      func(snapshot wire.LocalSpeechSnapshot) { localDaemon.PublishLocalSpeech(snapshot) },
 	})
 	defer localSpeech.Close()
 	localTts := localmodels.NewTts(localmodels.TtsOptions{
-		ToolHandle:   localModelsToolHandle,
+		Library:      localModels,
 		Environment:  baseProviderEnvironment,
 		JobDirectory: filepath.Join(computer.StateDirectory, "local-tts", "jobs"),
 		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },

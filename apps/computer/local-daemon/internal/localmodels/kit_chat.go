@@ -30,22 +30,39 @@ func (spec DirectPiModelSpec) piEndpoint() piProviderEntry {
 	return piProviderEntry{BaseURL: strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/"), APIKey: escapePiConfigLiteral(readLocalAPIKey(spec.APIKeyFile)), Headers: headers}
 }
 
+// A loaded deployment may speak another protocol. Keep the deployment
+// manageable, but never project a private engine endpoint into a Kit profile.
+func kitChatSpecs(specs []DirectPiModelSpec, rows []wire.LocalModel) []DirectPiModelSpec {
+	return slices.DeleteFunc(specs, func(spec DirectPiModelSpec) bool {
+		if spec.API == "openai-completions" {
+			return false
+		}
+		for i := range rows {
+			if rows[i].ID == spec.libraryID || sameLocalPiModel(rows[i].PiModel, spec.PiModel) {
+				rows[i].PiModel = ""
+			}
+		}
+		return true
+	})
+}
+
 // A control-only Kit keeps its original profile. Once chat is advertised,
 // a missing load identity must never downgrade a request to the engine.
-func (c *KitClient) bindChat(specs []DirectPiModelSpec) error {
+func (c *KitClient) bindChat(specs []DirectPiModelSpec, rows []wire.LocalModel) ([]DirectPiModelSpec, error) {
 	if c == nil || !c.chat {
-		return nil
+		return specs, nil
 	}
+	specs = kitChatSpecs(specs, rows)
 	for i := range specs {
 		spec := &specs[i]
 		if !ValidModelID(spec.libraryID) || !runtimeInstanceID.MatchString(spec.runtime.instanceID) ||
 			!sameLocalPiModel(spec.PiModel, spec.Provider+"/"+spec.Model) ||
-			spec.API != "openai-completions" || IsRemoteKitModel(spec.PiModel) {
-			return errors.New("invalid Kit chat binding")
+			IsRemoteKitModel(spec.PiModel) {
+			return nil, errors.New("invalid Kit chat binding")
 		}
 		spec.kit = c
 	}
-	return nil
+	return specs, nil
 }
 
 func (spec DirectPiModelSpec) kitExited() bool {
@@ -59,25 +76,47 @@ func (spec DirectPiModelSpec) kitExited() bool {
 	return false
 }
 
-// Both waking and background invocations need the live parent's credentials.
-// Reading status never triggers a load. A healthy binding costs no I/O.
-func (l *Library) ensureChatBinding(ctx context.Context, selector string) error {
+// A healthy port can be reused by a different load. Check the selected Kit
+// runtime instead of probing the engine separately, even for non-waking calls.
+func (l *Library) ensureChatBinding(ctx context.Context, selector string) (bool, error) {
 	if !IsLocalRuntimeModel(selector) || IsRemoteKitModel(selector) {
-		return nil
+		return false, nil
 	}
 	l.mu.Lock()
 	refresh := l.current == nil || !l.current.Available
+	var bound *DirectPiModelSpec
 	if !refresh {
 		row := l.rowLocked(func(row wire.LocalModel) bool { return sameLocalPiModel(row.PiModel, selector) })
-		refresh = row != nil && row.State == "loaded" && !slices.ContainsFunc(l.specs, func(spec DirectPiModelSpec) bool {
-			return sameLocalPiModel(spec.PiModel, selector) && !spec.kitExited()
-		})
-	}
-	l.mu.Unlock()
-	if refresh && l.currentTool().hasModelServer() {
-		if snapshot := l.Refresh(ctx); !snapshot.Available || ctx.Err() != nil {
-			return &LocalModelLoadError{Code: CodeToolFailed, ModelID: selector}
+		if row != nil && row.State == "loaded" {
+			refresh = true
+			for _, spec := range l.specs {
+				if sameLocalPiModel(spec.PiModel, selector) && !spec.kitExited() {
+					bound = &spec
+					refresh = false
+					break
+				}
+			}
 		}
 	}
-	return nil
+	l.mu.Unlock()
+	failed := &LocalModelLoadError{Code: CodeToolFailed, ModelID: selector}
+	if bound != nil && bound.kit != nil {
+		probe, cancel := context.WithTimeout(ctx, firstReadTimeout)
+		live, _, err := bound.kit.runtimeFor(probe, bound.libraryID, false)
+		cancel()
+		if err != nil && !errors.Is(err, errKitLoadMissing) {
+			return false, failed
+		}
+		if err == nil && live.InstanceID == bound.runtime.instanceID && live.Revision == bound.runtime.revision {
+			return true, nil
+		}
+		refresh = true
+	}
+	if refresh && l.currentTool().hasModelServer() {
+		if snapshot := l.Refresh(ctx); !snapshot.Available || ctx.Err() != nil {
+			return false, failed
+		}
+		return true, nil
+	}
+	return false, nil
 }

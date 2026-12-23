@@ -100,13 +100,22 @@ func (l *Library) runConcurrencyProbe(ctx context.Context, probe *activeProbe, m
 	defer probe.cancel()
 	run, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	if tool := l.currentTool(); tool != nil {
+	tool, gen := l.toolHandle.Snapshot()
+	client, err := l.modelClient(run, tool, gen)
+	if err == nil && client != nil && client.capacity {
+		// Kit starts and deduplicates the measurement. Wait only for this load,
+		// keeping the existing loading indicator until the next status read.
+		_, err = client.readInstance(run, modelID, probe.target.instanceID, "capacity", 4096)
+	} else if err == nil && tool != nil {
 		args := []string{"-P", "-s", "-m", "localmodels", "library", "probe-concurrency", modelID,
 			"--instance-id", probe.target.instanceID, "--probe-key", probe.target.key, "--json"}
 		_, _, code, err := tool.runBuffered(run, l.environment, l.jobDirectory, "probe-concurrency", 4096, args, nil)
 		if (err != nil || code != 0) && ctx.Err() == nil {
 			slog.Warn("local_models.concurrency_probe_failed", "model", modelID, "exit_code", code)
 		}
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("local_models.capacity_unavailable", "model", modelID, "error", err)
 	}
 	l.mu.Lock()
 	if l.probes[modelID] != probe || ctx.Err() != nil || l.closed {

@@ -97,11 +97,12 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	var stateDir, mode, runtimeName, modelID, kitURL string
 	var pythonPath, moduleDir, baseDir string
 	var claudePath, codexPath, piPath, antigravityPath, bundledPiPath string
-	var configStdin, asJSON bool
+	var configStdin, asJSON, kitAudio bool
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
 	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi, antigravity)")
 	flags.StringVar(&modelID, "model", "", "local model ID for inference")
+	flags.BoolVar(&kitAudio, "kit-audio", false, "also send speech recognition and synthesis to the selected Kit")
 	flags.StringVar(&kitURL, "kit-url", "", "independent Kit origin for a loaded local model (token on stdin)")
 	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for inference")
 	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for inference")
@@ -131,6 +132,10 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		return 2
 	}
 
+	if kitAudio && kitURL == "" {
+		writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "--kit-audio requires --kit-url.")
+		return 2
+	}
 	var remoteKit *localmodels.KitClient
 	if kitURL != "" {
 		if verb != "apply" || mode != "local" || !localmodels.ValidModelID(modelID) || runtimeName != "" && runtimeName != "pi" || configStdin || pythonPath != "" || moduleDir != "" || baseDir != "" {
@@ -241,6 +246,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			Runtime:      runtimeName,
 			LocalModelID: modelID,
 			RemoteKit:    remoteKit,
+			RemoteAudio:  kitAudio,
 			Byok:         byokInput,
 			RuntimePaths: runtimePaths,
 		})

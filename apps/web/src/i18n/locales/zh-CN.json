@@ -4410,6 +4410,8 @@
     "unavailableSpeechUnsupported": "这台电脑的本地模型工具暂不支持本地语音，请在<link>设置 → 电脑</link>中更新，或切换到云端。",
     "unavailableToolFailed": "这台电脑的本地语音服务报告了错误。请尝试刷新，或切换到云端。",
     "unavailableNotReported": "正在等待这台电脑上报本地语音状态。请尝试刷新，或切换到云端。",
+    "remoteTranscription": "录音将发送到远端 Kit 进行转写。请在部署 Kit 的设备上管理模型。",
+    "remoteSynthesis": "文本将发送到远端 Kit 合成语音。请在部署 Kit 的设备上管理模型。",
     "unavailableReadOnly": "只有这台电脑的所有者可以下载或删除本地语音模型。",
     "loadFailedTitle": "无法加载本地语音模型",
     "errorComputerOffline": "这台电脑已离线，请重新连接后重试。",

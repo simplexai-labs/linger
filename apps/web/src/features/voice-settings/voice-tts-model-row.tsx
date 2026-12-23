@@ -225,7 +225,11 @@ export function VoiceTtsModelRow({
 
   return (
     <div className="space-y-2" data-tts-model-row>
-      {view?.available && !view.viewer_is_owner ? (
+      {view?.remote ? (
+        <p className="px-1 text-xs text-muted-foreground">
+          {t(m.remoteSynthesis)}
+        </p>
+      ) : view?.available && !view.viewer_is_owner ? (
         <p className="px-1 text-xs text-muted-foreground">
           {t(m.ttsUnavailableReadOnly)}
         </p>

@@ -341,6 +341,9 @@ request. The Live route must not retry it again, with or without tools.
   Service advertises either feature, because `RunnerSnapshotRelay` forwards the
   snapshot unchanged and an older TeamHub rejects `>256` local models,
   non-legacy Speech engines, or `""` `quality_rating` with HTTP 400.
+- `remote_audio_metadata` allows the Computer to identify a remote Kit on
+  speech and TTS snapshots. Deploy TeamHub support before advertising it.
+  The Computer omits the optional field for older Agent Services.
 - `local_models_kit_update` is advertised in `runner.welcome`'s
   `service_features` to every Computer (`>= 0.52.0`). `RunnerLocalModelsKit`
   (`runner-gateway/runner-local-models-kit.ts`) relays `runner.local_models_kit`

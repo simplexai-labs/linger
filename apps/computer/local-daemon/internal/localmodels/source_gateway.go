@@ -76,6 +76,7 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 					Mode:         "local",
 					Runtime:      "pi",
 					RuntimeModel: normalizedModel,
+					RemoteAudio:  current.RemoteAudio,
 					GatewayURL:   nil,
 					Environment:  map[string]string{"PI_CODING_AGENT_DIR": ManagedPiDir(m.stateDir)},
 					RuntimePaths: previousPaths,

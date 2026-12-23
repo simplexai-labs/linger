@@ -321,7 +321,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Live or dictation. Local is offered only when the Voice media policy reports
   `local_speech_enabled: true`; otherwise the page is Cloud only and reads no
   Computers. Switching to Local waits for the Computers list and forwards
-  `configure` to local speech and local TTS. Sections are labelled regions built
+  `configure` to local speech and local TTS. For `remote: true` snapshots,
+  disclose where recordings or text go and keep selection and refresh available.
+  Save preferences without configuring, prewarming or managing the remote host.
+  Sections are labelled regions built
   from `voice-settings-layout.tsx`:
   1. Cloud: `Live voice calls` groups xAI (Grok) and, when supported,
      OpenAI (GPT-Live 1.1) in one card with the same short description.

@@ -249,7 +249,8 @@ before per-home isolation), the Daemon reuses that directory as
 For Kits shipping `localmodels.model_server`, a Library starts one supervised
 loopback server on demand. A private startup pipe provides its ephemeral port
 and bearer token. The server exits on parent EOF. The Daemon retires the child
-when the Library closes, the last model unloads or the active Kit changes.
+when the Library closes, the active Kit changes or the last model unloads.
+If audio is in flight at unload, retirement waits for the final response.
 A server advertising `chat: true` receives Pi's JSON and streaming requests at
 `POST /v1/chat/completions`. The Daemon publishes the server origin and
 bearer token in the private managed Pi profile. It keeps existing Agent
@@ -257,14 +258,18 @@ selectors and binds each served alias to its library ID and current load
 using `X-LocalModels-Model` and `X-LocalModels-Instance`. Only the supervised
 parent can use the alias header. A restarted server gets a fresh binding.
 One-shot setup records the selection and leaves binding to the resident
-Daemon. A ready local binding adds no network lookup before a Run.
+Daemon. For a ready local binding, one selected-runtime HTTP read replaces
+the direct engine health check. A changed instance or revision refreshes
+the managed profile even when the port and model alias are unchanged.
 
 The resident Library reads private local status and uses the same Model
 Runtime client on either host for cache evidence, Room warm-up and input
-token counts. Pi constructs the prompt. Installer and lifecycle operations
+token counts. Kit schedules one capacity measurement per load. The supervisor
+waits through the private capacity route when advertised. Pi constructs the prompt. Installer and lifecycle operations
 retain the CLI contract. Before switching Kits, the updater starts an
 isolated candidate, verifies its actual status transport and checks loaded
-chat bindings against `/v1/models`. A failed live profile installation aborts
+chat bindings against `/v1/models`. A deployment using another protocol stays
+manageable without exposing its private engine to Pi. A failed live profile installation aborts
 the swap. Older Kits keep their original transport. HTTP failures never
 trigger a retry through an older transport.
 
@@ -285,8 +290,13 @@ linger-computer-daemon model-source apply --json --mode local \
   --model "$LIBRARY_ID" < "$TOKEN_FILE"
 ```
 
-Connection checks both `/v1/runtimes` and `/v1/models`. The saved source stays
-`local` with `remote_kit: true`. Only the private Pi profile holds the token.
+Connection and admission read `/v1/runtimes/{model_id}` without scanning
+other deployments. Only an older server's explicit unknown-route response
+selects list discovery with a chat check on connection. The saved source stays
+`local` with `remote_kit: true`. The owner-only `remote-kits/<provider>.json`
+stores the origin and token independently of the managed Pi profile. The
+Daemon can regenerate the Pi entry at admission. Older chat profiles without
+a connection file can still use their original Pi entry.
 Pi sends the library ID as `model` and the load ID as `X-LocalModels-Instance`
 to the same chat path. Each remote Run checks the public runtime once at
 admission to refresh the context limit, capabilities and load identity.
@@ -295,6 +305,23 @@ the loaded window and measured concurrency to the Pi catalog and schedules
 prefix warm-up per deployment and load. Individual completions need no separate status call. An unavailable server
 or missing model fails the selection without starting a local engine.
 The deployment host retains control of loading, unloading and upgrades.
+
+Add `--kit-audio` to the same command to send microphone recordings and
+synthesis text to that Kit. The server must advertise `audio: true`. Connecting
+chat alone leaves speech on this Computer. Reapply without the flag to return
+to local audio. With remote audio enabled the Computer needs no local Kit
+or Python, reads only the installed catalog, and refuses deployment changes.
+A missing connection or failed request never selects another destination.
+On connections advertising `remote_audio_metadata`, speech and TTS snapshots
+mark remote deployments so users can select models without managing the host.
+
+On either host the shared Kit client sends WAV transcription requests to
+`/v1/audio/transcriptions` and WAV or streaming PCM synthesis requests to
+`/v1/audio/speech`. The Kit handles its local sidecars and credentials.
+The client also supports the incremental ASR WebSocket. Runner Gateway's
+transcription request remains a complete recording. Supervised servers
+provide full audio catalogs so the local installer can track jobs. Legacy
+Kits without the audio capability retain the local sidecar transport.
 
 `packages/local-installation` writes the CLI Computer's `local_models` config.
 Desktop writes its own. On-device deployments require a verified Kit.

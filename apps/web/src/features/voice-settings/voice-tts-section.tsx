@@ -174,7 +174,7 @@ function useLocalTtsLibrary({
   const canRefresh = Boolean(
     computerId && !computerOffline && view?.viewer_is_owner,
   );
-  const canAct = Boolean(canRefresh && view?.available);
+  const canAct = Boolean(canRefresh && view?.available && !view.remote);
 
   const refreshMutation = useMutation({
     mutationFn: async () => {
