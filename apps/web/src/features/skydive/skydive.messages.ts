@@ -49,6 +49,7 @@ export const skydiveMessages = defineMessages("skydive", {
   voiceApiKeySaved: "Voice API key saved.",
   voiceOpensListeningLabel: "Listen automatically on open",
   voiceSpokenRepliesLabel: "Speak replies aloud",
+  voiceSystemAudioLabel: "Capture system audio (computer sound)",
   customInstructionsLabel: "Custom instructions",
   customInstructionsPlaceholder: "Add custom instructions for Skydive...",
   clearMemoryLabel: "Clear task memory",

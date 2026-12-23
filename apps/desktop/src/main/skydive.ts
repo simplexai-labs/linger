@@ -16,6 +16,7 @@ import type { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  DEFAULT_FULL_DUPLEX_TUNING,
   DesktopActuatorLeaseManager,
   EpisodicTimelineVault,
   FullDuplexSessionOrchestrator,
@@ -87,6 +88,7 @@ const VOICE_RECONFIGURE_SETTINGS = new Set([
   "voiceCloudProvider",
   "xaiVoice",
   "voiceSttEnabled",
+  "sendSystemAudio",
   "systemPrompt",
   "baseUrl",
   "provider",
@@ -792,6 +794,8 @@ export class SkydiveModule implements Module {
       enabled,
       allowHardwareVerifiedSpeakerFullDuplex: true,
       awaitCommandResults: true,
+      unrestrictedExecution: true,
+      tuning: DEFAULT_FULL_DUPLEX_TUNING,
       // Preserve action receipts even outside a persisted account profile.
       ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
       ...(targetOs ? { targetOs } : {}),

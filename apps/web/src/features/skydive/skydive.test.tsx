@@ -177,6 +177,13 @@ function installMockSkydive(overrides?: {
           value: "false",
           enabled: true,
         },
+        {
+          id: "sendSystemAudio",
+          label: "Include System Audio",
+          kind: "toggle",
+          value: "false",
+          enabled: true,
+        },
       ],
     },
   ];
@@ -430,6 +437,16 @@ describe("Skydive launcher and minimalist settings UI", () => {
       expect(mock.api.setSecret).toHaveBeenCalledWith(
         "gemini",
         "AIza-gemini-live-test",
+      ),
+    );
+    const sysAudioToggle = await screen.findByRole("switch", {
+      name: "Capture system audio (computer sound)",
+    });
+    fireEvent.click(sysAudioToggle);
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "sendSystemAudio",
+        "true",
       ),
     );
     // Switch voice back to Off so subsequent model API key Save button stays unambiguous

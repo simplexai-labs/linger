@@ -306,6 +306,7 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
     voiceCloudProviderControl,
     opensWithVoiceControl,
     spokenRepliesControl,
+    sendSystemAudioControl,
     pointerSpeedControl,
     systemPromptControl,
   } = useMemo(() => {
@@ -318,6 +319,7 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
       voiceCloudProviderControl: findControl(sections, "voiceCloudProvider"),
       opensWithVoiceControl: findControl(sections, "opensWithVoice"),
       spokenRepliesControl: findControl(sections, "spokenRepliesEnabled"),
+      sendSystemAudioControl: findControl(sections, "sendSystemAudio"),
       pointerSpeedControl: findControl(sections, "pointerSpeedMode"),
       systemPromptControl: findControl(sections, "systemPrompt"),
     };
@@ -423,6 +425,7 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
                 pointerSpeedControl={pointerSpeedControl}
                 providerControl={providerControl}
                 savingControlId={savingControlId}
+                sendSystemAudioControl={sendSystemAudioControl}
                 shortcutControl={shortcutControl}
                 spokenRepliesControl={spokenRepliesControl}
                 systemPromptControl={systemPromptControl}
@@ -618,6 +621,7 @@ function SkydiveMinimalSettingsList({
   pointerSpeedControl,
   providerControl,
   savingControlId,
+  sendSystemAudioControl,
   shortcutControl,
   spokenRepliesControl,
   systemPromptControl,
@@ -634,6 +638,7 @@ function SkydiveMinimalSettingsList({
   pointerSpeedControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
   savingControlId: string | null;
+  sendSystemAudioControl: SkydiveSettingControl | undefined;
   shortcutControl: SkydiveSettingControl | undefined;
   spokenRepliesControl: SkydiveSettingControl | undefined;
   systemPromptControl: SkydiveSettingControl | undefined;
@@ -1130,7 +1135,9 @@ function SkydiveMinimalSettingsList({
           ) : null}
 
           {activeVoiceMode !== "off" &&
-          (opensWithVoiceControl || spokenRepliesControl) ? (
+          (opensWithVoiceControl ||
+            spokenRepliesControl ||
+            sendSystemAudioControl) ? (
             <div className="flex flex-col gap-2 pt-1">
               {opensWithVoiceControl ? (
                 <label
@@ -1176,6 +1183,32 @@ function SkydiveMinimalSettingsList({
                     onChange={(event) =>
                       onUpdate(
                         "spokenRepliesEnabled",
+                        event.target.checked ? "true" : "false",
+                      )
+                    }
+                    role="switch"
+                    type="checkbox"
+                  />
+                </label>
+              ) : null}
+              {sendSystemAudioControl ? (
+                <label
+                  className="flex items-center justify-between gap-4 text-xs text-muted-foreground"
+                  data-skydive-control={sendSystemAudioControl.id}
+                >
+                  <span>{t(m.voiceSystemAudioLabel)}</span>
+                  <input
+                    aria-checked={sendSystemAudioControl.value === "true"}
+                    aria-label={t(m.voiceSystemAudioLabel)}
+                    checked={sendSystemAudioControl.value === "true"}
+                    className="agent-connector-switch"
+                    disabled={
+                      !sendSystemAudioControl.enabled ||
+                      savingControlId === "sendSystemAudio"
+                    }
+                    onChange={(event) =>
+                      onUpdate(
+                        "sendSystemAudio",
                         event.target.checked ? "true" : "false",
                       )
                     }

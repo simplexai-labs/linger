@@ -4695,6 +4695,7 @@
     "voiceApiKeySaved": "语音 API 密钥已保存。",
     "voiceOpensListeningLabel": "唤起时自动开始语音聆听",
     "voiceSpokenRepliesLabel": "语音播报回复",
+    "voiceSystemAudioLabel": "采集系统音频（电脑声音）",
     "customInstructionsLabel": "自定义指令",
     "customInstructionsPlaceholder": "为 Skydive 添加自定义指令…",
     "clearMemoryLabel": "清除任务记忆",
