@@ -79,7 +79,10 @@ import {
 } from "@linger/local-installation/localmodels-computer";
 import { RequiredKitUpdateError } from "./update-download.js";
 import { readSetupChoice } from "@linger/local-installation/setup-selection";
-import { readByokEnvironment } from "@linger/local-installation/byok-source";
+import {
+  readByokEnvironment,
+  requiresLocalKit,
+} from "@linger/local-installation/byok-source";
 import {
   bundledToolArchivePath,
   configuredDevTool,
@@ -1457,7 +1460,7 @@ export class LocalServerModule implements Module {
 
   async usesLocalModels(home = this.home): Promise<boolean> {
     const source = await readByokEnvironment(home);
-    if (source) return source.mode === "local";
+    if (source) return requiresLocalKit(source);
     return (
       (await readSetupChoice({
         root: path.join(home, "instances", LOCAL_INSTANCE),
@@ -3111,7 +3114,7 @@ export class LocalServerModule implements Module {
         const preferredRuntime = setupRuntime(runtime.setupChoice);
         const source = await readByokEnvironment(home);
         const managed = source
-          ? source.mode === "local"
+          ? requiresLocalKit(source)
           : runtime.setupChoice === "local-models";
         const initial = managed
           ? await this.#initialKit(home, lookupSignal, runtime.environment)
