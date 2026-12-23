@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 
 import type { JsonLogger } from "@linger/service-kit/node";
 
-import type { ChannelPairingProvider, PairingPollResult } from "../adapter.js";
+import {
+  InvalidPairingInput,
+  type ChannelPairingProvider,
+  type PairingPollResult,
+} from "../adapter.js";
 import {
   assertSafeWeChatUrl,
   DEFAULT_API_TIMEOUT_MS,
@@ -117,7 +121,7 @@ export class WeChatPairingManager implements ChannelPairingProvider {
       await session.inFlight.catch(() => undefined);
       if (this.#sessions.get(pairingId) !== session) return undefined;
     }
-    if (verifyCode.length > 32) return undefined;
+    if (verifyCode.length > 32) throw new InvalidPairingInput();
     session.pendingVerifyCode = verifyCode.trim();
     return this.#pollSerialized(session);
   }

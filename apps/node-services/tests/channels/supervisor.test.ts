@@ -2095,16 +2095,16 @@ describe("local private channels", () => {
     const first = await manager.start(provider, target);
     expect(first).toMatchObject({ status: "waiting" });
     const id = first!.pairingId;
-    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    await expect(manager.submitVerifyCode(id, "go-1")).rejects.toThrow();
     expect(await manager.poll(id)).toMatchObject({
       status: "waiting_action",
       challenge: review,
     });
-    expect(await manager.submitVerifyCode(id, "unknown")).toBeUndefined();
+    await expect(manager.submitVerifyCode(id, "unknown")).rejects.toThrow();
     const submitted = manager.submitVerifyCode(id, "go-1");
-    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    await expect(manager.submitVerifyCode(id, "go-1")).rejects.toThrow();
     expect(await submitted).toMatchObject({ status: "waiting_action" });
-    expect(await manager.submitVerifyCode(id, "go-1")).toBeUndefined();
+    await expect(manager.submitVerifyCode(id, "go-1")).rejects.toThrow();
     expect(await manager.submitVerifyCode(id, "team-2")).toMatchObject({
       status: "confirmed",
       config: { remote_user_id: "owner" },
@@ -2129,7 +2129,9 @@ describe("local private channels", () => {
       .mockResolvedValueOnce({ state: "waiting", challenge: review });
     const manager = new LocalChannelPairings(exchange);
     const id = (await manager.start(provider, target))!.pairingId;
-    expect(await manager.submitVerifyCode(id, "x".repeat(513))).toBeUndefined();
+    await expect(
+      manager.submitVerifyCode(id, "x".repeat(513)),
+    ).rejects.toThrow();
     const next = await manager.submitVerifyCode(id, "x".repeat(100));
     expect(next?.challenge).toEqual(review);
     expect(JSON.stringify(next)).not.toContain("x".repeat(100));
@@ -2164,6 +2166,35 @@ describe("local private channels", () => {
       });
     }
   });
+  it("retires only the superseded reservation before its next poll", async () => {
+    const exchange = vi
+      .fn<ChannelExchange>()
+      .mockResolvedValue({ state: "waiting", challenge: review });
+    const manager = new LocalChannelPairings(exchange);
+    const first = await manager.start(provider, {
+      ...target,
+      session: "local-imc_" + "a".repeat(32),
+    });
+    const second = await manager.start(provider, {
+      ...target,
+      session: "local-imc_" + "b".repeat(32),
+    });
+    exchange.mockResolvedValueOnce({ state: "stopped" });
+    expect(
+      await manager.cleanup(
+        makeBinding({
+          provider,
+          config: target,
+          credentials: { session: first!.pairingId },
+        }),
+      ),
+    ).toBe(true);
+    expect(await manager.poll(first!.pairingId)).toBeUndefined();
+    expect(await manager.poll(second!.pairingId)).toMatchObject({
+      status: "waiting_action",
+    });
+    expect(exchange).toHaveBeenCalledTimes(3);
+  });
   it("never forwards a decision after replacement or timeout", async () => {
     const exchange = vi
       .fn<ChannelExchange>()
@@ -2174,7 +2205,7 @@ describe("local private channels", () => {
     expect(
       await manager.submitVerifyCode(old!.pairingId, "go-1"),
     ).toBeUndefined();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300001);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600001);
     try {
       expect(
         await manager.submitVerifyCode(current!.pairingId, "go-1"),
@@ -2185,6 +2216,48 @@ describe("local private channels", () => {
     }
   });
 
+  it("separates logical sends and recovers without a cursor change", async () => {
+    const ids: string[] = [];
+    const adapter = localChannelAdapter(
+      makeBinding({
+        provider,
+        credentials: { session: "local-1" },
+        config: { ...target, remote_user_id: "alice" },
+      }),
+      async (_, req) => {
+        if (req.method === "receive")
+          return {
+            state: "message",
+            peer: "alice",
+            text: "test",
+            external_id: "one",
+          };
+        if (req.method === "send") ids.push(req.delivery_id!);
+        return { state: ids.length === 1 ? "rejected" : "sent" };
+      },
+    )!;
+    const ctrl = new AbortController();
+    const statuses: string[] = [];
+    await adapter.start({
+      signal: ctrl.signal,
+      onStatus: async (s) => {
+        statuses.push(s.runtimeStatus);
+        return true;
+      },
+      onInbound: async () => {
+        for (const part of ["text:0", "text:1", "text:1"])
+          await adapter.sendText({
+            text: "hello",
+            roomSeq: 1,
+            deliveryPart: part,
+          });
+        ctrl.abort();
+        return true;
+      },
+    });
+    expect(ids).toEqual(["1:text:0", "1:text:1", "1:text:1"]);
+    expect(statuses).toEqual(["connected", "connected"]);
+  });
   it("handles a browser challenge followed by a one-use verification code", async () => {
     const exchange = vi
       .fn<ChannelExchange>()
@@ -2206,12 +2279,16 @@ describe("local private channels", () => {
       challenge: { type: "url", value: "https://example.org/approve" },
     });
     const id = first!.pairingId;
-    expect(await manager.submitVerifyCode(id, "123")).toBeUndefined();
+    await expect(manager.submitVerifyCode(id, "123")).rejects.toThrow();
     expect(await manager.poll(id)).toMatchObject({
       status: "need_verify_code",
       challenge: { type: "code" },
     });
-    const result = await manager.submitVerifyCode(id, "123");
+    const [result, poll] = await Promise.all([
+      manager.submitVerifyCode(id, "123"),
+      manager.poll(id),
+    ]);
+    expect(poll?.status).toBe("need_verify_code");
     expect(exchange.mock.calls[2]?.[1]).toMatchObject({
       verify_code: "123",
       session: id,

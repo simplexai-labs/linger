@@ -473,7 +473,7 @@ func TestRemoteOAuthLifecycle(t *testing.T) {
 	}
 	entry := state.Plugins["demo"]
 	grant := entry.OAuth["remote"]
-	grant.Expires = time.Now().Add(-time.Minute)
+	grant.Expires = time.Now().Add(-time.Minute).In(time.FixedZone("other", 19800))
 	entry.OAuth["remote"] = grant
 	if err := m.writeStore(state); err != nil {
 		t.Fatal(err)
@@ -525,6 +525,12 @@ func TestRemoteOAuthDenialAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.approval(t)
+	m.cacheMu.Lock()
+	attempt := m.active["demo"].diagnostic.Connectors[0].AuthorizationAttempt
+	m.cacheMu.Unlock()
+	if attempt != "pending" {
+		t.Fatalf("retry retained %q", attempt)
+	}
 	req.Enabled = boolPtrForTest(false)
 	if _, err := m.Configure(t.Context(), req); err != nil {
 		t.Fatal(err)
@@ -794,7 +800,7 @@ func TestSlowIssuerDoesNotBlockOwnerOrRestoreDisconnectedGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Discover(t.Context(), nil)
-	grant.Expires = time.Now().Add(-time.Minute)
+	grant.Expires = time.Now().Add(-time.Minute).In(time.FixedZone("other", 19800))
 	entry.OAuth["remote"] = grant
 	if err := m.writeStore(state); err != nil {
 		t.Fatal(err)

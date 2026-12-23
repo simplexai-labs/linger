@@ -22,48 +22,56 @@ type tokenRefresh struct {
 // Called with writeMu held. Only one caller can spend a rotating token.
 // Never hold the inventory writer while waiting on the issuer or another caller.
 func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey, c ConnectorSpec) (oauthGrant, error) {
-	entry := state.Plugins[key.plugin]
-	current := entry.OAuth[key.connector]
-	if job := m.refreshing[key]; job != nil {
-		m.writeMu.Unlock()
-		defer m.writeMu.Lock()
-		select {
-		case <-ctx.Done():
-			return oauthGrant{}, ctx.Err()
-		case <-job.done:
-			if job.grant.ID != current.ID {
-				return oauthGrant{}, errRevoked
-			}
-			return job.grant, job.err
-		}
+	current := state.Plugins[key.plugin].OAuth[key.connector]
+	job := m.refreshing[key]
+	if job == nil {
+		job = &tokenRefresh{done: make(chan struct{}), grant: current, err: errLoginRequired}
+		m.refreshing[key] = job
+		go m.rotateGrant(state.Plugins[key.plugin].Fingerprint, key, c, job)
 	}
-	job := &tokenRefresh{done: make(chan struct{}), grant: current, err: errLoginRequired}
-	m.refreshing[key] = job
-	defer func() { delete(m.refreshing, key); close(job.done) }()
+	m.writeMu.Unlock()
+	defer m.writeMu.Lock()
+	select {
+	case <-ctx.Done():
+		return oauthGrant{}, ctx.Err()
+	case <-job.done:
+		if job.grant.ID != current.ID {
+			return oauthGrant{}, errRevoked
+		}
+		return job.grant, job.err
+	}
+}
+
+// The issuer may invalidate a rotating token even when its first waiter leaves.
+func (m *Manager) rotateGrant(fingerprint string, key connectorKey, c ConnectorSpec, job *tokenRefresh) {
+	current := job.grant
+	next, err := current, errLoginRequired
 	if current.Refresh != "" {
-		m.writeMu.Unlock()
-		next, err := current.exchange(ctx, m.oauthClient, c.URL, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {current.Refresh}})
-		m.writeMu.Lock()
-		job.grant, job.err = next, err
-		if err != nil && !errors.Is(err, errLoginRequired) {
-			return current, err
-		}
-		// A disconnect or new account wins. Preserve unrelated changes, including
-		// disable: its rotated credential must still work if the owner enables it again.
-		fresh, readErr := m.loadGrants()
-		if readErr != nil {
-			job.err = readErr
-			return current, readErr
-		}
-		saved := fresh.Plugins[key.plugin]
-		if saved.Fingerprint != entry.Fingerprint || saved.OAuth[key.connector] != current {
-			job.err = errRevoked
-			return current, job.err
-		}
-		state, entry = fresh, saved
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		next, err = current.exchange(ctx, m.oauthClient, c.URL, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {current.Refresh}})
+	}
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	defer func() { delete(m.refreshing, key); close(job.done) }()
+	job.err = err
+	if err != nil && !errors.Is(err, errLoginRequired) {
+		return
+	}
+	// A disconnect or new account wins. Keep a rotated credential across disable.
+	state, readErr := m.loadGrants()
+	if readErr != nil {
+		job.err = readErr
+		return
+	}
+	entry := state.Plugins[key.plugin]
+	if entry.Fingerprint != fingerprint || !sameOAuthGrant(entry.OAuth[key.connector], current) {
+		job.err = errRevoked
+		return
 	}
 	if job.err == nil {
-		entry.OAuth[key.connector] = job.grant
+		job.grant = next
+		entry.OAuth[key.connector] = next
 	} else {
 		delete(entry.OAuth, key.connector)
 		issue := entry.AccessIssues[key.connector]
@@ -73,7 +81,7 @@ func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey
 	}
 	if err := m.writeStore(state); err != nil {
 		job.err = err
-		return current, err
+		return
 	}
 	m.mutationSeq++
 	m.lastScan = time.Time{}
@@ -85,7 +93,12 @@ func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey
 			c.applyAccessIssue(entry.AccessIssues[key.connector])
 		}
 	})
-	return job.grant, job.err
+
+}
+
+func sameOAuthGrant(a, b oauthGrant) bool {
+	a.Expires, b.Expires = a.Expires.UTC(), b.Expires.UTC()
+	return a == b
 }
 
 // Token rotation keeps the session. Removing it stops existing bridges at

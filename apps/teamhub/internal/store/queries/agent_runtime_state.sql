@@ -213,7 +213,7 @@ WHERE context_key=sqlc.arg(context_key)::text;
 SELECT r.id, r.channel_kind::text AS channel_kind,
   COALESCE(b.config_json->'capabilities', '[]'::jsonb)::jsonb AS channel_capabilities
 FROM rooms r
-LEFT JOIN im_channel_bindings b ON b.outbound_room_id = r.id
+LEFT JOIN im_channel_bindings b ON b.human_actor_id = r.channel_human_actor_id
   AND b.provider = r.channel_kind AND b.tenant_id = r.tenant_id AND b.enabled
 WHERE r.id = ANY(sqlc.arg(room_ids)::text[])
   AND r.channel_kind IS NOT NULL;

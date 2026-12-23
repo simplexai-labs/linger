@@ -68,8 +68,8 @@ type Store interface {
 	GetIMChannelDecisionState(ctx context.Context, decisionID string) (store.GetIMChannelDecisionStateRow, error)
 	ListDecisionsByMessages(ctx context.Context, messageIds []string) ([]store.ListDecisionsByMessagesRow, error)
 	IsDocumentBoundToRoom(ctx context.Context, arg store.IsDocumentBoundToRoomParams) (bool, error)
-	BeginIMChannelPairing(ctx context.Context, arg store.BeginIMChannelPairingParams) error
-	ListIMChannelSessionCleanup(ctx context.Context) ([]store.ImChannelSessionCleanup, error)
+	MarkIMChannelPairingStarted(ctx context.Context, id string) error
+	BeginIMChannelPairing(ctx context.Context, arg store.BeginIMChannelPairingParams) (int64, error)
 	CompleteIMChannelSessionCleanup(ctx context.Context, id string) error
 	UpsertIMChannelBinding(ctx context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error)
 	SetIMChannelBindingEnabled(ctx context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error)
@@ -464,7 +464,13 @@ func (s *Service) ListEnabledInternal(ctx context.Context) ([]InternalBinding, e
 			s.logger.Warn("imchannel.credentials_malformed", "binding_id", row.ID, "provider", row.Provider)
 			continue
 		}
+		if row.CleanupPending {
+			if pending, ok := creds["pending_session"].(string); ok {
+				creds = map[string]any{"session": pending}
+			}
+		}
 		items = append(items, InternalBinding{
+			CleanupPending:   row.CleanupPending,
 			ID:               row.ID,
 			TenantID:         row.TenantID,
 			AccountID:        row.AccountID,
@@ -483,26 +489,6 @@ func (s *Service) ListEnabledInternal(ctx context.Context) ([]InternalBinding, e
 			RuntimeErrorCode: row.RuntimeErrorCode.String,
 			CooldownUntil:    nullableTime(row.CooldownUntil),
 		})
-	}
-	// Cleanup records are never eligible for supervision or delivery. Only the
-	// daemon which owned the retired session can acknowledge its removal.
-	retired, err := s.store.ListIMChannelSessionCleanup(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range retired {
-		raw, err := s.box.Open(r.SealedCredentials)
-		var creds map[string]any
-		if err != nil || json.Unmarshal(raw, &creds) != nil {
-			s.logger.Warn("imchannel.cleanup_unreadable", "binding_id", r.ID)
-			continue
-		}
-		if pending, ok := creds["pending_session"].(string); ok {
-			creds = map[string]any{"session": pending}
-		}
-		items = append(items, InternalBinding{ID: r.ID, TenantID: r.TenantID, HumanActorID: r.HumanActorID,
-			AccountID: r.AccountID, Provider: r.Provider, CleanupPending: true, Credentials: creds,
-			Config: decodeObjectJSON(r.ConfigJson), AdapterState: map[string]any{}, RuntimeStatus: "disconnected"})
 	}
 	return items, nil
 }

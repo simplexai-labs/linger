@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -78,8 +79,8 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 				m.mutationSeq++
 				go m.runAuthorization(ctx, key, job, c, p.localGrant)
 			}
-			m.projectAuthorization(&p)
-			return m.ownerDiagnostic(p), nil
+			m.publishAttempt(key.plugin)
+			return m.ownerDiagnostic(m.active[key.plugin]), nil
 		}
 	}
 	return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable a connector that supports browser authorization first."}
@@ -128,6 +129,7 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 	} else {
 		job.failed = true
 	}
+	m.publishAttempt(key.plugin)
 	// Only a fresh tools/list can grant tools. Discard probes racing completion.
 	m.mutationSeq++
 	m.probes.forget(key.plugin)
@@ -148,13 +150,24 @@ func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow 
 			delete(m.authorizations, key)
 		}
 	}
-	if len(m.authorizations) == 0 {
-		return
-	}
 	for id, p := range next {
 		m.projectAuthorization(&p)
 		next[id] = p
 	}
+}
+
+// Update live bridges immediately without waiting for another tools/list.
+func (m *Manager) publishAttempt(id string) {
+	p, ok := m.active[id]
+	if !ok {
+		return
+	}
+	m.projectAuthorization(&p)
+	next := maps.Clone(m.active)
+	next[id] = p
+	m.cacheMu.Lock()
+	m.active = next
+	m.cacheMu.Unlock()
 }
 
 func (m *Manager) projectAuthorization(p *resolvedPlugin) {

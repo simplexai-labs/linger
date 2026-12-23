@@ -278,8 +278,7 @@ func probeExecutableVersion(parent context.Context, execPath string, env map[str
 	cmd.Env = inv.Env
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	process.Prepare(cmd)
-	if err := cmd.Run(); err != nil {
+	if err := process.Run(ctx, cmd, 250*time.Millisecond); err != nil {
 		return ""
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")

@@ -118,6 +118,7 @@ describe("ChannelsSettingsPage", () => {
               secret: true,
             }),
           )
+          .mockRejectedValueOnce(new Error("Offline"))
           .mockResolvedValueOnce({
             data: {
               pairing_id: "sample",
@@ -158,11 +159,19 @@ describe("ChannelsSettingsPage", () => {
       const input = screen.getByLabelText("Access token");
       expect(input).toHaveAttribute("type", "password");
       expect(input).toHaveValue("");
-      fireEvent.change(input, { target: { value: "local-test-input" } });
+      fireEvent.change(input, { target: { value: "  local-test-input  " } });
+      await click("Continue");
+      expect(input).toHaveValue("  local-test-input  ");
       await click("Continue");
       expect(
         api.POST.mock.calls.slice(1).map((call) => call[1].body.verify_code),
-      ).toEqual(["opaque-b", "opaque-c", "ws-1", "local-test-input"]);
+      ).toEqual([
+        "opaque-b",
+        "opaque-c",
+        "ws-1",
+        "  local-test-input  ",
+        "  local-test-input  ",
+      ]);
       expect(screen.queryByLabelText("Access token")).toBeNull();
     } finally {
       vi.useRealTimers();

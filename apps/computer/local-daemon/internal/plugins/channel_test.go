@@ -1,10 +1,12 @@
 package plugins
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -23,6 +25,14 @@ func TestChannelNeedsLiveGrantAndPairedSession(t *testing.T) {
 		"bin/test-channel": `#!/bin/sh
 read -r line
 case "$line" in
+  *concurrent*)
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
+    read -r line
+    read -r line
+    sleep 0.25
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"state":"sent"}}'
+    read -r line
+    exit ;;
   *channel/receive*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"idle"}}' ;;
   *replacement*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"waiting","challenge":{"type":"code"}}}' ;;
   *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}' ;;
@@ -75,6 +85,53 @@ read -r line
 		t.Fatalf("pair: %v %v", reply, err)
 	}
 	deny(fp) // A duplicate start cannot overwrite a paired session.
+	t.Run("cancelling a receive lets an in-flight send finish", func(t *testing.T) {
+		req := r
+		req.Session = "concurrent"
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, req); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		request := func(ctx context.Context, method string) <-chan error {
+			r := req
+			r.Method = method
+			ch := make(chan error, 1)
+			go func() { _, _, err := m.ExchangeChannel(ctx, "example", fp, r); ch <- err }()
+			return ch
+		}
+		pending := func(count int) {
+			t.Helper()
+			key := channelKey{connectorKey{"example", "private"}, req.Session}
+			for range 100 {
+				m.channelMu.Lock()
+				proc := m.channels[key]
+				m.channelMu.Unlock()
+				if proc == nil {
+					t.Fatal("lost session")
+				}
+				proc.rpc.pendMu.Lock()
+				n := len(proc.rpc.pending)
+				proc.rpc.pendMu.Unlock()
+				if n == count {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatal("expected in-flight request")
+		}
+		recv := request(ctx, "receive")
+		pending(1)
+		send := request(t.Context(), "send")
+		pending(2)
+		cancel()
+		if <-recv == nil {
+			t.Fatal("cancelled receive succeeded")
+		}
+		if err := <-send; err != nil {
+			t.Fatal("unrelated send failed", err)
+		}
+	})
 	// Arrival order is not pairing order. Simulate expiry of just the abandoned attempt.
 	m.channelMu.Lock()
 	independent := m.channels[pending] == provisional

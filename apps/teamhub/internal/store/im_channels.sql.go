@@ -11,25 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const beginIMChannelPairing = `-- name: BeginIMChannelPairing :exec
+const beginIMChannelPairing = `-- name: BeginIMChannelPairing :execrows
 WITH reservation AS (
     INSERT INTO im_channel_session_cleanup
         (id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json)
-    VALUES ($4::text, $1::text, $2::text,
-            $5::text, $3::text, $6::bytea,
-            $7::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => $8::int)))
+    SELECT $1::text, $2::text, $3::text,
+            $4::text, $5::text, $6::bytea,
+            $7::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => $8::int))
+    FROM local_computers pc
+    WHERE pc.computer_id = ($7::jsonb)->>'computer_id'
+      AND pc.owner_tenant_id = $2::text AND pc.owner_actor_id = $3::text
+      AND pc.removed_at IS NULL
+    FOR SHARE
+    RETURNING id, tenant_id, human_actor_id, provider
 )
 INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
-VALUES ($1::text, $2::text, $3::text, $4::text)
+SELECT tenant_id, human_actor_id, provider, id FROM reservation
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id
 `
 
 type BeginIMChannelPairingParams struct {
+	ID                string `json:"id"`
 	TenantID          string `json:"tenant_id"`
 	HumanActorID      string `json:"human_actor_id"`
-	Provider          string `json:"provider"`
-	ID                string `json:"id"`
 	AccountID         string `json:"account_id"`
+	Provider          string `json:"provider"`
 	SealedCredentials []byte `json:"sealed_credentials"`
 	ConfigJson        []byte `json:"config_json"`
 	TtlSeconds        int32  `json:"ttl_seconds"`
@@ -37,18 +43,21 @@ type BeginIMChannelPairingParams struct {
 
 // Reserve cleanup before any local credentials can be created. The record
 // remains hidden while this attempt owns the pairing slot.
-func (q *Queries) BeginIMChannelPairing(ctx context.Context, arg BeginIMChannelPairingParams) error {
-	_, err := q.db.Exec(ctx, beginIMChannelPairing,
+func (q *Queries) BeginIMChannelPairing(ctx context.Context, arg BeginIMChannelPairingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, beginIMChannelPairing,
+		arg.ID,
 		arg.TenantID,
 		arg.HumanActorID,
-		arg.Provider,
-		arg.ID,
 		arg.AccountID,
+		arg.Provider,
 		arg.SealedCredentials,
 		arg.ConfigJson,
 		arg.TtlSeconds,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const clearIMChannelPendingCardByDecision = `-- name: ClearIMChannelPendingCardByDecision :exec
@@ -295,13 +304,28 @@ func (q *Queries) IsDocumentBoundToRoom(ctx context.Context, arg IsDocumentBound
 }
 
 const listEnabledIMChannelBindings = `-- name: ListEnabledIMChannelBindings :many
+WITH expired AS (
+    DELETE FROM im_channel_pairings p
+    USING im_channel_session_cleanup c
+    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
+    RETURNING p.binding_id
+), unreachable AS (
+    DELETE FROM im_channel_session_cleanup c
+    WHERE NOT EXISTS (
+        SELECT 1 FROM local_computers pc
+        WHERE pc.computer_id = c.config_json->>'computer_id'
+          AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+          AND pc.removed_at IS NULL
+    ) AND NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+    RETURNING c.id
+)
 SELECT b.id, b.tenant_id, b.account_id, b.human_actor_id, b.provider, b.enabled,
        b.sealed_credentials, b.config_json, b.adapter_state_json,
        b.outbound_room_id, b.outbound_room_seq, b.pending_card_json,
        b.runtime_status, b.runtime_error_code, b.cooldown_until,
        b.last_inbound_at, b.last_outbound_at, b.created_at, b.updated_at,
        reg.actor_id AS another_me_actor_id,
-       room.id AS another_me_room_id
+       room.id AS another_me_room_id, false AS cleanup_pending
 FROM im_channel_bindings b
 LEFT JOIN agent_registrations reg
   ON reg.tenant_id = b.tenant_id
@@ -315,7 +339,16 @@ LEFT JOIN rooms room
  AND room.channel_agent_actor_id = reg.actor_id
  AND room.deletion_started_at IS NULL
 WHERE b.enabled = true
-ORDER BY b.created_at ASC
+UNION ALL
+SELECT c.id, c.tenant_id, c.account_id, c.human_actor_id, c.provider, false,
+       c.sealed_credentials, c.config_json, '{}'::jsonb, NULL, 0, NULL,
+       'disconnected', NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, true
+FROM im_channel_session_cleanup c
+WHERE (c.config_json ? 'pairing_started' OR c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
+  AND NOT EXISTS (SELECT 1 FROM unreachable u WHERE u.id = c.id)
+  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id))
+ORDER BY created_at ASC
 `
 
 type ListEnabledIMChannelBindingsRow struct {
@@ -340,8 +373,11 @@ type ListEnabledIMChannelBindingsRow struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	AnotherMeActorID  pgtype.Text        `json:"another_me_actor_id"`
 	AnotherMeRoomID   pgtype.Text        `json:"another_me_room_id"`
+	CleanupPending    bool               `json:"cleanup_pending"`
 }
 
+// Expiry competes with adoption for the same claim. Read delivery and cleanup
+// in one snapshot so a session can never be both live and retired.
 func (q *Queries) ListEnabledIMChannelBindings(ctx context.Context) ([]ListEnabledIMChannelBindingsRow, error) {
 	rows, err := q.db.Query(ctx, listEnabledIMChannelBindings)
 	if err != nil {
@@ -373,6 +409,7 @@ func (q *Queries) ListEnabledIMChannelBindings(ctx context.Context) ([]ListEnabl
 			&i.UpdatedAt,
 			&i.AnotherMeActorID,
 			&i.AnotherMeRoomID,
+			&i.CleanupPending,
 		); err != nil {
 			return nil, err
 		}
@@ -480,48 +517,17 @@ func (q *Queries) ListIMChannelBindingsForActor(ctx context.Context, arg ListIMC
 	return items, nil
 }
 
-const listIMChannelSessionCleanup = `-- name: ListIMChannelSessionCleanup :many
-WITH expired AS (
-    DELETE FROM im_channel_pairings p
-    USING im_channel_session_cleanup c
-    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
-    RETURNING p.binding_id
-)
-SELECT c.id, c.tenant_id, c.human_actor_id, c.account_id, c.provider, c.sealed_credentials, c.config_json FROM im_channel_session_cleanup c
-WHERE (c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
-  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
-       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id))
+const markIMChannelPairingStarted = `-- name: MarkIMChannelPairingStarted :exec
+UPDATE im_channel_session_cleanup
+SET config_json = config_json || '{"pairing_started":true}'::jsonb
+WHERE id = $1::text
 `
 
-// Expiry and confirmation compete for the same claim. A lost commit reply
-// cannot retire a session that has already become the active binding.
-// Even after supersession, let an in-flight start finish before disconnect.
-func (q *Queries) ListIMChannelSessionCleanup(ctx context.Context) ([]ImChannelSessionCleanup, error) {
-	rows, err := q.db.Query(ctx, listIMChannelSessionCleanup)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ImChannelSessionCleanup{}
-	for rows.Next() {
-		var i ImChannelSessionCleanup
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.HumanActorID,
-			&i.AccountID,
-			&i.Provider,
-			&i.SealedCredentials,
-			&i.ConfigJson,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// An acknowledged start can be retired as soon as another attempt owns the
+// slot. A lost response still needs the deadline in case launch is in flight.
+func (q *Queries) MarkIMChannelPairingStarted(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, markIMChannelPairingStarted, id)
+	return err
 }
 
 const mergeIMChannelAdapterState = `-- name: MergeIMChannelAdapterState :exec
@@ -737,8 +743,15 @@ WITH claim AS (
     DELETE FROM im_channel_pairings p
     WHERE p.tenant_id = $2::text AND p.human_actor_id = $4::text
       AND p.provider = $5::text AND p.binding_id = $1::text
-      AND NOT EXISTS (SELECT 1 FROM im_channel_session_cleanup c WHERE c.id = p.binding_id
-                      AND (c.config_json->>'pairing_deadline')::timestamptz <= now())
+      AND EXISTS (
+          SELECT 1 FROM im_channel_session_cleanup c JOIN local_computers pc
+            ON pc.computer_id = c.config_json->>'computer_id'
+           AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+           AND pc.removed_at IS NULL
+          WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz > now()
+            AND c.config_json->>'computer_id' = ($7::jsonb)->>'computer_id'
+            AND c.config_json->>'fingerprint' = ($7::jsonb)->>'fingerprint'
+      )
     RETURNING p.binding_id
 ), adopted AS (
     DELETE FROM im_channel_session_cleanup c USING claim

@@ -204,7 +204,7 @@ func (g oauthGrant) exchange(ctx context.Context, client *http.Client, resource 
 	}
 	g.Expires = time.Time{}
 	if token.Lifetime > 0 {
-		g.Expires = time.Now().Add(time.Duration(token.Lifetime) * time.Second)
+		g.Expires = time.Now().UTC().Add(time.Duration(token.Lifetime) * time.Second)
 	}
 	return g, nil
 }

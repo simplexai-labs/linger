@@ -204,7 +204,10 @@ func (c *resolvedConnector) applyAccessIssue(issue accessIssue) {
 		if issue.Metadata != "" {
 			c.challenge.metadata = issue.Metadata
 		}
-		c.challenge.scope = issue.requestedScope(c.oauth.Scope)
+		scope := issue.requestedScope(c.oauth.Scope)
+		if scope != "" {
+			c.challenge.scope = scope
+		}
 	}
 	switch issue.State {
 	case "partial", "unverified":

@@ -121,6 +121,9 @@ func (f *fakeStore) GetIMChannelBindingByID(_ context.Context, id string) (store
 
 func (f *fakeStore) ListEnabledIMChannelBindings(_ context.Context) ([]store.ListEnabledIMChannelBindingsRow, error) {
 	var out []store.ListEnabledIMChannelBindingsRow
+	for _, r := range f.retired {
+		out = append(out, store.ListEnabledIMChannelBindingsRow{CleanupPending: true, ID: r.ID, Provider: r.Provider, ConfigJson: r.ConfigJson, SealedCredentials: r.SealedCredentials})
+	}
 	for _, b := range f.bindings {
 		if !b.Enabled {
 			continue
@@ -204,12 +207,10 @@ func (f *fakeStore) IsDocumentBoundToRoom(_ context.Context, arg store.IsDocumen
 	return f.roomDocuments[arg.RoomID+":"+arg.DocumentID], nil
 }
 
-func (f *fakeStore) BeginIMChannelPairing(_ context.Context, arg store.BeginIMChannelPairingParams) error {
+func (f *fakeStore) MarkIMChannelPairingStarted(context.Context, string) error { return nil }
+func (f *fakeStore) BeginIMChannelPairing(_ context.Context, arg store.BeginIMChannelPairingParams) (int64, error) {
 	f.reservation = arg
-	return nil
-}
-func (f *fakeStore) ListIMChannelSessionCleanup(context.Context) ([]store.ImChannelSessionCleanup, error) {
-	return f.retired, nil
+	return 1, nil
 }
 func (f *fakeStore) CompleteIMChannelSessionCleanup(context.Context, string) error { return nil }
 func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error) {

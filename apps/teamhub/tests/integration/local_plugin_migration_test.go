@@ -220,9 +220,15 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const tenant, actor, provider = "tenant_acme", "actor_acme_alice", "plugin.example.chat"
+	if _, err := db.Exec(ctx, "INSERT INTO local_computers(computer_id,display_name,owner_tenant_id,owner_actor_id) VALUES('pc','Test',$1,$2)", tenant, actor); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: "bad", AccountID: account, ConfigJson: []byte("{}")}); err != nil || count != 0 {
+		t.Fatal("reserved unknown computer", count, err)
+	}
 	start := func(id string) {
 		t.Helper()
-		if err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: id, AccountID: account, SealedCredentials: []byte(id), ConfigJson: []byte(`{"computer_id":"pc","fingerprint":"fp"}`), TtlSeconds: 600}); err != nil {
+		if count, err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: id, AccountID: account, SealedCredentials: []byte(id), ConfigJson: []byte(`{"computer_id":"pc","fingerprint":"fp"}`), TtlSeconds: 600}); err != nil || count != 1 {
 			t.Fatal(err)
 		}
 	}
@@ -231,7 +237,7 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		_, err := q.UpsertIMChannelBinding(ctx, store.UpsertIMChannelBindingParams{
 			ID: id, TenantID: tenant, HumanActorID: actor, AccountID: account, Provider: provider,
 			SealedCredentials: []byte(id),
-			ConfigJson:        []byte(`{"computer_id":"` + id + `","fingerprint":"fp","remote_user_id":"peer"}`),
+			ConfigJson:        []byte(`{"computer_id":"pc","fingerprint":"fp","remote_user_id":"peer"}`),
 		})
 		if !errors.Is(err, want) {
 			t.Fatalf("confirm %s: %v, want %v", id, err, want)
@@ -239,7 +245,13 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	}
 	cleanup := func(id string) {
 		t.Helper()
-		rows, err := q.ListIMChannelSessionCleanup(ctx)
+		all, err := q.ListEnabledIMChannelBindings(ctx)
+		var rows []store.ListEnabledIMChannelBindingsRow
+		for _, row := range all {
+			if row.CleanupPending {
+				rows = append(rows, row)
+			}
+		}
 		if err != nil || id == "" && len(rows) != 0 || id != "" && (len(rows) != 1 || rows[0].ID != id || string(rows[0].SealedCredentials) != id) {
 			t.Fatalf("cleanup for %q: %v (%d)", id, err, len(rows))
 		}
@@ -260,11 +272,14 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	start("older")
+	if err := q.MarkIMChannelPairingStarted(ctx, "older"); err != nil {
+		t.Fatal(err)
+	}
+	cleanup("")
 	start("newer")
+	cleanup("older")
 	confirm("older", pgx.ErrNoRows)
 	confirm("newer", nil)
-	cleanup("")
-	expire("older")
 	cleanup("older")
 	if err := q.CompleteIMChannelSessionCleanup(ctx, "older"); err != nil {
 		t.Fatal(err)

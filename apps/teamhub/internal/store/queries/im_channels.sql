@@ -30,13 +30,30 @@ FROM im_channel_bindings
 WHERE id = sqlc.arg(id)::text;
 
 -- name: ListEnabledIMChannelBindings :many
+-- Expiry competes with adoption for the same claim. Read delivery and cleanup
+-- in one snapshot so a session can never be both live and retired.
+WITH expired AS (
+    DELETE FROM im_channel_pairings p
+    USING im_channel_session_cleanup c
+    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
+    RETURNING p.binding_id
+), unreachable AS (
+    DELETE FROM im_channel_session_cleanup c
+    WHERE NOT EXISTS (
+        SELECT 1 FROM local_computers pc
+        WHERE pc.computer_id = c.config_json->>'computer_id'
+          AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+          AND pc.removed_at IS NULL
+    ) AND NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+    RETURNING c.id
+)
 SELECT b.id, b.tenant_id, b.account_id, b.human_actor_id, b.provider, b.enabled,
        b.sealed_credentials, b.config_json, b.adapter_state_json,
        b.outbound_room_id, b.outbound_room_seq, b.pending_card_json,
        b.runtime_status, b.runtime_error_code, b.cooldown_until,
        b.last_inbound_at, b.last_outbound_at, b.created_at, b.updated_at,
        reg.actor_id AS another_me_actor_id,
-       room.id AS another_me_room_id
+       room.id AS another_me_room_id, false AS cleanup_pending
 FROM im_channel_bindings b
 LEFT JOIN agent_registrations reg
   ON reg.tenant_id = b.tenant_id
@@ -50,7 +67,16 @@ LEFT JOIN rooms room
  AND room.channel_agent_actor_id = reg.actor_id
  AND room.deletion_started_at IS NULL
 WHERE b.enabled = true
-ORDER BY b.created_at ASC;
+UNION ALL
+SELECT c.id, c.tenant_id, c.account_id, c.human_actor_id, c.provider, false,
+       c.sealed_credentials, c.config_json, '{}'::jsonb, NULL, 0, NULL,
+       'disconnected', NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, true
+FROM im_channel_session_cleanup c
+WHERE (c.config_json ? 'pairing_started' OR c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
+  AND NOT EXISTS (SELECT 1 FROM unreachable u WHERE u.id = c.id)
+  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id))
+ORDER BY created_at ASC;
 
 -- name: ListEnabledIMChannelWakeRoomIDs :many
 SELECT DISTINCT COALESCE(room.id, b.outbound_room_id)::text AS room_id
@@ -124,36 +150,34 @@ SELECT EXISTS (
       AND status = 'active'
 )::boolean AS bound;
 
--- name: ListIMChannelSessionCleanup :many
--- Expiry and confirmation compete for the same claim. A lost commit reply
--- cannot retire a session that has already become the active binding.
-WITH expired AS (
-    DELETE FROM im_channel_pairings p
-    USING im_channel_session_cleanup c
-    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
-    RETURNING p.binding_id
-)
-SELECT c.* FROM im_channel_session_cleanup c
--- Even after supersession, let an in-flight start finish before disconnect.
-WHERE (c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
-  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
-       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id));
-
 -- name: CompleteIMChannelSessionCleanup :exec
 DELETE FROM im_channel_session_cleanup WHERE id = sqlc.arg(id)::text;
 
--- name: BeginIMChannelPairing :exec
+-- name: MarkIMChannelPairingStarted :exec
+-- An acknowledged start can be retired as soon as another attempt owns the
+-- slot. A lost response still needs the deadline in case launch is in flight.
+UPDATE im_channel_session_cleanup
+SET config_json = config_json || '{"pairing_started":true}'::jsonb
+WHERE id = sqlc.arg(id)::text;
+
+-- name: BeginIMChannelPairing :execrows
 -- Reserve cleanup before any local credentials can be created. The record
 -- remains hidden while this attempt owns the pairing slot.
 WITH reservation AS (
     INSERT INTO im_channel_session_cleanup
         (id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json)
-    VALUES (sqlc.arg(id)::text, sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text,
+    SELECT sqlc.arg(id)::text, sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text,
             sqlc.arg(account_id)::text, sqlc.arg(provider)::text, sqlc.arg(sealed_credentials)::bytea,
-            sqlc.arg(config_json)::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => sqlc.arg(ttl_seconds)::int)))
+            sqlc.arg(config_json)::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => sqlc.arg(ttl_seconds)::int))
+    FROM local_computers pc
+    WHERE pc.computer_id = (sqlc.arg(config_json)::jsonb)->>'computer_id'
+      AND pc.owner_tenant_id = sqlc.arg(tenant_id)::text AND pc.owner_actor_id = sqlc.arg(human_actor_id)::text
+      AND pc.removed_at IS NULL
+    FOR SHARE
+    RETURNING id, tenant_id, human_actor_id, provider
 )
 INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
-VALUES (sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text, sqlc.arg(provider)::text, sqlc.arg(id)::text)
+SELECT tenant_id, human_actor_id, provider, id FROM reservation
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id;
 
 -- name: UpsertIMChannelBinding :one
@@ -161,8 +185,15 @@ WITH claim AS (
     DELETE FROM im_channel_pairings p
     WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
       AND p.provider = sqlc.arg(provider)::text AND p.binding_id = sqlc.arg(id)::text
-      AND NOT EXISTS (SELECT 1 FROM im_channel_session_cleanup c WHERE c.id = p.binding_id
-                      AND (c.config_json->>'pairing_deadline')::timestamptz <= now())
+      AND EXISTS (
+          SELECT 1 FROM im_channel_session_cleanup c JOIN local_computers pc
+            ON pc.computer_id = c.config_json->>'computer_id'
+           AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+           AND pc.removed_at IS NULL
+          WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz > now()
+            AND c.config_json->>'computer_id' = (sqlc.arg(config_json)::jsonb)->>'computer_id'
+            AND c.config_json->>'fingerprint' = (sqlc.arg(config_json)::jsonb)->>'fingerprint'
+      )
     RETURNING p.binding_id
 ), adopted AS (
     DELETE FROM im_channel_session_cleanup c USING claim

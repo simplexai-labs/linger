@@ -1,3 +1,4 @@
+import type { InternalIMChannelBinding } from "./teamhub-client.js";
 import type { JsonLogger } from "@linger/service-kit/node";
 import type { ChannelManifest, PairingPollResult } from "./adapter.js";
 import { LocalChannelPairings, type ChannelExchange } from "./local-channel.js";
@@ -16,6 +17,7 @@ export interface ChannelPlugin {
     id: string,
     code: string,
   ): Promise<PairingPollResult | undefined>;
+  cleanup?(binding: InternalIMChannelBinding): Promise<boolean>;
   createAdapter: AdapterFactory;
 }
 

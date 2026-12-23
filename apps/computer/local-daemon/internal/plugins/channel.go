@@ -60,6 +60,8 @@ type channelKey struct {
 
 type channelProcess struct {
 	provisional bool
+	inFlight    int
+	draining    bool
 	fingerprint string
 	rpc         *stdioRPCSession
 	grant       uint64
@@ -78,13 +80,15 @@ func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
 
 func (m *Manager) stopChannel(k channelKey, p *channelProcess) {
 	if p != nil && m.channels[k] == p {
-		delete(m.channels, k)
 		p.timer.Stop()
-		p.rpc.stop()
+		p.draining = true
+		if p.rpc.close() != nil {
+			return
+		}
+		delete(m.channels, k)
 		if p.provisional {
 			// A pairing can write credentials before its final owner prompt.
 			// Supersession and expiry must discard that partial session.
-			_ = p.rpc.close()
 			_ = m.removeChannelHome(k.connectorKey, p.fingerprint, k.session)
 		}
 	}
@@ -159,7 +163,7 @@ func (m *Manager) disconnectSession(k connectorKey, fingerprint, session string)
 	key := channelKey{k, session}
 	if p := m.channels[key]; p != nil && p.fingerprint == fingerprint {
 		m.stopChannel(key, p)
-		if err := p.rpc.close(); err != nil {
+		if m.channels[key] != nil {
 			return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown was not confirmed.", Retryable: true}
 		}
 	}
@@ -200,14 +204,31 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	if p != nil && r.Method == "pair" && !p.provisional {
 		return d, nil, denied
 	}
-	if p != nil && p.grant != item.localGrant {
+	if p != nil && p.draining && p.inFlight > 0 {
+		return d, nil, denied
+	}
+	if p != nil && (p.draining || p.grant != item.localGrant) {
 		m.stopChannel(key, p)
+		if m.channels[key] != nil {
+			return d, nil, denied
+		}
 		p = nil
 	}
 	if p == nil {
 		c := item.spec.Channels[i]
-		if !m.canLaunch(k.plugin, item.localGrant) {
+		m.channelMu.Unlock()
+		verified := m.canLaunch(k.plugin, item.localGrant)
+		m.channelMu.Lock()
+		if !verified || !m.grantActive(k.plugin, item.localGrant) {
 			return d, nil, denied
+		}
+		if other := m.channels[key]; other != nil {
+			if other.draining || other.grant != item.localGrant || r.Method == "pair" {
+				return d, nil, denied
+			}
+			other.inFlight++
+			other.timer.Reset(45 * time.Second)
+			return d, other, nil
 		}
 		_, exe, _ := item.spec.bundledExecutable(c.Command)
 		if exe == "" {
@@ -259,6 +280,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 		}
 	})
 	p.timer = timer
+	p.inFlight++
 	return d, p, nil
 }
 
@@ -298,13 +320,39 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	}
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	stop := context.AfterFunc(ctx, p.rpc.stop)
-	defer stop()
+	// A cancelled receive must not interrupt a send sharing its process.
+	// Drain the transport after the last in-flight call, even if a write stalls.
+	finished := false
+	stop := context.AfterFunc(ctx, func() {
+		m.channelMu.Lock()
+		defer m.channelMu.Unlock()
+		if finished || m.channels[key] != p {
+			return
+		}
+		p.draining = true
+		if p.inFlight == 1 {
+			p.rpc.stop()
+		}
+	})
+	defer func() {
+		stop()
+		m.channelMu.Lock()
+		defer m.channelMu.Unlock()
+		finished = true
+		p.inFlight--
+		if p.draining && p.inFlight == 0 {
+			m.stopChannel(key, p)
+		}
+	}()
 	raw, err := p.rpc.call(ctx, "channel/"+r.Method, r)
 	var result wire.PluginChannelResult
 	if err != nil || (r.Method == "pair" && len(raw) > 32768) || json.Unmarshal(raw, &result) != nil || !validChallenge(r.Method, result.Challenge) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > 192 || len(result.ExternalID) > 256 || len(result.Text) > 16384 || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
 		m.channelMu.Lock()
-		m.stopChannel(key, p)
+		if ctx.Err() != nil {
+			p.draining = true
+		} else {
+			m.stopChannel(key, p)
+		}
 		m.channelMu.Unlock()
 		return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel did not return a valid result."}
 	}
@@ -315,7 +363,7 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	}
 	// Owner review pauses polling. Keep the plugin alive for the pairing window.
 	if active && result.State == "waiting" && awaitsPairingInput(result.Challenge) {
-		p.timer.Reset(5 * time.Minute)
+		p.timer.Reset(10 * time.Minute)
 	}
 	m.channelMu.Unlock()
 	if !active {

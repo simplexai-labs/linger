@@ -420,13 +420,27 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		if _, exists := entry.OAuth[id]; !exists && (m.authorizations[key] == nil || !m.authorizations[key].http) {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "No local OAuth grant for this connector."}
 		}
+		session := entry.OAuth[id].ID
+		delete(entry.OAuth, id)
+		delete(entry.AccessIssues, id)
+		if err := m.writeStore(state); err != nil {
+			return wire.PluginDiagnostic{}, err
+		}
 		if job := m.authorizations[key]; job != nil {
 			job.cancel()
 			delete(m.authorizations, key)
-			m.mutationSeq++
 		}
-		delete(entry.OAuth, id)
-		delete(entry.AccessIssues, id)
+		m.probes.forget(pluginID)
+		m.lastScan = time.Time{}
+		m.updateConnector(key, session, state.AllowUnverified, func(c *resolvedConnector) {
+			c.oauth = oauthGrant{}
+			c.denied = nil
+			c.requireLogin()
+			c.diagnostic.HasSavedGrant = new(false)
+			c.diagnostic.Authorization = "required"
+			c.diagnostic.AuthorizationAttempt = ""
+		})
+		return m.ownerDiagnostic(m.active[pluginID]), nil
 	}
 	if input.Uninstall {
 		if grantChange {
@@ -490,9 +504,16 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return m.configureLocked(ctx, input, false)
 	}
 	baseEnv := m.baseEnvironment()
-	probes := m.probes.snapshot()
+	start := m.mutationSeq
+	probes := m.probeSnapshot(start)
 	probes.forget(pluginID)
+	m.writeMu.Unlock()
 	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, probes)
+	m.writeMu.Lock()
+	if start != m.mutationSeq {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin settings changed during verification. Refresh and retry.", Retryable: true}
+	}
+	probes.current = nil
 	// A runtime-only grant is useful only after a successful probe. A
 	// composite package can still supply tools or Skills independently.
 	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 && len(target.Channels) == 0 {

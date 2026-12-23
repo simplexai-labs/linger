@@ -7,7 +7,9 @@ import type {
   PluginChannelResult,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
+  InvalidPairingInput,
   channelCapabilities,
+  type AdapterRunContext,
   type ChannelManifest,
   type ChannelAdapter,
   type SendOutcome,
@@ -106,6 +108,7 @@ interface Pairing {
   expires: number;
   action?: PluginPairingComponent | undefined;
   pending?: Promise<PairingPollResult>;
+  prompt?: PairingPollResult;
 }
 
 // Pairing state never includes a provider token. The QR payload only travels in a live owner response.
@@ -121,6 +124,35 @@ export class LocalChannelPairings {
   createAdapter(binding: InternalIMChannelBinding) {
     return localChannelAdapter(binding, this.#exchange);
   }
+  async cleanup(binding: InternalIMChannelBinding) {
+    const addr = address(binding.provider);
+    const { session } = binding.credentials;
+    const { computer_id: computerId, fingerprint } = binding.config;
+    if (
+      !addr ||
+      typeof session !== "string" ||
+      typeof computerId !== "string" ||
+      typeof fingerprint !== "string"
+    )
+      return false;
+    const job = this.#sessions.get(session);
+    if (job) {
+      this.#sessions.delete(session);
+      await job.pending;
+    }
+    const result = await this.#exchange(
+      {
+        tenantId: binding.tenant_id,
+        ownerActorId: binding.human_actor_id,
+        computerId,
+        pluginId: addr.pluginId,
+        fingerprint,
+      },
+      { method: "disconnect", session, channel_id: addr.channelId },
+    );
+    return result.state === "stopped";
+  }
+
   async start(provider: string, input: unknown) {
     const addr = address(provider);
     if (
@@ -163,24 +195,23 @@ export class LocalChannelPairings {
       target,
       channelId: addr.channelId,
       provider,
-      expires: Date.now() + 300000,
+      expires: Date.now() + 600000,
     });
     return this.poll(session);
   }
   async submitVerifyCode(pairingId: string, code: string) {
     const job = this.#sessions.get(pairingId);
+    if (!job) return;
+    if (job.expires <= Date.now()) return this.#poll(pairingId, job);
     if (
-      !job?.action ||
+      !job.action ||
       job.pending ||
       !code.trim() ||
-      Buffer.byteLength(code) > 512
+      Buffer.byteLength(code) > 512 ||
+      (job.action.type !== "input" &&
+        !job.action.options?.some((o) => o.value === code))
     )
-      return;
-    if (
-      job.action.type !== "input" &&
-      !job.action.options?.some((o) => o.value === code)
-    )
-      return;
+      throw new InvalidPairingInput();
     return this.#poll(pairingId, job, code);
   }
   async poll(pairingId: string) {
@@ -193,9 +224,17 @@ export class LocalChannelPairings {
       this.#sessions.delete(pairingId);
       return { pairingId, provider: job.provider, status: "expired" } as const;
     }
-    job.pending ??= this.#step(pairingId, job, code).finally(() => {
-      delete job.pending;
-    });
+    // A passive poll may read an action but must never consume or advance it.
+    if (!code && job.prompt) return job.prompt;
+    job.pending ??= this.#step(pairingId, job, code)
+      .then((result) => {
+        if (job.action && result.status !== "confirmed") job.prompt = result;
+        else delete job.prompt;
+        return result;
+      })
+      .finally(() => {
+        delete job.pending;
+      });
     return job.pending;
   }
   async #step(
@@ -284,33 +323,6 @@ export class LocalChannelPairings {
   }
 }
 
-export async function disconnectLocalSession(
-  binding: InternalIMChannelBinding,
-  exchange: ChannelExchange,
-) {
-  const addr = address(binding.provider);
-  const { session } = binding.credentials;
-  const { computer_id: computerId, fingerprint } = binding.config;
-  if (
-    !addr ||
-    typeof session !== "string" ||
-    typeof computerId !== "string" ||
-    typeof fingerprint !== "string"
-  )
-    return false;
-  const result = await exchange(
-    {
-      tenantId: binding.tenant_id,
-      ownerActorId: binding.human_actor_id,
-      computerId,
-      pluginId: addr.pluginId,
-      fingerprint,
-    },
-    { method: "disconnect", session, channel_id: addr.channelId },
-  );
-  return result.state === "stopped";
-}
-
 export function localChannelAdapter(
   binding: InternalIMChannelBinding,
   exchange: ChannelExchange,
@@ -337,6 +349,18 @@ export function localChannelAdapter(
   };
   const request = { session, channel_id: addr.channelId, peer };
   let connected = false;
+  let failedSend = false;
+  let onStatus: AdapterRunContext["onStatus"] | undefined;
+  function deliveryId(msg: {
+    roomSeq: number;
+    teamHubMessageId?: string;
+    deliveryPart?: string;
+  }) {
+    return [
+      msg.teamHubMessageId ?? msg.roomSeq,
+      msg.deliveryPart ?? randomUUID(),
+    ].join(":");
+  }
   let signal: AbortSignal | undefined;
   let cursor =
     typeof state.cursor === "string"
@@ -358,7 +382,22 @@ export function localChannelAdapter(
         { ...target, signal },
         { ...request, ...content, delivery_id: id },
       );
-      if (result.state === "sent") return { ok: true };
+      if (result.state === "sent") {
+        if (failedSend && onStatus) {
+          // Persistence failure cannot turn a delivered message into a retry.
+          try {
+            failedSend =
+              (await onStatus({
+                runtimeStatus: "connected",
+                errorCode: null,
+              })) === false;
+          } catch {
+            failedSend = true;
+          }
+        }
+        return { ok: true };
+      }
+      failedSend = true;
       if (result.state === "rejected")
         return {
           ok: false,
@@ -367,6 +406,7 @@ export function localChannelAdapter(
           runtimeStatus: "error",
         };
     } catch {
+      failedSend = true;
       /* Never replay an external action after an ambiguous acknowledgement. */
     }
     return {
@@ -388,6 +428,7 @@ export function localChannelAdapter(
     capabilities,
     async start(ctx) {
       signal = ctx.signal;
+      onStatus = ctx.onStatus;
       try {
         while (!ctx.signal.aborted) {
           const result = await exchange(
@@ -462,10 +503,7 @@ export function localChannelAdapter(
           };
     },
     sendText(msg) {
-      return send(
-        { method: "send", text: msg.text },
-        msg.teamHubMessageId ?? String(msg.roomSeq),
-      );
+      return send({ method: "send", text: msg.text }, deliveryId(msg));
     },
     ...(capabilities.supportsTyping
       ? {
@@ -494,7 +532,7 @@ export function localChannelAdapter(
                 media_type: media.mediaType ?? "application/octet-stream",
                 data_base64: Buffer.from(media.bytes).toString("base64"),
               },
-              media.teamHubMessageId ?? String(media.roomSeq),
+              deliveryId(media),
             );
           },
         }

@@ -150,12 +150,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 		if start != m.mutationSeq {
 			continue
 		}
-		probes := m.probes.snapshot()
-		probes.current = func() bool {
-			m.writeMu.Lock()
-			defer m.writeMu.Unlock()
-			return m.mutationSeq == start
-		}
+		probes := m.probeSnapshot(start)
 		m.writeMu.Unlock()
 		if len(specs) > maxInstalledPlugins {
 			// Keep matching grants first when manual installs exceed the Desktop limit.
@@ -321,4 +316,14 @@ func aggregateModels(catalogs [][]wire.RuntimeModel) []provider.RuntimeModel {
 		models[0].IsDefault = true
 	}
 	return models
+}
+
+func (m *Manager) probeSnapshot(start uint64) probeCache {
+	probes := m.probes.snapshot()
+	probes.current = func() bool {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		return m.mutationSeq == start
+	}
+	return probes
 }

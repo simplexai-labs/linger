@@ -655,14 +655,16 @@ export class ChannelSupervisor {
       // Deliver the next question prompt BEFORE advancing currentIndex so a
       // failed send never leaves the user answering an unseen question.
       let sendPatch: Record<string, unknown> | undefined;
-      for (const chunk of channelText(
+      for (const [index, chunk] of channelText(
         step.nextPrompt,
         runner.adapter.capabilities.maxTextChars,
-      )) {
+      ).entries()) {
         const outcome = await sendTextWithRetry(
           runner,
           chunk,
           runner.outboundSeq,
+          undefined,
+          ["question", card.decisionId, card.currentIndex, index].join(":"),
         );
         if (!outcome.ok) {
           if (outcome.runtimeStatus) {

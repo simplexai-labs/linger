@@ -36,6 +36,7 @@ export interface OutboundChannelMessage {
   readonly text: string;
   readonly roomSeq: number;
   readonly teamHubMessageId?: string;
+  readonly deliveryPart?: string;
 }
 
 export interface OutboundChannelMedia {
@@ -44,6 +45,7 @@ export interface OutboundChannelMedia {
   readonly bytes: Uint8Array;
   readonly roomSeq: number;
   readonly teamHubMessageId?: string;
+  readonly deliveryPart?: string;
 }
 
 export type SendPreflight =
@@ -103,6 +105,8 @@ export interface ChannelAdapter {
     teamHubMessageId: string,
   ): Record<string, unknown> | undefined;
 }
+
+export class InvalidPairingInput extends Error {}
 
 export interface PairingPollResult {
   readonly pairingId: string;

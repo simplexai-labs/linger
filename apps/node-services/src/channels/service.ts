@@ -1,7 +1,4 @@
-import {
-  disconnectLocalSession,
-  type ChannelExchange,
-} from "./local-channel.js";
+import type { ChannelExchange } from "./local-channel.js";
 import { randomBytes } from "node:crypto";
 
 import { isRecord } from "@linger/service-kit";
@@ -9,7 +6,7 @@ import type { JsonLogger } from "@linger/service-kit/node";
 
 import { readBodyWithLimit, type HttpHost } from "../http-host.js";
 import { hasBearerToken } from "../service-bearer-auth.js";
-import type { PairingPollResult } from "./adapter.js";
+import { InvalidPairingInput, type PairingPollResult } from "./adapter.js";
 import { readChannelsConfig, type ChannelsConfig } from "./config.js";
 import { channelPlugins, type ChannelPlugin } from "./plugins.js";
 import { ChannelSupervisor, type AdapterFactory } from "./supervisor.js";
@@ -142,14 +139,12 @@ export async function startChannelsService(
         })
       : undefined);
 
-  const exchange = options.exchangeChannel;
   const supervisor = teamHub
     ? new ChannelSupervisor({
         teamHub,
         logger: options.logger,
-        ...(exchange
-          ? { cleanup: (binding) => disconnectLocalSession(binding, exchange) }
-          : {}),
+        cleanup: async (binding) =>
+          pluginFor(binding.provider)?.cleanup?.(binding) ?? false,
         createAdapter:
           options.createAdapter ??
           ((binding) => pluginFor(binding.provider)?.createAdapter(binding)),
@@ -250,12 +245,20 @@ export async function startChannelsService(
       }
       for (const provider of plugins) {
         if (!provider.submitVerifyCode) continue;
-        const result = await provider.submitVerifyCode(
-          pairingId,
-          body.verify_code,
-        );
-        if (result) {
-          return Response.json(formatPairingResponse(result));
+        try {
+          const result = await provider.submitVerifyCode(
+            pairingId,
+            body.verify_code,
+          );
+          if (result) return Response.json(formatPairingResponse(result));
+        } catch (error) {
+          if (error instanceof InvalidPairingInput)
+            return errorResponse(
+              400,
+              "INVALID_REQUEST",
+              "Invalid or stale pairing input",
+            );
+          throw error;
         }
       }
       return errorResponse(

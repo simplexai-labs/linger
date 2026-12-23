@@ -122,8 +122,10 @@ export async function sendTextWithRetry(
   text: string,
   roomSeq: number,
   teamHubMessageId?: string,
+  deliveryPart?: string,
 ): Promise<SendOutcome> {
   const payload = {
+    ...(deliveryPart ? { deliveryPart } : {}),
     text,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
@@ -206,6 +208,7 @@ async function deliverDocument(
     filename,
     ...(mediaType ? { mediaType } : {}),
     bytes: downloaded.bytes,
+    deliveryPart: "media:" + documentId,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
   });
@@ -375,12 +378,13 @@ export async function deliverChannelEvent(
     if (patch) adapterStatePatch = { ...adapterStatePatch, ...patch };
   };
 
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     const outcome = await sendTextWithRetry(
       runner,
       chunk,
       event.room_seq,
       event.message_id,
+      "text:" + index,
     );
     if (!outcome.ok) {
       await reportSendFailure(
@@ -462,6 +466,7 @@ export async function deliverChannelEvent(
         `Open Linger to view document: ${doc.filename}`,
         event.room_seq,
         event.message_id,
+        "fallback:" + doc.document_id,
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);

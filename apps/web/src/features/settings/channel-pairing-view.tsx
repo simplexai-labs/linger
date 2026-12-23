@@ -104,8 +104,8 @@ function PairingField({
       onSubmit={(event) => {
         event.preventDefault();
         if (!value.trim() || busy) return;
-        void submit(value);
-        setValue("");
+        void submit(part.secret ? value : value.trim());
+        if (code) setValue("");
       }}
     >
       <label
@@ -180,7 +180,7 @@ export function ChannelPairingView({ session, ...actions }: ViewProps) {
   return (
     <>
       {parts.map((part, index) => {
-        const key = [index, part.type, part.label, part.value].join("/");
+        const key = JSON.stringify([session.pairing_id, index, part]);
         const label = textFor(part, language);
         switch (part.type) {
           case "qr":

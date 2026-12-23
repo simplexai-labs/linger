@@ -109,6 +109,9 @@ func (c *HTTPNodeClient) SubmitPairingVerifyCode(ctx context.Context, pairingID,
 		return NodePairingResult{}, ErrNotFound
 	}
 	if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
+		if resp.StatusCode() == http.StatusBadRequest {
+			return NodePairingResult{}, ErrInvalid
+		}
 		return NodePairingResult{}, fmt.Errorf("submit IM verify code returned HTTP %d", resp.StatusCode())
 	}
 	return pairingResultFromContract(resp.JSON200), nil

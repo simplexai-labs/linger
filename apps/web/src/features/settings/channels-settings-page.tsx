@@ -259,7 +259,7 @@ function ChannelPairingSessionBody({
       const next = await teamHubData(
         client.api.POST("/v0/channels/pairings/{pairingId}/verify-code", {
           params: { path: { pairingId: submittedPairingId } },
-          body: { verify_code: trimmed },
+          body: { verify_code: input },
           signal: controller.signal,
         }),
       );
