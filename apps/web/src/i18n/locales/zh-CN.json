@@ -160,7 +160,8 @@
     "waiting": "任务完成后自动更新",
     "installing": "正在更新…",
     "available": "发现新版本，点击下载",
-    "failed": "更新失败：{error}"
+    "failed": "更新失败",
+    "checkFailed": "检查更新失败"
   },
   "createAgent": {
     "title": "新建本地 Agent",
@@ -4504,6 +4505,7 @@
     "tooltipInstalling": "正在更新至 v{version}…",
     "tooltipRollback": "上次更新未能完成，点击查看",
     "tooltipFailed": "更新失败，点击重试",
+    "tooltipCheckFailed": "检查更新失败，点击重试",
     "subReadyReload": "新版本已就绪，刷新页面即可生效",
     "subReadyServices": "新版本已就绪，将平滑重启本地服务",
     "subReadyApp": "新版本已就绪，重启应用即可生效",
@@ -4513,6 +4515,7 @@
     "subInstalling": "正在应用更新，请稍候…",
     "subRollback": "上次更新未完成，已保留当前版本 v{version}",
     "subFailed": "未能完成更新，已保留当前版本 v{version}",
+    "subCheckFailed": "无法检查更新",
     "subChecking": "正在检查是否有新版本…",
     "subUpToDate": "当前已是最新版本",
     "subUpdated": "刚刚完成更新，已是最新版本",
@@ -4524,7 +4527,10 @@
     "downloadingPreparing": "准备中…",
     "downloadingProgress": "{percent}% — {downloaded} / {total}",
     "rollbackBanner": "更新校验未能完成，可随时点击重试。",
-    "failedBanner": "更新失败：{error}",
+    "checkFailedNetworkBanner": "网络异常，无法连接更新服务器，请检查网络后重试。",
+    "checkFailedGenericBanner": "暂时无法检查更新，请稍后重试。",
+    "installFailedNetworkBanner": "网络异常，更新下载中断，请检查网络后重试。",
+    "installFailedGenericBanner": "未能完成本次更新，请稍后重试。",
     "notesInstalledEyebrow": "已安装 {version} · 更新内容",
     "notesLeadDefault": "此更新带来以下改进与问题修复：",
     "notesLeadInstalled": "当前版本包含以下改进与问题修复：",
@@ -4538,6 +4544,7 @@
     "waitingCta": "等待空闲…",
     "updatingCta": "正在更新…",
     "tryAgain": "重试更新",
+    "tryCheckAgain": "重试",
     "checkingCta": "正在检查…"
   },
   "folderFan": {

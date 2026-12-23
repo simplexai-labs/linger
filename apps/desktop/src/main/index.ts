@@ -650,20 +650,23 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               : undefined,
           background,
         });
-        return { failed: updater.state().kind === "failed" };
+        return { failed: updater.lastCheckFailed() };
       }
-      await updater.check();
-      return { failed: updater.state().kind === "failed" };
+      await updater.check({ background });
+      return { failed: updater.lastCheckFailed() };
     },
-    onManifestMissing: async ({ channel }) => {
+    onManifestMissing: async ({ channel, background }) => {
       if (channel === "stable") {
-        await updater.check();
-        return { failed: updater.state().kind === "failed" };
+        await updater.check({ background });
+        return { failed: updater.lastCheckFailed() };
       }
       return { failed: false };
     },
     onCompatibleManifest: () => {
       updater.clearFailure();
+    },
+    onPromoteManualCheck: () => {
+      updater.promoteActiveCheck();
     },
     ...(bundlePublicKey ? { publicKey: bundlePublicKey } : {}),
     ...(bundleCheckDelayMs !== undefined

@@ -154,6 +154,10 @@ export interface SetupTelemetryState {
 
 export type SetupTelemetryDecision = "share" | "dismiss";
 
+export type DesktopUpdateFailurePhase = "check" | "install";
+
+export type DesktopUpdateFailureCode = "network" | "server" | "unknown";
+
 // The updater's progress as the page sees it; the same states the tray shows.
 export type DesktopUpdateState =
   | { readonly kind: "idle" }
@@ -174,7 +178,12 @@ export type DesktopUpdateState =
         readonly changedModules: readonly string[];
       };
     }
-  | { readonly kind: "failed"; readonly error: string };
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+      readonly phase?: DesktopUpdateFailurePhase;
+      readonly errorCode?: DesktopUpdateFailureCode;
+    };
 
 // A rectangle in the page's CSS pixels, relative to its viewport.
 export interface PreviewBounds {

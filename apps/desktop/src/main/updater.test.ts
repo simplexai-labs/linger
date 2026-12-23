@@ -244,6 +244,8 @@ describe("UpdaterModule", () => {
     expect(updater.state()).toEqual({
       kind: "failed",
       error: "Update signature does not match",
+      phase: "check",
+      errorCode: "unknown",
     });
     expect(feed.requested).toHaveLength(2);
   });
@@ -255,6 +257,8 @@ describe("UpdaterModule", () => {
     expect(updater.state()).toEqual({
       kind: "failed",
       error: "Update package does not match its checksum",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(readdirSync(downloads)).toEqual([]);
     expect(readdirSync(applications)).toEqual(["Linger.app"]);
@@ -606,6 +610,8 @@ describe("UpdaterModule", () => {
     expect(plain.updater.state()).toEqual({
       kind: "failed",
       error: "The update feed must use https",
+      phase: "check",
+      errorCode: "unknown",
     });
   });
 
@@ -743,6 +749,8 @@ describe("UpdaterModule", () => {
     expect(bad.updater.state()).toEqual({
       kind: "failed",
       error: "Update package has no app",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(readdirSync(bad.downloads)).toEqual([]);
     expect(readdirSync(bad.applications)).toEqual(["Linger.app"]);
@@ -887,6 +895,8 @@ describe("UpdaterModule", () => {
       expect(rollbackRun.updater.state()).toEqual({
         kind: "failed",
         error: "Error: EACCES: permission denied",
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(rollbackRun.restarts()).toBe(0);
       expect(existsSync(rollbackRun.bundle)).toBe(true);
@@ -933,6 +943,8 @@ describe("UpdaterModule", () => {
       expect(crossRollback.updater.state()).toEqual({
         kind: "failed",
         error: "Error: EACCES: fallback promotion denied",
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(crossRollback.restarts()).toBe(0);
       expect(existsSync(crossRollback.bundle)).toBe(true);
@@ -963,6 +975,8 @@ describe("UpdaterModule", () => {
       expect(run.updater.state()).toEqual({
         kind: "failed",
         error: "Staged update is missing; check for updates again.",
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(renameSpy).not.toHaveBeenCalled();
       expect(run.restarts()).toBe(0);
@@ -997,6 +1011,8 @@ describe("UpdaterModule", () => {
       expect(run.updater.state()).toEqual({
         kind: "failed",
         error: "Staged update is missing; check for updates again.",
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(symlinkRenameSpy).not.toHaveBeenCalled();
       expect(run.restarts()).toBe(0);
@@ -1023,6 +1039,8 @@ describe("UpdaterModule", () => {
       expect(run.updater.state()).toEqual({
         kind: "failed",
         error: "Staged update is missing; check for updates again.",
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(wrapperRenameSpy).not.toHaveBeenCalled();
       expect(run.restarts()).toBe(0);
@@ -1250,6 +1268,8 @@ describe("UpdaterModule with the Windows setup program", () => {
     expect(updater.state()).toEqual({
       kind: "failed",
       error: "Update package does not match its checksum",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(calls).toEqual([]);
     expect(quits()).toBe(0);
@@ -1267,6 +1287,8 @@ describe("UpdaterModule with the Windows setup program", () => {
     expect(updater.state()).toEqual({
       kind: "failed",
       error: "Error: spawn EACCES",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(quits()).toBe(0);
   });
@@ -1584,6 +1606,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       expect(updater.state()).toEqual({
         kind: "failed",
         error: expectedError,
+        phase: "install",
+        errorCode: "unknown",
       });
       expect(prepareUpdate).not.toHaveBeenCalled();
       expect(readdirSync(programs)).toEqual(["Linger"]);
@@ -1735,6 +1759,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(failRun.updater.state()).toEqual({
       kind: "failed",
       error: "Error: spawn EPERM",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(readdirSync(failRun.downloads)).toEqual([]);
     await failRun.host.stop("quit");
@@ -1755,6 +1781,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(run1.updater.state()).toEqual({
       kind: "failed",
       error: "Update package has no Linger.exe",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(calls1).toEqual([]);
     expect(run1.quits()).toBe(0);
@@ -1789,6 +1817,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(run2.updater.state()).toEqual({
       kind: "failed",
       error: "Update package has an invalid helper directory",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(calls2).toEqual([]);
     expect(run2.quits()).toBe(0);
@@ -1845,6 +1875,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(updater.state()).toEqual({
       kind: "failed",
       error: "Error: spawn EPERM",
+      phase: "install",
+      errorCode: "unknown",
     });
     expect(quits()).toBe(0);
     expect(readdirSync(downloads)).toEqual([]);
@@ -3026,6 +3058,17 @@ describe("UpdaterModule ready-state re-check", () => {
     expect(recoveryStates).toEqual(["checking", "downloading", "ready"]);
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
     expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+
+    // If the staged bundle is deleted externally and the background replacement
+    // check fails, never resurrect a stale ready state with no installer on disk.
+    rmSync(path.join(downloads, ".Linger-update-0.2.0"), {
+      recursive: true,
+      force: true,
+    });
+    feed.setFailMode("bad-checksum");
+    await updater.check({ background: true });
+    expect(updater.state()).toEqual({ kind: "idle" });
+    expect(readdirSync(downloads)).toEqual([]);
     await host.stop("quit");
   });
 
@@ -3585,6 +3628,8 @@ describe("UpdaterModule ready-state re-check", () => {
     expect(run1.updater.state()).toEqual({
       kind: "failed",
       error: expect.stringContaining("returned 403"),
+      phase: "install",
+      errorCode: "server",
     });
     // Non-retryable 403 must keep the valid 10-byte .part prefix intact.
     expect(lstatSync(path.join(run1.downloads, partName)).size).toBe(10);
@@ -3683,6 +3728,98 @@ describe("UpdaterModule ready-state re-check", () => {
       await winRun.host.stop("quit");
     } finally {
       renameSpy.mockRestore();
+    }
+  });
+
+  it("keeps background network errors silent (preserving prior state), promotes coalesced manual checks, and classifies manual check failures", async () => {
+    vi.useFakeTimers();
+    try {
+      const feed = release("0.17.0");
+      let mode: "offline" | "ok" | "deferred-offline" = "offline";
+      let releaseDeferred: (() => void) | undefined;
+      const customFetch = (async (url: URL) => {
+        if (mode === "offline") {
+          throw new Error("net::ERR_INTERNET_DISCONNECTED");
+        }
+        if (mode === "deferred-offline") {
+          await new Promise<void>((resolve) => {
+            releaseDeferred = resolve;
+          });
+          throw new Error("net::ERR_INTERNET_DISCONNECTED");
+        }
+        return feed.fetch(url);
+      }) as unknown as typeof globalThis.fetch;
+
+      const root = tempDirectory();
+      const logs: Array<{ event: string; fields?: Record<string, unknown> }> =
+        [];
+      const updater = new UpdaterModule({
+        version: "0.16.7",
+        platform: "darwin",
+        arch: "arm64",
+        install: { kind: "download" },
+        downloadDirectory: path.join(root, "updates"),
+        logDirectory: path.join(tempDirectory(), "logs"),
+        restart: async () => {},
+        quit: async () => {},
+        openExternal: async () => {},
+        fetch: customFetch,
+        publicKey: feed.publicKey,
+        checkDelayMs: 1_000,
+        retryDelayMs: 5_000,
+        checkIntervalMs: 60_000,
+      });
+      const host = testHost([
+        stubModule("Config"),
+        stubModule("ComputerDaemon"),
+        updater,
+      ]);
+      vi.spyOn(host.ctx.log, "warn").mockImplementation((event, fields) => {
+        logs.push({ event, fields });
+      });
+      const transitions: string[] = [];
+      host.ctx.bus.on("update.changed", (state) => transitions.push(state));
+      await host.start();
+
+      // 1. Initial background poll hits offline error -> stays idle (never
+      // emits failed), records lastCheckFailed for backoff/delegation, and logs.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(updater.state()).toEqual({ kind: "idle" });
+      expect(updater.lastCheckFailed()).toBe(true);
+      expect(transitions).not.toContain("failed");
+      expect(logs.at(-1)?.event).toBe("update.check_failed");
+
+      // 2. Retry after backoff succeeds -> surfaces available and clears failure.
+      mode = "ok";
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(updater.state().kind).toBe("available");
+      expect(updater.lastCheckFailed()).toBe(false);
+
+      // 3. Later background poll hits offline error -> preserves available silently.
+      mode = "offline";
+      transitions.length = 0;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(updater.state().kind).toBe("available");
+      expect(updater.lastCheckFailed()).toBe(true);
+      expect(transitions).not.toContain("failed");
+
+      // 4. Coalesced manual check() during an in-flight background poll promotes
+      // it so the user sees a structured check/network failure instead of silence.
+      mode = "deferred-offline";
+      await vi.advanceTimersByTimeAsync(5_000);
+      const manualPromise = updater.check();
+      releaseDeferred!();
+      await manualPromise;
+      expect(updater.state()).toEqual({
+        kind: "failed",
+        error: "Error: net::ERR_INTERNET_DISCONNECTED",
+        phase: "check",
+        errorCode: "network",
+      });
+
+      await updater.stop();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
