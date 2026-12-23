@@ -27,7 +27,9 @@ import {
   SKYDIVE_LOCAL_TTS_SAMPLE_RATE,
   SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
   SkydiveModelError,
+  SonioxRealtimeSttAdapter,
   assertVisionSupport,
+  createLightweightHttpVoiceRouterModel,
   createModelAdapter,
   createSkydiveSettingsState,
   isLoopbackHostname,
@@ -43,6 +45,7 @@ import {
   type SkydiveModelProvider,
   type SkydiveSettingsState,
   type SkydiveVoiceRuntimeConfig,
+  type VoiceRouterModel,
 } from "@open-skydive/core";
 import { z } from "zod";
 
@@ -2348,6 +2351,7 @@ export class SkydiveModelBridge {
     }
     if (
       settings.voiceMode === "xai-live" ||
+      settings.voiceMode === "local-live" ||
       settings.voiceMode === "push-to-talk"
     ) {
       await this.refreshSharedVoiceKeys();
@@ -2391,7 +2395,27 @@ export class SkydiveModelBridge {
         loopbackOnly: true,
       });
 
+    const sonioxKey =
+      this.#secretStore.getSecret("soniox") ||
+      this.#cachedSharedVoiceKeys.sonioxApiKey;
+    const makeSonioxStt = (): SonioxRealtimeSttAdapter | undefined => {
+      if (!sonioxKey) return undefined;
+      return new SonioxRealtimeSttAdapter({
+        apiKey: sonioxKey,
+        ...(options?.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
+      });
+    };
+
     if (settings.voiceMode === "local-live") {
+      const sonioxStt = makeSonioxStt();
+      if (sonioxStt) {
+        return {
+          voiceMode: "local-live",
+          handsFree: true,
+          sttAdapter: sonioxStt,
+          ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
+        };
+      }
       if (!liveSpeech) {
         if (useIntelOrNativeFallback) {
           return {
@@ -2415,6 +2439,15 @@ export class SkydiveModelBridge {
     }
 
     // `push-to-talk`
+    const sonioxPttStt = makeSonioxStt();
+    if (sonioxPttStt) {
+      return {
+        voiceMode: "push-to-talk",
+        handsFree: false,
+        sttAdapter: sonioxPttStt,
+        ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
+      };
+    }
     if (liveSpeech) {
       return {
         voiceMode: "push-to-talk",
@@ -2453,6 +2486,30 @@ export class SkydiveModelBridge {
       handsFree: false,
       configError: "ptt_stt_unconfigured",
     };
+  }
+
+  createFastVoiceRouterModel(
+    settings: SkydiveSettingsState,
+  ): VoiceRouterModel | undefined {
+    try {
+      const config = this.resolveAdapterConfig(settings);
+      if (
+        (config.provider === "openai" ||
+          config.provider === "openai-compatible") &&
+        config.baseUrl &&
+        config.model
+      ) {
+        return createLightweightHttpVoiceRouterModel({
+          baseUrl: config.baseUrl,
+          model: config.model,
+          apiKey: config.apiKey,
+          loopbackOnly: isLoopbackHostname(new URL(config.baseUrl).hostname),
+        });
+      }
+    } catch {
+      // Fall back to deterministic Stage 0/1 + ambient chatter filter.
+    }
+    return undefined;
   }
 
   createAdapter(settings: SkydiveSettingsState): ModelAdapter {

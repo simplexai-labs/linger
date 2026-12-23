@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "895829edba9fe4a6f8157423bb4e2ed270d319fc",
+  "upstreamCommit": "81787f5a51fc3e9ea1a28deb5996dc52b36d0c32",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
-  "fileCount": 137,
+  "fileCount": 139,
   "files": {
     "apps/desktop/packaging/mac/skydive/ActionSettler.swift": {
       "bytes": 32147,
@@ -396,8 +396,8 @@
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 367486,
-      "sha256": "3fa2c922c80476d6bebce5995a9ba7de3be824f2eb96299126ae6a28e26efd05",
+      "bytes": 368228,
+      "sha256": "b7d49bfff3209f26ef75f344defdb3373e37ecf31c705a6f1f129f6fc6c78a8f",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.test.ts": {
@@ -411,8 +411,8 @@
       "source": "packages/core/src/engine/single-activation.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
-      "bytes": 191768,
-      "sha256": "998d79d7f9f42075a433618246a41cd00162970cc5281513e23497be70ad8af5",
+      "bytes": 195642,
+      "sha256": "9ad448917de8f1bfdb3e954521f30741bf9b27fb22c02dda4d1e8f4d236eec24",
       "source": "packages/core/src/engine/skydive-engine.ts"
     },
     "packages/open-skydive/src/engine/steer.test.ts": {
@@ -626,8 +626,8 @@
       "source": "packages/core/src/voice/energy-vad.ts"
     },
     "packages/open-skydive/src/voice/index.ts": {
-      "bytes": 324,
-      "sha256": "a66a0a0e87dc15c627694a449e3a7efb6f16b10d2fd6374239e42ccc293cd166",
+      "bytes": 365,
+      "sha256": "4368d21a0c9ff0aca867bbbc1767593dacf5e94647d683777ef9cedc67144ac5",
       "source": "packages/core/src/voice/index.ts"
     },
     "packages/open-skydive/src/voice/realtime-provider.ts": {
@@ -639,6 +639,11 @@
       "bytes": 11989,
       "sha256": "126926c30d44a872f45c065e7062a0abfbb934afd341afc044686ea322065bb0",
       "source": "packages/core/src/voice/resampler.ts"
+    },
+    "packages/open-skydive/src/voice/soniox-stt-adapter.ts": {
+      "bytes": 6617,
+      "sha256": "518e099bb933c26e17c78bce699c0f643500eec26d66f5e6f95bf4a1b8c7dfa0",
+      "source": "packages/core/src/voice/soniox-stt-adapter.ts"
     },
     "packages/open-skydive/src/voice/stt-adapter.ts": {
       "bytes": 5550,
@@ -661,9 +666,14 @@
       "source": "packages/core/src/voice/voice-intent-router.test.ts"
     },
     "packages/open-skydive/src/voice/voice-intent-router.ts": {
-      "bytes": 26746,
-      "sha256": "0596aee6522fcdb275a00fe37a07feefaed9d750bd85d58afb2e90b647fcc658",
+      "bytes": 28987,
+      "sha256": "30180634935bc4f4e4f028f26a95f7b056050c3d8be25a6b4f927f68d09b5728",
       "source": "packages/core/src/voice/voice-intent-router.ts"
+    },
+    "packages/open-skydive/src/voice/voice-optimizations-and-soniox.test.ts": {
+      "bytes": 5518,
+      "sha256": "0ccbde6d37b6a9f7a637777ceb8d60ab74b6aa33c56150e54f57e1f29dcf229a",
+      "source": "packages/core/src/voice/voice-optimizations-and-soniox.test.ts"
     },
     "packages/open-skydive/src/voice/voice-session.ts": {
       "bytes": 43132,

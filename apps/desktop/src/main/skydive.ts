@@ -18,10 +18,13 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DesktopActuatorLeaseManager,
   PROTECTED_MAC_BUNDLE_IDS,
+  RECOMMENDED_FAST_ROUTER_TIMEOUT_MS,
   SKYDIVE_COMPANION_APP_NAME,
   SKYDIVE_COMPANION_EXECUTABLE,
   SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH,
   SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
+  SKYFALL_BASELINE_ROLLBACK_FLAGS,
+  SKYFALL_DEFAULT_OPTIMIZATION_FLAGS,
   SkydiveEngine,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
@@ -797,9 +800,29 @@ export class SkydiveModule implements Module {
       });
     }
 
+    const rollbackOptimizations =
+      (
+        rawStoredSkydive as
+          | { disableDefaultOptimizations?: boolean }
+          | undefined
+      )?.disableDefaultOptimizations === true ||
+      process.env.SKYDIVE_DISABLE_OPTIMIZATIONS === "1";
+    const fastVoiceRouterModel =
+      this.#options.modelBridge.createFastVoiceRouterModel(initialSettings);
+
     const engine = new SkydiveEngine({
       enabled,
+      ...(rollbackOptimizations
+        ? SKYFALL_BASELINE_ROLLBACK_FLAGS
+        : SKYFALL_DEFAULT_OPTIMIZATION_FLAGS),
+      disableDefaultOptimizations: rollbackOptimizations,
       allowHardwareVerifiedSpeakerFullDuplex: true,
+      ...(fastVoiceRouterModel
+        ? {
+            voiceRouterModel: fastVoiceRouterModel,
+            voiceRouterTimeoutMs: RECOMMENDED_FAST_ROUTER_TIMEOUT_MS,
+          }
+        : {}),
       awaitCommandResults: true,
       // Preserve action receipts even outside a persisted account profile.
       ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
