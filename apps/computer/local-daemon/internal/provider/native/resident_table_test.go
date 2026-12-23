@@ -311,6 +311,7 @@ func TestResidentIdleReclaimsOnlyPrestarts(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
 	table := newFakeTable(8)
+	table.setRunIdle(0)
 	adopted := newFakeResident("adopted", nil)
 	table.park(adopted, fakeFence(), true, quietLogger(), nil)
 	if got, wasPrestart, err := table.take("adopted", compatible, quietLogger(), nil); got != adopted || !wasPrestart || err != nil {
@@ -564,6 +565,7 @@ func TestResidentTouchRenewsPrestartIdleAndReclaimsAfterQuiet(t *testing.T) {
 	t.Run("touch_on_run_parked_resident_does_not_arm_idle_timer", func(t *testing.T) {
 		table := newFakeTable(8)
 		table.setIdle(time.Hour)
+		table.setRunIdle(0)
 		ran := newFakeResident("ran", nil)
 		if !table.park(ran, fakeFence(), false, quietLogger(), nil) {
 			t.Fatal("park refused")
@@ -602,16 +604,20 @@ func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
 		ramBytes        uint64
 		wantResidentCap int
 		wantSessionCap  int
+		wantRunIdle     time.Duration
 	}{
-		{ramBytes: 0, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 16 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 32 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 36 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 44*giB - 1, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 44 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 46.5 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 48 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 256 * giB, wantResidentCap: 24, wantSessionCap: 12},
+		{ramBytes: 0, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 15 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 16 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 20 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 20*giB + 1, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 32 * giB, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 36 * giB, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 44*giB - 1, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 44 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 46.5 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 48 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 256 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
 	} {
 		if got := defaultResidentCapForRAM(tc.ramBytes); got != tc.wantResidentCap {
 			t.Fatalf("defaultResidentCapForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantResidentCap)
@@ -619,5 +625,82 @@ func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
 		if got := defaultModelSessionMaxProcsForRAM(tc.ramBytes); got != tc.wantSessionCap {
 			t.Fatalf("defaultModelSessionMaxProcsForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantSessionCap)
 		}
+		if got := defaultRunParkedIdleForRAM(tc.ramBytes); got != tc.wantRunIdle {
+			t.Fatalf("defaultRunParkedIdleForRAM(%g GiB) = %v, want %v", float64(tc.ramBytes)/giB, got, tc.wantRunIdle)
+		}
+	}
+}
+
+func TestResidentRunIdleReclaimsAndTouchRenewsOnTightRAM(t *testing.T) {
+	snapshotEntry := func(table *residentTable[*fakeResident], key string) (parkSeq, idleSeq uint64, timer *time.Timer, ok bool) {
+		table.mu.Lock()
+		defer table.mu.Unlock()
+		entry := table.entries[key]
+		if entry == nil {
+			return 0, 0, nil, false
+		}
+		return entry.parkSeq, entry.idleSeq, entry.idleTimer, true
+	}
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	table := newFakeTable(3)
+	table.setRunIdle(time.Hour)
+	ran := newFakeResident("ran-tight", nil)
+	if !table.park(ran, fakeFence(), false, quietLogger(), nil) {
+		t.Fatal("park refused")
+	}
+	t.Cleanup(func() { table.forget(ran) })
+
+	parkSeq, seq1, timer1, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq1 != 1 || timer1 == nil {
+		t.Fatalf("after park: ok=%v seq=%d timer=%v", ok, seq1, timer1)
+	}
+
+	// Read-only parkedFor must leave idleSeq and idleTimer untouched.
+	if !table.parkedFor("ctx") {
+		t.Fatal("parkedFor returned false for live run-parked resident")
+	}
+	_, seqAfterRO, timerAfterRO, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seqAfterRO != seq1 || timerAfterRO != timer1 {
+		t.Fatalf("parkedFor mutated idle timer: seq=%d->%d timer same=%v", seq1, seqAfterRO, timerAfterRO == timer1)
+	}
+
+	// touchParkedFor renews run-parked idle generation and replaces the timer on tight RAM.
+	if !table.touchParkedFor("ctx") {
+		t.Fatal("touchParkedFor returned false for live run-parked resident")
+	}
+	_, seq2, timer2, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq2 != 2 || timer2 == nil || timer2 == timer1 {
+		t.Fatalf("after touchParkedFor: ok=%v seq=%d timer2=%p timer1=%p", ok, seq2, timer2, timer1)
+	}
+
+	// touch by key increments idleSeq again and replaces the timer.
+	if !table.touch("ran-tight") {
+		t.Fatal("touch returned false for live run-parked resident")
+	}
+	_, seq3, timer3, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq3 != 3 || timer3 == nil || timer3 == timer2 {
+		t.Fatalf("after touch: ok=%v seq=%d timer3=%p timer2=%p", ok, seq3, timer3, timer2)
+	}
+
+	// Stale reclaimIdle generations cannot retire the renewed run-parked resident.
+	for _, staleSeq := range []uint64{seq1, seq2} {
+		table.reclaimIdle(ran, parkSeq, staleSeq)
+		if ran.dead.Load() || !table.parkedFor("ctx") {
+			t.Fatalf("stale reclaimIdle generation %d retired a touched run-parked resident", staleSeq)
+		}
+	}
+
+	// The current generation reclaims it and logs reason=idle.
+	table.reclaimIdle(ran, parkSeq, seq3)
+	if !ran.dead.Load() || table.parkedFor("ctx") {
+		t.Fatalf("current reclaimIdle generation %d failed to retire run-parked resident: dead=%v parked=%v", seq3, ran.dead.Load(), table.parkedFor("ctx"))
+	}
+	if !strings.Contains(logs.String(), "resident recycled") || !strings.Contains(logs.String(), "reason=idle") {
+		t.Fatalf("idle reclaim missing from log: %q", logs.String())
 	}
 }
