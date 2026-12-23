@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -516,6 +517,9 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 	}
 	jpegBytes, width, height, err := b.captureLiveViewportFrame(captureCtx, op, snap, spec)
 	if err != nil || len(jpegBytes) == 0 || width < 1 || height < 1 || len(jpegBytes) > liveViewportMaxFrameBytes {
+		if errors.Is(err, errViewportNoOpenPages) {
+			op.bumpViewportPageGen()
+		}
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
