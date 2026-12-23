@@ -212,7 +212,7 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	const tenant, actor, provider = "tenant_acme", "actor_acme_alice", "plugin.example.chat"
 	start := func(id string) {
 		t.Helper()
-		if err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: id}); err != nil {
+		if err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: id, AccountID: account, SealedCredentials: []byte(id), ConfigJson: []byte(`{"computer_id":"pc","fingerprint":"fp"}`), TtlSeconds: 600}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -234,10 +234,31 @@ func TestChannelSessionLifecycle(t *testing.T) {
 			t.Fatalf("cleanup for %q: %v (%d)", id, err, len(rows))
 		}
 	}
+	expire := func(id string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, "UPDATE im_channel_session_cleanup SET config_json = config_json || jsonb_build_object('pairing_deadline', now() - interval '1 second') WHERE id=$1", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("aborted")
+	cleanup("")
+	expire("aborted")
+	confirm("aborted", pgx.ErrNoRows)
+	cleanup("aborted")
+	confirm("aborted", pgx.ErrNoRows)
+	if err := q.CompleteIMChannelSessionCleanup(ctx, "aborted"); err != nil {
+		t.Fatal(err)
+	}
 	start("older")
 	start("newer")
 	confirm("older", pgx.ErrNoRows)
 	confirm("newer", nil)
+	cleanup("")
+	expire("older")
+	cleanup("older")
+	if err := q.CompleteIMChannelSessionCleanup(ctx, "older"); err != nil {
+		t.Fatal(err)
+	}
 	confirm("older", pgx.ErrNoRows)
 	confirm("newer", pgx.ErrNoRows)
 	if _, err := q.SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: "newer", Enabled: false}); err != nil {
@@ -258,6 +279,11 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	}
 	confirm("late", pgx.ErrNoRows)
 	cleanup("third")
+	if err := q.CompleteIMChannelSessionCleanup(ctx, "third"); err != nil {
+		t.Fatal(err)
+	}
+	expire("late")
+	cleanup("late")
 
 	providerDB := openMigrationTestDatabase(t, url)
 	history, err := goose.NewProvider(goose.DialectPostgres, providerDB, os.DirFS(teamHubMigrationDirectory(t)))
@@ -267,8 +293,8 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	if _, err := history.Down(ctx); err == nil {
 		t.Fatal("rollback discarded pending session cleanup")
 	}
-	cleanup("third")
-	if err := q.CompleteIMChannelSessionCleanup(ctx, "third"); err != nil {
+	cleanup("late")
+	if err := q.CompleteIMChannelSessionCleanup(ctx, "late"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := history.Down(ctx); err != nil {

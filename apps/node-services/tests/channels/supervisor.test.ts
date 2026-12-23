@@ -1878,6 +1878,46 @@ describe("local private channels", () => {
       },
     ],
   } satisfies NonNullable<Awaited<ReturnType<ChannelExchange>>["challenge"]>;
+  it("pairs using the durable reservation from TeamHub", async () => {
+    const session = "local-imc_" + "a".repeat(32);
+    const requests: string[] = [];
+    const manager = new LocalChannelPairings(async (_, request) => {
+      requests.push(request.session);
+      return { state: "paired", peer: "owner" };
+    });
+    expect(await manager.start(provider, { ...target, session })).toMatchObject(
+      {
+        pairingId: session,
+        status: "confirmed",
+        credentials: { session },
+      },
+    );
+    expect(requests).toEqual([session]);
+    expect(
+      await manager.start(provider, { ...target, session: "invalid" }),
+    ).toBeUndefined();
+  });
+
+  it("does not supersede a reservation by arrival order", async () => {
+    const manager = new LocalChannelPairings(async () => ({
+      state: "waiting",
+      challenge: review,
+    }));
+    const later = "local-imc_" + "b".repeat(32);
+    const earlier = "local-imc_" + "a".repeat(32);
+    for (const session of [later, earlier]) {
+      expect(
+        await manager.start(provider, { ...target, session }),
+      ).toMatchObject({ pairingId: session });
+    }
+    expect(
+      await manager.start(provider, { ...target, session: later }),
+    ).toBeUndefined();
+    expect(await manager.poll(later)).toMatchObject({
+      status: "waiting_action",
+    });
+  });
+
   it("cancels an older pairing across Computers but preserves another owner", async () => {
     const manager = new LocalChannelPairings(async () => ({
       state: "waiting",

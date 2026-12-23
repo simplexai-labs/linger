@@ -139,8 +139,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   credentials via `secretbox`, server plugin manifests from the channels
   role, owner-bound pairing challenges, and inbound/outbound Another Me
   routing), and the older feature packages. Local pairing reserves a single
-  owner/provider slot before contacting the Computer. Confirmation consumes
-  the slot atomically. Replacing or deleting a binding queues its sealed
+  owner/provider slot and a sealed cleanup record before contacting the
+  Computer. Confirmation consumes both in the binding write. Abandoned
+  attempts become eligible for cleanup after the pairing deadline, even if
+  a start response was lost. Replacing or deleting a binding queues its sealed
   session handle for cleanup, independent of the new binding.
 - `internal/document` owns Library batch moves and trash. The caller supplies
   one view, the expected folder (omitted for root), and 1–500 unique Document

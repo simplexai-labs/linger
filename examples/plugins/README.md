@@ -15,6 +15,9 @@ host code is required.
 
 The daemon checks local consent and the package fingerprint before launch.
 It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
+A new pairing can run alongside a live binding. Never share login files
+across sessions. If pairing is abandoned, TeamHub requests local cleanup
+after the pairing window expires, including when a reply was lost.
 Use UTF-8 JSON-RPC 2.0, one object per line. Reserve stdout for responses.
 Return the exact request id. Calls may overlap. The daemon owns process stop.
 A pairable channel has a reviewed executable, consent and required settings.

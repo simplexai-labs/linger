@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -163,7 +162,7 @@ type Options struct {
 // business keys via `privatefs`, and resolves per-model execution profiles.
 type Manager struct {
 	channelMu    sync.Mutex
-	channels     map[connectorKey]*channelProcess
+	channels     map[channelKey]*channelProcess
 	computerID   string
 	oauthClient  *http.Client
 	openBrowser  func(string) error
@@ -189,16 +188,18 @@ type Manager struct {
 	skillIndex         atomic.Pointer[provider.PluginSkills]
 	activeSkillDigests map[string]string
 	cacheMu            sync.Mutex
-	stdioGeneration    uint64
-	probes             probeCache
-	active             map[string]resolvedPlugin
+
+	probes probeCache
+	active map[string]resolvedPlugin
 }
 
 type resolvedPlugin struct {
+	localGrant     uint64
 	grant          uint64
 	spec           Spec
 	executablePath string
 	entryPath      string
+	executableMod  int64
 	env            map[string]string
 	connectors     []resolvedConnector
 	diagnostic     wire.PluginDiagnostic
@@ -366,19 +367,6 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		}
 		if wasAllowed != state.AllowUnverified {
 			next := maps.Clone(m.active)
-			if !state.AllowUnverified {
-				for id, item := range next {
-					item.executablePath = ""
-					item.diagnostic.Models = nil
-					item.connectors = slices.Clone(item.connectors)
-					for i, conn := range item.connectors {
-						if conn.spec.Transport == "stdio" {
-							item.connectors[i].diagnostic.Status = "error"
-						}
-					}
-					next[id] = item
-				}
-			}
 			m.publish(next, state.AllowUnverified)
 			m.lastScan = time.Time{}
 		}
@@ -414,7 +402,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	}
 	refreshOnly := !settingsChange && !authAction
 	if (!refreshOnly || input.Fingerprint != "") && input.Fingerprint != target.fingerprint {
-		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin contents changed. Refresh and review the installed version."}
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: changedPackageMessage}
 	}
 	if input.AllowUnverified != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
@@ -511,7 +499,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		if resolved.diagnostic.Status == "authentication_required" {
 			return wire.PluginDiagnostic{}, &PluginError{
 				Code:    CodeAuthFailed,
-				Message: fmt.Sprintf("%s rejected the configured credentials or returned no authorized models.", target.Name),
+				Message: fmt.Sprintf("%s requires sign-in or valid credentials.", target.Name),
 			}
 		}
 		if resolved.diagnostic.Status != "ready" {

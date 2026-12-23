@@ -3283,6 +3283,8 @@ export interface components {
       tenant_id: string;
       owner_actor_id: string;
       fingerprint: string;
+      /** @description Owner-scoped session reserved for cleanup before contacting a local plugin. */
+      session?: string;
     };
     InternalIMChannelPairingStartRequest: {
       provider: components["schemas"]["IMChannelProvider"];

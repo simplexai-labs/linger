@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"slices"
 	"sort"
@@ -22,13 +23,14 @@ import (
 // Execution holds the locally resolved binary, fixed argv, isolated environment,
 // and raw model ID for one ACP turn.
 type Execution struct {
-	PluginID       string
-	PluginName     string
-	ExecutablePath string
-	EntryPath      string
-	LaunchArgs     []string
-	Environment    map[string]string
-	RawModel       string
+	CheckPluginGrant func(newProcess bool) bool
+	PluginID         string
+	PluginName       string
+	ExecutablePath   string
+	EntryPath        string
+	LaunchArgs       []string
+	Environment      map[string]string
+	RawModel         string
 }
 
 type probeCacheKey struct {
@@ -66,7 +68,7 @@ func SplitModelID(model string) (pluginID, rawModel string, ok bool) {
 }
 
 func (p resolvedPlugin) runtimeReady() bool {
-	return p.diagnostic.Enabled && p.diagnostic.Installed && p.executablePath != "" &&
+	return p.localGrant != 0 && p.diagnostic.Installed && p.executablePath != "" &&
 		p.diagnostic.Status == "ready" && len(p.diagnostic.Models) > 0
 }
 
@@ -123,6 +125,11 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		rawModel = parsedModel
 	}
 
+	info, err := os.Stat(chosen.executablePath)
+	if err != nil || info.ModTime().UnixNano() != chosen.executableMod {
+		return Execution{}, false
+	}
+	id, grant := chosen.spec.ID, chosen.localGrant
 	env := augmentPluginRuntimeEnv(baseEnv)
 	for k, v := range chosen.env {
 		if !IsForbiddenEnvKey(k) && v != "" {
@@ -130,7 +137,13 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		}
 	}
 	return Execution{
-		PluginID:       chosen.spec.ID,
+		PluginID: id,
+		CheckPluginGrant: func(newProcess bool) bool {
+			if newProcess {
+				return m.canLaunch(id, grant)
+			}
+			return m.grantActive(id, grant)
+		},
 		PluginName:     chosen.spec.Name,
 		ExecutablePath: chosen.executablePath,
 		EntryPath:      chosen.entryPath,
@@ -178,8 +191,16 @@ func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, probed cachedProbe) {
 	diag.Models = models
 }
 
-func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string) cachedProbe {
+func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string, probes probeCache) cachedProbe {
+	denied := cachedProbe{status: "error", errCode: "RUNTIME_DIAGNOSTIC_FAILED", errMsg: changedPackageMessage}
+	if !probes.canLaunch(spec) {
+		return denied
+	}
 	version := probeExecutableVersion(ctx, execPath, env)
+	// The optional version command and the ACP handshake are separate processes.
+	if !probes.canLaunch(spec) {
+		return denied
+	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
 	defer cancel()
@@ -214,9 +235,9 @@ func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env 
 	if len(probe.Models.Models) == 0 {
 		return cachedProbe{
 			version: version,
-			status:  "authentication_required",
-			errCode: "RUNTIME_AUTHENTICATION_REQUIRED",
-			errMsg:  fmt.Sprintf("%s returned no authorized models. Check your sign-in or configuration.", spec.Name),
+			status:  "error",
+			errCode: "RUNTIME_DIAGNOSTIC_FAILED",
+			errMsg:  fmt.Sprintf("%s advertised model selection but returned no usable models.", spec.Name),
 		}
 	}
 	models := pluginModels(spec, probe.Models.Models)

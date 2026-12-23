@@ -84,9 +84,14 @@ that handles login itself can omit required fields and report authentication
 through ACP. Runtime models come from ACP discovery. The model category in
 `configOptions` takes precedence over `models`. A server offering only
 `models` switches with `session/set_model`. Leave the selected route alone
-when it is already current, including after resume. Apply the shared catalog
-limits after prefixing each route with the plugin ID. Skip oversized IDs and
-clip only display labels. If no route fits, the runtime is unavailable.
+when it is already current, including after resume. Without a model selector
+the runtime owns a single default route. An explicitly empty selector is a
+catalog failure. Only an authentication challenge indicates missing access.
+Allocate the shared catalog limit in rounds, with each plugin's default
+first. Skip oversized IDs and clip only display labels. If no route fits, the
+runtime is unavailable. A live session can accept another prompt even if the
+runtime cannot load stored sessions. After losing the process, use the Agent
+Service's session recovery path when neither resume nor load is advertised.
 No ID grants a package
 permission to execute. A historical grant without a matching manifest and
 fingerprint cannot launch code or supply credentials to a newly imported ZIP.
@@ -117,7 +122,7 @@ downgrade, clear credentials on the new daemon first, then re-enter them on
 the old version.
 Child processes receive required system variables, credential-free proxy
 settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
-ACP and stdio processes and Skills containing scripts. It does not disable
+ACP, stdio and channel processes and Skills containing scripts. It does not disable
 HTTP connectors or plain Markdown Skills. Enabling a plugin shares its active
 capabilities across Agents on this Computer. A runtime-only plugin must pass
 a live probe before an enable or configuration change is committed. Failed
@@ -206,7 +211,9 @@ bindings fail explicitly. A bound tool list can shrink
 when discovery removes tools. Adding a tool requires a new binding except
 for the explicit post-login call described above. Both transports recheck
 the connection, grant and tool after initialization, immediately before
-dispatch. Concurrent HTTP calls share one session per bearer. A changed
+dispatch. Concurrent HTTP calls share one session per bearer. The connector sends the
+MCP revision negotiated during initialization on every subsequent HTTP
+request, including notifications, tool listing pages and calls. A changed
 bearer, HTTP 401 or session-specific 404 requires a fresh handshake on the
 next request. The bridge never replays a dispatched call. A refused request
 reports `not_dispatched`. A transport failure after dispatch may leave the
@@ -214,18 +221,24 @@ external result `unknown`. Check that result before retrying. Revocation
 cannot undo an already dispatched operation.
 
 Discovery publishes usable Skills under `~/.linger/active-skills/<name>/`.
+When names collide, each command gains its plugin ID as a prefix. Reserved
+or overlong aliases get a short digest suffix. Only the mounted copy changes.
+Use the names in the inventory. Unique names retain their short form.
 Claude discovery uses the Computer user's home for this path even when its
 configuration directory is customized. ACP and Pi use a cached index when preparing turns. Resumed external ACP
 sessions receive the current Skill index and configured MCP server names,
 including empty lists after revocation. This adds no network request or
-package scan to their message path. Local slash entries
+package scan when reusing a process. Local slash entries
 insert a hint for the model. They do not pin or force a particular execution.
 
 The plugin manager publishes one effective grant set for configuration,
 discovery, revocation and unreadable settings. Unchanged grants survive a
 refresh. If a newer publication wins during discovery, retry once outside
 the writer lock, then use the latest publication. Never run filesystem or
-process cleanup under the cache lock.
+process cleanup under the cache lock. Disabling local execution immediately
+invalidates existing local grants, including prepared launches. A fresh
+process checks the reviewed package contents, including dependencies, even
+when the monitor reused its last digest. A warm turn checks its active grant.
 
 A bundled CLI Skill may declare `"authorization": {"origins": ["https://login.example.org"]}`
 in its plugin manifest. Use one to eight public HTTPS origins without ports,

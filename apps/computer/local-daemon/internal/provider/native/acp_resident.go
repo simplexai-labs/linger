@@ -8,18 +8,23 @@ import (
 // acpShape captures the launch-baked configuration of a running ACP child
 // process. Only a process with a non-nil shape is eligible for residency.
 type acpShape struct {
-	dialectID   string
-	execPath    string
-	args        string
-	cwd         string
-	env         string
-	auth        string
-	skills      string
-	agentID     string
-	hookDir     string
-	runtimeHome string
-	mcp         string
-	mcpEligible bool
+	checkPluginGrant func(newProcess bool) bool
+	dialectID        string
+	execPath         string
+	args             string
+	cwd              string
+	env              string
+	auth             string
+	skills           string
+	agentID          string
+	hookDir          string
+	runtimeHome      string
+	mcp              string
+	mcpEligible      bool
+}
+
+func (s *acpShape) active() bool {
+	return s != nil && (s.checkPluginGrant == nil || s.checkPluginGrant(false))
 }
 
 // acpShapeEnv drops temporary-directory variables because reused turns inherit
@@ -46,18 +51,19 @@ func acpShapeFor(
 	mcpEligible bool,
 ) *acpShape {
 	return &acpShape{
-		dialectID:   dialectID,
-		execPath:    program,
-		args:        strings.Join(args, "\x00"),
-		cwd:         spec.Dir,
-		env:         strings.Join(acpShapeEnv(childEnvironment(profile.Env)), "\x00"),
-		auth:        authFingerprint,
-		skills:      profile.ResidentSkillDigest,
-		agentID:     profile.AgentID,
-		hookDir:     hookDir,
-		runtimeHome: cleanHome,
-		mcp:         mcpShape,
-		mcpEligible: mcpEligible,
+		checkPluginGrant: profile.CheckPluginGrant,
+		dialectID:        dialectID,
+		execPath:         program,
+		args:             strings.Join(args, "\x00"),
+		cwd:              spec.Dir,
+		env:              strings.Join(acpShapeEnv(childEnvironment(profile.Env)), "\x00"),
+		auth:             authFingerprint,
+		skills:           profile.ResidentSkillDigest,
+		agentID:          profile.AgentID,
+		hookDir:          hookDir,
+		runtimeHome:      cleanHome,
+		mcp:              mcpShape,
+		mcpEligible:      mcpEligible,
 	}
 }
 
@@ -98,7 +104,7 @@ func acpMismatch(
 		return m == "" || (defaultModelSentinel != "" && m == defaultModelSentinel)
 	}
 	return func(p *acpProcess) []string {
-		if p.shape == nil || !p.caps.supportsResidency() {
+		if !p.shape.active() {
 			return []string{"shape"}
 		}
 		fields := p.shape.differsBase(want)

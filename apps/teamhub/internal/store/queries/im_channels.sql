@@ -125,12 +125,33 @@ SELECT EXISTS (
 )::boolean AS bound;
 
 -- name: ListIMChannelSessionCleanup :many
-SELECT * FROM im_channel_session_cleanup;
+-- Expiry and confirmation compete for the same claim. A lost commit reply
+-- cannot retire a session that has already become the active binding.
+WITH expired AS (
+    DELETE FROM im_channel_pairings p
+    USING im_channel_session_cleanup c
+    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
+    RETURNING p.binding_id
+)
+SELECT c.* FROM im_channel_session_cleanup c
+-- Even after supersession, let an in-flight start finish before disconnect.
+WHERE (c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
+  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id));
 
 -- name: CompleteIMChannelSessionCleanup :exec
 DELETE FROM im_channel_session_cleanup WHERE id = sqlc.arg(id)::text;
 
 -- name: BeginIMChannelPairing :exec
+-- Reserve cleanup before any local credentials can be created. The record
+-- remains hidden while this attempt owns the pairing slot.
+WITH reservation AS (
+    INSERT INTO im_channel_session_cleanup
+        (id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json)
+    VALUES (sqlc.arg(id)::text, sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text,
+            sqlc.arg(account_id)::text, sqlc.arg(provider)::text, sqlc.arg(sealed_credentials)::bytea,
+            sqlc.arg(config_json)::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => sqlc.arg(ttl_seconds)::int)))
+)
 INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
 VALUES (sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text, sqlc.arg(provider)::text, sqlc.arg(id)::text)
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id;
@@ -140,7 +161,12 @@ WITH claim AS (
     DELETE FROM im_channel_pairings p
     WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
       AND p.provider = sqlc.arg(provider)::text AND p.binding_id = sqlc.arg(id)::text
+      AND NOT EXISTS (SELECT 1 FROM im_channel_session_cleanup c WHERE c.id = p.binding_id
+                      AND (c.config_json->>'pairing_deadline')::timestamptz <= now())
     RETURNING p.binding_id
+), adopted AS (
+    DELETE FROM im_channel_session_cleanup c USING claim
+    WHERE c.id = claim.binding_id
 )
 INSERT INTO im_channel_bindings (
     id, tenant_id, account_id, human_actor_id, provider, enabled,

@@ -58,6 +58,8 @@ func TestPairingViewPassesThroughBothContracts(t *testing.T) {
 }
 
 type fakeStore struct {
+	reservation       store.BeginIMChannelPairingParams
+	retired           []store.ImChannelSessionCleanup
 	bindings          map[string]store.ImChannelBinding
 	anotherMeRoom     string
 	anotherMeActor    string
@@ -202,11 +204,12 @@ func (f *fakeStore) IsDocumentBoundToRoom(_ context.Context, arg store.IsDocumen
 	return f.roomDocuments[arg.RoomID+":"+arg.DocumentID], nil
 }
 
-func (f *fakeStore) BeginIMChannelPairing(context.Context, store.BeginIMChannelPairingParams) error {
+func (f *fakeStore) BeginIMChannelPairing(_ context.Context, arg store.BeginIMChannelPairingParams) error {
+	f.reservation = arg
 	return nil
 }
 func (f *fakeStore) ListIMChannelSessionCleanup(context.Context) ([]store.ImChannelSessionCleanup, error) {
-	return nil, nil
+	return f.retired, nil
 }
 func (f *fakeStore) CompleteIMChannelSessionCleanup(context.Context, string) error { return nil }
 func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error) {
@@ -476,6 +479,7 @@ func (f *fakeDecisions) DecideDecision(_ context.Context, _, decisionID string, 
 }
 
 type fakeNode struct {
+	startLocal func(*ChannelTarget) (NodePairingResult, error)
 	mu         sync.Mutex
 	pollResult NodePairingResult
 	pollErr    error
@@ -513,7 +517,10 @@ func (f *fakeNode) wakeCount() int {
 	return len(f.wakes)
 }
 
-func (f *fakeNode) StartPairing(_ context.Context, provider string, _ *ChannelTarget) (NodePairingResult, error) {
+func (f *fakeNode) StartPairing(_ context.Context, provider string, target *ChannelTarget) (NodePairingResult, error) {
+	if target != nil && f.startLocal != nil {
+		return f.startLocal(target)
+	}
 	return NodePairingResult{
 		PairingID: "node_pair_1",
 		Provider:  provider,
@@ -1203,4 +1210,30 @@ func TestSetEnabledFencesWorkersAndShortCircuitsNoOpAndIngestPinsSender(t *testi
 
 func (f *fakeNode) Plugins(context.Context) ([]Plugin, error) {
 	return []Plugin{{Id: "wechat", Name: "WeChat", MaxTextChars: 3800}}, nil
+}
+
+func TestLocalChannelReservesCleanupBeforeLostStartResponse(t *testing.T) {
+	fs := newFakeStore()
+	node := &fakeNode{}
+	box := testSecretBox(t)
+	svc := New(fs, &fakeCollab{}, &fakeDecisions{}, box, node, nil)
+	var session string
+	node.startLocal = func(target *ChannelTarget) (NodePairingResult, error) {
+		if target.Session == nil || fs.reservation.ID == "" || *target.Session != "local-"+fs.reservation.ID {
+			t.Fatal("start dispatched before reservation")
+		}
+		session = *target.Session
+		return NodePairingResult{}, context.DeadlineExceeded
+	}
+	_, err := svc.StartPairingOnComputer(t.Context(), "ten_1", "acc_1", "act_1", "plugin.example.chat", "computer", strings.Repeat("a", 64))
+	if !errors.Is(err, context.DeadlineExceeded) || session == "" {
+		t.Fatal(err)
+	}
+	r := fs.reservation
+	fs.retired = []store.ImChannelSessionCleanup{{ID: r.ID, Provider: r.Provider, ConfigJson: r.ConfigJson, SealedCredentials: r.SealedCredentials}}
+	restarted := New(fs, &fakeCollab{}, &fakeDecisions{}, box, node, nil)
+	items, err := restarted.ListEnabledInternal(t.Context())
+	if err != nil || len(items) != 1 || !items[0].CleanupPending || items[0].Credentials["session"] != session || items[0].Config["computer_id"] != "computer" {
+		t.Fatal("lost cleanup route", err)
+	}
 }

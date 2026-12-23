@@ -44,7 +44,8 @@ type acpHooks interface {
 // standard ACP 1.0 execution engine (launch flags, optional auth retry, and
 // system-prompt attachment).
 type acpDialect struct {
-	LegacyHTTP             bool // Support known agents that predate transport negotiation.
+	LegacyHTTP             bool // Support agents that predate transport negotiation.
+	LegacyLoadSession      bool // The adapter implements load without advertising it.
 	HookProcessEnv         string
 	ParseInput             func(json.RawMessage) map[string]any
 	ToolActivity           func(string) string
@@ -139,8 +140,18 @@ func acpPromptHash(prompt string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (r *acpRuntime) startProcess(program string, args []string, dir, name string) (*acpProcess, error) {
+	if check := r.profile.CheckPluginGrant; check != nil && !check(true) {
+		return nil, errors.New("local runtime plugin changed or disabled")
+	}
+	return startACPProcess(profileInvocation(program, nil, r.profile.Env), args, dir, r.dialect.providerID(), name, r.dialect.HookProcessEnv, r.profile.Logger, nil)
+}
+
 func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Run, error) {
 	name := r.dialect.displayName()
+	if check := r.profile.CheckPluginGrant; check != nil && !check(false) {
+		return nil, errors.New("local runtime plugin disabled")
+	}
 	spec.SystemPrompt = withPluginSkills(spec.SystemPrompt, r.profile.PluginSkillPrompt)
 	if spec.AssignSessionID != "" {
 		return nil, fmt.Errorf("%s names its own sessions", name)
@@ -241,7 +252,7 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 		}
 	}
 	runCtx, cancel := budgetContext(ctx, spec.Budget)
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.dialect.HookProcessEnv, r.profile.Logger, nil)
+	proc, err := r.startProcess(program, launchArgs, spec.Dir, name)
 	if err != nil {
 		cancel()
 		front.Close()
@@ -323,7 +334,7 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 			return nil, fmt.Errorf("%s process temp directory could not be retained: %w", name, err)
 		}
 	}
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.dialect.HookProcessEnv, r.profile.Logger, nil)
+	proc, err := r.startProcess(program, launchArgs, spec.Dir, name)
 	if err != nil {
 		if releaseTemp != nil {
 			_ = releaseTemp()
@@ -343,7 +354,7 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 		residents.retire(proc)
 		return nil, fmt.Errorf("initialize %s pre-start: %w", name, err)
 	}
-	if !caps.supportsResidency() {
+	if !caps.supportsPrestart() {
 		residents.retire(proc)
 		return nil, fmt.Errorf("%w: %s ACP server lacks session list or resume support", ErrProviderPrepareNotEligible, name)
 	}
@@ -821,7 +832,7 @@ func (t *acpTurn) park(outcome Outcome) bool {
 	clean := !t.background && len(t.tools) == 0 && t.sessionID != ""
 	t.mu.Unlock()
 	if outcome.Status != statusCompleted || t.runCtx.Err() != nil || !clean ||
-		residents == nil || p.shape == nil || !p.caps.supportsResidency() || !p.alive() ||
+		residents == nil || !p.shape.active() || !p.alive() ||
 		!residents.enabled() {
 		return false
 	}
@@ -914,7 +925,9 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 				return failed("protocol_incompatible", name+" ACP handshake failed: "+err.Error())
 			}
 			t.proc.caps = caps
-			if caps.supportsResidency() && t.parkShape != nil {
+			// Reusing the same live session needs no recovery RPC. Dialects
+			// that update instructions via resume still require that capability.
+			if caps.supportsPrestart() || t.dialect.PrepareSessionParams == nil {
 				t.proc.shape = t.parkShape
 			}
 		} else {
@@ -926,10 +939,11 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 			switch {
 			case caps.SessionResume:
 				method = "session/resume"
-			case caps.LoadSession:
+			case caps.LoadSession || t.dialect.LegacyLoadSession:
 				method = "session/load"
 			default:
-				method = "session/load"
+				// Let the run loop rebuild history without sending an unsupported RPC.
+				return t.resumeRefused(failed("session_not_found", name+" does not support session recovery"))
 			}
 		}
 		if !caps.MCPDeclared && t.dialect != nil {

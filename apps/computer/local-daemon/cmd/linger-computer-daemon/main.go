@@ -1711,13 +1711,14 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 					return lingercontext.HarnessExecution{}, false
 				}
 				return lingercontext.HarnessExecution{
-					PluginID:       execSpec.PluginID,
-					PluginName:     execSpec.PluginName,
-					ExecutablePath: execSpec.ExecutablePath,
-					EntryPath:      execSpec.EntryPath,
-					LaunchArgs:     execSpec.LaunchArgs,
-					Environment:    execSpec.Environment,
-					RawModel:       execSpec.RawModel,
+					CheckPluginGrant: execSpec.CheckPluginGrant,
+					PluginID:         execSpec.PluginID,
+					PluginName:       execSpec.PluginName,
+					ExecutablePath:   execSpec.ExecutablePath,
+					EntryPath:        execSpec.EntryPath,
+					LaunchArgs:       execSpec.LaunchArgs,
+					Environment:      execSpec.Environment,
+					RawModel:         execSpec.RawModel,
 				}, true
 			}
 		}

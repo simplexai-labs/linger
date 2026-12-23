@@ -12,24 +12,41 @@ import (
 )
 
 const beginIMChannelPairing = `-- name: BeginIMChannelPairing :exec
+WITH reservation AS (
+    INSERT INTO im_channel_session_cleanup
+        (id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json)
+    VALUES ($4::text, $1::text, $2::text,
+            $5::text, $3::text, $6::bytea,
+            $7::jsonb || jsonb_build_object('pairing_deadline', now() + make_interval(secs => $8::int)))
+)
 INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
 VALUES ($1::text, $2::text, $3::text, $4::text)
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id
 `
 
 type BeginIMChannelPairingParams struct {
-	TenantID     string `json:"tenant_id"`
-	HumanActorID string `json:"human_actor_id"`
-	Provider     string `json:"provider"`
-	ID           string `json:"id"`
+	TenantID          string `json:"tenant_id"`
+	HumanActorID      string `json:"human_actor_id"`
+	Provider          string `json:"provider"`
+	ID                string `json:"id"`
+	AccountID         string `json:"account_id"`
+	SealedCredentials []byte `json:"sealed_credentials"`
+	ConfigJson        []byte `json:"config_json"`
+	TtlSeconds        int32  `json:"ttl_seconds"`
 }
 
+// Reserve cleanup before any local credentials can be created. The record
+// remains hidden while this attempt owns the pairing slot.
 func (q *Queries) BeginIMChannelPairing(ctx context.Context, arg BeginIMChannelPairingParams) error {
 	_, err := q.db.Exec(ctx, beginIMChannelPairing,
 		arg.TenantID,
 		arg.HumanActorID,
 		arg.Provider,
 		arg.ID,
+		arg.AccountID,
+		arg.SealedCredentials,
+		arg.ConfigJson,
+		arg.TtlSeconds,
 	)
 	return err
 }
@@ -464,9 +481,21 @@ func (q *Queries) ListIMChannelBindingsForActor(ctx context.Context, arg ListIMC
 }
 
 const listIMChannelSessionCleanup = `-- name: ListIMChannelSessionCleanup :many
-SELECT id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json FROM im_channel_session_cleanup
+WITH expired AS (
+    DELETE FROM im_channel_pairings p
+    USING im_channel_session_cleanup c
+    WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz <= now()
+    RETURNING p.binding_id
+)
+SELECT c.id, c.tenant_id, c.human_actor_id, c.account_id, c.provider, c.sealed_credentials, c.config_json FROM im_channel_session_cleanup c
+WHERE (c.config_json->>'pairing_deadline' IS NULL OR (c.config_json->>'pairing_deadline')::timestamptz <= now())
+  AND (NOT EXISTS (SELECT 1 FROM im_channel_pairings p WHERE p.binding_id = c.id)
+       OR EXISTS (SELECT 1 FROM expired e WHERE e.binding_id = c.id))
 `
 
+// Expiry and confirmation compete for the same claim. A lost commit reply
+// cannot retire a session that has already become the active binding.
+// Even after supersession, let an in-flight start finish before disconnect.
 func (q *Queries) ListIMChannelSessionCleanup(ctx context.Context) ([]ImChannelSessionCleanup, error) {
 	rows, err := q.db.Query(ctx, listIMChannelSessionCleanup)
 	if err != nil {
@@ -708,7 +737,12 @@ WITH claim AS (
     DELETE FROM im_channel_pairings p
     WHERE p.tenant_id = $2::text AND p.human_actor_id = $4::text
       AND p.provider = $5::text AND p.binding_id = $1::text
+      AND NOT EXISTS (SELECT 1 FROM im_channel_session_cleanup c WHERE c.id = p.binding_id
+                      AND (c.config_json->>'pairing_deadline')::timestamptz <= now())
     RETURNING p.binding_id
+), adopted AS (
+    DELETE FROM im_channel_session_cleanup c USING claim
+    WHERE c.id = claim.binding_id
 )
 INSERT INTO im_channel_bindings (
     id, tenant_id, account_id, human_actor_id, provider, enabled,

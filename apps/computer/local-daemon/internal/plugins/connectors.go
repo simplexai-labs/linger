@@ -217,7 +217,7 @@ func (m *Manager) evaluateConnectors(
 		}
 		if conn.Transport == "stdio" && !allowUnverified {
 			rc.diagnostic.Status = "error"
-			rc.diagnostic.Message = "Enable 'Allow unverified local plugins' in Settings > Plugins to run this connector."
+			rc.diagnostic.Message = localExecutionDisabled
 			out = append(out, rc)
 			continue
 		}
@@ -271,6 +271,12 @@ func (m *Manager) evaluateConnectors(
 		}
 		probed, ok := probes.connectors[cacheKey]
 		if !ok {
+			if conn.Transport == "stdio" && !probes.canLaunch(pluginSpec) {
+				rc.diagnostic.Status = "error"
+				rc.diagnostic.Message = changedPackageMessage
+				out = append(out, rc)
+				continue
+			}
 			probed = probeMCPConnector(ctx, rc)
 			if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
 				probed.checkedAt = time.Now()
@@ -349,22 +355,36 @@ func newConnectorHTTPClient(rawURL string, timeout time.Duration) (*http.Client,
 	return netguard.NewHTTPClient(privateHost, requirePrivate, timeout), nil
 }
 
+const mcpProtocolVersion = "2025-03-26"
+
 func mcpInitializeParams() map[string]any {
 	return map[string]any{
-		"protocolVersion": "2025-03-26",
+		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
 	}
 }
 
-func initializeHTTPMCP(ctx context.Context, client *http.Client, endpoint, authToken string) (string, error) {
-	_, sessionID, err := sendHTTPMCPRequest(ctx, client, endpoint, authToken, "", mcpRequest{ID: 1, Method: "initialize", Params: mcpInitializeParams()})
+func initializeHTTPMCP(ctx context.Context, client *http.Client, endpoint, authToken string) (*httpMCPSession, error) {
+	raw, id, err := sendHTTPMCPRequest(ctx, client, endpoint, authToken, nil, mcpRequest{ID: 1, Method: "initialize", Params: mcpInitializeParams()})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// Do not dispatch a tool if the server already refused this session.
-	_, _, err = sendHTTPMCPRequest(ctx, client, endpoint, authToken, sessionID, mcpRequest{Method: "notifications/initialized"})
-	return sessionID, err
+	// Some older endpoints omit protocolVersion. Only then use the offered revision.
+	init := struct {
+		Version string `json:"protocolVersion"`
+	}{Version: mcpProtocolVersion}
+	if json.Unmarshal(raw, &init) != nil {
+		return nil, errors.New("invalid MCP initialize response")
+	}
+	switch init.Version {
+	case mcpProtocolVersion, "2025-06-18", "2025-11-25":
+	default:
+		return nil, errors.New("unsupported MCP protocol version")
+	}
+	session := &httpMCPSession{id: id, version: init.Version, bearer: sha256.Sum256([]byte(authToken)), requestID: 1}
+	_, _, err = sendHTTPMCPRequest(ctx, client, endpoint, authToken, session, mcpRequest{Method: "notifications/initialized"})
+	return session, err
 }
 
 func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) cachedConnectorProbe {
@@ -396,14 +416,14 @@ func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) 
 		return fail("endpoint validation", err)
 	}
 	defer client.CloseIdleConnections()
-	sessionID, err := initializeHTTPMCP(ctx, client, conn.URL, authToken)
+	session, err := initializeHTTPMCP(ctx, client, conn.URL, authToken)
 	if err != nil {
 		return fail("handshake", err)
 	}
 	id := int64(1)
 	tools, err := listMCPTools(func(params map[string]string) (json.RawMessage, error) {
 		id++
-		raw, _, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, mcpRequest{ID: id, Method: "tools/list", Params: params})
+		raw, _, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, session, mcpRequest{ID: id, Method: "tools/list", Params: params})
 		return raw, err
 	})
 	if err != nil {
@@ -437,7 +457,7 @@ func sendHTTPMCPRequest(
 	client *http.Client,
 	endpoint string,
 	bearerToken string,
-	sessionID string,
+	session *httpMCPSession,
 	payload mcpRequest,
 ) (json.RawMessage, string, error) {
 	encoded, err := payload.encode()
@@ -453,8 +473,13 @@ func sendHTTPMCPRequest(
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
-	if sessionID != "" {
-		req.Header.Set("Mcp-Session-Id", sessionID)
+	var sessionID string
+	if session != nil {
+		sessionID = session.id
+		req.Header.Set("MCP-Protocol-Version", session.version)
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

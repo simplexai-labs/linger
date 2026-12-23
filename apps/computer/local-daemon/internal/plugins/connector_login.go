@@ -13,12 +13,12 @@ import (
 // A binding is pinned to one reviewed package grant and one account. A
 // connection started in this turn binds its first approved account once.
 type connectorBinding struct {
-	manager                *Manager
-	grant, stdioGeneration uint64
-	session                string // protected by the manager's cacheMu
-	link                   string
-	loginOnly              bool
-	grantTool              string
+	manager           *Manager
+	grant, localGrant uint64
+	session           string // protected by the manager's cacheMu
+	link              string
+	loginOnly         bool
+	grantTool         string
 }
 
 func (c resolvedConnector) needsLogin() bool {
@@ -87,7 +87,7 @@ func (c resolvedConnector) current() (resolvedConnector, bool) {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	plugin := m.active[c.pluginID]
-	if !plugin.diagnostic.Enabled || plugin.grant != b.grant || (c.spec.Transport == "stdio" && m.stdioGeneration != b.stdioGeneration) {
+	if !plugin.diagnostic.Enabled || plugin.grant != b.grant || (c.spec.Transport == "stdio" && (b.localGrant == 0 || plugin.localGrant != b.localGrant)) {
 		return resolvedConnector{}, false
 	}
 	for i, next := range plugin.connectors {

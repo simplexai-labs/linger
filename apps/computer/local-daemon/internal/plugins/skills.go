@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -128,7 +130,7 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 	}, true
 }
 
-func parsePluginSkillFrontmatter(raw []byte) (name, description string, ok bool) {
+func splitSkillManifest(raw []byte) (string, string, bool) {
 	if len(raw) > maxSkillManifestBytes {
 		return "", "", false
 	}
@@ -143,11 +145,19 @@ func parsePluginSkillFrontmatter(raw []byte) (name, description string, ok bool)
 	if end <= 0 {
 		return "", "", false
 	}
+	return text[4 : 4+end], text[4+end:], true
+}
+
+func parsePluginSkillFrontmatter(raw []byte) (name, description string, ok bool) {
+	header, _, ok := splitSkillManifest(raw)
+	if !ok {
+		return "", "", false
+	}
 	var meta struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 	}
-	if err := yaml.Unmarshal([]byte(text[4:4+end]), &meta); err != nil {
+	if err := yaml.Unmarshal([]byte(header), &meta); err != nil {
 		return "", "", false
 	}
 	name = strings.TrimSpace(meta.Name)
@@ -173,17 +183,17 @@ func (m *Manager) ActiveSkills() provider.PluginSkills {
 	return provider.PluginSkills{}
 }
 
-// syncActiveSkills runs under writeMu. Only published directories enter the
-// Agent prompt and the Computer inventory. Plugin IDs break name ties.
-func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnverified bool) map[string][]SkillSpec {
-	mounted := map[string][]SkillSpec{}
-	root := m.activeSkillsDir()
-	if root == "" {
-		return mounted
-	}
-	desired := map[string]SkillSpec{}
-	owners := map[string]string{}
-	for _, item := range resolved {
+type skillMount struct {
+	plugin string
+	skill  SkillSpec
+}
+
+// Reserve declared names first. Aliases can never displace another command.
+func skillMounts(resolved map[string]resolvedPlugin, allowUnverified bool) map[string]skillMount {
+	counts := map[string]int{}
+	var candidates []skillMount
+	for _, id := range slices.Sorted(maps.Keys(resolved)) {
+		item := resolved[id]
 		if !item.diagnostic.Enabled {
 			continue
 		}
@@ -191,12 +201,37 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 			if skill.Directory == "" || !pluginSkillNamePattern.MatchString(skill.Name) || (skill.HasScripts && !allowUnverified) {
 				continue
 			}
-			if id := owners[skill.Name]; id == "" || item.spec.ID < id {
-				desired[skill.Name] = skill
-				owners[skill.Name] = item.spec.ID
-			}
+			candidates = append(candidates, skillMount{id, skill})
+			counts[skill.Name]++
 		}
 	}
+	desired := map[string]skillMount{}
+	for _, m := range candidates {
+		name := m.skill.Name
+		if counts[name] > 1 {
+			prefix := strings.Join(strings.FieldsFunc(m.plugin, func(r rune) bool { return r == '_' || r == '-' }), "-")
+			name = prefix + "-" + name
+			for i := 0; len(name) > 64 || counts[name] != 0; i++ {
+				sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", m.plugin, m.skill.Name, i)))
+				base := prefix + "-" + m.skill.Name
+				name = fmt.Sprintf("%s-%x", strings.TrimRight(base[:min(len(base), 51)], "-"), sum[:6])
+			}
+			counts[name] = 1
+		}
+		desired[name] = m
+	}
+	return desired
+}
+
+// syncActiveSkills runs under writeMu. Only published directories enter the
+// Agent prompt and the Computer inventory.
+func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnverified bool) map[string][]SkillSpec {
+	mounted := map[string][]SkillSpec{}
+	root := m.activeSkillsDir()
+	if root == "" {
+		return mounted
+	}
+	desired := skillMounts(resolved, allowUnverified)
 	previous := m.activeSkillDigests
 	m.activeSkillDigests = map[string]string{}
 	if len(desired) == 0 {
@@ -211,17 +246,12 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 		m.skillIndex.Store(nil)
 		return mounted
 	}
-	names := make([]string, 0, len(desired))
-	for name := range desired {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	var lines []string
 	digest := sha256.New()
-	for _, name := range names {
-		skill := desired[name]
+	for _, name := range slices.Sorted(maps.Keys(desired)) {
+		skill := desired[name].skill
 		dest := filepath.Join(root, name)
-		id := owners[name]
+		id := desired[name].plugin
 		hash, err := hashTree(skill.Directory, skillContents)
 		if err == nil {
 			info, statErr := os.Lstat(filepath.Join(dest, "SKILL.md"))
@@ -234,6 +264,7 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 			continue
 		}
 		m.activeSkillDigests[name] = hash
+		skill.Name = name
 		mounted[id] = append(mounted[id], skill)
 		_, _ = fmt.Fprintf(digest, "%s:%s:%s\n", id, name, hash)
 		lines = append(lines, "- "+name+" ("+filepath.Join(dest, "SKILL.md")+")")
@@ -266,10 +297,35 @@ func publishSkill(root, source, dest string) error {
 	if err := copySkillTree(source, stage); err != nil {
 		return err
 	}
+	if name := filepath.Base(dest); name != filepath.Base(source) {
+		if err := renameMountedSkill(filepath.Join(stage, "SKILL.md"), name); err != nil {
+			return err
+		}
+	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
 	return os.Rename(stage, dest)
+}
+
+// The directory and frontmatter must agree for clients that discover Skills
+// themselves. Rewrite only the staged copy, preserving all plugin metadata.
+func renameMountedSkill(path, name string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	header, body, ok := splitSkillManifest(raw)
+	var meta map[string]yaml.Node
+	if !ok || yaml.Unmarshal([]byte(header), &meta) != nil || meta == nil {
+		return fmt.Errorf("invalid skill manifest")
+	}
+	meta["name"] = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}
+	updated, err := yaml.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte("---\n"+strings.TrimSuffix(string(updated), "\n")+body), 0o600)
 }
 
 func copySkillTree(srcRoot, dstRoot string) error {

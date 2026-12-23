@@ -75,6 +75,7 @@ type OperationSpec struct {
 	PluginID             string
 	PluginName           string
 	PluginArgs           []string
+	CheckPluginGrant     func(newProcess bool) bool `json:"-"`
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -662,6 +663,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		PluginID:            spec.PluginID,
 		PluginName:          spec.PluginName,
 		PluginArgs:          slices.Clone(spec.PluginArgs),
+		CheckPluginGrant:    spec.CheckPluginGrant,
 	})
 	if err != nil {
 		if runtimeHome != nil {

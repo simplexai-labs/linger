@@ -3316,7 +3316,10 @@ type InternalIMChannelTarget struct {
 	ComputerId   string `json:"computer_id"`
 	Fingerprint  string `json:"fingerprint"`
 	OwnerActorId string `json:"owner_actor_id"`
-	TenantId     string `json:"tenant_id"`
+
+	// Session Owner-scoped session reserved for cleanup before contacting a local plugin.
+	Session  *string `json:"session,omitempty"`
+	TenantId string  `json:"tenant_id"`
 }
 
 // InternalIMChannelWakeRequest defines model for InternalIMChannelWakeRequest.

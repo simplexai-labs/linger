@@ -60,13 +60,34 @@ func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountI
 	}
 	bindingID := idgen.New("imc")
 	if target != nil {
-		if err := s.store.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenantID, HumanActorID: humanActorID, Provider: provider, ID: bindingID}); err != nil {
+		session := "local-" + bindingID
+		target.Session = &session
+		// An older cleanup reader must not be able to disconnect a pending login.
+		raw, err := json.Marshal(map[string]string{"pending_session": session})
+		if err != nil {
+			return PairingSession{}, err
+		}
+		sealed, err := s.box.Seal(raw)
+		if err != nil {
+			return PairingSession{}, err
+		}
+		config, err := json.Marshal(map[string]string{"computer_id": computerID, "fingerprint": fingerprint})
+		if err != nil {
+			return PairingSession{}, err
+		}
+		if err := s.store.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{
+			TenantID: tenantID, HumanActorID: humanActorID, AccountID: accountID, Provider: provider, ID: bindingID,
+			SealedCredentials: sealed, ConfigJson: config, TtlSeconds: int32(pairingTTL / time.Second),
+		}); err != nil {
 			return PairingSession{}, err
 		}
 	}
 	result, err := s.node.StartPairing(ctx, provider, target)
 	if err != nil {
 		return PairingSession{}, fmt.Errorf("%w: %w", ErrNodeServicesError, err)
+	}
+	if target != nil && result.PairingID != *target.Session {
+		return PairingSession{}, ErrInvalid
 	}
 	owner := pairingTokenPayload{
 		Kind:          pairingTokenKind,
@@ -147,7 +168,7 @@ func (s *Service) handlePairingOutcome(ctx context.Context, owner pairingTokenPa
 	if result.Status == "confirmed" {
 		if collaboration.IsPluginChannel(owner.Provider) {
 			peer, _ := result.Config["remote_user_id"].(string)
-			if strings.TrimSpace(peer) == "" {
+			if strings.TrimSpace(peer) == "" || result.Credentials["session"] != owner.NodePairingID {
 				return PairingSession{}, ErrInvalid
 			}
 		}

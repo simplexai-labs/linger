@@ -77,6 +77,7 @@ type Profile struct {
 	PluginID            string
 	PluginName          string
 	PluginArgs          []string
+	CheckPluginGrant    func(newProcess bool) bool `json:"-"`
 	Env                 map[string]string
 	Logger              *slog.Logger
 	ToolVersion         string

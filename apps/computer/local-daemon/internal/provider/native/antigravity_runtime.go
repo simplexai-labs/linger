@@ -113,9 +113,10 @@ func (e *AntigravityHookEndpoint) bindTurn(t *acpTurn, id string) func() {
 func (*AntigravityHookEndpoint) promptGuide() string { return antigravityWriteGuide }
 
 var antigravityACPDialect = &acpDialect{
-	LegacyHTTP:     true,
-	HookProcessEnv: antigravityHookProcessEnv,
-	ParseInput:     antigravityInput,
+	LegacyHTTP:        true,
+	LegacyLoadSession: true,
+	HookProcessEnv:    antigravityHookProcessEnv,
+	ParseInput:        antigravityInput,
 	ToolActivity: func(name string) string {
 		if slices.Contains(antigravityFileTools, name) {
 			return ActivityFileChange

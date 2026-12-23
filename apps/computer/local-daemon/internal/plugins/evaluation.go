@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,11 +12,21 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+const localExecutionDisabled = "Local execution is disabled on this Computer."
+const changedPackageMessage = "Plugin contents changed. Refresh and review the installed version."
+
 // Each evaluation writes to its own snapshot. A discarded discovery must not
 // repopulate the next one's cache after a newer grant or login wins.
 type probeCache struct {
+	current    func() bool
 	runtimes   map[probeCacheKey]cachedProbe
 	connectors map[connectorProbeKey]cachedConnectorProbe
+}
+
+// Discovery can use a cached package digest and runs outside writeMu.
+// Neither a cached digest nor a superseded scan may authorize a new process.
+func (c probeCache) canLaunch(spec Spec) bool {
+	return spec.matchesFingerprint() && (c.current == nil || c.current())
 }
 
 func (c probeCache) snapshot() probeCache {
@@ -151,6 +162,7 @@ func (m *Manager) evaluatePlugin(
 		spec:           spec,
 		executablePath: execPath,
 		entryPath:      entryPath,
+		executableMod:  modUnixNs,
 		env:            filteredEnv,
 		connectors:     resolvedConns,
 		diagnostic: wire.PluginDiagnostic{
@@ -196,7 +208,7 @@ func (m *Manager) evaluatePlugin(
 			switch ch.Status {
 			case "blocked":
 				out.diagnostic.Status = "error"
-				out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Allow unverified local plugins to start this channel."}
+				out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: localExecutionDisabled}
 			case "not_installed":
 				out.diagnostic.Installed = false
 				out.diagnostic.Status = ch.Status
@@ -219,7 +231,7 @@ func (m *Manager) evaluatePlugin(
 		out.diagnostic.Status = "error"
 		out.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",
-			Message: "Local runtime execution is disabled on this Computer.",
+			Message: localExecutionDisabled,
 		}
 		return out
 	}
@@ -249,7 +261,7 @@ func (m *Manager) evaluatePlugin(
 	}
 	probed, ok := probes.runtimes[key]
 	if !ok {
-		probed = m.runProbe(ctx, spec, execPath, mergedEnv)
+		probed = m.runProbe(ctx, spec, execPath, mergedEnv, probes)
 		if probed.status == "ready" {
 			probed.checkedAt = time.Now()
 			probes.runtimes[key] = probed
@@ -328,4 +340,38 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 	}
 	p.diagnostic.Status = "ready"
 	return p
+}
+
+func (p resolvedPlugin) localAllowed() bool {
+	return p.diagnostic.Enabled && p.diagnostic.AllowUnverified != nil && *p.diagnostic.AllowUnverified
+}
+
+// Revoke local programs in the same publication as the policy change.
+// Keep remote tools and plain Markdown available without running any probes.
+func (p *resolvedPlugin) blockLocalExecution() {
+	d := &p.diagnostic
+	d.AllowUnverified = new(false)
+	d.Channels = slices.Clone(d.Channels)
+	for i := range d.Channels {
+		d.Channels[i].Status = "blocked"
+	}
+	p.connectors = slices.Clone(p.connectors)
+	d.Connectors = slices.Clone(d.Connectors)
+	for i, c := range p.connectors {
+		if c.spec.Transport != "stdio" {
+			continue
+		}
+		c.tools, c.executablePath = nil, ""
+		c.diagnostic.Status, c.diagnostic.ToolNames, c.diagnostic.Authorization, c.diagnostic.AuthorizationAttempt = "error", []string{}, "", ""
+		c.diagnostic.Message = localExecutionDisabled
+		p.connectors[i], d.Connectors[i] = c, c.diagnostic
+	}
+	if p.spec.Command != "" || len(d.Capabilities) == 1 && len(d.Channels) > 0 {
+		p.executablePath, p.entryPath = "", ""
+		d.Models = []wire.RuntimeModel{}
+		d.Status = "error"
+		d.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: localExecutionDisabled}
+	} else {
+		*p = p.evaluateToolsAndSkills(false)
+	}
 }

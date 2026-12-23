@@ -303,18 +303,17 @@ func CatalogFromACPSession(session acpSession, provider string, windows map[stri
 				continue
 			}
 			label := choice.Name
-			group, model, tuple := acpParseModelTuple(id)
-			if tuple {
-				if label == "" {
-					label = model
-				}
-				label += " (" + group + ")"
+			if choice.Group != "" && label != "" {
+				label += " (" + choice.Group + ")"
 			}
 			isDefault := id == strings.TrimSpace(modelOpt.CurrentValue)
 			defaultAssigned = defaultAssigned || isDefault
 			win := windows[id]
 			if win == 0 {
-				win = windows[model]
+				// Older saved usage observations were keyed by bare model ID.
+				if _, legacy, ok := acpParseModelTuple(id); ok {
+					win = windows[legacy]
+				}
 			}
 			catalog.add(ModelOption{
 				ID:            id,
@@ -425,6 +424,11 @@ func ProbeACPCatalog(ctx context.Context, inv Invocation, opts ACPProbeOptions) 
 			}
 		}
 		result.Models = CatalogFromACPSession(session, providerID, windows)
+		// Model selection is optional. An explicitly empty selector is different
+		// from a session whose runtime owns the choice of model.
+		if session.Models == nil && acpModelConfigOption(session) == nil {
+			result.Models.Models = []ModelOption{{ID: externalDefaultModel, Label: "Default", Provider: providerID, Default: true}}
+		}
 		return nil
 	})
 	return result, err

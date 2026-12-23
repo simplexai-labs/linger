@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import {
   pluginChoice,
+  pluginModelName,
   canPairChannel,
   pluginRuntimeSelection,
   splitPluginModelId,
@@ -60,6 +61,7 @@ it("keeps provider routes opaque and filters each harness by its full ID", () =>
   expect(removed.activePlugin).toBeUndefined();
   expect(removed.modelOptions).toEqual([]);
   expect(splitPluginModelId("sample/host/model")?.rawModel).toBe("host/model");
+  expect(pluginModelName('sample-2/["host","model"]')).toBe('["host","model"]');
   expect(splitPluginModelId(models[1]!.id)?.rawModel).toBe('["host","model"]');
 });
 

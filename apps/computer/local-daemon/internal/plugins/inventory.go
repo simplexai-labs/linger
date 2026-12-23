@@ -21,24 +21,30 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 	m.mutationSeq++
 	previous := m.active
 	for id, item := range next {
+		if !allowUnverified && item.localAllowed() {
+			item.blockLocalExecution()
+		}
 		if old := previous[id]; old.sameGrant(item) {
 			item.grant = old.grant
 		} else {
 			item.grant = m.mutationSeq
 		}
+		item.localGrant = 0
+		if item.localAllowed() {
+			item.localGrant = m.mutationSeq
+			if old := previous[id]; old.grant == item.grant && old.localGrant != 0 && old.spec.sourcePath == item.spec.sourcePath && old.executablePath == item.executablePath {
+				item.localGrant = old.localGrant
+			}
+		}
 		next[id] = item
 	}
 	m.reconcileAuthorizations(next, allowUnverified)
 	m.cacheMu.Lock()
-	// Revoke prepared stdio bindings atomically with the grants, even on rediscovery.
-	if !allowUnverified {
-		m.stdioGeneration = m.mutationSeq
-	}
 	m.active = next
 	m.cacheMu.Unlock()
 	m.pruneChannels(next, allowUnverified)
 	for id, old := range previous {
-		if current, ok := next[id]; !ok || current.grant != old.grant || current.executablePath != old.executablePath {
+		if current, ok := next[id]; !ok || current.localGrant != old.localGrant || current.executablePath != old.executablePath {
 			_ = native.StopParkedExternalACPResidents(id, "plugin_revoked")
 		}
 	}
@@ -145,6 +151,11 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 			continue
 		}
 		probes := m.probes.snapshot()
+		probes.current = func() bool {
+			m.writeMu.Lock()
+			defer m.writeMu.Unlock()
+			return m.mutationSeq == start
+		}
 		m.writeMu.Unlock()
 		if len(specs) > maxInstalledPlugins {
 			// Keep matching grants first when manual installs exceed the Desktop limit.
@@ -158,6 +169,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 		}
 		m.writeMu.Lock()
 		if start == m.mutationSeq {
+			probes.current = nil
 			m.probes = probes
 			m.publish(next, state.AllowUnverified)
 			m.lastScan = time.Now()
@@ -192,7 +204,7 @@ func (snapshot *Snapshot) aggregateACP(ids []string, active map[string]resolvedP
 	anyAuthRequired := false
 	anyError := false
 	var firstError *provider.DiagnosticError
-	defaultAssigned := false
+	var catalogs [][]wire.RuntimeModel
 
 	for _, id := range ids {
 		resolved := active[id]
@@ -217,26 +229,7 @@ func (snapshot *Snapshot) aggregateACP(ids []string, active map[string]resolvedP
 				diag.EntryPath = resolved.entryPath
 				diag.Version = resolved.diagnostic.Version
 			}
-			for _, wm := range resolved.diagnostic.Models {
-				if len(diag.Models) == provider.MaxRuntimeModels {
-					break
-				}
-				rm := provider.RuntimeModel{
-					ID:                     wm.ID,
-					Label:                  wm.Label,
-					AllowedReasoningEffort: slices.Clone(wm.AllowedReasoningEffort),
-					DefaultReasoningEffort: wm.DefaultReasoningEffort,
-					Link:                   "api",
-				}
-				if wm.ContextWindow != nil && *wm.ContextWindow > 0 {
-					rm.ContextWindow = int(*wm.ContextWindow)
-				}
-				if !defaultAssigned && wm.IsDefault != nil && *wm.IsDefault {
-					rm.IsDefault = true
-					defaultAssigned = true
-				}
-				diag.Models = append(diag.Models, rm)
-			}
+			catalogs = append(catalogs, resolved.diagnostic.Models)
 		case "authentication_required":
 			anyAuthRequired = true
 			if firstError == nil && resolved.diagnostic.Error != nil {
@@ -249,9 +242,7 @@ func (snapshot *Snapshot) aggregateACP(ids []string, active map[string]resolvedP
 			}
 		}
 	}
-	if !defaultAssigned && len(diag.Models) > 0 {
-		diag.Models[0].IsDefault = true
-	}
+	diag.Models = aggregateModels(catalogs)
 
 	switch {
 	case anyReady:
@@ -283,4 +274,51 @@ func (snapshot *Snapshot) aggregateACP(ids []string, active map[string]resolvedP
 			Message: "No enabled ACP 1.0 CLI plugin is installed on this Computer",
 		}
 	}
+}
+
+// Each normalized catalog puts its default first. Allocate in rounds so a
+// large plugin cannot hide a later one, then keep each plugin's models together.
+func aggregateModels(catalogs [][]wire.RuntimeModel) []provider.RuntimeModel {
+	limits := make([]int, len(catalogs))
+	total := 0
+	for total < provider.MaxRuntimeModels {
+		before := total
+		for i, catalog := range catalogs {
+			if limits[i] < len(catalog) {
+				limits[i]++
+				total++
+				if total == provider.MaxRuntimeModels {
+					break
+				}
+			}
+		}
+		if total == before {
+			break
+		}
+	}
+	models := make([]provider.RuntimeModel, 0, total)
+	defaultAssigned := false
+	for i, catalog := range catalogs {
+		for _, wm := range catalog[:limits[i]] {
+			rm := provider.RuntimeModel{
+				ID:                     wm.ID,
+				Label:                  wm.Label,
+				AllowedReasoningEffort: slices.Clone(wm.AllowedReasoningEffort),
+				DefaultReasoningEffort: wm.DefaultReasoningEffort,
+				Link:                   "api",
+			}
+			if wm.ContextWindow != nil && *wm.ContextWindow > 0 {
+				rm.ContextWindow = int(*wm.ContextWindow)
+			}
+			if !defaultAssigned && wm.IsDefault != nil && *wm.IsDefault {
+				rm.IsDefault = true
+				defaultAssigned = true
+			}
+			models = append(models, rm)
+		}
+	}
+	if !defaultAssigned && len(models) > 0 {
+		models[0].IsDefault = true
+	}
+	return models
 }

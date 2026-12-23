@@ -22,13 +22,14 @@ import (
 // HarnessExecution binds a locally registered external ACP 1.0 CLI plugin for
 // one Operation without accepting executable commands over the wire.
 type HarnessExecution struct {
-	PluginID       string
-	PluginName     string
-	ExecutablePath string
-	EntryPath      string
-	LaunchArgs     []string
-	Environment    map[string]string
-	RawModel       string
+	CheckPluginGrant func(newProcess bool) bool
+	PluginID         string
+	PluginName       string
+	ExecutablePath   string
+	EntryPath        string
+	LaunchArgs       []string
+	Environment      map[string]string
+	RawModel         string
 }
 
 type ProviderInstallation struct {
@@ -373,6 +374,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 	resolvedEnv := cloneEnvironment(installation.Environment)
 	var pluginID, pluginName string
 	var pluginArgs []string
+	var checkPluginGrant func(newProcess bool) bool
 	if installation.ResolveModelHarness != nil {
 		pluginExec, resolvedOK := installation.ResolveModelHarness(request.Runtime.Model)
 		if !resolvedOK || pluginExec.ExecutablePath == "" {
@@ -389,6 +391,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		pluginID = pluginExec.PluginID
 		pluginName = pluginExec.PluginName
 		pluginArgs = slices.Clone(pluginExec.LaunchArgs)
+		checkPluginGrant = pluginExec.CheckPluginGrant
 		if contextWindow == 0 && pluginID != "" && resolvedModel != "" {
 			contextWindow = installation.ContextWindows[pluginID+"/"+resolvedModel]
 		}
@@ -397,7 +400,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		OperationKind: request.Kind, Provider: command.RuntimeType,
 		ExecutablePath: resolvedExecutable, WorkingDirectory: workingDirectory,
 		Model: resolvedModel, RequestedModel: request.Runtime.Model, DefaultModel: installation.DefaultModel,
-		PluginID: pluginID, PluginName: pluginName, PluginArgs: pluginArgs,
+		PluginID: pluginID, PluginName: pluginName, PluginArgs: pluginArgs, CheckPluginGrant: checkPluginGrant,
 		Prompt:            request.Input.Text,
 		ExecutionRunRef:   strings.TrimSpace(request.RunContext.ExecutionRunRef),
 		ResumeAfterYield:  request.RunContext.ResumeAfterYield,

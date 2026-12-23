@@ -489,6 +489,9 @@ func (s *Service) ListEnabledInternal(ctx context.Context) ([]InternalBinding, e
 			s.logger.Warn("imchannel.cleanup_unreadable", "binding_id", r.ID)
 			continue
 		}
+		if pending, ok := creds["pending_session"].(string); ok {
+			creds = map[string]any{"session": pending}
+		}
 		items = append(items, InternalBinding{ID: r.ID, TenantID: r.TenantID, HumanActorID: r.HumanActorID,
 			AccountID: r.AccountID, Provider: r.Provider, CleanupPending: true, Credentials: creds,
 			Config: decodeObjectJSON(r.ConfigJson), AdapterState: map[string]any{}, RuntimeStatus: "disconnected"})

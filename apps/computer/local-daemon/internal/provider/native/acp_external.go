@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const externalDefaultModel = "acp-default"
+
 // acpExternalResidents keys each external ACP 1.0 CLI process by
 // `<pluginID>\x00<contextKey>`.
 var acpExternalResidents = newResidentTable[*acpProcess]("acp")
@@ -53,7 +55,7 @@ func newExternalACPRuntime(profile Profile) Runtime {
 	dialect := &acpDialect{
 		ID:           "acp",
 		DisplayName:  displayName,
-		DefaultModel: "acp-default",
+		DefaultModel: externalDefaultModel,
 		TurnIDPrefix: "acp-turn-",
 		TextIDPrefix: "acp-text-",
 		CallIDPrefix: "acp-call-",

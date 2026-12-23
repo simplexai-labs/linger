@@ -53,11 +53,15 @@ func validateChannels(entries []ChannelSpec) error {
 	return nil
 }
 
+type channelKey struct {
+	connectorKey
+	session string
+}
+
 type channelProcess struct {
 	provisional bool
 	fingerprint string
 	rpc         *stdioRPCSession
-	session     string
 	grant       uint64
 	timer       *time.Timer
 }
@@ -66,13 +70,13 @@ func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
 	m.channelMu.Lock()
 	defer m.channelMu.Unlock()
 	for k, p := range m.channels {
-		if item, ok := next[k.plugin]; !ok || !allow || item.grant != p.grant || !item.diagnostic.Enabled {
+		if item, ok := next[k.plugin]; !ok || !allow || item.localGrant != p.grant || !item.diagnostic.Enabled {
 			m.stopChannel(k, p)
 		}
 	}
 }
 
-func (m *Manager) stopChannel(k connectorKey, p *channelProcess) {
+func (m *Manager) stopChannel(k channelKey, p *channelProcess) {
 	if p != nil && m.channels[k] == p {
 		delete(m.channels, k)
 		p.timer.Stop()
@@ -81,7 +85,7 @@ func (m *Manager) stopChannel(k connectorKey, p *channelProcess) {
 			// A pairing can write credentials before its final owner prompt.
 			// Supersession and expiry must discard that partial session.
 			_ = p.rpc.close()
-			_ = m.removeChannelHome(k, p.fingerprint, p.session)
+			_ = m.removeChannelHome(k.connectorKey, p.fingerprint, k.session)
 		}
 	}
 }
@@ -152,8 +156,9 @@ func (m *Manager) disconnectSession(k connectorKey, fingerprint, session string)
 	}
 	m.channelMu.Lock()
 	defer m.channelMu.Unlock()
-	if p := m.channels[k]; p != nil && p.session == session && p.fingerprint == fingerprint {
-		m.stopChannel(k, p)
+	key := channelKey{k, session}
+	if p := m.channels[key]; p != nil && p.fingerprint == fingerprint {
+		m.stopChannel(key, p)
 		if err := p.rpc.close(); err != nil {
 			return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown was not confirmed.", Retryable: true}
 		}
@@ -173,7 +178,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	m.cacheMu.Unlock()
 	d := item.diagnostic
 	denied := &PluginError{Code: CodeInvalidConfig, Message: "Channel unavailable. Check the plugin, local execution policy and required fields."}
-	if !ok || !d.Enabled || d.AllowUnverified == nil || !*d.AllowUnverified || fingerprint == "" || item.spec.fingerprint != fingerprint || !dataFileName.MatchString(r.Session) {
+	if !ok || item.localGrant == 0 || fingerprint == "" || item.spec.fingerprint != fingerprint || !dataFileName.MatchString(r.Session) {
 		return d, nil, denied
 	}
 	i := slices.IndexFunc(item.spec.Channels, func(c ChannelSpec) bool { return c.ID == k.connector })
@@ -183,23 +188,25 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	if r.Method != "stop" && (i >= len(d.Channels) || d.Channels[i].Status != "pairable") {
 		return d, nil, denied
 	}
-	p := m.channels[k]
+	key := channelKey{k, r.Session}
+	p := m.channels[key]
 	if r.Method == "stop" {
-		if p != nil && p.session == r.Session {
-			m.stopChannel(k, p)
+		if p != nil {
+			m.stopChannel(key, p)
 		}
 		return d, nil, nil
 	}
-	if p != nil && (p.grant != item.grant || p.session != r.Session) {
-		if p.session != r.Session && r.Method != "pair" {
-			return d, nil, denied
-		}
-		m.stopChannel(k, p)
+	// A late pairing poll cannot reopen an already paired account.
+	if p != nil && r.Method == "pair" && !p.provisional {
+		return d, nil, denied
+	}
+	if p != nil && p.grant != item.localGrant {
+		m.stopChannel(key, p)
 		p = nil
 	}
 	if p == nil {
 		c := item.spec.Channels[i]
-		if err := item.spec.verifyPackage(Spec{}); err != nil || item.spec.fingerprint != fingerprint {
+		if !m.canLaunch(k.plugin, item.localGrant) {
 			return d, nil, denied
 		}
 		_, exe, _ := item.spec.bundledExecutable(c.Command)
@@ -216,6 +223,8 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 				return d, nil, denied
 			}
 		} else {
+			// TeamHub owns supersession. A delayed request must not cancel
+			// a newer attempt or an active listener on the same Computer.
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				return d, nil, denied
 			}
@@ -231,11 +240,11 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 			}
 			return d, nil, denied
 		}
-		p = &channelProcess{provisional: r.Method == "pair", fingerprint: fingerprint, rpc: rpc, session: r.Session, grant: item.grant}
+		p = &channelProcess{provisional: r.Method == "pair", fingerprint: fingerprint, rpc: rpc, grant: item.localGrant}
 		if m.channels == nil {
-			m.channels = map[connectorKey]*channelProcess{}
+			m.channels = map[channelKey]*channelProcess{}
 		}
-		m.channels[k] = p
+		m.channels[key] = p
 	}
 	// A disconnected supervisor cannot leave a listener running indefinitely.
 	if p.timer != nil {
@@ -246,7 +255,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 		m.channelMu.Lock()
 		defer m.channelMu.Unlock()
 		if p.timer == timer {
-			m.stopChannel(k, p)
+			m.stopChannel(key, p)
 		}
 	})
 	p.timer = timer
@@ -276,6 +285,7 @@ func awaitsPairingInput(c *wire.PluginChannelChallenge) bool {
 // ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or Agent tools.
 func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
 	k := connectorKey{id, r.ChannelID}
+	key := channelKey{k, r.Session}
 	if r.Method == "disconnect" {
 		return m.disconnectSession(k, fingerprint, r.Session)
 	}
@@ -294,12 +304,12 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	var result wire.PluginChannelResult
 	if err != nil || (r.Method == "pair" && len(raw) > 32768) || json.Unmarshal(raw, &result) != nil || !validChallenge(r.Method, result.Challenge) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > 192 || len(result.ExternalID) > 256 || len(result.Text) > 16384 || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
 		m.channelMu.Lock()
-		m.stopChannel(k, p)
+		m.stopChannel(key, p)
 		m.channelMu.Unlock()
 		return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel did not return a valid result."}
 	}
 	m.channelMu.Lock()
-	active := m.channels[k] == p
+	active := m.channels[key] == p
 	if active && r.Method == "pair" && result.State == "paired" && strings.TrimSpace(result.Peer) != "" {
 		p.provisional = false
 	}

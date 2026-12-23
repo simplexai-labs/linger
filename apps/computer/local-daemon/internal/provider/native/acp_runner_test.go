@@ -87,6 +87,16 @@ func runStdACPFake(mode string, _ []string) int {
 		if json.Unmarshal(line, &frame) != nil {
 			continue
 		}
+		if mode == "minimal" {
+			switch frame.Method {
+			case "initialize":
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}})
+				continue
+			case "session/new":
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"sessionId": "std-sess-1"}})
+				continue
+			}
+		}
 		if mode == "models" {
 			switch frame.Method {
 			case "session/new", "session/resume":
@@ -528,5 +538,56 @@ func TestACPModelListRunsCurrentAndSwitchesOnResume(t *testing.T) {
 			t.Fatalf("model %s: %+v", id, out)
 		}
 		resume = out.SessionID
+	}
+}
+
+func TestACPMinimalSessionUsesDefaultAndRequestsHistoryRebuild(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	record := filepath.Join(dir, "calls")
+	env := map[string]string{stdACPFakeEnv: "minimal", stdACPFakeRecordEnv: record}
+	probe, err := ProbeACPCatalog(t.Context(), profileInvocation(exe, nil, env), ACPProbeOptions{ProviderID: "minimal", DisplayName: "Minimal", Args: []string{"acp"}, TempBase: dir})
+	if err != nil || probe.AuthenticationRequired || len(probe.Models.Models) != 1 || probe.Models.Models[0].ID != externalDefaultModel {
+		t.Fatal(probe, err)
+	}
+	rt := newExternalACPRuntime(Profile{Program: exe, PluginID: "minimal", PluginArgs: []string{"acp"}, ContextKey: dir, AgentID: "agent-1", Env: env})
+	t.Cleanup(func() { _ = StopParkedExternalACPResidents("minimal", "test_cleanup") })
+	var session string
+	for i := range 3 {
+		if i == 2 {
+			if err := StopParkedExternalACPResidents("minimal", "restart"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run, err := rt.Start(t.Context(), "hello", RunSpec{Dir: dir, Model: probe.Models.Models[0].ID, ResumeID: session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, out := drainAgy(t, run)
+		if i < 2 && (out.Status != statusCompleted || out.SessionID == "") || i == 2 && (!out.ResumeRefused || out.FailureCode != "session_not_found") {
+			t.Fatalf("turn %d: %+v", i, out)
+		}
+		session = out.SessionID
+	}
+	raw, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"session/load", "session/resume", "session/set_model", "session/set_config_option"} {
+		if strings.Contains(string(raw), method) {
+			t.Errorf("sent unsupported %s", method)
+		}
+	}
+}
+
+func TestACPCatalogTreatsModelRoutesAsOpaque(t *testing.T) {
+	id := `["a","b"]`
+	opt := acpConfigOption{Category: "model", CurrentValue: id, Options: []acpSelectChoice{{Name: "Small", Value: id}}}
+	catalog := CatalogFromACPSession(acpSession{ConfigOptions: []acpConfigOption{opt}}, "generic", nil)
+	if len(catalog.Models) != 1 || catalog.Models[0].Label != "Small" || catalog.Models[0].ID != id {
+		t.Fatal(catalog)
 	}
 }

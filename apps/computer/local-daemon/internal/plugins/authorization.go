@@ -76,7 +76,7 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 				job = &browserAuthorization{grant: p.grant, cancel: cancel, http: isHTTP}
 				m.authorizations[key] = job
 				m.mutationSeq++
-				go m.runAuthorization(ctx, key, job, c)
+				go m.runAuthorization(ctx, key, job, c, p.localGrant)
 			}
 			m.projectAuthorization(&p)
 			return m.ownerDiagnostic(p), nil
@@ -85,7 +85,7 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 	return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable a connector that supports browser authorization first."}
 }
 
-func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *browserAuthorization, c resolvedConnector) {
+func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *browserAuthorization, c resolvedConnector, localGrant uint64) {
 	var grant oauthGrant
 	ok := false
 	if job.http {
@@ -98,7 +98,7 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 			result := probeHTTPMCP(ctx, c.spec, grant.Access)
 			ok = result.status == "ready" && len(result.tools) > 0
 		}
-	} else {
+	} else if m.canLaunch(key.plugin, localGrant) {
 		session, err := startStdioMCPSession(ctx, c.executablePath, c.spec.Args, c.env)
 		if err == nil {
 			if session.authorization != "" && ctx.Err() == nil {

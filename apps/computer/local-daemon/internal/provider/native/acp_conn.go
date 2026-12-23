@@ -224,7 +224,7 @@ type acpCapabilities struct {
 	SessionClose                 bool
 }
 
-func (c acpCapabilities) supportsResidency() bool {
+func (c acpCapabilities) supportsPrestart() bool {
 	return c.SessionList && c.SessionResume
 }
 
@@ -363,9 +363,7 @@ func acpFindConfigOption(options []acpConfigOption, id string) *acpConfigOption 
 	return nil
 }
 
-// acpParseModelTuple extracts (providerGroup, modelID) when wireValue is a
-// JSON 2-tuple string such as `["deepseek-official","deepseek-flash"]`. Plain
-// model values return ("", trimmed).
+// acpParseModelTuple supports legacy bare IDs in persisted selections.
 func acpParseModelTuple(wireValue string) (group, modelID string, isTuple bool) {
 	trimmed := strings.TrimSpace(wireValue)
 	if !strings.HasPrefix(trimmed, "[") {

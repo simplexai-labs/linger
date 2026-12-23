@@ -517,6 +517,9 @@ components:
         tenant_id: { type: string }
         owner_actor_id: { type: string }
         fingerprint: { type: string }
+        session:
+          type: string
+          description: Owner-scoped session reserved for cleanup before contacting a local plugin.
     InternalIMChannelPairingPollResult:
       type: object
       additionalProperties: false

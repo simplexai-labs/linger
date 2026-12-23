@@ -71,7 +71,7 @@ func (m *Manager) BindMCPConnectors(
 		}
 		for _, conn := range item.connectors {
 			if conn.bindable() {
-				conn.binding = &connectorBinding{manager: m, grant: item.grant, stdioGeneration: m.stdioGeneration, session: conn.oauth.ID}
+				conn.binding = &connectorBinding{manager: m, grant: item.grant, localGrant: item.localGrant, session: conn.oauth.ID}
 				conn.binding.link = fmt.Sprintf(`[Connect](/mcp/%s/%s/%s/%s "linger:connect")`, m.computerID, id, conn.spec.ID, item.spec.fingerprint)
 				if conn.needsLogin() {
 					conn.binding.loginOnly = true
@@ -399,7 +399,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		if err := b.checkDispatch(ctx, name); err != nil {
 			return nil, err
 		}
-		res, _, err := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, session.id, mcpRequest{ID: requestID, Method: "tools/call", Params: params})
+		res, _, err := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, session, mcpRequest{ID: requestID, Method: "tools/call", Params: params})
 		var rejected *mcpAuthError
 		if errors.Is(err, errHTTPSessionExpired) || (errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized) {
 			// A late refusal cannot retire the replacement, even if the server reused its ID.
@@ -429,7 +429,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		}
 	}
 	if session == nil {
-		if !b.connector.authorized() {
+		if !b.connector.binding.manager.canLaunch(b.connector.pluginID, b.connector.binding.localGrant) || !b.connector.authorized() {
 			b.mu.Unlock()
 			return nil, errRevoked
 		}
@@ -462,6 +462,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 }
 
 type httpMCPSession struct {
+	version   string
 	id        string
 	bearer    [32]byte
 	requestID int64
@@ -473,11 +474,11 @@ func (b *connectorBridgeServer) nextHTTPRequest(ctx context.Context, token strin
 	defer b.mu.Unlock()
 	bearer := sha256.Sum256([]byte(token))
 	if b.httpSession == nil || b.httpSession.bearer != bearer {
-		id, err := initializeHTTPMCP(ctx, b.httpClient, b.connector.spec.URL, token)
+		session, err := initializeHTTPMCP(ctx, b.httpClient, b.connector.spec.URL, token)
 		if err != nil {
 			return nil, 0, err
 		}
-		b.httpSession = &httpMCPSession{id: id, bearer: bearer, requestID: 1}
+		b.httpSession = session
 	}
 	b.httpSession.requestID++
 	return b.httpSession, b.httpSession.requestID, nil

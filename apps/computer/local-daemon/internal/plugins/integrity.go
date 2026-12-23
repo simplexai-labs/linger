@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 type treeScope uint8
@@ -117,4 +119,31 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// canLaunch checks the reviewed bytes on process creation, outside the
+// publication lock. A policy change during verification invalidates the result.
+func (m *Manager) canLaunch(id string, grant uint64) bool {
+	m.cacheMu.Lock()
+	item := m.active[id]
+	m.cacheMu.Unlock()
+	if grant == 0 || item.localGrant != grant || !item.spec.matchesFingerprint() {
+		return false
+	}
+	return m.grantActive(id, grant)
+}
+
+func (m *Manager) grantActive(id string, grant uint64) bool {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	return grant != 0 && m.active[id].localGrant == grant
+}
+
+func (spec Spec) matchesFingerprint() bool {
+	if spec.verifiedAt.IsZero() {
+		data, err := privatefs.ReadFile(spec.sourcePath, maxManifestBytes)
+		return err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) == spec.fingerprint
+	}
+	digest, err := hashTree(spec.sourcePath, packageContents)
+	return err == nil && digest == spec.fingerprint
 }

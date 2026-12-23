@@ -99,6 +99,7 @@ function checkedLink(value?: string) {
 }
 
 interface Pairing {
+  reserved: boolean;
   provider: string;
   target: Target;
   channelId: string;
@@ -129,6 +130,9 @@ export class LocalChannelPairings {
       typeof input.owner_actor_id !== "string" ||
       typeof input.tenant_id !== "string" ||
       typeof input.fingerprint !== "string" ||
+      (input.session !== undefined &&
+        (typeof input.session !== "string" ||
+          !/^local-imc_[0-9a-f]{32}$/u.test(input.session))) ||
       !/^[0-9a-f]{64}$/u.test(input.fingerprint)
     )
       return;
@@ -139,17 +143,23 @@ export class LocalChannelPairings {
       fingerprint: input.fingerprint,
       pluginId: addr.pluginId,
     };
+    // TeamHub owns the binding slot. Its requests can arrive out of order.
+    // Only older callers without a reservation need local supersession.
+    const session = input.session ?? "local-" + randomUUID();
+    if (this.#sessions.has(session)) return;
     for (const [id, job] of this.#sessions)
       if (
         job.expires < Date.now() ||
-        (job.target.tenantId === target.tenantId &&
+        (input.session === undefined &&
+          !job.reserved &&
+          job.target.tenantId === target.tenantId &&
           job.target.ownerActorId === target.ownerActorId &&
           job.provider === provider)
       )
         this.#sessions.delete(id);
     if (this.#sessions.size >= 256) return;
-    const session = "local-" + randomUUID();
     this.#sessions.set(session, {
+      reserved: input.session !== undefined,
       target,
       channelId: addr.channelId,
       provider,

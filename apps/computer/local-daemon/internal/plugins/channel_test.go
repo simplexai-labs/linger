@@ -22,7 +22,13 @@ func TestChannelNeedsLiveGrantAndPairedSession(t *testing.T) {
 		"manifest.json": `{"id":"example","name":"Example","channels":[{"id":"private","name":"Test chat","command":"test-channel","transport":"stdio"}]}`,
 		"bin/test-channel": `#!/bin/sh
 read -r line
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
+case "$line" in
+  *channel/receive*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"idle"}}' ;;
+  *replacement*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"waiting","challenge":{"type":"code"}}}' ;;
+  *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}' ;;
+esac
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"state":"idle"}}'
 read -r line
 `,
 	} {
@@ -58,7 +64,9 @@ read -r line
 	deny(fp)
 	r.Method = "pair"
 	r.Session = "abandoned"
-	if _, _, err := m.channelProcess(connectorKey{"example", "private"}, fp, r); err != nil {
+	pending := channelKey{connectorKey{"example", "private"}, r.Session}
+	_, provisional, err := m.channelProcess(pending.connectorKey, fp, r)
+	if err != nil {
 		t.Fatal(err)
 	}
 	r.Session = "local-123"
@@ -66,8 +74,62 @@ read -r line
 	if err != nil || reply == nil || reply.State != "paired" {
 		t.Fatalf("pair: %v %v", reply, err)
 	}
+	deny(fp) // A duplicate start cannot overwrite a paired session.
+	// Arrival order is not pairing order. Simulate expiry of just the abandoned attempt.
+	m.channelMu.Lock()
+	independent := m.channels[pending] == provisional
+	m.stopChannel(pending, provisional)
+	m.channelMu.Unlock()
+	if !independent {
+		t.Fatal("another start stopped an unrelated pairing")
+	}
 	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", "abandoned")); !os.IsNotExist(err) {
 		t.Fatal("abandoned setup left local credentials")
+	}
+	// A local success is not proof of a committed binding. TeamHub can
+	// retire it after restart without disconnecting the retained account.
+	r.Session = "unconfirmed"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "paired" {
+		t.Fatal("pair", err)
+	}
+	m.pruneChannels(nil, false)
+	cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+	defer cold.Close()
+	r.Method = "disconnect"
+	if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", r.Session)); !os.IsNotExist(err) {
+		t.Fatal("uncommitted session survived cleanup")
+	}
+	r.Session, r.Method = "local-123", "receive"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+		t.Fatal("cleanup lost current session", err)
+	}
+	r.Method = "pair"
+	r.Session = "tampered"
+	if err := os.WriteFile(filepath.Join(dir, "new-dependency"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deny(fp)
+	if err := os.Remove(filepath.Join(dir, "new-dependency")); err != nil {
+		t.Fatal(err)
+	}
+	r.Session = "replacement"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "waiting" {
+		t.Fatal("replacement did not start", err)
+	}
+	r.Session, r.Method = "local-123", "receive"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+		t.Fatal("reconnect interrupted existing account", err)
+	}
+	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(false)})
+	deny(fp)
+	if m.inventory.Plugins[0].Channels[0].Status != "blocked" {
+		t.Fatal("stale pairing permission after policy change")
+	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", "replacement")); !os.IsNotExist(err) {
+		t.Fatal("pending session survived policy revocation")
 	}
 	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(false)})
 	deny(fp)

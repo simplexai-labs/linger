@@ -412,6 +412,15 @@ allowed_env:
 	if !ok {
 		t.Fatal("ResolveModelExecution(alpha/alpha-pro) returned false")
 	}
+	original, err := os.ReadFile(filepath.Join(pluginsDir, "alpha.yaml"))
+	if err != nil || !execSpec.CheckPluginGrant(true) {
+		t.Fatal("reviewed runtime cannot start", err)
+	}
+	writeLocal("alpha.yaml", string(original)+"\n# changed\n")
+	if execSpec.CheckPluginGrant(true) {
+		t.Fatal("changed manifest accepted before monitor scan")
+	}
+	writeLocal("alpha.yaml", string(original))
 	if execSpec.Environment["UNRELATED_TEST_TOKEN"] != "" {
 		t.Fatal("host secret leaked")
 	}
@@ -567,8 +576,50 @@ done
 	if !ok {
 		t.Fatal("ResolveModelExecution(dsh/deepseek-chat) returned false")
 	}
+	if !execSpec.CheckPluginGrant(true) {
+		t.Fatal("reviewed package failed validation")
+	}
+	dep := filepath.Join(dshDir, dependencies, "sample", "index.js")
+	if err := os.MkdirAll(filepath.Dir(dep), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dep, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if execSpec.CheckPluginGrant(true) {
+		t.Fatal("changed dependency reused prepared runtime grant")
+	}
+	mgr.lastScan = time.Time{}
+	mgr.probes.forget(execSpec.PluginID)
+	if got := mgr.MonitorSnapshot(t.Context()); got.Status == "ready" {
+		t.Fatal("monitor probed unreviewed dependency")
+	}
+	if err := os.RemoveAll(filepath.Dir(dep)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if execSpec.CheckPluginGrant(true) || execSpec.CheckPluginGrant(false) {
+		t.Fatal("prepared runtime survived revocation")
+	}
 	if !slices.Contains(filepath.SplitList(execSpec.Environment["PATH"]), toolsBinDir) {
 		t.Fatalf("expected tools node dir %q in PATH, got %q", toolsBinDir, execSpec.Environment["PATH"])
+	}
+}
+
+func TestHTTPMCPRejectsUnsupportedVersionBeforeDispatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		if request.Method != "initialize" {
+			t.Errorf("unexpected %q", request.Method)
+		}
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"unknown"}}`)
+	}))
+	defer server.Close()
+	if _, err := initializeHTTPMCP(t.Context(), server.Client(), server.URL, ""); err == nil {
+		t.Fatal("accepted unsupported MCP revision")
 	}
 }
 
@@ -605,13 +656,16 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 		_ = json.Unmarshal(body, &req)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Mcp-Session-Id", "sess-crm-1")
+		if req.Method != "initialize" && r.Header.Get("MCP-Protocol-Version") != "2025-06-18" {
+			t.Errorf("%s lost negotiated revision", req.Method)
+		}
 		switch req.Method {
 		case "initialize":
 			handshakes.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
-				"result":  map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}}},
+				"result":  map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}},
 			})
 		case "tools/list":
 			if req.ID == 2 {
@@ -1084,7 +1138,7 @@ data: "result":{"ok":true}}
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	raw, _, err := sendHTTPMCPRequest(ctx, server.Client(), server.URL, "", "", mcpRequest{ID: 2, Method: "tools/call"})
+	raw, _, err := sendHTTPMCPRequest(ctx, server.Client(), server.URL, "", nil, mcpRequest{ID: 2, Method: "tools/call"})
 	if err != nil || string(raw) != `{"ok":true}` {
 		t.Fatalf("unexpected stream response: %s, %v", raw, err)
 	}
@@ -1846,7 +1900,14 @@ done
 	}
 	env := map[string]string{"HOME": root, "PATH": root}
 	mgr := NewManager(Options{StateDirectory: root, PluginsDirectory: root, TempBase: root})
-	spec := Spec{ID: "example", Connectors: []ConnectorSpec{{ID: "demo", Name: "Demo", Transport: "stdio", Command: "demo"}}}
+	if err := os.WriteFile(filepath.Join(root, "example.json"), []byte(`{"id":"example","name":"Example","connectors":[{"id":"demo","name":"Demo","transport":"stdio","command":"demo"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	specs := LoadLocalManifests(root)
+	if len(specs) != 1 {
+		t.Fatal(specs)
+	}
+	spec := specs[0]
 	check := func(force bool, status string, count int) {
 		t.Helper()
 		mgr.probes = mgr.probes.snapshot()
@@ -1949,5 +2010,82 @@ func TestPluginChildEnvironment(t *testing.T) {
 	}
 	if (runtime.GOOS == "linux") != (env["XDG_RUNTIME_DIR"] == "/session" && env["DBUS_SESSION_BUS_ADDRESS"] != "") {
 		t.Fatal("unexpected session variables")
+	}
+}
+
+func TestAggregateModelsSharesLimitAcrossPlugins(t *testing.T) {
+	large := make([]wire.RuntimeModel, provider.MaxRuntimeModels)
+	for i := range large {
+		large[i] = wire.RuntimeModel{ID: fmt.Sprintf("first/m%d", i), IsDefault: new(i == 0)}
+	}
+	other := []wire.RuntimeModel{{ID: "second/main", IsDefault: new(true)}}
+	models := aggregateModels([][]wire.RuntimeModel{large, other, nil})
+	if len(models) != provider.MaxRuntimeModels || !models[0].IsDefault || models[len(models)-1].ID != "second/main" || models[len(models)-1].IsDefault {
+		t.Fatal("lost a plugin or published multiple defaults")
+	}
+}
+
+func TestCollidingSkillsKeepBothCommandsAndAuthorizationOrigins(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "plugins")
+	m := NewManager(Options{StateDirectory: root, PluginsDirectory: dir, TempBase: root})
+	const skill = "find-record"
+	for _, id := range []string{"zeta", "alpha"} {
+		folder := filepath.Join(dir, id, "skills", skill)
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "SKILL.md"), []byte("---\nname: find-record\ndescription: Search\nmetadata:\n  example: true\n---\nRun "+id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manifest := fmt.Sprintf(`{"id":"%s","name":"Search","authorization":{"origins":["https://%s.example.org"]}}`, id, id)
+		if err := os.WriteFile(filepath.Join(dir, id, "manifest.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: id, Fingerprint: consent(t, m, id), Enabled: new(true)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(m.inventory.Plugins) != 2 {
+		t.Fatal(m.inventory.Plugins)
+	}
+	for _, plugin := range m.inventory.Plugins {
+		name := plugin.ID + "-" + skill
+		if len(plugin.Skills) != 1 || plugin.Skills[0].Name != name || !slices.Equal(plugin.AuthorizationOrigins, []string{"https://" + plugin.ID + ".example.org"}) {
+			t.Fatal(plugin)
+		}
+		data, err := os.ReadFile(filepath.Join(m.ActiveSkills().Root, name, "SKILL.md"))
+		if got, _, ok := parsePluginSkillFrontmatter(data); err != nil || !ok || got != name || !bytes.Contains(data, []byte("example: true")) || !bytes.HasSuffix(data, []byte("Run "+plugin.ID)) {
+			t.Fatal(string(data), err)
+		}
+	}
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "alpha", Fingerprint: consent(t, m, "alpha"), Enabled: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(m.ActiveSkills().Root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != skill {
+		t.Fatal(entries, err)
+	}
+}
+
+func TestSkillAliasesReserveDeclaredNamesAndFitTheCommandLimit(t *testing.T) {
+	long := strings.Repeat("x", 64)
+	active := map[string]resolvedPlugin{}
+	for _, id := range []string{"a_b", "a-b", "c"} {
+		item := resolvedPlugin{spec: Spec{ID: id, Skills: []SkillSpec{{Directory: "dir", Name: "search"}, {Directory: "dir", Name: long}}}}
+		item.diagnostic.Enabled = true
+		active[id] = item
+	}
+	c := active["c"]
+	c.spec.Skills = append(c.spec.Skills, SkillSpec{Directory: "dir", Name: "a-b-search"})
+	active["c"] = c
+	mounts := skillMounts(active, true)
+	if len(mounts) != 7 || mounts["a-b-search"].plugin != "c" || !reflect.DeepEqual(mounts, skillMounts(active, true)) {
+		t.Fatal(mounts)
+	}
+	for name := range mounts {
+		if !pluginSkillNamePattern.MatchString(name) || len(name) > 64 {
+			t.Fatal(name)
+		}
 	}
 }
