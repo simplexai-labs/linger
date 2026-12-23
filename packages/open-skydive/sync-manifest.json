@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "15cd2abdf7548481307789b02427704a8a15bd0b",
+  "upstreamCommit": "64dcab95ce4d82a607afeb7c10300c6eb1fafa98",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 139,
   "files": {
@@ -621,8 +621,8 @@
       "source": "packages/core/src/transport/uds-server.ts"
     },
     "packages/open-skydive/src/voice/energy-vad.ts": {
-      "bytes": 6495,
-      "sha256": "92b5df26533f8a2316442db29b9ee94a7e1e0eb273570c1e55bfa13660777812",
+      "bytes": 7673,
+      "sha256": "10c67796bb69c67ea2e6e81e29b998a5bdb0048fd095458c7201fc33d932dd06",
       "source": "packages/core/src/voice/energy-vad.ts"
     },
     "packages/open-skydive/src/voice/index.ts": {
