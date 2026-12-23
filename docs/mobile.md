@@ -253,16 +253,19 @@ or it answers 400 `PUSH_SERVICE_NOT_ALLOWED`.
 
 ### Browser takeover
 
-A paired phone can control a waiting task tab on a Mac running both TeamHub
-and the Computer Daemon. Linger Desktop on macOS wires
+A paired phone can control a waiting task tab on a macOS, Windows, or Linux
+host running both TeamHub and the Computer Daemon. Linger Desktop wires
 `LINGER_BROWSER_TAKEOVER_SOCKET` and `LINGER_BROWSER_TAKEOVER_SECRET`
-automatically for its local installation (using a private `0700` directory and
-an instance-scoped `0600` random secret kept outside `services.env`,
+automatically for its local installation on macOS, Windows, and Linux once the
+active daemon binary advertises support via `capabilities` (using a private
+`0700` Unix socket directory on macOS/Linux, a deterministic owner-only Named
+Pipe `\\.\pipe\linger-bt-<32hex>` verified by server owner SID on Windows, and
+an instance-scoped private random secret kept outside `services.env`,
 `native.env`, and all Agent environments). Standalone deployments can enable
-it manually by setting `LINGER_BROWSER_TAKEOVER_SOCKET` to the same absolute
-Unix socket path (`0600` socket inside a `0700` user-owned directory) and
-supplying the same random `LINGER_BROWSER_TAKEOVER_SECRET` of at least 32
-bytes to both TeamHub and the Computer Daemon.
+it manually by setting `LINGER_BROWSER_TAKEOVER_SOCKET` to the same private
+Unix socket path (macOS/Linux) or `\\.\pipe\linger-bt-<hex>` Named Pipe name
+(Windows) and supplying the same random `LINGER_BROWSER_TAKEOVER_SECRET` of at
+least 32 bytes to both TeamHub and the Computer Daemon.
 
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
@@ -356,9 +359,10 @@ receipt. The only at-most-once input guard is the consumed frame version.
 
 ## Live computer viewport supervision
 
-Paired macOS Computers also expose read-only live computer supervision over the
-same private authenticated Daemon socket and `ListBrowserTakeoverRuns`
-authorization path:
+Paired macOS, Windows, and Linux Computers also expose read-only live computer
+supervision over the same private authenticated Daemon IPC bridge (Unix socket
+on macOS/Linux, owner-verified Named Pipe on Windows) and
+`ListBrowserTakeoverRuns` authorization path:
 
 - `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
   (`{ viewport: LiveViewportState | null, viewports: LiveViewportState[] }`)
@@ -372,28 +376,37 @@ authorization path:
   `decisionId` and `hasCover`) so the phone can upgrade in place (or save the
   static cover and settle via `done`/`skipped` when `source: "user_chrome"` has
   `canTakeover: false`). `user_chrome` reports `canObserveFrame: true` once an
-  extension-owned tab session is active and captures strictly that owned tab
-  through the active Playwright MCP relay without capturing unrelated Chrome
-  windows. When the bridge is unconfigured (older or non-macOS hosts), TeamHub
-  returns `404`.
+  extension-owned tab session is active on macOS or Windows and captures
+  strictly that owned tab through the active Playwright MCP relay without
+  capturing unrelated Chrome windows. Linux supports browser live viewport and
+  takeover/blocker flows in graphical sessions (including Wayland sessions
+  where X11 desktop automation is unavailable), while Linux native desktop
+  window capture remains unsupported (`canObserveFrame: false`). When the bridge
+  is unconfigured (for example on older Daemons or standalone hosts without
+  paired bridge env), TeamHub returns `404`.
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
   (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
   never modifies viewport metrics or interrupts Playwright), active everyday
-  Chrome (`user_chrome`, tab-scoped `browser_take_screenshot` through the
-  extension-owned tab relay), or macOS native window (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
-  `windowID` and capped at 2 MiB). Supports `If-None-Match` and optional
+  Chrome (`user_chrome`, tab-scoped in-memory `browser_observe_screenshot`
+  through the extension-owned tab relay), macOS native windows
+  (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
+  `windowID` and capped at 2 MiB), or Windows native windows
+  (`PrintWindow(..., PW_RENDERFULLCONTENT)` with `flags=0` fallback, bound to
+  the tracked PID before and after capture and refusing frames whenever Windows
+  is locked or on a secure desktop). Supports `If-None-Match` and optional
   `sinceVersion` returning `304 Not Modified` when the frame content is
   unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
   `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
-  and temporarily unobservable or takeover-active states return `409` (never
-  `404`, so clients do not cache a capability downgrade).
+  and temporarily unobservable, mid-navigation, or takeover-active states
+  return `409` (never `404`, so clients do not cache a capability downgrade).
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
   `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
-  Operation's `pauseGate` (decoupled from the desktop floating PiP toggle),
-  forwards `{"paused": bool}` to `windowShareWatcher` for compatibility with
-  older desktop PiP helpers (the current buttonless `FloatingPIP.setExternalPaused`
-  is a no-op), and returns
+  Operation's cross-platform `pauseGate` (active on macOS, Windows, and Linux
+  whenever the bridge is enabled, decoupled from the macOS desktop floating PiP
+  toggle), forwards `{"paused": bool}` to `windowShareWatcher` on macOS for
+  compatibility with older desktop PiP helpers (the current buttonless
+  `FloatingPIP.setExternalPaused` is a no-op), and returns
   `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
   budgets or non-pausable states return `409`; ended sessions return `410`.
 

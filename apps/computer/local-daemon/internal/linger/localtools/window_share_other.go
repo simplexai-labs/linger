@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package localtools
 
@@ -22,7 +22,7 @@ func (*windowShareWatcher) setPiPEnabled(bool)                                  
 func (*windowShareWatcher) setOnPauseToggled(func(bool))                              {}
 func (*windowShareWatcher) setPaused(bool)                                            {}
 func (*windowShareWatcher) canCaptureFrame() bool                                     { return false }
-func (*windowShareWatcher) captureFrame(context.Context, uint32, string, int, int) ([]byte, int, int, error) {
+func (*windowShareWatcher) captureFrame(context.Context, uint32, int, string, int, int) ([]byte, int, int, error) {
 	return nil, 0, 0, errors.New("window capture is unsupported on this platform")
 }
 func (*windowShareWatcher) helperPID() int { return 0 }

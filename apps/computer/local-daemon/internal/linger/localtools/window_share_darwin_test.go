@@ -960,7 +960,7 @@ done
 	watcher := newWindowShareWatcher(scriptPath, nil)
 	defer watcher.close()
 
-	data, w, h, err := watcher.captureFrame(context.Background(), 777, "", 960, 70)
+	data, w, h, err := watcher.captureFrame(context.Background(), 777, 0, "", 960, 70)
 	if err != nil {
 		t.Fatalf("captureFrame: %v", err)
 	}

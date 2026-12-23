@@ -48,7 +48,7 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 		if watcher == nil {
 			return nil, 0, 0, errors.New("window capture helper unavailable")
 		}
-		raw, _, _, err := watcher.captureFrame(ctx, spec.WindowID, "", spec.MaxWidth, spec.Quality)
+		raw, _, _, err := watcher.captureFrame(ctx, spec.WindowID, spec.PID, "", spec.MaxWidth, spec.Quality)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -157,32 +157,34 @@ func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
 	return nil, errors.New("browser screenshot missing image payload")
 }
 
-func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
-	if _, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
-		return normalizeLiveViewportJPEG(raw, maxWidth, quality)
+func encodeLiveViewportImage(img image.Image, maxWidth, quality int) ([]byte, int, int, error) {
+	if img == nil {
+		return nil, 0, 0, errors.New("empty image frame")
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8192 || cfg.Height > 8192 {
-		return nil, 0, 0, errors.New("invalid image frame")
+	bounds := img.Bounds()
+	width := bounds.Dx()
+	height := bounds.Dy()
+	if width < 1 || height < 1 || width > maxWindowCaptureDim || height > maxWindowCaptureDim {
+		return nil, 0, 0, errors.New("invalid image frame dimensions")
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, 0, 0, err
+	if maxWidth <= 0 {
+		maxWidth = liveViewportDefaultMaxWidth
 	}
-	targetW := cfg.Width
-	targetH := cfg.Height
+	targetW := width
+	targetH := height
 	if targetW > maxWidth {
 		scale := float64(maxWidth) / float64(targetW)
 		targetW = maxWidth
 		targetH = max(1, int(math.Round(float64(targetH)*scale)))
 	}
 	scaled := img
-	if targetW != cfg.Width || targetH != cfg.Height {
+	if targetW != width || targetH != height {
 		scaled = downscaleImage(img, targetW, targetH)
 	}
-	for _, q := range []int{quality, min(quality, 55), 40} {
+	q := clampLiveViewportQuality(quality)
+	for _, attempt := range []int{q, min(q, 55), 40} {
 		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: clampLiveViewportQuality(q)}); err != nil {
+		if err := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: clampLiveViewportQuality(attempt)}); err != nil {
 			return nil, 0, 0, err
 		}
 		if buf.Len() <= liveViewportMaxFrameBytes {
@@ -192,9 +194,24 @@ func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int,
 	return nil, 0, 0, errors.New("viewport frame exceeds maximum size")
 }
 
+func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
+		return normalizeLiveViewportJPEG(raw, maxWidth, quality)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxWindowCaptureDim || cfg.Height > maxWindowCaptureDim {
+		return nil, 0, 0, errors.New("invalid image frame")
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return encodeLiveViewportImage(img, maxWidth, quality)
+}
+
 func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
 	dim, err := jpeg.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || dim.Width < 1 || dim.Height < 1 || dim.Width > 8192 || dim.Height > 8192 {
+	if err != nil || dim.Width < 1 || dim.Height < 1 || dim.Width > maxWindowCaptureDim || dim.Height > maxWindowCaptureDim {
 		return nil, 0, 0, errors.New("invalid jpeg frame")
 	}
 	if dim.Width <= maxWidth && len(raw) <= liveViewportMaxFrameBytes {
@@ -204,27 +221,7 @@ func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, 
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	targetW := dim.Width
-	targetH := dim.Height
-	if targetW > maxWidth {
-		scale := float64(maxWidth) / float64(targetW)
-		targetW = maxWidth
-		targetH = max(1, int(math.Round(float64(targetH)*scale)))
-	}
-	scaled := img
-	if targetW != dim.Width || targetH != dim.Height {
-		scaled = downscaleImage(img, targetW, targetH)
-	}
-	for _, q := range []int{quality, min(quality, 55), 40} {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: clampLiveViewportQuality(q)}); err != nil {
-			return nil, 0, 0, err
-		}
-		if buf.Len() <= liveViewportMaxFrameBytes {
-			return buf.Bytes(), targetW, targetH, nil
-		}
-	}
-	return nil, 0, 0, errors.New("viewport frame exceeds maximum size")
+	return encodeLiveViewportImage(img, maxWidth, quality)
 }
 
 // captureAgentBrowserReadOnlyJPEG opens a short-lived read-only CDP session to

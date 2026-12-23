@@ -351,7 +351,7 @@ func callLiveViewportFrame(ctx context.Context, cfg config.MobileConfig, req liv
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
 		},
 	}
 	response, err := transport.RoundTrip(request)

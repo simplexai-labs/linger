@@ -3527,15 +3527,22 @@ export class LocalServerModule implements Module {
   }
 
   /**
-   * Returns the private macOS browser-takeover / live-viewport Unix socket and
-   * shared secret for this Desktop app's active local TeamHub instance, or
-   * `undefined` on non-macOS hosts, when no local instance exists, or when
-   * `serverUrl` points to a different origin.
+   * Returns the private browser-takeover / live-viewport IPC endpoint (Unix
+   * socket on macOS/Linux, Named Pipe on Windows) and shared secret for this
+   * Desktop app's active local TeamHub instance, or `undefined` on unsupported
+   * platforms, when no local instance exists, or when `serverUrl` points to a
+   * different origin.
    */
   async browserTakeoverBridgeEnv(
     serverUrl?: string,
   ): Promise<BrowserTakeoverBridgeEnv | undefined> {
-    if (process.platform !== "darwin") return undefined;
+    if (
+      process.platform !== "darwin" &&
+      process.platform !== "linux" &&
+      process.platform !== "win32"
+    ) {
+      return undefined;
+    }
     const record = await this.#readRecord();
     const home = record?.home ?? this.#home;
     const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(

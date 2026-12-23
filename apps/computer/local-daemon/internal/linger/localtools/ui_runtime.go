@@ -181,7 +181,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	if op := m.operationForIdentity(identity); op != nil {
 		u.op = op
 		phoneEligible := m.takeover != nil && !op.live && op.spec.ExecutionRunRef != ""
-		u.phoneBrowser = phoneEligible && op.userChrome == nil
+		u.phoneBrowser = phoneEligible && op.userChrome == nil && !op.chromeRequired
 		u.phoneUserChrome = phoneEligible && op.userChrome != nil
 		if phoneEligible {
 			u.phoneOperation = op

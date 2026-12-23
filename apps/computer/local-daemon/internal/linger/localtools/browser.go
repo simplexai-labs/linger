@@ -689,9 +689,14 @@ func releaseOnce(slot chan struct{}) func() {
 }
 
 // unavailableComputerTools keeps the computer server bound when the desktop
-// driver is missing, so the Agent sees why instead of a missing server.
+// driver is missing (for example on Linux Wayland), so the Agent sees why
+// desktop control is unavailable while still being able to report browser
+// login/CAPTCHA blockers cleanly.
 func unavailableComputerTools() []tool {
-	return []tool{{Name: checkPermissionsTool, Description: "Report why desktop control is unavailable on this Computer. Browser and file tools do not need it.", InputSchema: schema(map[string]any{})}}
+	return []tool{
+		{Name: checkPermissionsTool, Description: "Report why desktop control is unavailable on this Computer. Browser and file tools do not need it.", InputSchema: schema(map[string]any{})},
+		{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()},
+	}
 }
 
 func (op *operation) computerUnavailable() error {

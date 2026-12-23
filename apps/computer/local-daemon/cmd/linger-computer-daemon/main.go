@@ -96,6 +96,14 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "runtime-setup" {
 		os.Exit(runRuntimeSetupCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdin, os.Stdout))
 	}
+	// Stateless capability probe used by Desktop before injecting platform-specific
+	// IPC bridge settings into an independently updated or rolled-back daemon binary.
+	if len(os.Args) == 2 && os.Args[1] == "capabilities" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"browserTakeoverBridge": []string{"darwin", "linux", "windows"},
+		})
+		os.Exit(0)
+	}
 	if handoff := recoverPendingUpgrade(os.Args[1:]); handoff != nil {
 		if execErr := handoff.Exec(); execErr != nil {
 			_, _ = fmt.Fprintln(os.Stderr, execErr)
