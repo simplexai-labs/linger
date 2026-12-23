@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -151,7 +150,7 @@ func TestLaunchAppRouteHintDoesNotBlockUnconnectedBrowserNavigate(t *testing.T) 
 	}
 
 	// Exploratory launch_app records a hint, NOT a short-circuiting block, even
-	// when everyday Chrome is unconnected (skipped or Linux built-in CDP).
+	// when everyday Chrome is unconnected (skipped or not installed).
 	op.recordLaunchDomainRoute("https://mail.google.com/mail/u/0/")
 	if got := m.DomainRoute("tenant-a", "owner-1", "https://docs.google.com/"); got != domainRouteHumanlike {
 		t.Fatalf("launch_app hint not recorded: got %q", got)
@@ -189,18 +188,13 @@ func TestLaunchAppRouteHintDoesNotBlockUnconnectedBrowserNavigate(t *testing.T) 
 }
 
 func TestDomainRouteShortCircuitRespectsChromeConnectionReadinessAndChannel(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome is not enabled on Linux")
-	}
-
 	t.Run("unconnected_installed_chrome_requires_connection_before_domain_route", func(t *testing.T) {
 		m, err := New(Options{StateDirectory: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = m.Close() })
-		m.noEverydayChrome = false
-		m.env = []string{fakeEverydayChrome(t)}
+		m.env = chromeHome(t)
 
 		if err := m.RecordDomainRoute("tenant-a", "owner-1", "https://shop.example.com/item", domainRouteHumanlike, "bot_wall:cloudflare"); err != nil {
 			t.Fatal(err)
@@ -227,8 +221,7 @@ func TestDomainRouteShortCircuitRespectsChromeConnectionReadinessAndChannel(t *t
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = m.Close() })
-		m.noEverydayChrome = false
-		m.env = []string{fakeEverydayChrome(t)}
+		m.env = chromeHome(t)
 
 		conn := &browserConnection{
 			TenantID:       "tenant-a",
@@ -282,7 +275,6 @@ func TestDomainRouteShortCircuitRespectsChromeConnectionReadinessAndChannel(t *t
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = m.Close() })
-		m.noEverydayChrome = false
 		m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
 
 		token := strings.Repeat("D", 43)

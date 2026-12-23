@@ -88,8 +88,8 @@ type Manager struct {
 	// pairing holds asynchronous Linger Chrome extension pairing requests,
 	// single-use launch tickets, and live Native Messaging push subscribers.
 	pairing browserPairingState
-	// noEverydayChrome marks a Linux desktop: it has no everyday Chrome
-	// profile lookup, so its Agents keep their own browser.
+	// noEverydayChrome disables everyday Chrome connection so tests and
+	// benchmarks can force the isolated Agent browser.
 	noEverydayChrome bool
 	// chromeProfiles admits one Operation at a time to each seat in an
 	// everyday Chrome profile, so tabs, refs and downloads of two tasks never
@@ -163,7 +163,7 @@ func New(options Options) (*Manager, error) {
 	if options.UIFeatures != nil {
 		features = *options.UIFeatures
 	}
-	m := &Manager{options: options, uiFeatures: features, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}, noEverydayChrome: runtime.GOOS == "linux"}
+	m := &Manager{options: options, uiFeatures: features, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}}
 	// In particular, do not inherit NODE_OPTIONS, Playwright MCP overrides,
 	// model keys, Gateway credentials, or ambient browser profiles.
 	m.env = childEnvironment(options.Environment)
@@ -369,14 +369,15 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	}
 	// An opt-in handoff host starts unconnected owners in the isolated Agent
 	// profile. Never substitute that profile for an existing connection.
-	op.chromeRequired = m.takeover == nil && op.userChrome == nil && m.everydayChromeForOwner(spec.TenantID, spec.OwnerActorID)
+	browserStatus := m.browserStatus(spec.TenantID, spec.OwnerActorID, op.userChrome)
+	op.chromeRequired = m.takeover == nil && browserStatus.State == browserNotConnected
 	catalog, err := m.toolCatalog(ctx, op)
 	if err != nil {
 		return errors.Join(err, op.close())
 	}
 	computerTools := catalog.computer
 	// The cached list is shared; the browser mode belongs to this owner.
-	browserTools := describeBrowserMode(slices.Clone(catalog.browser), op.userChrome != nil, op.chromeRequired, m.userChromeSupported())
+	browserTools := describeBrowserMode(slices.Clone(catalog.browser), op.userChrome != nil, op.chromeRequired, browserStatus.State != browserUnsupported)
 	computerCall, browserCall := op.computerCall, op.browserCall
 	var computerResolveTarget func(context.Context, string, json.RawMessage) *permission.Desktop
 	if runtime.GOOS == "darwin" && !m.localLinux() {
@@ -845,8 +846,7 @@ func (m *Manager) startPlaywright(ctx context.Context, launch playwrightLaunch) 
 
 // describeBrowserMode tells the Agent which Chrome the browser tools drive,
 // so it neither promises the user's logins nor asks for a debugging relaunch.
-// A Computer that cannot connect the everyday browser, such as Linux, never
-// suggests the connection card.
+// Only offer the connection card when this Computer can use it.
 func describeBrowserMode(tools []tool, userChrome, chromeRequired, connectable bool) []tool {
 	note := " Browser mode: a dedicated Agent Chrome profile, not the user's everyday Chrome, so the user's sign-ins are absent. To use their own signed-in Chrome when the task needs their sign-ins, run `teamhub browser connect` to post a connection card for them; never ask them for a token in a message, and never ask them to relaunch Chrome with --remote-debugging-port."
 	switch {

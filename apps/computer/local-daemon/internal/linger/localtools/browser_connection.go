@@ -110,7 +110,7 @@ func (e *BrowserCommandError) Error() string     { return e.Code + ": " + e.Mess
 func (e *BrowserCommandError) ErrorCode() string { return e.Code }
 
 // ConnectsEverydayBrowser reports whether this Computer can attach the
-// user's everyday Chrome. Linux cannot, so it does not declare the capability.
+// user's everyday Chrome.
 func (m *Manager) ConnectsEverydayBrowser() bool { return m.userChromeSupported() }
 
 func (m *Manager) userChromeSupported() bool {
@@ -121,14 +121,14 @@ func (m *Manager) userChromeSupported() bool {
 // desktop (or a Linger browser extension is already online over Native
 // Messaging) and can be connected through the Linger or Playwright Extension.
 func (m *Manager) everydayChrome() bool {
-	return m.userChromeSupported() && (chromeExecutable(m.env) != "" || m.hasOnlineLingerExtension())
+	return m.userChromeSupported() && (extensionChromeExecutable(m.env) != "" || m.hasOnlineLingerExtension())
 }
 
 // everydayChromeForOwner reports whether browser calls for this owner should
 // ask to connect their installed Chrome instead of falling back immediately
 // to the built-in local CDP browser.
 func (m *Manager) everydayChromeForOwner(tenantID, ownerActorID string) bool {
-	return tenantID != "" && ownerActorID != "" && m.everydayChrome() && !m.isBrowserConnectionSkipped(tenantID, ownerActorID)
+	return m.browserStatus(tenantID, ownerActorID, nil).State == browserNotConnected
 }
 
 func (m *Manager) browserConnectionPath(tenantID, ownerActorID string) string {
@@ -235,12 +235,16 @@ func (m *Manager) browserStatus(tenantID, ownerActorID string, connection *brows
 		return status
 	}
 	if connection == nil {
+		available := tenantID != "" && ownerActorID != "" && m.everydayChrome()
 		switch {
-		case m.everydayChromeForOwner(tenantID, ownerActorID):
-			status.State = browserNotConnected
-			status.Message = "Google Chrome is installed. Agents wait for the user to connect it, or to skip and use the built-in local CDP browser."
+		case runtime.GOOS == "linux" && !available:
+			status.State = browserUnsupported
+			status.Message = "Install Google Chrome to connect your everyday browser."
 		case m.isBrowserConnectionSkipped(tenantID, ownerActorID):
 			status.Message = "Chrome connection was skipped. Agents use the built-in local CDP browser without the user's sign-ins."
+		case available:
+			status.State = browserNotConnected
+			status.Message = "Google Chrome is installed. Agents wait for the user to connect it, or to skip and use the built-in local CDP browser."
 		default:
 			status.Message = "Google Chrome is not installed; Agents use the built-in local CDP browser without the user's sign-ins."
 		}

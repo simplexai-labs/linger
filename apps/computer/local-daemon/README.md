@@ -1868,11 +1868,11 @@ window diff, because Cua already waits for its own read-back after input. The MC
 initialize result carries no usage instructions, because Codex prepends them to
 every tool description and the model's tool listing would be truncated.
 
-On macOS and Windows, whenever Google Chrome is installed and the owner has
+On macOS, Windows and Linux, whenever Google Chrome is installed and the owner has
 neither connected it nor skipped the connection, browser tools ask to connect
-the owner's Chrome through the Playwright Extension. Owners who choose "Skip
+the owner's Chrome through the Linger extension. Owners who choose "Skip
 and remember" (persisted as `computer-tools/browser-connections/<owner>.skip`)
-or Computers without Chrome installed (and Linux) use a dedicated local CDP
+or Computers without Chrome installed use a dedicated local CDP
 profile stored under `computer-tools/browser-profiles/` in the state directory.
 A later successful `configure` clears the skip record automatically. That local
 profile runs in Google Chrome, or on macOS and Windows in Microsoft Edge when
@@ -2279,16 +2279,20 @@ Linger or the extension cancels in-flight handshakes, stops active Playwright
 relays, and detaches extension debugging without closing user-created tabs.
 The official Playwright Extension's token mode (`extension_kind: "playwright"`)
 remains supported in the same private store.
-macOS and Windows support this mode; Linux returns `unsupported`. When Google
+macOS, Windows and Linux support everyday Chrome. When Google
 Chrome is installed and the owner has neither connected it nor chosen "Skip and
 remember", the status is `not_connected` and browser calls wait for the user to
 connect or skip rather than silently falling back to the built-in local CDP
 browser. Completing either Linger extension pairing or Playwright token
 configuration clears any earlier "Skip and remember" marker for that owner. A
 Computer that can connect the everyday browser declares the host capability
-`browser_connection`. A Linux Computer, or one without the local browser tools,
-does not declare it, answers a connection request as unsupported, and does not
-tell Agents to post a connection card.
+`browser_connection`. On Linux the Daemon checks the standard Google Chrome
+profiles under `~/.config/google-chrome/` and accepts an online Linger extension
+over Native Messaging. Without either, an unpaired Linux Computer reports
+`unsupported` so Settings hides the connection action. While pairing is pending
+or being verified, Settings keeps the code and cancel action available even if
+Chrome becomes unavailable. Chromium, including Snap, remains available for
+isolated browsing.
 
 On Linux the managed browser is the first Google Chrome or Chromium found in the
 usual install folders, Snap included, and then on `PATH`. A Snap browser keeps

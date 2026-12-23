@@ -8,8 +8,8 @@ in.**
 ![Several agents share one Mac: they take turns on the desktop, and the browser is your own, already signed in](../assets/feature-desktop-three-agents.jpg)
 
 Your agents use your Mac, Windows PC or Linux desktop the way you do: they open
-the app, read each window the way a screen reader does, then click and type. On
-a Mac or Windows PC, connect your everyday Chrome once, and they work in Google
+the app, read each window the way a screen reader does, then click and type.
+Connect your everyday Chrome once, and they work in Google
 Sheets, Slides or LinkedIn as you, with the sign-ins you already have; the key
 that links them is stored only on your machine and never enters the chat or the
 model. On a Mac, switch to another app yourself, and the agent stops typing

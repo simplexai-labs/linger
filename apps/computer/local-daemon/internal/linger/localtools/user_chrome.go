@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -48,17 +49,34 @@ func environmentValue(env []string, key string) string {
 	return ""
 }
 
-// chromeExecutable returns the installed Google Chrome. The Agent profile and
-// the extension connection both use it; neither downloads a browser.
+// chromeExecutable includes Chromium and Snap for the isolated Agent profile.
 func chromeExecutable(env []string) string {
 	chrome, _ := BrowserCandidates(runtime.GOOS, env)
 	return firstFile(chrome)
 }
 
+func extensionChromeExecutable(env []string) string {
+	chrome, _ := BrowserCandidates(runtime.GOOS, env)
+	return firstExtensionBrowser(chrome)
+}
+
+// Linux profile discovery targets Google Chrome. Chromium has its own
+// profile, and its Snap build cannot launch the native host. A live Linger
+// extension can still identify its own browser over Native Messaging.
+func firstExtensionBrowser(candidates []string) string {
+	if runtime.GOOS == "linux" {
+		candidates = slices.DeleteFunc(candidates, func(path string) bool {
+			name := filepath.Base(path)
+			return name == "chromium" || name == "chromium-browser"
+		})
+	}
+	return firstFile(candidates)
+}
+
 // lingerChromiumExecutable returns Google Chrome or another Chromium-family
 // browser supported by Linger's Native Messaging host manifests.
 func lingerChromiumExecutable(env []string) string {
-	return firstFile(ChromiumBrowserCandidates(runtime.GOOS, env))
+	return firstExtensionBrowser(ChromiumBrowserCandidates(runtime.GOOS, env))
 }
 
 // ChromiumBrowserCandidates returns, in lookup order, where Google Chrome and
@@ -183,6 +201,13 @@ func edgeExecutable(env []string) string {
 	return firstFile(edge)
 }
 
+// Prefer Snap Chromium over Ubuntu's chromium-browser wrapper so the
+// isolated profile uses the confined browser's directory.
+var linuxSystemBrowserPaths = []string{
+	"/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/opt/google/chrome/chrome",
+	"/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+}
+
 // BrowserCandidates returns, in lookup order, where Google Chrome and
 // Microsoft Edge may be installed on goos. Edge has no Linux candidates
 // because the Agent profile falls back to it only on macOS and Windows.
@@ -191,9 +216,7 @@ func edgeExecutable(env []string) string {
 func BrowserCandidates(goos string, env []string) (chrome, edge []string) {
 	switch goos {
 	case "linux":
-		// Snap Chromium comes before /usr/bin/chromium-browser, which on Ubuntu
-		// is a script that runs it, so its confined profile folder is chosen.
-		chrome = []string{"/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/opt/google/chrome/chrome", "/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser"}
+		chrome = slices.Clone(linuxSystemBrowserPaths)
 		for _, folder := range filepath.SplitList(environmentValue(env, "PATH")) {
 			for _, name := range []string{"google-chrome-stable", "google-chrome", "chromium", "chromium-browser"} {
 				if filepath.IsAbs(folder) {
@@ -234,6 +257,10 @@ func firstFile(candidates []string) string {
 
 func chromeUserDataDirectory(env []string) string {
 	switch runtime.GOOS {
+	case "linux":
+		if home := environmentValue(env, "HOME"); home != "" {
+			return filepath.Join(home, ".config", "google-chrome")
+		}
 	case "darwin":
 		if home := environmentValue(env, "HOME"); home != "" {
 			return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
@@ -431,7 +458,7 @@ func installedLingerExtensionID(env []string, profile string) string {
 }
 
 func findUserChromeForExtension(env []string, requested, extensionID string) (userChromeInstall, error) {
-	executable := chromeExecutable(env)
+	executable := extensionChromeExecutable(env)
 	if executable == "" {
 		return userChromeInstall{}, &BrowserCommandError{"BROWSER_UNAVAILABLE", "install Google Chrome to connect the everyday browser", false}
 	}

@@ -452,11 +452,28 @@ func TestCuaInputNeedsFocusUnlessBackgroundToAnotherApp(t *testing.T) {
 func chromeHome(t *testing.T, versions ...string) []string {
 	t.Helper()
 	home := t.TempDir()
-	data := filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	var data, chrome string
 	env := []string{"HOME=" + home}
-	if runtime.GOOS == "windows" {
-		data = filepath.Join(home, "Google", "Chrome", "User Data")
+	switch runtime.GOOS {
+	case "windows":
 		env = []string{"LOCALAPPDATA=" + home}
+		chrome = filepath.Join(home, "Google", "Chrome", "Application", "chrome.exe")
+		data = filepath.Join(home, "Google", "Chrome", "User Data")
+	case "linux":
+		env = append(env, "PATH="+home)
+		chrome = filepath.Join(home, "google-chrome")
+		data = filepath.Join(home, ".config", "google-chrome")
+	case "darwin":
+		chrome = filepath.Join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+		data = filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	default:
+		t.Skip("everyday Chrome exists only on native desktops")
+	}
+	if err := os.MkdirAll(filepath.Dir(chrome), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(chrome, nil, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	for _, version := range versions {
 		if err := os.MkdirAll(filepath.Join(data, "Default", "Extensions", playwrightExtensionID, version), 0o700); err != nil {
@@ -467,9 +484,6 @@ func chromeHome(t *testing.T, versions ...string) []string {
 }
 
 func TestExtensionThatKeepsManyClientsGivesEachAgentItsOwnSeat(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
-		t.Skip("the everyday Chrome is connected on macOS and Windows")
-	}
 	for _, test := range []struct {
 		versions []string
 		many     bool
@@ -522,22 +536,6 @@ func TestExtensionThatKeepsManyClientsGivesEachAgentItsOwnSeat(t *testing.T) {
 	}
 }
 
-// extensionVersions installs the Playwright Extension versions in the
-// "Default" profile of the everyday Chrome that chromeEnv names.
-func extensionVersions(t *testing.T, chromeEnv string, versions ...string) {
-	t.Helper()
-	_, root, _ := strings.Cut(chromeEnv, "=")
-	data := filepath.Join(root, "Library", "Application Support", "Google", "Chrome")
-	if runtime.GOOS == "windows" {
-		data = filepath.Join(root, "Google", "Chrome", "User Data")
-	}
-	for _, version := range versions {
-		if err := os.MkdirAll(filepath.Join(data, "Default", "Extensions", playwrightExtensionID, version), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // With an extension that keeps many clients, two Agents keep their own
 // connections to one Chrome profile, and an unknown action blocks only the
 // seat it was sent to.
@@ -549,9 +547,8 @@ func TestEverydayChromeSeatsKeepAgentsApart(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "launches")
 	m := laneManager(t, t.TempDir())
 	m.options = Options{StateDirectory: t.TempDir(), NodePath: executable, PlaywrightEntry: fixtureEntry(t)}
-	chromeEnv := fakeEverydayChrome(t)
-	extensionVersions(t, chromeEnv, "0.5.0_0")
-	m.env = []string{chromeEnv, "LINGER_LOCAL_TOOL_FIXTURE=count-launch", "LINGER_LOCAL_TOOL_MARKER=" + marker}
+	chromeEnv := chromeHome(t, "0.5.0_0")
+	m.env = append(chromeEnv, "LINGER_LOCAL_TOOL_FIXTURE=count-launch", "LINGER_LOCAL_TOOL_MARKER="+marker)
 	workspace := t.TempDir()
 	chrome := &browserConnection{Profile: "Default", Token: "token-a", State: browserConnected}
 	task := func(agent string) error {
@@ -600,9 +597,7 @@ func TestEverydayChromeSeatsKeepAgentsApart(t *testing.T) {
 // profile before the extension updated.
 func TestBrowserConfigureBesideATaskWhenTheExtensionKeepsManyClients(t *testing.T) {
 	m := newConnectionManager(t)
-	chromeEnv := fakeEverydayChrome(t)
-	extensionVersions(t, chromeEnv, "0.5.0_0")
-	m.env = []string{chromeEnv}
+	m.env = chromeHome(t, "0.5.0_0")
 	release, err := m.acquireChromeProfile(t.Context(), "Default")
 	if err != nil {
 		t.Fatal(err)

@@ -45,6 +45,10 @@ type BrowserPairingStatus struct {
 	Message   string     `json:"message,omitempty"`
 }
 
+func (p *BrowserPairingStatus) active() bool {
+	return p != nil && (p.State == "pending" || p.State == "verifying")
+}
+
 type pendingBrowserPairing struct {
 	RequestID      string
 	Code           string
@@ -579,7 +583,7 @@ func (m *Manager) pairingStatusForOwner(tenantID, ownerActorID string) *BrowserP
 		Message:   current.Message,
 		ExpiresAt: &expiresAt,
 	}
-	if current.State == "pending" || current.State == "verifying" {
+	if status.active() {
 		status.Code = current.Code
 	}
 	return status
@@ -587,7 +591,13 @@ func (m *Manager) pairingStatusForOwner(tenantID, ownerActorID string) *BrowserP
 
 func (m *Manager) browserStatusForOwner(tenantID, ownerActorID string, connection *browserConnection) BrowserStatus {
 	status := m.browserStatus(tenantID, ownerActorID, connection)
-	if m.userChromeSupported() {
+	status.Pairing = m.pairingStatusForOwner(tenantID, ownerActorID)
+	// Keep the code and cancel action visible while waiting for Chrome to return.
+	if status.State == browserUnsupported && status.Pairing.active() {
+		status.State = browserIsolated
+		status.Message = "Browser pairing is in progress."
+	}
+	if status.State != browserUnsupported {
 		supported := true
 		installed := m.hasLingerExtensionInstalled("")
 		status.PairingSupported = &supported
@@ -607,9 +617,6 @@ func (m *Manager) browserStatusForOwner(tenantID, ownerActorID string, connectio
 			allowed := !extensionFileAccessOffFor(filepath.Join(data, connection.Profile), playwrightExtensionID)
 			status.FileAccessAllowed = &allowed
 		}
-	}
-	if pairing := m.pairingStatusForOwner(tenantID, ownerActorID); pairing != nil {
-		status.Pairing = pairing
 	}
 	return status
 }

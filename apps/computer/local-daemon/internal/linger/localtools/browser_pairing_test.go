@@ -91,7 +91,6 @@ func newPairingTestManager(t *testing.T, stateDir, homeDir, computerID, displayN
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.noEverydayChrome = false
 	t.Cleanup(func() { _ = m.Close() })
 	return m
 }
@@ -138,6 +137,7 @@ func TestBrowserPairingTicketLifecycleAndSingleUse(t *testing.T) {
 	stateDir := t.TempDir()
 	homeDir := t.TempDir()
 	m := newPairingTestManager(t, stateDir, homeDir, "comp-1", "Test Mac")
+	m.env = chromeHome(t)
 	bridge := m.BrowserBridgeHandler()
 
 	// Start pairing and inspect through the bridge handler.
@@ -1181,13 +1181,9 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 }
 
 func TestBrowserPairingSkipInteraction(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome pairing is not enabled on Linux")
-	}
-
 	t.Run("completing_pairing_clears_skip_marker_and_routes_to_extension", func(t *testing.T) {
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-skip", "Skip Mac")
-		m.env = []string{fakeEverydayChrome(t)}
+		m.env = chromeHome(t)
 		bridge := m.BrowserBridgeHandler()
 		m.verifyUserChromeFn = func(_ context.Context, _ *browserConnection) error { return nil }
 
@@ -1255,6 +1251,7 @@ func TestBrowserPairingSkipInteraction(t *testing.T) {
 
 	t.Run("skip_cancels_pending_pairing_and_writes_skip_marker", func(t *testing.T) {
 		m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-skip-pending", "Skip Pending Mac")
+		m.env = chromeHome(t)
 		bridge := m.BrowserBridgeHandler()
 		started, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "start_pairing", "Default", "")
 		if err != nil || started.Pairing == nil || started.Pairing.State != "pending" {
@@ -1275,9 +1272,6 @@ func TestBrowserPairingSkipInteraction(t *testing.T) {
 }
 
 func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome is not enabled on Linux")
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1291,7 +1285,6 @@ func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	m.noEverydayChrome = false
 	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
 
 	token1 := strings.Repeat("A", 43)
@@ -1319,9 +1312,6 @@ func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T)
 }
 
 func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome is not enabled on Linux")
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1335,7 +1325,6 @@ func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *tes
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	m.noEverydayChrome = false
 	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
 
 	if err := m.storeBrowserConnection(&browserConnection{
@@ -1367,9 +1356,6 @@ func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *tes
 }
 
 func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome is not enabled on Linux")
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1383,7 +1369,6 @@ func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	m.noEverydayChrome = false
 	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
 
 	token := strings.Repeat("R", 43)
@@ -1441,9 +1426,6 @@ func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
 }
 
 func TestVerifyPairedConnectionReplacementAtomicallyBumpsDisconnectGen(t *testing.T) {
-	if runtime.GOOS == "linux" {
-		t.Skip("everyday Chrome pairing is not enabled on Linux")
-	}
 	m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-atomic", "Atomic Mac")
 	bridge := m.BrowserBridgeHandler()
 	m.verifyUserChromeFn = func(_ context.Context, _ *browserConnection) error { return nil }
@@ -2000,7 +1982,7 @@ func TestResolveUserChromeExecutableSupportsNativeHostAndChromiumBrowsers(t *tes
 		BrowserExecutable: customBrowser,
 		Profile:           "Default",
 	}
-	if got, want := m.resolveUserChromeExecutable(legacyConn), chromeExecutable(m.env); got != want {
+	if got, want := m.resolveUserChromeExecutable(legacyConn), extensionChromeExecutable(m.env); got != want {
 		t.Fatalf("resolveUserChromeExecutable(playwright) = %q, want %q", got, want)
 	}
 
@@ -2107,7 +2089,7 @@ func TestNativeMessagingPairingPropagatesParentBrowserExecutable(t *testing.T) {
 		options: Options{NodePath: executable, PlaywrightEntry: "/bundle/playwright-mcp/cli.js"},
 		env:     []string{"LINGER_LOCAL_TOOL_FIXTURE=record-launch", "LINGER_LOCAL_TOOL_MARKER=" + marker},
 	}
-	op := &operation{manager: launchMgr, spec: provider.OperationSpec{WorkingDirectory: t.TempDir()}, directory: t.TempDir(), cancel: func() {}}
+	op := &operation{manager: launchMgr, spec: provider.OperationSpec{WorkingDirectory: t.TempDir()}, directory: filepath.Join(t.TempDir(), "op"), cancel: func() {}}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	client, err := op.startUserChromeBrowser(ctx, verifiedConn)

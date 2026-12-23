@@ -343,12 +343,9 @@ func (m *Manager) resolveUserChromeExecutable(chrome *browserConnection) string 
 		if execPath := validatedBrowserExecutable(m.reportedBrowserExecutable(chrome.InstallationID)); execPath != "" {
 			return execPath
 		}
-		if execPath := chromeExecutable(m.env); execPath != "" {
-			return execPath
-		}
 		return lingerChromiumExecutable(m.env)
 	}
-	return chromeExecutable(m.env)
+	return extensionChromeExecutable(m.env)
 }
 
 // startUserChromeBrowser connects through the Linger or Playwright Extension
