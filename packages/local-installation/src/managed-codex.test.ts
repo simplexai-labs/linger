@@ -161,7 +161,7 @@ it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-sour
   expect(probeRuntimes).toHaveBeenCalledWith(
     expect.objectContaining({
       runtimes: ["codex"],
-      configuredPaths: { codex: managedCodex },
+      harnessRoot: path.join(scratch, "runtime", "harness"),
       includeBundled: true,
     }),
   );

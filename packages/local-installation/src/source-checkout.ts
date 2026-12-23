@@ -86,9 +86,7 @@ export interface SourceInstallOptions {
   // Cold-resume restarts of an existing checkout reuse an installed runtime
   // after one inspection and overlap runtime preparation with service startup.
   resume?: boolean;
-  // Cross-version updates onto a new checkout skip `localmodels harness plan`
-  // and `apply` when the daemon probe confirms an already-installed runtime
-  // meets the pinned runtime baseline.
+  // Reuse installations that meet the daemon compatibility requirements.
   reuseInstalledIfCompatible?: boolean;
   // A start from the saved setup (a resume, including the first one after an
   // app update onto a new checkout) reports local models that do not come

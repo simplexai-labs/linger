@@ -87,8 +87,7 @@ export async function runtimeStatus(
 }
 
 /**
- * Installs one runtime the way an installation does (the harness plan and
- * apply), reusing one already installed. Byte progress goes out as
+ * Reuses a verified runtime or asks the daemon to install it. Byte progress uses
  * {"event":"progress"} lines, a few a second; the last line is the outcome.
  */
 export async function prepareSetupRuntime(

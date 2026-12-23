@@ -35,18 +35,16 @@ type desktopAppLocalmodelsBundle struct {
 }
 
 type desktopAppLocalmodelsArtifact struct {
-	ArtifactID       string            `json:"artifactId"`
-	Format           string            `json:"format"`
-	URL              string            `json:"url"`
-	Mirrors          []string          `json:"mirrors,omitempty"`
-	SHA256           string            `json:"sha256"`
-	Size             int64             `json:"size"`
-	Version          string            `json:"version"`
-	SourceCommit     string            `json:"sourceCommit"`
-	ManifestSHA256   string            `json:"manifestSha256"`
-	CLIContract      string            `json:"cliContract,omitempty"`
-	RuntimeVersions  map[string]string `json:"runtimeVersions,omitempty"`
-	RuntimeBaselines map[string]string `json:"runtimeBaselines,omitempty"`
+	ArtifactID     string   `json:"artifactId"`
+	Format         string   `json:"format"`
+	URL            string   `json:"url"`
+	Mirrors        []string `json:"mirrors,omitempty"`
+	SHA256         string   `json:"sha256"`
+	Size           int64    `json:"size"`
+	Version        string   `json:"version"`
+	SourceCommit   string   `json:"sourceCommit"`
+	ManifestSHA256 string   `json:"manifestSha256"`
+	CLIContract    string   `json:"cliContract,omitempty"`
 }
 
 type desktopAppLocalmodelsPythonBundle struct {
@@ -187,22 +185,9 @@ func verifyDesktopAppManifestEnvelope(
 	return doc, mappedChannel, nil
 }
 
-func validateDesktopAppRuntimeBaselines(
-	runtimeBaselines map[string]string,
-	opts VerifyKitManifestOptions,
-) error {
-	pi := strings.TrimSpace(runtimeBaselines["pi"])
-	if pi == "" {
-		// Desktop manifests may omit the optional harness baselines.
-		return nil
-	}
-	return opts.checkPiVersion("runtimeBaselines", pi)
-}
-
 func validateDesktopAppLocalmodelsTarget(
 	doc desktopAppManifestV3,
 	target string,
-	opts VerifyKitManifestOptions,
 ) (desktopAppLocalmodelsArtifact, string, string, error) {
 	if doc.Bundles.Localmodels == nil || doc.Bundles.Localmodels.Arch != "per-target" {
 		return desktopAppLocalmodelsArtifact{}, "", "", &KitManifestError{
@@ -261,7 +246,7 @@ func validateDesktopAppLocalmodelsTarget(
 	}
 	if cliContract != "" {
 		major, _, ok := parseMajorMinor(cliContract)
-		if !ok || (major != SupportedKitCLIContractMajor && major != SupportedKitCLIContractMajorV4) {
+		if !ok || !isSupportedKitCLIContractMajor(major) {
 			return desktopAppLocalmodelsArtifact{}, "", "", &KitManifestError{
 				Code:    ErrCodeIncompatibleCLIContract,
 				Message: fmt.Sprintf("unsupported localmodels cliContract %q", cliContract),
@@ -269,9 +254,6 @@ func validateDesktopAppLocalmodelsTarget(
 		}
 	}
 
-	if err := validateDesktopAppRuntimeBaselines(kitArt.RuntimeBaselines, opts); err != nil {
-		return desktopAppLocalmodelsArtifact{}, "", "", err
-	}
 	return kitArt, kitVersion, cliContract, nil
 }
 
@@ -338,7 +320,7 @@ func VerifyDesktopAppManifestLocalmodels(
 	if target == "" {
 		target = CurrentKitTarget()
 	}
-	kitArt, kitVersion, cliContract, err := validateDesktopAppLocalmodelsTarget(doc, target, opts)
+	kitArt, kitVersion, cliContract, err := validateDesktopAppLocalmodelsTarget(doc, target)
 	if err != nil {
 		return KitManifestV2{}, KitManifestTarget{}, "", err
 	}
@@ -381,8 +363,6 @@ func VerifyDesktopAppManifestLocalmodels(
 			ArchiveLayout:    archiveLayout,
 			MinLingerVersion: doc.Compat.MinShellVersion,
 		},
-		RuntimeVersions:  kitArt.RuntimeVersions,
-		RuntimeBaselines: kitArt.RuntimeBaselines,
 		Kits: map[string]KitManifestTarget{
 			target: kitTarget,
 		},
