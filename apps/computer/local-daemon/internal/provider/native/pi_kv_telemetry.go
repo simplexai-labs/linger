@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -21,15 +22,18 @@ const (
 )
 
 type piKVCacheMeta struct {
-	TurnIndex           *int   `json:"turnIndex"`
-	Provider            string `json:"provider"`
-	Model               string `json:"model"`
-	StrataPinActive     bool   `json:"strataPinActive"`
-	InputTokens         *int64 `json:"inputTokens"`
-	CacheReadTokens     *int64 `json:"cacheReadTokens"`
-	CacheWriteTokens    *int64 `json:"cacheWriteTokens"`
-	OutputTokens        *int64 `json:"outputTokens"`
-	DeferredToolsLoaded *bool  `json:"deferredToolsLoaded"`
+	TurnIndex                   *int     `json:"turnIndex"`
+	Provider                    string   `json:"provider"`
+	Model                       string   `json:"model"`
+	StrataPinActive             bool     `json:"strataPinActive"`
+	InputTokens                 *int64   `json:"inputTokens"`
+	CacheReadTokens             *int64   `json:"cacheReadTokens"`
+	CacheWriteTokens            *int64   `json:"cacheWriteTokens"`
+	OutputTokens                *int64   `json:"outputTokens"`
+	DeferredToolsLoaded         *bool    `json:"deferredToolsLoaded"`
+	ReasoningEffort             string   `json:"reasoningEffort,omitempty"`
+	EffortChanged               *bool    `json:"effortChanged,omitempty"`
+	MidConvoSystemPatchSections []string `json:"midConvoSystemPatchSections,omitempty"`
 }
 
 type piProviderEndpointMeta struct {
@@ -38,19 +42,22 @@ type piProviderEndpointMeta struct {
 }
 
 type piTurnKVCacheObservation struct {
-	operationID         string
-	turnIndex           int
-	requestIndex        int
-	provider            string
-	model               string
-	engine              string
-	inputTokens         int64
-	cacheReadTokens     int64
-	cacheWriteTokens    int64
-	promptTokens        int64
-	outputTokens        int64
-	kvHitRatio          float64
-	deferredToolsLoaded bool
+	operationID                 string
+	turnIndex                   int
+	requestIndex                int
+	provider                    string
+	model                       string
+	engine                      string
+	inputTokens                 int64
+	cacheReadTokens             int64
+	cacheWriteTokens            int64
+	promptTokens                int64
+	outputTokens                int64
+	kvHitRatio                  float64
+	deferredToolsLoaded         bool
+	reasoningEffort             string
+	effortChanged               bool
+	midConvoSystemPatchSections []string
 }
 
 func normalizePiLocalEngine(engine string) string {
@@ -318,21 +325,50 @@ func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallba
 	requestIndex := t.kvRequestIndex
 	t.kvRequestIndex++
 	engine := piClassifyEngine(provider, t.localEngine, endpoint.BaseURL, endpoint.API, strataPinActive)
+	var reasoningEffort string
+	var effortChanged bool
+	var midConvoSystemPatchSections []string
+	if kvMeta != nil {
+		reasoningEffort = canonicalEffortName(kvMeta.ReasoningEffort)
+		effortChanged = kvMeta.EffortChanged != nil && *kvMeta.EffortChanged
+		midConvoSystemPatchSections = normalizeKVMidConvoSystemPatchSections(kvMeta.MidConvoSystemPatchSections)
+	}
 	return piTurnKVCacheObservation{
-		operationID:         t.operationID,
-		turnIndex:           turnIndex,
-		requestIndex:        requestIndex,
-		provider:            provider,
-		model:               model,
-		engine:              engine,
-		inputTokens:         count.Input,
-		cacheReadTokens:     count.CacheRead,
-		cacheWriteTokens:    count.CacheWrite,
-		promptTokens:        promptTokens,
-		outputTokens:        count.Output,
-		kvHitRatio:          kvHitRatio,
-		deferredToolsLoaded: deferredLoaded,
+		operationID:                 t.operationID,
+		turnIndex:                   turnIndex,
+		requestIndex:                requestIndex,
+		provider:                    provider,
+		model:                       model,
+		engine:                      engine,
+		inputTokens:                 count.Input,
+		cacheReadTokens:             count.CacheRead,
+		cacheWriteTokens:            count.CacheWrite,
+		promptTokens:                promptTokens,
+		outputTokens:                count.Output,
+		kvHitRatio:                  kvHitRatio,
+		deferredToolsLoaded:         deferredLoaded,
+		reasoningEffort:             reasoningEffort,
+		effortChanged:               effortChanged,
+		midConvoSystemPatchSections: midConvoSystemPatchSections,
 	}, true
+}
+
+func normalizeKVMidConvoSystemPatchSections(sections []string) []string {
+	if len(sections) == 0 {
+		return nil
+	}
+	var out []string
+	for _, raw := range sections {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || slices.Contains(out, trimmed) {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
@@ -340,7 +376,7 @@ func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Info(piTurnKVCacheEvent,
+	args := []any{
 		"operation_id", obs.operationID,
 		"turn_index", obs.turnIndex,
 		"request_index", obs.requestIndex,
@@ -354,5 +390,11 @@ func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
 		"output_tokens", obs.outputTokens,
 		"kv_hit_ratio", obs.kvHitRatio,
 		"deferred_tools_loaded", obs.deferredToolsLoaded,
-	)
+		"reasoning_effort", obs.reasoningEffort,
+		"effort_changed", obs.effortChanged,
+	}
+	if len(obs.midConvoSystemPatchSections) > 0 {
+		args = append(args, "mid_convo_system_patch_sections", obs.midConvoSystemPatchSections)
+	}
+	logger.Info(piTurnKVCacheEvent, args...)
 }

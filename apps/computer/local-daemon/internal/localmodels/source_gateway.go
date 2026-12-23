@@ -207,12 +207,18 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	foundWindow, foundEfforts, _ := byokListedModelMetadata(rows, endpoint.ModelID)
 	var foundSlots uint64
 	var foundEngine, foundNativeJSONSchema, foundThinkingControl string
+	var foundEffortPosition, foundDefaultEffort string
 	var foundThinkingFromStatus bool
 	if startup {
 		baseURL := endpoint.BaseURL + endpoint.Path
 		wantSlots := endpoint.Concurrency < minByokConcurrency
 		if info, ok := fetchPolyStrataStatus(ctx, client, baseURL, endpoint.APIKey, endpoint.Private); ok {
 			foundEngine = info.Engine
+			foundEffortPosition = info.EffortPosition
+			foundDefaultEffort = info.DefaultEffort
+			if len(foundEfforts) == 0 && len(info.SupportedEfforts) > 0 {
+				foundEfforts = slices.Clone(info.SupportedEfforts)
+			}
 			if wantSlots {
 				foundSlots = info.ServingSlots
 			}
@@ -259,6 +265,14 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	if startup {
 		if effortsChanged {
 			updated.SupportedEfforts = foundEfforts
+		}
+		if foundEffortPosition != "" && updated.EffortPosition != foundEffortPosition {
+			updated.EffortPosition = foundEffortPosition
+			changed = true
+		}
+		if foundDefaultEffort != "" && updated.DefaultEffort != foundDefaultEffort {
+			updated.DefaultEffort = foundDefaultEffort
+			changed = true
 		}
 		if updated.Concurrency < minByokConcurrency && foundSlots > 0 && updated.ProbedSlots != foundSlots {
 			updated.ProbedSlots = foundSlots

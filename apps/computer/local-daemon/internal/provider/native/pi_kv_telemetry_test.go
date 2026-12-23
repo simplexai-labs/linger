@@ -7,25 +7,66 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 type piKVCacheLogRecord struct {
-	Msg                 string  `json:"msg"`
-	OperationID         string  `json:"operation_id"`
-	TurnIndex           int     `json:"turn_index"`
-	Provider            string  `json:"provider"`
-	Model               string  `json:"model"`
-	Engine              string  `json:"engine"`
-	InputTokens         int64   `json:"input_tokens"`
-	CacheReadTokens     int64   `json:"cache_read_tokens"`
-	CacheWriteTokens    int64   `json:"cache_write_tokens"`
-	PromptTokens        int64   `json:"prompt_tokens"`
-	OutputTokens        int64   `json:"output_tokens"`
-	KVHitRatio          float64 `json:"kv_hit_ratio"`
-	DeferredToolsLoaded bool    `json:"deferred_tools_loaded"`
+	Msg                         string   `json:"msg"`
+	OperationID                 string   `json:"operation_id"`
+	TurnIndex                   int      `json:"turn_index"`
+	Provider                    string   `json:"provider"`
+	Model                       string   `json:"model"`
+	Engine                      string   `json:"engine"`
+	InputTokens                 int64    `json:"input_tokens"`
+	CacheReadTokens             int64    `json:"cache_read_tokens"`
+	CacheWriteTokens            int64    `json:"cache_write_tokens"`
+	PromptTokens                int64    `json:"prompt_tokens"`
+	OutputTokens                int64    `json:"output_tokens"`
+	KVHitRatio                  float64  `json:"kv_hit_ratio"`
+	DeferredToolsLoaded         bool     `json:"deferred_tools_loaded"`
+	ReasoningEffort             string   `json:"reasoning_effort"`
+	EffortChanged               bool     `json:"effort_changed"`
+	MidConvoSystemPatchSections []string `json:"mid_convo_system_patch_sections"`
+}
+
+func piKVCacheLogRecordEqual(a, b piKVCacheLogRecord) bool {
+	return a.Msg == b.Msg &&
+		a.OperationID == b.OperationID &&
+		a.TurnIndex == b.TurnIndex &&
+		a.Provider == b.Provider &&
+		a.Model == b.Model &&
+		a.Engine == b.Engine &&
+		a.InputTokens == b.InputTokens &&
+		a.CacheReadTokens == b.CacheReadTokens &&
+		a.CacheWriteTokens == b.CacheWriteTokens &&
+		a.PromptTokens == b.PromptTokens &&
+		a.OutputTokens == b.OutputTokens &&
+		a.KVHitRatio == b.KVHitRatio &&
+		a.DeferredToolsLoaded == b.DeferredToolsLoaded &&
+		a.ReasoningEffort == b.ReasoningEffort &&
+		a.EffortChanged == b.EffortChanged &&
+		slices.Equal(a.MidConvoSystemPatchSections, b.MidConvoSystemPatchSections)
+}
+
+func parsePiKVCacheRawLogs(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(line), &doc); err != nil {
+			t.Fatalf("unmarshal raw log line %q: %v", line, err)
+		}
+		if doc["msg"] == piTurnKVCacheEvent {
+			out = append(out, doc)
+		}
+	}
+	return out
 }
 
 func parsePiKVCacheLogs(t *testing.T, raw string) []piKVCacheLogRecord {
@@ -352,7 +393,7 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			},
 		}
 		for i := range want {
-			if records[i] != want[i] {
+			if !piKVCacheLogRecordEqual(records[i], want[i]) {
 				t.Fatalf("record[%d] = %+v, want %+v", i, records[i], want[i])
 			}
 		}
@@ -535,6 +576,144 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 		got := records[0]
 		if got.OperationID != "op-warmup-kv" || got.TurnIndex != 0 || got.Provider != "localmodels" || got.Model != "test-qwen" || got.Engine != "polystrata" || got.InputTokens != 100 || got.CacheWriteTokens != 100 || got.PromptTokens != 200 || got.KVHitRatio != 0 || got.DeferredToolsLoaded {
 			t.Fatalf("warmup record = %+v", got)
+		}
+	})
+
+	t.Run("reasoning_effort_effort_changed_and_mid_convo_system_patch_sections", func(t *testing.T) {
+		var logs piSyncBuffer
+		logger := slog.New(slog.NewJSONHandler(&logs, nil))
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+
+		proc := &piProcess{sessionID: "sess-kv-effort", pending: map[string]chan piReply{}}
+		turn := newPiTurn(ctx, cancel, proc, false, releaseFence{}, logger)
+		turn.operationID = "op-kv-effort"
+		if err := proc.bind(turn); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { proc.unbind(turn) })
+
+		sendKVStatus := func(meta map[string]any) {
+			statusText, err := json.Marshal(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(map[string]any{
+				"type":       "extension_ui_request",
+				"id":         "kv-status",
+				"method":     "setStatus",
+				"statusKey":  piKVCacheStatusKey,
+				"statusText": string(statusText),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proc.answerDialog(raw)
+		}
+
+		turn.apply(piDecodeEventFrame(t, map[string]any{"type": "agent_start"}), now)
+
+		// Turn 0: legacy payload omitting new fields logs empty effort, effort_changed=false, and omits patch sections.
+		turn.apply(piDecodeEventFrame(t, map[string]any{"type": "turn_start", "turnIndex": 0}), now)
+		sendKVStatus(map[string]any{
+			"turnIndex":       0,
+			"provider":        "polystrata",
+			"model":           "demo",
+			"strataPinActive": true,
+		})
+		turn.apply(piDecodeEventFrame(t, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "polystrata",
+				"model":      "demo",
+				"stopReason": "toolUse",
+				"content":    []any{},
+				"usage":      map[string]any{"input": 1000, "output": 20, "cacheRead": 0, "cacheWrite": 0},
+			},
+		}), now)
+
+		// Turn 1: " OFF " normalizes to "none", effortChanged=false, whitespace-only patch sections are omitted.
+		turn.apply(piDecodeEventFrame(t, map[string]any{"type": "turn_start", "turnIndex": 1}), now)
+		sendKVStatus(map[string]any{
+			"turnIndex":                   1,
+			"provider":                    "polystrata",
+			"model":                       "demo",
+			"strataPinActive":             true,
+			"reasoningEffort":             " OFF ",
+			"effortChanged":               false,
+			"midConvoSystemPatchSections": []string{"", "   "},
+		})
+		turn.apply(piDecodeEventFrame(t, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "polystrata",
+				"model":      "demo",
+				"stopReason": "toolUse",
+				"content":    []any{},
+				"usage":      map[string]any{"input": 100, "output": 20, "cacheRead": 900, "cacheWrite": 0},
+			},
+		}), now)
+
+		// Turn 2: effort changed to "Medium", mid-conversation system patch sections trimmed and deduplicated.
+		turn.apply(piDecodeEventFrame(t, map[string]any{"type": "turn_start", "turnIndex": 2}), now)
+		sendKVStatus(map[string]any{
+			"turnIndex":                   2,
+			"provider":                    "polystrata",
+			"model":                       "demo",
+			"strataPinActive":             true,
+			"reasoningEffort":             " Medium ",
+			"effortChanged":               true,
+			"midConvoSystemPatchSections": []string{" mcp_servers ", "preamble", "mcp_servers", ""},
+		})
+		turn.apply(piDecodeEventFrame(t, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "polystrata",
+				"model":      "demo",
+				"stopReason": "stop",
+				"content":    []any{map[string]any{"type": "text", "text": "done"}},
+				"usage":      map[string]any{"input": 800, "output": 30, "cacheRead": 200, "cacheWrite": 0},
+			},
+		}), now)
+
+		records := parsePiKVCacheLogs(t, logs.String())
+		rawRecords := parsePiKVCacheRawLogs(t, logs.String())
+		if len(records) != 3 || len(rawRecords) != 3 {
+			t.Fatalf("records=%d rawRecords=%d, want 3", len(records), len(rawRecords))
+		}
+
+		// Turn 0: older payload without new fields.
+		if records[0].ReasoningEffort != "" || records[0].EffortChanged || len(records[0].MidConvoSystemPatchSections) != 0 {
+			t.Fatalf("turn 0 record = %+v", records[0])
+		}
+		if _, has := rawRecords[0]["mid_convo_system_patch_sections"]; has {
+			t.Fatalf("turn 0 clean log must omit mid_convo_system_patch_sections, got %v", rawRecords[0])
+		}
+		if gotEffort, has := rawRecords[0]["reasoning_effort"]; !has || gotEffort != "" {
+			t.Fatalf("turn 0 reasoning_effort = (%v, has=%v), want empty string", gotEffort, has)
+		}
+		if gotChanged, has := rawRecords[0]["effort_changed"]; !has || gotChanged != false {
+			t.Fatalf("turn 0 effort_changed = (%v, has=%v), want false", gotChanged, has)
+		}
+
+		// Turn 1: " OFF " -> "none", effortChanged=false, blank patch sections omitted.
+		if records[1].ReasoningEffort != "none" || records[1].EffortChanged || len(records[1].MidConvoSystemPatchSections) != 0 {
+			t.Fatalf("turn 1 record = %+v", records[1])
+		}
+		if _, has := rawRecords[1]["mid_convo_system_patch_sections"]; has {
+			t.Fatalf("turn 1 whitespace-only patch sections must be omitted, got %v", rawRecords[1])
+		}
+
+		// Turn 2: " Medium " -> "medium", effortChanged=true, sections=["mcp_servers", "preamble"].
+		if records[2].ReasoningEffort != "medium" || !records[2].EffortChanged ||
+			!slices.Equal(records[2].MidConvoSystemPatchSections, []string{"mcp_servers", "preamble"}) {
+			t.Fatalf("turn 2 record = %+v", records[2])
+		}
+		if _, has := rawRecords[2]["mid_convo_system_patch_sections"]; !has {
+			t.Fatalf("turn 2 log missing mid_convo_system_patch_sections: %v", rawRecords[2])
 		}
 	})
 }

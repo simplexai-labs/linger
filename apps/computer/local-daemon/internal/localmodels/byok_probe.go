@@ -108,6 +108,8 @@ type ByokCredentials struct {
 	ContextWindow                uint64   `json:"context_window"`
 	ExplicitContextWindow        bool     `json:"explicit_context_window"`
 	SupportedEfforts             []string `json:"supported_efforts,omitempty"`
+	EffortPosition               string   `json:"effort_position,omitempty"`
+	DefaultEffort                string   `json:"default_effort,omitempty"`
 	Concurrency                  uint64   `json:"concurrency,omitempty"`
 	ProbedSlots                  uint64   `json:"probed_slots,omitempty"`
 	Engine                       string   `json:"engine,omitempty"`
@@ -327,6 +329,9 @@ type polyStrataStatusInfo struct {
 	ConstrainedDecoding *bool
 	StreamBuffered      *bool
 	ThinkingControl     string
+	EffortPosition      string
+	DefaultEffort       string
+	SupportedEfforts    []string
 }
 
 func polyStrataCapabilities(doc map[string]any) polyStrataStatusInfo {
@@ -345,6 +350,10 @@ func polyStrataCapabilities(doc map[string]any) polyStrataStatusInfo {
 	if info.ThinkingControl == "" {
 		info.ThinkingControl = piThinkingControlReasoningEffortNone
 	}
+	effortMeta := parsePolyStrataReasoningEffortMeta(doc)
+	info.EffortPosition = effortMeta.EffortPosition
+	info.DefaultEffort = sanitizeByokSingleEffort(effortMeta.DefaultEffort)
+	info.SupportedEfforts = sanitizeByokEfforts(effortMeta.SupportedEfforts)
 	return info
 }
 
@@ -901,6 +910,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ContextWindow                uint64 `json:"context_window"`
 		ExplicitContextWindow        *bool  `json:"explicit_context_window"`
 		SupportedEfforts             any    `json:"supported_efforts"`
+		EffortPosition               string `json:"effort_position"`
+		DefaultEffort                string `json:"default_effort"`
 		Concurrency                  uint64 `json:"concurrency"`
 		ProbedSlots                  uint64 `json:"probed_slots"`
 		Engine                       string `json:"engine"`
@@ -969,6 +980,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ContextWindow:                window,
 		ExplicitContextWindow:        explicitWindow,
 		SupportedEfforts:             sanitizeByokEfforts(doc.SupportedEfforts),
+		EffortPosition:               normalizeEffortPosition(doc.EffortPosition),
+		DefaultEffort:                sanitizeByokSingleEffort(doc.DefaultEffort),
 		Concurrency:                  concurrency,
 		ProbedSlots:                  probedSlots,
 		Engine:                       normalizeModelTelemetryEngine(doc.Engine),
@@ -1003,6 +1016,8 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	}
 	creds.Schema = byokCredentialsSchema
 	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
+	creds.EffortPosition = normalizeEffortPosition(creds.EffortPosition)
+	creds.DefaultEffort = sanitizeByokSingleEffort(creds.DefaultEffort)
 	creds.Engine = normalizeModelTelemetryEngine(creds.Engine)
 	creds.KeySaved = creds.APIKey != ""
 	path := filepath.Join(stateDir, byokCredentialsFileName)
@@ -1370,6 +1385,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		window = defaultByokContextWindow
 	}
 	effort := byokRequestEffort(endpoint.SupportedEfforts)
+	listedEffortsFromModels := false
 	// Reserve at least half of the remaining budget for the connection check.
 	listBudget := byokModelListTimeout
 	if deadline, ok := ctx.Deadline(); ok {
@@ -1385,6 +1401,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 				window = foundWindow
 			}
 			if len(foundEfforts) > 0 {
+				listedEffortsFromModels = true
 				endpoint.SupportedEfforts = foundEfforts
 				effort = byokRequestEffort(foundEfforts)
 				// Level names are also advertised by binary chat templates.
@@ -1440,6 +1457,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 
 	var probedSlots uint64
 	var engine string
+	var effortPosition, defaultEffort string
 	thinkingControl := ""
 	nativeJSONSchema := ""
 	var schemaVersion int
@@ -1451,6 +1469,11 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		if endpoint.Private {
 			if info, ok := fetchPolyStrataStatus(ctx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private); ok {
 				engine = info.Engine
+				effortPosition = info.EffortPosition
+				defaultEffort = info.DefaultEffort
+				if !listedEffortsFromModels && len(info.SupportedEfforts) > 0 {
+					endpoint.SupportedEfforts = slices.Clone(info.SupportedEfforts)
+				}
 				if wantSlots {
 					probedSlots = info.ServingSlots
 				}
@@ -1500,6 +1523,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ContextWindow:                window,
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
 		SupportedEfforts:             endpoint.SupportedEfforts,
+		EffortPosition:               effortPosition,
+		DefaultEffort:                defaultEffort,
 		Concurrency:                  endpoint.Concurrency,
 		ProbedSlots:                  probedSlots,
 		Engine:                       engine,
@@ -1592,11 +1617,18 @@ func extractByokListedModels(doc map[string]any) []byokListedModel {
 	return models
 }
 
+func sanitizeByokSingleEffort(raw string) string {
+	effort := CanonicalReasoningEffort(raw)
+	if effort == "none" || slices.Contains(piThinkingLevels, effort) {
+		return effort
+	}
+	return ""
+}
+
 func sanitizeByokEfforts(raw any) []string {
 	var efforts []string
 	add := func(value string) {
-		effort := CanonicalReasoningEffort(value)
-		if (effort == "none" || slices.Contains(piThinkingLevels, effort)) && !slices.Contains(efforts, effort) {
+		if effort := sanitizeByokSingleEffort(value); effort != "" && !slices.Contains(efforts, effort) {
 			efforts = append(efforts, effort)
 		}
 	}
