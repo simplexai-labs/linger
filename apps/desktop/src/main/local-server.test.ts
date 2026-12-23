@@ -14678,3 +14678,236 @@ describe("LocalServerModule setup sources", () => {
     ).toContain("Linger (canary)");
   });
 });
+
+describe("LocalServerModule.internalServicePorts", () => {
+  const validInstance = (instanceRoot: string, includeSource: boolean) => {
+    const repo = path.join(instanceRoot, "repo");
+    return {
+      schemaVersion: 1,
+      name: LOCAL_INSTANCE,
+      mode: "source-native",
+      root: instanceRoot,
+      port: 3000,
+      origin: "http://localhost:3000",
+      project: composeProject(instanceRoot, LOCAL_INSTANCE),
+      computerConfig: path.join(instanceRoot, "computer", "config.json"),
+      computerExecutable: path.join(instanceRoot, "computer-bin"),
+      releaseDir: repo,
+      ...(includeSource
+        ? {
+            source: {
+              repo,
+              ports: {
+                web: 3000,
+                teamhub: 7797,
+                nodeServices: 7798,
+                document: 7799,
+                postgres: 5432,
+              },
+            },
+          }
+        : {}),
+    };
+  };
+
+  it("returns an empty set only when no local installation exists", async () => {
+    const f = fixture();
+    await expect(f.module.internalServicePorts()).resolves.toEqual(new Set());
+  });
+
+  it("collects internal instance and sidecar ports while excluding the preview port", async () => {
+    const f = fixture();
+    const instanceRoot = path.join(f.home, "instances", LOCAL_INSTANCE);
+    await privateDirectory(instanceRoot);
+    await atomicPrivate(
+      path.join(instanceRoot, "instance.json"),
+      JSON.stringify(validInstance(instanceRoot, true)),
+    );
+    await atomicPrivate(
+      path.join(instanceRoot, "livekit.env"),
+      "LIVEKIT_HTTP_PORT=7880\nLIVEKIT_RTC_PORT=7881\nLIVEKIT_API_KEY=devkey1234\nLIVEKIT_API_SECRET=secret123456789012345678901234567890\n",
+    );
+    await atomicPrivate(
+      path.join(instanceRoot, "rustxng.env"),
+      "RUSTXNG_HTTP_PORT=8888\n",
+    );
+    await atomicPrivate(
+      path.join(instanceRoot, "document-preview.env"),
+      "TEAMHUB_DOCUMENT_PREVIEW_PORT=7801\n",
+    );
+
+    const ports = await f.module.internalServicePorts();
+    expect(ports).toEqual(
+      new Set([3000, 7797, 7798, 7799, 5432, 7880, 7881, 8888]),
+    );
+    expect(ports.has(7801)).toBe(false);
+  });
+
+  it("throws when local installation or sidecar metadata is corrupt or inconsistent", async () => {
+    const f = fixture();
+    const recordPath = path.join(f.home, "desktop", "local-server.json");
+    mkdirSync(path.dirname(recordPath), { recursive: true });
+
+    // Corrupt local-server.json
+    writeFileSync(recordPath, "{broken");
+    await expect(f.module.internalServicePorts()).rejects.toThrow(
+      /unreadable or invalid/i,
+    );
+
+    // Valid local-server.json pointing to missing instance.json
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        home: f.home,
+        repo: path.join(f.home, "repo"),
+        origin: "http://localhost:3000",
+      }),
+    );
+    await expect(f.module.internalServicePorts()).rejects.toThrow(
+      /instance metadata is missing/i,
+    );
+
+    // Corrupt instance.json
+    const instanceRoot = path.join(f.home, "instances", LOCAL_INSTANCE);
+    await privateDirectory(instanceRoot);
+    await atomicPrivate(path.join(instanceRoot, "instance.json"), "{broken");
+    await expect(f.module.internalServicePorts()).rejects.toThrow();
+
+    // Valid instance.json + corrupt livekit.env
+    await atomicPrivate(
+      path.join(instanceRoot, "instance.json"),
+      JSON.stringify(validInstance(instanceRoot, false)),
+    );
+    await atomicPrivate(
+      path.join(instanceRoot, "livekit.env"),
+      "NOT_VALID_SETTINGS\n",
+    );
+    await expect(f.module.internalServicePorts()).rejects.toThrow(
+      /LiveKit settings/i,
+    );
+
+    // Valid livekit.env removed + corrupt rustxng.env
+    rmSync(path.join(instanceRoot, "livekit.env"));
+    await atomicPrivate(
+      path.join(instanceRoot, "rustxng.env"),
+      "NOT_VALID_SETTINGS\n",
+    );
+    await expect(f.module.internalServicePorts()).rejects.toThrow(
+      /RustXNG settings/i,
+    );
+  });
+
+  it("includes service ports from sibling installations under the same home and fails closed when sibling metadata is corrupt", async () => {
+    const f = fixture();
+    const desktopRoot = path.join(f.home, "instances", LOCAL_INSTANCE);
+    const siblingRoot = path.join(f.home, "instances", "canary");
+    await privateDirectory(desktopRoot);
+    await privateDirectory(siblingRoot);
+
+    await atomicPrivate(
+      path.join(desktopRoot, "instance.json"),
+      JSON.stringify(validInstance(desktopRoot, true)),
+    );
+    await atomicPrivate(
+      path.join(desktopRoot, "document-preview.env"),
+      "TEAMHUB_DOCUMENT_PREVIEW_PORT=7801\n",
+    );
+
+    const siblingRepo = path.join(siblingRoot, "repo");
+    await atomicPrivate(
+      path.join(siblingRoot, "instance.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "canary",
+        mode: "source-native",
+        root: siblingRoot,
+        port: 4000,
+        origin: "http://localhost:4000",
+        project: composeProject(siblingRoot, "canary"),
+        computerConfig: path.join(siblingRoot, "computer", "config.json"),
+        computerExecutable: path.join(siblingRoot, "computer-bin"),
+        releaseDir: siblingRepo,
+        source: {
+          repo: siblingRepo,
+          ports: {
+            web: 4000,
+            teamhub: 8797,
+            nodeServices: 8798,
+            document: 8799,
+            postgres: 6432,
+          },
+        },
+      }),
+    );
+    await atomicPrivate(
+      path.join(siblingRoot, "livekit.env"),
+      "LIVEKIT_HTTP_PORT=8880\nLIVEKIT_RTC_PORT=8881\nLIVEKIT_API_KEY=devkey1234\nLIVEKIT_API_SECRET=secret123456789012345678901234567890\n",
+    );
+    await atomicPrivate(
+      path.join(siblingRoot, "rustxng.env"),
+      "RUSTXNG_HTTP_PORT=9888\n",
+    );
+    await atomicPrivate(
+      path.join(siblingRoot, "document-preview.env"),
+      "TEAMHUB_DOCUMENT_PREVIEW_PORT=8801\n",
+    );
+
+    const ports = await f.module.internalServicePorts();
+    expect(ports).toEqual(
+      new Set([
+        3000, 7797, 7798, 7799, 5432, 4000, 8797, 8798, 8799, 6432, 8880, 8881,
+        9888, 8801,
+      ]),
+    );
+    // Desktop's own document preview listener stays reachable.
+    expect(ports.has(7801)).toBe(false);
+
+    // Corrupt sibling sidecar fails closed rather than silently skipping it.
+    await atomicPrivate(
+      path.join(siblingRoot, "rustxng.env"),
+      "CORRUPT_SIBLING_SIDECAR\n",
+    );
+    await expect(f.module.internalServicePorts()).rejects.toThrow(
+      /RustXNG settings/i,
+    );
+  });
+
+  it("blocks standalone installation ports under home even when no Desktop installation exists", async () => {
+    const f = fixture();
+    const standaloneRoot = path.join(f.home, "instances", "default");
+    await privateDirectory(standaloneRoot);
+    const standaloneRepo = path.join(standaloneRoot, "repo");
+    await atomicPrivate(
+      path.join(standaloneRoot, "instance.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "default",
+        mode: "source-native",
+        root: standaloneRoot,
+        port: 3200,
+        origin: "http://localhost:3200",
+        project: composeProject(standaloneRoot, "default"),
+        computerConfig: path.join(standaloneRoot, "computer", "config.json"),
+        computerExecutable: path.join(standaloneRoot, "computer-bin"),
+        releaseDir: standaloneRepo,
+        source: {
+          repo: standaloneRepo,
+          ports: {
+            web: 3200,
+            teamhub: 7897,
+            nodeServices: 7898,
+            document: 7899,
+            postgres: 5532,
+          },
+        },
+      }),
+    );
+    await atomicPrivate(
+      path.join(standaloneRoot, "livekit.env"),
+      "LIVEKIT_HTTP_PORT=7980\nLIVEKIT_RTC_PORT=7981\nLIVEKIT_API_KEY=devkey1234\nLIVEKIT_API_SECRET=secret123456789012345678901234567890\n",
+    );
+
+    const ports = await f.module.internalServicePorts();
+    expect(ports).toEqual(new Set([3200, 7897, 7898, 7899, 5532, 7980, 7981]));
+  });
+});

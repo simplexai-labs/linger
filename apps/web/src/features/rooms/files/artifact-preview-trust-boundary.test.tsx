@@ -344,6 +344,98 @@ describe("ArtifactPreviewSurface trust boundary", () => {
       alert.querySelector("button")?.textContent?.includes("Retry download"),
     ).toBe(true);
   });
+
+  it("docks sidebar actions above the viewport and surfaces Retry fallback on native HTML HTTP 404", async () => {
+    let listener:
+      | ((
+          id: string,
+          state: {
+            status: string;
+            url: string;
+            reason?: string;
+            httpStatus?: number;
+          },
+        ) => void)
+      | undefined;
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      onState: vi.fn((cb) => {
+        listener = cb;
+        return () => {
+          listener = undefined;
+        };
+      }),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview });
+
+    try {
+      const runtime = createDocumentTestRuntime();
+      const node = await seedRoomUpload(runtime, "native-html-sidebar", {
+        file: new File(["<h1>Live</h1>"], "camera.html", { type: "text/html" }),
+        representationFormat: "binary",
+      });
+      let sessionCount = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/camera.html`,
+        }),
+      );
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <ArtifactPreviewSurface node={node} variant="sidebar" />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(1),
+      );
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="docked"]'),
+      ).not.toBeNull();
+
+      const { id, url } = artifactPreview.open.mock.calls[0]![0];
+      listener?.(id, {
+        status: "failed",
+        url,
+        reason: "http_error",
+        httpStatus: 404,
+      });
+
+      expect(
+        await screen.findByText(
+          "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
+        ),
+      ).toBeVisible();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry preview camera.html" }),
+      );
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(2),
+      );
+      expect(artifactPreview.open.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({
+          url: "http://127.0.0.1:7799/v0/document-previews/tok-2/camera.html",
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 async function previewFixture(format = "markdown") {

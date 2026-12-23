@@ -27,6 +27,11 @@
       "linger-production": "./dist/channel-bridge.js",
       "default": "./src/channel-bridge.ts"
     },
+    "./document-preview-url": {
+      "types": "./src/document-preview-url.ts",
+      "linger-production": "./dist/document-preview-url.js",
+      "default": "./src/document-preview-url.ts"
+    },
     "./executable-artifact": {
       "types": "./src/executable-artifact.ts",
       "linger-production": "./dist/executable-artifact.js",

@@ -77,6 +77,7 @@ def privacy_usage(display_name="Linger"):
     """
     return {
         "NSMicrophoneUsageDescription": f"{display_name} uses the microphone for voice conversations and meeting recordings you start.",
+        "NSCameraUsageDescription": f"{display_name} lets interactive HTML previews you approve use your camera.",
         "NSSpeechRecognitionUsageDescription": f"{display_name} uses speech recognition to transcribe your voice requests.",
         "NSAppleEventsUsageDescription": f"Tasks you send to {display_name} can control apps on this Mac for you.",
         "NSDownloadsFolderUsageDescription": f"Tasks you send to {display_name} can read and organize your downloads.",

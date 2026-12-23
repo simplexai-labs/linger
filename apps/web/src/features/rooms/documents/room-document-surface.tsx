@@ -82,7 +82,7 @@ export function UnifiedDocumentSidebar({
       inert={hidden || undefined}
     >
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <UnifiedDocumentPageView model={model} />
+        <UnifiedDocumentPageView model={model} hidden={hidden} />
       </div>
       {!hidden && model.document && !model.error ? (
         <DocumentVoiceSelectionControl
@@ -96,8 +96,10 @@ export function UnifiedDocumentSidebar({
 }
 
 function UnifiedDocumentPageView({
+  hidden = false,
   model,
 }: {
+  hidden?: boolean;
   model: UnifiedDocumentPageModel;
 }) {
   const {
@@ -211,6 +213,7 @@ function UnifiedDocumentPageView({
               ) : undefined
             }
             documentContentRef={documentContentRef}
+            hidden={hidden}
             isWikiPage={isWikiPage}
             knowledgeTitle={knowledgeTitle}
             model={model}

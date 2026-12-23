@@ -4,6 +4,8 @@ import {
   WebContentsView,
   app,
   clipboard,
+  desktopCapturer,
+  dialog,
   ipcMain,
   nativeImage,
   net,
@@ -13,7 +15,9 @@ import {
   shell,
   type BaseWindowConstructorOptions,
   type BrowserWindow,
+  type DesktopCapturerSource,
   type IpcMainEvent,
+  type MessageBoxOptions,
   type WebContents,
 } from "electron";
 
@@ -35,6 +39,14 @@ import {
 } from "../shared/shell.js";
 import { IPC, type VoiceWindowBoundsResult } from "../shared/api.js";
 import { attachContentContextMenu } from "./context-menu.js";
+import { ArtifactPreviewViews } from "./artifact-preview-views.js";
+import {
+  formatArtifactDisplaySourceLabels,
+  openArtifactScreenPickerWindow,
+} from "./artifact-screen-picker.js";
+export { formatArtifactDisplaySourceLabels };
+import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
+import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -42,6 +54,10 @@ import { DESKTOP_FLAVOR, localizeTitlebarBrand } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { PreviewViews } from "./preview-views.js";
+import {
+  CAMERA_SETTINGS_URL,
+  SYSTEM_SETTINGS_URL,
+} from "./system-permissions.js";
 import {
   OFFLINE_ORIGIN,
   PREVIEW_FRAME_PREFIX,
@@ -91,6 +107,15 @@ export interface WindowManagerOptions {
   // macOS system microphone permission gate so getUserMedia asks or denies
   // instead of silently receiving zero-filled PCM buffers from CoreAudio.
   readonly microphoneAccess?: MicrophoneAccessApi;
+  // macOS system camera permission gate for approved HTML artifact previews.
+  readonly cameraAccess?: MicrophoneAccessApi;
+  // Resolves Linger's internal loopback ports (excluding documentPreview) so
+  // isolated HTML artifact previews cannot probe local services.
+  readonly internalServicePorts?: () => Promise<ReadonlySet<number>>;
+  // Resolves the OS Downloads directory for artifact <a download> exports.
+  readonly downloadsDir?: () => string;
+  // Launches external http(s) links from artifact previews and dialogs.
+  readonly openExternal?: (url: string) => Promise<void>;
   // Whether closing the main window should hide it to the tray (default: true).
   // When false (for example on Linux without a system tray), closing quits.
   readonly hideOnClose?: () => boolean | Promise<boolean>;
@@ -321,10 +346,37 @@ export class WindowManagerModule implements Module {
       }
     | undefined;
   #microphonePrompt: Promise<boolean> | undefined;
+  #cameraPrompt: Promise<boolean> | undefined;
   readonly #previews = new PreviewViews({
     window: () => this.#window,
     content: () => this.#content,
     serverUrl: () => this.#serverUrl(),
+    warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+  });
+  readonly #artifactPreviews = new ArtifactPreviewViews({
+    window: () => this.#window,
+    content: () => this.#content,
+    serverUrl: () => this.#serverUrl(),
+    downloadsDir: () => {
+      if (this.#options.downloadsDir) return this.#options.downloadsDir();
+      try {
+        return app.getPath("downloads");
+      } catch {
+        return "";
+      }
+    },
+    internalServicePorts: () =>
+      this.#options.internalServicePorts
+        ? this.#options.internalServicePorts()
+        : Promise.resolve(new Set<number>()),
+    openExternal: (url) =>
+      this.#options.openExternal
+        ? this.#options.openExternal(url)
+        : shell.openExternal(url),
+    confirmPermission: (request) => this.#confirmArtifactPermission(request),
+    ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
+    pickDisplayMediaSource: ({ filename }) =>
+      this.#pickArtifactDisplaySource(filename),
     warn: (event, fields) => this.#ctx?.log.warn(event, fields),
   });
   readonly #unsubscribe: (() => void)[] = [];
@@ -354,6 +406,7 @@ export class WindowManagerModule implements Module {
       () => screen?.off?.("display-removed", onDisplayChange),
       () => screen?.off?.("display-metrics-changed", onDisplayChange),
       this.#previews.register(),
+      this.#artifactPreviews.register(),
       () => ipcMain.removeHandler(SHELL_IPC.state),
       () => ipcMain.removeAllListeners(SHELL_IPC.command),
       // The title bar's button labels are filled in when it loads.
@@ -901,6 +954,9 @@ export class WindowManagerModule implements Module {
 
     if (titlebar) this.#guardTitlebar(titlebar.webContents);
     this.#guardContent(content.webContents);
+    window.on("show", () => {
+      this.#artifactPreviews.resumeSuspended();
+    });
     window.on("close", (event) => {
       this.#pendingShow = false;
       this.#clearRevealTimer();
@@ -912,6 +968,7 @@ export class WindowManagerModule implements Module {
       const hideDecision = this.#options.hideOnClose?.() ?? true;
       if (typeof hideDecision === "boolean") {
         if (hideDecision) {
+          this.#artifactPreviews.suspendAll();
           window.hide();
           return;
         }
@@ -924,6 +981,7 @@ export class WindowManagerModule implements Module {
         .then(async (shouldHide) => {
           if (this.#quitting || window.isDestroyed()) return;
           if (shouldHide) {
+            this.#artifactPreviews.suspendAll();
             window.hide();
             return;
           }
@@ -937,6 +995,7 @@ export class WindowManagerModule implements Module {
       clearLayoutTimers();
       this.#voiceWindow?.close();
       this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
       titlebar?.webContents.close();
       content.webContents.close();
       if (this.#window === window) {
@@ -1444,8 +1503,14 @@ export class WindowManagerModule implements Module {
       });
     });
     // A new page in the window no longer knows the previews of the last one.
-    contents.on("did-navigate", () => this.#previews.closeAll());
-    contents.on("render-process-gone", () => this.#previews.closeAll());
+    contents.on("did-navigate", () => {
+      this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
+    });
+    contents.on("render-process-gone", () => {
+      this.#previews.closeAll();
+      this.#artifactPreviews.closeAll();
+    });
     attachContentContextMenu({
       contents,
       getWindow: () => this.#window,
@@ -1540,6 +1605,182 @@ export class WindowManagerModule implements Module {
       return granted;
     }
     return true;
+  }
+
+  async #confirmArtifactPermission(request: {
+    readonly filename: string;
+    readonly scopes: readonly ArtifactPermissionScope[];
+  }): Promise<boolean> {
+    const t = this.#language().t;
+    const permissionLabel = this.#formatArtifactPermissionLabel(request.scopes);
+    const options: MessageBoxOptions = {
+      type: "question",
+      message: t(dialogMessages.artifactPermissionTitle, {
+        filename: request.filename,
+        permission: permissionLabel,
+      }),
+      detail: t(dialogMessages.artifactPermissionDetail, {
+        filename: request.filename,
+      }),
+      buttons: [
+        t(dialogMessages.artifactPermissionAllow),
+        t(dialogMessages.artifactPermissionDeny),
+      ],
+      defaultId: 1,
+      cancelId: 1,
+    };
+    const parent = this.#window;
+    const { response } = await (parent && !parent.isDestroyed()
+      ? dialog.showMessageBox(parent, options)
+      : dialog.showMessageBox(options));
+    return response === 0;
+  }
+
+  #formatArtifactPermissionLabel(
+    scopes: readonly ArtifactPermissionScope[],
+  ): string {
+    const t = this.#language().t;
+    const hasCamera = scopes.includes("camera");
+    const hasMic = scopes.includes("microphone");
+    if (hasCamera && hasMic) {
+      return t(dialogMessages.artifactPermissionCameraAndMicrophone);
+    }
+    const labels: string[] = [];
+    for (const scope of scopes) {
+      switch (scope) {
+        case "camera":
+          labels.push(t(dialogMessages.artifactPermissionCamera));
+          break;
+        case "microphone":
+          labels.push(t(dialogMessages.artifactPermissionMicrophone));
+          break;
+        case "screen":
+          labels.push(t(dialogMessages.artifactPermissionScreen));
+          break;
+        case "geolocation":
+          labels.push(t(dialogMessages.artifactPermissionGeolocation));
+          break;
+        case "notifications":
+          labels.push(t(dialogMessages.artifactPermissionNotifications));
+          break;
+        case "clipboard_read":
+          labels.push(t(dialogMessages.artifactPermissionClipboardRead));
+          break;
+        case "midi":
+          labels.push(t(dialogMessages.artifactPermissionMidi));
+          break;
+      }
+    }
+    return labels.join(", ");
+  }
+
+  async #ensureArtifactSystemMedia(
+    kind: "camera" | "microphone",
+  ): Promise<boolean> {
+    const access =
+      kind === "camera"
+        ? this.#options.cameraAccess
+        : this.#options.microphoneAccess;
+    if (!access) return true;
+    const status = access.getStatus();
+    if (status === "granted") return true;
+    if (status === "denied" || status === "restricted") {
+      this.#ctx?.log.warn(`window.${kind}_permission_denied`, { status });
+      const t = this.#language().t;
+      const permissionLabel = t(
+        kind === "camera"
+          ? dialogMessages.artifactPermissionCamera
+          : dialogMessages.artifactPermissionMicrophone,
+      );
+      const options: MessageBoxOptions = {
+        type: "warning",
+        message: t(dialogMessages.artifactSystemPermissionBlockedTitle, {
+          permission: permissionLabel,
+        }),
+        detail: t(dialogMessages.artifactSystemPermissionBlockedDetail, {
+          permission: permissionLabel,
+        }),
+        buttons: [
+          t(dialogMessages.openSystemSettings),
+          t(dialogMessages.cancel),
+        ],
+        defaultId: 0,
+        cancelId: 1,
+      };
+      const parent = this.#window;
+      const { response } = await (parent && !parent.isDestroyed()
+        ? dialog.showMessageBox(parent, options)
+        : dialog.showMessageBox(options));
+      if (response === 0) {
+        const settingsUrl =
+          kind === "camera"
+            ? CAMERA_SETTINGS_URL
+            : SYSTEM_SETTINGS_URL.microphone;
+        const open =
+          this.#options.openExternal ?? ((u) => shell.openExternal(u));
+        void open(settingsUrl).catch(() => undefined);
+      }
+      return false;
+    }
+    if (status === "not-determined") {
+      if (kind === "microphone") {
+        return this.#authorizeMicrophone(access);
+      }
+      if (!this.#cameraPrompt) {
+        this.#cameraPrompt = access
+          .ask()
+          .catch((error: unknown) => {
+            this.#ctx?.log.warn("window.camera_permission_prompt_failed", {
+              error: String(error),
+            });
+            return false;
+          })
+          .finally(() => {
+            this.#cameraPrompt = undefined;
+          });
+      }
+      const granted = await this.#cameraPrompt;
+      if (!granted) {
+        this.#ctx?.log.warn("window.camera_permission_denied", {
+          status: "not-determined",
+        });
+      }
+      return granted;
+    }
+    return true;
+  }
+
+  async #pickArtifactDisplaySource(
+    filename: string,
+  ): Promise<DesktopCapturerSource | undefined> {
+    let sources: DesktopCapturerSource[];
+    try {
+      sources = await desktopCapturer.getSources({
+        types: ["screen", "window"],
+        thumbnailSize: { width: 320, height: 180 },
+      });
+    } catch (error) {
+      this.#ctx?.log.warn("window.artifact_screen_sources_failed", {
+        error: String(error),
+      });
+      return undefined;
+    }
+    if (sources.length === 0) return undefined;
+    const t = this.#language().t;
+    return openArtifactScreenPickerWindow({
+      parent: this.#window,
+      title: t(dialogMessages.artifactScreenPickerTitle, { filename }),
+      detail: t(dialogMessages.artifactScreenPickerDetail, { filename }),
+      cancelLabel: t(dialogMessages.cancel),
+      sources,
+      format: {
+        screen: (index, name) =>
+          t(dialogMessages.artifactScreenPickerScreenOption, { index, name }),
+        window: (index, name) =>
+          t(dialogMessages.artifactScreenPickerWindowOption, { index, name }),
+        untitled: t(dialogMessages.artifactScreenPickerUntitled),
+      },
+    });
   }
 
   #secureSession(): void {

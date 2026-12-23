@@ -22,6 +22,29 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+- Document previews (`internal/app/handlers_document_preview.go`,
+  `cmd/teamhub/shutdown.go`, `internal/config/config.go`): when
+  `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` is configured (bound synchronously
+  before the main listener and drained in parallel on shutdown), TeamHub
+  exposes a dedicated read-only preview listener (`App.DocumentPreviewHandler`)
+  serving only `GET/HEAD /healthz` and `GET/HEAD /v0/document-previews/:token/*previewPath`
+  with zero authenticated API routes and zero CORS middleware. When
+  `TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN` is isolated from `WEB_PUBLIC_ORIGIN`
+  (distinct normalized hostnames, and distinct ports when both are loopback)
+  AND the incoming `Host` header on the dedicated preview listener matches that
+  configured authority, preview responses omit the opaque `CSP: sandbox` and
+  blanket `Permissions-Policy` while preserving `Referrer-Policy: no-referrer`,
+  `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`,
+  `Cross-Origin-Resource-Policy: cross-origin`, and non-credentialed
+  `Access-Control-Allow-Origin: null`. The main HTTP listener ALWAYS fails
+  closed with full sandbox headers (preventing `/v0` proxy Host rewrites such
+  as `apps/web/static-host.mjs` from stripping the sandbox on the authenticated
+  Web origin), and mismatched host aliases hitting the dedicated socket also
+  fail closed. `cors.go` strips the isolated preview origin from
+  `CORSAllowedOrigins`, rejects non-safe requests (`POST`/`PUT`/`PATCH`/
+  `DELETE`) carrying that `Origin`, and rejects cookie-authenticated
+  state-changing requests carrying opaque (`Origin: null`) or untrusted origins
+  with `403 Forbidden` to prevent same-site `SameSite=Lax` cookie CSRF.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio. For a
   paired phone session, omit loopback callbacks so Composio renders its own

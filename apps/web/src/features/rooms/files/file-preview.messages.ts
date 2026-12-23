@@ -86,6 +86,15 @@ export const filePreviewMessages = defineMessages("filePreview", {
   renderingMermaid: "Rendering Mermaid diagram",
   renderingDiagram: "Rendering diagram...",
   previewContentUnavailable: "Preview content is unavailable.",
+  htmlPreviewNotFound:
+    "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
+  htmlPreviewHttpError: "The HTML preview could not be loaded (HTTP {status}).",
+  htmlPreviewUnreachable:
+    "The HTML preview could not be loaded. Check that Linger is running and try again.",
+  htmlPreviewCapacityExceeded:
+    "Too many HTML previews are open at once. Close another preview tab and try again.",
+  htmlPreviewCrashed:
+    "The HTML preview page stopped unexpectedly. Retry to reload it.",
 
   // Data.
   loadingDataPreview: "Loading data preview...",
