@@ -30,6 +30,7 @@
       "names": [
         "DOCUMENT_RUNTIME_HTTP_ADDRESS",
         "NODE_SERVICES_HTTP_ADDRESS",
+        "TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS",
         "TEAMHUB_HTTP_ADDRESS"
       ]
     },

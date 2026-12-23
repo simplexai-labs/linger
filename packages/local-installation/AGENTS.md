@@ -158,6 +158,21 @@ Creating an instance also reserves other instances' saved LiveKit HTTP and RTC
 ports, even while their voice services are stopped. Each
 start re-checks a stopped service's ports and moves one another program took
 to a free port, persisted in `instance.json` or `livekit.env`, so the service
+recovers without losing the rest of its state. TeamHub's dedicated loopback
+document preview port follows the same sidecar pattern in owner-only
+`document-preview.env` (`native-document-preview.ts`, keeping `instance.json`'s
+`source.ports` strictly to its original 5 keys for older-installer and
+sibling-instance backward compatibility): it participates in cross-instance
+port reservation, orphan reclamation under `teamhub`, and conflict relocation,
+and writes `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` /
+`TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN` into `native.env`. On every TeamHub
+launch (cold startup/resume, V2 release switches in `switchNativeRelease`, and
+prebuilt or source-based baseline rollbacks in `restoreBaselineNativeRelease`),
+`teamHubTargetSupportsDocumentPreviewListener` inspects the target TeamHub
+binary or source checkout so an older backend that lacks dedicated preview
+listener support omits `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` and falls back
+`TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN` to the main Web origin instead of
+signing URLs pointing at an unbound port.
 restarts with the new environment. The web port is the product origin
 (`instance.origin`, `WEB_PUBLIC_ORIGIN`). For the desktop's instance
 (`externalComputer`) it moves like the others: the desktop follows the origin
