@@ -814,7 +814,16 @@ Gateway and runs Agents. The daemon exits with the app.
   `${version}-`), atomically swaps and deletes the superseded stage once
   `prepareUpdate` completes, and aborts in-flight `prepareUpdate` while
   discarding the newer stage if `install()` enters `waiting`/`installing`
-  first. On installed Windows builds (`windows-setup` with
+  first. Scheduled background checks in both `UpdaterModule` and
+  `BundleUpdaterModule` stay silent on check/download failures (logging with
+  deduplication and backing off via `#consecutiveCheckFailures` /
+  `#consecutiveFailures` while preserving the last known state instead of
+  surfacing red orb/sheet/tray errors), while manual `check()` calls (including
+  a manual call coalescing onto an in-flight background check) and `install()`
+  failures attach `phase` (`"check"` | `"install"`) and `errorCode`
+  (`"network"` | `"server"` | `"unknown"`) so the UI and tray render distinct,
+  friendly localized messages without exposing raw `net::ERR_*` or HTTP status
+  strings. On installed Windows builds (`windows-setup` with
   `installDir`), when the signed manifest includes `win32-x64-archive`
   (`archivePackageFor`, pointing to `Linger-<ver>-windows-x64-portable.zip`
   while keeping `win32-x64` at `setup.exe` for older clients), it downloads and

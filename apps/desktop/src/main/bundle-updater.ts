@@ -21,6 +21,14 @@ import {
 } from "./config.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
+  classifyUpdateError,
+  UpdateHttpError,
+  UpdateNetworkError,
+  wrapFetchError,
+  type UpdateFailureCode,
+  type UpdateFailurePhase,
+} from "./update-error.js";
+import {
   DEFAULT_FEED_URL,
   ManifestError,
   UPDATE_CHANNELS,
@@ -59,7 +67,12 @@ export type BundleUpdaterState =
       readonly version: string;
       readonly minShellVersion: string;
     }
-  | { readonly kind: "failed"; readonly error: string };
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+      readonly phase?: UpdateFailurePhase;
+      readonly errorCode?: UpdateFailureCode;
+    };
 
 interface SignedAppManifest {
   readonly manifest: AppManifestV3;
@@ -119,6 +132,11 @@ export interface BundleUpdaterOptions {
    * Shell, allowing the host to clear any stale Shell check failure.
    */
   readonly onCompatibleManifest?: () => void;
+  /**
+   * Invoked when a manual `check()` joins an already in-flight background
+   * check so any active delegated Shell check is promoted out of silent mode.
+   */
+  readonly onPromoteManualCheck?: () => void;
 }
 
 const CHECK_DELAY_MS = 60_000;
@@ -164,10 +182,14 @@ export class BundleUpdaterModule implements Module {
   #staged: Extract<BundleUpdaterState, { kind: "staged" }> | undefined;
   #timer: NodeJS.Timeout | undefined;
   #checking: Promise<void> | undefined;
+  #activeCheckBackground = false;
   #abortController: AbortController | undefined;
   #generation = 0;
+  #lifecycleEpoch = 0;
   #started = false;
   #consecutiveFailures = 0;
+  #lastCheckFailure: string | undefined;
+  #suppressedCheckFailures = 0;
   #delegatedFailure = false;
   #lastCheckSucceeded = false;
   readonly #unsubscribe: (() => void)[] = [];
@@ -211,6 +233,7 @@ export class BundleUpdaterModule implements Module {
     }
     this.#unsubscribe.push(
       ctx.bus.on("release.committed", (appVersion) => {
+        this.#lifecycleEpoch += 1;
         if (
           this.#staged &&
           compareVersions(this.#staged.version, appVersion) <= 0
@@ -225,12 +248,14 @@ export class BundleUpdaterModule implements Module {
         }
       }),
       ctx.bus.on("release.rolled_back", () => {
+        this.#lifecycleEpoch += 1;
         this.#staged = undefined;
         if (this.#state.kind === "staged") {
           this.#setState({ kind: "idle" });
         }
       }),
       ctx.bus.on("release.localmodels_failed", (appVersion) => {
+        this.#lifecycleEpoch += 1;
         if (this.#staged?.version === appVersion) {
           this.#staged = undefined;
         }
@@ -248,6 +273,7 @@ export class BundleUpdaterModule implements Module {
 
   async stop(): Promise<void> {
     this.#started = false;
+    this.#activeCheckBackground = false;
     this.#delegatedFailure = false;
     this.#generation += 1;
     clearTimeout(this.#timer);
@@ -274,14 +300,24 @@ export class BundleUpdaterModule implements Module {
 
   #runCheck(background: boolean): Promise<void> {
     if (this.#options.enabled === false) return Promise.resolve();
-    if (this.#checking) return this.#checking;
+    if (this.#checking) {
+      if (!background && this.#activeCheckBackground) {
+        this.#activeCheckBackground = false;
+        this.#options.onPromoteManualCheck?.();
+      }
+      return this.#checking;
+    }
     const generation = this.#generation;
+    this.#activeCheckBackground = background;
     this.#checking = this.#check(background).finally(() => {
       this.#checking = undefined;
+      this.#activeCheckBackground = false;
       if (this.#started && this.#generation === generation) {
         this.#schedule(
           generation,
-          this.#state.kind === "failed" || this.#delegatedFailure
+          this.#consecutiveFailures > 0 ||
+            this.#state.kind === "failed" ||
+            this.#delegatedFailure
             ? this.#nextRetryDelayMs()
             : (this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS),
         );
@@ -323,13 +359,16 @@ export class BundleUpdaterModule implements Module {
     const publicKey = this.#options.publicKey ?? UPDATE_PUBLIC_KEY;
 
     const previousState = this.#state;
+    const previousStaged = this.#staged;
+    const startLifecycleEpoch = this.#lifecycleEpoch;
     this.#delegatedFailure = false;
-    // Periodic polls keep an already-actionable update visible instead of
-    // flickering through transient `checking` while refreshing the manifest.
+    // Periodic polls keep an already-actionable or previously failed state
+    // steady instead of flickering through transient `checking`.
     const preserveDuringPoll =
       background &&
       (previousState.kind === "staged" ||
-        previousState.kind === "shell-required");
+        previousState.kind === "shell-required" ||
+        previousState.kind === "failed");
     if (!preserveDuringPoll) {
       this.#setState({ kind: "checking" });
     }
@@ -342,10 +381,9 @@ export class BundleUpdaterModule implements Module {
         stopSignal,
       );
       if (!signedManifest) {
-        this.#staged = undefined;
         const delegated = await this.#options.onManifestMissing?.({
           channel,
-          background,
+          background: this.#activeCheckBackground,
         });
         if (stopSignal.aborted || this.#generation !== generation) {
           this.#setState({ kind: "idle" });
@@ -355,10 +393,21 @@ export class BundleUpdaterModule implements Module {
           this.#consecutiveFailures += 1;
           this.#delegatedFailure = true;
           this.#lastCheckSucceeded = false;
-        } else {
-          this.#consecutiveFailures = 0;
-          this.#lastCheckSucceeded = true;
+          if (this.#activeCheckBackground) {
+            this.#restoreStateOnSilentFailure(
+              previousState,
+              previousStaged,
+              startLifecycleEpoch,
+            );
+            return;
+          }
+          this.#staged = undefined;
+          this.#setState({ kind: "idle" });
+          return;
         }
+        this.#clearCheckFailures();
+        this.#lastCheckSucceeded = true;
+        this.#staged = undefined;
         this.#setState({ kind: "idle" });
         return;
       }
@@ -369,7 +418,6 @@ export class BundleUpdaterModule implements Module {
         installId,
         stopSignal,
         generation,
-        background,
       );
       if (stopSignal.aborted || this.#generation !== generation) {
         this.#setState({ kind: "idle" });
@@ -382,7 +430,7 @@ export class BundleUpdaterModule implements Module {
           this.#delegatedFailure = true;
           this.#lastCheckSucceeded = false;
         } else {
-          this.#consecutiveFailures = 0;
+          this.#clearCheckFailures();
           this.#lastCheckSucceeded = true;
         }
         return;
@@ -397,7 +445,7 @@ export class BundleUpdaterModule implements Module {
         currentPtr &&
         compareVersions(resolved.appVersion, currentPtr.appVersion) <= 0
       ) {
-        this.#consecutiveFailures = 0;
+        this.#clearCheckFailures();
         this.#lastCheckSucceeded = true;
         this.#staged = undefined;
         this.#setState({ kind: "idle" });
@@ -408,7 +456,7 @@ export class BundleUpdaterModule implements Module {
         ctx.log.warn("bundle_updater.version_denylisted", {
           appVersion: resolved.appVersion,
         });
-        this.#consecutiveFailures = 0;
+        this.#clearCheckFailures();
         this.#lastCheckSucceeded = true;
         this.#staged = undefined;
         this.#setState({ kind: "idle" });
@@ -426,7 +474,7 @@ export class BundleUpdaterModule implements Module {
           appVersion: resolved.appVersion,
           percent: resolved.rollout.percent,
         });
-        this.#consecutiveFailures = 0;
+        this.#clearCheckFailures();
         this.#lastCheckSucceeded = true;
         this.#staged = undefined;
         this.#setState({ kind: "idle" });
@@ -439,7 +487,7 @@ export class BundleUpdaterModule implements Module {
         this.#staged?.version === resolved.appVersion &&
         (await store.readRelease(resolved.appVersion)) !== undefined
       ) {
-        this.#consecutiveFailures = 0;
+        this.#clearCheckFailures();
         this.#lastCheckSucceeded = true;
         if (this.#state !== previousState) {
           this.#setState(previousState);
@@ -459,7 +507,7 @@ export class BundleUpdaterModule implements Module {
         return;
       }
       if (stageResult.skipped) {
-        this.#consecutiveFailures = 0;
+        this.#clearCheckFailures();
         this.#lastCheckSucceeded = true;
         this.#staged = undefined;
         this.#setState({ kind: "idle" });
@@ -471,7 +519,7 @@ export class BundleUpdaterModule implements Module {
         version: resolved.appVersion,
         changedModules,
       };
-      this.#consecutiveFailures = 0;
+      this.#clearCheckFailures();
       this.#lastCheckSucceeded = true;
       this.#staged = stagedState;
       this.#setState(stagedState);
@@ -485,15 +533,74 @@ export class BundleUpdaterModule implements Module {
         this.#setState({ kind: "idle" });
         return;
       }
+      const failurePhase: UpdateFailurePhase =
+        this.#state.kind === "downloading" ? "install" : "check";
       this.#consecutiveFailures += 1;
       this.#lastCheckSucceeded = false;
       const message =
         error instanceof ManifestError || error instanceof Error
           ? error.message
           : String(error);
-      ctx.log.warn("bundle_updater.check_failed", { error: message });
-      this.#setState({ kind: "failed", error: message });
+      if (message !== this.#lastCheckFailure) {
+        ctx.log.warn("bundle_updater.check_failed", {
+          error: message,
+          background: this.#activeCheckBackground,
+          retry_ms: this.#nextRetryDelayMs(),
+          ...(this.#suppressedCheckFailures > 0
+            ? { suppressed_failures: this.#suppressedCheckFailures }
+            : {}),
+        });
+        this.#lastCheckFailure = message;
+        this.#suppressedCheckFailures = 0;
+      } else {
+        this.#suppressedCheckFailures += 1;
+      }
+      if (this.#activeCheckBackground) {
+        this.#restoreStateOnSilentFailure(
+          previousState,
+          previousStaged,
+          startLifecycleEpoch,
+        );
+        return;
+      }
+      this.#setState({
+        kind: "failed",
+        error: message,
+        phase: failurePhase,
+        errorCode: classifyUpdateError(error),
+      });
     }
+  }
+
+  #restoreStateOnSilentFailure(
+    previousState: BundleUpdaterState,
+    previousStaged: Extract<BundleUpdaterState, { kind: "staged" }> | undefined,
+    startLifecycleEpoch: number,
+  ): void {
+    // Preserve any release commit/rollback that occurred while the background
+    // fetch was in flight rather than resurrecting a stale stage.
+    if (this.#lifecycleEpoch === startLifecycleEpoch) {
+      this.#staged = previousStaged;
+      const restored: BundleUpdaterState =
+        previousState.kind === "checking" ||
+        previousState.kind === "downloading"
+          ? { kind: "idle" }
+          : previousState;
+      if (this.#state !== restored) {
+        this.#setState(restored);
+      }
+    } else if (
+      this.#state.kind === "checking" ||
+      this.#state.kind === "downloading"
+    ) {
+      this.#setState({ kind: "idle" });
+    }
+  }
+
+  #clearCheckFailures(): void {
+    this.#consecutiveFailures = 0;
+    this.#lastCheckFailure = undefined;
+    this.#suppressedCheckFailures = 0;
   }
 
   async #fetchSignedManifest(
@@ -518,7 +625,6 @@ export class BundleUpdaterModule implements Module {
     installId: string,
     stopSignal: AbortSignal,
     generation: number,
-    background: boolean,
   ): Promise<{
     readonly signed?: SignedAppManifest;
     readonly delegatedFailure?: boolean;
@@ -540,7 +646,6 @@ export class BundleUpdaterModule implements Module {
         installId,
         stopSignal,
         generation,
-        background,
       );
     }
 
@@ -558,7 +663,6 @@ export class BundleUpdaterModule implements Module {
         installId,
         stopSignal,
         generation,
-        background,
       );
     }
     const recheck = evaluateShellCompatibility(
@@ -572,7 +676,6 @@ export class BundleUpdaterModule implements Module {
         installId,
         stopSignal,
         generation,
-        background,
       );
     }
     return { signed: fallback };
@@ -584,7 +687,6 @@ export class BundleUpdaterModule implements Module {
     installId: string,
     stopSignal: AbortSignal,
     generation: number,
-    background: boolean,
   ): Promise<{ readonly delegatedFailure: boolean }> {
     if (
       !isInRolloutBucket(
@@ -603,7 +705,7 @@ export class BundleUpdaterModule implements Module {
     const delegated = await this.#options.onShellUpgradeRequired?.({
       manifest,
       minShellVersion,
-      background,
+      background: this.#activeCheckBackground,
     });
     if (stopSignal.aborted || this.#generation !== generation) {
       return { delegatedFailure: false };
@@ -1129,14 +1231,19 @@ export class BundleUpdaterModule implements Module {
     // Electron's net.fetch / session.fetch (outboundFetch) rejects 3xx responses
     // under `redirect: "manual"`, so follow redirects natively and verify the
     // final URL's scheme and absence of embedded credentials afterward.
-    const response = await fetcher(initialUrl, {
-      signal,
-      credentials: "omit",
-      redirect: "follow",
-      headers: {
-        "User-Agent": ZERO_UPLOAD_USER_AGENT,
-      },
-    });
+    let response: Response;
+    try {
+      response = await fetcher(initialUrl, {
+        signal,
+        credentials: "omit",
+        redirect: "follow",
+        headers: {
+          "User-Agent": ZERO_UPLOAD_USER_AGENT,
+        },
+      });
+    } catch (error) {
+      throw wrapFetchError(error);
+    }
     if (response.url) {
       let finalUrl: URL;
       try {
@@ -1181,7 +1288,10 @@ export class BundleUpdaterModule implements Module {
     const response = await this.#fetchZeroUpload(url, signal);
     if (response.status === 404) return undefined;
     if (!response.ok) {
-      throw new Error(`${url.pathname} returned HTTP ${response.status}`);
+      throw new UpdateHttpError(
+        `${url.pathname} returned HTTP ${response.status}`,
+        response.status,
+      );
     }
     return Buffer.from(await response.arrayBuffer());
   }
@@ -1241,7 +1351,7 @@ export class BundleUpdaterModule implements Module {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         idleController.abort(
-          new Error(
+          new UpdateNetworkError(
             `Download of ${artifact.artifactId} timed out after ${idleTimeoutMs}ms without data`,
           ),
         );
@@ -1253,8 +1363,9 @@ export class BundleUpdaterModule implements Module {
     try {
       const response = await this.#fetchZeroUpload(url, signal);
       if (!response.ok || !response.body) {
-        throw new Error(
+        throw new UpdateHttpError(
           `HTTP ${response.status} downloading ${artifact.artifactId}`,
+          response.status,
         );
       }
       const hash = createHash("sha256");

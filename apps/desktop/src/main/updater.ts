@@ -27,6 +27,12 @@ import {
   partFilePath,
   type ShellDownloadProgress,
 } from "./update-download.js";
+import {
+  classifyUpdateError,
+  wrapFetchError,
+  type UpdateFailureCode,
+  type UpdateFailurePhase,
+} from "./update-error.js";
 import { updateFetch } from "./update-fetch.js";
 import {
   DEFAULT_FEED_URL,
@@ -61,7 +67,12 @@ export type UpdateState =
       readonly version: string;
       readonly url: string;
     }
-  | { readonly kind: "failed"; readonly error: string };
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+      readonly phase?: UpdateFailurePhase;
+      readonly errorCode?: UpdateFailureCode;
+    };
 
 export type AnnouncedUpdate = Extract<
   UpdateState,
@@ -284,6 +295,8 @@ export class UpdaterModule implements Module {
   #cleanupOnce: Promise<void> | undefined;
   #cleanupRunning = false;
   #checking: Promise<void> | undefined;
+  #activeCheckBackground = false;
+  #manualPromotionSeq = 0;
   #downloadAbort: AbortController | undefined;
   #prepareAbort: AbortController | undefined;
   #downloadProgress: ShellDownloadProgress | undefined;
@@ -373,6 +386,7 @@ export class UpdaterModule implements Module {
     this.#downloadAbort?.abort();
     this.#downloadAbort = undefined;
     this.#checking = undefined;
+    this.#activeCheckBackground = false;
     this.#downloadProgress = undefined;
     this.#prepareAbort?.abort();
     this.#prepareAbort = undefined;
@@ -381,6 +395,22 @@ export class UpdaterModule implements Module {
 
   state(): UpdateState {
     return this.#state;
+  }
+
+  lastCheckFailed(): boolean {
+    return this.#consecutiveCheckFailures > 0;
+  }
+
+  /**
+   * Promotes an already in-flight background check to manual so a caller that
+   * joined after delegation started surfaces check failures instead of staying
+   * silent.
+   */
+  promoteActiveCheck(): void {
+    this.#manualPromotionSeq += 1;
+    if (this.#checking && this.#activeCheckBackground) {
+      this.#activeCheckBackground = false;
+    }
   }
 
   canSelfUpdate(): boolean {
@@ -398,8 +428,8 @@ export class UpdaterModule implements Module {
   // one check runs at a time. When an update is already staged (`ready`), a
   // background re-check still inspects the feed so users who delay restarting
   // jump straight to the newest release without losing the staged build.
-  check(): Promise<void> {
-    return this.#runCheck(false);
+  check(options?: { readonly background?: boolean }): Promise<void> {
+    return this.#runCheck(options?.background ?? false);
   }
 
   // Downloads and stages (or marks available for download-only installs) a
@@ -414,6 +444,7 @@ export class UpdaterModule implements Module {
   ): Promise<void> {
     if (!this.#options.install) return;
     const generation = this.#generation;
+    const promotionSeqAtEntry = this.#manualPromotionSeq;
     while (this.#checking) {
       const pending = this.#checking;
       await pending;
@@ -430,8 +461,11 @@ export class UpdaterModule implements Module {
       }
       if (this.#checking === pending) break;
     }
-    return this.#enqueueCheck(() =>
-      this.#runSingleCheck(options.background ?? false, async (scope) => {
+    const isBackground =
+      (options.background ?? false) &&
+      this.#manualPromotionSeq === promotionSeqAtEntry;
+    return this.#enqueueCheck(isBackground, () =>
+      this.#runSingleCheck(isBackground, async (scope) => {
         const { feed, install } = scope;
         const pkg = shellPackageFor(
           shell,
@@ -489,7 +523,7 @@ export class UpdaterModule implements Module {
   }
 
   #runCheck(background: boolean): Promise<void> {
-    return this.#enqueueCheck(() =>
+    return this.#enqueueCheck(background, () =>
       this.#runSingleCheck(background, async (scope) => {
         const {
           ctx,
@@ -570,9 +604,14 @@ export class UpdaterModule implements Module {
     );
   }
 
-  #enqueueCheck(run: () => Promise<void>): Promise<void> {
+  #enqueueCheck(background: boolean, run: () => Promise<void>): Promise<void> {
     if (!this.#options.install) return Promise.resolve();
-    if (this.#checking) return this.#checking;
+    if (this.#checking) {
+      if (!background && this.#activeCheckBackground) {
+        this.#activeCheckBackground = false;
+      }
+      return this.#checking;
+    }
     const state = this.#state;
     const settled =
       state.kind === "idle" ||
@@ -580,10 +619,14 @@ export class UpdaterModule implements Module {
       state.kind === "available" ||
       state.kind === "ready";
     if (!settled) return Promise.resolve();
+    this.#activeCheckBackground = background;
     const checking = run();
     this.#checking = checking;
     void checking.finally(() => {
-      if (this.#checking === checking) this.#checking = undefined;
+      if (this.#checking === checking) {
+        this.#checking = undefined;
+        this.#activeCheckBackground = false;
+      }
     });
     return checking;
   }
@@ -667,6 +710,7 @@ export class UpdaterModule implements Module {
     const ctx = this.#ctx!;
     const install = this.#options.install!;
     const feed = configuredUpdateFeedUrl(ctx.config.get()) ?? DEFAULT_FEED_URL;
+    const previousState = this.#state;
     const priorStagedRef: { current: StagedUpdate | undefined } = {
       current: this.#state.kind === "ready" ? this.#staged : undefined,
     };
@@ -677,12 +721,14 @@ export class UpdaterModule implements Module {
       priorStagedRef.current !== undefined &&
       this.#state.kind === "ready" &&
       this.#staged === priorStagedRef.current;
-    // Periodic polls keep an available shell update steady instead of
-    // flickering through transient `checking` while refreshing the manifest.
-    if (
-      !priorStagedRef.current &&
-      !(background && this.#state.kind === "available")
-    ) {
+    // Periodic polls keep an available or previously failed state steady
+    // instead of flickering through transient `checking` while refreshing.
+    const preserveDuringPoll =
+      background &&
+      (previousState.kind === "available" ||
+        previousState.kind === "ready" ||
+        previousState.kind === "failed");
+    if (!priorStagedRef.current && !preserveDuringPoll) {
       this.#setState({ kind: "checking" });
     }
     this.#downloadAbort?.abort();
@@ -706,7 +752,14 @@ export class UpdaterModule implements Module {
       });
     } catch (error) {
       if (checkStopped()) return;
-      this.#failCheck(error, keepPriorReady());
+      const phase: UpdateFailurePhase =
+        this.#state.kind === "downloading" ? "install" : "check";
+      this.#failCheck(error, {
+        preserveReady: keepPriorReady(),
+        silent: this.#activeCheckBackground,
+        previousState,
+        phase,
+      });
     } finally {
       if (this.#downloadAbort === downloadAbort) {
         this.#downloadAbort = undefined;
@@ -945,12 +998,20 @@ export class UpdaterModule implements Module {
   // signature and the checksums, not the host, decide what is trusted.
   // Undefined when the file does not exist.
   async #get(url: URL, signal: AbortSignal): Promise<Buffer | undefined> {
-    const response = await (this.#options.fetch ?? updateFetch)(url, {
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await (this.#options.fetch ?? updateFetch)(url, {
+        signal,
+      });
+    } catch (error) {
+      throw wrapFetchError(error);
+    }
     if (response.status === 404) return undefined;
     if (!response.ok)
-      throw new UpdateError(`${url.pathname} returned ${response.status}`);
+      throw new UpdateError(`${url.pathname} returned ${response.status}`, {
+        status: response.status,
+        failureCode: "server",
+      });
     return Buffer.from(await response.arrayBuffer());
   }
 
@@ -1562,8 +1623,18 @@ export class UpdaterModule implements Module {
   }
 
   // Deduplicates repeated identical check errors so an offline or blocked
-  // environment does not flood desktop logs across backoff retries.
-  #failCheck(error: unknown, preserveReady = false): void {
+  // environment does not flood desktop logs across backoff retries. Background
+  // checks stay completely silent in UI/tray state and preserve the last known
+  // state while backing off.
+  #failCheck(
+    error: unknown,
+    options: {
+      readonly preserveReady: boolean;
+      readonly silent: boolean;
+      readonly previousState: UpdateState;
+      readonly phase: UpdateFailurePhase;
+    },
+  ): void {
     const message =
       error instanceof UpdateError || error instanceof ManifestError
         ? error.message
@@ -1582,9 +1653,28 @@ export class UpdaterModule implements Module {
     } else {
       this.#suppressedCheckFailures += 1;
     }
-    if (!preserveReady) {
-      this.#setState({ kind: "failed", error: message });
+    if (options.preserveReady) return;
+    if (options.silent) {
+      // Valid ready stages are preserved above via `options.preserveReady`; if
+      // the staged installer vanished and cleared `#staged`, never resurrect a
+      // stale `ready` state.
+      const restored: UpdateState =
+        options.previousState.kind === "checking" ||
+        options.previousState.kind === "downloading" ||
+        options.previousState.kind === "ready"
+          ? { kind: "idle" }
+          : options.previousState;
+      if (this.#state !== restored) {
+        this.#setState(restored);
+      }
+      return;
     }
+    this.#setState({
+      kind: "failed",
+      error: message,
+      phase: options.phase,
+      errorCode: classifyUpdateError(error),
+    });
   }
 
   #fail(event: string, error: unknown): void {
@@ -1593,7 +1683,12 @@ export class UpdaterModule implements Module {
         ? error.message
         : String(error);
     this.#ctx!.log.warn(event, { error: message });
-    this.#setState({ kind: "failed", error: message });
+    this.#setState({
+      kind: "failed",
+      error: message,
+      phase: "install",
+      errorCode: classifyUpdateError(error),
+    });
   }
 
   #setState(state: UpdateState): void {
