@@ -2932,7 +2932,20 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
      ];
    }
  });
-@@ -76100,7 +78488,30 @@ var init_cdpRelay = __esm({
+@@ -76091,16 +78479,42 @@ var init_cdpRelay = __esm({
+       }
+       async start() {
+-        this._wsHost = await this._wsServer.listen(0, void 0, "");
++        // Linger: bind IPv4 loopback explicitly so Windows localhost -> ::1
++        // does not route extension WebSocket handshakes through system proxies
++        // that only bypass 127.0.0.1 / localhost.
++        this._wsHost = await this._wsServer.listen(0, "127.0.0.1", "");
+       }
+       cdpEndpoint() {
+         return `${this._wsHost}${this._cdpPath}`;
+       }
+       extensionEndpoint() {
+         return `${this._wsHost}${this._extensionPath}`;
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -2964,7 +2977,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +78523,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +78526,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -2974,7 +2987,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +78587,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +78590,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);
