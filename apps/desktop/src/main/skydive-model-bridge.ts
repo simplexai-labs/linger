@@ -2488,9 +2488,80 @@ export class SkydiveModelBridge {
     };
   }
 
+  /**
+   * 3-tier lightweight pure-text semantic voice router (decoupled from the
+   * main planner `codex-cli`, `max_tokens: 96`, `temperature: 0`):
+   * 1. Prefer Linger `localmodels` lightweight local text endpoint (loopback, 50-150ms, offline-capable).
+   * 2. Otherwise reuse existing BYOK / SecretStore / shared cloud mini model (150-250ms, never forces local download).
+   * 3. Otherwise return `undefined` to silently fall back to Tier 0 + Tier 2.
+   */
   createFastVoiceRouterModel(
     settings: SkydiveSettingsState,
   ): VoiceRouterModel | undefined {
+    const discovered = this.discoverLocalState();
+    // Tier 1a: Linger localmodels loopback text endpoint.
+    if (discovered.localEndpoint?.baseUrl && discovered.localEndpoint.model) {
+      return createLightweightHttpVoiceRouterModel({
+        id: `voice-router:local:${discovered.localEndpoint.model}`,
+        baseUrl: discovered.localEndpoint.baseUrl,
+        model: discovered.localEndpoint.model,
+        apiKey: discovered.localEndpoint.apiKey,
+        loopbackOnly: true,
+        maxTokens: 96,
+      });
+    }
+
+    // Tier 1b: Existing Linger BYOK OpenAI-compatible endpoint.
+    if (
+      discovered.byokEndpoint &&
+      discovered.byokEndpoint.protocol !== "anthropic" &&
+      discovered.byokEndpoint.baseUrl &&
+      discovered.byokEndpoint.model
+    ) {
+      try {
+        const host = new URL(discovered.byokEndpoint.baseUrl).hostname;
+        return createLightweightHttpVoiceRouterModel({
+          id: `voice-router:byok:${discovered.byokEndpoint.model}`,
+          baseUrl: discovered.byokEndpoint.baseUrl,
+          model: discovered.byokEndpoint.model,
+          apiKey: discovered.byokEndpoint.apiKey,
+          loopbackOnly: isLoopbackHostname(host),
+          maxTokens: 96,
+        });
+      } catch {
+        // Invalid BYOK URL; continue to SecretStore/shared keys.
+      }
+    }
+
+    // Tier 1b (cloud mini/nano): Existing OpenAI or xAI key from SecretStore / TeamHub.
+    const openaiKey =
+      this.#secretStore.getSecret("openai") ||
+      this.#cachedSharedVoiceKeys.openaiApiKey;
+    if (openaiKey) {
+      return createLightweightHttpVoiceRouterModel({
+        id: "voice-router:openai:gpt-4o-mini",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4o-mini",
+        apiKey: openaiKey,
+        loopbackOnly: false,
+        maxTokens: 96,
+      });
+    }
+    const xaiKey =
+      this.#secretStore.getSecret("xai") ||
+      this.#cachedSharedVoiceKeys.xaiApiKey;
+    if (xaiKey) {
+      return createLightweightHttpVoiceRouterModel({
+        id: "voice-router:xai:grok-3-mini",
+        baseUrl: "https://api.x.ai/v1",
+        model: "grok-3-mini",
+        apiKey: xaiKey,
+        loopbackOnly: false,
+        maxTokens: 96,
+      });
+    }
+
+    // Tier 1b fallback: Explicit OpenAI-compatible planner endpoint if configured.
     try {
       const config = this.resolveAdapterConfig(settings);
       if (
@@ -2504,10 +2575,11 @@ export class SkydiveModelBridge {
           model: config.model,
           apiKey: config.apiKey,
           loopbackOnly: isLoopbackHostname(new URL(config.baseUrl).hostname),
+          maxTokens: 96,
         });
       }
     } catch {
-      // Fall back to deterministic Stage 0/1 + ambient chatter filter.
+      // Tier 1c: silently fall back to Tier 0 + Tier 2.
     }
     return undefined;
   }

@@ -957,6 +957,14 @@ export class SkydiveModule implements Module {
         return;
       }
       await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
+      const activeEngine = this.#engine;
+      if (activeEngine) {
+        activeEngine.voiceRouter.setModel(
+          this.#options.modelBridge.createFastVoiceRouterModel(
+            activeEngine.getSettingsState(),
+          ),
+        );
+      }
     };
     this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
       void serverReady().catch(() => undefined);
