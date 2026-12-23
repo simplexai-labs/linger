@@ -866,7 +866,28 @@ func (op *operation) activeBrowserOutput() string {
 	return op.browserOutput()
 }
 
+func isPageChangingBrowserCall(name string, args json.RawMessage) bool {
+	switch name {
+	case "browser_navigate", "browser_navigate_back", "browser_close":
+		return true
+	case "browser_tabs":
+		var params struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(args, &params) != nil {
+			return true
+		}
+		return params.Action != "list"
+	default:
+		return false
+	}
+}
+
 func (op *operation) requestBrowserTimed(ctx context.Context, name string, args json.RawMessage, timing *browserCallTiming) (json.RawMessage, error) {
+	pageChanging := isPageChangingBrowserCall(name, args)
+	if pageChanging {
+		op.bumpViewportPageGen()
+	}
 	stdioStarted := time.Now()
 	result, err := op.browser.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if timing != nil {
@@ -884,7 +905,9 @@ func (op *operation) requestBrowserTimed(ctx context.Context, name string, args 
 		timing.snapshotBytes = len(result)
 		timing.inlineSkippedDisk = !hadLink
 	}
-	op.pages.observe(result)
+	if op.pages.observe(result) || pageChanging {
+		op.bumpViewportPageGen()
+	}
 	return result, nil
 }
 

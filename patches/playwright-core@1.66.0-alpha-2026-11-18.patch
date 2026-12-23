@@ -1,5 +1,5 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a070284645410e232502 100644
+index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..47e8e2382278b70d3851e355a5b6a407f2b66474 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
 @@ -18290,16 +18290,21 @@ var init_validator = __esm({
@@ -2459,7 +2459,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
        }
        _printablePath(fileName) {
          if (this._context.config.filePaths === "absolute")
-@@ -68164,16 +70351,18 @@ var init_response = __esm({
+@@ -68164,20 +70351,23 @@ var init_response = __esm({
        addAction(action) {
          this._code.push(actionInContext(action));
        }
@@ -2480,7 +2480,13 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
        }
        async serialize() {
          const allSections = await this._build();
-@@ -68229,8 +70418,20 @@ var init_response = __esm({
+-        await this._enforceOutputBudget();
++        if (!this._observeOnly)
++          await this._enforceOutputBudget();
+         const rawSections = ["Error", "Result", "WebMCP tools", "Snapshot"];
+         const sections = this._raw ? allSections.filter((section) => rawSections.includes(section.title)) : allSections;
+         const isError4 = sections.some((section) => section.isError);
+@@ -68229,8 +70419,20 @@ var init_response = __esm({
            { type: "text", text: sanitizeUnicode(this._context.redactSecrets(serializedText)) },
            ...images
          ];
@@ -2501,7 +2507,20 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
            ...this._isClose ? { isClose: true } : {},
            ...isError4 ? { isError: true } : {}
          };
-@@ -68282,11 +70483,66 @@ var init_response = __esm({
+@@ -68266,6 +70468,12 @@ var init_response = __esm({
+         }
+       }
+       async _build() {
++        if (this._observeOnly) {
++          const sections2 = [];
++          if (this._errors.length)
++            sections2.push({ title: "Error", key: void 0, content: this._errors, isError: true, codeframe: void 0 });
++          return sections2;
++        }
+         const sections = [];
+         const addSection = (title, content, codeframe, key) => {
+           const section = { title, key, content, isError: title === "Error", codeframe };
+@@ -68282,11 +70490,66 @@ var init_response = __esm({
            addSection("Ran Playwright code", code, codeframeForLanguage(codegen2));
          }
          const snapshotToFile = this._includeSnapshot !== "explicit" || !!this._includeSnapshotFileName;
@@ -2571,7 +2590,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
            if (tabHeaders.length !== 1)
              addSection("Open tabs", renderTabsMarkdown(tabHeaders));
-@@ -68302,7 +70558,7 @@ var init_response = __esm({
+@@ -68302,7 +70565,7 @@ var init_response = __esm({
          }
          if (tabSnapshot?.modalStates.length)
            addSection("Modal state", renderModalStates(this._context.config, tabSnapshot.modalStates));
@@ -2580,7 +2599,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
            const webmcpListing = this._context.currentTab()?.webmcpTools();
            if (!snapshotToFile && tabSnapshot.ariaSnapshotJSON !== void 0) {
              if (webmcpListing?.tools.length)
-@@ -68310,15 +70566,36 @@ var init_response = __esm({
+@@ -68310,15 +70573,36 @@ var init_response = __esm({
              addSection("Snapshot", { json: tabSnapshot.ariaSnapshotJSON }, "json");
            } else {
              let ariaSnapshot = tabSnapshot.ariaSnapshot;
@@ -2621,7 +2640,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
              }
            }
          }
-@@ -68453,11 +70730,39 @@ var init_browserBackend = __esm({
+@@ -68453,11 +70737,39 @@ var init_browserBackend = __esm({
        async callTool(name, rawArguments = {}, signal) {
          this._idleTimer?.poke();
          const json = !!rawArguments._meta?.json;
@@ -2666,7 +2685,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          const context = this._context;
          const commandName = context.config.skillMode ? rawArguments._meta?.commandName : void 0;
          let parsedArguments;
-@@ -68495,12 +70800,25 @@ ${z5.prettifyError(error)}`);
+@@ -68495,12 +70807,25 @@ ${z5.prettifyError(error)}`);
            await handle(parsedArguments, response2);
            for (const reason of context.drainPendingUnhandledRejections())
              response2.addError(formatRejectionReason(reason));
@@ -2694,7 +2713,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          }
          if (this._disconnected || responseObject.isClose) {
            delete responseObject.isClose;
-@@ -69235,11 +71553,14 @@ var init_form = __esm({
+@@ -69235,11 +71560,14 @@ var init_form = __esm({
              name: z14.string().describe("Human-readable field name"),
              type: z14.enum(["textbox", "checkbox", "radio", "combobox", "slider"]).describe("Type of the field"),
              value: z14.string().describe("Value to fill in the field. If the field is a checkbox, the value should be `true` or `false`. If the field is a combobox, the value should be the text of the option.")
@@ -2710,7 +2729,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          for (const field of params2.fields) {
            const { locator: locator3, selector } = await tab2.targetLocator({ element: field.name, target: field.target });
            if (field.type === "textbox" || field.type === "slider") {
-@@ -69278,7 +71599,8 @@ var init_keyboard = __esm({
+@@ -69278,7 +71606,8 @@ var init_keyboard = __esm({
          title: "Press a key",
          description: "Press a key on the keyboard",
          inputSchema: z15.object({
@@ -2720,7 +2739,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          }),
          type: "input"
        },
-@@ -69286,7 +71608,7 @@ var init_keyboard = __esm({
+@@ -69286,7 +71615,7 @@ var init_keyboard = __esm({
          response2.addCode(`// Press ${params2.key}`);
          response2.addCode(`await page.keyboard.press(${escapeWithQuotes(params2.key)});`);
          if (params2.key === "Enter") {
@@ -2729,7 +2748,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
            await tab2.waitForCompletion(async () => {
              await tab2.page.keyboard.press("Enter");
            });
-@@ -69324,7 +71646,8 @@ var init_keyboard = __esm({
+@@ -69324,7 +71653,8 @@ var init_keyboard = __esm({
      typeSchema = elementSchema.extend({
        text: z15.string().describe("Text to type into the element"),
        submit: z15.boolean().optional().describe("Whether to submit entered text (press Enter after)"),
@@ -2739,7 +2758,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
      });
      type = defineTabTool({
        capability: "core-input",
-@@ -69340,15 +71663,17 @@ var init_keyboard = __esm({
+@@ -69340,15 +71670,17 @@ var init_keyboard = __esm({
          const secret = tab2.context.lookupSecret(params2.text);
          const action = async () => {
            if (params2.slowly) {
@@ -2759,7 +2778,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
              response2.addAction({ name: "press", selector, key: "Enter", modifiers: 0 });
              await locator3.press("Enter", tab2.actionTimeoutOptions);
            }
-@@ -69492,28 +71817,38 @@ var init_mouse = __esm({
+@@ -69492,28 +71824,38 @@ var init_mouse = __esm({
          title: "Click",
          description: "Click mouse button at a given position",
          inputSchema: z16.object({
@@ -2816,7 +2835,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
        }
      });
      mouseDrag = defineTabTool({
-@@ -69570,14 +71905,15 @@ var init_navigate = __esm({
+@@ -69570,14 +71912,15 @@ var init_navigate = __esm({
          title: "Navigate to a URL",
          description: "Navigate to a URL",
          inputSchema: z17.object({
@@ -2834,7 +2853,16 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          response2.addAction({ name: "navigate", url: url3 });
        }
      });
-@@ -70227,6 +72563,7 @@ var init_screenshot = __esm({
+@@ -70217,7 +72560,7 @@ function inferTypeFromFilename(filename) {
+   }
+   return void 0;
+ }
+-var import_path48, z23, screenshotSchema, screenshot, screenshot_default;
++var import_path48, z23, screenshotSchema, screenshot, observeScreenshot, screenshot_default;
+ var init_screenshot = __esm({
+   "packages/playwright-core/src/tools/backend/screenshot.ts"() {
+     "use strict";
+@@ -70227,6 +72570,7 @@ var init_screenshot = __esm({
      init_snapshot();
      z23 = require("./utilsBundle").z;
      screenshotSchema = optionalElementSchema.extend({
@@ -2842,7 +2870,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
        type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
        filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
        fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
-@@ -70254,7 +72591,17 @@ var init_screenshot = __esm({
+@@ -70254,7 +72598,17 @@ var init_screenshot = __esm({
          };
          const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
          const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
@@ -2860,7 +2888,51 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -76100,7 +78447,30 @@ var init_cdpRelay = __esm({
+@@ -70266,8 +72620,42 @@ var init_screenshot = __esm({
+           await response2.registerImageResult(data, fileType);
+       }
+     });
++    observeScreenshot = defineTool({
++      capability: "core",
++      schema: {
++        name: "browser_observe_screenshot",
++        title: "Observe current tab screenshot",
++        description: "Internal read-only in-memory screenshot of the currently open tab without creating a tab or writing a file.",
++        inputSchema: z23.object({
++          type: z23.enum(["png", "jpeg", "webp"]).optional().default("jpeg"),
++          quality: z23.number().int().min(1).max(100).optional()
++        }),
++        type: "readOnly"
++      },
++      handle: async (context, params2, response2) => {
++        // Linger: read-only viewport observation must never call ensureTab() or
++        // open a new tab when the last controlled page was closed, must never
++        // write files to disk, and must not mutate tab header or snapshot state.
++        response2._observeOnly = true;
++        const tab2 = context.currentTab();
++        if (!tab2 || tab2.crashed || tab2.page.isClosed())
++          throw new Error("No open pages available.");
++        if (tab2.modalStates().length)
++          throw new Error("Cannot observe screenshot while modal dialog is open.");
++        const fileType = params2.type ?? "jpeg";
++        const quality = fileType === "jpeg" ? (params2.quality ?? 70) : void 0;
++        const data = await tab2.page.screenshot({
++          type: fileType,
++          quality,
++          scale: "css",
++          ...tab2.actionTimeoutOptions
++        });
++        await response2.registerImageResult(data, fileType);
++      }
++    });
+     screenshot_default = [
+-      screenshot
++      screenshot,
++      observeScreenshot
+     ];
+   }
+ });
+@@ -76100,7 +78488,30 @@ var init_cdpRelay = __esm({
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -2892,7 +2964,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +78482,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +78523,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -2902,7 +2974,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a07028464541
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +78546,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +78587,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

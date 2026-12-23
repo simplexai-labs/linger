@@ -661,6 +661,19 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			}
 		}
 	}
+	// Eligible everyday-Chrome blocker reports emit a non-interactive static-cover
+	// checkpoint card without touching desktopLane, so do not block behind busy
+	// desktop automation while still preserving pauseGate and driver validity checks.
+	if name == "report_blocker" && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") &&
+		c.op != nil && c.op.phoneReports && phoneChallenge(args) && c.op.isUserChromeBlockerEligible() {
+		c.mu.Lock()
+		pending := c.unknown != nil
+		c.mu.Unlock()
+		if c.retired() || pending && c.driverStopped() {
+			return nil, errDriverGone
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
 	if err != nil {
 		return nil, err

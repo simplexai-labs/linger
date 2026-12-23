@@ -350,11 +350,13 @@ type operation struct {
 	viewportUserChromeClient  *mcpClient
 	viewportUserChromeSession *userChromeSession
 	viewportTakeoverBusy      atomic.Bool
+	viewportPageGen           atomic.Uint64
 	viewportFrameMu           sync.Mutex
 	viewportCaptureSlot       chan struct{}
 	viewportFrameVer          uint64
 	viewportFrameHash         [sha256.Size]byte
 	viewportFrameETag         string
+	viewportFramePageGen      uint64
 	viewportHasFrame          bool
 	viewportLastJPEG          []byte
 	viewportLastWidth         int
@@ -363,6 +365,7 @@ type operation struct {
 	viewportLastAt            time.Time
 	viewportLastSource        string
 	viewportLastClient        *mcpClient
+	viewportLastPageGen       uint64
 	closeOnce                 sync.Once
 	closeErr                  error
 }
@@ -710,6 +713,20 @@ func (op *operation) browserCall(ctx context.Context, name string, args json.Raw
 		return nil, err
 	}
 	return op.nativeBrowserCall(ctx, name, args)
+}
+
+func (op *operation) enterActive() bool {
+	if op == nil {
+		return false
+	}
+	op.mu.Lock()
+	if op.closing {
+		op.mu.Unlock()
+		return false
+	}
+	op.active.Add(1)
+	op.mu.Unlock()
+	return true
 }
 
 func (op *operation) wrap(call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) func(context.Context, string, json.RawMessage) (json.RawMessage, error) {

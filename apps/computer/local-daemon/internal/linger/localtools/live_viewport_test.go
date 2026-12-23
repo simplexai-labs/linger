@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
@@ -1296,6 +1299,8 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 	frameA := makeTestJPEG(t, 1280, 720, color.RGBA{R: 30, G: 90, B: 180, A: 255})
 	var calls atomic.Int32
 	var observedTool atomic.Bool
+	var noOpenPages atomic.Bool
+	var lastToolName atomic.Value
 	var shotStarted chan struct{}
 	var releaseShot chan struct{}
 	var mu sync.Mutex
@@ -1304,6 +1309,11 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 		if method != "tools/call" {
 			return nil, errors.New("unexpected method")
 		}
+		var callParams struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &callParams)
+		lastToolName.Store(callParams.Name)
 		calls.Add(1)
 		mu.Lock()
 		started := shotStarted
@@ -1315,14 +1325,15 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 		if rel != nil {
 			<-rel
 		}
-		tempFile := filepath.Join(outDir, "page-shot.jpeg")
-		if err := os.WriteFile(tempFile, frameA, 0o600); err != nil {
-			return nil, err
+		if noOpenPages.Load() {
+			return json.Marshal(map[string]any{
+				"isError": true,
+				"content": []map[string]string{{"type": "text", "text": "### Error\nNo open pages available."}},
+			})
 		}
-		relPath, _ := filepath.Rel(workDir, tempFile)
 		return json.Marshal(map[string]any{
 			"content": []map[string]string{
-				{"type": "text", "text": "Saved [Screenshot](" + filepath.ToSlash(relPath) + ")"},
+				{"type": "text", "text": ""},
 				{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(frameA)},
 			},
 		})
@@ -1365,7 +1376,8 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 		t.Fatalf("expected observable user_chrome viewport, got %+v", resp1.Viewport)
 	}
 
-	// Capture frame: downscales to maxWidth=640, removes Playwright temp JPEG, never fires client.observe.
+	// Capture frame: calls internal in-memory browser_observe_screenshot,
+	// downscales to maxWidth=640, writes zero files, never fires client.observe.
 	frameReq := liveViewportFrameRequest{
 		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
 		ViewportSessionID: "vp_test_1", Runs: []takeoverRun{run}, MaxWidth: 640, Quality: 70,
@@ -1373,6 +1385,9 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 	wf := postBridge(b, "/live-viewport/frame", frameReq, true)
 	if wf.Code != http.StatusOK {
 		t.Fatalf("user_chrome frame status = %d, want 200", wf.Code)
+	}
+	if got, _ := lastToolName.Load().(string); got != "browser_observe_screenshot" {
+		t.Fatalf("expected browser_observe_screenshot, got %q", got)
 	}
 	if wf.Header().Get("X-Frame-Width") != "640" || wf.Header().Get("X-Frame-Height") != "360" {
 		t.Fatalf("unexpected user_chrome dimensions: %sx%s", wf.Header().Get("X-Frame-Width"), wf.Header().Get("X-Frame-Height"))
@@ -1384,9 +1399,17 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 	if observedTool.Load() {
 		t.Fatal("read-only live viewport screenshot must use requestUnobserved and never fire client.observe")
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "page-shot.jpeg")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected Playwright temp screenshot to be deleted, stat err = %v", err)
+	if entries, err := os.ReadDir(outDir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected zero disk files from in-memory observation, entries=%v err=%v", entries, err)
 	}
+
+	// When the last controlled tab closes, observation returns 409 without
+	// calling browser_take_screenshot or creating a replacement tab.
+	noOpenPages.Store(true)
+	if wClosed := postBridge(b, "/live-viewport/frame", frameReq, true); wClosed.Code != http.StatusConflict {
+		t.Fatalf("frame with no open pages = %d, want 409", wClosed.Code)
+	}
+	noOpenPages.Store(false)
 
 	// Identical frame with If-None-Match returns 304 Not Modified.
 	frameReq304 := frameReq
@@ -1669,5 +1692,635 @@ func TestUserChromeBlockerOfferStaticCoverAndLeaselessSettle(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for lost offerTakeover")
+	}
+}
+
+func TestLiveViewportUserChromePageGenerationInvalidation(t *testing.T) {
+	t.Parallel()
+	b, _, op, run := testLiveViewportFixture(t)
+	op.spec.WorkingDirectory = t.TempDir()
+	op.ctx = t.Context()
+
+	frameA := makeTestJPEG(t, 640, 360, color.RGBA{R: 20, G: 100, B: 200, A: 255})
+	var currentFrame atomic.Value
+	currentFrame.Store(frameA)
+	var navStarted chan struct{}
+	var releaseNav chan struct{}
+	var navMu sync.Mutex
+
+	client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		var call struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &call)
+		switch call.Name {
+		case "browser_observe_screenshot":
+			img := currentFrame.Load().([]byte)
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(img)},
+				},
+			})
+		case "browser_navigate", "browser_tabs", "browser_close":
+			navMu.Lock()
+			started := navStarted
+			rel := releaseNav
+			navMu.Unlock()
+			if started != nil {
+				close(started)
+			}
+			if rel != nil {
+				<-rel
+			}
+			if call.Name == "browser_close" {
+				return json.Marshal(map[string]any{
+					"isClose": true,
+					"content": []map[string]string{{"type": "text", "text": "No open tabs."}},
+				})
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://site-b.example/\n- Page Title: Site B"}},
+			})
+		default:
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://site-a.example/\n- Page Title: Site A"}},
+			})
+		}
+	})
+	session := &userChromeSession{client: client}
+	chrome := &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	op.browser = client
+	op.userChromeSession = session
+	op.recordViewportUserChromeSession(chrome, session)
+
+	frameReq := liveViewportFrameRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: "vp_test_1", Runs: []takeoverRun{run}, MaxWidth: 640, Quality: 70,
+	}
+
+	// 1. Capture Page A and verify same-page busy wait reuses cached Page A frame.
+	wA := postBridge(b, "/live-viewport/frame", frameReq, true)
+	if wA.Code != http.StatusOK {
+		t.Fatalf("page A frame = %d, want 200", wA.Code)
+	}
+	etagA := wA.Header().Get("ETag")
+	verA := wA.Header().Get("X-Frame-Version")
+
+	relSame, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wSameBusy := postBridge(b, "/live-viewport/frame", frameReq, true)
+	relSame()
+	if wSameBusy.Code != http.StatusOK || wSameBusy.Header().Get("ETag") != etagA {
+		t.Fatalf("same-page busy reuse = (%d, %q), want (200, %q)", wSameBusy.Code, wSameBusy.Header().Get("ETag"), etagA)
+	}
+
+	// 2. Switching page mid-wait (phone entered before pageGen bumped, then page
+	// switches while holdBrowserCalls is held >1.2s) must NOT serve Page A or 304.
+	relMid, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	midDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req304 := frameReq
+		req304.IfNoneMatch = etagA
+		midDone <- postBridge(b, "/live-viewport/frame", req304, true)
+	}()
+	time.Sleep(150 * time.Millisecond)
+	op.bumpViewportPageGen()
+	wMid := <-midDone
+	relMid()
+	if wMid.Code != http.StatusConflict {
+		t.Fatalf("cross-page mid-wait poll = %d, want 409 (must not return stale Page A or 304)", wMid.Code)
+	}
+
+	// 3. Re-capture after page switch: even with identical JPEG bytes, version/ETag
+	// must advance because capture pageGen changed (no cross-page 304 reuse).
+	reqAfterSwitch := frameReq
+	reqAfterSwitch.IfNoneMatch = etagA
+	wB := postBridge(b, "/live-viewport/frame", reqAfterSwitch, true)
+	if wB.Code != http.StatusOK {
+		t.Fatalf("post-switch frame with old If-None-Match = %d, want 200", wB.Code)
+	}
+	if wB.Header().Get("ETag") == etagA || wB.Header().Get("X-Frame-Version") == verA {
+		t.Fatalf("expected new ETag/version after page switch, got (%q, %q) vs (%q, %q)",
+			wB.Header().Get("ETag"), wB.Header().Get("X-Frame-Version"), etagA, verA)
+	}
+
+	// 4. Slow browser_navigate / browser_tabs(select) / browser_close invalidates
+	// cache immediately before dispatching, so a poll during >1.2s wait gets 409.
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"browser_navigate", `{"url":"https://site-b.example/"}`},
+		{"browser_tabs", `{"action":"select","index":1}`},
+		{"browser_close", `{}`},
+	} {
+		// Prime cache before the slow page-changing call.
+		if wp := postBridge(b, "/live-viewport/frame", frameReq, true); wp.Code != http.StatusOK {
+			t.Fatalf("prime cache before %s = %d", tc.name, wp.Code)
+		}
+		navMu.Lock()
+		navStarted = make(chan struct{})
+		releaseNav = make(chan struct{})
+		navMu.Unlock()
+		relNavCall, err := op.holdBrowserCalls(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		callDone := make(chan error, 1)
+		go func() {
+			defer relNavCall()
+			_, callErr := op.requestBrowserTimed(t.Context(), tc.name, json.RawMessage(tc.args), nil)
+			callDone <- callErr
+		}()
+		<-navStarted
+		wDuring := postBridge(b, "/live-viewport/frame", frameReq, true)
+		close(releaseNav)
+		if err := <-callDone; err != nil {
+			t.Fatalf("%s failed: %v", tc.name, err)
+		}
+		navMu.Lock()
+		navStarted, releaseNav = nil, nil
+		navMu.Unlock()
+		if wDuring.Code != http.StatusConflict {
+			t.Fatalf("frame during slow %s = %d, want 409", tc.name, wDuring.Code)
+		}
+	}
+
+	// 5. Cache expiring DURING the 1.2s busy wait must NOT be served after waiting.
+	if wp := postBridge(b, "/live-viewport/frame", frameReq, true); wp.Code != http.StatusOK {
+		t.Fatalf("prime cache before TTL expiry = %d", wp.Code)
+	}
+	op.viewportFrameMu.Lock()
+	op.viewportLastAt = time.Now().Add(-(userChromeFrameCacheTTL - 200*time.Millisecond))
+	op.viewportFrameMu.Unlock()
+	relTTL, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wExpired := postBridge(b, "/live-viewport/frame", frameReq, true)
+	relTTL()
+	if wExpired.Code != http.StatusConflict {
+		t.Fatalf("cache expired during busy wait = %d, want 409", wExpired.Code)
+	}
+}
+
+func TestLiveViewportUserChromeConcurrentCloseLateReplyAndClientReuseRace(t *testing.T) {
+	t.Parallel()
+	b, m, op, run := testLiveViewportFixture(t)
+	opCtx, opCancel := context.WithCancel(t.Context())
+	op.ctx = opCtx
+	op.cancel = opCancel
+	op.spec.WorkingDirectory = t.TempDir()
+	outDir := filepath.Join(op.spec.WorkingDirectory, ".linger", "browser-output", "race")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	frameA := makeTestJPEG(t, 640, 360, color.RGBA{R: 50, G: 160, B: 90, A: 255})
+	shotEntered := make(chan struct{}, 2)
+	releaseShot := make(chan struct{})
+	var blockFirstShot atomic.Bool
+	blockFirstShot.Store(true)
+
+	client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		var call struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &call)
+		if call.Name == "browser_observe_screenshot" {
+			select {
+			case shotEntered <- struct{}{}:
+			default:
+			}
+			if blockFirstShot.Load() {
+				<-releaseShot
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(frameA)},
+				},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://reused.example/\n- Page Title: Reused"}},
+		})
+	})
+
+	session := &userChromeSession{
+		key:    "race-key",
+		client: client,
+		output: outDir,
+		inUse:  true,
+	}
+	m.userChromeSessions = map[string]*userChromeSession{session.key: session}
+	chrome := &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	op.browser = client
+	op.userChromeSession = session
+	op.recordViewportUserChromeSession(chrome, session)
+
+	// Part 1: Frame capture times out while MCP reply is still in flight; op.close()
+	// runs concurrently while serveLiveViewportFrame holds op.active. op.close()
+	// must wait for serveLiveViewportFrame to finish before pooling session, and a
+	// late reply arriving AFTER pooling/reuse must never write files or corrupt the
+	// next task reusing the same mcpClient.
+	frameReq := liveViewportFrameRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: "vp_test_1", Runs: []takeoverRun{run}, MaxWidth: 640, Quality: 70,
+	}
+	reqCtx, reqCancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer reqCancel()
+	rawReq, _ := json.Marshal(frameReq)
+	httpReq := httptest.NewRequest(http.MethodPost, "/live-viewport/frame", bytes.NewReader(rawReq)).WithContext(reqCtx)
+	httpReq.Header.Set("Authorization", "Bearer "+b.secret)
+
+	frameDone := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, httpReq)
+		frameDone <- w.Code
+	}()
+	<-shotEntered
+
+	// Start op.close() concurrently while frame capture is still in op.active.
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- op.close()
+	}()
+
+	// Verify frame returns (cancelled by op.cancel / reqCtx) and close completes cleanly.
+	code := <-frameDone
+	if code != http.StatusConflict && code != http.StatusGone {
+		t.Fatalf("frame during concurrent close = %d, want 409 or 410", code)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("op.close() returned unexpected error: %v", err)
+	}
+	if op.userChromeSession != nil {
+		t.Fatal("expected op.close() to release and clear op.userChromeSession")
+	}
+
+	// Simulate second task checking out the SAME pooled client BEFORE the late
+	// screenshot reply arrives, then release the late reply and run a normal call.
+	m.mu.Lock()
+	pooled := m.userChromeSessions[session.key]
+	if pooled == nil || pooled.inUse || pooled.client != client {
+		m.mu.Unlock()
+		t.Fatalf("expected healthy session to be pooled for reuse, got %+v", pooled)
+	}
+	pooled.inUse = true
+	if pooled.idle != nil {
+		pooled.idle.Stop()
+	}
+	m.mu.Unlock()
+
+	blockFirstShot.Store(false)
+	close(releaseShot) // Late reply for timed-out observe screenshot now lands on stdout.
+	time.Sleep(50 * time.Millisecond)
+
+	// Next task reusing the same pooled client succeeds cleanly with zero stale reply mismatch.
+	res, err := pooled.client.request(t.Context(), "tools/call", map[string]any{"name": "browser_snapshot", "arguments": map[string]any{}})
+	if err != nil {
+		t.Fatalf("reused client request after late observe reply failed: %v", err)
+	}
+	if !strings.Contains(string(res), "https://reused.example/") {
+		t.Fatalf("unexpected reused client response: %s", res)
+	}
+	if entries, err := os.ReadDir(outDir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected zero disk files even after late reply, entries=%v err=%v", entries, err)
+	}
+}
+
+func TestUserChromeBlockerLostOnClientExitOrRelayClose(t *testing.T) {
+	prevTick := takeoverAwaitTickNanos.Swap(int64(25 * time.Millisecond))
+	t.Cleanup(func() { takeoverAwaitTickNanos.Store(prevTick) })
+
+	startPending := func(t *testing.T) (*takeoverBridge, *Manager, *operation, takeoverRun, *mcpClient, chan json.RawMessage, string) {
+		t.Helper()
+		b, m, op, run := testLiveViewportFixture(t)
+		op.spec.WorkingDirectory = t.TempDir()
+		op.ctx = t.Context()
+		coverFrame := makeTestJPEG(t, 640, 400, color.RGBA{R: 180, G: 80, B: 40, A: 255})
+		client, _ := newTestMCPClient(t, func(method string, _ json.RawMessage) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(coverFrame)},
+				},
+			})
+		})
+		session := &userChromeSession{client: client}
+		chrome := &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+		op.browser = client
+		op.userChromeSession = session
+		op.recordViewportUserChromeSession(chrome, session)
+		op.pages.observe(json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://www.xiaohongshu.com/login\n- Page Title: Login"}]}`))
+
+		ch := make(chan json.RawMessage, 1)
+		go func() {
+			res, ok := op.offerTakeover(t.Context(), json.RawMessage(`{"kind":"login_required","url":"https://www.xiaohongshu.com"}`))
+			if !ok {
+				ch <- nil
+				return
+			}
+			ch <- res
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			w := getBridge(b, "/browser-takeover/lifecycle", "", true)
+			var snap takeoverLifecycleSnapshot
+			if w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &snap) == nil && snap.Active != nil {
+				return b, m, op, run, client, ch, snap.Active.ID
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for pending user_chrome blocker")
+		return nil, nil, nil, run, nil, nil, ""
+	}
+
+	// 1. Relay closed with NO user action -> auto-transitions to lost.
+	t.Run("auto lost on relayClosed without user action", func(t *testing.T) {
+		b, _, _, run, client, ch, id := startPending(t)
+		client.setRelayClosed()
+		select {
+		case res := <-ch:
+			if !strings.Contains(string(res), `"takeover":"lost"`) {
+				t.Fatalf("expected auto lost on relayClosed, got %s", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for auto-lost on relayClosed")
+		}
+		wSt := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{ID: id, RunID: run.RunID}, true)
+		if wSt.Code != http.StatusGone || !strings.Contains(wSt.Body.String(), `"lost"`) {
+			t.Fatalf("decision-status after auto-lost = (%d, %q), want 410 lost", wSt.Code, wSt.Body.String())
+		}
+	})
+
+	// 2. MCP child exits with NO user action -> auto-transitions immediately to lost.
+	t.Run("auto lost on client exit without user action", func(t *testing.T) {
+		_, _, _, _, client, ch, _ := startPending(t)
+		_ = client.close()
+		select {
+		case res := <-ch:
+			if !strings.Contains(string(res), `"takeover":"lost"`) {
+				t.Fatalf("expected auto lost on client exit, got %s", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for auto-lost on client exit")
+		}
+	})
+
+	// 3. Relay closed before tick -> decision-settle(return) returns 410 lost.
+	t.Run("decision-settle return fails closed with 410 lost on relayClosed", func(t *testing.T) {
+		takeoverAwaitTickNanos.Store(int64(time.Hour))
+		defer takeoverAwaitTickNanos.Store(int64(25 * time.Millisecond))
+		b, _, _, run, client, ch, id := startPending(t)
+		client.setRelayClosed()
+		w := postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+			ID: id, RunID: run.RunID, Action: "return",
+		}, true)
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"lost"`) {
+			t.Fatalf("decision-settle on relayClosed = (%d, %q), want 410 lost", w.Code, w.Body.String())
+		}
+		select {
+		case res := <-ch:
+			if !strings.Contains(string(res), `"takeover":"lost"`) {
+				t.Fatalf("expected takeover=lost, got %s", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for lost result")
+		}
+	})
+
+	// 4. Relay closed before tick -> leaseless POST /browser-takeover(return) returns 410 lost.
+	t.Run("leaseless browser-takeover return fails closed with 410 lost on relayClosed", func(t *testing.T) {
+		takeoverAwaitTickNanos.Store(int64(time.Hour))
+		defer takeoverAwaitTickNanos.Store(int64(25 * time.Millisecond))
+		b, _, _, run, client, ch, id := startPending(t)
+		client.setRelayClosed()
+		w := postBridge(b, "/browser-takeover", takeoverRequest{
+			PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1", ID: id, Runs: []takeoverRun{run},
+			Command: &takeoverCommand{Action: "return"},
+		}, true)
+		if w.Code != http.StatusGone {
+			t.Fatalf("leaseless return on relayClosed = %d, want 410", w.Code)
+		}
+		select {
+		case res := <-ch:
+			if !strings.Contains(string(res), `"takeover":"lost"`) {
+				t.Fatalf("expected takeover=lost, got %s", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for lost result")
+		}
+		wSt := postBridge(b, "/browser-takeover/decision-status", takeoverDecisionStatusRequest{ID: id, RunID: run.RunID}, true)
+		if wSt.Code != http.StatusGone || !strings.Contains(wSt.Body.String(), `"lost"`) {
+			t.Fatalf("decision-status after leaseless return lost = (%d, %q), want 410 lost", wSt.Code, wSt.Body.String())
+		}
+	})
+}
+
+func TestUserChromeReportBlockerBypassesOccupiedDesktopLane(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("report_blocker phone fast-path applies to darwin and windows")
+	}
+	b, m, op, run := testLiveViewportFixture(t)
+	op.spec.WorkingDirectory = t.TempDir()
+	op.ctx = t.Context()
+	op.phoneReports = true
+	op.userChrome = &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+
+	coverFrame := makeTestJPEG(t, 640, 400, color.RGBA{R: 40, G: 130, B: 210, A: 255})
+	browserClient, _ := newTestMCPClient(t, func(method string, _ json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{
+				{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(coverFrame)},
+			},
+		})
+	})
+	session := &userChromeSession{client: browserClient}
+	op.browser = browserClient
+	op.userChromeSession = session
+	op.recordViewportUserChromeSession(op.userChrome, session)
+	op.pages.observe(json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://www.xiaohongshu.com/explore\n- Page Title: Explore"}]}`))
+
+	cuaClient, _ := newTestMCPClient(t, func(string, json.RawMessage) (json.RawMessage, error) {
+		return nil, errors.New("cua driver should not be invoked for user_chrome report_blocker")
+	})
+	cua := &cuaSession{op: op, client: cuaClient}
+	op.cua = cua
+
+	// Pre-occupy desktopLane so any code path trying to acquire desktopLane blocks forever.
+	_, releaseDesktop, err := m.holdLane(t.Context(), desktopLane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseDesktop()
+
+	// 1. Pause gate is STILL honored before returning pending.
+	op.pauseGate.SetPaused(true)
+	pausedCtx, pausedCancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer pausedCancel()
+	if _, err := cua.call(pausedCtx, "report_blocker", json.RawMessage(`{"kind":"login_required","url":"https://www.xiaohongshu.com"}`)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected paused report_blocker to wait on pauseGate, got %v", err)
+	}
+	op.pauseGate.SetPaused(false)
+
+	// 2. Retired Cua session validation is STILL preserved before returning pending.
+	retiredCua := &cuaSession{op: op, client: cuaClient, lost: true}
+	if _, err := retiredCua.call(t.Context(), "report_blocker", json.RawMessage(`{"kind":"login_required","url":"https://www.xiaohongshu.com"}`)); !errors.Is(err, errDriverGone) {
+		t.Fatalf("expected retired cuaSession to return errDriverGone, got %v", err)
+	}
+
+	// 3. Wire real ui_exec runtime (with computer endpoint bound to cua.call) and
+	// invoke v.reportBlocker while desktopLane stays held -> card emits and settles
+	// cleanly on both "return" (done) and "cancel" (skip).
+	nodePath, _ := exec.LookPath("node")
+	if nodePath == "" {
+		if _, statErr := os.Stat("/Applications/Linger Canary.app/Contents/Resources/runtime/bin/node"); statErr == nil {
+			nodePath = "/Applications/Linger Canary.app/Contents/Resources/runtime/bin/node"
+		}
+	}
+	pwEntry := ""
+	for _, candidate := range []string{
+		"../../../../node_modules/@playwright/mcp/cli.js",
+		"/Applications/Linger Canary.app/Contents/Resources/cli/computer-tools/node_modules/@playwright/mcp/cli.js",
+	} {
+		if abs, absErr := filepath.Abs(candidate); absErr == nil {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				pwEntry = abs
+				break
+			}
+		}
+	}
+	if nodePath == "" || pwEntry == "" {
+		t.Fatalf("missing node (%q) or playwright entry (%q) for ui_exec reportBlocker test", nodePath, pwEntry)
+	}
+
+	identity := mcpproxy.OperationIdentity{OperationID: t.Name(), ExecutionLeaseID: "lease-1", RuntimeType: "codex"}
+	op.identity = identity
+	m.options = Options{NodePath: nodePath, PlaywrightEntry: pwEntry}
+	set, err := mcpproxy.Open(t.Context(), nil, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+
+	compTools := []tool{{Name: "report_blocker", InputSchema: reportBlockerSchema()}}
+	compSrv, err := openToolServer(t.Context(), identity, compTools, cua.call, mcpproxy.LocalToolTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.AddLocal(mcpproxy.LocalBinding{
+		Name: "computer", URL: compSrv.url, ToolNames: []string{"report_blocker"},
+		WaitReady: compSrv.waitReady, Close: compSrv.server.Close,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	browserTools := []tool{{Name: "browser_snapshot", InputSchema: schema(map[string]any{})}}
+	browserSrv, err := openToolServer(t.Context(), identity, browserTools, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://www.xiaohongshu.com/explore\n- Page Title: Explore\n### Snapshot\n- heading \"Sign in\" [ref=e1]"}]}`), nil
+	}, mcpproxy.LocalToolTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.AddLocal(mcpproxy.LocalBinding{
+		Name: "browser", URL: browserSrv.url, ToolNames: []string{"browser_snapshot"},
+		WaitReady: browserSrv.waitReady, Close: browserSrv.server.Close,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BindUI(t.Context(), op.spec, identity, set); err != nil {
+		t.Fatal(err)
+	}
+	clearReview, err := set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearReview()
+
+	var cfg struct {
+		Servers map[string]struct {
+			URL string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(set.Config(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	uiURL := cfg.Servers["computer"].URL
+	if uiURL == "" {
+		t.Fatal("missing bound ui_exec endpoint")
+	}
+	callUIExec := func(seq uint64, code string) json.RawMessage {
+		body, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": seq, "method": "tools/call",
+			"params": map[string]any{"name": "ui_exec", "arguments": map[string]any{"code": code}},
+		})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, uiURL, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			t.Fatalf("ui_exec request failed: %v", reqErr)
+		}
+		defer resp.Body.Close()
+		var envelope struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if decErr := json.NewDecoder(resp.Body).Decode(&envelope); decErr != nil {
+			t.Fatalf("decode ui_exec response: %v", decErr)
+		}
+		return envelope.Result
+	}
+
+	for i, tc := range []struct {
+		action     string
+		wantStatus string
+	}{
+		{"return", "returned"},
+		{"cancel", "cancelled"},
+	} {
+		op.mu.Lock()
+		op.takeoverStopped = false
+		op.chromeBlocked = ""
+		op.mu.Unlock()
+		execDone := make(chan json.RawMessage, 1)
+		go func(seq uint64) {
+			execDone <- callUIExec(seq, `let v = await ui.page(); return await v.reportBlocker("login_required");`)
+		}(uint64(i + 1))
+
+		var active *takeoverLifecycleActive
+		dl := time.Now().Add(5 * time.Second)
+		for time.Now().Before(dl) {
+			w := getBridge(b, "/browser-takeover/lifecycle", "", true)
+			var snap takeoverLifecycleSnapshot
+			if w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &snap) == nil && snap.Active != nil {
+				active = snap.Active
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if active == nil {
+			t.Fatalf("case %s: timed out waiting for user_chrome card while desktopLane was held", tc.action)
+		}
+		if active.Source != liveViewportSourceUserChrome || !active.HasCover || active.CanTakeover {
+			t.Fatalf("case %s: unexpected active card %+v", tc.action, active)
+		}
+		wSettle := postBridge(b, "/browser-takeover/decision-settle", takeoverDecisionSettleRequest{
+			ID: active.ID, RunID: run.RunID, Action: tc.action,
+		}, true)
+		if wSettle.Code != http.StatusOK || !strings.Contains(wSettle.Body.String(), `"`+tc.wantStatus+`"`) {
+			t.Fatalf("case %s: settle = (%d, %q), want 200 %s", tc.action, wSettle.Code, wSettle.Body.String(), tc.wantStatus)
+		}
+		select {
+		case res := <-execDone:
+			if !strings.Contains(string(res), `"takeover":"`+tc.wantStatus+`"`) {
+				t.Fatalf("case %s: ui_exec result = %s, want takeover=%s", tc.action, res, tc.wantStatus)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("case %s: timed out waiting for ui_exec to return", tc.action)
+		}
 	}
 }
