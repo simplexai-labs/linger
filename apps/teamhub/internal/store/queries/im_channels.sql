@@ -124,14 +124,31 @@ SELECT EXISTS (
       AND status = 'active'
 )::boolean AS bound;
 
+-- name: ListIMChannelSessionCleanup :many
+SELECT * FROM im_channel_session_cleanup;
+
+-- name: CompleteIMChannelSessionCleanup :exec
+DELETE FROM im_channel_session_cleanup WHERE id = sqlc.arg(id)::text;
+
+-- name: BeginIMChannelPairing :exec
+INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
+VALUES (sqlc.arg(tenant_id)::text, sqlc.arg(human_actor_id)::text, sqlc.arg(provider)::text, sqlc.arg(id)::text)
+ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id;
+
 -- name: UpsertIMChannelBinding :one
+WITH claim AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
+      AND p.provider = sqlc.arg(provider)::text AND p.binding_id = sqlc.arg(id)::text
+    RETURNING p.binding_id
+)
 INSERT INTO im_channel_bindings (
     id, tenant_id, account_id, human_actor_id, provider, enabled,
     sealed_credentials, config_json, adapter_state_json,
     outbound_room_id, outbound_room_seq, pending_card_json,
     runtime_status, runtime_error_code, cooldown_until
 )
-VALUES (
+SELECT
     sqlc.arg(id)::text,
     sqlc.arg(tenant_id)::text,
     sqlc.arg(account_id)::text,
@@ -147,7 +164,7 @@ VALUES (
     'starting',
     NULL,
     NULL
-)
+WHERE sqlc.arg(provider)::text NOT LIKE 'plugin.%' OR EXISTS (SELECT 1 FROM claim)
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET
     id = EXCLUDED.id,
     account_id = EXCLUDED.account_id,
@@ -171,6 +188,11 @@ RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
           last_inbound_at, last_outbound_at, created_at, updated_at;
 
 -- name: SetIMChannelBindingEnabled :one
+WITH cancel AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
+      AND p.provider = sqlc.arg(provider)::text
+)
 UPDATE im_channel_bindings
 SET id = CASE
         WHEN NOT enabled AND sqlc.arg(enabled)::boolean AND btrim(COALESCE(sqlc.narg(new_id)::text, '')) <> ''
@@ -198,6 +220,11 @@ RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
           last_inbound_at, last_outbound_at, created_at, updated_at;
 
 -- name: DeleteIMChannelBinding :execrows
+WITH cancel AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
+      AND p.provider = sqlc.arg(provider)::text
+)
 DELETE FROM im_channel_bindings
 WHERE tenant_id = sqlc.arg(tenant_id)::text
   AND human_actor_id = sqlc.arg(human_actor_id)::text

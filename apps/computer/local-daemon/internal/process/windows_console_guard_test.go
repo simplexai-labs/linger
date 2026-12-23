@@ -44,7 +44,7 @@ var allowedWindowsConsoleSpawns = map[string]string{
 
 	// Visible GUI application and browser launches must not hide their GUI windows.
 	"internal/platform/winupdate/apply_windows.go:launchDetached":                  "Relaunches Electron GUI Linger.exe detached without hiding its main window",
-	"internal/computercli/setup.go:openBrowser":                                    "Opens the user's visible browser (open/xdg-open on POSIX, GUI rundll32.exe on Windows)",
+	"internal/platform/browser/open.go:Open":                                       "Opens the user's visible browser (open/xdg-open on POSIX, GUI rundll32.exe on Windows)",
 	"internal/linger/localtools/agent_browser_win.go:windowsAgentBrowserLaunch":    "Launches the user's visible GUI browser window for Computer Use",
 	"internal/linger/localtools/browser_pairing.go:launchChromeURL":                "Launches the user's visible Chrome GUI window for extension pairing",
 	"internal/linger/localtools/native_browser.go:nativeBrowserFor":                "Launches a visible managed Chrome window via process.RunWindowed",
@@ -54,12 +54,14 @@ var allowedWindowsConsoleSpawns = map[string]string{
 	// Delegated builders whose sole callers enforce CREATE_NO_WINDOW + HideWindow.
 	"internal/computercli/launcher.go:startDetachedDaemon":   "Builder closure passed to startDetached (CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)",
 	"internal/selfupdate/windows_stager.go:command":          "Builder passed to startInstaller (CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)",
+	"internal/plugins/vault.go:accessVault":                  "Passes cmd directly to runVaultProcess -> process.Run",
 	"internal/runtimesetup/install.go:runAntigravityUpdater": "Passes cmd directly to runSetupCommand -> process.Run",
 	"internal/runtimesetup/install.go:runOfficialInstaller":  "Passes cmd directly to runSetupCommand -> process.Run",
 	"internal/linger/localtools/client.go:startClientWith":   "Passes cmd directly to run (process.Run or process.RunDirectChild)",
 
 	// Cross-platform files with individual functions runtime-guarded to POSIX.
 	"cmd/linger-computer-daemon/managed_tools.go:prepareManagedToolsEnvironment": "Returns early when runtime.GOOS == windows",
+	"internal/plugins/vault.go:prepareVault":                                     "Only invokes /usr/bin/security when runtime.GOOS == darwin",
 	"internal/selfupdate/stager.go:runInstaller":                                 "Unix bash ScriptStager; Windows uses WindowsStager",
 	"internal/runtimesetup/oauth_flows.go:startAntigravityPTYOAuth":              "openPTY returns errPTYUnsupported on Windows before exec.CommandContext",
 	"internal/linger/localtools/agent_browser.go:launchAgentSafari":              "macOS /usr/bin/open everyday browser helper",

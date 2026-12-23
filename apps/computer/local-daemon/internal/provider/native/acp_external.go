@@ -84,7 +84,7 @@ func newExternalACPRuntime(profile Profile) Runtime {
 			}
 			return exec.LookPath(prog)
 		},
-		PrepareLaunch: func(_ RunSpec, _ Profile) ([]string, *AntigravityHookEndpoint, string, string, string, error) {
+		PrepareLaunch: func(_ RunSpec, _ Profile) ([]string, acpHooks, string, string, string, error) {
 			return slices.Clone(launchArgs), nil, "", "", "", nil
 		},
 	}

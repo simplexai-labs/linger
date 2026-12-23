@@ -120,7 +120,7 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 		model = strings.TrimSpace(proc.defaultModel)
 	}
 	proc.mu.Unlock()
-	hookEP := proc.hookEP
+	hookEP, _ := proc.hookEP.(*AntigravityHookEndpoint)
 
 	if sessionID == "" || !proc.alive() {
 		antigravityResidents.retire(proc)

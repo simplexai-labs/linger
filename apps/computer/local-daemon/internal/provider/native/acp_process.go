@@ -27,11 +27,11 @@ const (
 
 var errACPProcessBusy = errors.New("ACP process is not idle")
 
-// antigravityTreeCheck replaces the process-tree emptiness check in tests.
-var antigravityTreeCheck atomic.Pointer[func(*exec.Cmd, time.Duration) bool]
+// acpTreeCheck replaces the process-tree emptiness check in tests.
+var acpTreeCheck atomic.Pointer[func(*exec.Cmd, time.Duration) bool]
 
 func acpTreeGone(cmd *exec.Cmd, budget time.Duration) bool {
-	if check := antigravityTreeCheck.Load(); check != nil {
+	if check := acpTreeCheck.Load(); check != nil {
 		return (*check)(cmd, budget)
 	}
 	return process.WaitEmpty(cmd, budget)
@@ -56,7 +56,7 @@ type acpProcess struct {
 	shape       *acpShape
 	runtimeHome string
 	front       *mcpFront
-	hookEP      *AntigravityHookEndpoint
+	hookEP      acpHooks
 	hookID      string
 	storeRoot   string
 	releaseTemp func() error
@@ -86,6 +86,7 @@ func startACPProcess(
 	dir string,
 	providerID string,
 	displayName string,
+	hookProcessEnv string,
 	logger *slog.Logger,
 	handle func(acpFrame),
 ) (*acpProcess, error) {
@@ -109,10 +110,10 @@ func startACPProcess(
 	cmd := ownedCommand(procCtx, inv, args...)
 	cmd.Dir = dir
 	hookID := ""
-	if providerID == "antigravity" {
+	if hookProcessEnv != "" {
 		// Native subagents inherit the process environment but have separate conversation IDs.
 		hookID = uuid.NewString()
-		cmd.Env = append(cmd.Environ(), antigravityHookProcessEnv+"="+hookID)
+		cmd.Env = append(cmd.Environ(), hookProcessEnv+"="+hookID)
 	}
 	cmd.WaitDelay = acpPipeDrain
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinRead, stdoutWrite, nil
@@ -189,17 +190,6 @@ func (p *acpProcess) unbind(t *acpTurn) {
 	p.mu.Lock()
 	if p.turn == t {
 		p.turn = nil
-	}
-	p.mu.Unlock()
-}
-
-func (p *acpProcess) noteTranscriptPath(req AntigravityHookRequest) {
-	if p == nil || req.TranscriptPath == "" {
-		return
-	}
-	p.mu.Lock()
-	if p.sessionID == "" || p.sessionID == req.ConversationID {
-		p.transcriptPath = req.TranscriptPath
 	}
 	p.mu.Unlock()
 }

@@ -11,6 +11,7 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { computersMessages } from "@/features/local-computer/computers.messages";
 import {
+  canPairChannel,
   hasAcpRuntimeCapability,
   needsRuntimeSetup,
   resolvePluginCapabilities,
@@ -266,7 +267,7 @@ export function PluginDetails({
       </header>
       {plugin.channels?.map((channel) => (
         <SettingRow key={channel.id} label={channel.name}>
-          {plugin.enabled ? (
+          {online && canPairChannel(plugin, channel) ? (
             <Link
               className="text-sm underline-offset-4 hover:underline"
               to={
@@ -279,6 +280,16 @@ export function PluginDetails({
             >
               {t(pluginsMessages.openChannels)}
             </Link>
+          ) : plugin.enabled ? (
+            <span className="text-sm text-muted-foreground">
+              {t(
+                channel.status === "authentication_required"
+                  ? pluginsMessages.statusApiKeyRequired
+                  : channel.status === "not_installed"
+                    ? pluginsMessages.statusNotInstalled
+                    : pluginsMessages.statusNeedsAttention,
+              )}
+            </span>
           ) : null}
         </SettingRow>
       ))}

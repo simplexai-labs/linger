@@ -28,16 +28,7 @@ const antigravityDefaultModel = "antigravity-default"
 
 var (
 	antigravityHookEndpointFunc = AntigravitySharedHookEndpoint
-	antigravityBeforeWakePrompt func()
-	antigravityOnSteerQueued    func()
 )
-
-// antigravityQuietWindow is how long a session with no open tool call must
-// stay silent before a background continuation counts as finished. Tests lower it.
-var antigravityQuietWindow = 15 * time.Second
-
-// antigravityBackgroundLimit bounds background continuation wait. Tests lower it.
-var antigravityBackgroundLimit = 30 * time.Minute
 
 const (
 	antigravityWriteGuide = "For workspace files, use write_file or edit_file with a Path relative to the current working directory. Linger resolves it before execution. Do not copy the workspace hash into the path."
@@ -116,11 +107,28 @@ func antigravityResolveProgram(program string) (string, error) {
 	return exec.LookPath(program)
 }
 
+func (e *AntigravityHookEndpoint) bindTurn(t *acpTurn, id string) func() {
+	return e.Register(id, t.proc.hookID, t.onHook)
+}
+func (*AntigravityHookEndpoint) promptGuide() string { return antigravityWriteGuide }
+
 var antigravityACPDialect = &acpDialect{
+	LegacyHTTP:     true,
+	HookProcessEnv: antigravityHookProcessEnv,
+	ParseInput:     antigravityInput,
+	ToolActivity: func(name string) string {
+		if slices.Contains(antigravityFileTools, name) {
+			return ActivityFileChange
+		}
+		if kind, ok := antigravityToolActivities[name]; ok {
+			return kind
+		}
+		return ActivityTool
+	},
 	ModelsAreVariants: true,
 	CheckTool: func(t *acpTurn, call acpUpdate) bool {
 		// ACP may be the only check when native hooks are unavailable.
-		return t.filePathHook(acpToolName(call), acpInput(call.RawInput), t.spec.Dir, &call).Decision != "deny"
+		return t.filePathHook(acpToolName(call), antigravityInput(call.RawInput), t.spec.Dir, &call).Decision != "deny"
 	},
 	ID:                     "antigravity",
 	DisplayName:            "Antigravity",
@@ -134,7 +142,7 @@ var antigravityACPDialect = &acpDialect{
 	ResolveProgram: func(profile Profile) (string, error) {
 		return antigravityResolveProgram(profile.Program)
 	},
-	PrepareLaunch: func(spec RunSpec, profile Profile) ([]string, *AntigravityHookEndpoint, string, string, string, error) {
+	PrepareLaunch: func(spec RunSpec, profile Profile) ([]string, acpHooks, string, string, string, error) {
 		hookEP, hookArgs := antigravityHookConfig(profile.Logger)
 		extraArgs, err := antigravityLaunchArgs(spec.RuntimeHome, hookArgs)
 		if err != nil {
@@ -146,7 +154,11 @@ var antigravityACPDialect = &acpDialect{
 		}
 		cleanHome := cleanAntigravityRuntimeHome(spec.RuntimeHome)
 		storeRoot := antigravityAppDataDir(spec.RuntimeHome, profile.Env)
-		return append([]string{"acp"}, extraArgs...), hookEP, hookDir, cleanHome, storeRoot, nil
+		var hooks acpHooks
+		if hookEP != nil {
+			hooks = hookEP
+		}
+		return append([]string{"acp"}, extraArgs...), hooks, hookDir, cleanHome, storeRoot, nil
 	},
 	AuthFingerprint: localworkspace.AntigravityAuthFingerprint,
 	OpenCall:        acpOpenSession,
@@ -228,13 +240,74 @@ func (t *acpTurn) recordTurnLink(force bool) {
 type antigravitySteer = acpSteer
 type antigravityTurn = acpTurn
 
-func antigravityActivity(toolName, kind string) string { return acpActivity(toolName, kind, nil) }
+func antigravityActivity(toolName, kind string) string {
+	return antigravityACPDialect.activity(toolName, kind, nil)
+}
 
 type antigravityTokens = acpTokens
 
 func antigravityPromptHash(prompt string) string { return acpPromptHash(prompt) }
 
-func antigravityInput(raw json.RawMessage) map[string]any { return acpInput(raw) }
+// antigravityInput normalizes Antigravity's PascalCase tool parameters into the
+// canonical lowercase keys shared across runtimes while preserving the original
+// fields.
+func antigravityInput(raw json.RawMessage) map[string]any {
+	var input map[string]any
+	if json.Unmarshal(raw, &input) != nil {
+		return nil
+	}
+	for _, alias := range []struct {
+		from string
+		to   string
+	}{
+		{"CommandLine", "command"},
+		{"AbsolutePath", "file_path"},
+		{"TargetFile", "file_path"},
+		{"Path", "path"},
+		{"DirectoryPath", "path"},
+		{"SearchPath", "path"},
+		{"SearchDirectory", "path"},
+		{"Query", "query"},
+		{"Pattern", "pattern"},
+		{"Url", "url"},
+	} {
+		value, ok := input[alias.from].(string)
+		if !ok || value == "" {
+			continue
+		}
+		if _, named := input[alias.to]; !named {
+			input[alias.to] = value
+		}
+	}
+	return input
+}
+
+// antigravityToolActivities classifies known Antigravity built-in tools when
+// ACP omits or generalizes the kind field.
+var antigravityToolActivities = map[string]string{
+	"view_file":         ActivityRead,
+	"view_file_outline": ActivityRead,
+	"view_code_item":    ActivityRead,
+	"read_file":         ActivityRead,
+	"grep_search":       ActivitySearch,
+	"find_by_name":      ActivitySearch,
+	"list_dir":          ActivitySearch,
+	"search_web":        ActivitySearch,
+	"read_url_content":  ActivityBrowse,
+	"browser_subagent":  ActivityBrowse,
+	"run_command":       ActivityCommand,
+}
+
+func (p *acpProcess) noteTranscriptPath(req AntigravityHookRequest) {
+	if p == nil || req.TranscriptPath == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.sessionID == "" || p.sessionID == req.ConversationID {
+		p.transcriptPath = req.TranscriptPath
+	}
+	p.mu.Unlock()
+}
 
 func antigravityToolStatus(update acpUpdate) string { return acpToolStatus(update) }
 
@@ -272,7 +345,7 @@ func (t *acpTurn) filePathHook(tool string, args map[string]any, dir string, acp
 	if acp != nil {
 		source = "acp"
 		kind := strings.ToLower(strings.TrimSpace(acp.Kind))
-		if !slices.Contains(antigravityFileTools, tool) && antigravityActivity(tool, kind) != ActivityFileChange {
+		if !slices.Contains(antigravityFileTools, tool) && !slices.Contains([]string{"edit", "delete", "move"}, kind) {
 			return AntigravityHookResponse{}
 		}
 		if kind == "move" {

@@ -3039,6 +3039,14 @@ export interface components {
       channels?: {
         id: components["schemas"]["PluginId"];
         name: string;
+        /** @enum {string} */
+        status?:
+          | "pairable"
+          | "disabled"
+          | "blocked"
+          | "authentication_required"
+          | "not_installed"
+          | "error";
         capabilities?: ("text" | "typing" | "image" | "file")[];
         max_text_chars?: number;
       }[];
@@ -4535,6 +4543,7 @@ export interface components {
       | "disconnected"
       | "error";
     InternalIMChannelBinding: {
+      cleanup_pending?: boolean;
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       account_id: components["schemas"]["Id"];
@@ -4566,6 +4575,7 @@ export interface components {
       bindings: components["schemas"]["InternalIMChannelBinding"][];
     };
     InternalIMChannelStatusReport: {
+      cleanup_complete?: boolean;
       runtime_status?: components["schemas"]["IMChannelRuntimeStatus"];
       runtime_error_code?: string;
       clear_error_code?: boolean;

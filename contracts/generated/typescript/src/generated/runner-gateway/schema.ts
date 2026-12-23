@@ -9783,6 +9783,16 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 120,
         },
+        status: {
+          enum: [
+            "pairable",
+            "disabled",
+            "blocked",
+            "authentication_required",
+            "not_installed",
+            "error",
+          ],
+        },
         capabilities: {
           type: "array",
           items: {
@@ -9807,7 +9817,15 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/PluginId",
         },
         method: {
-          enum: ["pair", "receive", "send", "stop", "typing", "send_media"],
+          enum: [
+            "pair",
+            "receive",
+            "send",
+            "stop",
+            "disconnect",
+            "typing",
+            "send_media",
+          ],
         },
         session: {
           type: "string",

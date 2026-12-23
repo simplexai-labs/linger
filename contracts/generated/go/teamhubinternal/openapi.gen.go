@@ -896,6 +896,36 @@ func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
 	}
 }
 
+// Defines values for LocalComputerPluginChannelsStatus.
+const (
+	LocalComputerPluginChannelsStatusAuthenticationRequired LocalComputerPluginChannelsStatus = "authentication_required"
+	LocalComputerPluginChannelsStatusBlocked                LocalComputerPluginChannelsStatus = "blocked"
+	LocalComputerPluginChannelsStatusDisabled               LocalComputerPluginChannelsStatus = "disabled"
+	LocalComputerPluginChannelsStatusError                  LocalComputerPluginChannelsStatus = "error"
+	LocalComputerPluginChannelsStatusNotInstalled           LocalComputerPluginChannelsStatus = "not_installed"
+	LocalComputerPluginChannelsStatusPairable               LocalComputerPluginChannelsStatus = "pairable"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsStatus enum.
+func (e LocalComputerPluginChannelsStatus) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsStatusAuthenticationRequired:
+		return true
+	case LocalComputerPluginChannelsStatusBlocked:
+		return true
+	case LocalComputerPluginChannelsStatusDisabled:
+		return true
+	case LocalComputerPluginChannelsStatusError:
+		return true
+	case LocalComputerPluginChannelsStatusNotInstalled:
+		return true
+	case LocalComputerPluginChannelsStatusPairable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelArchitecture.
 const (
 	LocalModelArchitectureDense LocalModelArchitecture = "dense"
@@ -4536,6 +4566,7 @@ type InternalIMChannelBinding struct {
 	AdapterState     map[string]interface{} `json:"adapter_state"`
 	AnotherMeActorId *string                `json:"another_me_actor_id,omitempty"`
 	AnotherMeRoomId  *string                `json:"another_me_room_id,omitempty"`
+	CleanupPending   *bool                  `json:"cleanup_pending,omitempty"`
 	Config           map[string]interface{} `json:"config"`
 
 	// CooldownUntil UTC timestamp in RFC 3339 format with an explicit offset.
@@ -4658,6 +4689,7 @@ type InternalIMChannelRecentMessages struct {
 // InternalIMChannelStatusReport defines model for InternalIMChannelStatusReport.
 type InternalIMChannelStatusReport struct {
 	AdapterStatePatch *map[string]interface{} `json:"adapter_state_patch,omitempty"`
+	CleanupComplete   *bool                   `json:"cleanup_complete,omitempty"`
 	ClearCooldown     *bool                   `json:"clear_cooldown,omitempty"`
 	ClearErrorCode    *bool                   `json:"clear_error_code,omitempty"`
 	ClearPendingCard  *bool                   `json:"clear_pending_card,omitempty"`
@@ -4695,9 +4727,10 @@ type LocalComputerPlugin struct {
 		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
 
 		// Id Stable identifier of a curated or locally registered plugin.
-		Id           PluginId `json:"id"`
-		MaxTextChars *int     `json:"max_text_chars,omitempty"`
-		Name         string   `json:"name"`
+		Id           PluginId                           `json:"id"`
+		MaxTextChars *int                               `json:"max_text_chars,omitempty"`
+		Name         string                             `json:"name"`
+		Status       *LocalComputerPluginChannelsStatus `json:"status,omitempty"`
 	} `json:"channels,omitempty"`
 	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
 	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
@@ -4732,6 +4765,9 @@ type LocalComputerPlugin struct {
 
 // LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
 type LocalComputerPluginChannelsCapabilities string
+
+// LocalComputerPluginChannelsStatus defines model for LocalComputerPlugin.Channels.Status.
+type LocalComputerPluginChannelsStatus string
 
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.
 type LocalModel struct {

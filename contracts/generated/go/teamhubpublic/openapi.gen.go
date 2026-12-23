@@ -2369,6 +2369,36 @@ func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
 	}
 }
 
+// Defines values for LocalComputerPluginChannelsStatus.
+const (
+	LocalComputerPluginChannelsStatusAuthenticationRequired LocalComputerPluginChannelsStatus = "authentication_required"
+	LocalComputerPluginChannelsStatusBlocked                LocalComputerPluginChannelsStatus = "blocked"
+	LocalComputerPluginChannelsStatusDisabled               LocalComputerPluginChannelsStatus = "disabled"
+	LocalComputerPluginChannelsStatusError                  LocalComputerPluginChannelsStatus = "error"
+	LocalComputerPluginChannelsStatusNotInstalled           LocalComputerPluginChannelsStatus = "not_installed"
+	LocalComputerPluginChannelsStatusPairable               LocalComputerPluginChannelsStatus = "pairable"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsStatus enum.
+func (e LocalComputerPluginChannelsStatus) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsStatusAuthenticationRequired:
+		return true
+	case LocalComputerPluginChannelsStatusBlocked:
+		return true
+	case LocalComputerPluginChannelsStatusDisabled:
+		return true
+	case LocalComputerPluginChannelsStatusError:
+		return true
+	case LocalComputerPluginChannelsStatusNotInstalled:
+		return true
+	case LocalComputerPluginChannelsStatusPairable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalComputerWorkspaceGrantMode.
 const (
 	ReadOnly       LocalComputerWorkspaceGrantMode = "read-only"
@@ -4747,22 +4777,22 @@ func (e PersonalProfileTimelineEntryKind) Valid() bool {
 
 // Defines values for PersonalWikiFailureReason.
 const (
-	PersonalWikiFailureReasonComputerOffline     PersonalWikiFailureReason = "computer_offline"
-	PersonalWikiFailureReasonRuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
-	PersonalWikiFailureReasonRuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
-	PersonalWikiFailureReasonRuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
+	ComputerOffline     PersonalWikiFailureReason = "computer_offline"
+	RuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
+	RuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
+	RuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
 )
 
 // Valid indicates whether the value is a known member of the PersonalWikiFailureReason enum.
 func (e PersonalWikiFailureReason) Valid() bool {
 	switch e {
-	case PersonalWikiFailureReasonComputerOffline:
+	case ComputerOffline:
 		return true
-	case PersonalWikiFailureReasonRuntimeAuthRequired:
+	case RuntimeAuthRequired:
 		return true
-	case PersonalWikiFailureReasonRuntimeIncompatible:
+	case RuntimeIncompatible:
 		return true
-	case PersonalWikiFailureReasonRuntimeUnavailable:
+	case RuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -9186,6 +9216,8 @@ type IMChannelAuthChallengeType string
 
 // IMChannelBinding defines model for IMChannelBinding.
 type IMChannelBinding struct {
+	ComputerId *string `json:"computer_id,omitempty"`
+
 	// CooldownUntil UTC timestamp in RFC 3339 format with an explicit offset.
 	CooldownUntil *Timestamp `json:"cooldown_until,omitempty"`
 
@@ -9193,6 +9225,7 @@ type IMChannelBinding struct {
 	CreatedAt    Timestamp `json:"created_at"`
 	DisplayLabel *string   `json:"display_label,omitempty"`
 	Enabled      bool      `json:"enabled"`
+	Fingerprint  *string   `json:"fingerprint,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
@@ -9489,9 +9522,10 @@ type LocalComputerPlugin struct {
 		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
 
 		// Id Stable identifier of a curated or locally registered plugin.
-		Id           PluginId `json:"id"`
-		MaxTextChars *int     `json:"max_text_chars,omitempty"`
-		Name         string   `json:"name"`
+		Id           PluginId                           `json:"id"`
+		MaxTextChars *int                               `json:"max_text_chars,omitempty"`
+		Name         string                             `json:"name"`
+		Status       *LocalComputerPluginChannelsStatus `json:"status,omitempty"`
 	} `json:"channels,omitempty"`
 	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
 	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
@@ -9526,6 +9560,9 @@ type LocalComputerPlugin struct {
 
 // LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
 type LocalComputerPluginChannelsCapabilities string
+
+// LocalComputerPluginChannelsStatus defines model for LocalComputerPlugin.Channels.Status.
+type LocalComputerPluginChannelsStatus string
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {

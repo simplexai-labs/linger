@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import {
   pluginChoice,
+  canPairChannel,
   pluginRuntimeSelection,
   splitPluginModelId,
 } from "./local-plugin";
@@ -83,4 +84,29 @@ it("uses only the selected plugin's install hint and keeps built-in commands sep
   );
   expect(screen.getByText("sample-install")).toBeVisible();
   expect(screen.queryByText(/Settings › Plugins/)).toBeNull();
+});
+
+it("uses per-channel preflight independently from other plugin capabilities", () => {
+  const channel = { id: "chat", name: "Chat" };
+  const plugin = {
+    ...runtime,
+    fingerprint: "a".repeat(64),
+    channels: [channel],
+  };
+  expect(canPairChannel(plugin, channel)).toBe(true);
+  expect(canPairChannel({ ...plugin, installed: false }, channel)).toBe(false);
+  expect(
+    canPairChannel(
+      { ...plugin, status: "error" },
+      { ...channel, status: "pairable" },
+    ),
+  ).toBe(true);
+  for (const status of [
+    "not_installed",
+    "blocked",
+    "authentication_required",
+    "disabled",
+    "error",
+  ] as const)
+    expect(canPairChannel(plugin, { ...channel, status })).toBe(false);
 });

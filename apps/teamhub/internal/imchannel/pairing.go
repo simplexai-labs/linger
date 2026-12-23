@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -56,6 +58,12 @@ func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountI
 	if !s.Available() {
 		return PairingSession{}, ErrUnavailable
 	}
+	bindingID := idgen.New("imc")
+	if target != nil {
+		if err := s.store.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenantID, HumanActorID: humanActorID, Provider: provider, ID: bindingID}); err != nil {
+			return PairingSession{}, err
+		}
+	}
 	result, err := s.node.StartPairing(ctx, provider, target)
 	if err != nil {
 		return PairingSession{}, fmt.Errorf("%w: %w", ErrNodeServicesError, err)
@@ -63,7 +71,7 @@ func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountI
 	owner := pairingTokenPayload{
 		Kind:          pairingTokenKind,
 		NodePairingID: result.PairingID,
-		BindingID:     idgen.New("imc"),
+		BindingID:     bindingID,
 		TenantID:      tenantID,
 		AccountID:     accountID,
 		HumanActorID:  humanActorID,
@@ -192,6 +200,9 @@ func (s *Service) persistConfirmedBinding(ctx context.Context, owner pairingToke
 		OutboundRoomID:    nullableText(roomID),
 		OutboundRoomSeq:   latestSeq,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Binding{}, ErrConflict
+	}
 	if err != nil {
 		return Binding{}, err
 	}

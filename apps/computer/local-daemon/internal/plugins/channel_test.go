@@ -57,11 +57,41 @@ read -r line
 	r.Peer = "self"
 	deny(fp)
 	r.Method = "pair"
+	r.Session = "abandoned"
+	if _, _, err := m.channelProcess(connectorKey{"example", "private"}, fp, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Session = "local-123"
 	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r)
 	if err != nil || reply == nil || reply.State != "paired" {
 		t.Fatalf("pair: %v %v", reply, err)
 	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", "abandoned")); !os.IsNotExist(err) {
+		t.Fatal("abandoned setup left local credentials")
+	}
 	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(false)})
+	deny(fp)
+	dir1 := filepath.Join(root, "channel-sessions", "example", fp, "private", r.Session)
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatal("pause forgot the login")
+	}
+	dir2 := filepath.Join(filepath.Dir(dir1), "newer")
+	if err := os.Mkdir(dir2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Method = "disconnect"
+	for range 2 {
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatal("disconnect kept the retired login")
+	}
+	if _, err := os.Stat(dir2); err != nil {
+		t.Fatal("disconnect removed another login")
+	}
+	r.Session = ".."
 	deny(fp)
 	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Uninstall: true})
 	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example")); !os.IsNotExist(err) {
@@ -129,5 +159,37 @@ func TestChannelCapabilitiesEnforceTheReviewedManifest(t *testing.T) {
 	media.MediaType = "application/pdf"
 	if spec.permits(media) {
 		t.Fatal("file accepted without permission")
+	}
+}
+
+func TestPairabilityIsSpecificToEachChannel(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sample")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "chat"), []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Options{StateDirectory: t.TempDir()})
+	spec := Spec{ID: "sample", sourcePath: dir, Channels: []ChannelSpec{{ID: "missing", Command: "absent"}}}
+	stored := storedPluginEntry{Enabled: boolPtrForTest(true)}
+	eval := func(allow bool) wire.PluginDiagnostic {
+		return m.evaluatePlugin(t.Context(), spec, stored, allow, nil, probeCache{}).diagnostic
+	}
+	if d := eval(true); d.Installed || d.Status != "not_installed" {
+		t.Fatalf("missing executable: %s", d.Status)
+	}
+	spec.Channels = append(spec.Channels, ChannelSpec{ID: "second", Command: "chat"})
+	spec.Skills = []SkillSpec{{Name: "notes"}}
+	spec.AllowedEnv = []EnvKeySpec{{Key: "CHAT_TOKEN", Required: true}}
+	if d := eval(true); d.Status != "ready" || d.Channels[1].Status != "authentication_required" {
+		t.Fatalf("mixed package: %+v", d.Channels)
+	}
+	stored.Env = map[string]string{"CHAT_TOKEN": "fixture"}
+	if d := eval(true); d.Channels[0].Status != "not_installed" || d.Channels[1].Status != "pairable" {
+		t.Fatal(d.Channels)
+	}
+	if d := eval(false); d.Channels[1].Status != "blocked" {
+		t.Fatal(d.Channels)
 	}
 }

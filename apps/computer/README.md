@@ -77,3 +77,15 @@ See [Background Memory and Wiki](../../docs/local-inference.md#background-memory
 for the Daemon version and provider used by background calls.
 
 Conventions and boundaries are in [AGENTS.md](./AGENTS.md).
+
+## Local plugin transports
+
+The Computer checks each channel command and its required configuration
+separately from skills, connectors and agent runtimes. See the
+[channel session lifecycle](../../examples/plugins/README.md).
+
+ACP runtimes advertise MCP transports during initialization. The Computer
+keeps native HTTP where advertised and can present its own loopback HTTP
+tools as stdio to runtimes with only stdio support. Unsupported remote
+transports fail before session creation. Provider hooks and tool aliases
+belong to the runtime's ACP dialect.

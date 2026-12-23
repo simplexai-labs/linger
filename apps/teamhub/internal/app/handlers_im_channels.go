@@ -146,6 +146,9 @@ func (a *App) listInternalIMChannelBindings(c *gin.Context) {
 			OutboundRoomSeq: item.OutboundRoomSeq,
 			RuntimeStatus:   teamhubinternal.IMChannelRuntimeStatus(item.RuntimeStatus),
 		}
+		if item.CleanupPending {
+			row.CleanupPending = &item.CleanupPending
+		}
 		if item.AnotherMeActorID != "" {
 			v := item.AnotherMeActorID
 			row.AnotherMeActorId = &v
@@ -182,6 +185,7 @@ func (a *App) reportInternalIMChannelStatus(c *gin.Context) {
 		return
 	}
 	update := imchannel.StatusUpdate{
+		CleanupComplete:            request.CleanupComplete != nil && *request.CleanupComplete,
 		CooldownUntil:              request.CooldownUntil,
 		OutboundRoomID:             request.OutboundRoomId,
 		OutboundRoomSeq:            request.OutboundRoomSeq,
@@ -511,6 +515,12 @@ func publicIMChannelBinding(b imchannel.Binding) httpapi.IMChannelBinding {
 		RuntimeStatus: httpapi.IMChannelRuntimeStatus(b.RuntimeStatus),
 		CreatedAt:     b.CreatedAt,
 		UpdatedAt:     b.UpdatedAt,
+	}
+	if b.ComputerID != "" {
+		out.ComputerId = &b.ComputerID
+	}
+	if b.Fingerprint != "" {
+		out.Fingerprint = &b.Fingerprint
 	}
 	if b.DisplayLabel != "" {
 		v := b.DisplayLabel

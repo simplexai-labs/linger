@@ -217,10 +217,11 @@ func (c *acpConn) respondError(id json.RawMessage, code int, message string) err
 // acpCapabilities records the ACP session methods the server advertises during
 // initialize.
 type acpCapabilities struct {
-	LoadSession   bool
-	SessionList   bool
-	SessionResume bool
-	SessionClose  bool
+	MCPHTTP, MCPSSE, MCPDeclared bool
+	LoadSession                  bool
+	SessionList                  bool
+	SessionResume                bool
+	SessionClose                 bool
 }
 
 func (c acpCapabilities) supportsResidency() bool {
@@ -230,12 +231,6 @@ func (c acpCapabilities) supportsResidency() bool {
 func acpCapabilityPresent(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("false"))
-}
-
-// acpInitialize performs the ACP handshake, checks the protocol version, and
-// returns the server's advertised session capabilities.
-func acpInitialize(ctx context.Context, conn *acpConn) (acpCapabilities, error) {
-	return acpInitializeNamed(ctx, conn, "Antigravity")
 }
 
 func acpInitializeNamed(ctx context.Context, conn *acpConn, displayName string) (acpCapabilities, error) {
@@ -258,6 +253,10 @@ func acpInitializeNamed(ctx context.Context, conn *acpConn, displayName string) 
 	var result struct {
 		ProtocolVersion   int `json:"protocolVersion"`
 		AgentCapabilities *struct {
+			MCP *struct {
+				HTTP bool `json:"http"`
+				SSE  bool `json:"sse"`
+			} `json:"mcpCapabilities"`
 			LoadSession              json.RawMessage      `json:"loadSession"`
 			LoadSessionSnake         json.RawMessage      `json:"load_session"`
 			SessionCapabilities      *sessionCapabilities `json:"sessionCapabilities"`
@@ -269,6 +268,9 @@ func acpInitializeNamed(ctx context.Context, conn *acpConn, displayName string) 
 	}
 	var caps acpCapabilities
 	if result.AgentCapabilities != nil {
+		if m := result.AgentCapabilities.MCP; m != nil {
+			caps.MCPDeclared, caps.MCPHTTP, caps.MCPSSE = true, m.HTTP, m.SSE
+		}
 		caps.LoadSession = acpCapabilityPresent(result.AgentCapabilities.LoadSession) ||
 			acpCapabilityPresent(result.AgentCapabilities.LoadSessionSnake)
 		sc := result.AgentCapabilities.SessionCapabilities

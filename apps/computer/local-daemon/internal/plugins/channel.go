@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -53,10 +54,12 @@ func validateChannels(entries []ChannelSpec) error {
 }
 
 type channelProcess struct {
-	rpc     *stdioRPCSession
-	session string
-	grant   uint64
-	timer   *time.Timer
+	provisional bool
+	fingerprint string
+	rpc         *stdioRPCSession
+	session     string
+	grant       uint64
+	timer       *time.Timer
 }
 
 func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
@@ -74,6 +77,12 @@ func (m *Manager) stopChannel(k connectorKey, p *channelProcess) {
 		delete(m.channels, k)
 		p.timer.Stop()
 		p.rpc.stop()
+		if p.provisional {
+			// A pairing can write credentials before its final owner prompt.
+			// Supersession and expiry must discard that partial session.
+			_ = p.rpc.close()
+			_ = m.removeChannelHome(k, p.fingerprint, p.session)
+		}
 	}
 }
 
@@ -105,6 +114,57 @@ func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
 	return false
 }
 
+// Pairability describes the local capability, not the remote account.
+func (p resolvedPlugin) channelStatus(c ChannelSpec) string {
+	d := p.diagnostic
+	if !d.Enabled {
+		return "disabled"
+	}
+	if d.AllowUnverified == nil || !*d.AllowUnverified {
+		return "blocked"
+	}
+	if _, exe, _ := p.spec.bundledExecutable(c.Command); exe == "" {
+		return "not_installed"
+	}
+	for _, field := range p.spec.AllowedEnv {
+		if field.Required && p.env[field.Key] == "" {
+			return "authentication_required"
+		}
+	}
+	return "pairable"
+}
+
+func (m *Manager) removeChannelHome(k connectorKey, fingerprint, session string) error {
+	root, err := os.OpenRoot(m.stateDir)
+	if err == nil {
+		defer root.Close()
+		err = root.RemoveAll(filepath.Join("channel-sessions", k.plugin, fingerprint, k.connector, session))
+	}
+	return err
+}
+
+// Forgetting a retired grant must work even after the package has been
+// replaced, disabled or removed. Never launch any code on the cleanup path.
+func (m *Manager) disconnectSession(k connectorKey, fingerprint, session string) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
+	d := wire.PluginDiagnostic{ID: k.plugin, Name: k.plugin, Source: "local", Fingerprint: fingerprint, Status: "not_installed", AllowedEnv: []wire.PluginEnvKeySpec{}, ConfiguredEnvKeys: []string{}, Models: []wire.RuntimeModel{}}
+	if _, err := hex.DecodeString(fingerprint); err != nil || len(fingerprint) != 64 || !pluginIDPattern.MatchString(k.plugin) || !pluginIDPattern.MatchString(k.connector) || !dataFileName.MatchString(session) || m.stateDir == "" {
+		return d, nil, &PluginError{Code: CodeInvalidConfig, Message: "Invalid channel session."}
+	}
+	m.channelMu.Lock()
+	defer m.channelMu.Unlock()
+	if p := m.channels[k]; p != nil && p.session == session && p.fingerprint == fingerprint {
+		m.stopChannel(k, p)
+		if err := p.rpc.close(); err != nil {
+			return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown was not confirmed.", Retryable: true}
+		}
+	}
+	err := m.removeChannelHome(k, fingerprint, session)
+	if err != nil && !os.IsNotExist(err) {
+		return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Could not remove channel credentials.", Retryable: true}
+	}
+	return d, &wire.PluginChannelResult{State: "stopped"}, nil
+}
+
 func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *channelProcess, error) {
 	m.channelMu.Lock()
 	defer m.channelMu.Unlock()
@@ -120,10 +180,8 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	if i < 0 || !item.spec.Channels[i].permits(r) {
 		return d, nil, denied
 	}
-	for _, key := range item.spec.AllowedEnv {
-		if key.Required && item.env[key.Key] == "" {
-			return d, nil, denied
-		}
+	if r.Method != "stop" && (i >= len(d.Channels) || d.Channels[i].Status != "pairable") {
+		return d, nil, denied
 	}
 	p := m.channels[k]
 	if r.Method == "stop" {
@@ -157,15 +215,23 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 				return d, nil, denied
 			}
-		} else if err := os.MkdirAll(path, 0700); err != nil {
-			return d, nil, denied
+		} else {
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				return d, nil, denied
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				return d, nil, denied
+			}
 		}
 		env["LINGER_CHANNEL_HOME"] = path
 		rpc, err := startStdioRPC(context.Background(), exe, c.Args, env)
 		if err != nil {
+			if r.Method == "pair" {
+				_ = m.removeChannelHome(k, fingerprint, r.Session)
+			}
 			return d, nil, denied
 		}
-		p = &channelProcess{rpc: rpc, session: r.Session, grant: item.grant}
+		p = &channelProcess{provisional: r.Method == "pair", fingerprint: fingerprint, rpc: rpc, session: r.Session, grant: item.grant}
 		if m.channels == nil {
 			m.channels = map[connectorKey]*channelProcess{}
 		}
@@ -210,6 +276,9 @@ func awaitsPairingInput(c *wire.PluginChannelChallenge) bool {
 // ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or Agent tools.
 func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
 	k := connectorKey{id, r.ChannelID}
+	if r.Method == "disconnect" {
+		return m.disconnectSession(k, fingerprint, r.Session)
+	}
 	d, p, err := m.channelProcess(k, fingerprint, r)
 	if err != nil {
 		return d, nil, err
@@ -231,6 +300,9 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	}
 	m.channelMu.Lock()
 	active := m.channels[k] == p
+	if active && r.Method == "pair" && result.State == "paired" && strings.TrimSpace(result.Peer) != "" {
+		p.provisional = false
+	}
 	// Owner review pauses polling. Keep the plugin alive for the pairing window.
 	if active && result.State == "waiting" && awaitsPairingInput(result.Challenge) {
 		p.timer.Reset(5 * time.Minute)

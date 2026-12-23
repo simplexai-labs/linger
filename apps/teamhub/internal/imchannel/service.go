@@ -68,6 +68,9 @@ type Store interface {
 	GetIMChannelDecisionState(ctx context.Context, decisionID string) (store.GetIMChannelDecisionStateRow, error)
 	ListDecisionsByMessages(ctx context.Context, messageIds []string) ([]store.ListDecisionsByMessagesRow, error)
 	IsDocumentBoundToRoom(ctx context.Context, arg store.IsDocumentBoundToRoomParams) (bool, error)
+	BeginIMChannelPairing(ctx context.Context, arg store.BeginIMChannelPairingParams) error
+	ListIMChannelSessionCleanup(ctx context.Context) ([]store.ImChannelSessionCleanup, error)
+	CompleteIMChannelSessionCleanup(ctx context.Context, id string) error
 	UpsertIMChannelBinding(ctx context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error)
 	SetIMChannelBindingEnabled(ctx context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error)
 	DeleteIMChannelBinding(ctx context.Context, arg store.DeleteIMChannelBindingParams) (int64, error)
@@ -114,6 +117,8 @@ type NodeClient interface {
 
 // Binding is the public safe view of one IM channel binding (never exposes credentials).
 type Binding struct {
+	ComputerID       string
+	Fingerprint      string
 	ID               string
 	Provider         string
 	Enabled          bool
@@ -149,6 +154,7 @@ type PairingSession struct {
 
 // InternalBinding carries decrypted credentials and live cursors for Node Services.
 type InternalBinding struct {
+	CleanupPending   bool
 	ID               string
 	TenantID         string
 	AccountID        string
@@ -170,6 +176,7 @@ type InternalBinding struct {
 
 // StatusUpdate describes one runtime status/cursor update from Node Services.
 type StatusUpdate struct {
+	CleanupComplete            bool
 	RuntimeStatus              *string
 	RuntimeErrorCode           *string
 	ClearErrorCode             bool
@@ -469,11 +476,31 @@ func (s *Service) ListEnabledInternal(ctx context.Context) ([]InternalBinding, e
 			CooldownUntil:    nullableTime(row.CooldownUntil),
 		})
 	}
+	// Cleanup records are never eligible for supervision or delivery. Only the
+	// daemon which owned the retired session can acknowledge its removal.
+	retired, err := s.store.ListIMChannelSessionCleanup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range retired {
+		raw, err := s.box.Open(r.SealedCredentials)
+		var creds map[string]any
+		if err != nil || json.Unmarshal(raw, &creds) != nil {
+			s.logger.Warn("imchannel.cleanup_unreadable", "binding_id", r.ID)
+			continue
+		}
+		items = append(items, InternalBinding{ID: r.ID, TenantID: r.TenantID, HumanActorID: r.HumanActorID,
+			AccountID: r.AccountID, Provider: r.Provider, CleanupPending: true, Credentials: creds,
+			Config: decodeObjectJSON(r.ConfigJson), AdapterState: map[string]any{}, RuntimeStatus: "disconnected"})
+	}
 	return items, nil
 }
 
 // ReportStatus updates runtime observability, adapter state, pending card, and outbound progress for one binding.
 func (s *Service) ReportStatus(ctx context.Context, bindingID string, update StatusUpdate) error {
+	if update.CleanupComplete {
+		return s.store.CompleteIMChannelSessionCleanup(ctx, bindingID)
+	}
 	var patchBytes []byte
 	if sanitized := sanitizeAdapterStatePatch(update.AdapterStatePatch, false); len(sanitized) > 0 {
 		encoded, err := json.Marshal(sanitized)
@@ -672,6 +699,8 @@ func (s *Service) reconcileBestEffort(ctx context.Context) {
 
 func bindingFromRow(row store.ImChannelBinding) Binding {
 	cfg := decodeObjectJSON(row.ConfigJson)
+	computerID, _ := cfg["computer_id"].(string)
+	fingerprint, _ := cfg["fingerprint"].(string)
 	label, _ := cfg["display_label"].(string)
 	remoteUser, _ := cfg["remote_user_id"].(string)
 	if remoteUser == "" {
@@ -679,10 +708,10 @@ func bindingFromRow(row store.ImChannelBinding) Binding {
 		remoteUser, _ = state["remote_user_id"].(string)
 	}
 	return Binding{
-		ID:               row.ID,
-		Provider:         row.Provider,
-		Enabled:          row.Enabled,
-		DisplayLabel:     label,
+		ID:           row.ID,
+		Provider:     row.Provider,
+		Enabled:      row.Enabled,
+		DisplayLabel: label, ComputerID: computerID, Fingerprint: fingerprint,
 		RemoteUserID:     remoteUser,
 		RuntimeStatus:    row.RuntimeStatus,
 		RuntimeErrorCode: row.RuntimeErrorCode.String,

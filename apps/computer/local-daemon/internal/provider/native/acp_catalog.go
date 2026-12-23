@@ -15,6 +15,8 @@ import (
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
+var acpProbeCatalogWait = 500 * time.Millisecond
+
 const maxACPContextWindow = 100_000_000
 
 // ACPProbe describes what one isolated ACP session/new handshake reports:
@@ -156,7 +158,7 @@ func (o *acpUsageObserver) waitConfigOptions(ctx context.Context, primary acpSes
 	if session, ok := check(); ok {
 		return session
 	}
-	timer := time.NewTimer(antigravityProbeCatalogWait)
+	timer := time.NewTimer(acpProbeCatalogWait)
 	defer timer.Stop()
 	for {
 		select {
@@ -438,7 +440,7 @@ func withACPProcessArgs(
 	handle func(acpFrame),
 	exchange func(*acpConn) error,
 ) error {
-	proc, err := startACPProcess(inv, args, dir, providerID, displayName, nil, handle)
+	proc, err := startACPProcess(inv, args, dir, providerID, displayName, "", nil, handle)
 	if err != nil {
 		return err
 	}

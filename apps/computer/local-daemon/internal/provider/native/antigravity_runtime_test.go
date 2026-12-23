@@ -724,6 +724,7 @@ func TestAntigravityNormalizesInputsActivityKindsAndTerminalUpdates(t *testing.T
 	}
 
 	turn := &antigravityTurn{
+		dialect:   antigravityACPDialect,
 		runCtx:    t.Context(),
 		events:    make(chan Event, 16),
 		prompting: true,
@@ -945,9 +946,9 @@ func TestAntigravityReturnsSessionNotFoundWhenResumedSessionIsMissing(t *testing
 }
 
 func TestAntigravityWaitsForACommandItMovedToTheBackground(t *testing.T) {
-	quiet := antigravityQuietWindow
-	antigravityQuietWindow = 300 * time.Millisecond
-	t.Cleanup(func() { antigravityQuietWindow = quiet })
+	quiet := acpQuietWindow
+	acpQuietWindow = 300 * time.Millisecond
+	t.Cleanup(func() { acpQuietWindow = quiet })
 	h := newAgyHarness(t, "background", nil)
 	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{Dir: h.dir})
 	if err != nil {
@@ -982,9 +983,9 @@ func TestAntigravityEndsTheBackgroundWaitWhenAgyExits(t *testing.T) {
 }
 
 func TestAntigravityBoundsTheBackgroundWait(t *testing.T) {
-	limit := antigravityBackgroundLimit
-	antigravityBackgroundLimit = 300 * time.Millisecond
-	t.Cleanup(func() { antigravityBackgroundLimit = limit })
+	limit := acpBackgroundLimit
+	acpBackgroundLimit = 300 * time.Millisecond
+	t.Cleanup(func() { acpBackgroundLimit = limit })
 	h := newAgyHarness(t, "background-stuck", nil)
 	run, err := h.runtime.Start(t.Context(), "list files", RunSpec{Dir: h.dir})
 	if err != nil {
@@ -1107,9 +1108,9 @@ drain:
 }
 
 func TestAntigravityLegacyAwaitBackgroundWakesOnSteer(t *testing.T) {
-	quiet := antigravityQuietWindow
-	antigravityQuietWindow = 250 * time.Millisecond
-	t.Cleanup(func() { antigravityQuietWindow = quiet })
+	quiet := acpQuietWindow
+	acpQuietWindow = 250 * time.Millisecond
+	t.Cleanup(func() { acpQuietWindow = quiet })
 
 	h := newAgyHarness(t, "background-wake", nil)
 	run, err := h.runtime.Start(t.Context(), "start bg", RunSpec{Dir: h.dir, ExposeTurnStarted: true})
@@ -1176,8 +1177,8 @@ func TestAntigravitySteerRefusalsAndCancellation(t *testing.T) {
 
 	// Cancelling the steer context withdraws unconsumed steer cleanly.
 	steerQueued := make(chan struct{}, 2)
-	antigravityOnSteerQueued = func() { steerQueued <- struct{}{} }
-	t.Cleanup(func() { antigravityOnSteerQueued = nil })
+	acpOnSteerQueued = func() { steerQueued <- struct{}{} }
+	t.Cleanup(func() { acpOnSteerQueued = nil })
 
 	steerCtx, cancelSteer := context.WithCancel(t.Context())
 	steerDone := make(chan error, 1)
@@ -1223,10 +1224,10 @@ func TestAntigravitySteerRefusalsAndCancellation(t *testing.T) {
 
 func TestAntigravityEmptyWakeDoesNotWedgeTurn(t *testing.T) {
 	t.Run("finishes_after_withdrawn_steer", func(t *testing.T) {
-		quiet := antigravityQuietWindow
-		antigravityQuietWindow = 600 * time.Millisecond
-		t.Cleanup(func() { antigravityQuietWindow = quiet })
-		t.Cleanup(func() { antigravityBeforeWakePrompt = nil })
+		quiet := acpQuietWindow
+		acpQuietWindow = 600 * time.Millisecond
+		t.Cleanup(func() { acpQuietWindow = quiet })
+		t.Cleanup(func() { acpBeforeWakePrompt = nil })
 
 		h := newAgyHarness(t, "background", nil)
 		run, err := h.runtime.Start(t.Context(), "run bg", RunSpec{Dir: h.dir, ExposeTurnStarted: true})
@@ -1240,7 +1241,7 @@ func TestAntigravityEmptyWakeDoesNotWedgeTurn(t *testing.T) {
 		var steerErrResult error
 		intercepted := make(chan struct{})
 		var interceptOnce sync.Once
-		antigravityBeforeWakePrompt = func() {
+		acpBeforeWakePrompt = func() {
 			interceptOnce.Do(func() {
 				cancelSteer()
 				select {
@@ -1292,7 +1293,7 @@ func TestAntigravityEmptyWakeDoesNotWedgeTurn(t *testing.T) {
 	})
 
 	t.Run("cancels_after_withdrawn_steer", func(t *testing.T) {
-		t.Cleanup(func() { antigravityBeforeWakePrompt = nil })
+		t.Cleanup(func() { acpBeforeWakePrompt = nil })
 
 		h := newAgyHarness(t, "background-stuck", nil)
 		runCtx, cancelRun := context.WithCancel(t.Context())
@@ -1307,7 +1308,7 @@ func TestAntigravityEmptyWakeDoesNotWedgeTurn(t *testing.T) {
 		steerDone := make(chan error, 1)
 		intercepted := make(chan struct{})
 		var interceptOnce sync.Once
-		antigravityBeforeWakePrompt = func() {
+		acpBeforeWakePrompt = func() {
 			interceptOnce.Do(func() {
 				cancelSteer()
 				select {
@@ -2130,7 +2131,7 @@ func TestAntigravityProbeCatalogDeadline(t *testing.T) {
 		{"catalog_retry", 1750 * time.Millisecond},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
-			shortenForTest(t, &antigravityProbeCatalogWait, time.Second)
+			shortenForTest(t, &acpProbeCatalogWait, time.Second)
 			h := newAgyHarness(t, "turn", map[string]string{agyFakeEmptySessionsEnv: "2"})
 			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
 			defer cancel()
@@ -2143,7 +2144,7 @@ func TestAntigravityProbeCatalogDeadline(t *testing.T) {
 }
 
 func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
-	shortenForTest(t, &antigravityProbeCatalogWait, 150*time.Millisecond)
+	shortenForTest(t, &acpProbeCatalogWait, 150*time.Millisecond)
 	shortenForTest(t, &antigravityProbeUsageWait, 120*time.Millisecond)
 	shortenForTest(t, &antigravityProbeUsageSettle, 25*time.Millisecond)
 
@@ -2255,8 +2256,8 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 
 	t.Run("unconfirmed_shutdown_keeps_explicit_logout", func(t *testing.T) {
 		check := func(_ *exec.Cmd, budget time.Duration) bool { return budget != antigravityGroupWait }
-		previous := antigravityTreeCheck.Swap(&check)
-		t.Cleanup(func() { antigravityTreeCheck.Store(previous) })
+		previous := acpTreeCheck.Swap(&check)
+		t.Cleanup(func() { acpTreeCheck.Store(previous) })
 		for _, mode := range []string{"turn", "signed-out", "signed-out-on-retry"} {
 			h := newAgyHarness(t, mode, map[string]string{agyFakeEmptySessionsEnv: "1"})
 			probe, err := ProbeAntigravityWithOptions(t.Context(), h.inv, AntigravityProbeOptions{SkipModelCatalog: mode == "turn"})
@@ -2871,7 +2872,7 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 	})
 
 	t.Run("steer_cancel_after_claim_preserves_resolution_when_turn_done", func(t *testing.T) {
-		t.Cleanup(func() { antigravityOnSteerQueued = nil })
+		t.Cleanup(func() { acpOnSteerQueued = nil })
 		for i := range 100 {
 			runCtx, cancelRun := context.WithCancel(t.Context())
 			turn := newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{}, &acpProcess{}, false, false, releaseFence{}, nil)
@@ -2879,7 +2880,7 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 
 			queued := make(chan struct{}, 1)
 			release := make(chan struct{})
-			antigravityOnSteerQueued = func() {
+			acpOnSteerQueued = func() {
 				queued <- struct{}{}
 				<-release
 			}

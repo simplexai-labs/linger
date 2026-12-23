@@ -1878,6 +1878,155 @@ describe("local private channels", () => {
       },
     ],
   } satisfies NonNullable<Awaited<ReturnType<ChannelExchange>>["challenge"]>;
+  it("cancels an older pairing across Computers but preserves another owner", async () => {
+    const manager = new LocalChannelPairings(async () => ({
+      state: "waiting",
+      challenge: review,
+    }));
+    const first = await manager.start(provider, target);
+    const other = await manager.start(provider, {
+      ...target,
+      owner_actor_id: "other",
+    });
+    const latest = await manager.start(provider, {
+      ...target,
+      computer_id: "pc2",
+    });
+    expect(await manager.poll(first!.pairingId)).toBeUndefined();
+    expect(await manager.poll(other!.pairingId)).toMatchObject({
+      status: "waiting_action",
+    });
+    expect(await manager.poll(latest!.pairingId)).toMatchObject({
+      status: "waiting_action",
+    });
+  });
+
+  it.each(["ok", "conflict", "not_found", "forbidden"] as const)(
+    "pins an approval before %s and survives loss of its cursor acknowledgement",
+    async (outcome) => {
+      let id = "first";
+      const state: Record<string, unknown> = { cursor: "start" };
+      const decideCard = vi.fn(async () => outcome);
+      const ingestInbound = vi.fn(async () => ({
+        ok: false as const,
+        status: 400,
+        retryable: false,
+      }));
+      const teamHub: ChannelsTeamHubClient = {
+        async listEnabledBindings() {
+          return [
+            makeBinding({
+              provider,
+              adapter_state: { ...state },
+              pending_card: {
+                kind: "approval",
+                decisionId: id,
+                version: 1,
+                title: "Test action",
+              },
+            }),
+          ];
+        },
+        async reportStatus(_id, report) {
+          if (report.clear_pending_card) return false;
+          Object.assign(state, report.adapter_state_patch);
+          return true;
+        },
+        async listOutbound() {
+          return undefined;
+        },
+        decideCard,
+        ingestInbound,
+      };
+      const start = async () => {
+        const adapter = new FakeAdapter();
+        const supervisor = new ChannelSupervisor({
+          teamHub,
+          logger: silentLogger(),
+          createAdapter: () => adapter,
+        });
+        await supervisor.reconcile();
+        return { ctx: adapter.ctx!, supervisor };
+      };
+      const msg = {
+        text: "1",
+        senderExternalId: "peer",
+        externalId: "reply",
+        receivedAtMs: 0,
+        adapterStatePatch: { cursor: "next" },
+      };
+      const first = await start();
+      await expect(first.ctx.onInbound(msg)).rejects.toThrow("decision cursor");
+      expect(state).toMatchObject({
+        cursor: "start",
+        card_claim: { external_id: "reply", decision_id: "first", version: 1 },
+      });
+      await first.supervisor.stop();
+      id = "second";
+      const restarted = await start();
+      expect(await restarted.ctx.onInbound(msg)).toBe(true);
+      expect(state.cursor).toBe("next");
+      expect(decideCard).toHaveBeenCalledTimes(1);
+      expect(ingestInbound).not.toHaveBeenCalled();
+      expect(
+        await restarted.ctx.onInbound({
+          ...msg,
+          externalId: "bad",
+          text: "ordinary",
+          adapterStatePatch: { cursor: "skip" },
+        }),
+      ).toBe(true);
+      expect(state.cursor).toBe("skip");
+      await restarted.supervisor.stop();
+    },
+  );
+
+  it("retries retirement on reconnect, never starting a disabled adapter", async () => {
+    const cleanup = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(true);
+    const reportStatus = vi.fn(async () => true);
+    const createAdapter = vi.fn();
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          makeBinding({
+            provider,
+            id: "retired",
+            enabled: false,
+            cleanup_pending: true,
+          }),
+          makeBinding({ provider, enabled: false }),
+        ];
+      },
+      reportStatus,
+      async listOutbound() {
+        return undefined;
+      },
+      async ingestInbound() {
+        throw new Error("unexpected");
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      cleanup,
+      createAdapter,
+    });
+    await supervisor.reconcile();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reportStatus).not.toHaveBeenCalled();
+    await supervisor.reconcile();
+    await vi.waitFor(() =>
+      expect(reportStatus).toHaveBeenCalledWith("retired", {
+        cleanup_complete: true,
+      }),
+    );
+    expect(createAdapter).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    await supervisor.stop();
+  });
   it("binds owner decisions to the advertised choices and serializes submissions", async () => {
     const exchange = vi
       .fn<ChannelExchange>()

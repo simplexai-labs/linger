@@ -11,6 +11,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const beginIMChannelPairing = `-- name: BeginIMChannelPairing :exec
+INSERT INTO im_channel_pairings (tenant_id, human_actor_id, provider, binding_id)
+VALUES ($1::text, $2::text, $3::text, $4::text)
+ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id
+`
+
+type BeginIMChannelPairingParams struct {
+	TenantID     string `json:"tenant_id"`
+	HumanActorID string `json:"human_actor_id"`
+	Provider     string `json:"provider"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) BeginIMChannelPairing(ctx context.Context, arg BeginIMChannelPairingParams) error {
+	_, err := q.db.Exec(ctx, beginIMChannelPairing,
+		arg.TenantID,
+		arg.HumanActorID,
+		arg.Provider,
+		arg.ID,
+	)
+	return err
+}
+
 const clearIMChannelPendingCardByDecision = `-- name: ClearIMChannelPendingCardByDecision :exec
 UPDATE im_channel_bindings
 SET pending_card_json = NULL,
@@ -29,7 +52,21 @@ func (q *Queries) ClearIMChannelPendingCardByDecision(ctx context.Context, arg C
 	return err
 }
 
+const completeIMChannelSessionCleanup = `-- name: CompleteIMChannelSessionCleanup :exec
+DELETE FROM im_channel_session_cleanup WHERE id = $1::text
+`
+
+func (q *Queries) CompleteIMChannelSessionCleanup(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, completeIMChannelSessionCleanup, id)
+	return err
+}
+
 const deleteIMChannelBinding = `-- name: DeleteIMChannelBinding :execrows
+WITH cancel AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = $1::text AND p.human_actor_id = $2::text
+      AND p.provider = $3::text
+)
 DELETE FROM im_channel_bindings
 WHERE tenant_id = $1::text
   AND human_actor_id = $2::text
@@ -426,6 +463,38 @@ func (q *Queries) ListIMChannelBindingsForActor(ctx context.Context, arg ListIMC
 	return items, nil
 }
 
+const listIMChannelSessionCleanup = `-- name: ListIMChannelSessionCleanup :many
+SELECT id, tenant_id, human_actor_id, account_id, provider, sealed_credentials, config_json FROM im_channel_session_cleanup
+`
+
+func (q *Queries) ListIMChannelSessionCleanup(ctx context.Context) ([]ImChannelSessionCleanup, error) {
+	rows, err := q.db.Query(ctx, listIMChannelSessionCleanup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImChannelSessionCleanup{}
+	for rows.Next() {
+		var i ImChannelSessionCleanup
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.HumanActorID,
+			&i.AccountID,
+			&i.Provider,
+			&i.SealedCredentials,
+			&i.ConfigJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const mergeIMChannelAdapterState = `-- name: MergeIMChannelAdapterState :exec
 UPDATE im_channel_bindings
 SET adapter_state_json = CASE
@@ -457,6 +526,11 @@ func (q *Queries) MergeIMChannelAdapterState(ctx context.Context, arg MergeIMCha
 }
 
 const setIMChannelBindingEnabled = `-- name: SetIMChannelBindingEnabled :one
+WITH cancel AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = $5::text AND p.human_actor_id = $6::text
+      AND p.provider = $7::text
+)
 UPDATE im_channel_bindings
 SET id = CASE
         WHEN NOT enabled AND $1::boolean AND btrim(COALESCE($2::text, '')) <> ''
@@ -630,13 +704,19 @@ func (q *Queries) UpdateIMChannelRuntimeState(ctx context.Context, arg UpdateIMC
 }
 
 const upsertIMChannelBinding = `-- name: UpsertIMChannelBinding :one
+WITH claim AS (
+    DELETE FROM im_channel_pairings p
+    WHERE p.tenant_id = $2::text AND p.human_actor_id = $4::text
+      AND p.provider = $5::text AND p.binding_id = $1::text
+    RETURNING p.binding_id
+)
 INSERT INTO im_channel_bindings (
     id, tenant_id, account_id, human_actor_id, provider, enabled,
     sealed_credentials, config_json, adapter_state_json,
     outbound_room_id, outbound_room_seq, pending_card_json,
     runtime_status, runtime_error_code, cooldown_until
 )
-VALUES (
+SELECT
     $1::text,
     $2::text,
     $3::text,
@@ -652,7 +732,7 @@ VALUES (
     'starting',
     NULL,
     NULL
-)
+WHERE $5::text NOT LIKE 'plugin.%' OR EXISTS (SELECT 1 FROM claim)
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET
     id = EXCLUDED.id,
     account_id = EXCLUDED.account_id,

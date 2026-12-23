@@ -259,6 +259,19 @@ components:
             properties:
               id: { $ref: "#/components/schemas/PluginId" }
               name: { type: string, maxLength: 120 }
+              status:
+                {
+                  type: string,
+                  enum:
+                    [
+                      pairable,
+                      disabled,
+                      blocked,
+                      authentication_required,
+                      not_installed,
+                      error,
+                    ],
+                }
               capabilities:
                 type: array
                 uniqueItems: true

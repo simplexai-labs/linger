@@ -869,6 +869,23 @@ type ImChannelBinding struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ImChannelPairing struct {
+	TenantID     string `json:"tenant_id"`
+	HumanActorID string `json:"human_actor_id"`
+	Provider     string `json:"provider"`
+	BindingID    string `json:"binding_id"`
+}
+
+type ImChannelSessionCleanup struct {
+	ID                string `json:"id"`
+	TenantID          string `json:"tenant_id"`
+	HumanActorID      string `json:"human_actor_id"`
+	AccountID         string `json:"account_id"`
+	Provider          string `json:"provider"`
+	SealedCredentials []byte `json:"sealed_credentials"`
+	ConfigJson        []byte `json:"config_json"`
+}
+
 type LocalComputer struct {
 	ComputerID            string             `json:"computer_id"`
 	DisplayName           string             `json:"display_name"`

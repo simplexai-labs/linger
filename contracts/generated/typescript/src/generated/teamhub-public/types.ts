@@ -5691,6 +5691,14 @@ export interface components {
       channels?: {
         id: components["schemas"]["PluginId"];
         name: string;
+        /** @enum {string} */
+        status?:
+          | "pairable"
+          | "disabled"
+          | "blocked"
+          | "authentication_required"
+          | "not_installed"
+          | "error";
         capabilities?: ("text" | "typing" | "image" | "file")[];
         max_text_chars?: number;
       }[];
@@ -11072,6 +11080,8 @@ export interface components {
       | "disconnected"
       | "error";
     IMChannelBinding: {
+      computer_id?: string;
+      fingerprint?: string;
       id: components["schemas"]["Id"];
       provider: components["schemas"]["IMChannelProvider"];
       enabled: boolean;

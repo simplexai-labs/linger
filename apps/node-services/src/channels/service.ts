@@ -1,4 +1,7 @@
-import { type ChannelExchange } from "./local-channel.js";
+import {
+  disconnectLocalSession,
+  type ChannelExchange,
+} from "./local-channel.js";
 import { randomBytes } from "node:crypto";
 
 import { isRecord } from "@linger/service-kit";
@@ -139,10 +142,14 @@ export async function startChannelsService(
         })
       : undefined);
 
+  const exchange = options.exchangeChannel;
   const supervisor = teamHub
     ? new ChannelSupervisor({
         teamHub,
         logger: options.logger,
+        ...(exchange
+          ? { cleanup: (binding) => disconnectLocalSession(binding, exchange) }
+          : {}),
         createAdapter:
           options.createAdapter ??
           ((binding) => pluginFor(binding.provider)?.createAdapter(binding)),

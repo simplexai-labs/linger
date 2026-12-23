@@ -418,6 +418,7 @@ export class RunnerLocalCapabilities {
     const reply = await this.#executePlugin(command, request);
     if (!reply.channel_result)
       throw new Error("Missing local channel response");
+    if (request.method === "disconnect") return reply.channel_result;
     const channel = reply.plugin.channels?.find(
       (item) => item.id === request.channel_id,
     );

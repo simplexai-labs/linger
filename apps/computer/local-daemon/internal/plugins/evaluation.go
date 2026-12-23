@@ -176,7 +176,11 @@ func (m *Manager) evaluatePlugin(
 	}
 
 	for _, ch := range spec.Channels {
-		out.diagnostic.Channels = append(out.diagnostic.Channels, wire.PluginChannel{ID: ch.ID, Name: ch.Name, Capabilities: ch.Capabilities, MaxTextChars: ch.MaxTextChars})
+		status := out.channelStatus(ch)
+		if stored.locked != nil && stored.Enabled != nil && *stored.Enabled {
+			status = "error"
+		}
+		out.diagnostic.Channels = append(out.diagnostic.Channels, wire.PluginChannel{ID: ch.ID, Status: status, Name: ch.Name, Capabilities: ch.Capabilities, MaxTextChars: ch.MaxTextChars})
 	}
 	if stored.locked != nil && stored.Enabled != nil && *stored.Enabled {
 		out.diagnostic.Status = "error"
@@ -188,16 +192,21 @@ func (m *Manager) evaluatePlugin(
 		return out
 	}
 	if !hasRuntime && len(spec.Channels) > 0 && len(spec.Connectors) == 0 && len(spec.Skills) == 0 {
-		if !allowUnverified {
-			out.diagnostic.Status = "error"
-			out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Allow unverified local plugins to start this channel."}
-			return out
-		}
-		for _, field := range spec.AllowedEnv {
-			if field.Required && filteredEnv[field.Key] == "" {
-				out.diagnostic.Status = "authentication_required"
-				return out
+		for _, ch := range out.diagnostic.Channels {
+			switch ch.Status {
+			case "blocked":
+				out.diagnostic.Status = "error"
+				out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Allow unverified local plugins to start this channel."}
+			case "not_installed":
+				out.diagnostic.Installed = false
+				out.diagnostic.Status = ch.Status
+				out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "The bundled channel command is missing or not executable."}
+			case "authentication_required":
+				out.diagnostic.Status = ch.Status
+			default:
+				continue
 			}
+			return out
 		}
 	}
 	if !hasRuntime {

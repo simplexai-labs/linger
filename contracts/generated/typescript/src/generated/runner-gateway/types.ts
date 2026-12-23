@@ -1947,7 +1947,14 @@ export interface ByokConfigInput {
 }
 export interface PluginChannelRequest {
   channel_id: PluginId;
-  method: "pair" | "receive" | "send" | "stop" | "typing" | "send_media";
+  method:
+    | "pair"
+    | "receive"
+    | "send"
+    | "stop"
+    | "disconnect"
+    | "typing"
+    | "send_media";
   session: string;
   peer?: string;
   cursor?: string;
@@ -2910,6 +2917,13 @@ export interface PluginEnvKeySpec {
 export interface PluginChannel {
   id: PluginId;
   name: string;
+  status?:
+    | "pairable"
+    | "disabled"
+    | "blocked"
+    | "authentication_required"
+    | "not_installed"
+    | "error";
   /**
    * @maxItems 4
    */

@@ -138,7 +138,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
   credentials via `secretbox`, server plugin manifests from the channels
   role, owner-bound pairing challenges, and inbound/outbound Another Me
-  routing), and the older feature packages.
+  routing), and the older feature packages. Local pairing reserves a single
+  owner/provider slot before contacting the Computer. Confirmation consumes
+  the slot atomically. Replacing or deleting a binding queues its sealed
+  session handle for cleanup, independent of the new binding.
 - `internal/document` owns Library batch moves and trash. The caller supplies
   one view, the expected folder (omitted for root), and 1–500 unique Document
   IDs. Recheck the entire selection in a single transaction. Personal moves
@@ -421,7 +424,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   attempt 1 adds no extra query work.
 - Never import another app's source or log Runtime secrets.
 - For local plugin previews that recorded plugin migrations at versions
-  924-934, stop the services and back up the database. Before the regular
+  924-936, stop the services and back up the database. Before the regular
   upgrade run `bash apps/teamhub/scripts/plugin-preview-repair.sh | psql -X -v ON_ERROR_STOP=1`
   against the local preview database. This replays skipped main migrations
   (including removal of retired search backends) without editing Goose history.

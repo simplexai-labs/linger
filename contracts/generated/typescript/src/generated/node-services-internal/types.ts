@@ -2660,6 +2660,14 @@ export interface components {
       channels?: {
         id: components["schemas"]["PluginId"];
         name: string;
+        /** @enum {string} */
+        status?:
+          | "pairable"
+          | "disabled"
+          | "blocked"
+          | "authentication_required"
+          | "not_installed"
+          | "error";
         capabilities?: ("text" | "typing" | "image" | "file")[];
         max_text_chars?: number;
       }[];

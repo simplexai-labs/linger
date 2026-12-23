@@ -142,7 +142,8 @@ export class LocalChannelPairings {
     for (const [id, job] of this.#sessions)
       if (
         job.expires < Date.now() ||
-        (job.target.computerId === target.computerId &&
+        (job.target.tenantId === target.tenantId &&
+          job.target.ownerActorId === target.ownerActorId &&
           job.provider === provider)
       )
         this.#sessions.delete(id);
@@ -273,6 +274,33 @@ export class LocalChannelPairings {
   }
 }
 
+export async function disconnectLocalSession(
+  binding: InternalIMChannelBinding,
+  exchange: ChannelExchange,
+) {
+  const addr = address(binding.provider);
+  const { session } = binding.credentials;
+  const { computer_id: computerId, fingerprint } = binding.config;
+  if (
+    !addr ||
+    typeof session !== "string" ||
+    typeof computerId !== "string" ||
+    typeof fingerprint !== "string"
+  )
+    return false;
+  const result = await exchange(
+    {
+      tenantId: binding.tenant_id,
+      ownerActorId: binding.human_actor_id,
+      computerId,
+      pluginId: addr.pluginId,
+      fingerprint,
+    },
+    { method: "disconnect", session, channel_id: addr.channelId },
+  );
+  return result.state === "stopped";
+}
+
 export function localChannelAdapter(
   binding: InternalIMChannelBinding,
   exchange: ChannelExchange,
@@ -359,8 +387,14 @@ export function localChannelAdapter(
           if (ctx.signal.aborted) return;
           if (result.state !== "message" && result.state !== "idle") break;
           if (!connected) {
+            if (
+              (await ctx.onStatus({
+                runtimeStatus: "connected",
+                errorCode: null,
+              })) === false
+            )
+              break;
             connected = true;
-            await ctx.onStatus({ runtimeStatus: "connected", errorCode: null });
           }
           const next = result.cursor ?? cursor;
           // Check before card handling as well as TeamHub ingestion. A stranger cannot approve an action.

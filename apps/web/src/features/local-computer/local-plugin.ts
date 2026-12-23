@@ -79,7 +79,9 @@ export function runtimeBlockedByPolicy(
   return (
     plugin.source === "local" &&
     computer.allow_unverified_plugins === false &&
-    (isStandaloneRuntime(plugin) || !!plugin.channels?.length)
+    (isStandaloneRuntime(plugin) ||
+      (!!plugin.channels?.length &&
+        resolvePluginCapabilities(plugin).length === 1))
   );
 }
 
@@ -94,7 +96,30 @@ export function pluginRuntimeStatus(plugin: TeamHubLocalComputerPlugin) {
   return plugin.status;
 }
 
+// Older Computers did not report the individual transport preflight.
+export function canPairChannel(
+  plugin: TeamHubLocalComputerPlugin,
+  channel: NonNullable<TeamHubLocalComputerPlugin["channels"]>[number],
+) {
+  if (!plugin.enabled || !plugin.fingerprint) return false;
+  if (channel.status) return channel.status === "pairable";
+  return (
+    plugin.installed &&
+    plugin.status === "ready" &&
+    !plugin.allowed_env.some(
+      (field) =>
+        field.required && !plugin.configured_env_keys.includes(field.key),
+    )
+  );
+}
+
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
+  if (
+    plugin.channels?.some(
+      (channel) => channel.status === "authentication_required",
+    )
+  )
+    return true;
   if (!isStandaloneRuntime(plugin) && !plugin.channels?.length) return false;
   // A running CLI can authenticate through its own login without a saved key.
   return (

@@ -202,6 +202,13 @@ func (f *fakeStore) IsDocumentBoundToRoom(_ context.Context, arg store.IsDocumen
 	return f.roomDocuments[arg.RoomID+":"+arg.DocumentID], nil
 }
 
+func (f *fakeStore) BeginIMChannelPairing(context.Context, store.BeginIMChannelPairingParams) error {
+	return nil
+}
+func (f *fakeStore) ListIMChannelSessionCleanup(context.Context) ([]store.ImChannelSessionCleanup, error) {
+	return nil, nil
+}
+func (f *fakeStore) CompleteIMChannelSessionCleanup(context.Context, string) error { return nil }
 func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error) {
 	now := pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
 	for id, b := range f.bindings {

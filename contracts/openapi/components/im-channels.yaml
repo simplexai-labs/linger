@@ -99,6 +99,8 @@ components:
         - created_at
         - updated_at
       properties:
+        computer_id: { type: string }
+        fingerprint: { type: string }
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         provider:
@@ -204,6 +206,7 @@ components:
         - outbound_room_seq
         - runtime_status
       properties:
+        cleanup_pending: { type: boolean }
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         tenant_id:
@@ -258,6 +261,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        cleanup_complete: { type: boolean }
         runtime_status:
           $ref: "#/components/schemas/IMChannelRuntimeStatus"
         runtime_error_code:

@@ -17,7 +17,6 @@ import (
 var (
 	antigravityProbeUsageWait   = 250 * time.Millisecond
 	antigravityProbeUsageSettle = 40 * time.Millisecond
-	antigravityProbeCatalogWait = 500 * time.Millisecond
 )
 
 // ErrAntigravityProbePrepare marks failures preparing the isolated local
@@ -127,13 +126,13 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 		return result, err
 	}
 	observer := newACPUsageObserver(hasAntigravityModelOptions)
-	proc, err := startACPProcess(inv, append([]string{"acp"}, probeArgs...), workDir, "antigravity", "Antigravity", nil, observer.handle)
+	proc, err := startACPProcess(inv, append([]string{"acp"}, probeArgs...), workDir, "antigravity", "Antigravity", antigravityHookProcessEnv, nil, observer.handle)
 	if err != nil {
 		return result, err
 	}
 	exchange := func(conn *acpConn) error {
 		result.Stage = "initialize"
-		if _, err := acpInitialize(ctx, conn); err != nil {
+		if _, err := acpInitializeNamed(ctx, conn, "Antigravity"); err != nil {
 			return err
 		}
 		openSession := func() (acpSession, bool, error) {

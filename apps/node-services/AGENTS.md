@@ -59,7 +59,11 @@
   credentials, adapter cursors, outbound Room watermarks, and pending
   question/approval cards live in TeamHub (`im_channel_bindings`) and are read
   over `teamhub-internal` on startup, `POST /v1/channels:reconcile`, and
-  periodic fallback polls. Because each enabled binding maintains an active
+  periodic fallback polls. Pin a cursor-based decision reply to its ID and
+  version before submission. Only advance the cursor after persistence.
+  Disabled cleanup records target retired local sessions and never start an
+  adapter. Acknowledge cleanup only after the Computer confirms deletion.
+  Because each enabled binding maintains an active
   upstream long-polling session and interactive pairing state lives in the
   supervising process, the `channels` role runs as a single active replica
   (either one `node-services` instance or a dedicated single-replica

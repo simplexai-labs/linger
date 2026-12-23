@@ -419,7 +419,7 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 			ResolveProgram: func(p Profile) (string, error) {
 				return p.Program, nil
 			},
-			PrepareLaunch: func(_ RunSpec, _ Profile) ([]string, *AntigravityHookEndpoint, string, string, string, error) {
+			PrepareLaunch: func(_ RunSpec, _ Profile) ([]string, acpHooks, string, string, string, error) {
 				return []string{"--profile", "acp"}, nil, "", "", "", nil
 			},
 			FormatPrompt: acpBuildSystemInstructionsPrompt,

@@ -50,6 +50,12 @@ import (
 
 func main() {
 	closeInheritedFDs()
+	if len(os.Args) == 2 && os.Args[1] == "--acp-mcp-stdio" {
+		if err := native.ServeACPMCPStdio(os.Getenv("LINGER_ACP_MCP_ENDPOINT"), os.Stdin, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// On Windows, OAuth login sets BROWSER to this executable with
 	// LINGER_OAUTH_CAPTURE_FILE so CLIs invoke a native .exe without cmd.exe
 	// quoting or Node EINVAL failures.

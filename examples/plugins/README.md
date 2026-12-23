@@ -17,6 +17,10 @@ The daemon checks local consent and the package fingerprint before launch.
 It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
 Use UTF-8 JSON-RPC 2.0, one object per line. Reserve stdout for responses.
 Return the exact request id. Calls may overlap. The daemon owns process stop.
+A pairable channel has a reviewed executable, consent and required settings.
+It still needs a paired account. Pause preserves the session. Disconnect or
+replacement removes only that session directory when its Computer is online.
+This clears local state and does not revoke an account at the remote provider.
 
 | Method               | Input in addition to channel_id and session                             | Result                                                                                            |
 | -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |

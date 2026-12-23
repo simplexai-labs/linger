@@ -13,6 +13,7 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { canPairChannel } from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
@@ -513,7 +514,14 @@ function PairedChannelCard({
       }
       notice={notice}
       onToggle={() => {
-        if (!binding) {
+        if (
+          !binding ||
+          (!binding.enabled &&
+            ((binding.computer_id &&
+              binding.computer_id !== target.computerId) ||
+              (binding.fingerprint &&
+                binding.fingerprint !== target.fingerprint)))
+        ) {
           onConnect();
           return;
         }
@@ -725,21 +733,15 @@ export function ChannelsSettingsPage() {
     )
       continue;
     for (const plugin of computer.local_plugins ?? []) {
-      if (
-        !plugin.enabled ||
-        !plugin.fingerprint ||
-        plugin.allowed_env.some(
-          (field) =>
-            field.required && !plugin.configured_env_keys.includes(field.key),
-        )
-      )
-        continue;
+      if (!plugin.fingerprint) continue;
       for (const channel of plugin.channels ?? []) {
+        if (!canPairChannel(plugin, channel)) continue;
         const provider = "plugin." + plugin.id + "." + channel.id;
-        if (
-          !targets.has(provider) ||
-          computer.computer_id === searchParams.get("computer")
-        )
+        const binding = data?.bindings.find(
+          (item) => item.provider === provider,
+        );
+        const preferred = searchParams.get("computer") || binding?.computer_id;
+        if (!targets.has(provider) || computer.computer_id === preferred)
           targets.set(provider, {
             provider,
             name: channel.name,

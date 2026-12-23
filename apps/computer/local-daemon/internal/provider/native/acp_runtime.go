@@ -23,10 +23,31 @@ const acpEventBuffer = 256
 
 var errACPWake = errors.New("ACP turn woken by user input")
 
+var (
+	acpBeforeWakePrompt func()
+	acpOnSteerQueued    func()
+)
+
+// acpQuietWindow is how long a session with no open tool call must
+// stay silent before a background continuation counts as finished. Tests lower it.
+var acpQuietWindow = 15 * time.Second
+
+// acpBackgroundLimit bounds background continuation wait. Tests lower it.
+var acpBackgroundLimit = 30 * time.Minute
+
+type acpHooks interface {
+	bindTurn(*acpTurn, string) func()
+	promptGuide() string
+}
+
 // acpDialect customizes only the provider-specific edges around the shared
 // standard ACP 1.0 execution engine (launch flags, optional auth retry, and
 // system-prompt attachment).
 type acpDialect struct {
+	LegacyHTTP             bool // Support known agents that predate transport negotiation.
+	HookProcessEnv         string
+	ParseInput             func(json.RawMessage) map[string]any
+	ToolActivity           func(string) string
 	CheckTool              func(*acpTurn, acpUpdate) bool
 	ID                     string
 	DisplayName            string
@@ -39,7 +60,7 @@ type acpDialect struct {
 	Residents              *residentTable[*acpProcess]
 	ResidentKey            func(Profile) string
 	ResolveProgram         func(Profile) (string, error)
-	PrepareLaunch          func(RunSpec, Profile) (args []string, hookEP *AntigravityHookEndpoint, hookDir, cleanHome, storeRoot string, err error)
+	PrepareLaunch          func(RunSpec, Profile) (args []string, hookEP acpHooks, hookDir, cleanHome, storeRoot string, err error)
 	AuthFingerprint        func(env map[string]string) string
 	OpenCall               func(ctx context.Context, conn *acpConn, env map[string]string, open func() (json.RawMessage, error)) (json.RawMessage, error)
 	WarmPrestart           func(ctx context.Context, proc *acpProcess, env map[string]string, dir string) error
@@ -220,7 +241,7 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 		}
 	}
 	runCtx, cancel := budgetContext(ctx, spec.Budget)
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil)
+	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.dialect.HookProcessEnv, r.profile.Logger, nil)
 	if err != nil {
 		cancel()
 		front.Close()
@@ -302,7 +323,7 @@ func (r *acpRuntime) prestart(ctx context.Context, spec RunSpec, program, key st
 			return nil, fmt.Errorf("%s process temp directory could not be retained: %w", name, err)
 		}
 	}
-	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.profile.Logger, nil)
+	proc, err := startACPProcess(profileInvocation(program, nil, r.profile.Env), launchArgs, spec.Dir, r.dialect.providerID(), name, r.dialect.HookProcessEnv, r.profile.Logger, nil)
 	if err != nil {
 		if releaseTemp != nil {
 			_ = releaseTemp()
@@ -431,7 +452,7 @@ func newACPTurn(
 	if dialect != nil && dialect.TurnIDPrefix != "" {
 		turnPrefix = dialect.TurnIDPrefix
 	}
-	var hookEP *AntigravityHookEndpoint
+	var hookEP acpHooks
 	if proc != nil {
 		hookEP = proc.hookEP
 	}
@@ -520,7 +541,7 @@ type acpTurn struct {
 	fence      releaseFence
 	parkShape  *acpShape
 	turnID     string
-	hookEP     *AntigravityHookEndpoint
+	hookEP     acpHooks
 
 	events       chan Event
 	outcome      chan Outcome
@@ -540,7 +561,7 @@ type acpTurn struct {
 	// never parked with a background continuation in flight.
 	background bool
 	// sawActivity records whether the prompted turn observed any reasoning,
-	// tool call, or plan. Antigravity surfaces some upstream refusals as a
+	// tool call, or plan. Some agents surface some upstream refusals as a
 	// plain agent_message_chunk followed by end_turn with no usage or activity.
 	sawActivity           bool
 	stopHookBlocked       bool
@@ -720,7 +741,7 @@ func (t *acpTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, er
 	t.steers = append(t.steers, steer)
 	wake := t.phase == "waiting_background"
 	t.mu.Unlock()
-	if fn := antigravityOnSteerQueued; fn != nil {
+	if fn := acpOnSteerQueued; fn != nil {
 		fn()
 	}
 	if wake {
@@ -865,12 +886,11 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 	started := time.Now()
 	name := t.displayName()
 	conn, spec := t.proc.conn, t.spec
-	// Only a managed PreToolUse hook can resolve relative paths for agy.
 	if t.hookEP != nil {
 		if spec.SystemPrompt != "" {
 			spec.SystemPrompt += "\n\n"
 		}
-		spec.SystemPrompt += antigravityWriteGuide
+		spec.SystemPrompt += t.hookEP.promptGuide()
 	}
 
 	failed := func(code, message string) Outcome {
@@ -912,7 +932,14 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 				method = "session/load"
 			}
 		}
-		params := map[string]any{"cwd": spec.Dir, "mcpServers": servers}
+		if !caps.MCPDeclared && t.dialect != nil {
+			caps.MCPHTTP = t.dialect.LegacyHTTP
+		}
+		negotiated, err := caps.mcpServers(servers)
+		if err != nil {
+			return failed("protocol_incompatible", name+": "+err.Error())
+		}
+		params := map[string]any{"cwd": spec.Dir, "mcpServers": negotiated}
 		if t.dialect != nil && t.dialect.PrepareSessionParams != nil {
 			t.dialect.PrepareSessionParams(params, spec.SystemPrompt, false)
 		}
@@ -1095,7 +1122,7 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 	}
 
 	if t.hookEP != nil {
-		unreg := t.hookEP.Register(sessionID, t.proc.hookID, t.onHook)
+		unreg := t.hookEP.bindTurn(t, sessionID)
 		t.mu.Lock()
 		t.unregisterHook = unreg
 		t.mu.Unlock()
@@ -1373,7 +1400,7 @@ func (t *acpTurn) launchPrompt(sessionID, text string, gen uint64, queue *acpPro
 }
 
 func (t *acpTurn) sendWakePrompt(sessionID string, activeGen *uint64, queue *acpPromptQueue) (bool, func(), error) {
-	if fn := antigravityBeforeWakePrompt; fn != nil {
+	if fn := acpBeforeWakePrompt; fn != nil {
 		fn()
 	}
 	t.mu.Lock()
@@ -1457,9 +1484,9 @@ func (t *acpTurn) awaitBackgroundOrWake() error {
 	if t.profile.Logger != nil {
 		t.profile.Logger.Info("runtime.turn.background_wait", "provider", t.providerID())
 	}
-	limit := time.NewTimer(antigravityBackgroundLimit)
+	limit := time.NewTimer(acpBackgroundLimit)
 	defer limit.Stop()
-	tick := time.NewTicker(antigravityQuietWindow / 30)
+	tick := time.NewTicker(acpQuietWindow / 30)
 	defer tick.Stop()
 	for {
 		select {
@@ -1477,7 +1504,7 @@ func (t *acpTurn) awaitBackgroundOrWake() error {
 		case <-tick.C:
 		}
 		t.mu.Lock()
-		settled := len(t.tools) == 0 && time.Since(t.lastUpdate) >= antigravityQuietWindow
+		settled := len(t.tools) == 0 && time.Since(t.lastUpdate) >= acpQuietWindow
 		t.mu.Unlock()
 		if settled {
 			return nil
@@ -1667,7 +1694,7 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 	case "tool_call":
 		toolName := acpToolName(update)
 		callID := t.callID(update.ToolCallID)
-		parsedInput := acpInput(update.RawInput)
+		parsedInput := t.dialect.input(update.RawInput)
 		t.mu.Lock()
 		if _, published := t.publishedTools[update.ToolCallID]; published {
 			t.mu.Unlock()
@@ -1683,7 +1710,7 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 		t.mu.Unlock()
 		t.emit(Event{
 			Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: callID,
-			Input: parsedInput, ActivityKind: acpActivity(toolName, update.Kind, parsedInput),
+			Input: parsedInput, ActivityKind: t.dialect.activity(toolName, update.Kind, parsedInput),
 		})
 		t.toolResult(update, observed)
 	case "tool_call_update":
@@ -1770,38 +1797,15 @@ func (t *acpTurn) toolResult(update acpUpdate, observed time.Time) {
 	t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, InvocationID: t.callID(update.ToolCallID), Output: output})
 }
 
-// acpInput normalizes Antigravity's PascalCase tool parameters into the
-// canonical lowercase keys shared across runtimes while preserving the original
-// fields.
-func acpInput(raw json.RawMessage) map[string]any {
-	var input map[string]any
-	if json.Unmarshal(raw, &input) != nil {
+func (d *acpDialect) input(raw json.RawMessage) map[string]any {
+	if d != nil && d.ParseInput != nil {
+		return d.ParseInput(raw)
+	}
+	var fields map[string]any
+	if json.Unmarshal(raw, &fields) != nil {
 		return nil
 	}
-	for _, alias := range []struct {
-		from string
-		to   string
-	}{
-		{"CommandLine", "command"},
-		{"AbsolutePath", "file_path"},
-		{"TargetFile", "file_path"},
-		{"Path", "path"},
-		{"DirectoryPath", "path"},
-		{"SearchPath", "path"},
-		{"SearchDirectory", "path"},
-		{"Query", "query"},
-		{"Pattern", "pattern"},
-		{"Url", "url"},
-	} {
-		value, ok := input[alias.from].(string)
-		if !ok || value == "" {
-			continue
-		}
-		if _, named := input[alias.to]; !named {
-			input[alias.to] = value
-		}
-	}
-	return input
+	return fields
 }
 
 // acpTerminalStatus recognizes every ACP tool-call terminal status and
@@ -1849,7 +1853,7 @@ func (t *acpTurn) permission(frame acpFrame) {
 	allow := !t.compaction && (t.dialect == nil || t.dialect.CheckTool == nil || t.dialect.CheckTool(t, request.ToolCall))
 	if allow {
 		if reviewer := t.spec.PermissionReviewer; reviewer != nil {
-			allow = reviewer.Review(t.runCtx, acpReview(t.providerID(), request.ToolCall, t.spec.Dir)).Decision == permission.Allow
+			allow = reviewer.Review(t.runCtx, t.dialect.review(t.providerID(), request.ToolCall, t.spec.Dir)).Decision == permission.Allow
 		}
 	}
 	wanted := []string{"reject_once", "reject_always"}
@@ -1867,8 +1871,8 @@ func (t *acpTurn) permission(frame acpFrame) {
 	_ = t.proc.conn.respond(frame.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 }
 
-func acpReview(runtime string, call acpUpdate, workspace string) permission.Request {
-	input := acpInput(call.RawInput)
+func (d *acpDialect) review(runtime string, call acpUpdate, workspace string) permission.Request {
+	input := d.input(call.RawInput)
 	_, hasCmd := input["command"].(string)
 	isCommand := call.Kind == "execute" || (call.Kind == "other" && hasCmd)
 	return toolReview(runtime, acpToolName(call), isCommand, input, workspace)
@@ -1914,26 +1918,10 @@ func acpToolName(update acpUpdate) string {
 	return "tool"
 }
 
-// antigravityToolActivities classifies known Antigravity built-in tools when
-// ACP omits or generalizes the kind field.
-var antigravityToolActivities = map[string]string{
-	"view_file":         ActivityRead,
-	"view_file_outline": ActivityRead,
-	"view_code_item":    ActivityRead,
-	"read_file":         ActivityRead,
-	"grep_search":       ActivitySearch,
-	"find_by_name":      ActivitySearch,
-	"list_dir":          ActivitySearch,
-	"search_web":        ActivitySearch,
-	"read_url_content":  ActivityBrowse,
-	"browser_subagent":  ActivityBrowse,
-	"run_command":       ActivityCommand,
-}
-
-// acpActivity maps an ACP tool call to the Runtime-neutral class,
+// activity maps an ACP tool call to the Runtime-neutral class,
 // checking qualified MCP tool names first so browser MCP calls classify as
 // browse even when ACP reports a generic kind.
-func acpActivity(toolName, kind string, input map[string]any) string {
+func (d *acpDialect) activity(toolName, kind string, input map[string]any) string {
 	if mcpKind, ok := activityForMCPToolName(toolName); ok {
 		return mcpKind
 	}
@@ -1953,11 +1941,8 @@ func acpActivity(toolName, kind string, input map[string]any) string {
 			return ActivityCommand
 		}
 	}
-	if slices.Contains(antigravityFileTools, toolName) {
-		return ActivityFileChange
-	}
-	if namedKind, ok := antigravityToolActivities[toolName]; ok {
-		return namedKind
+	if d != nil && d.ToolActivity != nil {
+		return d.ToolActivity(toolName)
 	}
 	return ActivityTool
 }

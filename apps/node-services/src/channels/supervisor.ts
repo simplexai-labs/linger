@@ -1,3 +1,4 @@
+import { isRecord } from "@linger/service-kit";
 import {
   advancePendingCard,
   channelIdempotencyKey,
@@ -37,6 +38,7 @@ interface ActiveRunner extends OutboundRunnerState {
   readonly controller: AbortController;
   readonly done: Promise<void>;
   readonly handledCardExternalIds: Set<string>;
+  cardClaim: unknown;
   persistedOutboundRoomId: string | undefined;
   inboundChain: Promise<unknown>;
   drainPromise: Promise<void> | undefined;
@@ -66,6 +68,7 @@ export interface ChannelSupervisorOptions {
   readonly teamHub: ChannelsTeamHubClient;
   readonly logger: JsonLogger;
   readonly createAdapter: AdapterFactory;
+  readonly cleanup?: (binding: InternalIMChannelBinding) => Promise<boolean>;
   readonly reconcileIntervalMs?: number;
   readonly outboundIntervalMs?: number;
 }
@@ -80,6 +83,8 @@ export class ChannelSupervisor {
   readonly #teamHub: ChannelsTeamHubClient;
   readonly #logger: JsonLogger;
   readonly #createAdapter: AdapterFactory;
+  readonly #cleanup: ChannelSupervisorOptions["cleanup"];
+  readonly #retiring = new Set<string>();
   readonly #reconcileIntervalMs: number;
   readonly #outboundIntervalMs: number;
   readonly #runners = new Map<string, ActiveRunner>();
@@ -95,6 +100,7 @@ export class ChannelSupervisor {
     this.#teamHub = options.teamHub;
     this.#logger = options.logger;
     this.#createAdapter = options.createAdapter;
+    this.#cleanup = options.cleanup;
     this.#reconcileIntervalMs =
       options.reconcileIntervalMs ?? RECONCILE_POLL_MS;
     this.#outboundIntervalMs = options.outboundIntervalMs ?? OUTBOUND_POLL_MS;
@@ -259,6 +265,31 @@ export class ChannelSupervisor {
     }
     if (this.#stopped) return 0;
 
+    // An offline Computer must not delay unrelated live bindings. Missing
+    // acknowledgements leave the session on the next reconciliation snapshot.
+    for (const binding of bindings) {
+      if (
+        !binding.enabled &&
+        binding.cleanup_pending &&
+        this.#cleanup &&
+        !this.#retiring.has(binding.id)
+      ) {
+        this.#retiring.add(binding.id);
+        void this.#cleanup(binding)
+          .then(async (removed) => {
+            if (removed)
+              await this.#teamHub.reportStatus(binding.id, {
+                cleanup_complete: true,
+              });
+          })
+          .catch(() =>
+            this.#logger.log("warn", "channels.cleanup_deferred", {
+              binding_id: binding.id,
+            }),
+          )
+          .finally(() => this.#retiring.delete(binding.id));
+      }
+    }
     // Start new runners for newly enabled bindings.
     for (const binding of wanted.values()) {
       if (this.#runners.has(binding.id)) continue;
@@ -303,7 +334,14 @@ export class ChannelSupervisor {
       humanActorId: binding.human_actor_id,
       outboundSeq: initialRoomState.outboundSeq,
       pendingCard: initialRoomState.pendingCard,
-      handledCardExternalIds: new Set<string>(),
+      handledCardExternalIds: new Set<string>(
+        Array.isArray(binding.adapter_state.handled_card_ids)
+          ? binding.adapter_state.handled_card_ids
+              .filter((id): id is string => typeof id === "string")
+              .slice(-MAX_HANDLED_CARD_IDS)
+          : [],
+      ),
+      cardClaim: binding.adapter_state.card_claim,
       inboundChain: Promise.resolve(),
       drainPromise: undefined,
       drainQueued: false,
@@ -363,12 +401,34 @@ export class ChannelSupervisor {
     return run;
   }
 
+  #acknowledgeSkipped(
+    runner: ActiveRunner,
+    patch: Record<string, unknown> | undefined,
+  ) {
+    if (typeof patch?.cursor !== "string") return false;
+    return this.#teamHub.reportStatus(runner.bindingId, {
+      adapter_state_patch: patch,
+    });
+  }
+
   async #handleInbound(
     runner: ActiveRunner,
     msg: InboundChannelMessage,
   ): Promise<boolean> {
-    if (runner.handledCardExternalIds.has(msg.externalId)) {
-      return false;
+    const claim = runner.cardClaim;
+    const replay = isRecord(claim) && claim.external_id === msg.externalId;
+    if (
+      runner.handledCardExternalIds.has(msg.externalId) ||
+      (replay &&
+        (!runner.pendingCard ||
+          claim.decision_id !== runner.pendingCard.decisionId ||
+          claim.version !== runner.pendingCard.version))
+    ) {
+      this.#rememberHandledCard(runner, msg.externalId);
+      return this.#acknowledgeSkipped(runner, {
+        ...msg.adapterStatePatch,
+        handled_card_ids: [...runner.handledCardExternalIds],
+      });
     }
     const trimmedText = msg.text.trim();
     const hasAttachments = Boolean(
@@ -388,9 +448,14 @@ export class ChannelSupervisor {
         trimmedText,
         msg.adapterStatePatch,
       );
-      if (cardResult.handled) return cardResult.patchPersisted;
+      if (cardResult.handled)
+        return (
+          cardResult.patchPersisted ||
+          this.#acknowledgeSkipped(runner, msg.adapterStatePatch)
+        );
     }
 
+    if (replay) return this.#acknowledgeSkipped(runner, msg.adapterStatePatch);
     const attachmentUploadIds: string[] = [];
     if (hasAttachments && this.#teamHub.uploadAttachment) {
       let hadRetryableUploadFailure = false;
@@ -475,7 +540,10 @@ export class ChannelSupervisor {
         external_id: msg.externalId,
         status: ingest.status,
       });
-      return false;
+      return (
+        [400, 413, 422].includes(ingest.status) &&
+        this.#acknowledgeSkipped(runner, msg.adapterStatePatch)
+      );
     }
     const response = ingest.value;
     if (response.room_id) {
@@ -538,6 +606,16 @@ export class ChannelSupervisor {
     const step = advancePendingCard(card, trimmedText);
     if (step.action === "passthrough") {
       return { handled: false, patchPersisted: false };
+    }
+
+    const cursorBased = typeof adapterStatePatch?.cursor === "string";
+    if (cursorBased) {
+      adapterStatePatch = {
+        ...adapterStatePatch,
+        handled_card_ids: [...runner.handledCardExternalIds, externalId].slice(
+          -MAX_HANDLED_CARD_IDS,
+        ),
+      };
     }
 
     if (step.action === "next_question") {
@@ -667,6 +745,22 @@ export class ChannelSupervisor {
     if (!this.#teamHub.decideCard) {
       return { handled: false, patchPersisted: false };
     }
+    // Pin the external reply before TeamHub can close the decision. A crash
+    // between that side effect and cursor commit may retry only this version.
+    if (cursorBased) {
+      const claim = {
+        external_id: externalId,
+        decision_id: step.decisionId,
+        version: step.version,
+      };
+      if (
+        !(await this.#teamHub.reportStatus(runner.bindingId, {
+          adapter_state_patch: { card_claim: claim },
+        }))
+      )
+        throw new Error("Could not persist decision receipt");
+      runner.cardClaim = claim;
+    }
     const outcome =
       step.action === "submit_question"
         ? await this.#teamHub.decideCard(runner.bindingId, step.decisionId, {
@@ -687,60 +781,45 @@ export class ChannelSupervisor {
       runner.pendingCard = undefined;
     }
 
-    if (outcome === "ok") {
-      this.#rememberHandledCard(runner, externalId);
-      const saved = await this.#teamHub.reportStatus(runner.bindingId, {
-        touch_inbound: true,
-        clear_pending_card: true,
-        clear_pending_card_decision_id: step.decisionId,
-        ...(adapterStatePatch
-          ? { adapter_state_patch: adapterStatePatch }
-          : {}),
-      });
-      this.#setTypingBestEffort(runner, true);
-      return { handled: true, patchPersisted: saved };
-    }
-
-    if (outcome === "conflict" || outcome === "not_found") {
-      await this.#teamHub.reportStatus(runner.bindingId, {
-        clear_pending_card: true,
-        clear_pending_card_decision_id: step.decisionId,
-      });
-      // If a user typed free-form text (or an out-of-range number like "2026")
-      // while an old question card was already closed in Linger, deliver it as
-      // a normal chat message instead of swallowing it.
-      if (card.kind === "question") {
-        const currentQuestion = card.questions[card.currentIndex];
-        const isValidNumberedPick =
-          currentQuestion !== undefined &&
-          parseNumberedAnswer(
-            trimmedText,
-            currentQuestion.input,
-            currentQuestion.options.length,
-          ) !== undefined;
-        if (!isValidNumberedPick) {
-          return { handled: false, patchPersisted: false };
-        }
-      }
-      this.#rememberHandledCard(runner, externalId);
-      await this.#sendNotice(
-        runner,
-        "That prompt was already answered or changed in Linger.",
-      );
-      return { handled: true, patchPersisted: false };
-    }
-
-    // forbidden or invalid
-    this.#rememberHandledCard(runner, externalId);
-    await this.#teamHub.reportStatus(runner.bindingId, {
+    const stale = outcome === "conflict" || outcome === "not_found";
+    // Adapters without cursors can still pass free-form replies to closed
+    // prompts through as chat. A claimed reply can never change meaning.
+    const question =
+      card.kind === "question" ? card.questions[card.currentIndex] : undefined;
+    const passthrough =
+      !cursorBased &&
+      stale &&
+      card.kind === "question" &&
+      (!question ||
+        parseNumberedAnswer(
+          trimmedText,
+          question.input,
+          question.options.length,
+        ) === undefined);
+    const saved = await this.#teamHub.reportStatus(runner.bindingId, {
       clear_pending_card: true,
       clear_pending_card_decision_id: step.decisionId,
+      ...(outcome === "ok" ? { touch_inbound: true } : {}),
+      ...(adapterStatePatch && (cursorBased || outcome === "ok")
+        ? { adapter_state_patch: adapterStatePatch }
+        : {}),
     });
-    await this.#sendNotice(
-      runner,
-      "Please open Linger to complete this prompt.",
-    );
-    return { handled: true, patchPersisted: false };
+    if (!saved && cursorBased)
+      throw new Error("Could not persist decision cursor");
+    if (passthrough) return { handled: false, patchPersisted: false };
+    this.#rememberHandledCard(runner, externalId);
+    if (outcome === "ok") this.#setTypingBestEffort(runner, true);
+    else
+      await this.#sendNotice(
+        runner,
+        stale
+          ? "That prompt was already answered or changed in Linger."
+          : "Please open Linger to complete this prompt.",
+      );
+    return {
+      handled: true,
+      patchPersisted: saved && (cursorBased || outcome === "ok"),
+    };
   }
 
   async #sendNotice(runner: ActiveRunner, text: string): Promise<void> {

@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,9 +12,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
+
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/demodata"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/platform/migrations"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 func TestLocalPluginMigrationUpgrade(t *testing.T) {
@@ -25,7 +29,7 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 934); err != nil {
+	if _, err := provider.UpTo(ctx, 935); err != nil {
 		t.Fatal(err)
 	}
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
@@ -62,7 +66,7 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for first := 924; first <= 931; first++ {
+	for first := 924; first <= 933; first++ {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
 			url := newEmptyDatabase(t, "plugin_preview")
 			db := openMigrationTestDatabase(t, url)
@@ -79,11 +83,18 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch version {
-				case 935, 936:
-					name = fmt.Sprintf("%05d%s", first+version-935, name[5:])
-				case 933, 934:
-					// Only the latest preview included both channel migrations.
-					if first != 931 {
+				case 936, 937:
+					start := first
+					if first == 933 {
+						start += 2
+					}
+					name = fmt.Sprintf("%05d%s", start+version-936, name[5:])
+				case 934, 935:
+					// The most recent preview placed channels before inventory.
+					if first == 931 || first == 933 {
+						name = fmt.Sprintf("%05d%s", version-1, name[5:])
+					}
+					if first < 931 {
 						continue
 					}
 				default:
@@ -119,6 +130,7 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='web_search_settings' AND column_name='allow_provider_open')
 				AND to_regclass('web_local_search_preferences') IS NOT NULL
 				AND to_regclass('idx_command_replays_completed_scope_op_created_at') IS NOT NULL
+				AND to_regclass('memory_source.meeting_summary_inputs') IS NOT NULL
 				AND to_regclass('web_site_authorizations') IS NOT NULL
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='accounts' AND column_name='generation_language')
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='personal_profile_revisions' AND column_name='language')
@@ -138,7 +150,7 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 932); err != nil {
+	if _, err = provider.UpTo(ctx, 933); err != nil {
 		t.Fatal(err)
 	}
 	if err = demodata.SeedIdentities(ctx, url); err != nil {
@@ -147,7 +159,7 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	const insert = `INSERT INTO im_channel_bindings(id,tenant_id,account_id,human_actor_id,provider,sealed_credentials,outbound_room_seq) SELECT $1,tenant_id,account_id,id,$1,'test',37 FROM actors WHERE id='actor_acme_alice'`
 	for i, id := range []string{"wechat", "plugin.example.chat", "example"} {
 		if i > 0 {
-			if _, err = provider.UpTo(ctx, int64(932+i)); err != nil {
+			if _, err = provider.UpTo(ctx, int64(933+i)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -173,7 +185,97 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	if _, err := provider.Down(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 934); err != nil {
+	if _, err := provider.UpTo(ctx, 935); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestChannelSessionLifecycle(t *testing.T) {
+	ctx := t.Context()
+	url := newEmptyDatabase(t, "channel_sessions")
+	if err := migrations.UpFrom(ctx, url, teamHubMigrationDirectory(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := demodata.SeedIdentities(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	q := store.New(db)
+	var account string
+	if err := db.QueryRow(ctx, "SELECT account_id FROM actors WHERE id='actor_acme_alice'").Scan(&account); err != nil {
+		t.Fatal(err)
+	}
+	const tenant, actor, provider = "tenant_acme", "actor_acme_alice", "plugin.example.chat"
+	start := func(id string) {
+		t.Helper()
+		if err := q.BeginIMChannelPairing(ctx, store.BeginIMChannelPairingParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm := func(id string, want error) {
+		t.Helper()
+		_, err := q.UpsertIMChannelBinding(ctx, store.UpsertIMChannelBindingParams{
+			ID: id, TenantID: tenant, HumanActorID: actor, AccountID: account, Provider: provider,
+			SealedCredentials: []byte(id),
+			ConfigJson:        []byte(`{"computer_id":"` + id + `","fingerprint":"fp","remote_user_id":"peer"}`),
+		})
+		if !errors.Is(err, want) {
+			t.Fatalf("confirm %s: %v, want %v", id, err, want)
+		}
+	}
+	cleanup := func(id string) {
+		t.Helper()
+		rows, err := q.ListIMChannelSessionCleanup(ctx)
+		if err != nil || id == "" && len(rows) != 0 || id != "" && (len(rows) != 1 || rows[0].ID != id || string(rows[0].SealedCredentials) != id) {
+			t.Fatalf("cleanup for %q: %v (%d)", id, err, len(rows))
+		}
+	}
+	start("older")
+	start("newer")
+	confirm("older", pgx.ErrNoRows)
+	confirm("newer", nil)
+	confirm("older", pgx.ErrNoRows)
+	confirm("newer", pgx.ErrNoRows)
+	if _, err := q.SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: "newer", Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	cleanup("")
+	start("third")
+	confirm("third", nil)
+	cleanup("newer")
+	for range 2 {
+		if err := q.CompleteIMChannelSessionCleanup(ctx, "newer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("late")
+	if _, err := q.DeleteIMChannelBinding(ctx, store.DeleteIMChannelBindingParams{TenantID: tenant, HumanActorID: actor, Provider: provider}); err != nil {
+		t.Fatal(err)
+	}
+	confirm("late", pgx.ErrNoRows)
+	cleanup("third")
+
+	providerDB := openMigrationTestDatabase(t, url)
+	history, err := goose.NewProvider(goose.DialectPostgres, providerDB, os.DirFS(teamHubMigrationDirectory(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Down(ctx); err == nil {
+		t.Fatal("rollback discarded pending session cleanup")
+	}
+	cleanup("third")
+	if err := q.CompleteIMChannelSessionCleanup(ctx, "third"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cleanup("")
 }

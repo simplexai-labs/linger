@@ -3220,6 +3220,7 @@ func (PluginEnvKeySpec) RequiredFields() []string { return []string{"key", "labe
 type PluginChannel struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
+	Status       string   `json:"status,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	MaxTextChars *uint64  `json:"max_text_chars,omitempty"`
 }
