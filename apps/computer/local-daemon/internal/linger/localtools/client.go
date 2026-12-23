@@ -284,6 +284,9 @@ func (c *mcpClient) requestWithObserve(ctx context.Context, method string, param
 		}
 		return response.Result, nil
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, errors.Join(errOutcomeUnknown, context.Cause(ctx))
 	case <-c.done:
 		select {

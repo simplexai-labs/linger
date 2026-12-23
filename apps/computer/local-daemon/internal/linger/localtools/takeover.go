@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,8 +28,11 @@ import (
 const TakeoverGuide = "Paired phone mode: ui.humanPage(homeURL) can open a single isolated Agent Chrome tab for phone assistance. Use the returned web refs with v.type, v.click and v.press. On sign-in walls, login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha. Never solve checks, share codes or ask for a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, continue there and check actual results after submission. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
 
 // UserChromeBlockerGuide describes the report_blocker handoff flow when the
-// Agent drives the owner's connected everyday Chrome with a paired phone.
-const UserChromeBlockerGuide = "Paired phone mode (everyday Chrome): on sign-in walls, QR login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha so the owner receives an in-chat checkpoint card with a screenshot to save/scan or complete in Chrome. Never solve checks, share codes or end with only a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, and continue there. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
+// Agent drives the owner's connected everyday Chrome via extension-backed ui.page
+// with a paired phone. Native-window ui.humanPage sessions do not emit this card.
+const UserChromeBlockerGuide = "Paired phone mode (extension-connected ui.page in everyday Chrome): on sign-in walls, QR login dialogs, verification, or CAPTCHA inside a ui.page tab, return await v.reportBlocker(kind) with login_required, verification, or captcha so the owner receives an in-chat checkpoint card with a screenshot to save/scan or complete in Chrome; wait for the tool, and only on explicit takeover=returned read ui.page() without a URL, verify the gate cleared, and continue there (report a remaining gate again). Native-window ui.humanPage sessions do not emit this checkpoint card—report the blocker, explain what the page asks for, and stop. Never solve checks, share codes, or bypass rate limits."
+
+var takeoverAwaitTickNanos atomic.Int64
 
 const (
 	phoneWaitLimit          = 12 * time.Hour
@@ -308,6 +312,28 @@ func (h *handoff) clear() {
 	h.ready = false
 }
 
+func (b *takeoverBridge) revalidatePending() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.current; h != nil && h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
+		b.finishHandoffLocked(h, "lost", false)
+	}
+}
+
+func (op *operation) isUserChromeBlockerEligible() bool {
+	if op == nil || op.live || op.manager == nil || op.manager.takeover == nil {
+		return false
+	}
+	if op.manager.pinTakeoverPageFn != nil {
+		return false
+	}
+	snap := op.viewportSnapshot()
+	return snap.source == liveViewportSourceUserChrome && snap.userChromeSession != nil
+}
+
 func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (json.RawMessage, bool) {
 	b := op.manager.takeover
 	if b == nil {
@@ -331,8 +357,7 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	if time.Until(expires) < 10*time.Second {
 		return nil, false
 	}
-	initialSnap := op.viewportSnapshot()
-	if op.manager.pinTakeoverPageFn == nil && initialSnap.source == liveViewportSourceUserChrome && initialSnap.userChromeSession != nil {
+	if op.isUserChromeBlockerEligible() {
 		return op.offerUserChromeBlocker(wait, check.Kind, check.URL, run, expires)
 	}
 	pinCtx, cancel := context.WithTimeout(wait, 15*time.Second)
@@ -581,7 +606,8 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 		source:         liveViewportSourceUserChrome,
 		nonInteractive: true,
 		validateFn: func(context.Context) error {
-			if op.ended() || op.userChromeRejected.Load() || session.disconnectedByOwner.Load() {
+			if op.ended() || op.userChromeRejected.Load() || session.disconnectedByOwner.Load() ||
+				client == nil || client.closed() || client.isRelayClosed() {
 				return errTakeoverPageLost
 			}
 			return nil
@@ -603,7 +629,11 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 	if opCtx == nil {
 		opCtx = context.Background()
 	}
-	stoppedByUser := b.await(opCtx, h, nil)
+	var browserDone <-chan struct{}
+	if client != nil {
+		browserDone = client.done
+	}
+	stoppedByUser := b.await(opCtx, h, browserDone)
 	b.mu.Lock()
 	b.finishHandoffLocked(h, "expired", stoppedByUser)
 	state := h.status
@@ -631,7 +661,11 @@ func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDon
 	defer timer.Stop()
 	beat, _ := h.ctx.Value(responseHeartbeatKey{}).(func() error)
 	lastBeat := time.Now()
-	tick := time.NewTicker(5 * time.Second)
+	tickInterval := time.Duration(takeoverAwaitTickNanos.Load())
+	if tickInterval <= 0 {
+		tickInterval = 5 * time.Second
+	}
+	tick := time.NewTicker(tickInterval)
 	defer tick.Stop()
 	for {
 		select {
@@ -993,6 +1027,11 @@ func (b *takeoverBridge) serveDecisionStatus(w http.ResponseWriter, r *http.Requ
 			b.notifyLifecycleLocked()
 		} else if wasControlled && h.status == "lost" {
 			b.recordEndedLocked(h, false)
+			writeTakeoverDecisionGone(w, "lost", false)
+			return
+		}
+		if h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
+			b.finishHandoffLocked(h, "lost", false)
 			writeTakeoverDecisionGone(w, "lost", false)
 			return
 		}

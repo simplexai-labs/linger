@@ -183,7 +183,7 @@ func (op *operation) recordViewportUserChromeSession(chrome *browserConnection, 
 	op.viewportUpdatedAt = time.Now()
 	op.mu.Unlock()
 	if changed {
-		op.clearCachedViewportFrame()
+		op.bumpViewportPageGen()
 	}
 }
 
@@ -200,7 +200,7 @@ func (op *operation) clearViewportUserChrome() {
 	op.viewportUserChromeClient = nil
 	op.viewportUserChromeSession = nil
 	op.mu.Unlock()
-	op.clearCachedViewportFrame()
+	op.bumpViewportPageGen()
 }
 
 func (op *operation) recordViewportDesktopWindow(pid int, bundleID, appName string, windowID uint32) {
@@ -291,6 +291,14 @@ func (op *operation) setViewportSummary(summary string) {
 	op.mu.Unlock()
 }
 
+func (op *operation) bumpViewportPageGen() {
+	if op == nil {
+		return
+	}
+	op.viewportPageGen.Add(1)
+	op.clearCachedViewportFrame()
+}
+
 func (op *operation) clearCachedViewportFrame() {
 	if op == nil {
 		return
@@ -303,6 +311,7 @@ func (op *operation) clearCachedViewportFrame() {
 	op.viewportLastAt = time.Time{}
 	op.viewportLastSource = ""
 	op.viewportLastClient = nil
+	op.viewportLastPageGen = 0
 	op.viewportFrameMu.Unlock()
 }
 
@@ -312,10 +321,14 @@ type cachedViewportFrame struct {
 	height  int
 	version uint64
 	etag    string
+	pageGen uint64
 }
 
-func (op *operation) freshCachedViewportFrame(source string, client *mcpClient, maxWidth int, now time.Time) (cachedViewportFrame, bool) {
+func (op *operation) freshCachedViewportFrame(source string, client *mcpClient, maxWidth int, expectedPageGen uint64, now time.Time) (cachedViewportFrame, bool) {
 	if op == nil || source == "" {
+		return cachedViewportFrame{}, false
+	}
+	if op.viewportPageGen.Load() != expectedPageGen {
 		return cachedViewportFrame{}, false
 	}
 	op.viewportFrameMu.Lock()
@@ -323,7 +336,7 @@ func (op *operation) freshCachedViewportFrame(source string, client *mcpClient, 
 	if len(op.viewportLastJPEG) == 0 || op.viewportLastWidth < 1 || op.viewportLastHeight < 1 {
 		return cachedViewportFrame{}, false
 	}
-	if op.viewportLastSource != source || op.viewportLastClient != client || op.viewportLastMaxWidth != maxWidth {
+	if op.viewportLastSource != source || op.viewportLastClient != client || op.viewportLastMaxWidth != maxWidth || op.viewportLastPageGen != expectedPageGen {
 		return cachedViewportFrame{}, false
 	}
 	if op.viewportLastAt.IsZero() || now.Sub(op.viewportLastAt) > userChromeFrameCacheTTL {
@@ -335,6 +348,7 @@ func (op *operation) freshCachedViewportFrame(source string, client *mcpClient, 
 		height:  op.viewportLastHeight,
 		version: op.viewportFrameVer,
 		etag:    op.viewportFrameETag,
+		pageGen: op.viewportLastPageGen,
 	}, true
 }
 

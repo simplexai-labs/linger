@@ -9,8 +9,6 @@ import (
 	"image"
 	"image/jpeg"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -91,22 +89,19 @@ func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *m
 	}
 	reqCtx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
+	// Use the internal read-only in-memory observation tool so capturing a frame
+	// never opens a replacement tab when the last controlled page closed, never
+	// steals focus, never writes temp files to disk, and never mutates tab header
+	// or snapshot state.
 	result, err := client.requestUnobserved(reqCtx, "tools/call", map[string]any{
-		"name":      "browser_take_screenshot",
-		"arguments": map[string]any{"type": "jpeg"},
+		"name": "browser_observe_screenshot",
+		"arguments": map[string]any{
+			"type":    "jpeg",
+			"quality": clampLiveViewportQuality(spec.Quality),
+		},
 	})
 	if err != nil {
 		return nil, 0, 0, err
-	}
-	if op != nil && op.spec.WorkingDirectory != "" {
-		output := filepath.Clean(op.activeBrowserOutput())
-		if output != "" && output != "." {
-			for _, link := range screenshotLink.FindAllStringSubmatch(string(result), -1) {
-				if path := filepath.Join(op.spec.WorkingDirectory, filepath.FromSlash(link[1])); filepath.Dir(path) == output {
-					_ = os.Remove(path)
-				}
-			}
-		}
 	}
 	raw, err := decodeMCPImageBytes(result)
 	if err != nil {

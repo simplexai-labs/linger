@@ -242,6 +242,9 @@ func (m *Manager) evictUserChromeClient(client *mcpClient) {
 		return
 	}
 	client.setRelayClosed()
+	if m.takeover != nil {
+		m.takeover.revalidatePending()
+	}
 	m.mu.Lock()
 	var evicted *userChromeSession
 	for key, session := range m.userChromeSessions {
