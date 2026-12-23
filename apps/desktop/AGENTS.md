@@ -1664,7 +1664,10 @@ building a package.
   `local_server.background_tool_failed` on error without leaving Ready), and
   emits `computer.runtime`. Local model startup restore runs inside
   the Go Computer Daemon itself and republishes snapshots and the Pi model
-  catalog in-place without restarting the daemon.
+  catalog in-place without restarting the daemon. The first daemon launch
+  waits for a managed local source upgrade to adopt its runtime and gateway.
+  A remote chat source or unchanged source does not wait for service resume.
+  Release the startup wait on failure as well as success.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
   holding `<target>.tgz` (and `runtimes/<target>.tgz` when `localmodelsTool`
   pins `pythonRuntime` for `npm-package-v2`) matching `distribution/<target>.json`'s

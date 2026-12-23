@@ -468,7 +468,7 @@ func (l *Library) finishRestore(ctx context.Context, opts RestoreOptions, stateD
 		l.Refresh(ctx)
 		l.runtimeChanged()
 		l.catalogChanged()
-	} else if len(result.AlreadyHealthy) > 0 {
+	} else if len(result.AlreadyHealthy)+len(result.Skipped)+len(result.Errors) > 0 {
 		l.scheduleBackgroundRefresh()
 	}
 	return result, nil

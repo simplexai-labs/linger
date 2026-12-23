@@ -2,8 +2,10 @@ package localmodels
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -23,6 +25,62 @@ func lifecycleKit(t *testing.T) (*Tool, map[string]string) {
 		t.Fatal(err)
 	}
 	return tool, map[string]string{"PATH": os.Getenv("PATH"), "HOME": home, "USERPROFILE": home, "LOCALMODELS_DEBUG": "simulate"}
+}
+
+func TestKitRestoreCancellationWaitsForKitCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGTERM cleanup requires POSIX signals")
+	}
+	home := t.TempDir()
+	tool := &Tool{Python: kitfixture.Python(t), ModuleDirectory: home, StateDirectory: filepath.Join(home, "state")}
+	dir := filepath.Join(home, "localmodels")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const module = `
+import signal, pathlib
+def cancel(*_):
+    pathlib.Path("cleaned").touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, cancel)
+pathlib.Path("ready").touch()
+signal.pause()
+`
+	if err := os.WriteFile(filepath.Join(dir, "model_lifecycle.py"), []byte(module), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tool.lifecycle(ctx, map[string]string{"HOME": home}, home, lifecycleRequest{Action: "restore"}, &RestoreResult{})
+	}()
+	waitFor(t, "restore started", func() bool {
+		_, err := os.Stat(filepath.Join(home, "ready"))
+		return err == nil
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("restore returned %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "cleaned")); err != nil {
+		t.Fatal("restore process did not get a chance to clean up", err)
+	}
+}
+
+func TestRestorePublishesTerminalStatusOnSkipOrFailure(t *testing.T) {
+	lib := New(Options{IdleUnloadTTL: -1})
+	defer lib.Close()
+	refreshes := 0
+	lib.backgroundRefresh = func() { refreshes++ }
+	for _, result := range []RestoreResult{{Skipped: []string{"busy"}}, {Errors: []string{"failed"}}} {
+		if _, err := lib.finishRestore(t.Context(), RestoreOptions{}, t.TempDir(), "", nil, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refreshes != 2 {
+		t.Fatalf("got %d status refreshes, want 2", refreshes)
+	}
 }
 
 func TestKitLifecycleManagedStandbyAndOfflineStop(t *testing.T) {

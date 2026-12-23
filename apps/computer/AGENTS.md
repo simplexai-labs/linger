@@ -99,6 +99,10 @@
     `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
     to unload them. Desktop `before-quit` explicitly stops local models before
     terminating the Daemon.
+  - Managed restore uses a coalesced status refresh during local activation and
+    refreshes on completion, including skipped and failed loads. On POSIX,
+    cancellation gives the Kit restore process up to two seconds to retire
+    its own job before forcing exit. Explicit stop retains its own deadline.
   - On startup, `Library.StartStartupRestore` waits for the installer lock,
     starts the selected managed server, and requests recovery from Kit. Kit
     reuses healthy engines and honors explicit standby. The Daemon owns the
