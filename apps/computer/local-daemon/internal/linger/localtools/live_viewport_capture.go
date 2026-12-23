@@ -60,6 +60,17 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 	}
 }
 
+var errViewportNoOpenPages = errors.New("browser has no open pages")
+
+func isNoOpenPagesErrorText(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "no open pages") ||
+		strings.Contains(lower, "no open tabs") ||
+		strings.Contains(lower, "active tab is closed") ||
+		strings.Contains(lower, "page has been closed") ||
+		strings.Contains(lower, "target closed")
+}
+
 // captureUserChromeReadOnlyJPEG captures one tab-scoped read-only screenshot
 // through the active everyday-Chrome Playwright MCP client (bound strictly to
 // the Agent's owned tab inside the Chrome extension). Callers must already
@@ -101,6 +112,9 @@ func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *m
 		},
 	})
 	if err != nil {
+		if isNoOpenPagesErrorText(err.Error()) {
+			return nil, 0, 0, errViewportNoOpenPages
+		}
 		return nil, 0, 0, err
 	}
 	raw, err := decodeMCPImageBytes(result)
@@ -115,10 +129,19 @@ func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
 		IsError bool `json:"isError"`
 		Content []struct {
 			Type string `json:"type"`
+			Text string `json:"text"`
 			Data string `json:"data"`
 		} `json:"content"`
 	}
-	if json.Unmarshal(result, &reply) != nil || reply.IsError {
+	if json.Unmarshal(result, &reply) != nil {
+		return nil, errors.New("browser screenshot returned an error")
+	}
+	if reply.IsError {
+		for _, item := range reply.Content {
+			if isNoOpenPagesErrorText(item.Text) {
+				return nil, errViewportNoOpenPages
+			}
+		}
 		return nil, errors.New("browser screenshot returned an error")
 	}
 	for _, item := range reply.Content {

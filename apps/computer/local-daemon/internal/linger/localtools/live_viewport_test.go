@@ -1869,6 +1869,135 @@ func TestLiveViewportUserChromePageGenerationInvalidation(t *testing.T) {
 	}
 }
 
+func TestLiveViewportUserChromeNavGenerationAndNoPagesInvalidateCache(t *testing.T) {
+	t.Parallel()
+	b, _, op, run := testLiveViewportFixture(t)
+	op.spec.WorkingDirectory = t.TempDir()
+	op.ctx = t.Context()
+
+	framePre := makeTestJPEG(t, 640, 360, color.RGBA{R: 30, G: 90, B: 180, A: 255})
+	var navGen atomic.Int32
+	navGen.Store(1)
+	var noPages atomic.Bool
+
+	client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		var call struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(params, &call)
+		switch call.Name {
+		case "browser_observe_screenshot":
+			if noPages.Load() {
+				return json.Marshal(map[string]any{
+					"isError": true,
+					"content": []map[string]string{
+						{"type": "text", "text": "### Error\nError: No open pages available."},
+					},
+				})
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(framePre)},
+				},
+			})
+		default:
+			// Same URL and same title across clicks; only _meta.navGeneration advances on submit reload.
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "text", "text": "### Page\n- Page URL: https://form.example/checkout\n- Page Title: Checkout"},
+				},
+				"_meta": map[string]any{
+					"navGeneration": int(navGen.Load()),
+				},
+			})
+		}
+	})
+	session := &userChromeSession{client: client}
+	chrome := &browserConnection{BrowserExecutable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	op.browser = client
+	op.userChromeSession = session
+	op.recordViewportUserChromeSession(chrome, session)
+
+	frameReq := liveViewportFrameRequest{
+		PhoneID: "phone_1", SessionID: "sess_1", RoomID: "room_1",
+		ViewportSessionID: "vp_test_1", Runs: []takeoverRun{run}, MaxWidth: 640, Quality: 70,
+	}
+
+	// Establish initial page state at navGeneration=1 and prime cached frame.
+	if _, err := op.requestBrowserTimed(t.Context(), "browser_snapshot", json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	wInitial := postBridge(b, "/live-viewport/frame", frameReq, true)
+	if wInitial.Code != http.StatusOK {
+		t.Fatalf("initial frame = %d, want 200", wInitial.Code)
+	}
+	etagInitial := wInitial.Header().Get("ETag")
+
+	// Same-page non-navigating click (same URL, same title, same navGeneration=1)
+	// must keep cache valid so a subsequent busy wait still reuses it (200 or 304).
+	if _, err := op.requestBrowserTimed(t.Context(), "browser_click", json.RawMessage(`{"ref":"e1"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	relSamePage, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqSameETag := frameReq
+	reqSameETag.IfNoneMatch = etagInitial
+	wSameBusy := postBridge(b, "/live-viewport/frame", reqSameETag, true)
+	relSamePage()
+	if wSameBusy.Code != http.StatusNotModified {
+		t.Fatalf("same-page same-navGeneration busy wait with matching ETag = %d, want 304", wSameBusy.Code)
+	}
+
+	// Case 1: Same-URL, same-title reload after submit click advances _meta.navGeneration (1 -> 2).
+	// Immediately holding browser lock and polling with the old ETag must refuse reusing the stale frame or 304.
+	navGen.Store(2)
+	if _, err := op.requestBrowserTimed(t.Context(), "browser_click", json.RawMessage(`{"ref":"submit"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	relAfterReload, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqOldETag := frameReq
+	reqOldETag.IfNoneMatch = etagInitial
+	wAfterReload := postBridge(b, "/live-viewport/frame", reqOldETag, true)
+	relAfterReload()
+	if wAfterReload.Code != http.StatusConflict {
+		t.Fatalf("post-reload (navGeneration 1->2) busy poll with old ETag = %d, want 409", wAfterReload.Code)
+	}
+
+	// Re-prime cache at navGeneration=2, then confirm "No open pages available." returns 409 and clears cache.
+	wGen2 := postBridge(b, "/live-viewport/frame", frameReq, true)
+	if wGen2.Code != http.StatusOK {
+		t.Fatalf("re-prime frame at navGeneration=2 = %d, want 200", wGen2.Code)
+	}
+	etagGen2 := wGen2.Header().Get("ETag")
+	if etagGen2 == etagInitial {
+		t.Fatalf("expected new ETag after navGeneration advance, still got %q", etagGen2)
+	}
+
+	// Case 2: Confirming no open pages returns 409 AND clears cached frame so a subsequent
+	// busy lock with the old ETag must NOT serve the closed page's cached frame or 304.
+	noPages.Store(true)
+	wNoPages := postBridge(b, "/live-viewport/frame", frameReq, true)
+	if wNoPages.Code != http.StatusConflict {
+		t.Fatalf("no-open-pages frame = %d, want 409", wNoPages.Code)
+	}
+	relAfterClosed, err := op.holdBrowserCalls(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqClosedETag := frameReq
+	reqClosedETag.IfNoneMatch = etagGen2
+	wAfterClosedBusy := postBridge(b, "/live-viewport/frame", reqClosedETag, true)
+	relAfterClosed()
+	if wAfterClosedBusy.Code != http.StatusConflict {
+		t.Fatalf("post-no-pages busy poll with old ETag = %d, want 409", wAfterClosedBusy.Code)
+	}
+}
+
 func TestLiveViewportUserChromeConcurrentCloseLateReplyAndClientReuseRace(t *testing.T) {
 	t.Parallel()
 	b, m, op, run := testLiveViewportFixture(t)

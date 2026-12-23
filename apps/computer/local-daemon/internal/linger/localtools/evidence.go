@@ -405,12 +405,14 @@ type browserPages struct {
 	// concurrently without acquiring holdBrowserCalls.
 	returnedID, returnedOrigin string
 
-	mu         sync.Mutex
-	targetID   string
-	url        string
-	title      string
-	currentTab string
-	refs       map[string]string
+	mu            sync.Mutex
+	targetID      string
+	url           string
+	title         string
+	currentTab    string
+	navGeneration int
+	hasNavGen     bool
+	refs          map[string]string
 	// links are the absolute addresses, without fragment, that the current
 	// page's snapshots link to.
 	links map[string]bool
@@ -442,11 +444,15 @@ var (
 )
 
 // observe records the page state and elements of one Playwright result.
-// Reports true when the active page URL, current tab identity, or open-tab
-// presence changed so callers can invalidate page-scoped viewport caches.
+// Reports true when the active page URL, current tab identity, navigation
+// generation, or open-tab presence changed so callers can invalidate
+// page-scoped viewport caches.
 func (p *browserPages) observe(result json.RawMessage) bool {
 	var reply struct {
 		IsClose bool `json:"isClose"`
+		Meta    struct {
+			NavGeneration *int `json:"navGeneration"`
+		} `json:"_meta"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -459,21 +465,23 @@ func (p *browserPages) observe(result json.RawMessage) bool {
 	defer p.mu.Unlock()
 	changed := false
 	if reply.IsClose {
-		if p.url != "" || p.title != "" || p.currentTab != "" || len(p.links) > 0 || len(p.refs) > 0 {
+		if p.url != "" || p.title != "" || p.currentTab != "" || p.hasNavGen || len(p.links) > 0 || len(p.refs) > 0 {
 			changed = true
 		}
-		p.url, p.title, p.currentTab, p.links, p.refs = "", "", "", nil, nil
+		p.url, p.title, p.currentTab, p.navGeneration, p.hasNavGen, p.links, p.refs = "", "", "", 0, false, nil, nil
 		return changed
 	}
+	closedTabs := false
 	for _, item := range reply.Content {
 		if item.Type != "text" {
 			continue
 		}
 		if pageNoOpenTabs.MatchString(item.Text) || strings.Contains(item.Text, "No open tabs.") {
-			if p.url != "" || p.title != "" || p.currentTab != "" || len(p.links) > 0 || len(p.refs) > 0 {
+			if p.url != "" || p.title != "" || p.currentTab != "" || p.hasNavGen || len(p.links) > 0 || len(p.refs) > 0 {
 				changed = true
 			}
-			p.url, p.title, p.currentTab, p.links, p.refs = "", "", "", nil, nil
+			p.url, p.title, p.currentTab, p.navGeneration, p.hasNavGen, p.links, p.refs = "", "", "", 0, false, nil, nil
+			closedTabs = true
 			continue
 		}
 		if match := pageCurrentTab.FindStringSubmatch(item.Text); match != nil {
@@ -500,6 +508,16 @@ func (p *browserPages) observe(result json.RawMessage) bool {
 			p.refs[match[2]] = match[1]
 		}
 		p.observeLinks(item.Text)
+	}
+	if !closedTabs && reply.Meta.NavGeneration != nil {
+		gen := *reply.Meta.NavGeneration
+		if !p.hasNavGen || gen != p.navGeneration {
+			if p.hasNavGen || gen != 0 {
+				changed = true
+			}
+			p.navGeneration = gen
+			p.hasNavGen = true
+		}
 	}
 	return changed
 }
