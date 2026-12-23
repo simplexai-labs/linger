@@ -1836,6 +1836,101 @@ describe("TaskSidebar", () => {
       "Jenny Bin",
     );
   });
+
+  it("closes an active HTML file preview immediately when the sidebar collapses before exit transition ends and reopens cleanly", async () => {
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      onState: vi.fn(() => () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview });
+
+    try {
+      const runtime = threadTestRuntime();
+      const htmlDoc = await seedRoomUpload(runtime, "sidebar-collapse-html", {
+        file: new File(["<h1>Live Camera</h1>"], "camera.html", {
+          type: "text/html",
+        }),
+        representationFormat: "binary",
+      });
+      let seq = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-col-${++seq}/camera.html`,
+        }),
+      );
+      const fileTab: PanelTab = {
+        id: panelTabKey("file", { documentId: htmlDoc.id }),
+        kind: "file",
+        documentId: htmlDoc.id,
+        lastActivatedAt: 1,
+        title: "camera.html",
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const renderTree = (sidebarOpen: boolean) =>
+        wrapSidebar(
+          <TaskSidebar
+            accountId="account-1"
+            activeTabId={fileTab.id}
+            actors={[codexActor]}
+            documents={[htmlDoc]}
+            lastActivatedAt={{ [fileTab.id]: 1 }}
+            mentionOptions={[codex]}
+            onActiveChange={vi.fn()}
+            onAgentActivityChange={vi.fn()}
+            onAgentInfoActivityChange={vi.fn()}
+            onCloseTab={vi.fn()}
+            onCollapse={vi.fn()}
+            onCreate={vi.fn()}
+            onRestoreClosed={vi.fn()}
+            open={sidebarOpen}
+            roomId="room-1"
+            roomMembers={[codex]}
+            roomMessages={[]}
+            roomName="Product"
+            tabs={[fileTab]}
+            tasksByMessageId={{}}
+            tenantId={htmlDoc.tenant_id}
+          />,
+          runtime,
+          queryClient,
+        );
+
+      const { rerender } = render(renderTree(true));
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(1),
+      );
+      const viewId = artifactPreview.open.mock.calls[0]![0].id;
+
+      // Collapse sidebar without firing onExitAnimationEnd: the file tab stays
+      // mounted through the exit transition, yet the native view MUST close
+      // immediately so hardware capture/grants stop at once.
+      rerender(renderTree(false));
+      await waitFor(() =>
+        expect(artifactPreview.close).toHaveBeenCalledWith(viewId),
+      );
+
+      // Reopening before the exit transition completes re-opens the native view cleanly.
+      rerender(renderTree(true));
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(2),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function renderSidebar({

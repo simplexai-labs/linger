@@ -55,10 +55,12 @@ interface LoadedDocumentPreview {
 export function DocumentVersionPreview({
   client,
   document,
+  hidden = false,
   knownVersion,
 }: {
   client: TeamHubClient;
   document: TeamHubDocument;
+  hidden?: boolean;
   knownVersion?: TeamHubDocumentVersion;
 }) {
   const t = useT();
@@ -265,6 +267,7 @@ export function DocumentVersionPreview({
         <ArtifactContentRendererLoader
           blob={preview.blob}
           filename={previewFilename}
+          hidden={hidden}
           kind={preview.decision.kind}
           mediaType={resolveArtifactPreviewMediaType(
             previewFilename,

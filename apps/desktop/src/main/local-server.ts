@@ -57,6 +57,10 @@ import {
   privateDirectory,
 } from "@linger/local-installation/instance";
 import {
+  collectHomeReservedPortsDetailed,
+  collectReservedInstancePortsDetailed,
+} from "@linger/local-installation/native-document-preview";
+import {
   isStopCoveredByCompletion,
   readStopCompletion,
 } from "@linger/local-installation/stop-completion";
@@ -3440,6 +3444,63 @@ export class LocalServerModule implements Module {
       () => undefined,
     );
     return instance?.source?.ports;
+  }
+
+  /**
+   * Returns every loopback port belonging to Linger's internal local services
+   * (excluding the isolated document preview port) so isolated HTML artifact
+   * views cannot probe TeamHub, Node Services, PostgreSQL, LiveKit, or RustXNG.
+   *
+   * Returns an empty set only when no local installation exists; throws if
+   * instance or sidecar port metadata exists but cannot be read or validated
+   * so callers keep previously known protections and fail closed.
+   */
+  async internalServicePorts(): Promise<ReadonlySet<number>> {
+    const recordRaw = await readFile(this.#recordFile(), "utf8").catch(
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      },
+    );
+    const record = await this.#readRecord();
+    if (recordRaw !== undefined && !record) {
+      throw new Error("Local installation record is unreadable or invalid.");
+    }
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home });
+    if (!instance) {
+      if (record) {
+        throw new Error(
+          "Local installation record exists but instance metadata is missing.",
+        );
+      }
+      // Even without a Desktop installation (for example a thin client on a
+      // machine that also has a standalone `default` installation under the
+      // same home), block every service port belonging to instances in `home`.
+      const homePorts = await collectHomeReservedPortsDetailed(home);
+      if (homePorts.incomplete) {
+        throw (
+          homePorts.error ??
+          new Error(
+            "Local installation port metadata is unreadable or invalid.",
+          )
+        );
+      }
+      return homePorts.ports;
+    }
+    const { ports, incomplete, error } =
+      await collectReservedInstancePortsDetailed(instance, {
+        excludeOwnDocumentPreview: true,
+      });
+    if (incomplete) {
+      throw (
+        error ??
+        new Error("Local installation port metadata is unreadable or invalid.")
+      );
+    }
+    return ports;
   }
 
   /**

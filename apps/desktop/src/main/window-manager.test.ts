@@ -281,11 +281,13 @@ import { ConfigStore } from "./config.js";
 import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
+import { ArtifactPreviewViews } from "./artifact-preview-views.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
+  formatArtifactDisplaySourceLabels,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
 
@@ -2749,5 +2751,124 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     );
 
     await host.stop("quit");
+  });
+
+  it("prefixes and numbers display picker sources so duplicate titles or a window named Cancel never collide with Cancel", () => {
+    const enLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: "Cancel" },
+        { id: "window:2:0", name: "a/index.html" },
+        { id: "window:3:0", name: "b/index.html" },
+        { id: "window:4:0", name: "Notes" },
+        { id: "window:5:0", name: "Notes" },
+        { id: "window:6:0", name: "   " },
+      ],
+      {
+        screen: (index, name) => `Screen ${index}: ${name}`,
+        window: (index, name) => `Window ${index}: ${name}`,
+        untitled: "Untitled",
+      },
+    );
+
+    expect(enLabels).toEqual([
+      "Screen 1: Built-in Display",
+      "Window 2: Cancel",
+      "Window 3: a/index.html",
+      "Window 4: b/index.html",
+      "Window 5: Notes",
+      "Window 6: Notes",
+      "Window 7: Untitled",
+    ]);
+    expect(new Set(enLabels).size).toBe(enLabels.length);
+    expect(enLabels).not.toContain("Cancel");
+
+    const zhLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: zhCN.dialogs.cancel },
+      ],
+      {
+        screen: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerScreenOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        window: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerWindowOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        untitled: zhCN.dialogs.artifactScreenPickerUntitled,
+      },
+    );
+    expect(zhLabels).toEqual([
+      zhCN.dialogs.artifactScreenPickerScreenOption
+        .replace("{index}", "1")
+        .replace("{name}", "Built-in Display"),
+      zhCN.dialogs.artifactScreenPickerWindowOption
+        .replace("{index}", "2")
+        .replace("{name}", zhCN.dialogs.cancel),
+    ]);
+    expect(zhLabels).not.toContain(zhCN.dialogs.cancel);
+  });
+
+  it("suspends open artifact previews before hiding to tray (sync and async hideOnClose) and resumes them when the window shows again", async () => {
+    const suspendSpy = vi.spyOn(ArtifactPreviewViews.prototype, "suspendAll");
+    const resumeSpy = vi.spyOn(
+      ArtifactPreviewViews.prototype,
+      "resumeSuspended",
+    );
+    try {
+      // 1. Synchronous hideOnClose -> suspendAll runs before window.hide().
+      const syncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => true },
+      );
+      await syncApp.host.start();
+      const syncWin = state.windows.at(-1)!;
+      const order: string[] = [];
+      suspendSpy.mockImplementation(() => {
+        order.push("suspend");
+      });
+      syncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        syncWin.visible = false;
+      });
+      const preventSync = vi.fn();
+      syncWin.emit("close", { preventDefault: preventSync });
+      expect(preventSync).toHaveBeenCalledOnce();
+      expect(order).toEqual(["suspend", "hide"]);
+      expect(resumeSpy).not.toHaveBeenCalled();
+
+      syncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await syncApp.host.stop("quit");
+
+      // 2. Asynchronous hideOnClose -> suspendAll runs before window.hide().
+      suspendSpy.mockClear();
+      resumeSpy.mockClear();
+      order.length = 0;
+      const asyncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: async () => true },
+      );
+      await asyncApp.host.start();
+      const asyncWin = state.windows.at(-1)!;
+      asyncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        asyncWin.visible = false;
+      });
+      const preventAsync = vi.fn();
+      asyncWin.emit("close", { preventDefault: preventAsync });
+      expect(preventAsync).toHaveBeenCalledOnce();
+      await flush();
+      expect(order).toEqual(["suspend", "hide"]);
+
+      asyncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await asyncApp.host.stop("quit");
+    } finally {
+      suspendSpy.mockRestore();
+      resumeSpy.mockRestore();
+    }
   });
 });
