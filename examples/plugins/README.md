@@ -5,6 +5,44 @@ It creates a read-only Room in Linger. Other Agents do not get a messaging tool.
 Enable local execution only for packages you trust. A local program runs with
 the Computer user's permissions.
 
+## Build a channel package
+
+Create a directory outside the Linger checkout with a root `manifest.json`
+and your implementation in `bin/channel.mjs`. For example:
+
+```json
+{
+  "id": "my-channel",
+  "name": "My Channel",
+  "plugin_version": "1.0.0",
+  "channels": [
+    {
+      "id": "private",
+      "name": "Private chat",
+      "transport": "stdio",
+      "command": "channel.mjs",
+      "capabilities": ["text"]
+    }
+  ]
+}
+```
+
+When using Node.js, import `serve` from `./channel-stdio.mjs` in your entry
+point. Pass it an object of async handlers keyed by the methods below. The
+[bundler](bundle-channel.mjs) copies the [stdio helper](channel-stdio.mjs)
+into the archive alongside your entry point. From the checkout root, run:
+
+```sh
+node examples/plugins/bundle-channel.mjs /path/to/my-channel /tmp/my-channel.zip
+```
+
+Import the ZIP in Settings → Plugins, configure any required fields, then
+enable the plugin. Open Channels to pair the private conversation. Test with
+a dedicated account. Keep live pairing codes private.
+
+Follow the [local plugin contract](../../apps/computer/local-daemon/README.md#local-plugins)
+for runtime, connector, Skill and credential declarations.
+
 ## Package contract
 
 Supply a root `manifest.json` with an id, a name, a version and one or more
