@@ -420,7 +420,6 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		if _, exists := entry.OAuth[id]; !exists && (m.authorizations[key] == nil || !m.authorizations[key].http) {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "No local OAuth grant for this connector."}
 		}
-		session := entry.OAuth[id].ID
 		delete(entry.OAuth, id)
 		delete(entry.AccessIssues, id)
 		if err := m.writeStore(state); err != nil {
@@ -430,9 +429,8 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 			job.cancel()
 			delete(m.authorizations, key)
 		}
-		m.probes.forget(pluginID)
-		m.lastScan = time.Time{}
-		m.updateConnector(key, session, state.AllowUnverified, func(c *resolvedConnector) {
+		m.invalidateConnectorProbes(pluginID)
+		m.updateConnector(key, nil, state.AllowUnverified, func(c *resolvedConnector) {
 			c.oauth = oauthGrant{}
 			c.denied = nil
 			c.requireLogin()

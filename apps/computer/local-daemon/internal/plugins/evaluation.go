@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -317,13 +318,13 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 			p.diagnostic.Status = "authentication_required"
 			p.diagnostic.Error = &wire.PluginDiagnosticError{
 				Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
-				Message: clipString(connMsg, 240),
+				Message: cmp.Or(clipString(connMsg, 240), "Connector authentication is required."),
 			}
 		case connErr:
 			p.diagnostic.Status = "error"
 			p.diagnostic.Error = &wire.PluginDiagnosticError{
 				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
-				Message: clipString(connMsg, 240),
+				Message: cmp.Or(clipString(connMsg, 240), "Connector check failed."),
 			}
 		case discovered:
 			p.diagnostic.Status = "discovered"

@@ -130,16 +130,21 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 		job.failed = true
 	}
 	m.publishAttempt(key.plugin)
-	// Only a fresh tools/list can grant tools. Discard probes racing completion.
-	m.mutationSeq++
-	m.probes.forget(key.plugin)
-	m.lastScan = time.Time{}
+	m.invalidateConnectorProbes(key.plugin)
 	m.writeMu.Unlock()
 	if m.onChanged != nil {
 		refresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		m.onChanged(refresh)
 	}
+}
+
+// A stored grant can change before it appears in the live inventory. Fence
+// outstanding listings even when no active session matches the stored one.
+func (m *Manager) invalidateConnectorProbes(pluginID string) {
+	m.mutationSeq++
+	m.probes.forget(pluginID)
+	m.lastScan = time.Time{}
 }
 
 func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow bool) {

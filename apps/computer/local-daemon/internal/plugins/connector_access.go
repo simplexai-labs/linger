@@ -170,7 +170,7 @@ func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, nam
 	if c.spec.Transport == "stdio" {
 		m.probes.forget(c.pluginID)
 	}
-	m.updateConnector(key, c.oauth.ID, state.AllowUnverified, func(next *resolvedConnector) {
+	m.updateConnector(key, &c.oauth.ID, state.AllowUnverified, func(next *resolvedConnector) {
 		next.applyAccessIssue(issue)
 		// Fence the refused session. Only a fresh listing may offer a retry.
 		if c.spec.Transport == "stdio" && refusal != nil && c.diagnostic.Authorization != "" {

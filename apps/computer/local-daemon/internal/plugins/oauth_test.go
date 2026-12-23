@@ -22,11 +22,13 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const testResource = "https://example.com/mcp"
 
 type oauthFixture struct {
+	nextListing                                  chan func()
 	opts                                         Options
 	links                                        chan string
 	registered, refreshed, calls                 atomic.Int32
@@ -41,7 +43,7 @@ type oauthFixture struct {
 
 func newOAuthFixture(t *testing.T) *oauthFixture {
 	t.Helper()
-	f := &oauthFixture{opts: Options{ComputerID: "test-computer", PluginsDirectory: t.TempDir(), StateDirectory: t.TempDir()}, links: make(chan string, 3)}
+	f := &oauthFixture{nextListing: make(chan func(), 1), opts: Options{ComputerID: "test-computer", PluginsDirectory: t.TempDir(), StateDirectory: t.TempDir()}, links: make(chan string, 3)}
 	const manifest = `{"id":"demo","name":"Demo","connectors":[{"id":"remote","name":"Remote","transport":"http","url":"https://example.com/mcp"}]}`
 	if err := os.WriteFile(filepath.Join(f.opts.PluginsDirectory, "demo.json"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
@@ -63,6 +65,11 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 			case "notifications/initialized":
 				w.WriteHeader(http.StatusAccepted)
 			case "tools/list":
+				select {
+				case before := <-f.nextListing:
+					before()
+				default:
+				}
 				if f.forbidListing.Load() {
 					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example.com/metadata", scope="read"`)
 					w.WriteHeader(http.StatusForbidden)
@@ -494,8 +501,17 @@ func TestRemoteOAuthLifecycle(t *testing.T) {
 	if f.refreshed.Load() != 1 || f.registered.Load() != 1 {
 		t.Fatal("unexpected refresh or registration")
 	}
-	if _, err = m.Configure(ctx, ConfigureInput{PluginID: "demo", Fingerprint: enable.Fingerprint, DisconnectConnector: "remote"}); err != nil {
+	disconnected, err := m.Configure(ctx, ConfigureInput{PluginID: "demo", Fingerprint: enable.Fingerprint, DisconnectConnector: "remote"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	data, err := json.Marshal(disconnected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct{ Error struct{ Message string } }
+	if err := json.Unmarshal(data, &reply); err != nil || disconnected.Status != "authentication_required" || len(reply.Error.Message) == 0 || len(reply.Error.Message) > 240 {
+		t.Fatal("disconnect must return a valid wire diagnostic", err)
 	}
 	waitOAuth(t, m, "required")
 	if !strings.Contains(invoke(pi, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 3 {
@@ -699,9 +715,9 @@ func TestOAuthReplacementRollbackAndIsolation(t *testing.T) {
 	}
 }
 
-func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
-	f := newOAuthFixture(t)
-	changed := make(chan struct{}, 1)
+func (f *oauthFixture) replaceAccount(t *testing.T) (*Manager, string) {
+	t.Helper()
+	changed := make(chan struct{}, 3)
 	f.opts.OnChanged = func(context.Context) {
 		select {
 		case changed <- struct{}{}:
@@ -717,6 +733,63 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 		}
 	}
 	m := f.manager(t)
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}); err != nil {
+		t.Fatal(err)
+	}
+	awaitChange()
+	signIn := func() {
+		t.Helper()
+		f.login(t, m, false)
+		awaitChange() // Authorization started.
+		awaitChange() // Grant committed, before rediscovery.
+	}
+	signIn()
+	waitOAuth(t, m, "ready")
+	first := oauthBridge(t, m, "codex", "remote")
+	signIn()
+	return m, first
+}
+
+func TestDisconnectDuringReplacementListing(t *testing.T) {
+	f := newOAuthFixture(t)
+	m, first := f.replaceAccount(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	f.nextListing <- func() { close(entered); <-release }
+	done := make(chan Snapshot, 1)
+	go func() { done <- m.Discover(t.Context(), nil) }()
+	select {
+	case <-entered:
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing replacement listing")
+	}
+	reply, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), DisconnectConnector: "remote"})
+	unblock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []wire.PluginConnector{
+		reply.Connectors[0],
+		(<-done).Plugins[0].Connectors[0],
+		m.MonitorSnapshot(t.Context()).Plugins[0].Connectors[0],
+	} {
+		if c.Authorization != "required" || len(c.ToolNames) != 0 || c.HasSavedGrant == nil || *c.HasSavedGrant {
+			t.Errorf("disconnected account resurfaced: %+v", c)
+		}
+	}
+	for _, bridge := range []string{first, oauthBridge(t, m, "codex", "remote")} {
+		invoke(bridge, "lookup", "{}")
+	}
+	if f.calls.Load() != 0 {
+		t.Fatal("disconnected account dispatched a tool")
+	}
+	waitOAuth(t, f.manager(t), "required")
+}
+
+func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
+	f := newOAuthFixture(t)
+	m, first := f.replaceAccount(t)
 	fp := consent(t, m, "demo")
 	configure := func(input ConfigureInput) {
 		t.Helper()
@@ -725,20 +798,6 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	configure(ConfigureInput{Enabled: boolPtrForTest(true)})
-	awaitChange()
-	signIn := func() {
-		t.Helper()
-		configure(ConfigureInput{AuthorizeConnector: "remote"})
-		awaitChange()
-		q := f.approval(t)
-		respond(t, q, q.Get("state"), "https://example.com", false, http.StatusOK)
-		awaitChange()
-	}
-	signIn()
-	waitOAuth(t, m, "ready")
-	first := oauthBridge(t, m, "codex", "remote")
-	signIn()
 	// A running turn must lose the old account even if the monitor is delayed.
 	if !strings.Contains(invoke(first, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 0 {
 		t.Fatal("dispatched on replaced account before rediscovery")

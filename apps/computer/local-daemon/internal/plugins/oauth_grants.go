@@ -83,10 +83,8 @@ func (m *Manager) rotateGrant(fingerprint string, key connectorKey, c ConnectorS
 		job.err = err
 		return
 	}
-	m.mutationSeq++
-	m.lastScan = time.Time{}
-	m.probes.forget(key.plugin)
-	m.updateConnector(key, current.ID, state.AllowUnverified, func(c *resolvedConnector) {
+	m.invalidateConnectorProbes(key.plugin)
+	m.updateConnector(key, &current.ID, state.AllowUnverified, func(c *resolvedConnector) {
 		c.oauth = entry.OAuth[key.connector]
 		c.diagnostic.HasSavedGrant = new(c.oauth.ID != "")
 		if job.err != nil {
@@ -101,12 +99,12 @@ func sameOAuthGrant(a, b oauthGrant) bool {
 	return a == b
 }
 
-// Token rotation keeps the session. Removing it stops existing bridges at
-// their dispatch check, without revoking other connectors in the package.
-func (m *Manager) updateConnector(key connectorKey, session string, allow bool, update func(*resolvedConnector)) {
+// Only an explicit owner disconnect (nil) supersedes every session.
+// Asynchronous results must still belong to the active session.
+func (m *Manager) updateConnector(key connectorKey, session *string, allow bool, update func(*resolvedConnector)) {
 	active := m.active[key.plugin]
 	for i, conn := range active.connectors {
-		if conn.spec.ID != key.connector || conn.oauth.ID != session {
+		if conn.spec.ID != key.connector || (session != nil && conn.oauth.ID != *session) {
 			continue
 		}
 		active.connectors = slices.Clone(active.connectors)
@@ -206,7 +204,7 @@ func (m *Manager) saveOAuth(key connectorKey, job *browserAuthorization, g oauth
 	previous := m.active
 	old := entry.OAuth[key.connector]
 	if old.ID != "" {
-		m.updateConnector(key, old.ID, state.AllowUnverified, func(c *resolvedConnector) {
+		m.updateConnector(key, &old.ID, state.AllowUnverified, func(c *resolvedConnector) {
 			c.oauth = oauthGrant{}
 			c.diagnostic.Status = "authentication_required"
 		})
