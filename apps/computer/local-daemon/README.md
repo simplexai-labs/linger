@@ -58,7 +58,7 @@ reports older installations as `RUNTIME_INCOMPATIBLE`. The native subscription
 installer in `internal/runtimesetup` embeds `subscription-lock.json` for Codex,
 Claude Code and Antigravity. The same lock drives update discovery. Existing
 owned binaries under `runtime/harness` remain eligible, including installations
-with a legacy Kit ownership marker. Only Pi can still use the Kit harness.
+with a legacy Kit ownership marker. Computer bundles Pi and Node. The daemon verifies Pi and selects a compatible installation for both local and remote models without asking Kit to install Agent tools.
 
 The required `check (computer-go)` tests the pinned Codex and Claude Code
 versions from the daemon lock. Daily canaries exercise newer upstream releases.

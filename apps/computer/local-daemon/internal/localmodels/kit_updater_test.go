@@ -389,9 +389,9 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 		wantMinLinger string
 	}{
 		{
-			name: "unsupported cliContract major 5",
+			name: "unsupported cliContract major 6",
 			customize: func(doc map[string]any) {
-				doc["compatibility"].(map[string]any)["cliContract"] = "5.0"
+				doc["compatibility"].(map[string]any)["cliContract"] = "6.0"
 			},
 			wantReason:    string(ErrCodeIncompatibleCLIContract),
 			wantMinLinger: "0.2.2",
@@ -3536,7 +3536,7 @@ func TestKitUpdaterHTTP403And404NeverFallbackToNpmDistTags(t *testing.T) {
 					}
 					return
 				}
-				if strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/v4/") {
+				if strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/v4/") || strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/v5/") {
 					if tc.v4TransportError {
 						closeConn(w)
 						return

@@ -223,8 +223,7 @@ callers word only real downloads as downloads. `managedRuntimeEnvironment`
 uses the same bindings with daemon discovery when available.
 Cross-version updates pass `reuseInstalledIfCompatible: true`. Subscription
 reuse follows the daemon probe's status and required version. Preserve profile
-directories and resolve the install environment lazily for repairs. The Kit
-baseline applies only to Pi. Subscription artifact versions and checksums
+directories and resolve the install environment lazily for repairs. Computer ships Pi and Node together. Subscription artifact versions and checksums
 ship with the daemon under `internal/runtimesetup/subscription-lock.json`.
 Local bundled `.tar.gz` native
 dependencies and cold `localmodels` kit unpacks compute per-file SHA-256 hashes
@@ -381,8 +380,7 @@ The model source is applied only on an explicit setup choice (`setupChoice`,
 from the saved choice keeps the saved source (`local`, `subscription`, or
 `byok`) without re-running subscription apply or switching away from `byok` /
 `subscription`. The installer reads `model-source.json` (`readByokEnvironment`)
-and delegates all writes (including `--<runtime>-path` and `--bundled-pi-path`
-filtering) solely to the Go Daemon CLI (`linger-computer-daemon model-source
+and delegates all writes and runtime path filtering to the Go Daemon CLI (`linger-computer-daemon model-source
 apply`), with zero TypeScript post-write. A `local` source marked
 `remote_kit: true` uses managed Pi with an independent deployment.
 Use `requiresLocalKit` to decide whether to provision a local tool.
@@ -765,16 +763,11 @@ the background as soon as the blocking runtime check finishes (overlapping
 `!overlapWithRuntime`), is awaited before `prepareLocalStackServices`, and is
 aborted and drained alongside `runtime` before rollback on failure. When
 `resume: true`, `prepareRuntime` inspects the selected runtime (or a saved BYOK
-source's runtime) once and skips
-`harness plan` and `harness apply` when it is already installed (falling back to
-a full install if missing or unreadable), and passes the inspected descriptor
-through `onRuntimeDescriptors` so callers avoid a second status probe. For BYOK with `pi`, `prepareByokNativeRuntime` enables
-`skipHarnessWhenBundledPiMatches` so `installNativeRuntime` binds the verified
-bundled Pi directly via its stable symlink (`ensureStableBundledPi` +
-`--version` check) whenever `findHigherPrecedencePi` finds no higher-precedence
-`pi` (`SIMPLEX_PI_PATH`, non-bundled `LINGER_PI_PATH`, or a strictly newer
-harness copy). Otherwise the daemon verifies the installed Pi. Only local
-deployments may fall back to `harness plan` and `apply`. Within `release`, binary and native-runtime bundle checks run in
+source's runtime) through the daemon. The daemon discovers bundled Pi and
+managed installations, checks versions, and installs subscription CLIs on
+demand. The installer forwards the resulting descriptor to consumers and reads
+private profiles and fixed legacy launcher paths before first login. Neither
+Pi nor subscriptions use the Kit for installation or authentication. Within `release`, binary and native-runtime bundle checks run in
 parallel, and per-artifact locks under `tools/native/components/.locks/<key>`
 allow independent native tools to prepare without blocking each other;
 collaboration services (`teamhub`, `node-services`, and `web`) always start
@@ -782,13 +775,7 @@ concurrently via `Promise.allSettled`, and when TeamHub's configuration changes
 with `node-services` running, a running `web` whose configuration also changed
 pre-stops concurrently alongside `node-services` (keeping pre-stopped
 `node-services` and `web`, as well as pre-existing `teamhub`, untracked by
-`started` so rollback does not stop previously running services). `runLocalmodels`
-reads the kit's JSON event lines from stdout and stderr alike and forwards
-byte progress (`total: null` without a total) and the download
-`connecting`, `switching` and `retrying` stages of every command, labeled per
-command; a host is shown only when it is a plain hostname, and unknown states
-are ignored. `harness apply` also forwards its extract, verify and install
-stages. Setup's `applySource` (`prepareByokRuntime`, `applyNativeSource`) uses
+`started` so rollback does not stop previously running services). Setup's `applySource` (`prepareByokRuntime`, `applyNativeSource`) uses
 `idleTimeoutMs` (240 s) so streaming progress is never cut off by a fixed wall
 clock, while legacy BYOK migration keeps its 90 s wall clock.
 `prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
@@ -903,7 +890,7 @@ start.
   simulated stub servers running; stop them yourself.
 - Scenarios: a fresh install (runtime overlaps services and account in the
   job's stage timings); `--stop` then `--resume` on the same checkout (logs
-  `Reusing the installed <runtime> runtime.` and overlaps); `--resume` while
+  `Reusing installed <runtime>` and overlaps); `--resume` while
   services run (returns `Services are already running.` with unchanged
   process IDs); and `--resume --source-repo` on another checkout (full
-  `harness plan`/`apply`, migrations only after runtime preparation).
+  daemon compatibility probe and repair if needed, migrations only after runtime preparation).

@@ -19,7 +19,7 @@
   runs isolated smoke tests + live `kit migrate` + `library status` verification,
   rolls back and records `rejected.json` on failure, and asynchronously triggers
   sequential idle `--stage-only` engine pre-warming), and the app's TeamHub CLI
-  directory. Independent periodic `v4/stable` `KitUpdater` polling and silent
+  directory. Independent periodic `v5/stable` `KitUpdater` polling and silent
   daemon auto-apply are disabled in Desktop-managed daemon mode (`desktop`
   config present) while remaining available for standalone headless daemons,
   manual CLI commands, and `ApplyUnified` hot-swaps.
@@ -110,8 +110,8 @@
     Daemon restart.
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
-    `--antigravity-path`, and `--bundled-pi-path` to filter and persist
-    non-harness `runtime_paths`.
+    `--antigravity-path`, and the legacy no-op `--bundled-pi-path` flag.
+    Pi selection stays with runtime discovery. The daemon never persists Pi paths.
     BYOK retains explicit concurrency (1..32) for peers advertising
     `byok_concurrency`, saved credentials, supported reasoning efforts and
     manual context limits. Refresh automatic limits from the provider model
@@ -179,12 +179,11 @@
     stateless `localmodels`, `model-source`, and `setup-*` CLI paths), the
     Daemon verifies any `<toolsRoot>/active.json` record
     (`linger.localmodels-active/v1`) fail-closed against the pinned Ed25519
-    `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3` or
-    `4`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
+    `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3`, `4` or
+    `5`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
     content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
     `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
-    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
-    Pi harness baseline), and non-symlink `<toolsRoot>/<sha256>/tool.json`
+    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts), and non-symlink `<toolsRoot>/<sha256>/tool.json`
     (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
     integrity, activating it when newer than the bundled baseline and retiring
     stale or incompatible records on startup while leaving
@@ -209,13 +208,13 @@
     survives restarts even on a formal baseline until overtaken or rolled back,
     while unsolicited `next` records under default `stable` are retired with
     `active_channel_disallowed`), or a direct `/manifest.json` feed URL.
-    Channel checks probe `channels/v4/<ch>/` first, falling back to root
-    `channels/<ch>/` only when v4 is absent (HTTP 403/404) or ineligible for
+    Channel checks probe `channels/v5/<ch>/`, `channels/v4/<ch>/`, then the root
+    `channels/<ch>/`. An older track is tried only when the newer one is absent (HTTP 403/404) or ineligible for
     non-kill-switch reasons such as partial rollout exclusion or a higher
     version floor — never bypassing an explicit `rollout.percent == 0`
-    kill-switch, a locally rejected version in `rejected.json`, or a v4
+    kill-switch, a locally rejected version in `rejected.json`, or a channel
     verification/policy failure (such as an invalid Ed25519 signature).
-    Explicit HTTP 403/404 responses on v4 (even if the legacy root probe
+    Explicit HTTP 403/404 responses on a versioned channel (even if the legacy root probe
     encounters a 5xx or transport error) or on root mean the channel pointer is
     unpublished and never fall back to npm dist-tags; region-ordered npm
     dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN

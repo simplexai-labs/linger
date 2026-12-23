@@ -405,7 +405,6 @@ test("choosing local models makes them the model source", async () => {
     "pi",
     expect.objectContaining({
       home: f.home,
-      skipHarnessWhenBundledPiMatches: true,
       source: "local",
     }),
     expect.anything(),

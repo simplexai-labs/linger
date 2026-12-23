@@ -187,7 +187,6 @@ type KitUpdaterOptions struct {
 	DesktopPublicKey          ed25519.PublicKey
 	ActiveInferenceCount      func() int
 	DisableBackgroundPrefetch bool
-	MinimumRuntimeBaselines   map[string]string
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
 	PrepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
@@ -302,7 +301,6 @@ type KitUpdater struct {
 	desktopPublicKey          ed25519.PublicKey
 	activeInferenceCountFn    func() int
 	disableBackgroundPrefetch bool
-	minimumRuntimeBaselines   map[string]string
 	maxCatalogModelsCap       int
 	feedBaseURL               string
 	updateChannel             string
@@ -517,7 +515,6 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		desktopPublicKey:          opts.DesktopPublicKey,
 		activeInferenceCountFn:    opts.ActiveInferenceCount,
 		disableBackgroundPrefetch: opts.DisableBackgroundPrefetch,
-		minimumRuntimeBaselines:   opts.MinimumRuntimeBaselines,
 		maxCatalogModelsCap:       opts.MaxCatalogModelsCap,
 		feedBaseURL:               feedBase,
 		updateChannel:             ResolveConfiguredKitChannel(opts.UpdateChannel, envCopy),
@@ -1016,6 +1013,7 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 	}
 
 	trimmedFeed := strings.TrimRight(feedURL, "/")
+channelsLoop:
 	for _, ch := range channels {
 		if isDirectManifest {
 			rawManifest, sig, fetchErr := u.fetchManifestPair(ctx, feedURL, feedURL+".sig")
@@ -1030,54 +1028,34 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			continue
 		}
 
-		// Evaluate contract-major split-track feed (channels/v4/<ch>) first.
-		// Fall back to the root feed (channels/<ch>) only when v4 is unpublished
-		// (HTTP 404/403) or ineligible for non-kill-switch reasons (partial
-		// rollout exclusion or higher version floor). An explicit kill-switch
-		// (rollout.percent == 0), a locally rejected version in rejected.json,
-		// or a verification/policy failure (such as an invalid signature) stops
-		// immediately without falling back to the root track or npm. Explicit
-		// HTTP 403/404 responses on v4 (even if the legacy root track fails
-		// with 5xx/transport) or on root mean the channel pointer is
-		// unpublished and must never bypass channel gating via npm dist-tags;
-		// npm fallback is reserved strictly for transport/DNS/timeout/5xx CDN
-		// outages.
-		v4URL := fmt.Sprintf("%s/channels/v%d/%s/manifest.json", trimmedFeed, SupportedKitCLIContractMajorV4, ch)
-		rootURL := fmt.Sprintf("%s/channels/%s/manifest.json", trimmedFeed, ch)
-
-		var (
-			primaryErr         error
-			skipRootCDNProbe   bool
-			v4PrimaryReachable bool
-		)
-		v4Raw, v4Sig, v4Err := u.fetchManifestPair(ctx, v4URL, v4URL+".sig")
-		if v4Err == nil {
-			v4PrimaryReachable = true
-			switch evalFetched(ch, v4Raw, v4Sig, true) {
-			case kitEvalEligible, kitEvalAlreadyAtOrAbove, kitEvalRolloutKillSwitch, kitEvalRejected, kitEvalFailed:
+		// Only unpublished or ineligible tracks allow reading an older feed.
+		// A signed rejection, kill switch or verification failure is final.
+		// npm is an outage fallback only when no channel pointer responded.
+		var primaryErr error
+		allowNpm := true
+		for major := SupportedKitCLIContractMajorV5; major >= SupportedKitCLIContractMajor; major-- {
+			track := ""
+			if major >= SupportedKitCLIContractMajorV4 {
+				track = fmt.Sprintf("v%d/", major)
+			}
+			url := fmt.Sprintf("%s/channels/%s%s/manifest.json", trimmedFeed, track, ch)
+			raw, sig, err := u.fetchManifestPair(ctx, url, url+".sig")
+			primaryErr = err
+			if err != nil {
+				if !isTrackNotPublishedError(err) {
+					break
+				}
+				allowNpm = false
 				continue
 			}
-		} else if !isTrackNotPublishedError(v4Err) {
-			primaryErr = v4Err
-			skipRootCDNProbe = true
-		}
-
-		if !skipRootCDNProbe {
-			rootRaw, rootSig, rootErr := u.fetchManifestPair(ctx, rootURL, rootURL+".sig")
-			if rootErr == nil {
-				evalFetched(ch, rootRaw, rootSig, true)
-				continue
+			switch evalFetched(ch, raw, sig, true) {
+			case kitEvalIncompatible, kitEvalRolloutPartialExcluded:
+				allowNpm = false
+			default:
+				continue channelsLoop
 			}
-			if v4PrimaryReachable {
-				continue
-			}
-			primaryErr = rootErr
 		}
-
-		if primaryErr == nil {
-			primaryErr = v4Err
-		}
-		if isTrackNotPublishedError(v4Err) || !isCDNOutageError(primaryErr) || ctx.Err() != nil {
+		if !allowNpm || !isCDNOutageError(primaryErr) || ctx.Err() != nil {
 			if firstErr == nil && primaryErr != nil {
 				firstErr = primaryErr
 				firstErrCode = errorCodeFor(primaryErr, "fetch_failed")
@@ -2816,13 +2794,12 @@ func cloneReleaseNotes(notes map[string][]string) map[string][]string {
 
 func (u *KitUpdater) verifyManifestOptions() VerifyKitManifestOptions {
 	return VerifyKitManifestOptions{
-		PublicKeys:              u.publicKeys,
-		DesktopPublicKey:        u.desktopPublicKey,
-		Target:                  u.target,
-		LingerVersion:           u.lingerVersion,
-		DaemonVersion:           u.daemonVersion,
-		MaxCatalogModelsCap:     u.maxCatalogModelsCap,
-		MinimumRuntimeBaselines: u.minimumRuntimeBaselines,
+		PublicKeys:          u.publicKeys,
+		DesktopPublicKey:    u.desktopPublicKey,
+		Target:              u.target,
+		LingerVersion:       u.lingerVersion,
+		DaemonVersion:       u.daemonVersion,
+		MaxCatalogModelsCap: u.maxCatalogModelsCap,
 	}
 }
 

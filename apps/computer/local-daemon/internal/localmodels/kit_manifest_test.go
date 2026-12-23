@@ -21,11 +21,10 @@ type manifestVectorsFixture struct {
 		ManifestRaw string `json:"manifestRaw"`
 		Signature   string `json:"signature"`
 		Options     struct {
-			Target                  string            `json:"target"`
-			LingerVersion           string            `json:"lingerVersion"`
-			DaemonVersion           string            `json:"daemonVersion"`
-			MaxCatalogModelsCap     int               `json:"maxCatalogModelsCap"`
-			MinimumRuntimeBaselines map[string]string `json:"minimumRuntimeBaselines"`
+			Target              string `json:"target"`
+			LingerVersion       string `json:"lingerVersion"`
+			DaemonVersion       string `json:"daemonVersion"`
+			MaxCatalogModelsCap int    `json:"maxCatalogModelsCap"`
 		} `json:"options"`
 		ExpectOk                 bool   `json:"expectOk"`
 		ExpectErrorCode          string `json:"expectErrorCode"`
@@ -93,12 +92,11 @@ func TestSharedManifestVectors(t *testing.T) {
 	for _, tc := range fixture.ManifestCases {
 		t.Run("manifest/"+tc.Name, func(t *testing.T) {
 			manifest, kit, err := VerifyAndValidateKitManifest([]byte(tc.ManifestRaw), tc.Signature, VerifyKitManifestOptions{
-				PublicKeys:              testKeys,
-				Target:                  tc.Options.Target,
-				LingerVersion:           tc.Options.LingerVersion,
-				DaemonVersion:           tc.Options.DaemonVersion,
-				MaxCatalogModelsCap:     tc.Options.MaxCatalogModelsCap,
-				MinimumRuntimeBaselines: tc.Options.MinimumRuntimeBaselines,
+				PublicKeys:          testKeys,
+				Target:              tc.Options.Target,
+				LingerVersion:       tc.Options.LingerVersion,
+				DaemonVersion:       tc.Options.DaemonVersion,
+				MaxCatalogModelsCap: tc.Options.MaxCatalogModelsCap,
 			})
 			if tc.ExpectOk {
 				if err != nil {
@@ -175,15 +173,11 @@ func TestSharedManifestVectors(t *testing.T) {
 	}
 }
 
-func TestDesktopKitCompatibilityOnlyChecksPi(t *testing.T) {
-	opts := VerifyKitManifestOptions{MinimumRuntimeBaselines: map[string]string{"codex": "9.0.0", "pi": "1.2.0"}}
-	baselines := map[string]string{"codex": "0.1.0", "pi": "1.2.0"}
-	if err := validateDesktopAppRuntimeBaselines(baselines, opts); err != nil {
-		t.Fatalf("unrelated subscription baseline blocked Kit: %v", err)
-	}
-	baselines["pi"] = "1.1.0"
-	if err := validateDesktopAppRuntimeBaselines(baselines, opts); !IsCompatibilityError(err) {
-		t.Fatalf("expected incompatible Pi, got %v", err)
+func TestKitContractMajors(t *testing.T) {
+	for major := 2; major <= 6; major++ {
+		if isSupportedKitCLIContractMajor(major) != (major >= 3 && major <= 5) {
+			t.Errorf("unexpected support for CLI %d", major)
+		}
 	}
 }
 

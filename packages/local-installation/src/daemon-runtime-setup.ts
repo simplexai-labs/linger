@@ -14,8 +14,7 @@ export type DaemonRuntimeSetupRuntime = "codex" | "claude" | "antigravity";
 
 /**
  * Subscription runtimes managed through `linger-computer-daemon runtime-setup`.
- * Pi is strictly Linger-managed for Local Models and BYOK via bundled Pi or
- * direct `localmodels harness` installation, never `runtime-setup`.
+ * The daemon discovers Pi in the Computer bundle or an existing installation.
  */
 export function isDaemonRuntimeSetupRuntime(
   runtime: DaemonProbeRuntimeKind,

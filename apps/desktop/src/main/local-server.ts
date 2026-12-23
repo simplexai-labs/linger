@@ -7900,10 +7900,7 @@ export interface Reconnect {
 }
 
 const RECONNECT: Reconnect = { windowMs: 60_000, maxBackoffMs: 5_000 };
-// The runtime lookup runs a harness status probe (120 s at most) with
-// private folder and pinned tool checks around it; on Windows each of those
-// is a PowerShell ACL request of up to 30 s, so a slow machine takes a few
-// minutes and the worst case of every inner limit stays near seven. The
+// Windows private profile checks can require several ACL requests. The
 // installer runs one lookup per instance and keeps its answer, so waiting
 // costs nothing and asking again joins it. This limit only ends a lookup
 // that has stopped making progress; it is not a performance budget.

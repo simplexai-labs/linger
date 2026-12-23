@@ -29,15 +29,9 @@ import {
   type PublishedServiceSource,
 } from "./published-source.js";
 import { excerptLine, redact } from "./redaction.js";
-import type { InstallerEvent, ProgressSubject } from "./events.js";
+import type { InstallerEvent } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
 import { preserveKitBytecode } from "./kit-bytecode.js";
-import {
-  ensureStableBundledPi,
-  resolveBundledPi,
-  withBundledPiPath,
-  type BundledPi,
-} from "./bundled-pi.js";
 import { runBounded, sha256File } from "./verified-stamps.js";
 import { retireLegacyFoundationsController } from "./model-gateway.js";
 import {
@@ -68,9 +62,6 @@ export type LocalmodelsToolSource = PublishedServiceSource & {
   sourceCommit: string;
   manifestSha256: string;
   pythonRuntime?: LocalmodelsPythonRuntimeSource;
-  runtimeBaselines?: Partial<
-    Record<"codex" | "claude" | "pi" | "antigravity", string>
-  >;
 };
 interface ToolManifestPythonRuntime {
   package: string;
@@ -101,10 +92,6 @@ interface RuntimeManifest {
 }
 type Options = ProcessOptions & {
   onEvent?: (event: InstallerEvent) => void;
-  bundledPi?: BundledPi | null;
-  // Names what a `harness apply` download installs (codex, claude or pi),
-  // carried on its byte progress.
-  progressName?: string;
   // Passed only to legacy `stack down` during upgrade stops so a pre-direct-Pi
   // kit locates its per-home Bifrost directory.
   legacyBifrostDir?: string;
@@ -173,33 +160,12 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
     extra.pythonRuntime !== undefined
       ? validatePythonRuntimeSource(extra.pythonRuntime)
       : undefined;
-  const rawBaselines = extra.runtimeBaselines;
-  let runtimeBaselines:
-    | Partial<Record<"codex" | "claude" | "pi" | "antigravity", string>>
-    | undefined;
-  if (
-    rawBaselines &&
-    typeof rawBaselines === "object" &&
-    !Array.isArray(rawBaselines)
-  ) {
-    const parsed: Partial<
-      Record<"codex" | "claude" | "pi" | "antigravity", string>
-    > = {};
-    for (const key of ["codex", "claude", "pi", "antigravity"] as const) {
-      const candidate = (rawBaselines as Record<string, unknown>)[key];
-      if (typeof candidate === "string" && candidate.trim()) {
-        parsed[key] = candidate.trim();
-      }
-    }
-    if (Object.keys(parsed).length > 0) runtimeBaselines = parsed;
-  }
   return {
     ...source,
     ...(version ? { version } : {}),
     sourceCommit: extra.sourceCommit,
     manifestSha256: extra.manifestSha256,
     ...(pythonRuntime ? { pythonRuntime } : {}),
-    ...(runtimeBaselines ? { runtimeBaselines } : {}),
   };
 }
 function safeRelative(name: string): boolean {
@@ -1309,16 +1275,14 @@ async function prepareLocalmodelsTool(
         dependencies,
       ),
       bundledLabel: "Bundled localmodels kit archive",
-      bundledStageMessage:
-        "Using verified bundled model and Harness installation tool…",
+      bundledStageMessage: "Using verified bundled model installation tool…",
       bundledLogMessage:
         "Using verified bundled localmodels kit archive; skipping network download.\n",
-      preparingMessage: "Preparing the model and Harness installation tool…",
-      repairingMessage: "Repairing the model and Harness installation tool…",
-      downloadingMessage:
-        "Downloading the model and Harness installation tool…",
+      preparingMessage: "Preparing the model installation tool…",
+      repairingMessage: "Repairing the model installation tool…",
+      downloadingMessage: "Downloading the model installation tool…",
       waitingStageMessage:
-        "Waiting for the model and Harness installation tool download already in progress…",
+        "Waiting for the model installation tool download already in progress…",
       waitingLogMessage:
         "Waiting for another process preparing the localmodels kit…\n",
       preparedBundledPrefix: "localmodels kit prepared from bundled archive",
@@ -1437,10 +1401,6 @@ export async function ensureLocalmodelsTool(
   }
 }
 const MAX_OWNED_MANIFEST_BYTES = 1024 * 1024;
-
-interface RunCommandControl {
-  resolveBundledPi?: typeof resolveBundledPi;
-}
 
 const STRIPPED_LOCALMODELS_ENVIRONMENT = new Set([
   "PYTHONHOME",
@@ -1714,18 +1674,12 @@ function stripInheritedEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   }
   return cleaned;
 }
-function formatDownloadedBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
 export async function runLocalmodels(
   home: string,
   args: string[],
   options: Options = {},
   dependencies: {
     run?: typeof runProcess;
-    resolveBundledPi?: typeof resolveBundledPi;
   } = {},
 ) {
   return runLocalmodelsCommand(
@@ -1734,39 +1688,8 @@ export async function runLocalmodels(
     options,
     () => ensureLocalmodelsTool(home, options),
     dependencies.run,
-    {
-      resolveBundledPi: dependencies.resolveBundledPi,
-    },
   );
 }
-// Hosts come from the kit's mirror list; anything else is not shown.
-function displayHost(value: unknown): string | undefined {
-  return typeof value === "string" &&
-    value.length <= 253 &&
-    /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(value)
-    ? value
-    : undefined;
-}
-function downloadStageMessage(
-  value: Record<string, unknown>,
-  label: string,
-  harnessApply: boolean,
-): string | undefined {
-  if (value.state === "connecting") {
-    const host = displayHost(value.host);
-    return host ? `${label}: connecting to ${host}…` : `${label}: connecting…`;
-  }
-  if (value.state === "switching") {
-    const host = displayHost(value.to);
-    return host ? `${label}: switching to ${host}…` : `${label}: switching…`;
-  }
-  if (value.state === "retrying")
-    return harnessApply
-      ? "Retrying the Harness download…"
-      : `${label}: retrying…`;
-  return undefined;
-}
-
 // LOCALMODELS_TOOLS_DIR for one call. A legacy home keeps its shared tools
 // directory recorded before per-home isolation.
 async function localmodelsIsolation(home: string): Promise<NodeJS.ProcessEnv> {
@@ -1822,162 +1745,14 @@ async function runLocalmodelsCommand(
   options: Options,
   loadTool: () => Promise<ToolLocation | undefined>,
   run: typeof runProcess = runProcess,
-  control: RunCommandControl = {},
 ) {
   const startedAt = Date.now();
   const tool = await loadTool();
   if (!tool) throw new Error("The installed localmodels tool kit is missing.");
   const checkedAt = Date.now();
   const env = await localmodelsEnvironment(home, tool, options);
-  const isSetupInspect = args[0] === "setup" && args[1] === "inspect";
-  const resolvedBundledPi =
-    options.bundledPi !== undefined
-      ? (options.bundledPi ?? undefined)
-      : isSetupInspect
-        ? undefined
-        : await (control.resolveBundledPi ?? resolveBundledPi)();
-  const bundledPi = resolvedBundledPi
-    ? await ensureStableBundledPi(home, resolvedBundledPi)
-    : undefined;
-  const effectiveEnv = bundledPi
-    ? await withBundledPiPath(env, { home, bundledPi })
-    : env;
-  const harnessApply = args[0] === "harness" && args[1] === "apply";
-  const label = "Downloading the selected Harness";
-  const subject: ProgressSubject = "harness";
-  const named = options.progressName ? { name: options.progressName } : {};
-  type LocalmodelsPhase = "download" | "extract" | "verify" | "install";
-  const phaseMs: Partial<Record<LocalmodelsPhase, number>> = {};
-  let activePhase: LocalmodelsPhase | undefined;
-  let phaseStartedAt: number | undefined;
-  let downloadRetries = 0;
-  let downloadSwitches = 0;
-  const closePhase = (at: number) => {
-    if (!activePhase || phaseStartedAt === undefined) return;
-    phaseMs[activePhase] =
-      (phaseMs[activePhase] ?? 0) + Math.max(0, at - phaseStartedAt);
-    activePhase = undefined;
-    phaseStartedAt = undefined;
-  };
-  const enterPhase = (phase: LocalmodelsPhase, at: number) => {
-    if (activePhase === phase) return;
-    closePhase(at);
-    activePhase = phase;
-    phaseStartedAt = at;
-    phaseMs[phase] ??= 0;
-  };
-  let pending = "";
-  const onOutput = (chunk: string) => {
-    options.onOutput?.(chunk);
-    pending += chunk;
-    if (pending.length > 65536) pending = pending.slice(-65536);
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
-      let value: Record<string, unknown>;
-      try {
-        value = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (value?.kind === "stage" && value.stage === "download") {
-        const now = Date.now();
-        if (value.state === "retrying") downloadRetries += 1;
-        else if (value.state === "switching") downloadSwitches += 1;
-        enterPhase("download", now);
-        const message = downloadStageMessage(value, label, harnessApply);
-        if (message)
-          options.onEvent?.({
-            kind: "stage",
-            stage: "runtime",
-            state: "running",
-            message,
-          });
-        continue;
-      }
-      if (harnessApply && value?.kind === "stage") {
-        const now = Date.now();
-        const key = `${String(value.stage)}:${String(value.state)}`;
-        if (key === "extract:running") enterPhase("extract", now);
-        else if (key === "verify:running") enterPhase("verify", now);
-        else if (key === "install:running") enterPhase("install", now);
-        else if (key === "install:succeeded" || key === "reuse:succeeded")
-          closePhase(now);
-        const messages: Record<string, string> = {
-          "extract:running":
-            "Extracting Harness files and applying private permissions…",
-          "verify:running": "Verifying the installed Harness executable…",
-          "install:running": "Installing the selected Harness…",
-          "install:succeeded":
-            "Harness files installed; checking runtime status…",
-          "reuse:succeeded":
-            "Reusing the existing Harness; checking runtime status…",
-        };
-        const message = messages[key];
-        if (message)
-          options.onEvent?.({
-            kind: "stage",
-            stage: "runtime",
-            state: "running",
-            message,
-          });
-        continue;
-      }
-      if (
-        !value ||
-        value.kind !== "progress" ||
-        value.unit !== "bytes" ||
-        typeof value.completed !== "number" ||
-        !Number.isSafeInteger(value.completed) ||
-        value.completed < 0
-      )
-        continue;
-      const hasTotal = value.total !== null && value.total !== undefined;
-      if (
-        hasTotal &&
-        (typeof value.total !== "number" ||
-          !Number.isSafeInteger(value.total) ||
-          value.total <= 0 ||
-          value.completed > value.total)
-      )
-        continue;
-      const now = Date.now();
-      enterPhase("download", now);
-      options.onEvent?.({
-        kind: "stage",
-        stage: "runtime",
-        state: "running",
-        message: hasTotal
-          ? `${label}…`
-          : `${label} (${formatDownloadedBytes(value.completed)})…`,
-        progress: hasTotal
-          ? {
-              completed: value.completed,
-              total: value.total as number,
-              unit: "bytes",
-              subject,
-              ...named,
-            }
-          : { completed: value.completed, unit: "bytes", subject, ...named },
-      });
-    }
-  };
   const commandLabel = `localmodels ${args.slice(0, 2).join(" ")}`.trim();
   const seconds = (ms: number) => (ms / 1000).toFixed(1);
-  const phaseSummary = (): string[] => {
-    const parts: string[] = [];
-    if (phaseMs.download !== undefined)
-      parts.push(`download ${seconds(phaseMs.download)}s`);
-    if (downloadRetries > 0) parts.push(`retries ${downloadRetries}`);
-    if (downloadSwitches > 0) parts.push(`switches ${downloadSwitches}`);
-    if (phaseMs.extract !== undefined)
-      parts.push(`extract ${seconds(phaseMs.extract)}s`);
-    if (phaseMs.verify !== undefined)
-      parts.push(`verify ${seconds(phaseMs.verify)}s`);
-    if (phaseMs.install !== undefined)
-      parts.push(`install ${seconds(phaseMs.install)}s`);
-    return parts;
-  };
   let result: Awaited<ReturnType<typeof runProcess>>;
   try {
     result = await run(
@@ -1986,22 +1761,12 @@ async function runLocalmodelsCommand(
       {
         ...options,
         cwd: tool.moduleDir,
-        env: effectiveEnv,
-        onOutput,
+        env,
       },
     );
   } catch (error) {
     const endedAt = Date.now();
-    closePhase(endedAt);
     if (!options.signal?.aborted) {
-      const parts = phaseSummary();
-      if (parts.length > 0) {
-        options.onEvent?.({
-          kind: "log",
-          stage: "runtime",
-          message: `${commandLabel} phases: ${parts.join(", ")}.\n`,
-        });
-      }
       const detail = excerptLine(
         redact(error instanceof Error ? error.message : String(error)),
       );
@@ -2014,15 +1779,6 @@ async function runLocalmodelsCommand(
     throw error;
   }
   const endedAt = Date.now();
-  closePhase(endedAt);
-  const parts = phaseSummary();
-  if (parts.length > 0) {
-    options.onEvent?.({
-      kind: "log",
-      stage: "runtime",
-      message: `${commandLabel} phases: ${parts.join(", ")}.\n`,
-    });
-  }
   options.onEvent?.({
     kind: "log",
     message: `${commandLabel}: tool checked in ${seconds(checkedAt - startedAt)}s, ran in ${seconds(endedAt - checkedAt)}s.\n`,

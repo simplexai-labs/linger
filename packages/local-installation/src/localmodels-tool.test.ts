@@ -493,9 +493,7 @@ test.skipIf(process.platform === "win32")(
       { source, fetcher: repair },
     );
     expect(repair).toHaveBeenCalledTimes(1);
-    expect(events).toContain(
-      "Repairing the model and Harness installation tool…",
-    );
+    expect(events).toContain("Repairing the model installation tool…");
     expect(tool.moduleDir).toBe(path.join(directory, "modules"));
     expect(
       await readFile(
@@ -789,7 +787,7 @@ test("passes auto for a probe or fallback cache and the user region when chosen"
   for (const args of [
     ["stack", "apply", "--json"],
     ["foundations", "start", "--json"],
-    ["harness", "apply", "plan", "--jsonl"],
+    ["library", "load", "model", "--jsonl"],
   ])
     await runLocalmodels(
       f.home,
@@ -816,7 +814,7 @@ test("passes auto for a probe or fallback cache and the user region when chosen"
       method: "user",
     }),
   );
-  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  await runLocalmodels(f.home, ["library", "status", "--json"], {}, { run });
   const userEnv = (
     run.mock.calls.at(-1) as unknown as [
       string,
@@ -839,7 +837,7 @@ test("passes SIMPLEX_REGION=auto and strips SIMPLEX_REGION_FILE on a cold home w
 
   await runLocalmodels(
     f.home,
-    ["harness", "status", "--json"],
+    ["library", "status", "--json"],
     {
       env: {
         simplex_region: "cn",
@@ -879,7 +877,7 @@ test("passes forced SIMPLEX_REGION and omits SIMPLEX_REGION_FILE on localmodels 
   vi.stubGlobal("fetch", fetcher);
   const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
 
-  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  await runLocalmodels(f.home, ["library", "status", "--json"], {}, { run });
 
   expect(fetcher).not.toHaveBeenCalled();
   const env = (
@@ -911,7 +909,7 @@ test("forwards legacy runtime/region.json method:user as SIMPLEX_REGION while ig
       method: "probe",
     }),
   );
-  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  await runLocalmodels(f.home, ["library", "status", "--json"], {}, { run });
   const probeEnv = (
     run.mock.calls.at(-1) as unknown as [
       string,
@@ -931,7 +929,7 @@ test("forwards legacy runtime/region.json method:user as SIMPLEX_REGION while ig
       method: "user",
     }),
   );
-  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  await runLocalmodels(f.home, ["library", "status", "--json"], {}, { run });
   const userEnv = (
     run.mock.calls.at(-1) as unknown as [
       string,
@@ -1477,131 +1475,6 @@ test("verified tool reads do not contend with another process holding the public
     expect(tool.python).toBe(path.join(f.directory, "python/python"));
   });
 });
-test("forwards real Harness byte progress without forwarding native logs or secret fields", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  const onEvent = vi.fn();
-  const run = vi.fn<typeof import("./process.js").runProcess>(
-    async (_file, _args, options) => {
-      options?.onOutput?.(
-        'private token=hidden\n{"kind":"progress","stage":"download","completed":4,',
-      );
-      options?.onOutput?.('"total":10,"unit":"bytes","apiKey":"hidden"}\n');
-      return { code: 0, stdout: "{}", stderr: "" };
-    },
-  );
-  await runLocalmodels(
-    f.home,
-    ["harness", "apply", "plan", "--jsonl"],
-    { onEvent, progressName: "codex" },
-    { run },
-  );
-  expect(onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      progress: {
-        completed: 4,
-        total: 10,
-        unit: "bytes",
-        subject: "harness",
-        name: "codex",
-      },
-    }),
-  );
-  expect(JSON.stringify(onEvent.mock.calls)).not.toContain("hidden");
-});
-test("emits download:retrying stage and byte progress without a total when total is null", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  const onEvent = vi.fn();
-  const run = vi.fn<typeof import("./process.js").runProcess>(
-    async (_file, _args, options) => {
-      options?.onOutput?.(
-        '{"kind":"stage","stage":"download","state":"retrying"}\n' +
-          '{"kind":"progress","stage":"download","completed":2097152,"total":null,"unit":"bytes"}\n',
-      );
-      return { code: 0, stdout: "{}", stderr: "" };
-    },
-  );
-  await runLocalmodels(
-    f.home,
-    ["harness", "apply", "plan", "--jsonl"],
-    { onEvent },
-    { run },
-  );
-  expect(onEvent).toHaveBeenCalledWith({
-    kind: "stage",
-    stage: "runtime",
-    state: "running",
-    message: "Retrying the Harness download…",
-  });
-  expect(onEvent).toHaveBeenCalledWith({
-    kind: "stage",
-    stage: "runtime",
-    state: "running",
-    message: "Downloading the selected Harness (2.0 MB)…",
-    progress: { completed: 2097152, unit: "bytes", subject: "harness" },
-  });
-});
-
-test("forwards safe extraction and verification stages after Harness downloads finish", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  const onEvent = vi.fn();
-  const run = vi.fn<typeof import("./process.js").runProcess>(
-    async (_file, _args, options) => {
-      for (const stage of [
-        "extract",
-        "verify",
-        "install",
-        "private-secret-stage",
-      ])
-        options?.onOutput?.(
-          JSON.stringify({
-            kind: "stage",
-            stage,
-            state: stage === "install" ? "succeeded" : "running",
-            message: "private-secret-message",
-          }) + "\n",
-        );
-      return { code: 0, stdout: "{}", stderr: "" };
-    },
-  );
-  await runLocalmodels(
-    f.home,
-    ["harness", "apply", "plan", "--jsonl"],
-    { onEvent },
-    { run },
-  );
-  expect(onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      message: "Extracting Harness files and applying private permissions…",
-    }),
-  );
-  expect(onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      message: "Verifying the installed Harness executable…",
-    }),
-  );
-  expect(onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      message: "Harness files installed; checking runtime status…",
-    }),
-  );
-  // The three stages, then the phase breakdown and summary logs.
-  expect(
-    onEvent.mock.calls.filter(
-      ([event]) => (event as { kind: string }).kind === "stage",
-    ),
-  ).toHaveLength(3);
-  expect(onEvent).toHaveBeenCalledTimes(5);
-  expect(onEvent).toHaveBeenLastCalledWith({
-    kind: "log",
-    message: expect.stringMatching(
-      /^localmodels harness apply: tool checked in [\d.]+s, ran in [\d.]+s\.\n$/,
-    ),
-  });
-  expect(JSON.stringify(onEvent.mock.calls)).not.toContain("private-secret");
-});
 test("configuredDevTool validates partial, relative, POSIX, and Windows dev overrides", () => {
   expect(configuredDevTool({})).toBeUndefined();
   expect(
@@ -1699,96 +1572,6 @@ test.skipIf(process.platform === "win32")(
     ).rejects.toThrow(/checksum|size|SHA|link/i);
   },
 );
-
-test("maps harness download stage events safely and drops invalid hosts", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  const onEvent = vi.fn();
-  const lines = [
-    {
-      kind: "stage",
-      stage: "download",
-      state: "connecting",
-      host: "registry.npmmirror.com",
-      attempt: 1,
-      attempts: 3,
-    },
-    {
-      kind: "stage",
-      stage: "download",
-      state: "connecting",
-      host: "evil.example/path?x=<b>",
-    },
-    {
-      kind: "stage",
-      stage: "download",
-      state: "switching",
-      from: "registry.npmmirror.com",
-      to: "registry.npmjs.org",
-      reason: "slow",
-      completed: 10,
-    },
-    { kind: "stage", stage: "download", state: "switching", to: 42 },
-    {
-      kind: "stage",
-      stage: "download",
-      state: "retrying",
-      attempt: 2,
-      attempts: 3,
-      reason: "private-secret-reason",
-      completed: 5,
-      waitSeconds: 2,
-    },
-    { kind: "stage", stage: "download", state: "teleporting" },
-    {
-      kind: "stage",
-      stage: "download",
-      state: "connecting",
-      host: "a".repeat(254),
-    },
-    {
-      kind: "progress",
-      stage: "download",
-      completed: 4,
-      total: 10,
-      unit: "bytes",
-    },
-  ];
-  const run = vi.fn<typeof import("./process.js").runProcess>(
-    async (_file, _args, options) => {
-      options?.onOutput?.(
-        lines.map((line) => JSON.stringify(line)).join("\n") +
-          '\nnot json\n{"kind":"stage","stage":null}\n',
-      );
-      return { code: 0, stdout: "{}", stderr: "" };
-    },
-  );
-  await runLocalmodels(
-    f.home,
-    ["harness", "apply", "plan", "--jsonl"],
-    { onEvent },
-    { run },
-  );
-  const messages = onEvent.mock.calls
-    .map(([event]) => event as { kind: string; message: string })
-    .filter((event) => event.kind === "stage")
-    .map((event) => event.message);
-  expect(messages).toEqual([
-    "Downloading the selected Harness: connecting to registry.npmmirror.com…",
-    "Downloading the selected Harness: connecting…",
-    "Downloading the selected Harness: switching to registry.npmjs.org…",
-    "Downloading the selected Harness: switching…",
-    "Retrying the Harness download…",
-    "Downloading the selected Harness: connecting…",
-    "Downloading the selected Harness…",
-  ]);
-  expect(onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes", subject: "harness" },
-    }),
-  );
-  expect(JSON.stringify(onEvent.mock.calls)).not.toContain("private-secret");
-});
 
 test("isolates state and tools dir per home without setting LOCALMODELS_DIRECT", async () => {
   const f = await fixture();
@@ -2080,64 +1863,6 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("logs phase breakdowns for harness apply and source apply alongside the command timing line", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const harnessEvents: { kind: string; stage?: string; message: string }[] =
-      [];
-    await runLocalmodels(
-      f.home,
-      ["harness", "apply", "plan", "--jsonl"],
-      { onEvent: (event) => harnessEvents.push(event) },
-      {
-        run: async (_file, _args, options) => {
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"download","state":"connecting","host":"registry.npmjs.org"}\n',
-          );
-          vi.advanceTimersByTime(1_200);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"download","state":"switching","to":"cdn.npmmirror.com"}\n',
-          );
-          vi.advanceTimersByTime(300);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"download","state":"retrying"}\n',
-          );
-          vi.advanceTimersByTime(500);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"extract","state":"running"}\n',
-          );
-          vi.advanceTimersByTime(400);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"verify","state":"running"}\n',
-          );
-          vi.advanceTimersByTime(200);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"install","state":"running"}\n',
-          );
-          vi.advanceTimersByTime(600);
-          options?.onOutput?.(
-            '{"kind":"stage","stage":"install","state":"succeeded"}\n',
-          );
-          return { code: 0, stdout: "{}", stderr: "" };
-        },
-      },
-    );
-    const harnessLogs = harnessEvents
-      .filter((event) => event.kind === "log")
-      .map((event) => event.message);
-    expect(harnessLogs).toEqual([
-      "localmodels harness apply phases: download 2.0s, retries 1, switches 1, extract 0.4s, verify 0.2s, install 0.6s.\n",
-      expect.stringMatching(
-        /^localmodels harness apply: tool checked in [\d.]+s, ran in [\d.]+s\.\n$/,
-      ),
-    ]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test("logs per-step durations when stopping localmodels", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "linger-stop-log-"));
   roots.push(home);
@@ -2344,85 +2069,6 @@ test("rejects with INSTANCE_BUSY when the kit lock stays held past lockWaitMs", 
   } finally {
     releaseLock?.();
     await holder.catch(() => {});
-  }
-});
-
-test("skips bundled Pi PATH injection for setup inspect while keeping it for harness commands", async () => {
-  const f = await fixture();
-  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  const bundledBin = path.join(f.home, "app-bundled-pi", "bin");
-  await mkdir(bundledBin, { recursive: true });
-  const bundledExecutable = path.join(
-    bundledBin,
-    process.platform === "win32" ? "pi.exe" : "pi",
-  );
-  await writeFile(
-    bundledExecutable,
-    process.platform === "win32" ? "MZ" : "#!/bin/sh\n",
-    { mode: 0o755 },
-  );
-  const resolveBundled = vi.fn(async () => ({
-    binDir: bundledBin,
-    executable: bundledExecutable,
-    version: "1.5.2",
-  }));
-  const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
-  const basePath = path.join(f.home, "empty-path");
-
-  await runLocalmodels(
-    f.home,
-    ["setup", "inspect", "--json"],
-    { env: { PATH: basePath } },
-    { run, resolveBundledPi: resolveBundled },
-  );
-  expect(resolveBundled).not.toHaveBeenCalled();
-  const inspectEnv = (
-    run.mock.calls[0] as unknown as [
-      string,
-      string[],
-      { env: NodeJS.ProcessEnv },
-    ]
-  )[2].env;
-  const inspectPathKey = Object.keys(inspectEnv).find(
-    (key) => key.toUpperCase() === "PATH",
-  );
-  const inspectEntries = inspectEnv[inspectPathKey!]!.split(path.delimiter);
-  const stableBin = path.join(
-    path.resolve(f.home),
-    "runtime",
-    "bundled-pi",
-    "bin",
-  );
-  expect(inspectEntries).not.toContain(bundledBin);
-  expect(inspectEntries).not.toContain(stableBin);
-
-  for (const args of [
-    ["harness", "status", "--json"],
-    ["harness", "apply", "plan", "--jsonl"],
-  ]) {
-    run.mockClear();
-    resolveBundled.mockClear();
-    await runLocalmodels(
-      f.home,
-      args,
-      { env: { PATH: basePath } },
-      { run, resolveBundledPi: resolveBundled },
-    );
-    expect(resolveBundled).toHaveBeenCalledTimes(1);
-    const passedEnv = (
-      run.mock.calls[0] as unknown as [
-        string,
-        string[],
-        { env: NodeJS.ProcessEnv },
-      ]
-    )[2].env;
-    const pathKey = Object.keys(passedEnv).find(
-      (key) => key.toUpperCase() === "PATH",
-    );
-    const entries = passedEnv[pathKey!]!.split(path.delimiter);
-    expect(entries[0]).toBe(
-      process.platform === "win32" ? bundledBin : stableBin,
-    );
   }
 });
 
@@ -2951,7 +2597,7 @@ test("falls through to the normal download path when the bundled kit archive is 
   );
 });
 
-test("validateToolSource preserves optional runtimeBaselines and omits them when absent", () => {
+test("validateToolSource accepts older releases without importing Agent baselines", () => {
   const base = {
     url: "https://example.com/kit.tgz",
     sha256: "a".repeat(64),
@@ -2969,13 +2615,7 @@ test("validateToolSource preserves optional runtimeBaselines and omits them when
         pi: "1.2.0",
       },
     }),
-  ).toMatchObject({
-    runtimeBaselines: {
-      codex: "0.166.0",
-      claude: "2.1.282",
-      pi: "1.2.0",
-    },
-  });
+  ).not.toHaveProperty("runtimeBaselines");
 });
 
 test("cold single-pass unpack verification rejects mismatched asset checksums without promoting the kit", async () => {
@@ -3578,7 +3218,7 @@ test("logs command attribution under stage runtime when runLocalmodels throws a 
   await expect(
     runLocalmodels(
       f.home,
-      ["harness", "apply", "plan", "--jsonl"],
+      ["library", "load", "model", "--jsonl"],
       { onEvent: (event) => events.push(event) },
       { run },
     ),
@@ -3588,7 +3228,7 @@ test("logs command attribution under stage runtime when runLocalmodels throws a 
     kind: "log",
     stage: "runtime",
     message: expect.stringMatching(
-      /^localmodels harness apply failed after \d+\.\ds \(tool checked in \d+\.\ds\): Command produced no output for 240 s\n$/,
+      /^localmodels library load failed after \d+\.\ds \(tool checked in \d+\.\ds\): Command produced no output for 240 s\n$/,
     ),
   });
 });

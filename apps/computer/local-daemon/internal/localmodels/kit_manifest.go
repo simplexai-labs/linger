@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
 const (
@@ -41,6 +40,8 @@ const (
 	SupportedKitCLIContractMajor = 3
 	// SupportedKitCLIContractMajorV4 is the CLI contract major version for npm-package-v2 kits.
 	SupportedKitCLIContractMajorV4 = 4
+	// SupportedKitCLIContractMajorV5 separates Agent installation from Kit releases.
+	SupportedKitCLIContractMajorV5 = 5
 	// SupportedKitArchiveLayout is the legacy single-archive kit layout.
 	SupportedKitArchiveLayout = "npm-package-v1"
 	// SupportedKitArchiveLayoutV2 is the dual-layer thin kit + shared Python runtime layout.
@@ -95,8 +96,6 @@ const (
 	ErrCodeIncompatibleDiskSchema KitManifestErrorCode = "incompatible_disk_schema"
 	// ErrCodeIncompatibleHTTPContract reports an unsupported sidecar HTTP contract version.
 	ErrCodeIncompatibleHTTPContract KitManifestErrorCode = "incompatible_http_contract"
-	// ErrCodeIncompatibleRuntimeBaseline reports missing or downgraded managed runtime baselines.
-	ErrCodeIncompatibleRuntimeBaseline KitManifestErrorCode = "incompatible_runtime_baseline"
 	// ErrCodeUnsupportedTarget reports that the manifest has no kit for the requested target.
 	ErrCodeUnsupportedTarget KitManifestErrorCode = "unsupported_target"
 	// ErrCodeInvalidKit reports invalid kit URLs, mirrors, hashes, or byte size.
@@ -132,7 +131,6 @@ func IsCompatibilityError(err error) bool {
 		ErrCodeIncompatibleCatalogLimit,
 		ErrCodeIncompatibleDiskSchema,
 		ErrCodeIncompatibleHTTPContract,
-		ErrCodeIncompatibleRuntimeBaseline,
 		ErrCodeUnsupportedTarget:
 		return true
 	default:
@@ -192,23 +190,21 @@ type KitManifestTarget struct {
 
 // KitManifestV2 is the verified Schema v2 signed manifest published by localmodels.
 type KitManifestV2 struct {
-	Schema           int                          `json:"schema"`
-	KeyID            string                       `json:"keyId"`
-	Channel          string                       `json:"channel"`
-	Sequence         int64                        `json:"sequence"`
-	PublishedAt      string                       `json:"publishedAt"`
-	Version          string                       `json:"version"`
-	NpmVersion       string                       `json:"npmVersion"`
-	SourceCommit     string                       `json:"sourceCommit"`
-	Compatibility    KitManifestCompatibility     `json:"compatibility"`
-	Capabilities     map[string]string            `json:"capabilities,omitempty"`
-	Rollout          KitManifestRollout           `json:"rollout"`
-	Engines          map[string]KitManifestEngine `json:"engines,omitempty"`
-	ReleaseNotes     map[string][]string          `json:"releaseNotes,omitempty"`
-	ReleaseNotesURL  string                       `json:"releaseNotesUrl,omitempty"`
-	RuntimeVersions  map[string]string            `json:"runtimeVersions"`
-	RuntimeBaselines map[string]string            `json:"runtimeBaselines"`
-	Kits             map[string]KitManifestTarget `json:"kits"`
+	Schema          int                          `json:"schema"`
+	KeyID           string                       `json:"keyId"`
+	Channel         string                       `json:"channel"`
+	Sequence        int64                        `json:"sequence"`
+	PublishedAt     string                       `json:"publishedAt"`
+	Version         string                       `json:"version"`
+	NpmVersion      string                       `json:"npmVersion"`
+	SourceCommit    string                       `json:"sourceCommit"`
+	Compatibility   KitManifestCompatibility     `json:"compatibility"`
+	Capabilities    map[string]string            `json:"capabilities,omitempty"`
+	Rollout         KitManifestRollout           `json:"rollout"`
+	Engines         map[string]KitManifestEngine `json:"engines,omitempty"`
+	ReleaseNotes    map[string][]string          `json:"releaseNotes,omitempty"`
+	ReleaseNotesURL string                       `json:"releaseNotesUrl,omitempty"`
+	Kits            map[string]KitManifestTarget `json:"kits"`
 }
 
 // VerifyKitManifestOptions configures cryptographic and compatibility validation.
@@ -232,8 +228,6 @@ type VerifyKitManifestOptions struct {
 	// MaxCatalogModelsCap overrides the upper bound for compatibility.maxCatalogModels.
 	// Zero or negative uses DefaultMaxKitCatalogModels (1024).
 	MaxCatalogModelsCap int
-	// MinimumRuntimeBaselines overrides native.MinimumVersions for tests when non-nil.
-	MinimumRuntimeBaselines map[string]string
 }
 
 var (
@@ -476,7 +470,7 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 }
 
 func isSupportedKitCLIContractMajor(major int) bool {
-	return major == SupportedKitCLIContractMajor || major == SupportedKitCLIContractMajorV4
+	return major >= SupportedKitCLIContractMajor && major <= SupportedKitCLIContractMajorV5
 }
 
 func isSupportedKitArchiveLayout(layout string) bool {
@@ -566,34 +560,8 @@ func validateKitTargetEntry(target string, kit KitManifestTarget, archiveLayout 
 	return nil
 }
 
-// Only Pi can still be installed through the Kit harness. Subscription
-// compatibility is checked by the daemon against the executable itself.
-func (opts VerifyKitManifestOptions) checkPiVersion(field, version string) error {
-	minimums := opts.MinimumRuntimeBaselines
-	if minimums == nil {
-		minimums = native.MinimumVersions
-	}
-	minimum := strings.TrimSpace(minimums["pi"])
-	if minimum == "" {
-		return nil
-	}
-	if !IsValidSemver(version) {
-		return &KitManifestError{
-			Code:    ErrCodeIncompatibleRuntimeBaseline,
-			Message: field + ".pi is missing or invalid",
-		}
-	}
-	if cmp, err := CompareSemver(version, minimum); err != nil || cmp < 0 {
-		return &KitManifestError{
-			Code:    ErrCodeIncompatibleRuntimeBaseline,
-			Message: fmt.Sprintf("%s.pi %s is below minimum %s", field, version, minimum),
-		}
-	}
-	return nil
-}
-
 // ValidateKitManifestCompatibility checks a verified Schema v2 manifest against
-// this Linger release's CLI, schema, HTTP, catalog, runtime baseline, and target
+// this Linger release's CLI, schema, HTTP, catalog, and target
 // compatibility gates, returning the target's kit metadata on success.
 func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOptions) (KitManifestTarget, error) {
 	compat := m.Compatibility
@@ -601,7 +569,7 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 	if !ok || !isSupportedKitCLIContractMajor(cliMajor) {
 		return KitManifestTarget{}, &KitManifestError{
 			Code:    ErrCodeIncompatibleCLIContract,
-			Message: fmt.Sprintf("cliContract %q is not supported (requires major %d or %d)", compat.CLIContract, SupportedKitCLIContractMajor, SupportedKitCLIContractMajorV4),
+			Message: fmt.Sprintf("cliContract %q is not supported (requires major %d through %d)", compat.CLIContract, SupportedKitCLIContractMajor, SupportedKitCLIContractMajorV5),
 		}
 	}
 	if !isSupportedKitArchiveLayout(compat.ArchiveLayout) {
@@ -709,13 +677,6 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 				Message: fmt.Sprintf("httpContracts.%s %d does not match %d", key, got, want),
 			}
 		}
-	}
-
-	if err := opts.checkPiVersion("runtimeBaselines", m.RuntimeBaselines["pi"]); err != nil {
-		return KitManifestTarget{}, err
-	}
-	if err := opts.checkPiVersion("runtimeVersions", m.RuntimeVersions["pi"]); err != nil {
-		return KitManifestTarget{}, err
 	}
 
 	target := strings.TrimSpace(opts.Target)
