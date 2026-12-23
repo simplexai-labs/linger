@@ -1123,12 +1123,17 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         cacheRoot: path.join(userData, "artifact-files"),
         downloadsDir: app.getPath("downloads"),
         resolveServerUrl: () => config.get().serverUrl,
-        fetchFile: (url, signal) =>
+        fetchFile: (url, signal, init) =>
           (windows.webContents()?.session ?? session.defaultSession).fetch(
             url,
-            { credentials: "include", signal },
+            {
+              credentials: "include",
+              ...(init?.method ? { method: init.method } : {}),
+              signal,
+            },
           ),
         openPath: (filePath) => shell.openPath(filePath),
+        openExternal,
         openWithXdg,
         showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
       }),

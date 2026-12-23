@@ -1485,10 +1485,15 @@ Gateway and runs Agents. The daemon exits with the app.
   `<userData>/artifact-files/v-<versionId>/`, while mutable unversioned
   documents always re-fetch fresh from `/v0/documents/{documentId}/downloads`.
   User downloads are placed atomically without clobbering in the OS Downloads
-  directory (`placeFileWithoutClobber`). Direct launches via `shell.openPath`
-  (or Linux `xdg-open`) enforce the canonical `@linger/service-kit/executable-artifact`
-  blocklist against request metadata, server `Content-Type` /
-  `Content-Disposition` headers, and final on-disk filenames.
+  directory (`placeFileWithoutClobber`). HTML artifacts (`.html`/`.htm`) opened
+  via `openWithDefaultApp` request a signed `/v0/document-versions/{id}/preview-sessions`
+  URL and launch the system browser (`shell.openExternal` / Linux `xdg-open`)
+  directly on the preview HTTP origin instead of `file://`, preserving
+  `isSecureContext` and relative sibling assets. Direct launches via
+  `shell.openPath` (or Linux `xdg-open`) enforce the canonical
+  `@linger/service-kit/executable-artifact` blocklist against request metadata,
+  server `Content-Type` / `Content-Disposition` headers, and final on-disk
+  filenames.
 - `context-menu.ts` (`src/main/context-menu.ts`) attaches a localized native
   Electron `context-menu` handler to the main content view (providing Copy
   Image, Save Image As…, Copy Link Address, and standard text edit items while
