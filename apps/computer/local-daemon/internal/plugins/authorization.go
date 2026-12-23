@@ -57,7 +57,7 @@ func (m *Manager) Close() {
 func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (wire.PluginDiagnostic, error) {
 	if p.diagnostic.Enabled {
 		for _, c := range p.connectors {
-			if c.spec.ID != id || (c.spec.Transport == "stdio" && !allow) || c.diagnostic.Authorization == "" {
+			if c.spec.ID != id || c.spec.AuthEnv != "" || (c.spec.Transport == "stdio" && !allow) || c.diagnostic.Authorization == "" {
 				continue
 			}
 			key := connectorKey{p.spec.ID, id}
@@ -115,11 +115,11 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 		m.writeMu.Unlock()
 		return
 	}
-	if ok && ctx.Err() == nil && !job.http && len(c.denied) > 0 {
+	if ok && ctx.Err() == nil && !job.http {
 		state, err := m.loadGrants()
 		entry := state.Plugins[key.plugin]
 		ok = err == nil && entry.enabled() && m.active[key.plugin].grant == job.grant && m.authorizations[key] == job
-		if ok {
+		if ok && len(entry.AccessIssues[key.connector].Tools) > 0 {
 			delete(entry.AccessIssues, key.connector)
 			ok = m.writeStore(state) == nil
 		}
@@ -177,13 +177,16 @@ func (m *Manager) publishAttempt(id string) {
 
 func (m *Manager) projectAuthorization(p *resolvedPlugin) {
 	p.diagnostic.Connectors = slices.Clone(p.diagnostic.Connectors)
-	for i := range p.diagnostic.Connectors {
+	p.connectors = slices.Clone(p.connectors)
+	for i := range p.connectors {
+		p.connectors[i].failedAttempt = nil
 		c := &p.diagnostic.Connectors[i]
 		c.AuthorizationAttempt = ""
 		if job := m.authorizations[connectorKey{p.spec.ID, c.ID}]; job != nil {
 			c.AuthorizationAttempt = "pending"
 			if job.failed {
 				c.AuthorizationAttempt = "failed"
+				p.connectors[i].failedAttempt = job
 			}
 		}
 	}

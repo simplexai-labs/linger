@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/demodata"
@@ -292,6 +293,9 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	}
 	cleanup("")
 	start("newer")
+	if count, err := q.DeleteIMChannelBinding(ctx, store.DeleteIMChannelBindingParams{TenantID: tenant, HumanActorID: actor, Provider: provider}); err != nil || count != 0 {
+		t.Fatal("missing binding", count, err)
+	}
 	cleanup("older")
 	confirm("older", pgx.ErrNoRows)
 	confirm("newer", nil)
@@ -305,7 +309,27 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup("")
+	// An in-flight re-enable must serialize with removal even when the
+	// paused binding would otherwise be invisible to the removal update.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := store.New(tx).SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: "newer", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	var locked *pgconn.PgError
+	if _, err := providerDB.ExecContext(ctx, "SELECT 1 FROM local_computers WHERE computer_id='pc' FOR NO KEY UPDATE NOWAIT"); !errors.As(err, &locked) || locked.Code != "55P03" {
+		t.Fatal("removal could race re-enable", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	start("third")
+	if _, err := q.SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: "stale", Enabled: true}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("stale toggle", err)
+	}
 	confirm("third", nil)
 	cleanup("newer")
 	for range 2 {
@@ -342,4 +366,22 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup("")
+	start("active")
+	confirm("active", nil)
+	start("pending")
+	if _, err := q.RemoveAgentRuntimeLocalComputer(ctx, "pc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.RetireComputerChannels(ctx, "pc"); err != nil {
+		t.Fatal(err)
+	}
+	confirm("pending", pgx.ErrNoRows)
+	cleanup("")
+	row, err := q.GetIMChannelBindingForActor(ctx, store.GetIMChannelBindingForActorParams{TenantID: tenant, HumanActorID: actor, Provider: provider})
+	if err != nil || row.Enabled || row.RuntimeStatus != "disconnected" {
+		t.Fatal("binding still active", err)
+	}
+	if _, err := q.SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: "active", Enabled: true}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("re-enabled removed Computer", err)
+	}
 }

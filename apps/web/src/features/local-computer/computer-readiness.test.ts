@@ -215,6 +215,15 @@ describe("computerReadiness", () => {
     ).toBe(false);
     expect(
       appSupported(computer([], { daemon_version: "0.80.0" }), "acp"),
+    ).toBe(false);
+    expect(
+      appSupported(computer([], { daemon_version: "0.81.0" }), "acp"),
+    ).toBe(false);
+    expect(
+      appSupported(
+        computer([{ type: "acp", status: "ready", models: [] }]),
+        "acp",
+      ),
     ).toBe(true);
     expect(
       computerReadiness(

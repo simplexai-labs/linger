@@ -250,7 +250,7 @@ function ChannelPairingSessionBody({
   async function submitVerification(input: string) {
     const trimmed = input.trim();
     const submittedPairingId = pairingId;
-    if (!trimmed || !submittedPairingId || verifying) return;
+    if (!trimmed || !submittedPairingId || verifying) return false;
     verifyControllerRef.current?.abort();
     const controller = new AbortController();
     verifyControllerRef.current = controller;
@@ -269,7 +269,7 @@ function ChannelPairingSessionBody({
         controller.signal.aborted ||
         activePairingIdRef.current !== submittedPairingId
       ) {
-        return;
+        return false;
       }
       updateSession(next);
       if (next.status === "confirmed") {
@@ -277,13 +277,14 @@ function ChannelPairingSessionBody({
       } else if (next.status === "need_verify_code") {
         setVerifyError("invalid");
       }
+      return true;
     } catch (submitError) {
       if (
         !mountedRef.current ||
         controller.signal.aborted ||
         activePairingIdRef.current !== submittedPairingId
       ) {
-        return;
+        return false;
       }
       if (
         submitError instanceof TeamHubError &&
@@ -296,6 +297,7 @@ function ChannelPairingSessionBody({
       } else {
         setVerifyError("failed");
       }
+      return false;
     } finally {
       if (
         mountedRef.current &&
@@ -595,11 +597,12 @@ function PairedChannelCard({
             {t(channelsMessages.reconnect)}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(
-              target.pairingHint === "scan"
-                ? scanPairingMessages.reconnectDescription
-                : channelsMessages.reconnectDescription,
-            )}
+            {target.computerName ??
+              t(
+                target.pairingHint === "scan"
+                  ? scanPairingMessages.reconnectDescription
+                  : channelsMessages.reconnectDescription,
+              )}
           </p>
         </div>
         <Button
@@ -660,7 +663,7 @@ export function ChannelsSettingsPage() {
     enabled: Boolean(tenantId),
     refetchInterval: tenantId ? 10000 : false,
   });
-  const [actionError, setActionError] = useState(false);
+  const [errorProvider, setErrorProvider] = useState<string>();
   const imessage = useDesktopIMessage();
   const imessageStatus = imessage?.status;
 
@@ -693,10 +696,10 @@ export function ChannelsSettingsPage() {
           body: { enabled },
         }),
       ),
-    onMutate: () => setActionError(false),
+    onMutate: () => setErrorProvider(undefined),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: channelsQueryKey }),
-    onError: () => setActionError(true),
+    onError: (_, { provider }) => setErrorProvider(provider),
   });
 
   const disconnectMutation = useMutation({
@@ -706,10 +709,10 @@ export function ChannelsSettingsPage() {
           params: { path: { provider } },
         }),
       ),
-    onMutate: () => setActionError(false),
+    onMutate: () => setErrorProvider(undefined),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: channelsQueryKey }),
-    onError: () => setActionError(true),
+    onError: (_, provider) => setErrorProvider(provider),
   });
 
   const handleConnected = useCallback(() => {
@@ -733,33 +736,38 @@ export function ChannelsSettingsPage() {
     });
   }
   for (const computer of computers?.items ?? []) {
-    if (
-      computer.status !== "online" ||
-      computer.allow_unverified_plugins === false
-    )
-      continue;
+    if (computer.status !== "online") continue;
     for (const plugin of computer.local_plugins ?? []) {
-      if (!plugin.fingerprint) continue;
+      if (
+        !plugin.fingerprint ||
+        (plugin.source === "local" &&
+          computer.allow_unverified_plugins === false)
+      )
+        continue;
       for (const channel of plugin.channels ?? []) {
         if (!canPairChannel(plugin, channel)) continue;
         const provider = "plugin." + plugin.id + "." + channel.id;
         const binding = data?.bindings.find(
           (item) => item.provider === provider,
         );
-        const preferred = searchParams.get("computer") || binding?.computer_id;
+        // A deep link pins only its channel. Otherwise prefer the bound Computer
+        // over the first available target, without moving the binding on read.
+        const pinned = openParam === provider && searchParams.get("computer");
+        if (pinned && pinned !== computer.computer_id) continue;
         if (
-          (!preferred || computer.computer_id === preferred) &&
-          !targets.has(provider)
+          targets.has(provider) &&
+          binding?.computer_id !== computer.computer_id
         )
-          targets.set(provider, {
-            provider,
-            name: channel.name,
-            capabilities: channel.capabilities ?? ["text"],
-            computerId: computer.computer_id,
-            computerName: computer.display_name || computer.computer_id,
-            fingerprint: plugin.fingerprint,
-            ...(plugin.icon_svg ? { icon: plugin.icon_svg } : {}),
-          });
+          continue;
+        targets.set(provider, {
+          provider,
+          name: channel.name,
+          capabilities: channel.capabilities ?? ["text"],
+          computerId: computer.computer_id,
+          computerName: computer.display_name || computer.computer_id,
+          fingerprint: plugin.fingerprint,
+          ...(plugin.icon_svg ? { icon: plugin.icon_svg } : {}),
+        });
       }
     }
   }
@@ -832,11 +840,7 @@ export function ChannelsSettingsPage() {
               <PairedChannelCard
                 key={provider}
                 target={target}
-                actionError={
-                  actionError &&
-                  (disconnectMutation.variables === provider ||
-                    toggleMutation.variables?.provider === provider)
-                }
+                actionError={errorProvider === provider}
                 available={available}
                 binding={binding}
                 busy={busy}

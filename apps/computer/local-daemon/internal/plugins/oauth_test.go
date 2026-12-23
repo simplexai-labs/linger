@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -1045,4 +1046,114 @@ func TestAccessWriteFailurePreservesOwnerAction(t *testing.T) {
 	if f.calls.Load() != 1 || len(m.pendingAccess) != 0 {
 		t.Fatal("pending issue was not reconciled exactly once")
 	}
+}
+
+func TestStaticCredentialRetryNeedsToolConfirmation(t *testing.T) {
+	f := newOAuthFixture(t)
+	manifest := `{"id":"demo","name":"Demo","allowed_env":[{"key":"SERVICE_KEY","label":"Key","secret":true}],"connectors":[{"id":"remote","name":"Remote","transport":"http","url":"https://example.com/mcp","auth_env":"SERVICE_KEY"}]}`
+	if err := os.WriteFile(filepath.Join(f.opts.PluginsDirectory, "demo.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := f.manager(t)
+	save := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true), EnvEntries: []wire.PluginEnvEntry{{Key: "SERVICE_KEY", Value: "test-access"}}}
+	if _, err := m.Configure(t.Context(), save); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []ConfigureInput{save, {PluginID: "demo"}} {
+		f.refusal.Store(http.StatusUnauthorized)
+		before := f.calls.Load()
+		invoke(oauthBridge(t, m, "codex", "remote"), "lookup", "{}")
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "authentication_required" || len(c.ToolNames) != 0 {
+			t.Fatalf("lost tool denial: %+v", c)
+		}
+		f.refusal.Store(0)
+		d, err := m.Configure(t.Context(), input)
+		if err != nil || len(d.Connectors[0].ToolNames) != 1 || d.Connectors[0].Authorization != "unverified" || f.calls.Load() != before+1 {
+			t.Fatalf("cannot retry without replay: %+v %v", d, err)
+		}
+		m = f.manager(t)
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" {
+			t.Fatal("lost pending verification after restart", c)
+		}
+		invoke(oauthBridge(t, m, "codex", "remote"), "lookup", "{}")
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "" || c.Status != "ready" || f.calls.Load() != before+2 {
+			t.Fatalf("access not confirmed: %+v", c)
+		}
+	}
+}
+
+func TestRefreshDoesNotJoinPreviousAccount(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	key := connectorKey{"demo", "remote"}
+	grant := oauthGrant{ID: "current", ClientID: "demo-client", Refresh: "test-refresh", TokenURL: "https://example.com/token", Resource: testResource}
+	state := storedState{Plugins: map[string]storedPluginEntry{"demo": {Fingerprint: consent(t, m, "demo"), OAuth: map[string]oauthGrant{"remote": grant}}}}
+	if err := m.writeStore(state); err != nil {
+		t.Fatal(err)
+	}
+	old := &tokenRefresh{done: make(chan struct{}), grant: oauthGrant{ID: "previous"}}
+	m.writeMu.Lock()
+	m.refreshing[key] = old
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := m.renew(ctx, state, key, ConnectorSpec{URL: testResource})
+	m.writeMu.Unlock()
+	if err != nil || got.ID != "current" || got.Access != "test-access" || f.refreshed.Load() != 1 {
+		t.Fatalf("refresh for new account failed: %v", err)
+	}
+}
+
+func TestCancelledDiscoveryKeepsPublishedInventory(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.publicListing.Store(true)
+	m := f.manager(t)
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}); err != nil {
+		t.Fatal(err)
+	}
+	m.probes.forget("demo")
+	before := m.lastScan
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.nextListing <- cancel
+	got := m.Discover(ctx, nil)
+	if ctx.Err() == nil || !before.Equal(m.lastScan) || len(got.Plugins[0].Connectors[0].ToolNames) != 1 {
+		t.Fatal("cancelled scan replaced healthy snapshot")
+	}
+}
+
+func TestConnectWaitIgnoresOnlyThePreviousFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := connectorKey{"demo", "remote"}
+		c := resolvedConnector{pluginID: key.plugin, spec: ConnectorSpec{ID: key.connector, Transport: "http"},
+			diagnostic: wire.PluginConnector{ID: key.connector, Authorization: "required"}}
+		m := &Manager{
+			active: map[string]resolvedPlugin{key.plugin: {
+				spec: Spec{ID: key.plugin}, connectors: []resolvedConnector{c},
+				diagnostic: wire.PluginDiagnostic{Enabled: true, Connectors: []wire.PluginConnector{c.diagnostic}},
+			}},
+			authorizations: map[connectorKey]*browserAuthorization{key: {failed: true}},
+		}
+		m.publishAttempt(key.plugin)
+		c.binding = &connectorBinding{manager: m, loginOnly: true}
+		b := &connectorBridgeServer{ctx: t.Context(), connector: c}
+		if _, err := b.connectAndCall(t.Context(), "connect", nil); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.connectAndCall(t.Context(), "connect", map[string]any{"arguments": map[string]any{"wait": true}})
+			done <- err
+		}()
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Fatal("a previous denial ended the new invitation")
+		}
+		// The owner can complete another attempt between two polls.
+		m.authorizations[key] = &browserAuthorization{failed: true}
+		m.publishAttempt(key.plugin)
+		time.Sleep(time.Second)
+		if len(done) == 0 || !errors.Is(<-done, errLoginRequired) {
+			t.Fatal("new denial did not end the wait")
+		}
+	})
 }

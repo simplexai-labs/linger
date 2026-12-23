@@ -193,6 +193,7 @@ WITH claim AS (
           WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz > now()
             AND c.config_json->>'computer_id' = (sqlc.arg(config_json)::jsonb)->>'computer_id'
             AND c.config_json->>'fingerprint' = (sqlc.arg(config_json)::jsonb)->>'fingerprint'
+          FOR SHARE OF pc
       )
     RETURNING p.binding_id
 ), adopted AS (
@@ -245,47 +246,74 @@ RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
           last_inbound_at, last_outbound_at, created_at, updated_at;
 
 -- name: SetIMChannelBindingEnabled :one
-WITH cancel AS (
-    DELETE FROM im_channel_pairings p
-    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
-      AND p.provider = sqlc.arg(provider)::text
+-- Only the winning write can supersede a pairing in this slot.
+WITH changed AS (
+    UPDATE im_channel_bindings
+    SET id = CASE
+            WHEN NOT enabled AND sqlc.arg(enabled)::boolean AND btrim(COALESCE(sqlc.narg(new_id)::text, '')) <> ''
+            THEN sqlc.narg(new_id)::text
+            ELSE id
+        END,
+        enabled = sqlc.arg(enabled)::boolean,
+        runtime_status = CASE WHEN sqlc.arg(enabled)::boolean THEN 'starting' ELSE 'disconnected' END,
+        runtime_error_code = NULL,
+        cooldown_until = NULL,
+        outbound_room_id = CASE WHEN sqlc.arg(enabled)::boolean THEN sqlc.narg(outbound_room_id)::text ELSE NULL END,
+        outbound_room_seq = CASE WHEN sqlc.arg(enabled)::boolean THEN sqlc.arg(outbound_room_seq)::bigint ELSE 0 END,
+        pending_card_json = NULL,
+        updated_at = now()
+    WHERE tenant_id = sqlc.arg(tenant_id)::text
+      AND human_actor_id = sqlc.arg(human_actor_id)::text
+      AND provider = sqlc.arg(provider)::text
+      -- Optimistic guard: a stale or concurrent toggle never rewinds a live cursor.
+      AND id = sqlc.arg(expected_id)::text
+      AND enabled <> sqlc.arg(enabled)::boolean
+      AND (NOT sqlc.arg(enabled)::boolean OR provider NOT LIKE 'plugin.%' OR EXISTS (
+          SELECT 1 FROM local_computers pc
+          WHERE pc.computer_id = im_channel_bindings.config_json->>'computer_id'
+            AND pc.owner_tenant_id = im_channel_bindings.tenant_id
+            AND pc.owner_actor_id = im_channel_bindings.human_actor_id
+            AND pc.removed_at IS NULL
+          FOR SHARE OF pc
+      ))
+    RETURNING *
+), cancel AS (
+    DELETE FROM im_channel_pairings p USING changed c
+    WHERE p.tenant_id = c.tenant_id AND p.human_actor_id = c.human_actor_id
+      AND p.provider = c.provider
+)
+SELECT * FROM changed;
+
+-- name: DeleteIMChannelBinding :one
+WITH changed AS (
+    DELETE FROM im_channel_bindings
+    WHERE tenant_id = sqlc.arg(tenant_id)::text
+      AND human_actor_id = sqlc.arg(human_actor_id)::text
+      AND provider = sqlc.arg(provider)::text
+    RETURNING tenant_id, human_actor_id, provider
+), cancel AS (
+    DELETE FROM im_channel_pairings p USING changed c
+    WHERE p.tenant_id = c.tenant_id AND p.human_actor_id = c.human_actor_id
+      AND p.provider = c.provider
+)
+SELECT count(*)::bigint FROM changed;
+
+-- name: RetireComputerChannels :exec
+-- The removed Computer can no longer acknowledge cleanup. Keep paused bindings
+-- visible so their owner can explicitly reconnect on a different Computer.
+WITH retired AS (
+    DELETE FROM im_channel_session_cleanup
+    WHERE config_json->>'computer_id' = sqlc.arg(computer_id)::text
+    RETURNING id
+), cancelled AS (
+    DELETE FROM im_channel_pairings p USING retired r WHERE p.binding_id = r.id
 )
 UPDATE im_channel_bindings
-SET id = CASE
-        WHEN NOT enabled AND sqlc.arg(enabled)::boolean AND btrim(COALESCE(sqlc.narg(new_id)::text, '')) <> ''
-        THEN sqlc.narg(new_id)::text
-        ELSE id
-    END,
-    enabled = sqlc.arg(enabled)::boolean,
-    runtime_status = CASE WHEN sqlc.arg(enabled)::boolean THEN 'starting' ELSE 'disconnected' END,
-    runtime_error_code = NULL,
-    cooldown_until = NULL,
-    outbound_room_id = CASE WHEN sqlc.arg(enabled)::boolean THEN sqlc.narg(outbound_room_id)::text ELSE NULL END,
-    outbound_room_seq = CASE WHEN sqlc.arg(enabled)::boolean THEN sqlc.arg(outbound_room_seq)::bigint ELSE 0 END,
-    pending_card_json = NULL,
-    updated_at = now()
-WHERE tenant_id = sqlc.arg(tenant_id)::text
-  AND human_actor_id = sqlc.arg(human_actor_id)::text
-  AND provider = sqlc.arg(provider)::text
-  -- Optimistic guard: a stale or concurrent toggle never rewinds a live cursor.
-  AND id = sqlc.arg(expected_id)::text
-  AND enabled <> sqlc.arg(enabled)::boolean
-RETURNING id, tenant_id, account_id, human_actor_id, provider, enabled,
-          sealed_credentials, config_json, adapter_state_json,
-          outbound_room_id, outbound_room_seq, pending_card_json,
-          runtime_status, runtime_error_code, cooldown_until,
-          last_inbound_at, last_outbound_at, created_at, updated_at;
-
--- name: DeleteIMChannelBinding :execrows
-WITH cancel AS (
-    DELETE FROM im_channel_pairings p
-    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
-      AND p.provider = sqlc.arg(provider)::text
-)
-DELETE FROM im_channel_bindings
-WHERE tenant_id = sqlc.arg(tenant_id)::text
-  AND human_actor_id = sqlc.arg(human_actor_id)::text
-  AND provider = sqlc.arg(provider)::text;
+SET enabled = false, runtime_status = 'disconnected', runtime_error_code = NULL,
+    cooldown_until = NULL, outbound_room_id = NULL, outbound_room_seq = 0,
+    pending_card_json = NULL, updated_at = now()
+WHERE provider LIKE 'plugin.%' AND config_json->>'computer_id' = sqlc.arg(computer_id)::text
+  AND enabled;
 
 -- name: UpdateIMChannelRuntimeState :execrows
 UPDATE im_channel_bindings

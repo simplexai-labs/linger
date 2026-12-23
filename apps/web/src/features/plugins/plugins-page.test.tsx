@@ -555,6 +555,7 @@ describe("PluginsPage", () => {
 
     renderPlugins(fixture);
     expect(await screen.findByText("Plugin list unavailable")).toBeVisible();
+    expect(screen.queryByText(/Update Linger on this Computer/)).toBeNull();
     expect(screen.queryByText("No plugins installed yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(

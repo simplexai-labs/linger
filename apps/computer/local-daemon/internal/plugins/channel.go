@@ -79,11 +79,24 @@ func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
 	}
 }
 
+func (m *Manager) hasChannelProcess(pluginID string) bool {
+	m.channelMu.Lock()
+	defer m.channelMu.Unlock()
+	for k := range m.channels {
+		if k.plugin == pluginID {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) stopChannel(k channelKey, p *channelProcess) {
 	if p != nil && m.channels[k] == p {
 		p.timer.Stop()
 		p.draining = true
 		if p.rpc.close() != nil {
+			// A late exit must also retire provisional credentials without another request.
+			p.timer.Reset(45 * time.Second)
 			return
 		}
 		delete(m.channels, k)
@@ -198,11 +211,14 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	if r.Method == "stop" {
 		if p != nil {
 			m.stopChannel(key, p)
+			if m.channels[key] != nil {
+				return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown was not confirmed.", Retryable: true}
+			}
 		}
 		return d, nil, nil
 	}
-	// A late pairing poll cannot reopen an already paired account.
-	if p != nil && r.Method == "pair" && !p.provisional {
+	// A pairing poll cannot reopen an account, and traffic cannot use a pending login.
+	if p != nil && (r.Method == "pair") != p.provisional {
 		return d, nil, denied
 	}
 	if p != nil && p.draining && p.inFlight > 0 {
@@ -224,7 +240,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 			return d, nil, denied
 		}
 		if other := m.channels[key]; other != nil {
-			if other.draining || other.grant != item.localGrant || r.Method == "pair" {
+			if other.draining || other.provisional || other.grant != item.localGrant || r.Method == "pair" {
 				return d, nil, denied
 			}
 			other.inFlight++
@@ -235,7 +251,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 		if exe == "" {
 			return d, nil, denied
 		}
-		env := augmentPluginRuntimeEnv(m.baseEnvironment())
+		env := m.runtimeEnvironment(m.baseEnvironment())
 		maps.Copy(env, item.env)
 		path := filepath.Join(m.stateDir, "channel-sessions", k.plugin, fingerprint, k.connector, r.Session)
 		// Only pairing creates a session. Reinstalling the same ZIP cannot silently

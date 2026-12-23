@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -22,18 +22,28 @@ import { ChannelsSettingsPage } from "./channels-settings-page";
 function renderPage(
   api: Record<string, ReturnType<typeof vi.fn>>,
   initialEntry = "/settings/channels",
+  items: object[] = [],
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const runtime = {
-    client: { api },
+    client: { api, listTenantLocalComputers: async () => ({ items }) },
   } as unknown as TeamHubRuntime;
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
         <TeamHubRuntimeProvider runtime={runtime}>
-          <ChannelsSettingsPage />
+          <Routes>
+            <Route
+              path="/t/:tenantId/settings/channels"
+              element={<ChannelsSettingsPage />}
+            />
+            <Route
+              path="/settings/channels"
+              element={<ChannelsSettingsPage />}
+            />
+          </Routes>
         </TeamHubRuntimeProvider>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -41,6 +51,76 @@ function renderPage(
 }
 
 describe("ChannelsSettingsPage", () => {
+  it.each([
+    ["", "offline", "other"],
+    ["", "online", "bound"],
+    ["?open=plugin.demo.chat&computer=other", "online", "other"],
+  ])(
+    "selects a live target for %s with a %s binding",
+    async (query, status, expected) => {
+      const channel = (id: string) => ({
+        id,
+        source: "local",
+        enabled: true,
+        fingerprint: id + "-fp",
+        channels: [{ id: "chat", name: id, status: "pairable" }],
+      });
+      const api = {
+        GET: vi.fn(async () => ({
+          data: {
+            available: true,
+            supported_providers: [],
+            bindings: [
+              {
+                id: "binding",
+                provider: "plugin.demo.chat",
+                computer_id: "bound",
+                fingerprint: "previous-package",
+                enabled: false,
+                runtime_status: "disconnected",
+              },
+            ],
+          },
+        })),
+        POST: vi.fn(async () => ({
+          data: {
+            pairing_id: "p",
+            status: "failed",
+            provider: "plugin.demo.chat",
+          },
+        })),
+      };
+      renderPage(api, "/t/test/settings/channels" + query, [
+        {
+          computer_id: "other",
+          status: "online",
+          local_plugins: [channel("demo")],
+        },
+        { computer_id: "bound", status, local_plugins: [channel("demo")] },
+        {
+          computer_id: "third",
+          status: "online",
+          local_plugins: [channel("separate")],
+        },
+      ]);
+      expect(
+        await screen.findByRole("switch", { name: "Use separate" }),
+      ).toBeEnabled();
+      fireEvent.click(screen.getByRole("switch", { name: "Use demo" }));
+      await waitFor(() =>
+        expect(api.POST).toHaveBeenCalledWith(
+          "/v0/channels/{provider}/pairings",
+          expect.objectContaining({
+            params: {
+              path: { provider: "plugin.demo.chat" },
+              query: { computer_id: expected, fingerprint: "demo-fp" },
+            },
+          }),
+        ),
+      );
+    },
+  );
+
   it("renders the plugin view and submits only the selected opaque response", async () => {
     vi.useFakeTimers();
     try {
@@ -471,7 +551,12 @@ describe("ChannelsSettingsPage", () => {
       const qr = screen.getByRole("img", { name: "WeChat pairing QR code" });
       expect(screen.getByRole("button", { name: "Copy link" })).toBeVisible();
       fireEvent.change(codeInput, { target: { value: "000000" } });
-      fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+      api.POST.mockRejectedValueOnce(new Error("Network unavailable"));
+      const verify = screen.getByRole("button", { name: "Verify" });
+      fireEvent.click(verify);
+      await waitFor(() => expect(verify).toBeEnabled());
+      expect(codeInput).toHaveValue("000000");
+      fireEvent.click(verify);
       expect(
         await screen.findByText("Invalid verification code. Try again."),
       ).toBeVisible();

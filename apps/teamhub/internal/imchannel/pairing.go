@@ -47,7 +47,7 @@ func (s *Service) StartPairing(ctx context.Context, tenantID, accountID, humanAc
 func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountID, humanActorID, provider, computerID, fingerprint string) (PairingSession, error) {
 	var target *ChannelTarget
 	if collaboration.IsPluginChannel(provider) {
-		if _, err := hex.DecodeString(fingerprint); err != nil || computerID == "" || len(computerID) > 128 || len(fingerprint) != 64 {
+		if _, err := hex.DecodeString(fingerprint); err != nil || computerID == "" || len(computerID) > 128 || len(fingerprint) != 64 || fingerprint != strings.ToLower(fingerprint) {
 			return PairingSession{}, ErrInvalid
 		}
 		target = &ChannelTarget{ComputerId: computerID, Fingerprint: fingerprint, OwnerActorId: humanActorID, TenantId: tenantID}

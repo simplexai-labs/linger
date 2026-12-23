@@ -116,6 +116,9 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 	// A later publication wins. Retry a superseded scan once without blocking
 	// owner changes, then return the latest publication under contention.
 	for attempt := range 2 {
+		if ctx.Err() != nil {
+			break
+		}
 		start := m.mutationSeq
 		var previous map[string]resolvedPlugin
 		if monitor {
@@ -163,6 +166,9 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 			next[spec.ID] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, probes)
 		}
 		m.writeMu.Lock()
+		if ctx.Err() != nil {
+			break
+		}
 		if start == m.mutationSeq {
 			probes.current = nil
 			m.probes = probes

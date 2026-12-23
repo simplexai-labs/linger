@@ -79,7 +79,6 @@ export function appStatus(
 // cannot change that; only updating Linger there can.
 const firstComputerVersion: Partial<Record<TeamHubLocalRuntimeType, string>> = {
   antigravity: "0.56.0",
-  acp: "0.80.0",
 };
 
 /** Whether the Computer's Linger can run the app once it is installed. */
@@ -90,14 +89,13 @@ export function appSupported(
   >,
   app: TeamHubLocalRuntimeType,
 ): boolean {
-  const first = firstComputerVersion[app];
-  if (app === "acp" && first)
-    // Even an empty inventory confirms plugin support on source builds.
+  // An empty inventory confirms support even when no plugins are installed.
+  if (app === "acp")
     return (
       computer.local_plugins !== undefined ||
-      (!!computer.daemon_version &&
-        (compareComputerVersion(computer.daemon_version, first) ?? -1) >= 0)
+      computer.runtimes.some((runtime) => runtime.type === app)
     );
+  const first = firstComputerVersion[app];
   if (!first || !computer.daemon_version) return true;
   // A build between releases may run it before its version says so.
   if (computer.runtimes.some((runtime) => runtime.type === app)) return true;

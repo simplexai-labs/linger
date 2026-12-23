@@ -291,6 +291,11 @@ func acpToolName(update acpUpdate) string {
 	return "tool"
 }
 
+func acpCommand(kind string, input map[string]any) bool {
+	command, _ := input["command"].(string)
+	return kind == "execute" || ((kind == "" || kind == "other") && strings.TrimSpace(command) != "")
+}
+
 // activity maps an ACP tool call to the Runtime-neutral class,
 // checking qualified MCP tool names first so browser MCP calls classify as
 // browse even when ACP reports a generic kind.
@@ -305,14 +310,11 @@ func (d *acpDialect) activity(toolName, kind string, input map[string]any) strin
 		return ActivityFileChange
 	case "search":
 		return ActivitySearch
-	case "execute":
-		return ActivityCommand
 	case "fetch":
 		return ActivityBrowse
-	case "other", "":
-		if cmd, _ := input["command"].(string); strings.TrimSpace(cmd) != "" {
-			return ActivityCommand
-		}
+	}
+	if acpCommand(kind, input) {
+		return ActivityCommand
 	}
 	if d != nil && d.ToolActivity != nil {
 		return d.ToolActivity(toolName)

@@ -72,7 +72,7 @@ type Store interface {
 	BeginIMChannelPairing(ctx context.Context, arg store.BeginIMChannelPairingParams) (int64, error)
 	CompleteIMChannelSessionCleanup(ctx context.Context, id string) error
 	UpsertIMChannelBinding(ctx context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error)
-	SetIMChannelBindingEnabled(ctx context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error)
+	SetIMChannelBindingEnabled(ctx context.Context, arg store.SetIMChannelBindingEnabledParams) (store.SetIMChannelBindingEnabledRow, error)
 	DeleteIMChannelBinding(ctx context.Context, arg store.DeleteIMChannelBindingParams) (int64, error)
 	UpdateIMChannelRuntimeState(ctx context.Context, arg store.UpdateIMChannelRuntimeStateParams) (int64, error)
 	ClearIMChannelPendingCardByDecision(ctx context.Context, arg store.ClearIMChannelPendingCardByDecisionParams) error
@@ -422,7 +422,7 @@ func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActo
 		s.invalidateWatchedRooms()
 	}
 	s.reconcileBestEffort(ctx)
-	return bindingFromRow(row), nil
+	return bindingFromRow(store.ImChannelBinding(row)), nil
 }
 
 // Disconnect deletes an IM channel binding and reconciles Node Services.

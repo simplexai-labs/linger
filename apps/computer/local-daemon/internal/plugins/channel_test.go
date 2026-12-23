@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -82,6 +83,9 @@ read -r line
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.Method = "receive"
+	deny(fp)
+	r.Method = "pair"
 	r.Session = "local-123"
 	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r)
 	if err != nil || reply == nil || reply.State != "paired" {
@@ -314,4 +318,31 @@ func TestPairabilityIsSpecificToEachChannel(t *testing.T) {
 	if d := eval(false); d.Channels[1].Status != "blocked" {
 		t.Fatal(d.Channels)
 	}
+}
+
+func TestLateChannelCleanupCanBeRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := channelKey{connectorKey: connectorKey{plugin: "example"}}
+		rpc := &stdioRPCSession{reaped: make(chan struct{})}
+		rpc.once.Do(func() {}) // The shutdown signal has already been sent.
+		proc := &channelProcess{rpc: rpc, timer: time.NewTimer(time.Hour)}
+		root := t.TempDir()
+		m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: root})
+		manifest := filepath.Join(root, "example.yml")
+		if err := os.WriteFile(manifest, []byte("id: example\nname: Example\ncommand: example\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		remove := ConfigureInput{PluginID: "example", Fingerprint: consent(t, m, "example"), Uninstall: true}
+		m.channels = map[channelKey]*channelProcess{key: proc}
+		if _, err := m.Configure(t.Context(), remove); err == nil || !proc.draining {
+			t.Fatal("uninstalled before cleanup was confirmed")
+		}
+		if _, err := os.Stat(manifest); err != nil {
+			t.Fatal("package deleted before shutdown", err)
+		}
+		close(rpc.reaped)
+		if _, err := m.Configure(t.Context(), remove); err != nil || m.hasChannelProcess("example") {
+			t.Fatal("late cleanup did not release the channel", err)
+		}
+	})
 }

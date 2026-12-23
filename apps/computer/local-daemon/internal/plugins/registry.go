@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,6 +149,7 @@ func (input ConfigureInput) candidate(spec Spec, stored storedPluginEntry) (stor
 
 // Options configures a local plugin Manager.
 type Options struct {
+	NodePath         string
 	ComputerID       string
 	DisableACP       bool
 	StateDirectory   string
@@ -170,6 +172,7 @@ type Manager struct {
 	stateDir     string
 	pluginsDir   string
 	tempBase     string
+	nodePath     string
 	baseEnvFn    func() map[string]string
 	probeTimeout time.Duration
 	onChanged    func(context.Context)
@@ -229,6 +232,7 @@ func NewManager(opts Options) *Manager {
 		stateDir:           strings.TrimSpace(opts.StateDirectory),
 		pluginsDir:         pluginsDir,
 		tempBase:           strings.TrimSpace(opts.TempBase),
+		nodePath:           opts.NodePath,
 		baseEnvFn:          opts.Environment,
 		probeTimeout:       timeout,
 		onChanged:          opts.OnChanged,
@@ -432,6 +436,8 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		m.invalidateConnectorProbes(pluginID)
 		m.updateConnector(key, nil, state.AllowUnverified, func(c *resolvedConnector) {
 			c.oauth = oauthGrant{}
+			c.challenge = oauthChallenge{}
+			c.diagnostic.Message = ""
 			c.denied = nil
 			c.requireLogin()
 			c.diagnostic.HasSavedGrant = new(false)
@@ -455,6 +461,9 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
 		}
 		m.revokePlugin(pluginID, state.AllowUnverified)
+		if m.hasChannelProcess(pluginID) {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown is pending. Retry uninstall.", Retryable: true}
+		}
 		if err := os.RemoveAll(filepath.Join(m.stateDir, "channel-sessions", pluginID)); err != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Local channel data could not be removed. Retry uninstall.", Retryable: true}
 		}
@@ -498,6 +507,19 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, err
 	}
 	enabled := candidate.enabled()
+	// A fresh listing allows a retry, but only the refused tool can confirm access.
+	rechecking := false
+	for _, conn := range target.Connectors {
+		issue := candidate.AccessIssues[conn.ID]
+		if !enabled || conn.AuthEnv == "" || issue.State != "required" || candidate.Env[conn.AuthEnv] == "" {
+			continue
+		}
+		if refreshOnly || slices.ContainsFunc(input.EnvEntries, func(e wire.PluginEnvEntry) bool { return strings.TrimSpace(e.Key) == conn.AuthEnv }) {
+			issue.projectTools()
+			candidate.setAccessIssue(conn.ID, issue)
+			rechecking = true
+		}
+	}
 	if refresh && enabled && !authAction && m.refreshExpired(ctx, state, *target) {
 		return m.configureLocked(ctx, input, false)
 	}
@@ -533,7 +555,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	if ctx.Err() != nil {
 		return wire.PluginDiagnostic{}, ctx.Err()
 	}
-	if !refreshOnly {
+	if !refreshOnly || rechecking {
 		state.Plugins[pluginID] = candidate
 		if err := m.writeStore(state); err != nil {
 			var diagnostic *PluginError

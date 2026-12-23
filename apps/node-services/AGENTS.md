@@ -71,7 +71,8 @@
   (either one `node-services` instance or a dedicated single-replica
   `NODE_SERVICES_ROLES=channels` deployment when scaling stateless roles
   horizontally for built-in transports). Local channel plugins require the
-  agent and channels roles in the same instance. The agent exposes only a
+  agent and channels roles in the same instance. Apply the adapter's media
+  limit during document download as well as at dispatch. The agent exposes only a
   typed exchange via the live owner Runner Gateway. TeamHub stores a sealed
   session reference and the committed cursor. The Computer retains the
   provider credential and supervises the reviewed package process. See the

@@ -302,6 +302,14 @@ type SteerError struct {
 	Message      string
 }
 
+func (spec OperationSpec) reportsTurnStart() bool {
+	switch spec.Provider {
+	case "codex", "claude", "pi", "antigravity", "acp":
+		return true
+	}
+	return false
+}
+
 // PrepareProvider is the run.start of spec without input: it parks a Codex,
 // Claude, Pi, or Antigravity process for the spec's session without submitting
 // a turn. The Run's attachments, its MCP servers and prompt, are connected
@@ -839,7 +847,8 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		execution.mu.Unlock()
 		close(execution.ready)
 		var executionFailure string
-		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
+		nativeRunStarted := spec.OperationKind == "run.start" && spec.reportsTurnStart()
+		if spec.OperationKind == "run.start" && !nativeRunStarted {
 			payload, marshalErr := json.Marshal(map[string]any{
 				"type": "run.started", "turn_id": stableEventID("turn", spec.TaskID),
 			})
@@ -852,7 +861,6 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 		}
 		emittedResponseText := false
-		nativeRunStarted := spec.OperationKind == "run.start" && (spec.Provider == "codex" || spec.Provider == "claude" || spec.Provider == "pi" || spec.Provider == "antigravity")
 		projection := eventProjection{
 			operationID:                   spec.TaskID,
 			canYield:                      spec.OperationKind == "run.start",

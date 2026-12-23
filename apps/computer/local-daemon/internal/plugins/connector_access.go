@@ -138,20 +138,20 @@ func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, nam
 				issue.Metadata, issue.Scope = auth.challenge.metadata, auth.challenge.scope
 			}
 		}
-		if auth == nil || auth.status == http.StatusForbidden {
+		if auth == nil || auth.status == http.StatusForbidden || c.spec.AuthEnv != "" {
 			if issue.Tools == nil {
 				issue.Tools = make(map[string]toolDenial)
 			}
 			if _, exists := issue.Tools[name]; !exists && len(issue.Tools) >= maxConnectorTools {
 				return nil
 			}
-			issue.Tools[name] = toolDenial{Scope: issue.Scope}
+			issue.Tools[name] = toolDenial{Scope: issue.Scope, Unverified: c.spec.AuthEnv != ""}
 			issue.projectTools()
 		} else {
 			issue.State = "required"
 		}
 	}
-	if c.spec.Transport == "stdio" && len(issue.Tools) > 0 {
+	if len(issue.Tools) > 0 && (c.spec.Transport == "stdio" || (c.spec.AuthEnv != "" && refusal != nil)) {
 		issue.State = "required"
 	}
 	entry.setAccessIssue(id, issue)

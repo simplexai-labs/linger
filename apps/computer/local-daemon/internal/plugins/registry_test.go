@@ -559,11 +559,11 @@ done
 	}
 
 	baseEnv := map[string]string{
-		"HOME":                   root,
-		"PATH":                   emptyPathDir + string(os.PathListSeparator) + "/usr/bin:/bin",
-		"LINGER_TOOLS_NODE_PATH": fakeNode,
+		"HOME": root,
+		"PATH": emptyPathDir + string(os.PathListSeparator) + "/usr/bin:/bin",
 	}
 	mgr := NewManager(Options{
+		NodePath:         fakeNode,
 		StateDirectory:   stateDir,
 		PluginsDirectory: pluginsDir,
 		TempBase:         root,
@@ -597,6 +597,9 @@ done
 	execSpec, ok := mgr.ResolveModelExecution("dsh/deepseek-chat", baseEnv)
 	if !ok {
 		t.Fatal("ResolveModelExecution(dsh/deepseek-chat) returned false")
+	}
+	if !slices.Contains(filepath.SplitList(execSpec.Environment["PATH"]), toolsBinDir) || execSpec.Environment["LINGER_TOOLS_NODE_PATH"] != "" {
+		t.Fatal("plugin should find the bundled Node through PATH without host controls")
 	}
 	if !execSpec.CheckPluginGrant(true) {
 		t.Fatal("reviewed package failed validation")
@@ -1660,23 +1663,17 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	install := func(p string) (string, string) {
-		t.Helper()
-		if err := os.Symlink(p, link); err != nil {
-			t.Fatal(err)
-		}
-		digest, err := hashTree(dir, packageContents)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, resolved, _ := (Spec{ID: "example", sourcePath: dir}).findCommandExecutable("local-test-bin", map[string]string{"PATH": root})
-		return digest, resolved
+	if err := os.Symlink(binary, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hashTree(dir, packageContents); err != nil {
+		t.Fatalf("valid internal npm link: %v", err)
 	}
 	shadow := filepath.Join(root, "local-test-bin")
 	if err := os.WriteFile(shadow, []byte("on PATH"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, resolved := install(binary)
+	_, resolved, _ := (Spec{ID: "example", sourcePath: dir}).findCommandExecutable("local-test-bin", map[string]string{"PATH": root})
 	if filepath.Base(resolved) != "entry" {
 		t.Fatalf("expected bundled npm entry ahead of PATH, got %q", resolved)
 	}
@@ -1686,9 +1683,14 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	second, resolved := install(external)
-	if first == second || resolved != "" {
-		t.Fatal("retargeted link retained consent or resolved outside the plugin")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, resolved, _ := (Spec{ID: "example", sourcePath: dir}).bundledExecutable("local-test-bin"); resolved != "" {
+		t.Fatal("resolved outside the plugin")
+	}
+	if _, err := hashTree(dir, packageContents); err == nil {
+		t.Fatal("accepted external npm link")
 	}
 }
 
@@ -2026,7 +2028,7 @@ func TestHTTPExpiredSessionDoesNotReplayAndRecovers(t *testing.T) {
 }
 
 func TestPluginChildEnvironment(t *testing.T) {
-	env := augmentPluginRuntimeEnv(map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3200", "NO_PROXY": "localhost", "http_proxy": "http://user:example@localhost", "ALL_PROXY": "file:///tmp/test", "SERVICE_TOKEN": "private", "XDG_RUNTIME_DIR": "/session", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/session/bus"})
+	env := (&Manager{}).runtimeEnvironment(map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3200", "NO_PROXY": "localhost", "http_proxy": "http://user:example@localhost", "ALL_PROXY": "file:///tmp/test", "SERVICE_TOKEN": "private", "XDG_RUNTIME_DIR": "/session", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/session/bus"})
 	if env["PYTHONDONTWRITEBYTECODE"] != "1" || env["HTTPS_PROXY"] == "" || env["NO_PROXY"] != "localhost" || env["SERVICE_TOKEN"] != "" || env["http_proxy"] != "" || env["ALL_PROXY"] != "" {
 		t.Fatal("incorrect plugin environment")
 	}
@@ -2108,6 +2110,33 @@ func TestSkillAliasesReserveDeclaredNamesAndFitTheCommandLimit(t *testing.T) {
 	for name := range mounts {
 		if !pluginSkillNamePattern.MatchString(name) || len(name) > 64 {
 			t.Fatal(name)
+		}
+	}
+}
+
+func TestPackageRejectsUntrackedLinkTargets(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "pkg")
+	if err := os.Mkdir(pkg, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.WriteFile(outside, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"../outside", "missing", "helper"} {
+		link := filepath.Join(pkg, "helper")
+		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skip(err)
+			}
+			t.Fatal(err)
+		}
+		if err := (&Spec{sourcePath: pkg}).verifyPackage(Spec{}); err == nil {
+			t.Errorf("accepted link to %q", target)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

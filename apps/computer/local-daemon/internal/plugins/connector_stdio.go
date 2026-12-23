@@ -28,7 +28,7 @@ type stdioRPCSession struct {
 	pending       map[int64]chan stdioRPCResult
 	closed        chan struct{}
 	reaped        chan struct{}
-	clean         bool
+	stdout        io.ReadCloser
 	once          sync.Once
 }
 
@@ -80,15 +80,16 @@ func startStdioRPC(ctx context.Context, execPath string, args []string, env map[
 	s := &stdioRPCSession{
 		cmd:     cmd,
 		stdin:   stdin,
+		stdout:  stdout,
 		pending: map[int64]chan stdioRPCResult{},
 		closed:  make(chan struct{}),
 		reaped:  make(chan struct{}),
 	}
-	go s.readLoop(stdout)
+	go s.readLoop()
 
 	return s, nil
 }
-func (s *stdioRPCSession) readLoop(stdout io.Reader) {
+func (s *stdioRPCSession) readLoop() {
 	defer func() {
 		s.stop()
 		s.pendMu.Lock()
@@ -100,11 +101,15 @@ func (s *stdioRPCSession) readLoop(stdout io.Reader) {
 		// A server can close stdout before its caller drops the session.
 		// The sole reader owns Wait and releases the whole process group.
 		_ = s.cmd.Wait()
-		s.clean = process.WaitEmpty(s.cmd, 2*time.Second)
+		// A close deadline belongs to its caller. Retain the OS handles until
+		// the entire group exits so a later cleanup can observe completion.
+		for delay := 10 * time.Millisecond; !process.WaitEmpty(s.cmd, 0); delay = min(2*delay, time.Second) {
+			time.Sleep(delay)
+		}
 		process.Release(s.cmd)
 		close(s.reaped)
 	}()
-	scanner := bufio.NewScanner(stdout)
+	scanner := bufio.NewScanner(s.stdout)
 	scanner.Buffer(make([]byte, 64*1024), maxMCPFrameBytes)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -194,6 +199,7 @@ func (s *stdioRPCSession) stop() {
 	s.once.Do(func() {
 		close(s.closed)
 		_ = process.Signal(s.cmd, syscall.SIGKILL)
+		_ = s.stdout.Close()
 		_ = s.stdin.Close()
 	})
 }
@@ -202,9 +208,7 @@ func (s *stdioRPCSession) close() error {
 	s.stop()
 	select {
 	case <-s.reaped:
-		if s.clean {
-			return nil
-		}
+		return nil
 	case <-time.After(2 * time.Second):
 	}
 	return mcpproxy.ErrCleanupUnconfirmed

@@ -29,7 +29,6 @@ import {
 } from "@/features/local-computer/local-plugin";
 import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
 import { computersMessages } from "@/features/local-computer/computers.messages";
-import { appSupported } from "@/features/local-computer/computer-readiness";
 import {
   desktopComputerApi,
   useDesktopComputer,
@@ -267,8 +266,8 @@ export function PluginsPage() {
     );
   }
 
-  const supported = appSupported(selectedComputer, "acp");
-  const online = selectedComputer.status === "online" && supported;
+  const online =
+    selectedComputer.status === "online" && !selectedComputer.upgrade_required;
   const local =
     !!desktopPluginsApi() &&
     !!thisComputerId &&
@@ -288,7 +287,7 @@ export function PluginsPage() {
   listParams.delete("plugin");
   const notices = (
     <>
-      {!supported ? (
+      {selectedComputer.upgrade_required ? (
         <p role="status">{t(pluginsMessages.upgrade)}</p>
       ) : !online ? (
         <div
@@ -567,7 +566,7 @@ export function PluginsPage() {
             })}
           </ul>
         )}
-        {selectedComputer.allow_unverified_plugins !== undefined ? (
+        {plugins && selectedComputer.allow_unverified_plugins !== undefined ? (
           <SettingsCard>
             <SettingRow
               label={t(pluginsMessages.allowUnverifiedTitle)}

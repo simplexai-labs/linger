@@ -416,6 +416,7 @@ export function localChannelAdapter(
       runtimeStatus: "error",
     };
   }
+  const maxMediaBytes = 512 * 1024;
   const capabilities = channelCapabilities({
     max_text_chars:
       typeof config.max_text_chars === "number" ? config.max_text_chars : 3000,
@@ -425,7 +426,7 @@ export function localChannelAdapter(
   });
   return {
     provider,
-    capabilities,
+    capabilities: { ...capabilities, maxMediaBytes },
     async start(ctx) {
       signal = ctx.signal;
       onStatus = ctx.onStatus;
@@ -519,7 +520,7 @@ export function localChannelAdapter(
     ...(capabilities.media?.length
       ? {
           async sendMedia(media: OutboundChannelMedia): Promise<SendOutcome> {
-            if (media.bytes.byteLength > 524288)
+            if (media.bytes.byteLength > maxMediaBytes)
               return {
                 ok: false,
                 retryable: false,

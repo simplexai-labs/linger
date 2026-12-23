@@ -132,6 +132,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   The optional manifest scan hint sets dialog instructions and retry wording.
   The plugin view alone determines the active controls. A verification step
   can keep the original QR and copy action visible alongside the input.
+  A plugin deep link pins one channel to a Computer. Otherwise prefer its
+  bound Computer and show an available alternative for explicit re-pairing.
+  Detect plugin support from inventory or a reported ACP runtime.
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.

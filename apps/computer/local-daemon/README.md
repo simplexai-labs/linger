@@ -65,7 +65,9 @@ The inventory holds 32 packages. Desktop refuses imports beyond that limit.
 If manual installs exceed it, matching enabled grants have priority, then ID order.
 A canceled request waiting for the writer cannot change execution policy.
 The reviewed package's `bin/` and `runtime/node_modules/.bin/` take priority
-over the system PATH. Programs on PATH remain managed by the host. Uninstall removes the registered source and local
+over the system PATH. Links must resolve inside the reviewed package. The
+Daemon appends its bundled Node directory to the plugin search path when
+available. Programs on PATH remain managed by the host. Uninstall removes the registered source and local
 settings, leaving host installations alone.
 
 A stdio connector may declare `"data_file": {"env": "LEDGER_PATH", "name": "entries.db"}`.
@@ -168,11 +170,13 @@ After sign-in, newly granted scopes can satisfy the challenge. An explicit
 scope gap stays `partial`. Ambiguous evidence stays `unverified` until that
 tool succeeds on a user request. A listing or another tool's success cannot
 clear it. Disconnect clears this local account's challenges. Changing a
-static token resets only the affected connector.
+static token resets only the affected connector. Rechecking or resaving the
+same token lets the owner retry a denied tool. The call remains unverified
+until it succeeds. Discovery never replays that call.
 
 OAuth grants are sealed in the plugin store per package fingerprint and
 connector, separate from the environment. A refresh keeps the same account
-binding. Concurrent callers share one refresh per connector. The issuer
+binding. Concurrent callers share one refresh per connector and grant. The issuer
 request runs outside the writer lock. Before saving, the manager rereads
 the latest state and verifies the fingerprint and original grant. An
 explicit reconnect suspends the old session before saving the new one.

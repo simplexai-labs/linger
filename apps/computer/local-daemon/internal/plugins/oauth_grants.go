@@ -24,7 +24,7 @@ type tokenRefresh struct {
 func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey, c ConnectorSpec) (oauthGrant, error) {
 	current := state.Plugins[key.plugin].OAuth[key.connector]
 	job := m.refreshing[key]
-	if job == nil {
+	if job == nil || job.grant.ID != current.ID {
 		job = &tokenRefresh{done: make(chan struct{}), grant: current, err: errLoginRequired}
 		m.refreshing[key] = job
 		go m.rotateGrant(state.Plugins[key.plugin].Fingerprint, key, c, job)
@@ -53,7 +53,12 @@ func (m *Manager) rotateGrant(fingerprint string, key connectorKey, c ConnectorS
 	}
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	defer func() { delete(m.refreshing, key); close(job.done) }()
+	defer func() {
+		if m.refreshing[key] == job {
+			delete(m.refreshing, key)
+		}
+		close(job.done)
+	}()
 	job.err = err
 	if err != nil && !errors.Is(err, errLoginRequired) {
 		return

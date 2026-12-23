@@ -257,11 +257,11 @@ func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIM
 	return b, nil
 }
 
-func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error) {
+func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetIMChannelBindingEnabledParams) (store.SetIMChannelBindingEnabledRow, error) {
 	for id, b := range f.bindings {
 		if b.TenantID == arg.TenantID && b.HumanActorID == arg.HumanActorID && b.Provider == arg.Provider {
 			if b.ID != arg.ExpectedID || b.Enabled == arg.Enabled {
-				return store.ImChannelBinding{}, pgx.ErrNoRows
+				return store.SetIMChannelBindingEnabledRow{}, pgx.ErrNoRows
 			}
 			delete(f.bindings, id)
 			if !b.Enabled && arg.Enabled && arg.NewID.Valid && strings.TrimSpace(arg.NewID.String) != "" {
@@ -277,10 +277,10 @@ func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetI
 				b.RuntimeStatus = "disconnected"
 			}
 			f.bindings[b.ID] = b
-			return b, nil
+			return store.SetIMChannelBindingEnabledRow(b), nil
 		}
 	}
-	return store.ImChannelBinding{}, pgx.ErrNoRows
+	return store.SetIMChannelBindingEnabledRow{}, pgx.ErrNoRows
 }
 
 func (f *fakeStore) DeleteIMChannelBinding(_ context.Context, arg store.DeleteIMChannelBindingParams) (int64, error) {
@@ -1263,5 +1263,12 @@ func TestColdChannelCatalogFailureIsRetryable(t *testing.T) {
 	}
 	if _, err := s.PluginName(t.Context(), "wechat"); err != nil {
 		t.Fatal("lost warm catalog")
+	}
+}
+
+func TestPairingRejectsNonCanonicalFingerprintBeforeReservation(t *testing.T) {
+	_, err := (&Service{}).StartPairingOnComputer(t.Context(), "tenant", "account", "actor", "plugin.example.chat", "pc", strings.Repeat("A", 64))
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v", err)
 	}
 }

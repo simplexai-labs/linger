@@ -130,7 +130,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		return Execution{}, false
 	}
 	id, grant := chosen.spec.ID, chosen.localGrant
-	env := augmentPluginRuntimeEnv(baseEnv)
+	env := m.runtimeEnvironment(baseEnv)
 	for k, v := range chosen.env {
 		if !IsForbiddenEnvKey(k) && v != "" {
 			env[k] = v

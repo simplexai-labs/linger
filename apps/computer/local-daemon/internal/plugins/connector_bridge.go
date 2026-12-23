@@ -131,11 +131,12 @@ type connectorBridgeServer struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 
-	mu           sync.Mutex
-	stdioSession *stdioRPCSession
-	httpClient   *http.Client
-	httpSession  *httpMCPSession
-	closeOnce    sync.Once
+	mu              sync.Mutex
+	previousFailure *browserAuthorization
+	stdioSession    *stdioRPCSession
+	httpClient      *http.Client
+	httpSession     *httpMCPSession
+	closeOnce       sync.Once
 }
 
 func openConnectorBridgeServer(
@@ -160,13 +161,14 @@ func openConnectorBridgeServer(
 	}
 	ctx, cancel := context.WithCancel(parent)
 	b := &connectorBridgeServer{
-		path:       "/mcp/" + rand.Text(),
-		ctx:        ctx,
-		cancel:     cancel,
-		identity:   identity,
-		connector:  conn,
-		ready:      make(chan struct{}),
-		httpClient: httpClient,
+		path:            "/mcp/" + rand.Text(),
+		ctx:             ctx,
+		cancel:          cancel,
+		identity:        identity,
+		connector:       conn,
+		previousFailure: conn.failedAttempt,
+		ready:           make(chan struct{}),
+		httpClient:      httpClient,
 	}
 	b.url = "http://" + listener.Addr().String() + b.path
 	b.server = &http.Server{

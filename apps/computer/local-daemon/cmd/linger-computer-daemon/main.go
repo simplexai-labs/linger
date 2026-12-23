@@ -357,7 +357,12 @@ func run(args []string) (resultErr error) {
 	terminalCache := provider.NewTerminalEnvironmentCache()
 	pluginChanges := make(chan struct{}, 1)
 	acpEnabled := computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp")
+	nodeExecutable := ""
+	if toolInstallation != nil {
+		nodeExecutable = toolInstallation.NodePath
+	}
 	localPlugins := plugins.NewManager(plugins.Options{
+		NodePath:       nodeExecutable,
 		ComputerID:     computer.ComputerID,
 		DisableACP:     !acpEnabled,
 		StateDirectory: computer.StateDirectory,

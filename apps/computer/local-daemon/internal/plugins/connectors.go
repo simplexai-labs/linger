@@ -68,9 +68,10 @@ type mcpToolDef struct {
 }
 
 type resolvedConnector struct {
-	denied    map[string]toolDenial
-	challenge oauthChallenge
-	oauth     oauthGrant
+	failedAttempt *browserAuthorization
+	denied        map[string]toolDenial
+	challenge     oauthChallenge
+	oauth         oauthGrant
 
 	binding        *connectorBinding
 	pluginID       string

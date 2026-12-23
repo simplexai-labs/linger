@@ -90,7 +90,7 @@ func (c resolvedConnector) current() (resolvedConnector, bool) {
 	if !plugin.diagnostic.Enabled || plugin.grant != b.grant || (c.spec.Transport == "stdio" && (b.localGrant == 0 || plugin.localGrant != b.localGrant)) {
 		return resolvedConnector{}, false
 	}
-	for i, next := range plugin.connectors {
+	for _, next := range plugin.connectors {
 		if next.spec.ID != c.spec.ID || next.executablePath != c.executablePath || !next.bindable() {
 			continue
 		}
@@ -101,7 +101,6 @@ func (c resolvedConnector) current() (resolvedConnector, bool) {
 			break
 		}
 		next.binding = b
-		next.diagnostic.AuthorizationAttempt = plugin.diagnostic.Connectors[i].AuthorizationAttempt
 		return next, true
 	}
 	return resolvedConnector{}, false
@@ -145,10 +144,17 @@ func (b *connectorBridgeServer) connectAndCall(ctx context.Context, name string,
 			tools, _ := json.Marshal(c.tools)
 			return loginText("Tools available. Authorization: " + c.diagnostic.Authorization + ". Continue with call_tool using these available tools: " + string(tools)), nil
 		}
+		// A denial from before this invitation must not end its wait.
+		b.mu.Lock()
+		if !wait {
+			b.previousFailure = c.failedAttempt
+		}
+		failed := c.failedAttempt != nil && c.failedAttempt != b.previousFailure
+		b.mu.Unlock()
 		if !wait {
 			return loginText("Send this exact Markdown once with teamhub message direct to the owner, then immediately call connect with wait=true to continue. Only the owner can approve in Linger.\n" + b.connector.binding.link), nil
 		}
-		if c.diagnostic.AuthorizationAttempt == "failed" {
+		if failed {
 			return nil, errLoginRequired
 		}
 		select {

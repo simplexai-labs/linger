@@ -19,7 +19,7 @@ interface ViewProps {
   busy: boolean;
   error: string | undefined;
   onEdit: () => void;
-  submit: (value: string) => Promise<void>;
+  submit: (value: string) => Promise<boolean>;
 }
 
 function safeLink(value?: string) {
@@ -103,8 +103,9 @@ function PairingField({
       onSubmit={(event) => {
         event.preventDefault();
         if (!value.trim() || busy) return;
-        void submit(part.secret ? value : value.trim());
-        if (code) setValue("");
+        void submit(part.secret ? value : value.trim()).then((acknowledged) => {
+          if (code && acknowledged) setValue("");
+        });
       }}
     >
       <label

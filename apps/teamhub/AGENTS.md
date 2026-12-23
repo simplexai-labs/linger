@@ -143,7 +143,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Computer. Confirmation consumes both in the binding write. Abandoned
   attempts become eligible for cleanup after the pairing deadline, even if
   a start response was lost. Replacing or deleting a binding queues its sealed
-  session handle for cleanup, independent of the new binding.
+  session handle for cleanup, independent of the new binding. Only a successful
+  toggle or disconnect cancels pending pairing. Removing a Computer pauses
+  its local bindings and retires its pairing reservations in the same transaction.
 - `internal/document` owns Library batch moves and trash. The caller supplies
   one view, the expected folder (omitted for root), and 1–500 unique Document
   IDs. Recheck the entire selection in a single transaction. Personal moves

@@ -401,8 +401,10 @@ func purgeAndRemoveLocalComputer(ctx context.Context, queries *store.Queries, co
 	if err := queries.DeleteLocalComputerTtsSnapshot(ctx, computerID); err != nil {
 		return err
 	}
-	_, err := queries.RemoveAgentRuntimeLocalComputer(ctx, computerID)
-	return err
+	if _, err := queries.RemoveAgentRuntimeLocalComputer(ctx, computerID); err != nil {
+		return err
+	}
+	return queries.RetireComputerChannels(ctx, computerID)
 }
 
 func (s *Service) ConsumeLocalComputerEnrollment(ctx context.Context, input ConsumeLocalComputerEnrollmentInput) (ConsumeLocalComputerEnrollmentResult, error) {

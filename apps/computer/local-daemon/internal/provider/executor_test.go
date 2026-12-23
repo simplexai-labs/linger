@@ -1364,3 +1364,41 @@ func TestExecutorCancellationBetweenAwaitFinishAndPrefillStartNeverEmitsPrefill(
 		}
 	})
 }
+
+func TestACPTurnStartOwnsReviewOrdering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan native.Event)
+		outcomes := make(chan native.Outcome, 1)
+		executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return fakeBackend{session: &native.Run{Events: events, Outcome: outcomes}, onExecute: func(spec native.RunSpec) {
+				spec.PermissionReviewer.ObserveReview("review", "")
+				spec.PermissionReviewer.ObserveReview("review", "declined")
+			}}, nil
+		}}
+		var published []string
+		execution, err := executor.Start(t.Context(), OperationSpec{
+			Provider: "acp", ExecutablePath: "/bin/acp", WorkingDirectory: t.TempDir(),
+			TaskID: "startup-review", OperationKind: "run.start", PermissionReview: true,
+		}, func(_ context.Context, e protocol.Event) error {
+			var payload struct{ Type string }
+			if err := json.Unmarshal(e.Payload, &payload); err != nil {
+				return err
+			}
+			published = append(published, payload.Type)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(published) != 0 {
+			t.Errorf("published before ACP turn start: %v", published)
+		}
+		events <- native.Event{Kind: native.EventStatus, TurnID: "turn"}
+		close(events)
+		outcomes <- native.Outcome{Status: "completed"}
+		if result := <-execution.Result; result.Status != "completed" || strings.Join(published, ",") != "run.started,activity.started,activity.finished" {
+			t.Fatalf("result = %+v, published = %v", result, published)
+		}
+	})
+}

@@ -11,6 +11,7 @@ export type ChannelPairingStatus =
 
 export interface ChannelCapabilities {
   readonly maxTextChars: number;
+  readonly maxMediaBytes?: number;
   readonly supportsTyping: boolean;
   readonly media?: readonly ("image" | "file")[];
 }

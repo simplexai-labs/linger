@@ -82,7 +82,11 @@ function silentLogger() {
 
 class FakeAdapter implements ChannelAdapter {
   readonly provider: ChannelProvider = "wechat";
-  readonly capabilities = { maxTextChars: 3800, supportsTyping: true };
+  readonly capabilities: ChannelAdapter["capabilities"] = {
+    maxTextChars: 3800,
+    supportsTyping: true,
+    maxMediaBytes: 512 * 1024,
+  };
   readonly sent: OutboundChannelMessage[] = [];
   readonly sentMedia: OutboundChannelMedia[] = [];
   readonly typing: boolean[] = [];
@@ -631,7 +635,8 @@ describe("ChannelSupervisor", () => {
           value: { accepted: true, kind: "message", room_id: "room_1" },
         };
       },
-      async downloadDocument(_id, docId) {
+      async downloadDocument(_id, docId, maxBytes) {
+        expect(maxBytes).toBe(512 * 1024);
         return docs.get(docId);
       },
       async listOutbound(_id, afterSeq) {
@@ -960,7 +965,10 @@ describe("ChannelSupervisor", () => {
 
     // Default factory rejects untrusted base_url without aborting reconcile for imc_good.
     const defaultSup = new ChannelSupervisor({
-      createAdapter: createWeChatPlugin(silentLogger(), fetch).createAdapter,
+      createAdapter: createWeChatPlugin(
+        silentLogger(),
+        async () => new Response(null, { status: 503 }),
+      ).createAdapter,
       teamHub,
       logger: silentLogger(),
     });
@@ -2354,6 +2362,7 @@ describe("local private channels", () => {
     );
     expect(adapter?.capabilities).toEqual({
       media: ["image"],
+      maxMediaBytes: 512 * 1024,
       maxTextChars: 1024,
       supportsTyping: true,
     });

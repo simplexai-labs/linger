@@ -126,7 +126,7 @@ func (m *Manager) evaluatePlugin(
 	}
 	sort.Strings(configuredKeys)
 
-	mergedEnv := augmentPluginRuntimeEnv(baseEnv)
+	mergedEnv := m.runtimeEnvironment(baseEnv)
 	for k, v := range filteredEnv {
 		mergedEnv[k] = v
 	}
@@ -145,7 +145,7 @@ func (m *Manager) evaluatePlugin(
 	var modUnixNs int64
 	installed := true
 	if hasRuntime {
-		entryPath, execPath, modUnixNs = spec.findCommandExecutable(spec.Command, baseEnv)
+		entryPath, execPath, modUnixNs = spec.findCommandExecutable(spec.Command, mergedEnv)
 		installed = execPath != ""
 	} else if len(spec.Connectors) > 0 {
 		for _, conn := range spec.Connectors {

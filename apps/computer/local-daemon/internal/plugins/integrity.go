@@ -57,6 +57,18 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 	return hashTreeAndSkills(srcRoot, scope, nil)
 }
 
+func packageTarget(root, path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || !filepath.IsLocal(rel) || dependencyCachePath(filepath.ToSlash(rel)) {
+		return "", fs.ErrInvalid
+	}
+	return resolved, nil
+}
+
 // Feed package and Skill digests from the same stream. A second read could
 // approve Skill bytes that were never part of the owner's package fingerprint.
 func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (string, error) {
@@ -65,7 +77,11 @@ func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (str
 		byName[s.Name] = sha256.New()
 	}
 	h := sha256.New()
-	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
+	root, err := filepath.EvalSymlinks(srcRoot)
+	if err != nil {
+		return "", err
+	}
+	err = filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -93,7 +109,10 @@ func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (str
 			if skill != nil {
 				return fs.ErrInvalid
 			}
-			// npm builds .bin links. Bind consent to the target without walking it.
+			// npm links are safe only when their target is also covered by this tree.
+			if _, err := packageTarget(root, path); err != nil {
+				return err
+			}
 			target, err := os.Readlink(path)
 			if err != nil {
 				return err

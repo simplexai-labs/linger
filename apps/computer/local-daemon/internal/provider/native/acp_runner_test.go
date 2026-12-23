@@ -773,3 +773,17 @@ func TestACPEarlyOptionsStayWithTheirSession(t *testing.T) {
 		t.Fatal("leaked options across sessions")
 	}
 }
+
+func TestACPCommandReviewMatchesActivity(t *testing.T) {
+	d := &acpDialect{}
+	for _, kind := range []string{"", "other", "execute"} {
+		call := acpUpdate{Kind: kind, Name: "bash", RawInput: json.RawMessage(`{"command":"echo hello"}`)}
+		action := d.review("acp", call, t.TempDir()).Action
+		if action.Surface != "shell" || action.Command != "echo hello" || d.activity(call.Name, kind, d.input(call.RawInput)) != ActivityCommand {
+			t.Errorf("inconsistent command for kind %q: %+v", kind, action)
+		}
+	}
+	if acpCommand("read", map[string]any{"command": "example"}) || acpCommand("", nil) {
+		t.Fatal("non-command classified as shell")
+	}
+}

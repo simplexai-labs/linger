@@ -39,12 +39,8 @@ func (spec Spec) bundledExecutable(rawCommand string) (entryPath, resolvedPath s
 	for _, dir := range directories {
 		for _, suffix := range suffixes {
 			candidate := filepath.Join(dir, command+suffix)
-			resolved, err := filepath.EvalSymlinks(candidate)
+			resolved, err := packageTarget(root, candidate)
 			if err != nil {
-				continue
-			}
-			rel, err := filepath.Rel(root, resolved)
-			if err != nil || !filepath.IsLocal(rel) || dependencyCachePath(filepath.ToSlash(rel)) {
 				continue
 			}
 			info, statErr := os.Stat(resolved)
@@ -60,7 +56,7 @@ func (spec Spec) bundledExecutable(rawCommand string) (entryPath, resolvedPath s
 	return "", "", 0
 }
 
-func augmentPluginRuntimeEnv(baseEnv map[string]string) map[string]string {
+func (m *Manager) runtimeEnvironment(baseEnv map[string]string) map[string]string {
 	// Keep generated Python bytecode out of reviewed package directories.
 	env := map[string]string{"PYTHONDONTWRITEBYTECODE": "1"}
 	for _, key := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATHEXT", "WINDIR"} {
@@ -91,7 +87,7 @@ func augmentPluginRuntimeEnv(baseEnv map[string]string) map[string]string {
 			}
 		}
 	}
-	toolsNode := strings.TrimSpace(baseEnv["LINGER_TOOLS_NODE_PATH"])
+	toolsNode := m.nodePath
 	if filepath.IsAbs(toolsNode) {
 		if info, err := os.Stat(toolsNode); err == nil && info.Mode().IsRegular() {
 			nodeDir := filepath.Dir(toolsNode)

@@ -76,7 +76,7 @@ func ServeACPMCPStdio(endpoint string, in io.Reader, out io.Writer) error {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
 		resp, err := client.Do(req)
-		if err != nil || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusNotFound {
+		if err != nil || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusNotFound {
 			// A parked bridge can be unbound between turns. Never replay a tool call.
 			if resp != nil {
 				_ = resp.Body.Close()
