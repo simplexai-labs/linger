@@ -7329,7 +7329,11 @@ test("Desktop-managed startup auto-generates private takeover bridge env for Tea
   const teamhubService = services.find(
     (options) => options.name === "teamhub",
   )!;
-  if (process.platform === "darwin") {
+  if (
+    process.platform === "darwin" ||
+    process.platform === "linux" ||
+    process.platform === "win32"
+  ) {
     const managedSecret = (
       await readFile(path.join(root, "browser-takeover.secret"), "utf8")
     ).trim();
@@ -7338,6 +7342,11 @@ test("Desktop-managed startup auto-generates private takeover bridge env for Tea
       managedSecret,
     );
     expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBeTruthy();
+    if (process.platform === "win32") {
+      expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).toMatch(
+        /^\\\\\.\\pipe\\linger-bt-[a-f0-9]{32}$/,
+      );
+    }
     expect(teamhubService.env.LINGER_BROWSER_TAKEOVER_SOCKET).not.toBe(
       "/tmp/inherited-manual.sock",
     );

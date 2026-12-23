@@ -203,16 +203,26 @@ func New(options Options) (*Manager, error) {
 }
 
 // pauseGateEnabled reports whether this Manager enables mid-operation pause
-// coordination (macOS only, when either desktop PiP or the mobile live-viewport
-// / takeover bridge is enabled).
+// coordination: across macOS, Windows, and Linux when the mobile live-viewport
+// / takeover bridge is active, or on macOS when desktop PiP is enabled.
 func (m *Manager) pauseGateEnabled() bool {
-	if m == nil || (!m.features().PiP && m.takeover == nil) {
+	if m == nil {
+		return false
+	}
+	goos := runtime.GOOS
+	if m.goos != "" {
+		goos = m.goos
+	}
+	if m.takeover != nil {
+		return goos == "darwin" || goos == "windows" || goos == "linux"
+	}
+	if !m.features().PiP {
 		return false
 	}
 	if m.goos != "" {
-		return m.goos == "darwin"
+		return goos == "darwin"
 	}
-	return runtime.GOOS == "darwin" && !m.localLinux()
+	return goos == "darwin" && !m.localLinux()
 }
 
 // features returns the resolved UI rollout toggle set for this Manager.
@@ -422,9 +432,11 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
 		op.userChromeRejected.Store(true)
 	}
-	// An opt-in handoff host starts unconnected owners in the isolated Agent
-	// profile. Never substitute that profile for an existing connection.
-	op.chromeRequired = m.takeover == nil && op.userChrome == nil && m.everydayChromeForOwner(spec.TenantID, spec.OwnerActorID)
+	// Preserve the owner's everyday Chrome connection choice even when the local
+	// live-viewport / takeover bridge is configured; unconnected owners with
+	// Chrome installed must still explicitly connect or skip rather than
+	// silently falling back to the isolated CDP profile.
+	op.chromeRequired = m.requiresEverydayChrome(op)
 	catalog, err := m.toolCatalog(ctx, op)
 	if err != nil {
 		return errors.Join(err, op.close())
@@ -465,6 +477,13 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	m.operations[op] = true
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *Manager) requiresEverydayChrome(op *operation) bool {
+	if m == nil || op == nil {
+		return false
+	}
+	return op.userChrome == nil && m.everydayChromeForOwner(op.spec.TenantID, op.spec.OwnerActorID)
 }
 
 func (m *Manager) operationForIdentity(identity mcpproxy.OperationIdentity) *operation {
@@ -695,6 +714,17 @@ func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
 
 func (op *operation) computerCall(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 	if op.computerErr != nil {
+		if name == "report_blocker" {
+			if op.pauseGate != nil {
+				if _, _, waitErr := op.pauseGate.Wait(ctx); waitErr != nil {
+					return nil, waitErr
+				}
+			}
+			if op.phoneReports && phoneChallenge(args) {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+			}
+			return op.reportBlocker(args)
+		}
 		return nil, op.computerUnavailable()
 	}
 	if op.manager.localLinux() {

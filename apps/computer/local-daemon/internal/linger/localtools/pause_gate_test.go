@@ -263,7 +263,7 @@ func TestCuaSessionBatchCallAbortsOnMidBatchPauseWithoutBlocking(t *testing.T) {
 	}
 }
 
-func TestManagerPauseGateOnlyCreatedOnMacOSWithPiP(t *testing.T) {
+func TestManagerPauseGateEnabledMatrix(t *testing.T) {
 	t.Parallel()
 	allOn := computerconfig.DefaultUIFeatures()
 	pipOff := computerconfig.ParseUIFeatures("-pip")
@@ -279,8 +279,12 @@ func TestManagerPauseGateOnlyCreatedOnMacOSWithPiP(t *testing.T) {
 		{name: "darwin with pip enabled", goos: "darwin", features: allOn, want: true},
 		{name: "darwin with pip disabled and no mobile bridge", goos: "darwin", features: pipOff, want: false},
 		{name: "darwin with pip disabled and mobile bridge enabled", goos: "darwin", features: pipOff, takeover: bridge, want: true},
-		{name: "windows with pip enabled", goos: "windows", features: allOn, takeover: bridge, want: false},
-		{name: "linux with pip enabled", goos: "linux", features: allOn, takeover: bridge, want: false},
+		{name: "windows with pip enabled and no mobile bridge", goos: "windows", features: allOn, want: false},
+		{name: "windows with pip disabled and mobile bridge enabled", goos: "windows", features: pipOff, takeover: bridge, want: true},
+		{name: "windows with pip enabled and mobile bridge enabled", goos: "windows", features: allOn, takeover: bridge, want: true},
+		{name: "linux with pip enabled and no mobile bridge", goos: "linux", features: allOn, want: false},
+		{name: "linux with pip disabled and mobile bridge enabled", goos: "linux", features: pipOff, takeover: bridge, want: true},
+		{name: "linux with pip enabled and mobile bridge enabled", goos: "linux", features: allOn, takeover: bridge, want: true},
 	}
 	for _, tc := range cases {
 		m := &Manager{goos: tc.goos, uiFeatures: tc.features, takeover: tc.takeover}

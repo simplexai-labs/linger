@@ -1988,12 +1988,16 @@ in-page) and refuses constructed search or filter URLs with
 `COMPUTER_DEEPLINK_BLOCKED` unless explicit deep-link authorization is passed:
 the Agent reaches a search or filtered listing through the site's own search
 box, menus and links, as a person does.
-On macOS a co-located TeamHub and Daemon can opt into paired-phone
-assistance with matching `LINGER_BROWSER_TAKEOVER_SOCKET` and
-`LINGER_BROWSER_TAKEOVER_SECRET` settings. The socket lives in a private
-directory. Eligible runs may use one isolated Agent Chrome tab from the
-first `ui.humanPage(homeURL)`. This does not expose native windows, the
-user's Chrome profile or the rest of the desktop.
+On macOS, Windows, and Linux a co-located TeamHub and Daemon can enable
+paired-phone assistance and live viewport supervision with matching
+`LINGER_BROWSER_TAKEOVER_SOCKET` and `LINGER_BROWSER_TAKEOVER_SECRET` settings
+(a private Unix socket inside a `0700` user-owned directory on macOS and Linux,
+or a deterministic owner-only Named Pipe `\\.\pipe\linger-bt-<hex>` on Windows).
+Eligible runs without an active everyday-Chrome connection requirement may use
+one isolated Agent Chrome tab from the first `ui.humanPage(homeURL)` for
+interactive takeover; connected everyday Chrome sessions on macOS and Windows
+stay on `user_chrome` and publish non-interactive static-cover checkpoint cards
+without exposing unrelated tabs or the rest of the desktop.
 
 For login, verification and CAPTCHA blockers on that tab, `report_blocker`
 returns from the private driver and finishes the bounded JavaScript call

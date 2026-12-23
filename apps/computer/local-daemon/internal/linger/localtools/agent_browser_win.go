@@ -348,6 +348,7 @@ func (c *cuaSession) finalizeWindowsAgentBrowserLaunch(
 	}
 	c.recordWindowsList(int(window.PID), pidWindows)
 	c.op.recordLaunchDomainRoute(targetURL)
+	c.trackActiveWindow(ctx, map[string]any{"pid": float64(window.PID), "window_id": window.WindowID})
 	vis := c.inspectSharedWindowVisibility(ctx, int(window.PID), window.WindowID, b.Name, occlusionSensitive, true)
 
 	note := "This is the Computer's own window in the user's everyday " + b.Name + " on Windows, with the user's sign-ins and no remote debugging port; work only in this window via ui.window(pid, window_id). Every input stays in the background without moving the user's pointer or stealing focus. Use v.type(role, name, text) or ui.computer.set_value for fields and v.click(role, name) for links and buttons; never use double_click or right_click in Chromium/Edge. For long lists in background Chromium/Edge, use get_window_state({pid, window_id, query}), scroll with a scrollable container's element_token, PageDown when accepted, or page pagination links. Call ui.computer.report_blocker({kind, url}) at once on any captcha, verification, sign-in wall, or rate limit."

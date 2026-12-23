@@ -39,6 +39,7 @@ import { CredentialStore } from "./computer-credential.js";
 import {
   ComputerDaemonModule,
   RUNTIME_PATHS,
+  probeDaemonBrowserTakeoverBridgeSupport,
   protectWithDaemon,
   spawnDaemon,
 } from "./computer-daemon.js";
@@ -633,6 +634,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       initialDaemon.daemonPath,
       path.join(userData, "logs", "computer-daemon.log"),
     ),
+    daemonExecutable: initialDaemon.daemonPath,
     credentials,
     directory: daemonDirectory,
     // The bundled teamhub CLI (or committed V2 store copy), run by the app's
@@ -645,10 +647,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       initialDaemon.appVersion || shellVersion,
     ),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
-    ...(process.platform === "darwin"
+    ...(process.platform === "darwin" ||
+    process.platform === "linux" ||
+    process.platform === "win32"
       ? {
           resolveBrowserTakeoverBridge: (desktopConfig) =>
             localServer.browserTakeoverBridgeEnv(desktopConfig.serverUrl),
+          supportsBrowserTakeoverBridge: (daemonExecutable) =>
+            probeDaemonBrowserTakeoverBridgeSupport(daemonExecutable),
         }
       : {}),
     reconcileLocalmodelsRuntime: async (ctx, env) => {
@@ -856,6 +862,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               shellDaemonPath,
               path.join(userData, "logs", "computer-daemon.log"),
             ),
+            daemonExecutable: shellDaemonPath,
             teamhubCliDirectory: path.join(here, "../teamhub-cli"),
             extraEnv: {
               ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),
@@ -893,6 +900,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
                 daemonExe,
                 path.join(userData, "logs", "computer-daemon.log"),
               ),
+              daemonExecutable: daemonExe,
               teamhubCliDirectory: path.join(daemonDir, "teamhub-cli"),
               extraEnv: {
                 ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),
@@ -945,6 +953,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             shellDaemonPath,
             path.join(userData, "logs", "computer-daemon.log"),
           ),
+          daemonExecutable: shellDaemonPath,
           teamhubCliDirectory: path.join(here, "../teamhub-cli"),
           extraEnv: {
             ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),

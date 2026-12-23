@@ -511,6 +511,7 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 	spec := liveViewportCaptureSpec{
 		Source:   snap.source,
 		WindowID: snap.windowID,
+		PID:      snap.pid,
 		BundleID: snap.bundleID,
 		MaxWidth: maxWidth,
 		Quality:  quality,
@@ -520,6 +521,10 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		if errors.Is(err, errViewportNoOpenPages) {
 			op.bumpViewportPageGen()
 		}
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if op.viewportPageGen.Load() != captureGen {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}

@@ -42,6 +42,7 @@ import {
   connectionState,
   daemonConfig,
   daemonEnvironment,
+  probeDaemonBrowserTakeoverBridgeSupport,
   restartDelay,
   spawnDaemon,
   type ComputerDaemonOptions,
@@ -122,7 +123,9 @@ const setup = (
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
     resolveProxy?: ComputerDaemonOptions["resolveProxy"];
+    daemonExecutable?: ComputerDaemonOptions["daemonExecutable"];
     resolveBrowserTakeoverBridge?: ComputerDaemonOptions["resolveBrowserTakeoverBridge"];
+    supportsBrowserTakeoverBridge?: ComputerDaemonOptions["supportsBrowserTakeoverBridge"];
     reconcileLocalmodelsRuntime?: ComputerDaemonOptions["reconcileLocalmodelsRuntime"];
   } = {},
 ) => {
@@ -181,8 +184,14 @@ const setup = (
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
+    ...(options.daemonExecutable
+      ? { daemonExecutable: options.daemonExecutable }
+      : {}),
     ...(options.resolveBrowserTakeoverBridge
       ? { resolveBrowserTakeoverBridge: options.resolveBrowserTakeoverBridge }
+      : {}),
+    ...(options.supportsBrowserTakeoverBridge
+      ? { supportsBrowserTakeoverBridge: options.supportsBrowserTakeoverBridge }
       : {}),
     ...(options.reconcileLocalmodelsRuntime
       ? { reconcileLocalmodelsRuntime: options.reconcileLocalmodelsRuntime }
@@ -2371,6 +2380,151 @@ describe("ComputerDaemonModule system proxy", () => {
       ).toBeUndefined();
     } finally {
       await remote.daemon.stop();
+    }
+
+    const winPipeBridgeEnv = {
+      LINGER_BROWSER_TAKEOVER_SOCKET:
+        "\\\\.\\pipe\\linger-bt-0123456789abcdef0123456789abcdef",
+      LINGER_BROWSER_TAKEOVER_SECRET: "b".repeat(64),
+    };
+    const resolveWinBridge = vi.fn(async () => winPipeBridgeEnv);
+    const localWin = setup({
+      resolveBrowserTakeoverBridge: resolveWinBridge,
+    });
+    localWin.config.update({ localServer: true });
+    try {
+      await localWin.daemon.start(localWin.ctx);
+      await vi.waitFor(() => expect(localWin.children).toHaveLength(1));
+      expect(resolveWinBridge).toHaveBeenCalledTimes(1);
+      expect(localWin.children[0]!.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+        winPipeBridgeEnv.LINGER_BROWSER_TAKEOVER_SOCKET,
+      );
+      expect(localWin.children[0]!.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+        winPipeBridgeEnv.LINGER_BROWSER_TAKEOVER_SECRET,
+      );
+    } finally {
+      await localWin.daemon.stop();
+    }
+  });
+
+  it("omits takeover bridge env for incompatible legacy daemons and re-probes across reloadBinary", async () => {
+    const bridgeEnv = {
+      LINGER_BROWSER_TAKEOVER_SOCKET:
+        "\\\\.\\pipe\\linger-bt-0123456789abcdef0123456789abcdef",
+      LINGER_BROWSER_TAKEOVER_SECRET: "c".repeat(64),
+    };
+    const resolveBrowserTakeoverBridge = vi.fn(async () => bridgeEnv);
+    const supportsBrowserTakeoverBridge = vi.fn(async (exe: string) =>
+      exe.includes("v2-new"),
+    );
+
+    const env = setup({
+      daemonExecutable: "/opt/linger/v1-legacy/linger-computer-daemon",
+      resolveBrowserTakeoverBridge,
+      supportsBrowserTakeoverBridge,
+    });
+    env.config.update({ localServer: true });
+    try {
+      await env.daemon.start(env.ctx);
+      await vi.waitFor(() => expect(env.children).toHaveLength(1));
+      expect(supportsBrowserTakeoverBridge).toHaveBeenCalledWith(
+        "/opt/linger/v1-legacy/linger-computer-daemon",
+      );
+      expect(resolveBrowserTakeoverBridge).not.toHaveBeenCalled();
+      expect(
+        env.children[0]!.env.LINGER_BROWSER_TAKEOVER_SOCKET,
+      ).toBeUndefined();
+      expect(
+        env.children[0]!.env.LINGER_BROWSER_TAKEOVER_SECRET,
+      ).toBeUndefined();
+
+      // Upgrade via reloadBinary to a compatible daemon binary.
+      env.daemon.reloadBinary({
+        spawn: env.spawn,
+        daemonExecutable: "/opt/linger/v2-new/linger-computer-daemon",
+        whenIdle: false,
+      });
+      await vi.waitFor(() => expect(env.children).toHaveLength(2));
+      expect(supportsBrowserTakeoverBridge).toHaveBeenCalledWith(
+        "/opt/linger/v2-new/linger-computer-daemon",
+      );
+      expect(resolveBrowserTakeoverBridge).toHaveBeenCalledTimes(1);
+      expect(env.children[1]!.env.LINGER_BROWSER_TAKEOVER_SOCKET).toBe(
+        bridgeEnv.LINGER_BROWSER_TAKEOVER_SOCKET,
+      );
+      expect(env.children[1]!.env.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+        bridgeEnv.LINGER_BROWSER_TAKEOVER_SECRET,
+      );
+
+      // Rollback via reloadBinary to the older daemon binary omits bridge env again.
+      env.daemon.reloadBinary({
+        spawn: env.spawn,
+        daemonExecutable: "/opt/linger/v1-legacy/linger-computer-daemon",
+        whenIdle: false,
+      });
+      await vi.waitFor(() => expect(env.children).toHaveLength(3));
+      expect(
+        env.children[2]!.env.LINGER_BROWSER_TAKEOVER_SOCKET,
+      ).toBeUndefined();
+      expect(
+        env.children[2]!.env.LINGER_BROWSER_TAKEOVER_SECRET,
+      ).toBeUndefined();
+    } finally {
+      await env.daemon.stop();
+    }
+  });
+
+  it("probes daemon capabilities CLI cleanly for modern vs legacy binaries", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "daemon-caps-"));
+    try {
+      const modernPath = path.join(dir, "modern-daemon.sh");
+      writeFileSync(
+        modernPath,
+        `#!/bin/sh\nif [ "$1" = "capabilities" ]; then printf '{"browserTakeoverBridge":["darwin","linux","windows"]}\\n'; exit 0; fi\nexit 1\n`,
+      );
+      chmodSync(modernPath, 0o755);
+
+      const legacyPath = path.join(dir, "legacy-daemon.sh");
+      writeFileSync(
+        legacyPath,
+        `#!/bin/sh\necho "linger-computer-daemon requires --config <path>" >&2\nexit 1\n`,
+      );
+      chmodSync(legacyPath, 0o755);
+
+      const flakyPath = path.join(dir, "flaky-daemon.sh");
+      const markerPath = path.join(dir, "flaky.ran");
+      writeFileSync(
+        flakyPath,
+        `#!/bin/sh\nif [ ! -f ${JSON.stringify(markerPath)} ]; then touch ${JSON.stringify(markerPath)}; exit 1; fi\nprintf '{"browserTakeoverBridge":["darwin","linux","windows"]}\\n'\nexit 0\n`,
+      );
+      chmodSync(flakyPath, 0o755);
+
+      if (process.platform !== "win32") {
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(modernPath, "linux"),
+        ).toBe(true);
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(modernPath, "win32"),
+        ).toBe(true);
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(legacyPath, "linux"),
+        ).toBe(false);
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(legacyPath, "win32"),
+        ).toBe(false);
+        // Transient probe failure must not poison subsequent retries.
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(flakyPath, "linux"),
+        ).toBe(false);
+        expect(
+          await probeDaemonBrowserTakeoverBridgeSupport(flakyPath, "linux"),
+        ).toBe(true);
+      }
+      expect(
+        await probeDaemonBrowserTakeoverBridgeSupport(legacyPath, "darwin"),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
