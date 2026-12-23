@@ -2178,26 +2178,13 @@ func TestUserChromeReportBlockerBypassesOccupiedDesktopLane(t *testing.T) {
 	// 3. Wire real ui_exec runtime (with computer endpoint bound to cua.call) and
 	// invoke v.reportBlocker while desktopLane stays held -> card emits and settles
 	// cleanly on both "return" (done) and "cancel" (skip).
-	nodePath, _ := exec.LookPath("node")
-	if nodePath == "" {
-		if _, statErr := os.Stat("/Applications/Linger Canary.app/Contents/Resources/runtime/bin/node"); statErr == nil {
-			nodePath = "/Applications/Linger Canary.app/Contents/Resources/runtime/bin/node"
-		}
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
 	}
-	pwEntry := ""
-	for _, candidate := range []string{
-		"../../../../node_modules/@playwright/mcp/cli.js",
-		"/Applications/Linger Canary.app/Contents/Resources/cli/computer-tools/node_modules/@playwright/mcp/cli.js",
-	} {
-		if abs, absErr := filepath.Abs(candidate); absErr == nil {
-			if _, statErr := os.Stat(abs); statErr == nil {
-				pwEntry = abs
-				break
-			}
-		}
-	}
-	if nodePath == "" || pwEntry == "" {
-		t.Fatalf("missing node (%q) or playwright entry (%q) for ui_exec reportBlocker test", nodePath, pwEntry)
+	pwEntry, err := filepath.Abs("../../../../node_modules/@playwright/mcp/cli.js")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	identity := mcpproxy.OperationIdentity{OperationID: t.Name(), ExecutionLeaseID: "lease-1", RuntimeType: "codex"}
