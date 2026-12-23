@@ -107,10 +107,7 @@ func (b *takeoverBridge) canObserveOperationFrame(snap operationViewportSnapshot
 		}
 		return b.manager.windowShareHelperAvailable()
 	case liveViewportSourceUserChrome:
-		// Everyday Chrome runs without a verified tab-scoped ScreenCaptureKit
-		// window ID, so keep live-frame observation disabled until tab-scoped
-		// capture is wired rather than capturing an arbitrary Chrome window.
-		return false
+		return userChromeObservable(snap)
 	default:
 		return false
 	}
@@ -201,7 +198,7 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 			RunID:                   run.RunID,
 			TaskID:                  run.TaskID,
 			AgentActorID:            run.AgentActorID,
-			Source:                  liveViewportSourceAgentBrowser,
+			Source:                  h.effectiveSource(),
 			AppName:                 appName,
 			BundleID:                bundleID,
 			Summary:                 summary,
@@ -209,7 +206,7 @@ func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewpor
 			PauseBudgetRemainingSec: remainingSec,
 			CanPause:                false,
 			CanObserveFrame:         false,
-			CanTakeover:             true,
+			CanTakeover:             h.allowsInteractiveControl(),
 			Takeover:                takeover,
 		}, h
 	}
@@ -419,8 +416,57 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
+	maxWidth := clampLiveViewportMaxWidth(req.MaxWidth)
+	quality := clampLiveViewportQuality(req.Quality)
 	captureCtx, cancel := context.WithTimeout(r.Context(), liveViewportCaptureTimeout)
 	defer cancel()
+
+	// Preserve a strict global lock hierarchy to prevent AB-BA deadlocks with
+	// browser calls and pinTakeoverPage:
+	//   holdBrowserCalls -> browserLane -> browserFocus -> viewportCaptureSlot
+	useUserChromeLockPath := snap.source == liveViewportSourceUserChrome &&
+		(b.manager == nil || b.manager.captureLiveViewportFrameFn == nil)
+	if useUserChromeLockPath {
+		cached, hasCached := op.freshCachedViewportFrame(snap.source, snap.userChromeClient, maxWidth, time.Now())
+		holdCtx := captureCtx
+		var holdCancel context.CancelFunc
+		if hasCached {
+			holdCtx, holdCancel = context.WithTimeout(captureCtx, userChromeFrameBusyWait)
+		}
+		releaseCalls, err := op.holdBrowserCalls(holdCtx)
+		if holdCancel != nil {
+			holdCancel()
+		}
+		if err != nil {
+			if hasCached && r.Context().Err() == nil && !op.viewportTakeoverBusy.Load() && !b.isTakeoverSession(req.Runs, req.ViewportSessionID) {
+				returnedID, _ := op.pages.returnedTarget()
+				latest := op.viewportSnapshot()
+				if returnedID == "" && !latest.closing && latest.source == liveViewportSourceUserChrome &&
+					latest.userChromeClient == snap.userChromeClient && userChromeObservable(latest) {
+					writeLiveViewportFrameResponse(w, req, cached.jpeg, cached.width, cached.height, cached.version, cached.etag)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		defer releaseCalls()
+		var releaseLane func()
+		captureCtx, releaseLane, err = op.manager.holdLane(captureCtx, browserLane(op.spec.AgentID))
+		if err != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		defer releaseLane()
+		var releaseFocus func()
+		captureCtx, releaseFocus, err = op.manager.holdBrowserFocus(captureCtx)
+		if err != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		defer releaseFocus()
+	}
+
 	releaseSlot, err := op.acquireViewportCaptureSlot(captureCtx)
 	if err != nil {
 		w.WriteHeader(http.StatusConflict)
@@ -441,6 +487,11 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusGone)
 		return
 	}
+	if !useUserChromeLockPath && snap.source == liveViewportSourceUserChrome &&
+		(b.manager == nil || b.manager.captureLiveViewportFrameFn == nil) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	if snap.source == "" || !b.canObserveOperationFrame(snap) {
 		w.WriteHeader(http.StatusConflict)
 		return
@@ -449,8 +500,8 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 		Source:   snap.source,
 		WindowID: snap.windowID,
 		BundleID: snap.bundleID,
-		MaxWidth: clampLiveViewportMaxWidth(req.MaxWidth),
-		Quality:  clampLiveViewportQuality(req.Quality),
+		MaxWidth: maxWidth,
+		Quality:  quality,
 	}
 	jpegBytes, width, height, err := b.captureLiveViewportFrame(captureCtx, op, snap, spec)
 	if err != nil || len(jpegBytes) == 0 || width < 1 || height < 1 || len(jpegBytes) > liveViewportMaxFrameBytes {
@@ -467,8 +518,21 @@ func (b *takeoverBridge) serveLiveViewportFrame(w http.ResponseWriter, r *http.R
 	}
 	version := op.viewportFrameVer
 	etag := op.viewportFrameETag
+	if snap.source == liveViewportSourceUserChrome {
+		op.viewportLastJPEG = jpegBytes
+		op.viewportLastWidth = width
+		op.viewportLastHeight = height
+		op.viewportLastMaxWidth = maxWidth
+		op.viewportLastAt = time.Now()
+		op.viewportLastSource = snap.source
+		op.viewportLastClient = snap.userChromeClient
+	}
 	op.viewportFrameMu.Unlock()
 
+	writeLiveViewportFrameResponse(w, req, jpegBytes, width, height, version, etag)
+}
+
+func writeLiveViewportFrameResponse(w http.ResponseWriter, req liveViewportFrameRequest, jpegBytes []byte, width, height int, version uint64, etag string) {
 	if etagMatches(req.IfNoneMatch, etag) || (req.SinceVersion > 0 && req.SinceVersion == version) {
 		w.Header().Set("ETag", etag)
 		w.WriteHeader(http.StatusNotModified)

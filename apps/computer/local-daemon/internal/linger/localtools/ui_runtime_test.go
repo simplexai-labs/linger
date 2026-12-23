@@ -637,14 +637,15 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 func TestTakeoverGuideIsScopedToEligibleSessionsAndKeepsWarmupSchema(t *testing.T) {
 	spec := provider.OperationSpec{ExecutionRunRef: "run"}
 	for _, tc := range []struct {
-		name    string
-		op      *operation
-		enabled bool
+		name            string
+		op              *operation
+		takeoverGuide   bool
+		userChromeGuide bool
 	}{
-		{"agent browser", &operation{spec: spec}, true},
-		{"everyday chrome", &operation{spec: spec, userChrome: &browserConnection{}}, false},
-		{"live", &operation{spec: spec, live: true}, false},
-		{"missing run", &operation{}, false},
+		{"agent browser", &operation{spec: spec}, true, false},
+		{"everyday chrome", &operation{spec: spec, userChrome: &browserConnection{}}, false, true},
+		{"live", &operation{spec: spec, live: true}, false, false},
+		{"missing run", &operation{}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUIRuntimeDriverFixtureForOperation(t, runtime.GOOS, false, computerconfig.DefaultUIFeatures(), "browser", []string{"browser_snapshot"}, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
@@ -665,8 +666,10 @@ func TestTakeoverGuideIsScopedToEligibleSessionsAndKeepsWarmupSchema(t *testing.
 			}
 			defer clear()
 			first := f.execute(t, `return await ui.browser.snapshot({});`)
-			if !strings.Contains(string(first), `"ui_guide":`) || strings.Contains(string(first), TakeoverGuide) != tc.enabled {
-				t.Fatalf("wrong takeover guidance for %s", tc.name)
+			if !strings.Contains(string(first), `"ui_guide":`) ||
+				strings.Contains(string(first), TakeoverGuide) != tc.takeoverGuide ||
+				strings.Contains(string(first), UserChromeBlockerGuide) != tc.userChromeGuide {
+				t.Fatalf("wrong takeover guidance for %s: %s", tc.name, first)
 			}
 		})
 	}

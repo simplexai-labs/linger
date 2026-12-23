@@ -26,6 +26,10 @@ import (
 // Computer whose owner enabled the private mobile browser channel.
 const TakeoverGuide = "Paired phone mode: ui.humanPage(homeURL) can open a single isolated Agent Chrome tab for phone assistance. Use the returned web refs with v.type, v.click and v.press. On sign-in walls, login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha. Never solve checks, share codes or ask for a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, continue there and check actual results after submission. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
 
+// UserChromeBlockerGuide describes the report_blocker handoff flow when the
+// Agent drives the owner's connected everyday Chrome with a paired phone.
+const UserChromeBlockerGuide = "Paired phone mode (everyday Chrome): on sign-in walls, QR login dialogs, verification or CAPTCHA, always return await v.reportBlocker(kind) with login_required, verification or captcha so the owner receives an in-chat checkpoint card with a screenshot to save/scan or complete in Chrome. Never solve checks, share codes or end with only a chat reply. Wait for the tool. Only on explicit takeover=returned, read ui.page() without a URL, verify the gate cleared, and continue there. Report a remaining gate again. Respect rate limits and stop if no handoff is available."
+
 const (
 	phoneWaitLimit          = 12 * time.Hour
 	phoneIdleLimit          = 5 * time.Minute
@@ -152,10 +156,40 @@ type handoff struct {
 	sessionID                string
 	appName                  string
 	bundleID                 string
+	source                   string
+	nonInteractive           bool
+	validateFn               func(context.Context) error
 	coverJPEG                []byte
 	coverWidth               int
 	coverHeight              int
 	coverETag                string
+}
+
+func (h *handoff) effectiveSource() string {
+	if h != nil && h.source != "" {
+		return h.source
+	}
+	return liveViewportSourceAgentBrowser
+}
+
+func (h *handoff) allowsInteractiveControl() bool {
+	return h != nil && !h.nonInteractive
+}
+
+func (h *handoff) validate(ctx context.Context) error {
+	if h == nil {
+		return errTakeoverPageLost
+	}
+	if h.page != nil {
+		return h.page.validate(ctx)
+	}
+	if h.validateFn != nil {
+		return h.validateFn(ctx)
+	}
+	if h.allowsInteractiveControl() {
+		return errTakeoverPageLost
+	}
+	return nil
 }
 
 func startTakeover(path, secret string) (*takeoverBridge, error) {
@@ -261,6 +295,7 @@ func (h *handoff) finish(state string) {
 	h.status = state
 	h.clear()
 	h.page = nil
+	h.validateFn = nil
 	close(h.done)
 }
 func (h *handoff) clear() {
@@ -295,6 +330,10 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	}
 	if time.Until(expires) < 10*time.Second {
 		return nil, false
+	}
+	initialSnap := op.viewportSnapshot()
+	if op.manager.pinTakeoverPageFn == nil && initialSnap.source == liveViewportSourceUserChrome && initialSnap.userChromeSession != nil {
+		return op.offerUserChromeBlocker(wait, check.Kind, check.URL, run, expires)
 	}
 	pinCtx, cancel := context.WithTimeout(wait, 15*time.Second)
 	desktop, release, err := op.manager.holdLane(pinCtx, desktopLane)
@@ -388,6 +427,7 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 		sessionID:   snap.sessionID,
 		appName:     appName,
 		bundleID:    bundleID,
+		source:      liveViewportSourceAgentBrowser,
 		coverJPEG:   coverJPEG,
 		coverWidth:  coverWidth,
 		coverHeight: coverHeight,
@@ -419,6 +459,165 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	} else {
 		op.takeoverStopped = true
 		op.chromeBlocked = check.Kind
+	}
+	op.mu.Unlock()
+	result, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "structuredContent": map[string]string{"takeover": state}})
+	return result, true
+}
+
+// offerUserChromeBlocker publishes a non-interactive static-cover checkpoint
+// card (canTakeover=false) for an everyday-Chrome sign-in, QR, or verification
+// blocker while keeping the owner's Chrome tab intact and never holding desktopLane.
+func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL string, run takeoverRun, expires time.Time) (json.RawMessage, bool) {
+	b := op.manager.takeover
+	origin := takeoverOrigin(rawURL)
+	if b == nil || origin == "" || op.live {
+		return nil, false
+	}
+	b.mu.Lock()
+	occupied := b.reserving || (b.current != nil && (b.current.status == "pending" || b.current.status == "controlled"))
+	if !occupied {
+		b.reserving = true
+	}
+	b.mu.Unlock()
+	if occupied {
+		return nil, false
+	}
+	published := false
+	defer func() {
+		if !published {
+			b.mu.Lock()
+			b.reserving = false
+			b.mu.Unlock()
+		}
+	}()
+	op.viewportTakeoverBusy.Store(true)
+	defer op.viewportTakeoverBusy.Store(false)
+
+	pinCtx, cancelPin := context.WithTimeout(wait, 15*time.Second)
+	releaseCalls, err := op.holdBrowserCalls(pinCtx)
+	cancelPin()
+	if err != nil {
+		return nil, false
+	}
+	op.mu.Lock()
+	ambiguous := op.chromeSites[siteOf(origin)] || op.chromeBlocked == "rate_limited"
+	unknown := op.browserUnknown != nil || op.unknown || op.closing || op.takeoverStopped
+	op.mu.Unlock()
+	observed, _ := op.pages.current()
+	session := op.userChromeSession
+	client := op.browser
+	if ambiguous || unknown || session == nil || session.disconnectedByOwner.Load() || op.userChromeRejected.Load() ||
+		client == nil || client.closed() || client.isRelayClosed() ||
+		takeoverOrigin(observed) != origin {
+		releaseCalls()
+		return nil, false
+	}
+
+	var coverJPEG []byte
+	var coverWidth, coverHeight int
+	var coverETag string
+	coverCtx, coverCancel := context.WithTimeout(wait, takeoverCoverTimeout)
+	if laneCtx, releaseLane, laneErr := op.manager.holdLane(coverCtx, browserLane(op.spec.AgentID)); laneErr == nil {
+		if focusCtx, releaseFocus, focusErr := op.manager.holdBrowserFocus(laneCtx); focusErr == nil {
+			if releaseSlot, slotErr := op.acquireViewportCaptureSlot(focusCtx); slotErr == nil {
+				spec := liveViewportCaptureSpec{
+					Source:   liveViewportSourceUserChrome,
+					MaxWidth: liveViewportDefaultMaxWidth,
+					Quality:  liveViewportDefaultQuality,
+				}
+				var rawCover []byte
+				var w, ch int
+				var coverErr error
+				if op.manager.captureLiveViewportFrameFn != nil {
+					rawCover, w, ch, coverErr = op.manager.captureLiveViewportFrameFn(focusCtx, op, spec)
+					if coverErr == nil && (w < 1 || ch < 1 || len(rawCover) > liveViewportMaxFrameBytes) {
+						rawCover, w, ch, coverErr = normalizeLiveViewportImage(rawCover, spec.MaxWidth, spec.Quality)
+					}
+				} else {
+					rawCover, w, ch, coverErr = captureUserChromeReadOnlyJPEG(focusCtx, op, client, spec)
+				}
+				if coverErr == nil && len(rawCover) > 0 && w > 0 && ch > 0 && len(rawCover) <= liveViewportMaxFrameBytes {
+					sum := sha256.Sum256(rawCover)
+					coverJPEG = rawCover
+					coverWidth = w
+					coverHeight = ch
+					coverETag = fmt.Sprintf(`"cover-%x"`, sum[:8])
+				}
+				releaseSlot()
+			}
+			releaseFocus()
+		}
+		releaseLane()
+	}
+	coverCancel()
+	releaseCalls()
+
+	if wait.Err() != nil || (op.ctx != nil && op.ctx.Err() != nil) {
+		return nil, false
+	}
+
+	snap := op.viewportSnapshot()
+	appName := snap.appName
+	if appName == "" {
+		appName = "Google Chrome"
+	}
+	bundleID := snap.bundleID
+	if bundleID == "" {
+		bundleID = "com.google.Chrome"
+	}
+	h := &handoff{
+		ctx:            wait,
+		run:            run,
+		id:             rand.Text(),
+		origin:         origin,
+		kind:           kind,
+		status:         "pending",
+		expires:        expires,
+		done:           make(chan struct{}),
+		sessionID:      snap.sessionID,
+		appName:        appName,
+		bundleID:       bundleID,
+		source:         liveViewportSourceUserChrome,
+		nonInteractive: true,
+		validateFn: func(context.Context) error {
+			if op.ended() || op.userChromeRejected.Load() || session.disconnectedByOwner.Load() {
+				return errTakeoverPageLost
+			}
+			return nil
+		},
+		coverJPEG:   coverJPEG,
+		coverWidth:  coverWidth,
+		coverHeight: coverHeight,
+		coverETag:   coverETag,
+	}
+	b.mu.Lock()
+	b.current = h
+	b.reserving = false
+	published = true
+	b.notifyPending()
+	b.notifyLifecycleLocked()
+	b.mu.Unlock()
+
+	opCtx := op.ctx
+	if opCtx == nil {
+		opCtx = context.Background()
+	}
+	stoppedByUser := b.await(opCtx, h, nil)
+	b.mu.Lock()
+	b.finishHandoffLocked(h, "expired", stoppedByUser)
+	state := h.status
+	b.mu.Unlock()
+	text := "Browser takeover ended without a confirmed return. Stop here. Do not inspect, reopen or act on this page."
+	op.mu.Lock()
+	if state == "returned" {
+		if op.chromeBlocked == kind {
+			op.chromeBlocked = ""
+		}
+		text = "takeover=returned. The user confirmed they finished the sign-in or verification in Chrome. Verification is not confirmed yet. Read the current page with ui.page() without a URL. If still blocked, report the check again. Otherwise continue this task on that tab."
+	} else {
+		op.takeoverStopped = true
+		op.chromeBlocked = kind
 	}
 	op.mu.Unlock()
 	result, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "structuredContent": map[string]string{"takeover": state}})
@@ -466,6 +665,10 @@ func (b *takeoverBridge) await(operation context.Context, h *handoff, browserDon
 				case "lost":
 					b.recordEndedLocked(h, false)
 				}
+			} else if h.status == "pending" && !h.allowsInteractiveControl() && h.validate(h.ctx) != nil {
+				b.finishHandoffLocked(h, "lost", false)
+				b.mu.Unlock()
+				return false
 			}
 			b.mu.Unlock()
 		}
@@ -586,13 +789,13 @@ func (b *takeoverBridge) lifecycleSnapshotLocked(previousSeq uint64, hasPrev boo
 		RunID:       h.run.RunID,
 		Origin:      h.origin,
 		Kind:        h.kind,
-		Source:      liveViewportSourceAgentBrowser,
+		Source:      h.effectiveSource(),
 		AppName:     appName,
 		BundleID:    bundleID,
 		SessionID:   sessionID,
 		ExpiresAt:   h.expires.UTC(),
 		Status:      h.status,
-		CanTakeover: true,
+		CanTakeover: h.allowsInteractiveControl(),
 		HasCover:    len(h.coverJPEG) > 0,
 	}
 	return snap
@@ -706,7 +909,7 @@ func (b *takeoverBridge) serveDecisionSettle(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	h := b.current
-	if h == nil || h.id != req.ID || h.run.RunID != req.RunID || h.page == nil {
+	if h == nil || h.id != req.ID || h.run.RunID != req.RunID || (h.allowsInteractiveControl() && h.page == nil) {
 		writeTakeoverDecisionGone(w, "expired", false)
 		return
 	}
@@ -740,7 +943,7 @@ func (b *takeoverBridge) serveDecisionSettle(w http.ResponseWriter, r *http.Requ
 			deadline = h.expires
 		}
 		work, cancel := context.WithDeadline(h.ctx, deadline)
-		err := h.page.validate(work)
+		err := h.validate(work)
 		cancel()
 		if err != nil {
 			b.finishHandoffLocked(h, "lost", false)
@@ -926,6 +1129,9 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	h.releaseInactive(now)
 	c := r.Command
 	if c == nil {
+		if !h.allowsInteractiveControl() {
+			return map[string]any{"takeover": nil}, 200
+		}
 		state := map[string]any{
 			"id":        h.id,
 			"kind":      h.kind,
@@ -939,7 +1145,7 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 		}
 		return map[string]any{"takeover": state}, 200
 	}
-	if r.ID != h.id || h.page == nil {
+	if r.ID != h.id || (h.allowsInteractiveControl() && h.page == nil) {
 		return nil, 410
 	}
 	if ctx.Err() != nil {
@@ -954,6 +1160,9 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	work, cancel := context.WithDeadline(h.ctx, deadline)
 	defer cancel()
 	if c.Action == "claim" {
+		if !h.allowsInteractiveControl() {
+			return nil, 409
+		}
 		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
 			return nil, 409
 		}
@@ -987,7 +1196,7 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 			return nil, 410
 		}
 		if c.Action == "return" {
-			if err := h.page.validate(work); err != nil {
+			if err := h.validate(work); err != nil {
 				if errors.Is(err, errTakeoverStale) {
 					return nil, 409
 				}

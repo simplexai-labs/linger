@@ -429,9 +429,8 @@ func callTakeoverDecisionStatus(ctx context.Context, cfg config.MobileConfig, re
 		}, nil
 	case http.StatusGone:
 		var body takeoverDecisionSettleBridgeResponse
-		_ = json.NewDecoder(&io.LimitedReader{R: response.Body, N: 8192}).Decode(&body)
-		if body.Status == "" {
-			body.Status = typedcard.OutcomeCodeExpired
+		if decodeStrictJSON(&io.LimitedReader{R: response.Body, N: 8192}, &body, "invalid response") != nil || body.Status == "" {
+			return typedcard.BrowserTakeoverStatus{}, errBrowserTakeoverBridgeUnavailable
 		}
 		return typedcard.BrowserTakeoverStatus{
 			Known:         true,
@@ -493,9 +492,8 @@ func callTakeoverDecisionSettle(ctx context.Context, cfg config.MobileConfig, re
 		}, nil
 	case http.StatusGone:
 		var body takeoverDecisionSettleBridgeResponse
-		_ = json.NewDecoder(&io.LimitedReader{R: response.Body, N: 8192}).Decode(&body)
-		if body.Status == "" {
-			body.Status = typedcard.OutcomeCodeExpired
+		if decodeStrictJSON(&io.LimitedReader{R: response.Body, N: 8192}, &body, "invalid response") != nil || body.Status == "" {
+			return typedcard.BrowserTakeoverSettleOutcome{}, errBrowserTakeoverBridgeUnavailable
 		}
 		return typedcard.BrowserTakeoverSettleOutcome{
 			Status:        body.Status,

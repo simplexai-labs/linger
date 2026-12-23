@@ -683,3 +683,64 @@ func TestBrowserTakeoverDirectSettleDBFailureQueuesRetryWithoutDaemonReplay(t *t
 		t.Fatalf("expected retry attempts after initial failure, got %d", settleAttempts.Load())
 	}
 }
+
+func TestTakeoverDecisionGoneMalformedBodyReturnsUnavailableAndRetriesTrueOutcome(t *testing.T) {
+	var statusCalls, settleCalls atomic.Int32
+	cfg := startFakeLifecycleBridge(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/browser-takeover/decision-status":
+			n := statusCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGone)
+			if n == 1 {
+				// Truncated 410 JSON body must not be coerced to expired.
+				_, _ = w.Write([]byte(`{"status":"ret`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"returned","stoppedByUser":false}`))
+		case "/browser-takeover/decision-settle":
+			n := settleCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGone)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"status":"can`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"cancelled","stoppedByUser":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	// Status: truncated 410 -> bridge unavailable, retry -> true terminal outcome "returned".
+	if _, err := callTakeoverDecisionStatus(t.Context(), cfg, takeoverDecisionStatusBridgeRequest{
+		ID: "to_trunc_1", RunID: "run_1",
+	}); !errors.Is(err, errBrowserTakeoverBridgeUnavailable) {
+		t.Fatalf("first status err = %v, want errBrowserTakeoverBridgeUnavailable", err)
+	}
+	gotStatus, err := callTakeoverDecisionStatus(t.Context(), cfg, takeoverDecisionStatusBridgeRequest{
+		ID: "to_trunc_1", RunID: "run_1",
+	})
+	if err != nil {
+		t.Fatalf("second status err = %v", err)
+	}
+	if !gotStatus.Known || gotStatus.Active || gotStatus.Status != typedcard.OutcomeCodeReturned || gotStatus.StoppedByUser {
+		t.Fatalf("second status = %+v, want known inactive returned", gotStatus)
+	}
+
+	// Settle: truncated 410 -> bridge unavailable, retry -> true terminal outcome "cancelled" + stoppedByUser.
+	if _, err := callTakeoverDecisionSettle(t.Context(), cfg, takeoverDecisionSettleBridgeRequest{
+		ID: "to_trunc_2", RunID: "run_1", Action: "return",
+	}); !errors.Is(err, errBrowserTakeoverBridgeUnavailable) {
+		t.Fatalf("first settle err = %v, want errBrowserTakeoverBridgeUnavailable", err)
+	}
+	gotSettle, err := callTakeoverDecisionSettle(t.Context(), cfg, takeoverDecisionSettleBridgeRequest{
+		ID: "to_trunc_2", RunID: "run_1", Action: "return",
+	})
+	if err != nil {
+		t.Fatalf("second settle err = %v", err)
+	}
+	if !gotSettle.AlreadyEnded || gotSettle.Status != typedcard.OutcomeCodeCancelled || !gotSettle.StoppedByUser {
+		t.Fatalf("second settle = %+v, want AlreadyEnded cancelled stoppedByUser=true", gotSettle)
+	}
+}

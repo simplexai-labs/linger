@@ -709,9 +709,16 @@
   `Page.captureScreenshot` + awaited `Target.detachFromTarget`) serialized
   with `pinTakeoverPage` via `acquireViewportCaptureSlot`, rejects frames while
   a returned page target is pending cleanup, and never modifies viewport
-  metrics; `user_chrome` reports `canObserveFrame: false` until per-tab capture
-  exists; macOS native windows capture on demand via `linger-window-share`'s
-  `capture_frame` command (`SCScreenshotManager.captureImage`, requiring a
+  metrics; `user_chrome` captures tab-scoped read-only frames through the
+  active extension-owned Playwright MCP client (`browser_take_screenshot` via
+  `requestUnobserved` under
+  `holdBrowserCalls -> browserLane -> browserFocus -> viewportCaptureSlot`,
+  cleaning temp files, isolating HTTP disconnect from `mcpClient.stop()`, and
+  caching the latest frame during in-flight browser calls) and publishes
+  non-interactive static-cover `browser_takeover` checkpoint cards
+  (`canTakeover: false`) on `report_blocker` without dropping the user's Chrome
+  tab or holding `desktopLane`; macOS native windows capture on demand via
+  `linger-window-share`'s `capture_frame` command (`SCScreenshotManager.captureImage`, requiring a
   non-zero `windowID` and enforcing a 2 MiB JPEG cap) without keeping
   background capture streams running when no phone is observing.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
