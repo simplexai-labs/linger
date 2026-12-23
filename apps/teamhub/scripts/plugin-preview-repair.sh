@@ -10,7 +10,7 @@ DECLARE v bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('teamhub_migrations'));
   SELECT max(version_id) INTO v FROM goose_db_version WHERE is_applied;
-  IF v NOT BETWEEN 925 AND 938 OR NOT EXISTS (
+  IF v NOT BETWEEN 925 AND 939 OR NOT EXISTS (
     SELECT FROM pg_attribute WHERE attrelid='local_computers'::regclass
       AND attname='plugin_inventory' AND NOT attisdropped
   ) THEN RETURN; END IF;
@@ -34,4 +34,5 @@ replay 932 "NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='personal_profil
 replay 933 "to_regclass('memory_source.meeting_summary_inputs') IS NULL"
 replay 934 "NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='proactive_pending_wakes'::regclass AND attname='plan_item_ids' AND NOT attisdropped)"
 replay 935 "to_regclass('memory_index.tracking_item_revision_seq') IS NULL"
+replay 936 "NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='agent_local_runs'::regclass AND attname='claim_not_before' AND NOT attisdropped)"
 echo 'END $repair$;'

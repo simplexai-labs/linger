@@ -29,7 +29,7 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 935); err != nil {
+	if _, err := provider.UpTo(ctx, 936); err != nil {
 		t.Fatal(err)
 	}
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
@@ -66,7 +66,7 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for first := 924; first <= 934; first++ {
+	for _, first := range []int{924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 936} {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
 			url := newEmptyDatabase(t, "plugin_preview")
 			db := openMigrationTestDatabase(t, url)
@@ -83,17 +83,24 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch version {
-				case 936, 937:
+				case 940, 937:
+					// Preview builds added inventory immediately before ACP.
 					start := first
-					if first >= 933 {
+					if first == 933 || first == 934 {
 						start += 2
 					}
-					name = fmt.Sprintf("%05d%s", start+version-936, name[5:])
+					if version == 937 {
+						start++
+					}
+					name = fmt.Sprintf("%05d%s", start, name[5:])
 				case 938:
-					if first != 934 {
+					if first != 934 && first != 936 {
 						continue
 					}
 				case 939:
+					if first == 936 {
+						break
+					}
 					// The channel preview occupied two consecutive Goose versions.
 					if first < 931 {
 						continue
@@ -140,6 +147,8 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 				AND to_regclass('memory_source.meeting_summary_inputs') IS NOT NULL
 				AND to_regclass('memory_index.tracking_item_revision_seq') IS NOT NULL
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='proactive_pending_wakes' AND column_name='plan_item_ids')
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='agent_local_runs' AND column_name='claim_not_before')
+				AND to_regprocedure('agent_local_run_is_background_only(text)') IS NOT NULL
 				AND to_regclass('im_channel_session_cleanup') IS NOT NULL
 				AND to_regclass('web_site_authorizations') IS NOT NULL
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='accounts' AND column_name='generation_language')
@@ -203,7 +212,13 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 func TestChannelSessionLifecycle(t *testing.T) {
 	ctx := t.Context()
 	url := newEmptyDatabase(t, "channel_sessions")
-	if err := migrations.UpFrom(ctx, url, teamHubMigrationDirectory(t)); err != nil {
+	providerDB := openMigrationTestDatabase(t, url)
+	history, err := goose.NewProvider(goose.DialectPostgres, providerDB, os.DirFS(teamHubMigrationDirectory(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise channel rollback before the forward-only inventory migration.
+	if _, err := history.UpTo(ctx, 939); err != nil {
 		t.Fatal(err)
 	}
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
@@ -310,11 +325,6 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	expire("late")
 	cleanup("late")
 
-	providerDB := openMigrationTestDatabase(t, url)
-	history, err := goose.NewProvider(goose.DialectPostgres, providerDB, os.DirFS(teamHubMigrationDirectory(t)))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := history.DownTo(ctx, 938); err != nil {
 		t.Fatal(err)
 	}
