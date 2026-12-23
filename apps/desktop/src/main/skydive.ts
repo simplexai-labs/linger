@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   rmSync,
   statSync,
@@ -16,19 +17,18 @@ import type { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  DEFAULT_FULL_DUPLEX_TUNING,
   DesktopActuatorLeaseManager,
   EpisodicTimelineVault,
-  FullDuplexSessionOrchestrator,
   GeminiLiveVoiceProvider,
+  LiveLedger,
+  LiveLoop,
+  LiveSkydiveHost,
   PROTECTED_MAC_BUNDLE_IDS,
-  PrefixLedger,
   SKYDIVE_COMPANION_APP_NAME,
   SKYDIVE_COMPANION_EXECUTABLE,
   SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH,
   SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
-  SkydiveEngine,
-  buildSharedDualGearSystemPrompt,
+  buildLiveSystemPrompt,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
   isLoopbackHostname,
@@ -39,7 +39,6 @@ import {
   type DelegationTargetResource,
   type DelegationTier,
   type DelegationToolScope,
-  type FullDuplexOrchestratorOptions,
   type IssuedConfirmationToken,
   type ProviderCapabilityProfile,
   type RegisteredDelegationGrant,
@@ -99,6 +98,99 @@ const SKYDIVE_WINDOWS_RESOURCES_EXECUTABLE_REL_PATH = path.join(
   "skydive",
   SKYDIVE_WINDOWS_HELPER_EXECUTABLE,
 );
+
+function loadOrCreateEpisodicVaultKey(storagePath: string): Uint8Array {
+  mkdirSync(storagePath, { recursive: true, mode: 0o700 });
+  const keyPath = path.join(storagePath, "episodic-timeline.key");
+  const vaultPath = path.join(storagePath, "episodic-timeline.sqlite");
+  if (existsSync(keyPath)) {
+    const existing = readFileSync(keyPath);
+    if (existing.byteLength === 32) {
+      return existing;
+    }
+  }
+  // If a legacy dev vault exists without a dedicated random key file, reset it
+  // cleanly before creating a fresh 256-bit random key so startup never crashes.
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const candidate = `${vaultPath}${suffix}`;
+    if (existsSync(candidate)) {
+      rmSync(candidate, { force: true });
+    }
+  }
+  const key = randomBytes(32);
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  return key;
+}
+
+export interface InitialSkydiveVoiceChoice {
+  readonly voiceMode: SkydiveSettingsState["voiceMode"];
+  readonly voiceModeExplicit: boolean;
+}
+
+export function resolveInitialSkydiveVoiceChoice(
+  rawStored: Record<string, unknown> | undefined,
+  localSpeechAvailable: boolean,
+): InitialSkydiveVoiceChoice {
+  if (!rawStored) {
+    return {
+      voiceMode: localSpeechAvailable ? "local-live" : "off",
+      voiceModeExplicit: false,
+    };
+  }
+  const explicitFlag =
+    typeof rawStored.voiceModeExplicit === "boolean"
+      ? rawStored.voiceModeExplicit
+      : undefined;
+  const hasVoiceMode = Object.hasOwn(rawStored, "voiceMode");
+  const hasVoiceSttEnabled = Object.hasOwn(rawStored, "voiceSttEnabled");
+  const storedVoiceMode =
+    rawStored.voiceMode === "off" ||
+    rawStored.voiceMode === "local-live" ||
+    rawStored.voiceMode === "xai-live" ||
+    rawStored.voiceMode === "push-to-talk"
+      ? rawStored.voiceMode
+      : undefined;
+
+  if (explicitFlag === true) {
+    if (hasVoiceMode) {
+      return { voiceMode: storedVoiceMode ?? "off", voiceModeExplicit: true };
+    }
+    if (hasVoiceSttEnabled) {
+      return {
+        voiceMode: rawStored.voiceSttEnabled === true ? "push-to-talk" : "off",
+        voiceModeExplicit: true,
+      };
+    }
+    return { voiceMode: "off", voiceModeExplicit: true };
+  }
+
+  // Existing profiles can predate `voiceModeExplicit`; any persisted
+  // `voiceMode` or `voiceSttEnabled` key without `voiceModeExplicit: false`
+  // represents an explicit preference (including `"off"` for system dictation).
+  if (explicitFlag === undefined) {
+    if (hasVoiceMode) {
+      return { voiceMode: storedVoiceMode ?? "off", voiceModeExplicit: true };
+    }
+    if (hasVoiceSttEnabled) {
+      return {
+        voiceMode: rawStored.voiceSttEnabled === true ? "push-to-talk" : "off",
+        voiceModeExplicit: true,
+      };
+    }
+    return {
+      voiceMode: localSpeechAvailable ? "local-live" : "off",
+      voiceModeExplicit: false,
+    };
+  }
+
+  if (storedVoiceMode && storedVoiceMode !== "off") {
+    return { voiceMode: storedVoiceMode, voiceModeExplicit: false };
+  }
+  return {
+    voiceMode: localSpeechAvailable ? "local-live" : "off",
+    voiceModeExplicit: false,
+  };
+}
 
 export interface CompanionSpawnOptions {
   readonly executablePath: string;
@@ -337,11 +429,7 @@ function defaultExecutablePath(
         SKYDIVE_WINDOWS_RESOURCES_EXECUTABLE_REL_PATH,
       );
     }
-    return path.join(
-      mainDir,
-      "../skydive",
-      SKYDIVE_WINDOWS_HELPER_EXECUTABLE,
-    );
+    return path.join(mainDir, "../skydive", SKYDIVE_WINDOWS_HELPER_EXECUTABLE);
   }
   if (platform !== "darwin") return undefined;
   if (isPackaged && resourcesPath) {
@@ -479,8 +567,10 @@ export class SkydiveModule implements Module {
   readonly #options: SkydiveModuleOptions;
   readonly #platform: NodeJS.Platform;
   readonly #spawnCompanion: CompanionSpawner;
+  readonly #trackedChildSessions = new Set<string>();
+  readonly #pinnedDisconnectedInputs = new Map<string, Set<() => void>>();
   #ctx: ModuleContext | undefined;
-  #engine: SkydiveEngine | undefined;
+  #engine: LiveSkydiveHost | undefined;
   #child: ChildProcess | undefined;
   #socketPath: string | undefined;
   #stopping = false;
@@ -509,6 +599,8 @@ export class SkydiveModule implements Module {
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
+  #autoUpdatingVoiceMode = false;
+  #lastEngineVoiceMode: SkydiveSettingsState["voiceMode"] = "off";
 
   constructor(options: SkydiveModuleOptions) {
     this.#options = options;
@@ -725,15 +817,36 @@ export class SkydiveModule implements Module {
       }
     }
 
+    const rawStoredSkydive = ctx.config.get().skydive;
     const {
       enabled = true,
-      voiceModeExplicit = false,
+      voiceModeExplicit: _storedExplicit,
       ...stored
-    } = ctx.config.get().skydive ?? {};
-    this.#voiceModeExplicit = Boolean(voiceModeExplicit);
+    } = rawStoredSkydive ?? {};
+    const needsInitialLocalVoiceProbe =
+      rawStoredSkydive?.voiceModeExplicit !== true &&
+      !(
+        rawStoredSkydive?.voiceModeExplicit === undefined &&
+        (Object.hasOwn(stored, "voiceMode") ||
+          Object.hasOwn(stored, "voiceSttEnabled"))
+      ) &&
+      (stored.voiceMode === undefined || stored.voiceMode === "off");
+    const localSpeechAvailable = needsInitialLocalVoiceProbe
+      ? await this.#options.modelBridge.canDefaultToLocalLive({
+          platform: this.#platform,
+          probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+        })
+      : false;
+    if (this.#stopping || revision !== this.#accountRevision) return;
+    const initialVoice = resolveInitialSkydiveVoiceChoice(
+      rawStoredSkydive,
+      localSpeechAvailable,
+    );
+    this.#voiceModeExplicit = initialVoice.voiceModeExplicit;
     const rawInitialSettings = createSkydiveSettingsState({
       mode: "drive",
       ...stored,
+      voiceMode: initialVoice.voiceMode,
     });
     // Self-heal stale persisted `supportsVision: false` on BYOK/OpenAI-compatible
     // endpoints that are actually vision-capable (older builds cleared it on switch).
@@ -771,44 +884,71 @@ export class SkydiveModule implements Module {
     }
 
     const targetOs = resolveDesktopTargetOs(this.#platform);
-    const resolvedAdapterCfg =
-      this.#options.modelBridge.resolveAdapterConfig(initialSettings);
-    const resolvedFullDuplex = getSkydiveFullDuplexCapabilities({
-      platform: this.#platform,
-      provider: resolvedAdapterCfg.provider,
-      baseUrl: resolvedAdapterCfg.baseUrl ?? initialSettings.baseUrl,
-    });
     const episodicVaultPath = storagePath
       ? path.join(storagePath, "episodic-timeline.sqlite")
       : undefined;
-    const episodicVaultKey = episodicVaultPath
-      ? createHash("sha256")
-          .update("linger-skydive-episodic-v1:")
-          .update(this.#options.userData ?? "")
-          .update(":")
-          .update(episodicVaultPath)
-          .digest()
+    const episodicVaultKey = storagePath
+      ? loadOrCreateEpisodicVaultKey(storagePath)
+      : undefined;
+    const fastVoiceRouterModel =
+      this.#options.modelBridge.createFastVoiceRouterModel(initialSettings);
+
+    const hostBox: { current?: LiveSkydiveHost } = {};
+    const baseLeaseManager = this.#options.actuatorLeaseManager;
+    const guardedLeaseManager = baseLeaseManager
+      ? new Proxy(baseLeaseManager, {
+          get: (target, prop) => {
+            if (prop === "reserveInput") {
+              return (
+                lease: Parameters<
+                  DesktopActuatorLeaseManager["reserveInput"]
+                >[0],
+              ): ReturnType<DesktopActuatorLeaseManager["reserveInput"]> => {
+                const release = target.reserveInput(lease);
+                if (!release) return undefined;
+                const sessionId = hostBox.current?.sessionId;
+                return () => {
+                  if (
+                    !sessionId ||
+                    !this.#trackedChildSessions.has(sessionId) ||
+                    hostBox.current?.transport.isClientConnected
+                  ) {
+                    release();
+                    return;
+                  }
+                  let bucket = this.#pinnedDisconnectedInputs.get(sessionId);
+                  if (!bucket) {
+                    bucket = new Set<() => void>();
+                    this.#pinnedDisconnectedInputs.set(sessionId, bucket);
+                  }
+                  bucket.add(release);
+                };
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        })
       : undefined;
 
-    const engine = new SkydiveEngine({
+    const engine = new LiveSkydiveHost({
       enabled,
       allowHardwareVerifiedSpeakerFullDuplex: true,
-      awaitCommandResults: true,
-      unrestrictedExecution: true,
-      tuning: DEFAULT_FULL_DUPLEX_TUNING,
+      ...(fastVoiceRouterModel
+        ? {
+            voiceRouterModel: fastVoiceRouterModel,
+          }
+        : {}),
       // Preserve action receipts even outside a persisted account profile.
       ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
       ...(targetOs ? { targetOs } : {}),
-      ...(resolvedFullDuplex?.providerProfile.supportsDualTemplatePrefill
-        ? { enableDualGearInMainLoop: true }
-        : {}),
       ...(episodicVaultPath && episodicVaultKey
         ? { episodicVaultPath, episodicVaultKey }
         : {}),
       transport: this.#options.transport,
       baseDir: this.#options.socketBaseDir,
       idleCaptureHibernateMs: this.#options.idleCaptureHibernateMs ?? 15_000,
-      actuatorLeaseManager: this.#options.actuatorLeaseManager,
+      actuatorLeaseManager: guardedLeaseManager,
       excludedWindowIds: this.#options.excludedWindowIds?.(),
       delegationHandler: this.#options.delegationHandler,
       grantedWorkspaceRoots: () => this.#resolveGrantedWorkspaceRoots(),
@@ -819,6 +959,12 @@ export class SkydiveModule implements Module {
       ],
       logger,
       settings: initialSettings,
+      ...(typeof this.#options.modelBridge.createNeuralVadFactory === "function"
+        ? {
+            neuralVadFactory:
+              this.#options.modelBridge.createNeuralVadFactory(),
+          }
+        : {}),
       modelAdapter: this.#options.modelBridge.createAdapter(initialSettings),
       modelConfigResolver: (settings) =>
         this.#options.modelBridge.resolveAdapterConfig(settings),
@@ -848,8 +994,7 @@ export class SkydiveModule implements Module {
           },
         );
         // When a local speech model is installed on disk but its sidecar is stopped
-        // after restart/idle unload, auto-wake `localmodels speech start` once before
-        // falling back to macOS on-device native speech.
+        // after restart/idle unload, auto-wake `localmodels speech start` once.
         if (
           (settings.voiceMode === "local-live" ||
             settings.voiceMode === "push-to-talk") &&
@@ -865,10 +1010,14 @@ export class SkydiveModule implements Module {
                 trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
                 probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
                 cloudProvider,
-                allowNativeFallback: this.#platform === "darwin",
+                allowNativeFallback: false,
               },
             );
-          } else if (this.#platform === "darwin") {
+          } else if (
+            this.#platform === "darwin" &&
+            settings.voiceMode === "push-to-talk" &&
+            !this.#options.modelBridge.discoverLocalState().speechSidecar
+          ) {
             cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
               settings,
               {
@@ -899,6 +1048,7 @@ export class SkydiveModule implements Module {
       },
       turnTimeoutMs: this.#options.turnTimeoutMs,
     });
+    hostBox.current = engine;
 
     engine.on("openCancelled", () => {
       if (this.#engine === engine) this.#openRevision++;
@@ -912,6 +1062,14 @@ export class SkydiveModule implements Module {
 
     engine.on("settingsUpdated", () => {
       if (this.#engine !== engine) return;
+      const nextVoiceMode = engine.getSettingsState().voiceMode;
+      if (
+        !this.#autoUpdatingVoiceMode &&
+        nextVoiceMode !== this.#lastEngineVoiceMode
+      ) {
+        this.#voiceModeExplicit = true;
+      }
+      this.#lastEngineVoiceMode = nextVoiceMode;
       this.#persistSettingsFromEngine();
       this.#emitStatus();
     });
@@ -945,9 +1103,15 @@ export class SkydiveModule implements Module {
       return;
     }
     this.#engine = engine;
+    this.#lastEngineVoiceMode = engine.getSettingsState().voiceMode;
     if (this.#windowShareActive)
       void engine.notifyWindowShareCaptureState(true);
-    if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
+    if (
+      initialSettings.supportsVision !== rawInitialSettings.supportsVision ||
+      (!this.#voiceModeExplicit &&
+        rawStoredSkydive?.voiceMode !== initialSettings.voiceMode &&
+        initialSettings.voiceMode !== "off")
+    ) {
       this.#persistSettingsFromEngine();
     }
     const serverReady = async () => {
@@ -964,6 +1128,14 @@ export class SkydiveModule implements Module {
         return;
       }
       await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
+      const activeEngine = this.#engine;
+      if (activeEngine) {
+        activeEngine.voiceRouter.setModel(
+          this.#options.modelBridge.createFastVoiceRouterModel(
+            activeEngine.getSettingsState(),
+          ),
+        );
+      }
     };
     this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
       void serverReady().catch(() => undefined);
@@ -1185,18 +1357,22 @@ export class SkydiveModule implements Module {
         throw new Error("Model name must not be empty");
       }
       if (nextProvider !== prevProvider) {
-        const providerRes = engine.updateSetting("provider", nextProvider);
+        const providerRes = engine.updateSetting("provider", nextProvider, {
+          fromTrustedHost: true,
+        });
         if (!providerRes.ok) {
           throw new Error(
             providerRes.error ?? `Failed to switch provider to ${nextProvider}`,
           );
         }
         if (engine.getSettingsState().baseUrl.trim().length > 0) {
-          engine.updateSetting("baseUrl", "");
+          engine.updateSetting("baseUrl", "", { fromTrustedHost: true });
         }
       }
       if (nextModel !== engine.getSettingsState().modelName) {
-        const modelRes = engine.updateSetting("modelName", nextModel);
+        const modelRes = engine.updateSetting("modelName", nextModel, {
+          fromTrustedHost: true,
+        });
         if (!modelRes.ok) {
           throw new Error(
             modelRes.error ?? `Failed to update modelName to ${nextModel}`,
@@ -1223,12 +1399,21 @@ export class SkydiveModule implements Module {
     if (id === "modelName" && value.trim() === prevState.modelName) {
       return engine.getSettings();
     }
-    const result = engine.updateSetting(id, value);
+    const result = engine.updateSetting(id, value, { fromTrustedHost: true });
     if (!result.ok) {
       throw new Error(result.error ?? `Failed to update setting ${id}`);
     }
-    if (id === "voiceMode") {
+    if (id === "voiceMode" || id === "voiceSttEnabled") {
       this.#voiceModeExplicit = true;
+      this.#lastEngineVoiceMode = engine.getSettingsState().voiceMode;
+      this.#persistSettingsFromEngine();
+    } else if (
+      id === "mode" ||
+      id === "voiceCloudProvider" ||
+      id === "sendSystemAudio" ||
+      id === "opensWithVoice" ||
+      id === "spokenRepliesEnabled"
+    ) {
       this.#persistSettingsFromEngine();
     }
     if (id === "provider") {
@@ -1240,7 +1425,7 @@ export class SkydiveModule implements Module {
         // Clear any stale baseUrl / modelName belonging to the previous provider
         // and auto-select the new provider's best discovered/default model.
         if (engine.getSettingsState().baseUrl.trim().length > 0) {
-          engine.updateSetting("baseUrl", "");
+          engine.updateSetting("baseUrl", "", { fromTrustedHost: true });
         }
         const newChoices = this.#options.modelBridge.getModelChoicesForProvider(
           switchedProvider,
@@ -1260,7 +1445,9 @@ export class SkydiveModule implements Module {
               switchedProvider,
             );
           if (defaultModel && defaultModel !== currentModel) {
-            engine.updateSetting("modelName", defaultModel);
+            engine.updateSetting("modelName", defaultModel, {
+              fromTrustedHost: true,
+            });
           }
         }
       }
@@ -1277,10 +1464,17 @@ export class SkydiveModule implements Module {
       );
     }
     if (VOICE_RECONFIGURE_SETTINGS.has(id)) {
-      if (nextSettings.voiceMode === "xai-live") {
-        await this.#refreshVoiceProxyUrl();
+      try {
+        if (nextSettings.voiceMode === "xai-live") {
+          await this.#refreshVoiceProxyUrl();
+        }
+        await engine.reconfigureVoice();
+      } catch (err) {
+        this.#ctx?.log.warn("skydive.voice.reconfigure_failed", {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
-      await engine.reconfigureVoice();
     }
     return engine.getSettings();
   }
@@ -1295,14 +1489,20 @@ export class SkydiveModule implements Module {
       );
       activeEngine.clearError();
       this.#lastError = undefined;
-      if (provider === "xai" || provider === "openai" || provider === "gemini") {
+      if (
+        provider === "xai" ||
+        provider === "openai" ||
+        provider === "gemini"
+      ) {
         if (
           apiKey.trim().length > 0 &&
           !this.#voiceModeExplicit &&
           settings.opensWithVoice &&
           settings.voiceMode === "off"
         ) {
-          activeEngine.updateSetting("voiceMode", "xai-live");
+          this.#runAutoVoiceModeUpdate(() => {
+            activeEngine.updateSetting("voiceMode", "xai-live");
+          });
         }
         const effectiveVoiceMode = activeEngine.getSettingsState().voiceMode;
         void (async () => {
@@ -1372,6 +1572,12 @@ export class SkydiveModule implements Module {
       if (engine.transport.isClientConnected) {
         this.#lastPermissionsQueryAt = Date.now();
         await this.#queryLivePermissions(engine);
+        if (
+          action === "prompt" &&
+          engine.getPermissions().microphone !== "granted"
+        ) {
+          await engine.requestPermission("microphone", action);
+        }
       }
       return this.#reconcilePermissions(engine.getPermissions());
     }
@@ -1553,6 +1759,18 @@ export class SkydiveModule implements Module {
     }
   }
 
+  #runAutoVoiceModeUpdate(fn: () => void): void {
+    this.#autoUpdatingVoiceMode = true;
+    try {
+      fn();
+    } finally {
+      this.#autoUpdatingVoiceMode = false;
+    }
+    if (this.#engine) {
+      this.#lastEngineVoiceMode = this.#engine.getSettingsState().voiceMode;
+    }
+  }
+
   async #syncSharedVoiceKeysAndMaybeAutoEnable(): Promise<void> {
     const engine = this.#engine;
     if (!engine || this.#stopping) return;
@@ -1565,13 +1783,38 @@ export class SkydiveModule implements Module {
     ) {
       engine.setModelAdapter(this.#options.modelBridge.createAdapter(current));
     }
+    if (!this.#voiceModeExplicit && current.voiceMode === "off") {
+      const localSpeechReady =
+        await this.#options.modelBridge.canDefaultToLocalLive({
+          platform: this.#platform,
+          probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+        });
+      if (this.#engine !== engine || this.#stopping) return;
+      if (
+        localSpeechReady &&
+        !this.#voiceModeExplicit &&
+        engine.getSettingsState().voiceMode === "off"
+      ) {
+        this.#runAutoVoiceModeUpdate(() => {
+          engine.updateSetting("voiceMode", "local-live");
+        });
+        await engine.reconfigureVoice();
+        if (this.#engine === engine && !this.#stopping) {
+          this.#persistSettingsFromEngine();
+          this.#emitStatus();
+        }
+        return;
+      }
+    }
     if (
       !this.#voiceModeExplicit &&
-      current.voiceMode === "off" &&
-      current.opensWithVoice &&
+      engine.getSettingsState().voiceMode === "off" &&
+      engine.getSettingsState().opensWithVoice &&
       this.#options.modelBridge.hasEffectiveXaiKey()
     ) {
-      engine.updateSetting("voiceMode", "xai-live");
+      this.#runAutoVoiceModeUpdate(() => {
+        engine.updateSetting("voiceMode", "xai-live");
+      });
       await this.#refreshVoiceProxyUrl();
       if (this.#engine === engine && !this.#stopping) {
         await engine.reconfigureVoice();
@@ -1594,7 +1837,7 @@ export class SkydiveModule implements Module {
     }
   }
 
-  #requireEngine(): SkydiveEngine {
+  #requireEngine(): LiveSkydiveHost {
     if (!this.#engine || this.#switching || this.#stopping) {
       throw new Error("SkydiveModule has not started");
     }
@@ -1606,7 +1849,7 @@ export class SkydiveModule implements Module {
     return typeof source === "function" ? source() : source;
   }
 
-  async #queryLivePermissions(engine: SkydiveEngine): Promise<void> {
+  async #queryLivePermissions(engine: LiveSkydiveHost): Promise<void> {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         engine.off("permissions", onPermissions);
@@ -1702,6 +1945,7 @@ export class SkydiveModule implements Module {
     const onAuth = (auth: { pid: number }): void => {
       if (child.pid !== undefined && child.pid !== auth.pid) return;
       childSessions.add(engine.sessionId);
+      this.#trackedChildSessions.add(engine.sessionId);
       cleanupLegacyTokenFile();
       clearTimeout(timer);
       authResolve(true);
@@ -1737,7 +1981,23 @@ export class SkydiveModule implements Module {
     });
     child.once("exit", (code, signal) => {
       for (const session of childSessions) {
-        const confirm = engine.notifyCompanionExited(session);
+        this.#trackedChildSessions.delete(session);
+        const engineConfirm = engine.notifyCompanionExited(session);
+        const pinned = this.#pinnedDisconnectedInputs.get(session);
+        const confirm =
+          engineConfirm || (pinned && pinned.size > 0)
+            ? () => {
+                const ok = engineConfirm ? engineConfirm() : true;
+                const current = this.#pinnedDisconnectedInputs.get(session);
+                if (current) {
+                  this.#pinnedDisconnectedInputs.delete(session);
+                  for (const release of current) {
+                    release();
+                  }
+                }
+                return ok;
+              }
+            : undefined;
         if (confirm && !this.#stopping) {
           this.#inputRecovery = { executable: executablePath, confirm };
           void this.#verifyExitedInput();
@@ -1903,7 +2163,9 @@ export class SkydiveModule implements Module {
     if (!hostPermissions) return permissions;
     const companionConnected =
       this.#engine?.transport.isClientConnected ?? false;
-    const hostMic = mapMediaAccessState(hostPermissions.getMicrophoneStatus());
+    const rawHostMic = mapMediaAccessState(
+      hostPermissions.getMicrophoneStatus(),
+    );
     const hostScreen =
       !companionConnected && hostPermissions.getScreenStatus
         ? mapMediaAccessState(hostPermissions.getScreenStatus())
@@ -1917,7 +2179,11 @@ export class SkydiveModule implements Module {
 
     const nextScreen = hostScreen ?? permissions.screen_recording;
     const nextAccessibility = hostAccessibility ?? permissions.accessibility;
-    const nextMic = hostMic ?? permissions.microphone;
+    const nextMic = !companionConnected
+      ? (rawHostMic ?? permissions.microphone)
+      : permissions.microphone !== "granted"
+        ? permissions.microphone
+        : (rawHostMic ?? permissions.microphone);
     if (
       nextScreen === permissions.screen_recording &&
       nextAccessibility === permissions.accessibility &&
@@ -1940,11 +2206,11 @@ export class SkydiveModule implements Module {
     const enabled = this.#engine.getStatus().enabled;
     const nextConfig: SkydiveSettingsState & {
       readonly enabled: boolean;
-      readonly voiceModeExplicit?: boolean;
+      readonly voiceModeExplicit: boolean;
     } = {
       ...current,
       enabled,
-      ...(this.#voiceModeExplicit ? { voiceModeExplicit: true } : {}),
+      voiceModeExplicit: this.#voiceModeExplicit,
     };
     if (isDeepStrictEqual(prev, nextConfig)) {
       return;
@@ -1988,10 +2254,7 @@ export function getSkydiveFullDuplexCapabilities(options: {
     options.provider ?? "openai-compatible",
     options.baseUrl,
   );
-  const prompt = buildSharedDualGearSystemPrompt({
-    targetOs,
-    coordSpace: "pixel",
-  });
+  const prompt = buildLiveSystemPrompt({ os: targetOs });
   return {
     targetOs,
     providerProfile,
@@ -2004,15 +2267,10 @@ export function getSkydiveFullDuplexCapabilities(options: {
   };
 }
 
-export function createDesktopFullDuplexOrchestrator(
-  options: FullDuplexOrchestratorOptions,
-): FullDuplexSessionOrchestrator {
-  return new FullDuplexSessionOrchestrator(options);
-}
-
 export {
   EpisodicTimelineVault,
-  FullDuplexSessionOrchestrator,
   GeminiLiveVoiceProvider,
-  PrefixLedger,
+  LiveLedger,
+  LiveLoop,
+  LiveSkydiveHost,
 };

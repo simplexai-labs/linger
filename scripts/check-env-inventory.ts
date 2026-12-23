@@ -145,10 +145,18 @@ export async function collectCodeVariables(
 ): Promise<Map<string, Set<string>>> {
   const { stdout } = await execFileAsync(
     "git",
-    ["ls-files", "-z", "--", ...SOURCE_PATHSPECS],
+    [
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ...SOURCE_PATHSPECS,
+    ],
     { cwd: root, maxBuffer: 64 * 1024 * 1024 },
   );
-  const files = stdout.split("\0").filter(Boolean);
+  const files = [...new Set(stdout.split("\0").filter(Boolean))];
   const readers = new Map<string, Set<string>>();
   const record = (name: string, file: string) => {
     if (SYSTEM_VARIABLES.has(name)) return;
@@ -157,7 +165,13 @@ export async function collectCodeVariables(
   };
   await Promise.all(
     files.map(async (file) => {
-      const text = await readFile(path.join(root, file), "utf8");
+      let text: string;
+      try {
+        text = await readFile(path.join(root, file), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
       if (file.endsWith(".go")) {
         for (const name of goVariableNames(text)) record(name, file);
         return;

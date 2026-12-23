@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import {
@@ -154,6 +155,29 @@ function installMockSkydive(overrides?: {
           label: "Live Voice Mode",
           kind: "choice",
           value: "off",
+          enabled: true,
+          choices: [
+            { value: "off", label: "Off" },
+            {
+              value: "local-live",
+              label: "Local Live (On-Device ASR + TTS)",
+            },
+            { value: "xai-live", label: "xAI Grok Live (Cloud Realtime)" },
+            { value: "push-to-talk", label: "Push-to-Talk (STT)" },
+          ],
+        },
+        {
+          id: "spokenRepliesEnabled",
+          label: "Speak Assistant Replies Aloud",
+          kind: "toggle",
+          value: "false",
+          enabled: true,
+        },
+        {
+          id: "opensWithVoice",
+          label: "Open With Voice Listening",
+          kind: "toggle",
+          value: "false",
           enabled: true,
         },
         {
@@ -396,14 +420,14 @@ describe("Skydive launcher and minimalist settings UI", () => {
     // Permissions card stays hidden once all macOS permissions are granted.
     expect(screen.queryByText("Permissions")).toBeNull();
 
-    // Confusing legacy operating-mode controls and separate Runtime row are not shown.
+    // Confusing legacy operating mode selector and separate Runtime row are not shown.
     expect(screen.queryByText("Operating mode")).toBeNull();
     expect(screen.queryByText("Dry-run")).toBeNull();
     expect(screen.queryByText("Advanced")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Runtime" })).toBeNull();
     expect(screen.queryByLabelText("API key")).toBeNull();
 
-    // Voice selector switches to Cloud Realtime, reveals provider (xAI / GPT-Live / Gemini) + voice API key
+    // Voice selector switches to Cloud Realtime, reveals provider (xAI / GPT-Live / Gemini) + voice API key + switches
     fireEvent.click(screen.getByRole("combobox", { name: "Voice" }));
     fireEvent.click(
       await screen.findByRole("option", {
@@ -439,6 +463,26 @@ describe("Skydive launcher and minimalist settings UI", () => {
         "AIza-gemini-live-test",
       ),
     );
+    const spokenSwitch = await screen.findByRole("switch", {
+      name: "Speak replies aloud",
+    });
+    fireEvent.click(spokenSwitch);
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "spokenRepliesEnabled",
+        "true",
+      ),
+    );
+    const openVoiceSwitch = await screen.findByRole("switch", {
+      name: "Listen automatically on open",
+    });
+    fireEvent.click(openVoiceSwitch);
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "opensWithVoice",
+        "true",
+      ),
+    );
     const sysAudioToggle = await screen.findByRole("switch", {
       name: "Capture system audio (computer sound)",
     });
@@ -455,7 +499,6 @@ describe("Skydive launcher and minimalist settings UI", () => {
     await waitFor(() =>
       expect(mock.api.updateSetting).toHaveBeenCalledWith("voiceMode", "off"),
     );
-
     // Hotkey select updates launcherShortcut
     fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));
     fireEvent.click(
@@ -586,6 +629,46 @@ describe("Skydive launcher and minimalist settings UI", () => {
         "relaunch",
       ),
     );
+  });
+
+  it("localizes Voice & Audio controls in Simplified Chinese", async () => {
+    await setLanguage("zh-CN");
+    installMockSkydive({
+      permissions: {
+        screen_recording: "granted",
+        accessibility: "granted",
+        microphone: "granted",
+        relaunch_required: false,
+      },
+    });
+
+    render(<SkydiveSettingsPage />);
+
+    const voiceSelect = await screen.findByRole("combobox", {
+      name: zhCN.skydive.voiceLabel,
+    });
+    expect(voiceSelect).toBeTruthy();
+    fireEvent.click(voiceSelect);
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: zhCN.skydive.voiceModeLocalLive,
+      }),
+    );
+    expect(
+      await screen.findByRole("switch", {
+        name: zhCN.skydive.voiceSpokenRepliesLabel,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("switch", {
+        name: zhCN.skydive.voiceOpensListeningLabel,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("switch", {
+        name: zhCN.skydive.voiceSystemAudioLabel,
+      }),
+    ).toBeTruthy();
   });
 
   it("shows desktop-only notice outside Linger Desktop", () => {

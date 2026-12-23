@@ -30,22 +30,27 @@ import {
   SKYDIVE_LOCAL_TTS_SAMPLE_RATE,
   SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
   SkydiveModelError,
+  SonioxRealtimeSttAdapter,
   assertVisionSupport,
+  createLightweightHttpVoiceRouterModel,
   createModelAdapter,
   createSkydiveSettingsState,
   isLoopbackHostname,
   loopbackFetch,
   normalizeLoopbackApiV1BaseUrl,
   parseLoopbackHttpUrl,
+  tryLoadSileroVadBinding,
   validateVoiceProxyUrl,
   type CloudRealtimeProviderId,
   type ModelAdapter,
   type ModelAdapterConfig,
+  type NeuralVadFactory,
   type PlannerTurnInput,
   type SkydiveControlOption,
   type SkydiveModelProvider,
   type SkydiveSettingsState,
   type SkydiveVoiceRuntimeConfig,
+  type VoiceRouterModel,
 } from "@open-skydive/core";
 import { z } from "zod";
 
@@ -372,15 +377,17 @@ const runtimeIndexModelSchema = z.object({
 });
 
 const sidecarEntrySchema = z.object({
-  base_url: z.string().url().optional(),
-  health_url: z.string().url().optional(),
-  status_url: z.string().url().optional(),
-  api_key_file: z.string().optional(),
-  key_file: z.string().optional(),
-  state: z.string().optional(),
-  running: z.boolean().optional(),
-  model: z.string().optional(),
-  voice: z.string().optional(),
+  base_url: z.string().url().nullish(),
+  health_url: z.string().url().nullish(),
+  status_url: z.string().url().nullish(),
+  api_key_file: z.string().nullish(),
+  key_file: z.string().nullish(),
+  state: z.string().nullish(),
+  running: z.boolean().nullish(),
+  model: z.string().nullish(),
+  active_model: z.string().nullish(),
+  voice: z.string().nullish(),
+  default_voice: z.string().nullish(),
 });
 
 const runtimeIndexSchema = z.object({
@@ -393,10 +400,10 @@ const runtimeIndexSchema = z.object({
     .optional(),
   sidecars: z
     .object({
-      speech: sidecarEntrySchema.optional().catch(undefined),
-      tts: sidecarEntrySchema.optional().catch(undefined),
+      speech: sidecarEntrySchema.nullish().catch(undefined),
+      tts: sidecarEntrySchema.nullish().catch(undefined),
     })
-    .optional()
+    .nullish()
     .catch(undefined),
 });
 
@@ -614,18 +621,26 @@ function resolveSameHostLoopbackUrl(
   }
 }
 
+function isStoppedSidecarEntry(
+  entry: z.infer<typeof sidecarEntrySchema> | null | undefined,
+): boolean {
+  if (!entry) return false;
+  const state = entry.state?.trim().toLowerCase();
+  return (
+    entry.running === false ||
+    state === "stopped" ||
+    state === "failed" ||
+    state === "unloaded" ||
+    state === "error"
+  );
+}
+
 function parseVoiceSidecarEntry(
   kind: "speech" | "tts",
   stateDir: string,
-  entry: z.infer<typeof sidecarEntrySchema> | undefined,
+  entry: z.infer<typeof sidecarEntrySchema> | null | undefined,
 ): DiscoveredVoiceSidecar | undefined {
-  if (!entry || !entry.base_url) return undefined;
-  if (
-    entry.running === false ||
-    entry.state === "stopped" ||
-    entry.state === "failed" ||
-    entry.state === "unloaded"
-  ) {
+  if (!entry || !entry.base_url || isStoppedSidecarEntry(entry)) {
     return undefined;
   }
   let baseUrl: string;
@@ -638,12 +653,12 @@ function parseVoiceSidecarEntry(
   }
   const origin = parsedBase.origin;
   const healthUrl = resolveSameHostLoopbackUrl(
-    entry.health_url,
+    entry.health_url ?? undefined,
     `${origin}/health`,
     parsedBase.host,
   );
   const statusUrl = resolveSameHostLoopbackUrl(
-    entry.status_url,
+    entry.status_url ?? undefined,
     `${origin}/v1/${kind}/status`,
     parsedBase.host,
   );
@@ -663,6 +678,11 @@ function parseVoiceSidecarEntry(
     { requireOwnerOnlyMode: true },
   )?.trim();
 
+  const resolvedModel =
+    entry.active_model?.trim() || entry.model?.trim() || undefined;
+  const resolvedVoice =
+    entry.default_voice?.trim() || entry.voice?.trim() || undefined;
+
   return {
     kind,
     baseUrl,
@@ -670,8 +690,27 @@ function parseVoiceSidecarEntry(
     statusUrl,
     ...(entry.status_url?.trim() ? { hasExplicitStatusUrl: true } : {}),
     ...(apiKey ? { apiKey } : {}),
-    ...(entry.model?.trim() ? { model: entry.model.trim() } : {}),
-    ...(entry.voice?.trim() ? { voice: entry.voice.trim() } : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+  };
+}
+
+function mergeSidecarMetadata(
+  primary: DiscoveredVoiceSidecar | undefined,
+  fallback: DiscoveredVoiceSidecar | undefined,
+): DiscoveredVoiceSidecar | undefined {
+  if (!primary) return fallback;
+  if (!fallback || !urlsMatchNormalized(primary.baseUrl, fallback.baseUrl)) {
+    return primary;
+  }
+  const apiKey = primary.apiKey ?? fallback.apiKey;
+  const model = primary.model ?? fallback.model;
+  const voice = primary.voice ?? fallback.voice;
+  return {
+    ...primary,
+    ...(apiKey ? { apiKey } : {}),
+    ...(model ? { model } : {}),
+    ...(voice ? { voice } : {}),
   };
 }
 
@@ -754,6 +793,8 @@ export function discoverLocalModelsState(
     [];
   let speechSidecar: DiscoveredVoiceSidecar | undefined;
   let ttsSidecar: DiscoveredVoiceSidecar | undefined;
+  let speechExplicitlyStopped = false;
+  let ttsExplicitlyStopped = false;
   const rawRuntimeIndex = readPrivateRegularFile(
     path.join(stateDir, "runtime-index.json"),
     MAX_STATE_FILE_BYTES,
@@ -808,24 +849,34 @@ export function discoverLocalModelsState(
             }
           }
         }
+        const rawSpeechSidecar = parsed.data.sidecars?.speech;
+        const rawTtsSidecar = parsed.data.sidecars?.tts;
+        speechExplicitlyStopped = isStoppedSidecarEntry(rawSpeechSidecar);
+        ttsExplicitlyStopped = isStoppedSidecarEntry(rawTtsSidecar);
         speechSidecar = parseVoiceSidecarEntry(
           "speech",
           stateDir,
-          parsed.data.sidecars?.speech,
+          rawSpeechSidecar,
         );
-        ttsSidecar = parseVoiceSidecarEntry(
-          "tts",
-          stateDir,
-          parsed.data.sidecars?.tts,
-        );
+        ttsSidecar = parseVoiceSidecarEntry("tts", stateDir, rawTtsSidecar);
       }
     } catch {
       // Fail closed on malformed JSON.
     }
   }
 
-  speechSidecar ??= discoverFallbackSidecar("speech", stateDir);
-  ttsSidecar ??= discoverFallbackSidecar("tts", stateDir);
+  if (!speechExplicitlyStopped) {
+    speechSidecar = mergeSidecarMetadata(
+      speechSidecar,
+      discoverFallbackSidecar("speech", stateDir),
+    );
+  }
+  if (!ttsExplicitlyStopped) {
+    ttsSidecar = mergeSidecarMetadata(
+      ttsSidecar,
+      discoverFallbackSidecar("tts", stateDir),
+    );
+  }
 
   let byokEndpoint: DiscoveredByokEndpoint | undefined;
   const byokEndpoints: DiscoveredByokEndpoint[] = [];
@@ -1272,10 +1323,77 @@ function isUrlLoopback(rawUrl: string | undefined): boolean {
   }
 }
 
+function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isSidecarPayloadUnhealthy(
+  body: Record<string, unknown> | undefined,
+): boolean {
+  if (!body) return false;
+  if (
+    typeof body.status === "string" &&
+    body.status.trim().length > 0 &&
+    body.status.trim().toLowerCase() !== "ok"
+  ) {
+    return true;
+  }
+  if (body.loaded === false || body.ready === false || body.running === false) {
+    return true;
+  }
+  if (typeof body.state === "string") {
+    const state = body.state.trim().toLowerCase();
+    if (
+      state === "stopped" ||
+      state === "unloaded" ||
+      state === "failed" ||
+      state === "error"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractSidecarModel(
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!body) return undefined;
+  if (typeof body.active_model === "string" && body.active_model.trim()) {
+    return body.active_model.trim();
+  }
+  if (typeof body.model === "string" && body.model.trim()) {
+    return body.model.trim();
+  }
+  return undefined;
+}
+
+function extractSidecarVoice(
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!body) return undefined;
+  if (typeof body.default_voice === "string" && body.default_voice.trim()) {
+    return body.default_voice.trim();
+  }
+  if (typeof body.voice === "string" && body.voice.trim()) {
+    return body.voice.trim();
+  }
+  return undefined;
+}
+
 async function probeLocalVoiceSidecar(
   sidecar: DiscoveredVoiceSidecar,
   timeoutMs = 350,
-): Promise<boolean> {
+): Promise<DiscoveredVoiceSidecar | undefined> {
   const headers: Record<string, string> = {};
   if (sidecar.apiKey) {
     headers.Authorization = `Bearer ${sidecar.apiKey}`;
@@ -1287,35 +1405,54 @@ async function probeLocalVoiceSidecar(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!healthRes.ok) {
-      return false;
+      await healthRes.body?.cancel().catch(() => undefined);
+      return undefined;
     }
-    if (sidecar.hasExplicitStatusUrl) {
+    const healthBody = parseJsonRecord(await healthRes.text().catch(() => ""));
+    if (isSidecarPayloadUnhealthy(healthBody)) {
+      return undefined;
+    }
+
+    let resolvedModel = extractSidecarModel(healthBody) ?? sidecar.model;
+    let resolvedVoice = extractSidecarVoice(healthBody) ?? sidecar.voice;
+    const shouldProbeStatus =
+      Boolean(sidecar.hasExplicitStatusUrl) || !resolvedModel || !resolvedVoice;
+
+    if (shouldProbeStatus) {
       const statusRes = await loopbackFetch(sidecar.statusUrl, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!statusRes.ok) {
-        return false;
-      }
-      const body = (await statusRes.json().catch(() => undefined)) as
-        | Record<string, unknown>
-        | undefined;
-      if (
-        body &&
-        (body.loaded === false ||
-          body.ready === false ||
-          body.running === false ||
-          body.state === "stopped" ||
-          body.state === "unloaded" ||
-          body.state === "failed")
-      ) {
-        return false;
+        await statusRes.body?.cancel().catch(() => undefined);
+        if (
+          sidecar.hasExplicitStatusUrl ||
+          (statusRes.status !== 404 &&
+            statusRes.status !== 405 &&
+            statusRes.status !== 501)
+        ) {
+          return undefined;
+        }
+      } else {
+        const statusBody = parseJsonRecord(
+          await statusRes.text().catch(() => ""),
+        );
+        if (isSidecarPayloadUnhealthy(statusBody)) {
+          return undefined;
+        }
+        resolvedModel = extractSidecarModel(statusBody) ?? resolvedModel;
+        resolvedVoice = extractSidecarVoice(statusBody) ?? resolvedVoice;
       }
     }
-    return true;
+
+    return {
+      ...sidecar,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+    };
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1360,6 +1497,54 @@ export class SkydiveModelBridge {
     return discoverLocalModelsState(this.#home?.(), {
       stateDir: this.#stateDir?.(),
     });
+  }
+
+  createNeuralVadFactory(): NeuralVadFactory {
+    return () => {
+      const explicitHome = this.#home?.()?.trim();
+      if (explicitHome) {
+        const resolvedHome = path.resolve(explicitHome);
+        const resolvedTmp = path.resolve(os.tmpdir());
+        const isIsolatedTmpHome =
+          resolvedHome === resolvedTmp ||
+          resolvedHome.startsWith(`${resolvedTmp}${path.sep}`);
+        return tryLoadSileroVadBinding({
+          simplexHome: explicitHome,
+          includeDefaultUserHomes: !isIsolatedTmpHome,
+          ...(isIsolatedTmpHome ? {} : { env: process.env }),
+          platform: this.#platform,
+          arch: this.#arch,
+        });
+      }
+      return tryLoadSileroVadBinding({
+        env: process.env,
+        platform: this.#platform,
+        arch: this.#arch,
+      });
+    };
+  }
+
+  async canDefaultToLocalLive(options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly probeSidecarHealth?: boolean;
+    readonly healthTimeoutMs?: number;
+  }): Promise<boolean> {
+    const effectivePlatform = options?.platform ?? this.#platform;
+    if (effectivePlatform !== "darwin" || this.#arch !== "arm64") {
+      return false;
+    }
+    const discovered = this.discoverLocalState();
+    if (!discovered.speechSidecar) {
+      return false;
+    }
+    if (options?.probeSidecarHealth === false) {
+      return true;
+    }
+    const liveSpeech = await probeLocalVoiceSidecar(
+      discovered.speechSidecar,
+      options?.healthTimeoutMs,
+    );
+    return liveSpeech !== undefined;
   }
 
   async refreshSharedVoiceKeys(): Promise<SkydiveSharedVoiceKeys> {
@@ -1487,7 +1672,12 @@ export class SkydiveModelBridge {
         readonly mtimeMs: number;
       }> = [];
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name === "python" || entry.name === "lock" || entry.name.startsWith(".")) {
+        if (
+          !entry.isDirectory() ||
+          entry.name === "python" ||
+          entry.name === "lock" ||
+          entry.name.startsWith(".")
+        ) {
           continue;
         }
         const dir = path.join(toolsRoot, entry.name);
@@ -2411,6 +2601,7 @@ export class SkydiveModelBridge {
     }
     if (
       settings.voiceMode === "xai-live" ||
+      settings.voiceMode === "local-live" ||
       settings.voiceMode === "push-to-talk"
     ) {
       await this.refreshSharedVoiceKeys();
@@ -2427,21 +2618,14 @@ export class SkydiveModelBridge {
       this.#platform === "darwin" &&
       (this.#arch === "x64" || options?.allowNativeFallback === true);
     const timeoutMs = options?.healthTimeoutMs ?? 350;
-    const [speechAlive, ttsAlive] = await Promise.all([
+    const [liveSpeech, liveTts] = await Promise.all([
       discovered.speechSidecar
         ? probeLocalVoiceSidecar(discovered.speechSidecar, timeoutMs)
-        : Promise.resolve(false),
+        : Promise.resolve(undefined),
       discovered.ttsSidecar
         ? probeLocalVoiceSidecar(discovered.ttsSidecar, timeoutMs)
-        : Promise.resolve(false),
+        : Promise.resolve(undefined),
     ]);
-
-    const liveSpeech =
-      speechAlive && discovered.speechSidecar
-        ? discovered.speechSidecar
-        : undefined;
-    const liveTts =
-      ttsAlive && discovered.ttsSidecar ? discovered.ttsSidecar : undefined;
 
     const makeLocalStt = (sidecar: DiscoveredVoiceSidecar) =>
       new OpenAiCompatibleSttAdapter({
@@ -2461,7 +2645,27 @@ export class SkydiveModelBridge {
         loopbackOnly: true,
       });
 
+    const sonioxKey =
+      this.#secretStore.getSecret("soniox") ||
+      this.#cachedSharedVoiceKeys.sonioxApiKey;
+    const makeSonioxStt = (): SonioxRealtimeSttAdapter | undefined => {
+      if (!sonioxKey) return undefined;
+      return new SonioxRealtimeSttAdapter({
+        apiKey: sonioxKey,
+        ...(options?.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
+      });
+    };
+
     if (settings.voiceMode === "local-live") {
+      const sonioxStt = makeSonioxStt();
+      if (sonioxStt) {
+        return {
+          voiceMode: "local-live",
+          handsFree: true,
+          sttAdapter: sonioxStt,
+          ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
+        };
+      }
       if (!liveSpeech) {
         if (useIntelOrNativeFallback) {
           return {
@@ -2485,6 +2689,15 @@ export class SkydiveModelBridge {
     }
 
     // `push-to-talk`
+    const sonioxPttStt = makeSonioxStt();
+    if (sonioxPttStt) {
+      return {
+        voiceMode: "push-to-talk",
+        handsFree: false,
+        sttAdapter: sonioxPttStt,
+        ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
+      };
+    }
     if (liveSpeech) {
       return {
         voiceMode: "push-to-talk",
@@ -2523,6 +2736,102 @@ export class SkydiveModelBridge {
       handsFree: false,
       configError: "ptt_stt_unconfigured",
     };
+  }
+
+  /**
+   * 3-tier lightweight pure-text semantic voice router (decoupled from the
+   * main planner `codex-cli`, `max_tokens: 96`, `temperature: 0`):
+   * 1. Prefer Linger `localmodels` lightweight local text endpoint (loopback, 50-150ms, offline-capable).
+   * 2. Otherwise reuse existing BYOK / SecretStore / shared cloud mini model (150-250ms, never forces local download).
+   * 3. Otherwise return `undefined` to silently fall back to Tier 0 + Tier 2.
+   */
+  createFastVoiceRouterModel(
+    settings: SkydiveSettingsState,
+  ): VoiceRouterModel | undefined {
+    const discovered = this.discoverLocalState();
+    // Tier 1a: Linger localmodels loopback text endpoint.
+    if (discovered.localEndpoint?.baseUrl && discovered.localEndpoint.modelId) {
+      return createLightweightHttpVoiceRouterModel({
+        id: `voice-router:local:${discovered.localEndpoint.modelId}`,
+        baseUrl: discovered.localEndpoint.baseUrl,
+        model: discovered.localEndpoint.modelId,
+        apiKey: discovered.localEndpoint.apiKey,
+        loopbackOnly: true,
+        maxTokens: 96,
+      });
+    }
+
+    // Tier 1b: Existing Linger BYOK OpenAI-compatible endpoint.
+    if (
+      discovered.byokEndpoint &&
+      discovered.byokEndpoint.protocol !== "anthropic" &&
+      discovered.byokEndpoint.baseUrl &&
+      discovered.byokEndpoint.model
+    ) {
+      try {
+        const host = new URL(discovered.byokEndpoint.baseUrl).hostname;
+        return createLightweightHttpVoiceRouterModel({
+          id: `voice-router:byok:${discovered.byokEndpoint.model}`,
+          baseUrl: discovered.byokEndpoint.baseUrl,
+          model: discovered.byokEndpoint.model,
+          apiKey: discovered.byokEndpoint.apiKey,
+          loopbackOnly: isLoopbackHostname(host),
+          maxTokens: 96,
+        });
+      } catch {
+        // Invalid BYOK URL; continue to SecretStore/shared keys.
+      }
+    }
+
+    // Tier 1b (cloud mini/nano): Existing OpenAI or xAI key from SecretStore / TeamHub.
+    const openaiKey =
+      this.#secretStore.getSecret("openai") ||
+      this.#cachedSharedVoiceKeys.openaiApiKey;
+    if (openaiKey) {
+      return createLightweightHttpVoiceRouterModel({
+        id: "voice-router:openai:gpt-4o-mini",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4o-mini",
+        apiKey: openaiKey,
+        loopbackOnly: false,
+        maxTokens: 96,
+      });
+    }
+    const xaiKey =
+      this.#secretStore.getSecret("xai") ||
+      this.#cachedSharedVoiceKeys.xaiApiKey;
+    if (xaiKey) {
+      return createLightweightHttpVoiceRouterModel({
+        id: "voice-router:xai:grok-3-mini",
+        baseUrl: "https://api.x.ai/v1",
+        model: "grok-3-mini",
+        apiKey: xaiKey,
+        loopbackOnly: false,
+        maxTokens: 96,
+      });
+    }
+
+    // Tier 1b fallback: Explicit OpenAI-compatible planner endpoint if configured.
+    try {
+      const config = this.resolveAdapterConfig(settings);
+      if (
+        (config.provider === "openai" ||
+          config.provider === "openai-compatible") &&
+        config.baseUrl &&
+        config.model
+      ) {
+        return createLightweightHttpVoiceRouterModel({
+          baseUrl: config.baseUrl,
+          model: config.model,
+          apiKey: config.apiKey,
+          loopbackOnly: isLoopbackHostname(new URL(config.baseUrl).hostname),
+          maxTokens: 96,
+        });
+      }
+    } catch {
+      // Tier 1c: silently fall back to Tier 0 + Tier 2.
+    }
+    return undefined;
   }
 
   createAdapter(settings: SkydiveSettingsState): ModelAdapter {

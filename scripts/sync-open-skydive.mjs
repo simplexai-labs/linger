@@ -288,6 +288,9 @@ export function renderPackageJson() {
       engines: {
         node: ">=26.5.0 <27",
       },
+      dependencies: {
+        "jpeg-js": "0.4.4",
+      },
       devDependencies: {
         "@types/node": "26.0.1",
         typescript: "6.0.3",

@@ -1309,8 +1309,12 @@ Gateway and runs Agents. The daemon exits with the app.
   `DesktopIpcModule`'s main-frame-only `handleMainFrame` + Zod handlers.
   `SkydiveModelBridge` supports both pure-local Desktop mode (read-only
   fail-closed loopback discovery of `<home>/runtime/localmodels/state/{model-source,runtime-index,byok}.json`
-  and `<stateDir>/{speech,tts}/runtime.json` for `local-live` on-device ASR/TTS
-  with zero cloud fallback) and remote-Server / Cloud Live (`xai-live` Grok
+  and `<stateDir>/{speech,tts}/runtime.json`, binding `active_model` and
+  `default_voice` from disk state, `/health`, and `/v1/{speech,tts}/status` for
+  `local-live` on-device ASR/TTS with zero cloud or dictation fallback, and
+  defaulting brand-new Apple Silicon profiles to `local-live` when a local
+  speech sidecar is healthy while preserving any saved `voiceMode: "off"` system
+  dictation choice across restarts) and remote-Server / Cloud Live (`xai-live` Grok
   Voice Realtime over `resolveHttpsProxyUrl`) via Electron `safeStorage`-encrypted
   provider API keys (`openai`, `anthropic`, `gemini`, `openai-compatible`,
   `xai`, `soniox`) stored in `<userData>/skydive-secrets.enc` (`0600`, listed in

@@ -398,6 +398,7 @@ export class EnrollmentModule implements Module {
   #pending: Promise<{ computerId: string }> | undefined;
   #offServerChanged: (() => void) | undefined;
   #offServerMoved: (() => void) | undefined;
+  #offLocalServerChanged: (() => void) | undefined;
   #activeServerUrl: string | undefined;
 
   constructor(options: EnrollmentOptions) {
@@ -430,12 +431,24 @@ export class EnrollmentModule implements Module {
     this.#offServerMoved = ctx.bus.on("server.moved", (from, to) => {
       this.#moveEnrollment(from, to);
     });
+    // Cold-boot LocalServer resumes asynchronously after EnrollmentModule.start();
+    // retry credential renewal once LocalServer is ready so ComputerDaemon connects.
+    const renewFailed = (error: unknown): void =>
+      ctx.log.warn("enrollment.renew_failed", { error: String(error) });
+    this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
+      const live = ctx.config.get();
+      if (
+        live.computerId &&
+        live.serverUrl &&
+        this.#options.credentials.read()?.computerId !== live.computerId
+      ) {
+        void this.enroll().catch(renewFailed);
+      }
+    });
     // Enrollments made before the owner was kept, or whose credential did
     // not carry over from the bridge, are renewed for the same Computer.
     const config = ctx.config.get();
     if (!config.computerId) return;
-    const renewFailed = (error: unknown): void =>
-      ctx.log.warn("enrollment.renew_failed", { error: String(error) });
     if (
       !config.ownerActorId ||
       this.#options.credentials.read()?.computerId !== config.computerId
@@ -454,6 +467,7 @@ export class EnrollmentModule implements Module {
   async stop(): Promise<void> {
     this.#offServerChanged?.();
     this.#offServerMoved?.();
+    this.#offLocalServerChanged?.();
   }
 
   #moveEnrollment(from: string, to: string): void {

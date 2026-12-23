@@ -7,14 +7,18 @@ import { describe, expect, it } from "vitest";
 
 import {
   EpisodicTimelineVault,
-  FullDuplexSessionOrchestrator,
   GeminiLiveVoiceProvider,
-  PrefixLedger,
+  LiveLedger,
+  LiveLoop,
+  LiveSkydiveHost,
   getSkydiveFullDuplexCapabilities,
   resolveDesktopTargetOs,
   resolveSkydiveExecutablePath,
 } from "./skydive.js";
-import { SkydiveModelBridge, SkydiveSecretStore } from "./skydive-model-bridge.js";
+import {
+  SkydiveModelBridge,
+  SkydiveSecretStore,
+} from "./skydive-model-bridge.js";
 
 function createInMemoryCipher() {
   return {
@@ -135,9 +139,10 @@ describe("Linger Desktop full-duplex Skydive capabilities (macOS & Windows)", ()
   });
 
   it("exports core clean-room classes for Electron main bundle retention", () => {
-    expect(typeof FullDuplexSessionOrchestrator).toBe("function");
+    expect(typeof LiveSkydiveHost).toBe("function");
+    expect(typeof LiveLoop).toBe("function");
+    expect(typeof LiveLedger).toBe("function");
     expect(typeof EpisodicTimelineVault).toBe("function");
-    expect(typeof PrefixLedger).toBe("function");
     expect(typeof GeminiLiveVoiceProvider).toBe("function");
   });
 });

@@ -275,6 +275,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private var lastSentPermissions: PermissionsSnapshot?
     private var workspaceObserver: NSObjectProtocol?
     private var sessionObserver: NSObjectProtocol?
+    /// Port C rollback flag (defaults to `true`): resets cached AX observations and requests
+    /// a fresh post-interrupt frame immediately upon cancel/stop so resuming tasks never plan on stale state.
+    public var enforcePostInterruptReobservation: Bool = true
+
     private var lockObserver: NSObjectProtocol?
     private var unlockObserver: NSObjectProtocol?
     private var sessionActiveObserver: NSObjectProtocol?
@@ -926,6 +930,27 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         overlayController.onComposerCaptureStateChanged = { [weak self] capturing in
             self?.inputTap.setComposerCapturingText(capturing)
         }
+        overlayController.onRestorePriorAppFocus = { pid in
+            guard pid > 0, pid != getpid(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
+                  let app = NSRunningApplication(processIdentifier: pid),
+                  !app.isTerminated else { return }
+            _ = app.activate()
+        }
+        inputTap.pointerController.onCloseFenceAndBumpUserGeneration = { [weak self] in
+            guard let self else { return 1 }
+            let mono = SkydiveProtocolConstants.monotonicNowMs()
+            let ntp = SkydiveProtocolConstants.ntpNowMs()
+            self.commandExecutor.recordInterruption(monotonicMs: mono, ntpMs: ntp)
+            let rev = self.takeover.begin(at: mono)
+            return UInt64(max(1, rev))
+        }
+        inputTap.pointerController.onReleaseAIHeldInputs = { [weak self] in
+            _ = self?.modifierTracker.releaseIfPermitted()
+        }
+        inputTap.pointerController.onFailClosedAbortDrive = { [weak self] reason in
+            self?.interruptAndNotify(reason: reason, scope: .pointer)
+        }
 
         overlayController.onFinishedHiding = { [weak self] in
             guard let self else { return }
@@ -1041,7 +1066,12 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                 _ = self.modifierTracker.releaseIfPermitted()
                 self.socketClient.sendText(type: "ui.action", data: ["action": .string("stop")])
             }
+            self.commandExecutor.clickPacing.finish(tab: false)
             self.cancelPendingConfirmIfAny()
+            if self.enforcePostInterruptReobservation {
+                self.stateLock.withLock { self.axObservations.reset() }
+                self.captureManager.requestPostActionFrame(after: SkydiveProtocolConstants.monotonicNowMs())
+            }
             if self.stateLock.withLock({ self.isMicStreaming }) {
                 self.emitAudioClear(reason: .stop)
             }
@@ -1133,11 +1163,20 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if case .suppressed(let reason) = self.privacyPolicy.evaluate(frontmostBundleID: app?.bundleIdentifier) {
                 self.suppressDesktop(reason, bundle: app?.bundleIdentifier)
-            } else if self.stateLock.withLock({
-                guard let trusted = self.voicePrivacy.textOnlySurface else { return false }
-                return trusted.pid != app?.processIdentifier || trusted.bundleID != app?.bundleIdentifier
-            }) {
-                self.invalidateObservation(reason: "secure_input")
+            } else {
+                let clearedPrivacy = self.stateLock.withLock { () -> Bool in
+                    guard self.voicePrivacy.blocked, !self.voicePrivacy.awaitingUnlock else { return false }
+                    self.voicePrivacy.clearIfUnlockedAndAllowed()
+                    return true
+                }
+                if clearedPrivacy {
+                    self.inputTap.quietTracker.reconcileAfterGap()
+                } else if self.stateLock.withLock({
+                    guard let trusted = self.voicePrivacy.textOnlySurface else { return false }
+                    return trusted.pid != app?.processIdentifier || trusted.bundleID != app?.bundleIdentifier
+                }) {
+                    self.invalidateObservation(reason: "secure_input")
+                }
             }
             self.axBuilder.forceNextKeyframe()
             if let pid = app?.processIdentifier, pid > 0, pid != getpid() {
@@ -1369,6 +1408,34 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
     }
 
+    public static func resolveSubmissionTarget(
+        frontmostPID: pid_t?,
+        frontmostBundleID: String?,
+        ownPID: pid_t = getpid(),
+        ownBundleID: String? = Bundle.main.bundleIdentifier,
+        fallbackPID: pid_t?,
+        fallbackBundleID: String?
+    ) -> (pid: pid_t?, bundleID: String?, usedFallback: Bool) {
+        let isOwnApp: (pid_t?, String?) -> Bool = { pid, bundle in
+            if let pid, pid == ownPID { return true }
+            if let bundle, !bundle.isEmpty {
+                if bundle == "com.heylinger.skydive" { return true }
+                if let ownBundleID, !ownBundleID.isEmpty, bundle == ownBundleID { return true }
+            }
+            return false
+        }
+        if let frontmostPID, frontmostPID > 0, !isOwnApp(frontmostPID, frontmostBundleID) {
+            return (frontmostPID, frontmostBundleID, false)
+        }
+        if let fallbackPID, fallbackPID > 0, !isOwnApp(fallbackPID, fallbackBundleID) {
+            return (fallbackPID, fallbackBundleID, true)
+        }
+        if let fallbackBundleID, !fallbackBundleID.isEmpty, !isOwnApp(nil, fallbackBundleID) {
+            return (nil, fallbackBundleID, true)
+        }
+        return (nil, nil, false)
+    }
+
     private func submitUserText(_ text: String, source: String?) {
         let (mode, blocked, revision) = stateLock.withLock { (currentMode, voicePrivacy.blocked, voicePrivacy.revision) }
         if blocked {
@@ -1378,7 +1445,26 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             }
             return
         }
-        let front = NSWorkspace.shared.frontmostApplication
+        let rawFront = NSWorkspace.shared.frontmostApplication
+        let summon = overlayController.lastSummonTarget
+        let resolvedTarget = Self.resolveSubmissionTarget(
+            frontmostPID: rawFront?.processIdentifier,
+            frontmostBundleID: rawFront?.bundleIdentifier,
+            fallbackPID: summon?.previousAppPID,
+            fallbackBundleID: summon?.previousBundleID
+        )
+        let front: NSRunningApplication?
+        if resolvedTarget.usedFallback,
+           let fallbackPID = resolvedTarget.pid,
+           let restored = NSRunningApplication(processIdentifier: fallbackPID),
+           !restored.isTerminated {
+            if mode != .background && rawFront?.processIdentifier == getpid() {
+                _ = restored.activate()
+            }
+            front = restored
+        } else {
+            front = rawFront
+        }
         if mode == .background && !bindFrontmost(front) {
             overlayController.showBanner("Activate the target window and try again")
             return
@@ -2656,8 +2742,13 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         inputTap.setMode(baseSessionMode)
         overlayController.updateMode(baseSessionMode)
         releaseHeldInputsAtTurnBoundary()
+        commandExecutor.clickPacing.finish(tab: false)
         cancelPendingConfirmIfAny()
         overlayController.clearInk()
+        if enforcePostInterruptReobservation && !pauseForSpeech {
+            stateLock.withLock { axObservations.reset() }
+            captureManager.requestPostActionFrame(after: SkydiveProtocolConstants.monotonicNowMs())
+        }
     }
 
     private func suppressDesktop(_ reason: PrivacySuppressionReason, bundle: String?) {
@@ -2768,11 +2859,19 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     }
 
     private func micAllowed() -> Bool {
-        guard stateLock.withLock({ !voicePrivacy.blocked }) else { return false }
+        guard stateLock.withLock({ !voicePrivacy.awaitingUnlock }) else { return false }
         let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         if case .suppressed(let reason) = privacyPolicy.evaluate(frontmostBundleID: bundle) {
             suppressDesktop(reason, bundle: bundle)
             return false
+        }
+        let recovered = stateLock.withLock { () -> Bool in
+            guard voicePrivacy.blocked, !voicePrivacy.awaitingUnlock else { return false }
+            voicePrivacy.clearIfUnlockedAndAllowed()
+            return true
+        }
+        if recovered {
+            inputTap.quietTracker.reconcileAfterGap()
         }
         return stateLock.withLock { !voicePrivacy.blocked }
     }
@@ -3040,6 +3139,27 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         case .start:
             guard micAllowed() else {
                 overlayController.showBanner("Voice is paused on this screen")
+                return
+            }
+            let micAuth = AVCaptureDevice.authorizationStatus(for: .audio)
+            if micAuth == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    guard let self else { return }
+                    let updated = self.permissionsManager.currentStatus()
+                    self.stateLock.withLock { self.lastSentPermissions = updated }
+                    self.socketClient.sendText(type: "permissions.status", data: updated.toJSONObject())
+                    DispatchQueue.main.async {
+                        if granted {
+                            self.performMicAction(.start)
+                        } else {
+                            self.overlayController.showBanner("Allow Microphone access in System Settings")
+                        }
+                    }
+                }
+                return
+            } else if micAuth != .authorized {
+                overlayController.showBanner("Allow Microphone access in System Settings")
+                permissionsManager.openSystemSettings(for: .microphone)
                 return
             }
             if stateLock.withLock({ currentMode == .background }) &&
