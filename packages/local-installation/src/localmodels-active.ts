@@ -57,15 +57,13 @@ export const MAX_KIT_MIRRORS = 4;
 
 export type KitChannel = "next" | "stable";
 export type KitOrigin = "active" | "bundled" | "dev";
-export type ManagedHarnessRuntime = "claude" | "codex" | "pi";
+export type ManagedHarnessRuntime = "pi";
 
 export const ENV_LOCALMODELS_UPDATE_CHANNEL =
   "LINGER_LOCALMODELS_UPDATE_CHANNEL";
 export const ENV_DESKTOP_UPDATE_CHANNEL = "LINGER_UPDATE_CHANNEL";
 
 export const MANAGED_HARNESS_RUNTIMES: readonly ManagedHarnessRuntime[] = [
-  "claude",
-  "codex",
   "pi",
 ];
 
@@ -73,8 +71,6 @@ export const MANAGED_HARNESS_RUNTIMES: readonly ManagedHarnessRuntime[] = [
 export const MINIMUM_RUNTIME_BASELINES: Readonly<
   Record<ManagedHarnessRuntime, string>
 > = {
-  claude: "2.1.282",
-  codex: "0.166.0",
   pi: "1.2.0",
 };
 
@@ -1349,7 +1345,9 @@ export function validateLocalmodelsManifestCompatibility(
 
   const minBaselines =
     options.minimumRuntimeBaselines ?? MINIMUM_RUNTIME_BASELINES;
-  for (const [rt, minVer] of Object.entries(minBaselines)) {
+  for (const rt of MANAGED_HARNESS_RUNTIMES) {
+    const minVer = minBaselines[rt];
+    if (!minVer) continue;
     const baseline = manifest.runtimeBaselines[rt];
     if (!baseline || !isValidSemver(baseline)) {
       throw new KitManifestError(

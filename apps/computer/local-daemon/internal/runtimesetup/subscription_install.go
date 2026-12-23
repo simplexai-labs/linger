@@ -1,4 +1,4 @@
-package localmodels
+package runtimesetup
 
 import (
 	"context"
@@ -18,11 +18,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
-// Data-only projection of versions and artifacts in the release runtime-lock.json.
+// Linger pins subscription installers independently of model deployments.
 //
 //go:embed subscription-lock.json
 var subscriptionLock []byte
@@ -47,24 +48,23 @@ var subscription = func() subscriptionPins {
 // SubscriptionVersions supplies the same pins for discovery and installation.
 func SubscriptionVersions() map[string]string { return maps.Clone(subscription.Versions) }
 
-// InstallSubscriptionRuntime publishes a verified binary in the existing private
+// installSubscriptionRuntime publishes a verified binary in the existing private
 // harness layout. No vendor installer, host package manager or interpreter runs.
-func InstallSubscriptionRuntime(ctx context.Context, root, kind string, env map[string]string, progress func(int64, int64)) error {
-	entries := subscription.Artifacts[kind+"/"+CurrentKitTarget()]
+func installSubscriptionRuntime(ctx context.Context, root, kind string, env map[string]string, progress func(int64, int64)) error {
+	entries := subscription.Artifacts[kind+"/"+artifact.CurrentTarget()]
 	version := subscription.Versions[kind]
 	if len(entries) != 1 || version == "" || !filepath.IsAbs(root) {
-		return fmt.Errorf("no managed installer for %s on %s", kind, CurrentKitTarget())
+		return fmt.Errorf("no managed installer for %s on %s", kind, artifact.CurrentTarget())
 	}
-	client := newKitHTTPClient(env)
+	client := artifact.NewHTTPClient(env)
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	item := entries[0]
 	urls := []string{item.URL}
-	if suffix, ok := strings.CutPrefix(item.URL, DefaultKitNpmGlobalRegistry+"/"); ok {
-		state := filepath.Join(filepath.Dir(root), "localmodels", "state")
-		region := ReadDownloadSourceState(env, InstallerRegionFile(state), LegacyRuntimeRegionFile(state), time.Now()).EffectiveRegion
-		urls = orderURLsByRegion(region, []string{item.URL, DefaultKitNpmChinaRegistry + "/" + suffix})
+	if suffix, ok := strings.CutPrefix(item.URL, artifact.NPMRegistry+"/"); ok {
+		region := artifact.RuntimeRegion(env, filepath.Dir(root), time.Now())
+		urls = artifact.OrderURLsByRegion(region, []string{item.URL, artifact.NPMChinaMirror + "/" + suffix})
 	}
 	return item.install(ctx, client, urls, filepath.Join(root, "tools", kind), version, progress)
 }
@@ -128,7 +128,7 @@ func (a subscriptionArtifact) install(ctx context.Context, client *http.Client, 
 			err = os.Rename(archive, executable)
 		}
 	case "tar":
-		_, err = extractKitTarball(archive, tree)
+		_, err = artifact.ExtractTarball(archive, tree)
 	default:
 		return errors.New("unknown runtime artifact format")
 	}

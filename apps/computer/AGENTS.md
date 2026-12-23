@@ -184,7 +184,7 @@
     content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
     `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
     `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
-    managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
+    Pi harness baseline), and non-symlink `<toolsRoot>/<sha256>/tool.json`
     (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
     integrity, activating it when newer than the bundled baseline and retiring
     stale or incompatible records on startup while leaving
@@ -785,8 +785,12 @@
 
 - Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)
   and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
-  run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
-  and `internal/localmodels` (`InstallSubscriptionRuntime`, `ResolveRuntimePathsWithBundled`).
+  use the same Go engine. `internal/runtimesetup` owns installation, pinned
+  artifacts and login. `internal/provider` resolves the executable from
+  configured, saved, managed, bundled and system candidates.
+  `internal/localmodels` reads the existing model-source overlay for callers.
+  `internal/platform/artifact` shares download, mirror and archive handling
+  between the subscription installer and the model Kit updater.
 - For subscription setup and updates the Daemon verifies and installs native
   binaries under the instance's harness root. No Kit, Python or global
   installer runs. Preserve byte progress, the installation lock, npm mirror
@@ -797,10 +801,8 @@
   rechecking ownership. Preserve unknown directories and sibling files.
   Accept legacy Kit flags without invoking Python. Standalone
   Computers without a managed root can use the official installer.
-  Refresh `internal/localmodels/subscription-lock.json` with the `versions`
-  and `artifacts` fields of the release's `localmodels/runtime-lock.json`.
-  Run `go test ./internal/localmodels -run TestSubscriptionLockMatchesKit -kit-checkout /path/to/simplex-localmodels`
-  from the daemon directory when updating pins.
+  Keep the harness layout and recognize both `linger-runtime.digest` and the
+  older `localmodels-runtime.json` ownership marker across upgrades.
 - Harness-installed binaries for all runtimes (`claude`, `codex`, `pi`,
   `antigravity`) live in the `ManagedPaths` discovery layer. Explicit
   `ConfiguredPaths` always win. Pi is strictly Linger-managed for Local Models
@@ -823,54 +825,43 @@
   `MODEL_SOURCE_UNSUPPORTED` to older Agent Services instead of a runtime value
   they would reject.
 
-### New Agent Runtime Sync Checklist
+### New Subscription Runtime Checklist
 
-When adding a new Agent Runtime (keep `simplex-localmodels` and `linger` in sync so
-Setup and Web Settings never diverge):
+Keep Desktop Setup and Web Settings aligned within Linger.
 
-1. **`simplex-localmodels` (pinned harness package)**:
-   - `localmodels/runtime-lock.json` (`versions`, `baselines`, platform `artifacts`)
-   - `localmodels/runtime_releases.py` (upstream manifest/artifact fetcher)
-   - `localmodels/runtime_install.py` (unpack/rename/permissions)
-   - `localmodels/runtime_discovery.py` (command name, platform paths, `tools/<rt>/<ver>/`)
-   - `localmodels/runtime_cli.py` & `localmodels/runtime_args.py` (`RUNTIMES`, auth, `loginCommand`)
-   - `contracts/linger-installer/v1.schema.json`, `scripts/stack_release.py`, `scripts/runtime_lock_update.py`
-2. **`linger` contracts**:
+1. **`linger` contracts**:
    - `contracts/openapi/components/runtime-setup.yaml` (`ManagedSetupRuntime`)
    - `contracts/openapi/linger-installer/openapi.yaml` (`SetupChoice`, `linkedRuntimes`, `preparation`, `action.runtime`)
    - `contracts/runner-gateway/envelope.schema.json` + regenerate (`pnpm contracts:generate && pnpm contracts:verify`)
-3. **`linger` Local Computer Daemon (`apps/computer/local-daemon/`)**:
+2. **`linger` Local Computer Daemon (`apps/computer/local-daemon/`)**:
    - `internal/provider/native/version.go` (`MinimumVersions`), `internal/provider/discovery.go`
    - `internal/computerconfig/runtime_discovery.go` (`allRuntimeTypes`, `SelectedRuntimePath`) + `scripts/env-inventory.json` (`LINGER_<RT>_PATH`)
-   - `internal/localmodels/source.go` (`managedRuntimeNames`, `runtimeBinaryName`, `harnessVersionExecutable`, `ReadOverlay`)
+   - `internal/provider/managed_paths.go` and `internal/runtimesetup/subscription-lock.json`
    - `internal/runtimesetup/oauth_flows.go` (`isSupportedRuntime`, `startOAuthFlow`, `validAuthURL`) & `manager.go`
    - `cmd/linger-computer-daemon/probe_runtimes.go` & `internal/computercli/`
-4. **`linger` Setup & Installer**:
-   - `packages/local-installation/src/` (`daemon-runtime-probe.ts`, `managed-runtimes.ts`, `dependencies.ts`, `setup-plan.ts`, `setup-selection.ts`, `localmodels-tool.ts`, `computer.ts`, `source-checkout.ts`)
+3. **`linger` Setup & Installer**:
+   - `packages/local-installation/src/` (`daemon-runtime-probe.ts`, `managed-runtimes.ts`, `dependencies.ts`, `setup-plan.ts`, `setup-selection.ts`, `computer.ts`, `source-checkout.ts`)
    - `apps/linger-installer/src/` (`setup-commands.ts`, `runtime-login.ts`, `validation.ts`, `jobs.ts`, `SetupChoicePanel.tsx`, `RuntimeSignIn.tsx`)
    - `apps/desktop/src/` (`shared/setup.ts`, `main/setup-command.ts`, `main/setup-sources.ts`, `main/local-server.ts`, `main/config.ts`, `main/setup-window.ts`, `resources/harnesses/<rt>.svg`, `shell/setup.html`, `shell/setup.messages.ts`, `i18n/locales/*.json`)
-5. **`linger` Web Settings & Services**:
+4. **`linger` Web Settings & Services**:
    - `apps/web/src/features/local-computer/` (`computer-readiness.ts`, `computer-runtime-setup-api.ts`, `computer-app-brand-icon.tsx`, `local-runtime-commands.ts`)
    - `apps/node-services/src/agent/runner-gateway/local-computer-management.ts` & `apps/teamhub/internal/roomagent/runtime_setup.go`
 
-### Locked Runtime Version Release Flow
+### Subscription CLI Updates
 
-To bump a pinned runtime version (e.g., Codex, Claude Code, or Antigravity):
-
-1. In `simplex-localmodels`, run `python3 scripts/runtime_lock_update.py --runtime <name>`
-   (refreshes `localmodels/runtime-lock.json` versions, URLs, SHA-256/SHA-512, and
-   `maxBytes`) and publish a new `localmodels` release kit (updates `stack-release` manifest).
-2. In `linger`, update the pinned `localmodels` kit commit/checksum (`runtimeBaselines`
-   if the minimum compatible floor also changed) and `internal/provider/native/version.go`
-   (`MinimumVersions`) when raising the minimum version floor. Copy both
-   `versions` and `artifacts` from that release's `localmodels/runtime-lock.json`
-   into `apps/computer/local-daemon/internal/localmodels/subscription-lock.json`.
-   Run `node scripts/ci/localmodels-pin-resolve.mjs --check` to compare versions
-   against the launcher and `TestSubscriptionLockMatchesKit` with
-   `-kit-checkout` to verify the complete artifact pins.
-3. Users with a compatible newer binary already on `PATH` automatically use it without
-   waiting for a Linger kit bump; users without one receive the new pinned binary on
-   their next install or update.
+1. Update the selected CLI in `internal/runtimesetup/subscription-lock.json`
+   in the daemon. Review the version, platform URLs, digests, size limits,
+   archive formats and executable paths for all six targets. Use the upstream
+   platform package metadata for Codex (npm integrity), Claude Code (release
+   manifest), or Antigravity (platform manifests). Verify downloads against
+   the upstream checksums before accepting the change.
+2. Change `internal/provider/native/version.go` only when the daemon requires
+   new capabilities. Run `go test ./internal/runtimesetup ./internal/provider`
+   from `apps/computer/local-daemon`. `TestSubscriptionLock` validates the
+   complete platform matrix and minimum versions offline.
+3. Ship the daemon with Linger. Compatible newer user binaries remain eligible.
+   Kit releases and launcher pins are independent. Kit compatibility checks
+   apply only to Pi, which still has a local-model harness fallback.
 
 ## Release Versioning
 

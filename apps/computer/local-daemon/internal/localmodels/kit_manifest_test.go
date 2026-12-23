@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 )
 
 type manifestVectorsFixture struct {
@@ -173,14 +175,26 @@ func TestSharedManifestVectors(t *testing.T) {
 	}
 }
 
+func TestDesktopKitCompatibilityOnlyChecksPi(t *testing.T) {
+	opts := VerifyKitManifestOptions{MinimumRuntimeBaselines: map[string]string{"codex": "9.0.0", "pi": "1.2.0"}}
+	baselines := map[string]string{"codex": "0.1.0", "pi": "1.2.0"}
+	if err := validateDesktopAppRuntimeBaselines(baselines, opts); err != nil {
+		t.Fatalf("unrelated subscription baseline blocked Kit: %v", err)
+	}
+	baselines["pi"] = "1.1.0"
+	if err := validateDesktopAppRuntimeBaselines(baselines, opts); !IsCompatibilityError(err) {
+		t.Fatalf("expected incompatible Pi, got %v", err)
+	}
+}
+
 func TestKitManifestEdgeCases(t *testing.T) {
-	if got := KitPlatformTarget("windows", "amd64"); got != "win32-x64" {
+	if got := artifact.PlatformTarget("windows", "amd64"); got != "win32-x64" {
 		t.Fatalf("windows/amd64 = %q, want win32-x64", got)
 	}
-	if got := KitPlatformTarget("darwin", "arm64"); got != "darwin-arm64" {
+	if got := artifact.PlatformTarget("darwin", "arm64"); got != "darwin-arm64" {
 		t.Fatalf("darwin/arm64 = %q, want darwin-arm64", got)
 	}
-	if got := KitPlatformTarget("linux", "amd64"); got != "linux-x64" {
+	if got := artifact.PlatformTarget("linux", "amd64"); got != "linux-x64" {
 		t.Fatalf("linux/amd64 = %q, want linux-x64", got)
 	}
 

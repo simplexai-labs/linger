@@ -2948,7 +2948,7 @@ func TestDaemonPiDiscoveryPrecedence(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
-	harness := localmodels.HarnessRoot(stateDir)
+	harness := provider.HarnessRoot(stateDir)
 	userBin := filepath.Join(root, "user-bin")
 	emptyBin := filepath.Join(root, "empty-bin")
 	bundledBin := filepath.Join(root, "bundled-bin")

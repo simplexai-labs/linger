@@ -14,8 +14,6 @@ export const REQUIRED_DESKTOP_TARGETS = [
   "win32-x64",
 ];
 
-const REQUIRED_RUNTIMES = ["codex", "claude", "pi"];
-
 export function verifySignedPinManifest(rawBytes, signature, options = {}) {
   const {
     expectedVersion,
@@ -71,12 +69,9 @@ export function verifySignedPinManifest(rawBytes, signature, options = {}) {
     );
   }
 
-  for (const rt of REQUIRED_RUNTIMES) {
-    if (!isValidSemver(manifest.runtimeVersions[rt])) {
-      throw new Error(`Signed manifest missing valid runtimeVersions.${rt}`);
-    }
-    if (!isValidSemver(manifest.runtimeBaselines[rt])) {
-      throw new Error(`Signed manifest missing valid runtimeBaselines.${rt}`);
+  for (const field of ["runtimeVersions", "runtimeBaselines"]) {
+    if (!isValidSemver(manifest[field].pi)) {
+      throw new Error(`Signed manifest missing valid ${field}.pi`);
     }
   }
   for (const target of requiredTargets) {

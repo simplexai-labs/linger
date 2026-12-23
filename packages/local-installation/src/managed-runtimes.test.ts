@@ -21,11 +21,13 @@ import {
   runtimeEnvironmentFromDescriptors,
   runtimeBinding,
 } from "./managed-runtimes.js";
+import * as kit from "./localmodels-tool.js";
 import { saveRuntimeProfile, readRuntimeProfile } from "./runtime-profile.js";
 import { atomicPrivate, privateDirectory } from "./instance.js";
 const noDaemon = async () => null;
 const roots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -774,7 +776,6 @@ it.each(["incompatible", "not_installed"] as const)(
       },
       {
         localmodels,
-        runtimeBaselines: { codex: "0.166.0" },
         probeRuntimes: async () => [
           {
             type: "codex",
@@ -1180,8 +1181,9 @@ it.each([
   },
 );
 
-it("prepareRuntime with reuseInstalledIfCompatible reuses compatible installed runtime via daemon without harness plan/apply or resolveEnv", async () => {
+it("reuses a compatible subscription across updates without reading the Kit pin", async () => {
   const options = await fixture();
+  const kitPin = vi.spyOn(kit, "pinnedToolSource");
   const stateDir = path.join(options.home, "runtime", "localmodels", "state");
   const codexHome = path.join(options.home, "profiles", "codex");
   const claudeDir = path.join(options.home, "profiles", "claude");
@@ -1220,7 +1222,6 @@ it("prepareRuntime with reuseInstalledIfCompatible reuses compatible installed r
     },
     {
       localmodels,
-      runtimeBaselines: { codex: "0.166.0" },
       probeRuntimes: vi.fn(async () => [
         {
           type: "codex" as const,
@@ -1236,6 +1237,7 @@ it("prepareRuntime with reuseInstalledIfCompatible reuses compatible installed r
 
   expect(outcome.code).toBe(0);
   expect(localmodels).not.toHaveBeenCalled();
+  expect(kitPin).not.toHaveBeenCalled();
   expect(resolveEnv).not.toHaveBeenCalled();
   expect(
     events.some((line) => line.includes("Reusing compatible installed codex")),
@@ -1260,6 +1262,7 @@ it.each([
       installed: true,
       authenticated: true,
       version: "0.165.0",
+      requiredVersion: "0.166.0",
       executable: "/managed/codex",
     },
   ],
@@ -1271,6 +1274,7 @@ it.each([
       installed: true,
       authenticated: true,
       version: "dev-build",
+      requiredVersion: "0.166.0",
       executable: "/managed/codex",
     },
   ],
@@ -1310,7 +1314,6 @@ it.each([
       {
         localmodels,
         installWithDaemon,
-        runtimeBaselines: { codex: "0.166.0" },
         probeRuntimes: vi
           .fn()
           .mockResolvedValueOnce(observation ? [observation] : null)

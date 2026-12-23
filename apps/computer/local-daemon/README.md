@@ -53,27 +53,19 @@ stops and names the open file.
 `linger-computer-daemon --config <path>` reads the owner-only config emitted by
 the `linger-computer login` flow. It discovers and version-gates the
 configured Codex, Claude, Pi, and Antigravity installations.
-Each Runtime kind has one minimum version (`native.MinimumVersions`, Codex
-0.166.0); an older installation is reported as `RUNTIME_INCOMPATIBLE` and never
-runs, so the adapters do not branch on a Runtime's version. The localmodels kit
-that installs the managed Runtimes reuses an existing one only at or above its
-own baseline, which must not sit below these minimums. The desktop
-distributions record both from the kit's release (`runtimeVersions`,
-`runtimeBaselines`), and a Go test fails when either is below a minimum. Raise a minimum only
-after a kit that installs a release at or above it ships in the desktop
-distribution pins (`apps/desktop/distribution/*.json`).
-The canary workflows run the native compatibility tests daily, because a
-user's own newer CLI reaches the Daemon before any kit locks it:
-`.github/workflows/codex-canary.yml` against npm's newest stable Codex, and
-`.github/workflows/claude-canary.yml` against the newest Claude Code on
-Anthropic's stable channel. The required `check (computer-go)` runs the same tests
-against the Codex and Claude Code the pinned kit installs (`runtimeVersions`
-in `apps/desktop/distribution/linux-x64.json`), so a Daemon change or a kit
-pin that breaks the managed Runtimes cannot land. The
-localmodels kit opens a lock update merge request for each new stable Codex
-or Claude Code at least seven days old; it should merge only after that
-Runtime's canary passes on that version.
-It performs bounded protocol and authentication probes across ordered,
+Each Runtime has one minimum version in `native.MinimumVersions`. The daemon
+reports older installations as `RUNTIME_INCOMPATIBLE`. The native subscription
+installer in `internal/runtimesetup` embeds `subscription-lock.json` for Codex,
+Claude Code and Antigravity. The same lock drives update discovery. Existing
+owned binaries under `runtime/harness` remain eligible, including installations
+with a legacy Kit ownership marker. Only Pi can still use the Kit harness.
+
+The required `check (computer-go)` tests the pinned Codex and Claude Code
+versions from the daemon lock. Daily canaries exercise newer upstream releases.
+`TestSubscriptionLock` checks the supported platforms and daemon minimums.
+Updating a subscription CLI requires no Kit release or Desktop Kit pin change.
+
+The daemon performs bounded protocolIt performs bounded protocol and authentication probes across ordered,
 deduplicated executable candidates (`ConfiguredPaths`, every matching
 executable on `PATH` and standard install directories, desktop app bundles,
 `ManagedPaths`, and `BundledPaths`). Pi is strictly Linger-managed for Local

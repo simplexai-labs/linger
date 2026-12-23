@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 )
 
 type desktopAppManifestV3 struct {
@@ -191,31 +191,12 @@ func validateDesktopAppRuntimeBaselines(
 	runtimeBaselines map[string]string,
 	opts VerifyKitManifestOptions,
 ) error {
-	if len(runtimeBaselines) == 0 {
+	pi := strings.TrimSpace(runtimeBaselines["pi"])
+	if pi == "" {
+		// Desktop manifests may omit the optional harness baselines.
 		return nil
 	}
-	minBaselines := opts.MinimumRuntimeBaselines
-	if minBaselines == nil {
-		minBaselines = native.MinimumVersions
-	}
-	for _, rt := range managedHarnessRuntimes {
-		minVer := strings.TrimSpace(minBaselines[rt])
-		if minVer == "" {
-			continue
-		}
-		gotVer := strings.TrimSpace(runtimeBaselines[rt])
-		if gotVer == "" {
-			continue
-		}
-		cmp, cmpErr := CompareSemver(gotVer, minVer)
-		if cmpErr != nil || cmp < 0 {
-			return &KitManifestError{
-				Code:    ErrCodeIncompatibleRuntimeBaseline,
-				Message: fmt.Sprintf("runtime baseline %s=%q is below minimum %s", rt, gotVer, minVer),
-			}
-		}
-	}
-	return nil
+	return opts.checkPiVersion("runtimeBaselines", pi)
 }
 
 func validateDesktopAppLocalmodelsTarget(
@@ -311,7 +292,7 @@ func validateDesktopAppPythonRuntime(
 		!kitHex64Pattern.MatchString(pyArt.SHA256) ||
 		!kitHex64Pattern.MatchString(pyArt.ManifestSHA256) ||
 		pyArt.Size <= 0 || pyArt.Size > MaxKitArchiveBytes ||
-		!safeRelativeKitPath(pyArt.Python) {
+		!artifact.SafeRelativePath(pyArt.Python) {
 		return nil, &KitManifestError{
 			Code:    ErrCodeInvalidKit,
 			Message: "localmodels-python target metadata is invalid",
@@ -382,7 +363,7 @@ func VerifyDesktopAppManifestLocalmodels(
 
 	var validatedReleaseNotesURL string
 	if rawNotes := strings.TrimSpace(doc.ReleaseNotesURL); rawNotes != "" && len(rawNotes) <= 512 {
-		if validatePublicHTTPSURL(rawNotes) == nil {
+		if artifact.ValidatePublicHTTPSURL(rawNotes) == nil {
 			validatedReleaseNotesURL = rawNotes
 		}
 	}

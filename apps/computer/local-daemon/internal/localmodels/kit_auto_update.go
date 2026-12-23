@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -113,7 +114,7 @@ func UnrecognizedKitAutoUpdateEnv(environment map[string]string) string {
 }
 
 func parseKitAutoUpdateEnv(environment map[string]string) (enabled bool, forced bool, invalidRaw string) {
-	raw, ok := lookupEnvCaseInsensitive(environment, KitAutoUpdateEnvVar)
+	raw, ok := artifact.LookupEnv(environment, KitAutoUpdateEnvVar)
 	if !ok {
 		return true, false, ""
 	}
@@ -171,7 +172,7 @@ func ReadAutoUpdatePrefs(toolsRoot string) (AutoUpdatePrefsRecord, error) {
 		doc.LastAutoUpdate.ReleaseNotesURL = strings.TrimSpace(doc.LastAutoUpdate.ReleaseNotesURL)
 		if doc.LastAutoUpdate.Version == "" || doc.LastAutoUpdate.AppliedAt == "" {
 			doc.LastAutoUpdate = nil
-		} else if doc.LastAutoUpdate.ReleaseNotesURL != "" && validatePublicHTTPSURL(doc.LastAutoUpdate.ReleaseNotesURL) != nil {
+		} else if doc.LastAutoUpdate.ReleaseNotesURL != "" && artifact.ValidatePublicHTTPSURL(doc.LastAutoUpdate.ReleaseNotesURL) != nil {
 			doc.LastAutoUpdate.ReleaseNotesURL = ""
 		}
 	}

@@ -131,9 +131,9 @@ export function validateLocalmodelsManifestCompatibility(
       fail("incompatible_http_contract", `httpContracts.${k} must be ${want}`);
     }
   }
-  for (const [rt, minVer] of Object.entries(
-    options.minimumRuntimeBaselines ?? {},
-  )) {
+  const rt = "pi";
+  const minVer = options.minimumRuntimeBaselines?.[rt];
+  if (minVer) {
     const base = manifest.runtimeBaselines[rt];
     const ver = manifest.runtimeVersions[rt];
     if (!base || !isValidSemver(base) || compareSemver(base, minVer) < 0) {

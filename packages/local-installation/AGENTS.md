@@ -221,11 +221,12 @@ progress carries `subject` (`bundled` for files copied from the package,
 `dependency`, `kit`, `harness` with `name`, `gateway`, `model`, `engine`) so
 callers word only real downloads as downloads. `managedRuntimeEnvironment`
 uses the same bindings with daemon discovery when available.
-Cross-version updates pass `reuseInstalledIfCompatible: true`,
-reusing an already-installed runtime via daemon probe when its version meets
-the pinned `runtimeBaselines` (preserving saved profile directories and skipping
-`harness plan/apply`) while resolving `managedRuntimeEnvironment` lazily only
-when falling through to `harness plan/apply`. Local bundled `.tar.gz` native
+Cross-version updates pass `reuseInstalledIfCompatible: true`. Subscription
+reuse follows the daemon probe's status and required version. Preserve profile
+directories and resolve the install environment lazily for repairs. The Kit
+baseline applies only to Pi. Subscription artifact versions and checksums
+ship with the daemon under `internal/runtimesetup/subscription-lock.json`.
+Local bundled `.tar.gz` native
 dependencies and cold `localmodels` kit unpacks compute per-file SHA-256 hashes
 in memory during streaming extraction, verifying archive checksums before stage
 promotion and retaining warm on-disk integrity verification.
