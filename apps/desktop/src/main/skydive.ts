@@ -773,6 +773,7 @@ export class SkydiveModule implements Module {
             proxyUrl: this.#voiceProxyUrl,
             trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
             probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+            allowNativeFallback: this.#platform === "darwin",
           },
         );
         // Avoid logging a transient missing-key warning on cold boot before
