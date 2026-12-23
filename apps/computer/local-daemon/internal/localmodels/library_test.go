@@ -1009,6 +1009,7 @@ func TestLibraryRefreshSyncsDirectLocalPiProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := model(testModel, "loaded")
+	loaded["vision"] = true
 	loaded["pi_model"] = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B"
 	loaded["pi_spec"] = map[string]any{
 		"provider":       "localmodels-lib-qwen3-4b-q4-k-m",
@@ -1391,6 +1392,7 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 					"api":            "openai-completions",
 					"base_url":       engine.URL + "/v1",
 					"context_tokens": 32768,
+					"efforts":        []string{},
 					"api_key_file":   keyFile,
 				},
 			},
@@ -1411,6 +1413,7 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 					"api":            "openai-completions",
 					"base_url":       engine.URL + "/v1",
 					"context_tokens": 32768,
+					"efforts":        []string{},
 					"api_key_file":   keyFile,
 				},
 			},
@@ -1431,6 +1434,7 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 					"api":            "openai-completions",
 					"base_url":       engine.URL + "/v1",
 					"context_tokens": 32768,
+					"efforts":        []string{},
 					"api_key_file":   keyFile,
 				},
 			},

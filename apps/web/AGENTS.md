@@ -47,6 +47,23 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/setup-telemetry`: lazy-loaded one-time post-update anonymous setup telemetry prompt mounted inside authenticated, ungated `RoomShell`. `SetupTelemetryEntry` gates on `window.lingerDesktop.setupTelemetry` so browsers pay zero JS/CSS beyond the entry check. `SetupTelemetryRuntime` queries `getState()`, defers via `MutationObserver` until any open `<dialog>`, ARIA dialog, or `.linger-upd-toast` clears (~800 ms settle), renders `SetupTelemetryModal` inside shared `<ModalDialog>` (inheriting native top-layer stacking, `Escape`, backdrop dismiss, and screen-reader isolation), calls `respond("share" | "dismiss")` at most once, and shows a brief porcelain confirmation toast on Share.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
+  The Room composer checks image attachments and selected image context against
+  each recipient’s runtime catalog, including every Another Me in a shared
+  Room. Its lazy notice keeps file sharing available. Other Room members use
+  the directory’s selected-model flag. For the creator, a fresh Computer
+  inventory can confirm idle library models with no runtime flag. An old,
+  clock-skewed or regressed snapshot triggers one asynchronous refresh.
+  The Computer’s observation must advance to confirm a stale snapshot, or
+  return within the freshness window after a future-skewed clock is corrected.
+  Save rechecks long-open selections on demand so an open dialog stays stable.
+  Only the Agent creator can confirm a switch to a usable local vision model
+  on the same Computer and workspace. The Another Me confirmation also
+  explains which linked Agents will switch. Saving rechecks the inventory,
+  placement, Agent revision, availability and reasoning depth. Room and Thread
+  timelines and the Activity Sidebar show image omissions from structured
+  Run events. The Room history
+  hint lets the timeline restore notices on reload without fetching all
+  completed Runs’ events.
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
@@ -151,9 +168,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   Local model; the page never holds a saved API key (reusing a saved key only
   for the saved endpoint's origin, clearing entered keys after saving, offering
   manual model ID entry even when endpoints list models, and disabling BYOK
-  edits while offline). BYOK addresses requests as base URL + path + endpoint
-  and sends the format the address's ending names (else the Runtime's own);
-  it edits the saved endpoint in place, lists models only on request, and
+  edits while offline). When the owner's live BYOK summary includes
+  `supports_vision`, Settings offers an image input switch. It defaults to
+  text only and clears the opt-in on a URL, model ID, or key change.
+  Settings reuses the saved base URL, path, endpoint, and protocol when
+  switching to an unchanged address. For a new address, the URL suffix
+  identifies the protocol when present. Settings lists models on request and
   shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint

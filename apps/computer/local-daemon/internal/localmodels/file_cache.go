@@ -140,6 +140,7 @@ func clonePiProviders(in map[string]piProviderEntry) map[string]piProviderEntry 
 	out := make(map[string]piProviderEntry, len(in))
 	for id, entry := range in {
 		copied := entry
+		copied.ModelOverrides = slices.Clone(entry.ModelOverrides)
 		if entry.Headers != nil {
 			copied.Headers = maps.Clone(entry.Headers)
 		}
@@ -147,6 +148,8 @@ func clonePiProviders(in map[string]piProviderEntry) map[string]piProviderEntry 
 			models := make([]piModelEntry, len(entry.Models))
 			for i, m := range entry.Models {
 				mc := m
+				mc.BaseURL = slices.Clone(m.BaseURL)
+				mc.API = slices.Clone(m.API)
 				if m.Input != nil {
 					mc.Input = slices.Clone(m.Input)
 				}

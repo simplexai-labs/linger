@@ -35,6 +35,7 @@ type storedRuntimeDiagnostic struct {
 		Label                  string   `json:"label"`
 		AllowedReasoningEffort []string `json:"allowed_reasoning_effort"`
 		DefaultReasoningEffort string   `json:"default_reasoning_effort"`
+		SupportsVision         *bool    `json:"supports_vision,omitempty"`
 		IsDefault              bool     `json:"is_default"`
 	} `json:"models"`
 	ModelCatalogError json.RawMessage `json:"model_catalog_error"`
@@ -235,7 +236,7 @@ func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentMode
 	}
 	models := make([]httpapi.AgentModel, 0, len(*diagnostic.Models))
 	for _, stored := range *diagnostic.Models {
-		model := httpapi.AgentModel{Id: stored.ID, Label: stored.Label}
+		model := httpapi.AgentModel{Id: stored.ID, Label: stored.Label, SupportsVision: stored.SupportsVision}
 		allowed := make([]httpapi.AgentReasoningEffort, 0, min(len(stored.AllowedReasoningEffort), maxRuntimeModelReasoningEfforts))
 		for _, value := range stored.AllowedReasoningEffort {
 			if len(allowed) >= maxRuntimeModelReasoningEfforts {
@@ -257,6 +258,50 @@ func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentMode
 		models = append(models, model)
 	}
 	return models
+}
+
+// Resolve symbolic selectors only when one candidate or one explicit default
+// identifies the model. Catalog order alone cannot establish image support.
+func selectedModelVision(runtimes []httpapi.LocalComputerRuntime, runtimeType, selector string) *bool {
+	for _, runtime := range runtimes {
+		if string(runtime.Type) != runtimeType {
+			continue
+		}
+		selector = NormalizeLocalPiModel(selector)
+		localAlias := runtimeType == "pi" && selector == LegacyLocalAgentPiModel
+		byokAlias := runtimeType == "pi" && (selector == "localmodels-byok" || selector == "localmodels/localmodels-byok")
+		var exact, candidate, preferred *httpapi.AgentModel
+		matches, defaults := 0, 0
+		for i := range runtime.Models {
+			model := &runtime.Models[i]
+			id := NormalizeLocalPiModel(model.Id)
+			if selector == id && id != "" {
+				if exact != nil {
+					return nil
+				}
+				exact = model
+			}
+			if selector == runtimeType+"-default" ||
+				(localAlias && strings.HasPrefix(id, LocalPiProviderPrefix)) ||
+				(byokAlias && strings.HasPrefix(id, "localmodels-byok/")) {
+				candidate = model
+				matches++
+				if model.IsDefault != nil && *model.IsDefault {
+					preferred = model
+					defaults++
+				}
+			}
+		}
+		switch {
+		case exact != nil:
+			return exact.SupportsVision
+		case matches == 1:
+			return candidate.SupportsVision
+		case defaults == 1:
+			return preferred.SupportsVision
+		}
+	}
+	return nil
 }
 
 // resolveDefaultReasoningEffort picks preferred when allowed, else prefers

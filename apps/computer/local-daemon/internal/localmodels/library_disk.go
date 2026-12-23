@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,14 +25,17 @@ const (
 	// welcomeSnapshotCacheTTL bounds how long a verified cached snapshot may be
 	// republished on Gateway reconnect without spawning a cold Python refresh.
 	welcomeSnapshotCacheTTL = 30 * time.Second
-	maxDiskModelFiles       = 256
+	maxDiskModelFiles       = DefaultMaxKitCatalogModels
 	maxSidecarRuntimeBytes  = 64 << 10
 	runtimeIndexFilename    = "runtime-index.json"
 	runtimeIndexSchemaV1    = "localmodels.runtime-index/v1"
 	maxRuntimeIndexBytes    = 1 << 20
 )
 
-var localPiProviderSlugRegexp = regexp.MustCompile(`[^a-z0-9]+`)
+var (
+	localPiProviderSlugRegexp = regexp.MustCompile(`[^a-z0-9]+`)
+	onScanLibraryModelFiles   atomic.Pointer[func(string)]
+)
 
 // localPiProviderID builds the direct-Pi provider identifier matching
 // localmodels' library_direct.provider_id.
@@ -62,6 +67,10 @@ type diskModelRecord struct {
 	MetricsURL       string
 	ContextTokens    uint64
 	Vision           bool
+	visionDeclared   bool
+	sourcePath       string
+	indexed          bool
+	minimalIndex     bool
 	ReasoningEfforts []string
 	ErrorCode        string
 	PiSpec           *DirectPiModelSpec
@@ -72,6 +81,7 @@ type diskScanResult struct {
 	fromRuntimeIndex bool
 	records          []diskModelRecord
 	hadParseErrors   bool
+	legacy           *diskScanResult
 }
 
 type rawRuntimeIndex struct {
@@ -123,24 +133,26 @@ type runtimeIndexData struct {
 }
 
 type rawDiskModelRecord struct {
-	Schema  string `json:"schema"`
-	ID      string `json:"id"`
-	State   string `json:"state"`
-	PiModel string `json:"pi_model"`
-	Quant   string `json:"quant"`
-	Plan    *struct {
+	Schema    string `json:"schema"`
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	PiModel   string `json:"pi_model"`
+	HealthURL string `json:"health_url"`
+	Quant     string `json:"quant"`
+	Plan      *struct {
 		Model *struct {
 			DisplayName string `json:"display_name"`
 			Quant       string `json:"quant"`
 			ModelID     string `json:"model_id"`
 		} `json:"model"`
 		Launch *struct {
-			Window  any    `json:"window"`
-			Vision  any    `json:"vision"`
-			Runtime string `json:"runtime"`
+			Window  any             `json:"window"`
+			Vision  json.RawMessage `json:"vision"`
+			Runtime string          `json:"runtime"`
 		} `json:"launch"`
 		Endpoint *struct {
 			BaseURL     string  `json:"base_url"`
+			HealthURL   string  `json:"health_url"`
 			Model       string  `json:"model"`
 			SlotsPath   *string `json:"slots_path"`
 			MetricsPath *string `json:"metrics_path"`
@@ -181,27 +193,24 @@ type rawDiskModelRecord struct {
 // synthesizing a DirectPiModelSpec from the surrounding record fields.
 func parseOptionalPiSpec(raw json.RawMessage) (*DirectPiModelSpec, bool) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, true
 	}
-	var spec DirectPiModelSpec
+	var spec struct {
+		DirectPiModelSpec
+		ReasoningEfforts []string `json:"reasoning_efforts"`
+	}
 	if err := json.Unmarshal(trimmed, &spec); err != nil {
 		return nil, false
 	}
-	if strings.TrimSpace(spec.Provider) == "" &&
-		strings.TrimSpace(spec.Model) == "" &&
-		strings.TrimSpace(spec.PiModel) == "" &&
-		strings.TrimSpace(spec.BaseURL) == "" &&
-		strings.TrimSpace(spec.Name) == "" &&
-		strings.TrimSpace(spec.API) == "" &&
-		strings.TrimSpace(spec.APIKeyFile) == "" &&
-		spec.ContextTokens == 0 &&
-		!spec.Vision &&
-		len(spec.Efforts) == 0 &&
-		strings.TrimSpace(spec.DefaultEffort) == "" {
+	// A false-only spec is authoritative even though every Go field is zero.
+	if len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
 		return nil, true
 	}
-	return &spec, true
+	if spec.Efforts == nil {
+		spec.Efforts = spec.ReasoningEfforts
+	}
+	return &spec.DirectPiModelSpec, true
 }
 
 func isSafeJSONEntryName(name string) bool {
@@ -262,11 +271,17 @@ func parseVisionEnabled(value any) bool {
 	case bool:
 		return v
 	case string:
-		trimmed := strings.TrimSpace(v)
-		return trimmed != "" && !strings.EqualFold(trimmed, "off") && !strings.EqualFold(trimmed, "false")
-	default:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "cpu", "gpu":
+			return true
+		case "", "off", "false":
+			return false
+		}
+	case nil:
 		return false
 	}
+	slog.Warn("local_models.unknown_vision_mode")
+	return false
 }
 
 // readRuntimeIndex parses $LOCALMODELS_STATE/runtime-index.json when present
@@ -280,15 +295,15 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 	path := filepath.Join(filepath.Clean(stateDir), runtimeIndexFilename)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return runtimeIndexData{}, false
+		return runtimeIndexData{hadParseErrors: !errors.Is(err, fs.ErrNotExist)}, false
 	}
 	raw, err := readBounded(path, maxRuntimeIndexBytes+1)
 	if err != nil || len(raw) > maxRuntimeIndexBytes {
-		return runtimeIndexData{}, false
+		return runtimeIndexData{hadParseErrors: true}, false
 	}
 	var doc rawRuntimeIndex
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return runtimeIndexData{}, false
+		return runtimeIndexData{hadParseErrors: true}, false
 	}
 	if strings.TrimSpace(doc.Schema) != runtimeIndexSchemaV1 {
 		return runtimeIndexData{}, false
@@ -334,6 +349,12 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 	return data, true
 }
 
+// A capability-only spec can veto vision but cannot replace a loaded
+// profile's context window, effort settings, or model identity.
+func (spec *DirectPiModelSpec) lacksModelIdentity() bool {
+	return spec == nil || (spec.PiModel == "" && spec.Provider == "" && spec.Model == "")
+}
+
 func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 	id := strings.TrimSpace(doc.ID)
 	if !ValidModelID(id) {
@@ -344,15 +365,17 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 		return diskModelRecord{}, false
 	}
 	rec := diskModelRecord{
-		ID:         id,
-		State:      strings.TrimSpace(doc.State),
-		Pool:       strings.TrimSpace(doc.Pool),
-		Engine:     normalizeEngineName(doc.Engine),
-		BaseURL:    strings.TrimSpace(doc.BaseURL),
-		HealthURL:  strings.TrimSpace(doc.HealthURL),
-		SlotsURL:   derefString(doc.SlotsURL),
-		MetricsURL: derefString(doc.MetricsURL),
-		PiSpec:     piSpec,
+		ID:           id,
+		State:        strings.TrimSpace(doc.State),
+		Pool:         strings.TrimSpace(doc.Pool),
+		Engine:       normalizeEngineName(doc.Engine),
+		BaseURL:      strings.TrimSpace(doc.BaseURL),
+		HealthURL:    strings.TrimSpace(doc.HealthURL),
+		SlotsURL:     derefString(doc.SlotsURL),
+		MetricsURL:   derefString(doc.MetricsURL),
+		PiSpec:       piSpec,
+		indexed:      true,
+		minimalIndex: piSpec.lacksModelIdentity(),
 	}
 	if apiKeyFile := strings.TrimSpace(doc.APIKeyFile); isSafeAbsolutePath(apiKeyFile) {
 		rec.APIKeyFile = filepath.Clean(apiKeyFile)
@@ -370,20 +393,72 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 	return rec, true
 }
 
-// readDiskModelRecords reads local model records directly in Go without
-// spawning Python: preferring $LOCALMODELS_STATE/runtime-index.json
-// (localmodels.runtime-index/v1) when valid and falling back seamlessly to
-// scanning $LOCALMODELS_STATE/library/models/*.json for kits <= 0.1.0.dev103.
-func readDiskModelRecords(stateDir string) diskScanResult {
-	if idx, ok := readRuntimeIndex(stateDir); ok {
-		return diskScanResult{
-			dirExists:        true,
-			fromRuntimeIndex: true,
-			records:          idx.models,
-			hadParseErrors:   idx.hadParseErrors,
-		}
+// Only the same loaded endpoint can supply omitted settings or veto
+// live vision. A missing row in an incomplete scan cannot confirm vision.
+func (rec diskModelRecord) reconcileLive(spec *DirectPiModelSpec, incomplete bool) {
+	if incomplete || rec.vetoesVision(spec.PiModel, spec.BaseURL) {
+		spec.Vision = false
 	}
-	return scanLibraryModelFiles(stateDir)
+	if rec.State != "loaded" || rec.healthURL() == "" || rec.effectiveBaseURL() != normalizeEndpointURL(spec.BaseURL) {
+		return
+	}
+	if rec.indexed && rec.PiSpec.lacksModelIdentity() {
+		if rec.PiModel == "" || sameLocalPiModel(rec.PiModel, spec.PiModel) {
+			spec.fillSettings(rec.PiSpec)
+		}
+	} else if selected, valid := rec.toDirectPiSpec(); valid && sameLocalPiModel(selected.PiModel, spec.PiModel) {
+		spec.fillSettings(&selected)
+	}
+}
+
+func (rec diskModelRecord) vetoesVision(piModel, baseURL string) bool {
+	if rec.State != "loaded" {
+		return false
+	}
+	// A malformed loaded record cannot corroborate live vision. A valid
+	// record at a different endpoint can simply predate the current load.
+	if rec.healthURL() == "" {
+		return true
+	}
+	if !rec.PiSpec.lacksModelIdentity() {
+		selected, valid := rec.toDirectPiSpec()
+		if !valid {
+			return true
+		}
+		rec.PiModel = selected.PiModel
+	}
+	if rec.effectiveBaseURL() != normalizeEndpointURL(baseURL) {
+		return false
+	}
+	if rec.PiModel != "" && piModel != "" && !sameLocalPiModel(rec.PiModel, piModel) {
+		return true
+	}
+	return rec.visionDeclared && !rec.Vision || rec.PiSpec != nil && !rec.PiSpec.Vision
+}
+
+func (rec *diskModelRecord) restrictToText() {
+	rec.visionDeclared, rec.Vision = true, false
+	if rec.PiSpec != nil {
+		spec := *rec.PiSpec
+		spec.Vision = false
+		rec.PiSpec = &spec
+	}
+}
+
+// Inventory reads stop at a valid runtime index. Only Pi admission needs
+// to check a matching saved launch plan for a loaded index entry.
+func readDiskModelRecords(stateDir string) diskScanResult {
+	idx, ok := readRuntimeIndex(stateDir)
+	scan := diskScanResult{
+		dirExists:        ok,
+		fromRuntimeIndex: ok,
+		records:          idx.models,
+		hadParseErrors:   idx.hadParseErrors,
+	}
+	if !ok {
+		scan.records = scan.fallbackRecords(stateDir)
+	}
+	return scan
 }
 
 // scanLibraryModelFiles scans $LOCALMODELS_STATE/library/models/*.json directly
@@ -392,6 +467,9 @@ func readDiskModelRecords(stateDir string) diskScanResult {
 func scanLibraryModelFiles(stateDir string) diskScanResult {
 	if strings.TrimSpace(stateDir) == "" {
 		return diskScanResult{}
+	}
+	if fn := onScanLibraryModelFiles.Load(); fn != nil {
+		(*fn)(stateDir)
 	}
 	modelsDir := filepath.Join(filepath.Clean(stateDir), "library", "models")
 	entries, err := os.ReadDir(modelsDir)
@@ -409,34 +487,165 @@ func scanLibraryModelFiles(stateDir string) diskScanResult {
 		names = append(names, entry.Name())
 	}
 	sort.Strings(names)
-	if len(names) > maxDiskModelFiles {
-		names = names[:maxDiskModelFiles]
-	}
-
+	limit := min(len(names), maxDiskModelFiles)
 	result := diskScanResult{
-		dirExists: true,
-		records:   make([]diskModelRecord, 0, len(names)),
+		dirExists:      true,
+		records:        make([]diskModelRecord, 0, limit),
+		hadParseErrors: len(names) > limit,
 	}
-	for _, name := range names {
+	for _, name := range names[:limit] {
 		path := filepath.Join(modelsDir, name)
-		info, statErr := os.Lstat(path)
-		if statErr != nil || !info.Mode().IsRegular() {
-			result.hadParseErrors = true
-			continue
-		}
-		raw, readErr := readBounded(path, maxDeployRecordBytes)
-		if readErr != nil {
-			result.hadParseErrors = true
-			continue
-		}
-		rec, ok := parseDiskModelRecord(raw)
-		if !ok {
+		rec, err := readSavedModelFile(path)
+		if err != nil {
 			result.hadParseErrors = true
 			continue
 		}
 		result.records = append(result.records, rec)
 	}
 	return result
+}
+
+func readSavedModelFile(path string) (diskModelRecord, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return diskModelRecord{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return diskModelRecord{}, fs.ErrInvalid
+	}
+	raw, err := readBounded(path, maxDeployRecordBytes)
+	if err != nil {
+		return diskModelRecord{}, err
+	}
+	rec, ok := parseDiskModelRecord(raw)
+	if !ok {
+		return diskModelRecord{}, fs.ErrInvalid
+	}
+	rec.sourcePath = path
+	return rec, nil
+}
+
+// revalidateLegacyFile re-reads the single non-indexed file that produced rec
+// after a health probe completes, without scanning the directory. If the file
+// changed incompatibly, disappeared, or cannot be parsed, it withholds vision.
+func (rec diskModelRecord) revalidateLegacyFile() (diskModelRecord, bool) {
+	if rec.indexed || rec.sourcePath == "" {
+		return rec, true
+	}
+	fresh, err := readSavedModelFile(rec.sourcePath)
+	if err != nil || fresh.ID != rec.ID {
+		rec.restrictToText()
+		return rec, false
+	}
+	if rec.visionDeclared && !rec.Vision || rec.PiSpec != nil && !rec.PiSpec.Vision {
+		fresh.restrictToText()
+	}
+	return fresh, true
+}
+
+// reconcilePostProbeRecord verifies that an authoritative post-probe record
+// (from runtime-index.json or the canonical <sanitize(id)>.json plan file)
+// still matches the probed endpoint, validated health URL, and selector, and
+// applies any tightened text-only veto onto revalidated.
+func reconcilePostProbeRecord(revalidated *diskModelRecord, candidate diskModelRecord, probedBaseURL, probedHealthURL, expectedSelector string) bool {
+	if candidate.State != "loaded" {
+		return false
+	}
+	if candidate.effectiveBaseURL() != "" && candidate.effectiveBaseURL() != probedBaseURL {
+		return false
+	}
+	candidateHealthURL := candidate.healthURL()
+	if candidateHealthURL == "" || candidateHealthURL != probedHealthURL {
+		return false
+	}
+	candidateSelector := candidate.PiModel
+	if candidateSelector == "" && !candidate.PiSpec.lacksModelIdentity() {
+		if selected, validSpec := candidate.toDirectPiSpec(); validSpec {
+			candidateSelector = selected.PiModel
+		}
+	}
+	if candidateSelector != "" && !sameLocalPiModel(candidateSelector, revalidated.PiModel) {
+		return false
+	}
+	if expectedSelector != "" && candidateSelector != "" && !sameLocalPiModel(candidateSelector, expectedSelector) {
+		return false
+	}
+	if candidate.vetoesVision(revalidated.PiModel, revalidated.effectiveBaseURL()) ||
+		(candidate.PiSpec != nil && !candidate.PiSpec.Vision) {
+		revalidated.restrictToText()
+	}
+	return true
+}
+
+// revalidatePostProbe verifies that a record's underlying runtime index entry,
+// canonical plan file, or legacy launch file still describes the same loaded
+// endpoint, validated readiness URL, and Pi model selector after its health
+// probe succeeded, preventing mid-probe selector, readiness, or capability
+// rewrites from being published under the previous identity.
+func (rec diskModelRecord) revalidatePostProbe(stateDir, expectedSelector string) (diskModelRecord, bool) {
+	var (
+		revalidated diskModelRecord
+		ok          bool
+	)
+	probedBaseURL := rec.effectiveBaseURL()
+	probedHealthURL := rec.healthURL()
+	if rec.indexed {
+		idx, valid := readRuntimeIndex(stateDir)
+		if !valid {
+			return diskModelRecord{}, false
+		}
+		fresh, found := matchDiskModelByID(idx.models, rec.ID)
+		if !found {
+			return diskModelRecord{}, false
+		}
+		if rec.minimalIndex && fresh.minimalIndex && fresh.PiModel == "" && rec.PiModel != "" {
+			fresh.PiModel = rec.PiModel
+		}
+		if (rec.visionDeclared && !rec.Vision) || (rec.PiSpec != nil && !rec.PiSpec.Vision) {
+			fresh.restrictToText()
+		}
+		revalidated, ok = fresh, true
+	} else {
+		revalidated, ok = rec.revalidateLegacyFile()
+		if ok {
+			if idx, valid := readRuntimeIndex(stateDir); valid {
+				if idxRec, found := matchDiskModelByID(idx.models, rec.ID); found {
+					if !reconcilePostProbeRecord(&revalidated, idxRec, probedBaseURL, probedHealthURL, expectedSelector) {
+						return revalidated, false
+					}
+				} else if idx.hadParseErrors {
+					revalidated.restrictToText()
+				}
+			} else if idx.hadParseErrors {
+				revalidated.restrictToText()
+			}
+			if stateDir != "" && ValidModelID(rec.ID) {
+				canonicalPath := filepath.Join(stateDir, "library", "models", sanitizeModelFilename(rec.ID)+".json")
+				if filepath.Clean(rec.sourcePath) != filepath.Clean(canonicalPath) {
+					canon, err := readSavedModelFile(canonicalPath)
+					if err == nil {
+						if canon.ID != rec.ID || !reconcilePostProbeRecord(&revalidated, canon, probedBaseURL, probedHealthURL, expectedSelector) {
+							return revalidated, false
+						}
+					} else if !errors.Is(err, fs.ErrNotExist) {
+						return revalidated, false
+					}
+				}
+			}
+		}
+	}
+	if !ok || revalidated.State != "loaded" ||
+		revalidated.effectiveBaseURL() != probedBaseURL ||
+		revalidated.healthURL() != probedHealthURL {
+		return revalidated, false
+	}
+	if rec.PiModel != "" && !sameLocalPiModel(revalidated.PiModel, rec.PiModel) {
+		return revalidated, false
+	}
+	if expectedSelector != "" && revalidated.PiModel != "" && !sameLocalPiModel(revalidated.PiModel, expectedSelector) {
+		return revalidated, false
+	}
+	return revalidated, true
 }
 
 func mergeDiskRecords(primary, fallback []diskModelRecord) []diskModelRecord {
@@ -459,6 +668,24 @@ func mergeDiskRecords(primary, fallback []diskModelRecord) []diskModelRecord {
 	return merged
 }
 
+// Keep scan errors even on a miss, since a skipped file could be the target.
+func (scan *diskScanResult) fallbackRecords(stateDir string) []diskModelRecord {
+	fallback := scanLibraryModelFiles(stateDir)
+	scan.legacy = &fallback
+	records := fallback.records
+	// A skipped index row could veto the saved plan. Prefer intact index
+	// matches and use unmatched plans for text only.
+	if scan.hadParseErrors {
+		records = slices.Clone(fallback.records)
+		for i := range records {
+			records[i].restrictToText()
+		}
+	}
+	scan.dirExists = scan.dirExists || fallback.dirExists
+	scan.hadParseErrors = scan.hadParseErrors || fallback.hadParseErrors
+	return records
+}
+
 // findDiskModelByPiModel looks up piModel using the two-tier on-disk read
 // order: runtime-index.json first, falling back to library/models/*.json when
 // runtime-index.json is absent, invalid, or does not contain the target model.
@@ -468,8 +695,8 @@ func findDiskModelByPiModel(stateDir, piModel string) (diskScanResult, diskModel
 		return scan, rec, true
 	}
 	if scan.fromRuntimeIndex {
-		fallback := scanLibraryModelFiles(stateDir)
-		if rec, found := matchDiskModelByPiModel(fallback.records, piModel); found {
+		fallback := scan.fallbackRecords(stateDir)
+		if rec, found := matchDiskModelByPiModel(fallback, piModel); found {
 			if idxRec, exists := matchDiskModelByID(scan.records, rec.ID); exists {
 				idxMatches := sameLocalPiModel(idxRec.PiModel, piModel) ||
 					(idxRec.PiSpec != nil && sameLocalPiModel(idxRec.PiSpec.PiModel, piModel))
@@ -482,12 +709,9 @@ func findDiskModelByPiModel(stateDir, piModel string) (diskScanResult, diskModel
 				}
 				rec = idxRec
 			}
-			merged := diskScanResult{
-				dirExists:      scan.dirExists || fallback.dirExists,
-				records:        mergeDiskRecords(scan.records, fallback.records),
-				hadParseErrors: scan.hadParseErrors || fallback.hadParseErrors,
-			}
-			return merged, rec, true
+			scan.records = mergeDiskRecords(scan.records, fallback)
+			scan.fromRuntimeIndex = false
+			return scan, rec, true
 		}
 	}
 	return scan, diskModelRecord{}, false
@@ -498,21 +722,23 @@ func findDiskModelByPiModel(stateDir, piModel string) (diskScanResult, diskModel
 // runtime-index.json is absent, invalid, or does not contain the target model.
 func findDiskModelByID(stateDir, modelID string) (diskScanResult, diskModelRecord, bool) {
 	scan := readDiskModelRecords(stateDir)
-	if rec, found := matchDiskModelByID(scan.records, modelID); found {
-		return scan, rec, true
+	rec, found := matchDiskModelByID(scan.records, modelID)
+	if found || !scan.fromRuntimeIndex {
+		return scan, rec, found
 	}
-	if scan.fromRuntimeIndex {
-		fallback := scanLibraryModelFiles(stateDir)
-		if rec, found := matchDiskModelByID(fallback.records, modelID); found {
-			merged := diskScanResult{
-				dirExists:      scan.dirExists || fallback.dirExists,
-				records:        mergeDiskRecords(scan.records, fallback.records),
-				hadParseErrors: scan.hadParseErrors || fallback.hadParseErrors,
-			}
-			return merged, rec, true
-		}
+	plans := piPlanLookup{stateDir: stateDir}
+	rec, incomplete := plans.lookup(modelID)
+	scan.legacy = plans.legacy
+	scan.hadParseErrors = scan.hadParseErrors || incomplete
+	if rec.ID == "" {
+		return scan, diskModelRecord{}, false
 	}
-	return scan, diskModelRecord{}, false
+	if scan.hadParseErrors {
+		rec.restrictToText()
+	}
+	scan.records = append(scan.records, rec)
+	scan.fromRuntimeIndex = false
+	return scan, rec, true
 }
 
 func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
@@ -525,12 +751,16 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 		return diskModelRecord{}, false
 	}
 	rec := diskModelRecord{
-		ID:    id,
-		State: strings.TrimSpace(doc.State),
+		ID:        id,
+		State:     strings.TrimSpace(doc.State),
+		HealthURL: strings.TrimSpace(doc.HealthURL),
 	}
 	if doc.Plan != nil {
 		if doc.Plan.Endpoint != nil {
 			rec.BaseURL = strings.TrimSpace(doc.Plan.Endpoint.BaseURL)
+			if healthURL := strings.TrimSpace(doc.Plan.Endpoint.HealthURL); healthURL != "" {
+				rec.HealthURL = healthURL
+			}
 			rec.ServedModel = strings.TrimSpace(doc.Plan.Endpoint.Model)
 			rec.SlotsURL = derefString(doc.Plan.Endpoint.SlotsPath)
 			rec.MetricsURL = derefString(doc.Plan.Endpoint.MetricsPath)
@@ -558,7 +788,13 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 		}
 		if doc.Plan.Launch != nil {
 			rec.ContextTokens = parseFlexibleUint64(doc.Plan.Launch.Window)
-			rec.Vision = parseVisionEnabled(doc.Plan.Launch.Vision)
+			rec.visionDeclared = len(doc.Plan.Launch.Vision) > 0
+			if rec.visionDeclared {
+				var mode any
+				if json.Unmarshal(doc.Plan.Launch.Vision, &mode) == nil {
+					rec.Vision = parseVisionEnabled(mode)
+				}
+			}
 		}
 		if doc.Plan.Service != nil {
 			deployDir := strings.TrimSpace(doc.Plan.Service.DeployDir)
@@ -584,12 +820,10 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			rec.ContextTokens = eff
 		}
 	}
-	if doc.CatalogEntry != nil && len(doc.CatalogEntry.ReasoningEfforts) > 0 {
-		for _, rawEffort := range doc.CatalogEntry.ReasoningEfforts {
-			if effort := strings.ToLower(strings.TrimSpace(rawEffort)); effort != "" {
-				rec.ReasoningEfforts = append(rec.ReasoningEfforts, effort)
-			}
-		}
+	// A present empty list explicitly disables reasoning. A nil list has
+	// no evidence about which efforts this load supports.
+	if doc.CatalogEntry != nil && doc.CatalogEntry.ReasoningEfforts != nil {
+		rec.ReasoningEfforts = normalizedLocalEfforts(doc.CatalogEntry.ReasoningEfforts)
 	}
 	if doc.Error != nil {
 		rec.ErrorCode = strings.TrimSpace(doc.Error.Code)
@@ -656,9 +890,9 @@ func (rec diskModelRecord) healthURL() string {
 		return ""
 	}
 	if rec.PiSpec != nil && strings.TrimSpace(rec.PiSpec.BaseURL) != "" {
-		// Fail closed if either the record endpoint or persisted pi_spec points
-		// off loopback.
-		if loopbackHealthURL(rec.PiSpec.BaseURL, true) == "" {
+		// Even a selector-less spec must agree with the record's endpoint.
+		if loopbackHealthURL(rec.PiSpec.BaseURL, true) == "" ||
+			(baseURL != "" && normalizeEndpointURL(rec.PiSpec.BaseURL) != normalizeEndpointURL(baseURL)) {
 			return ""
 		}
 		if baseURL == "" {
@@ -666,6 +900,11 @@ func (rec diskModelRecord) healthURL() string {
 		}
 	}
 	if explicit := strings.TrimSpace(rec.HealthURL); explicit != "" {
+		base, baseOK := parseLoopbackHTTPURL(baseURL, true)
+		probe, probeOK := parseLoopbackHTTPURL(explicit, true)
+		if !baseOK || !probeOK || !strings.EqualFold(base.Host, probe.Host) {
+			return ""
+		}
 		return validatedLoopbackURL(explicit)
 	}
 	return loopbackHealthURL(baseURL, true)
@@ -676,25 +915,25 @@ func (rec diskModelRecord) healthURL() string {
 // fields and deploy_dir/api-key for kits <= 0.1.0.dev103. Non-loopback
 // endpoints are rejected fail-closed.
 func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
-	if explicit := strings.TrimSpace(rec.HealthURL); explicit != "" && validatedLoopbackURL(explicit) == "" {
+	if rec.healthURL() == "" {
 		return DirectPiModelSpec{}, false
 	}
-	if rec.PiSpec != nil {
+	if rec.PiSpec != nil && rec.PiSpec.lacksModelIdentity() {
+		if rec.indexed {
+			return DirectPiModelSpec{}, false
+		}
+		rec.Vision = rec.Vision && rec.PiSpec.Vision
+	} else if rec.PiSpec != nil {
 		spec := *rec.PiSpec
+		if rec.visionDeclared && !rec.Vision {
+			spec.Vision = false
+		}
 		if rec.Engine != "" {
 			spec.Engine = rec.Engine
 		}
 		spec.BaseURL = strings.TrimSpace(spec.BaseURL)
 		if spec.BaseURL == "" {
 			spec.BaseURL = strings.TrimSpace(rec.BaseURL)
-		}
-		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
-			return DirectPiModelSpec{}, false
-		}
-		if rec.BaseURL != "" {
-			if _, ok := parseLoopbackHTTPURL(rec.BaseURL, true); !ok {
-				return DirectPiModelSpec{}, false
-			}
 		}
 		spec.PiModel = NormalizeLocalPiModel(spec.PiModel)
 		spec.Provider = strings.TrimSpace(spec.Provider)
@@ -715,6 +954,10 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		if spec.PiModel == "" {
 			spec.PiModel = spec.Provider + "/" + spec.Model
 		}
+		if !sameLocalPiModel(spec.PiModel, spec.Provider+"/"+spec.Model) ||
+			(rec.PiModel != "" && !sameLocalPiModel(spec.PiModel, rec.PiModel)) {
+			return DirectPiModelSpec{}, false
+		}
 		if strings.TrimSpace(spec.API) == "" {
 			spec.API = "openai-completions"
 		}
@@ -728,12 +971,18 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		if spec.APIKeyFile == "" {
 			spec.APIKeyFile = rec.APIKeyFile
 		}
+		if spec.ContextTokens == 0 {
+			spec.ContextTokens = rec.ContextTokens
+		}
+		if spec.Efforts == nil && rec.ReasoningEfforts != nil {
+			spec.Efforts = rec.ReasoningEfforts
+		}
+		if spec.DefaultEffort == "" {
+			spec.DefaultEffort = ResolveLocalDefaultEffort(spec.Efforts, "")
+		}
 		return spec, true
 	}
 
-	if _, ok := parseLoopbackHTTPURL(rec.BaseURL, true); !ok {
-		return DirectPiModelSpec{}, false
-	}
 	normalized := NormalizeLocalPiModel(rec.PiModel)
 	providerID, servedModel, ok := strings.Cut(normalized, "/")
 	if !ok || providerID == "" || servedModel == "" {
@@ -752,14 +1001,6 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 	if name == "" {
 		name = servedModel
 	}
-	ctxTokens := rec.ContextTokens
-	if ctxTokens == 0 {
-		ctxTokens = defaultLocalContext
-	}
-	efforts := rec.ReasoningEfforts
-	if len(efforts) == 0 {
-		efforts = []string{"low", "medium", "high"}
-	}
 	return DirectPiModelSpec{
 		Provider:      providerID,
 		Model:         servedModel,
@@ -767,10 +1008,10 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		Name:          name,
 		API:           api,
 		BaseURL:       rec.BaseURL,
-		ContextTokens: ctxTokens,
+		ContextTokens: rec.ContextTokens,
 		Vision:        rec.Vision,
-		Efforts:       efforts,
-		DefaultEffort: ResolveLocalDefaultEffort(efforts, ""),
+		Efforts:       rec.ReasoningEfforts,
+		DefaultEffort: ResolveLocalDefaultEffort(rec.ReasoningEfforts, ""),
 		APIKeyFile:    rec.APIKeyFile,
 		Engine:        rec.Engine,
 	}, true
@@ -838,7 +1079,8 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 		expectedContextWindow = defaultLocalContext
 	}
 	matchedModel := slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
-		return model.ID == spec.Model &&
+		return model.ID == spec.Model && entry.localOverridesMatch(model) &&
+			samePiInput(model.Input, piInput(spec.Vision)) &&
 			model.ContextWindow == expectedContextWindow &&
 			model.MaxTokens == resolveManagedPiMaxTokens(expectedContextWindow, &model) &&
 			samePiModelCompat(model.Compat, expectedCompat) &&
@@ -863,33 +1105,6 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 		}
 	}
 	return true
-}
-
-// collectLoadedDiskSpecs converts all loaded disk records with valid loopback
-// URLs into DirectPiModelSpecs so syncing one verified model never drops a
-// co-loaded local model from pi-home/.pi/agent/models.json.
-func collectLoadedDiskSpecs(records []diskModelRecord, targetSpec DirectPiModelSpec) []DirectPiModelSpec {
-	specs := make([]DirectPiModelSpec, 0, len(records))
-	seen := make(map[string]struct{}, len(records))
-	if targetSpec.Provider != "" && targetSpec.Model != "" {
-		specs = append(specs, targetSpec)
-		seen[targetSpec.Provider] = struct{}{}
-	}
-	for _, rec := range records {
-		if rec.State != "loaded" {
-			continue
-		}
-		spec, ok := rec.toDirectPiSpec()
-		if !ok {
-			continue
-		}
-		if _, dup := seen[spec.Provider]; dup {
-			continue
-		}
-		seen[spec.Provider] = struct{}{}
-		specs = append(specs, spec)
-	}
-	return specs
 }
 
 // readSidecarRuntimeHealthURL reads the validated loopback health URL for the
