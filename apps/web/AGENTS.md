@@ -655,6 +655,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Feishu Mail setup in the connection card and app management dialog reads the
   same account-scoped status. Rechecking does not create a connection or
   open OAuth. The connect action starts authorization after setup is ready.
+  Feishu Mail deep links check the owner's Computer setup and connect through
+  its lark-cli independently of the Composio key used by the other connectors.
 - A mail canvas (`gmail` or `feishu_mail` target) message segment renders as its email card
   (`rooms/chat/message-mail-canvas.tsx`), laid out like a message approval:
   subject row with open-in-panel and expand controls, recipient line, then
