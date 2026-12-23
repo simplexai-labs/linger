@@ -1966,16 +1966,7 @@ export function uploadCanaryR2Stage({
 function listMigrationBlobsInDir({ repoDir, ref, directory, exec }) {
   const result = exec(
     "git",
-    [
-      "-C",
-      repoDir,
-      "ls-tree",
-      "-z",
-      "--full-tree",
-      ref,
-      "--",
-      `${directory}/`,
-    ],
+    ["-C", repoDir, "ls-tree", "-z", "--full-tree", ref, "--", `${directory}/`],
     { encoding: "utf8" },
   );
   if (result.error) throw result.error;
