@@ -50,6 +50,11 @@ func newAudioTransport(l *Library, handle *ToolHandle, tool *Tool, client *http.
 	return audioTransport{l, handle, client, newSidecarHTTPClient(client), failure}
 }
 
+// Only older local installations allow the Daemon to control a sidecar directly.
+func (a audioTransport) kitOwnsSidecars() bool {
+	return a.library.remoteAudioSelector() != "" || a.toolHandle.Current().ownsLifecycle()
+}
+
 // Pick a destination once, before validating the payload. Only a local request
 // may activate a deferred installation.
 func (a audioTransport) prepareAudio(ctx context.Context) (*KitClient, error) {

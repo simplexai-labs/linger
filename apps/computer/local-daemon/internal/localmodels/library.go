@@ -917,6 +917,10 @@ func (l *Library) PublishCachedIfFresh(ctx context.Context) bool {
 		l.Refresh(ctx)
 		return true
 	}
+	if tool.ownsLifecycle() {
+		// Let the HTTP catalog verify current loads instead of probing engine ports.
+		return false
+	}
 	l.mu.Lock()
 	if l.closed || l.current == nil || !l.current.Available {
 		l.mu.Unlock()
@@ -1514,7 +1518,11 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 	if tool == nil || !tool.installed() {
 		return
 	}
-	loadedIDs, resolved := l.loadedModelIDsWithoutRefresh()
+	var loadedIDs []string
+	var resolved bool
+	if !tool.ownsLifecycle() {
+		loadedIDs, resolved = l.loadedModelIDsWithoutRefresh()
+	}
 	if !resolved {
 		snapshot := l.Refresh(ctx)
 		if !snapshot.Available {
@@ -1714,7 +1722,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !unloading {
+	if !unloading && !tool.ownsLifecycle() {
 		if scan, rec, found := findDiskModelByID(tool.StateDirectory, modelID); found {
 			sameDeadURL := cachedLoadedUnhealthy && failedCachedHealthURL != "" && rec.healthURL() == failedCachedHealthURL
 			needBgRefresh := !read || !snapshotTrusted || cached == nil || cached.State != "loaded" || cachedLoadedUnhealthy
@@ -2188,7 +2196,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 			l.mu.Unlock()
 			hadBusySettle := !snapshotTrusted || (!settledBefore && settleWaited)
 			tool := l.currentTool()
-			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 && tool != nil {
+			if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 && tool != nil && !tool.ownsLifecycle() {
 				if scan, rec, found := findDiskModelByID(tool.StateDirectory, action.Model); found {
 					if l.tryDiskLoadedFastPath(launchCtx, scan, rec, diskLoadedFastPathOptions{
 						touchActivity:   true,
@@ -2244,7 +2252,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 			return
 		}
 		refreshOnRefusal := false
-		if l.needsUnloadBeforeLoad(launchCtx, action.Model) {
+		if !l.currentTool().ownsLifecycle() && l.needsUnloadBeforeLoad(launchCtx, action.Model) {
 			l.cancelPrefixWarmup(action.Model)
 			unloadCtx, cancel := context.WithTimeout(launchCtx, l.actionTimeout)
 			stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: action.Model})
@@ -2610,7 +2618,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	}
 	l.mu.Unlock()
 	if action.Name == ActionLoad && final != nil && final.Event == "result" {
-		if tool := l.currentTool(); tool != nil {
+		if tool := l.currentTool(); tool != nil && !tool.ownsLifecycle() {
 			if models, exists := ReadResumeLocalModels(tool.StateDirectory); exists && len(models) == 0 {
 				if err := ClearResumeLocalModels(tool.StateDirectory); err != nil {
 					slog.Warn("local_models.standby_resume_clear_failed", "error", err)
@@ -3206,7 +3214,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	// $LOCALMODELS_STATE/runtime-index.json (localmodels.runtime-index/v1)
 	// with fallback to $LOCALMODELS_STATE/library/models/*.json + direct
 	// loopback /health.
-	if !unloading {
+	if !unloading && !tool.ownsLifecycle() {
 		if scan, rec, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
 			sameDeadURL := cachedLoadedUnhealthy && failedCachedHealthURL != "" && rec.healthURL() == failedCachedHealthURL
 			needBgRefresh := !read || !snapshotTrusted || cached == nil || cached.State != "loaded" || cachedLoadedUnhealthy
@@ -3754,7 +3762,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	// Cold cache: inspect runtime-index.json (with fallback to
 	// library/models/*.json) + loopback /health directly in Go without spawning
 	// a 5s Python status call.
-	if tool.StateDirectory != "" {
+	if tool.StateDirectory != "" && !tool.ownsLifecycle() {
 		if scan, rec, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
 			return l.tryDiskLoadedFastPath(ctx, scan, rec, diskLoadedFastPathOptions{})
 		}

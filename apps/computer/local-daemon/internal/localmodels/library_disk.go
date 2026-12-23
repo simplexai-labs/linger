@@ -962,6 +962,10 @@ func hasWorkloadToRestore(state string) bool {
 		matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)) != "" {
 		return true
 	}
+	return hasLocalAudioWorkload(state)
+}
+
+func hasLocalAudioWorkload(state string) bool {
 	for _, kind := range []string{sidecarKindSpeech, sidecarKindTts} {
 		if _, ok := readSidecarRuntimeHealthURL(state, kind); ok || hasAnyLiveSidecarDiskJob(state, kind) {
 			return true

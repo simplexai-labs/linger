@@ -32,6 +32,9 @@ func (t *Tool) hasModelServer() bool { return t.hasModule("model_server.py") }
 // request must never reroute a capability check through a different Kit.
 func (l *Library) modelClient(ctx context.Context, tool *Tool, gen uint64) (*KitClient, error) {
 	if !tool.hasModelServer() {
+		if tool.ownsLifecycle() {
+			return nil, errors.New("managed Kit is missing its model server")
+		}
 		return nil, nil
 	}
 	select {
@@ -60,9 +63,13 @@ func (l *Library) syncKitProcessLocked() {
 		defer l.refreshMu.Unlock()
 		l.kitGate <- struct{}{}
 		defer func() { <-l.kitGate }()
+		tool, gen := l.toolHandle.Snapshot()
+		// Re-read selection after a source switch. Standby may keep an
+		// existing server, but a refresh after explicit stop cannot start one.
+		standby := l.kitProcess != nil && tool.ownsLifecycle() && ReadOverlay(tool.StateDirectory).UsesLocalKit()
 		l.mu.Lock()
 		l.kitSyncPending = false
-		loaded := !l.closed && (len(l.piInstances) > 0 || len(l.probes) > 0)
+		loaded := !l.closed && l.stoppingCount == 0 && (standby || len(l.piInstances) > 0 || len(l.probes) > 0)
 		l.kitStopDeferred = !loaded && !l.closed && l.activeAudio > 0
 		deferStop := l.kitStopDeferred
 		l.mu.Unlock()
@@ -70,7 +77,6 @@ func (l *Library) syncKitProcessLocked() {
 			return
 		}
 		if loaded {
-			tool, gen := l.toolHandle.Snapshot()
 			l.prepareKitProcess(l.ctx, tool, gen, tool.hasModelServer())
 		} else {
 			l.stopKitProcess()
@@ -97,15 +103,26 @@ func (l *Library) stopKitProcess() {
 		if r.client != nil {
 			r.client.Close()
 		}
-		r.kill()
+		_ = r.input.Close()
 		_ = r.pipe.Close()
-		<-r.done
+		select {
+		case <-r.done:
+		case <-time.After(time.Second):
+			r.kill()
+			<-r.done
+		}
 	}
 }
 
 // Called with kitGate held. A Kit swap invalidates even a reader whose
 // interpreter and module paths are unchanged.
 func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64, server bool) *kitProcess {
+	l.mu.Lock()
+	unavailable := l.closed || l.stoppingCount > 0
+	l.mu.Unlock()
+	if unavailable || ctx.Err() != nil {
+		return nil
+	}
 	if ctx.Err() != nil || l.ctx.Err() != nil || gen != l.toolHandle.Generation() {
 		return nil
 	}

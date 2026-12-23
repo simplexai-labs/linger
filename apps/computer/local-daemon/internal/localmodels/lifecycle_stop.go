@@ -308,6 +308,13 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 
 	l.cancelAllProbes()
 	l.cancelAllPrefixWarmups()
+	select {
+	case l.kitGate <- struct{}{}:
+		l.stopKitProcess()
+		<-l.kitGate
+	case <-lockCtx.Done():
+		return StopResult{}, lockCtx.Err()
+	}
 
 	tempDir := opts.TempDir
 	if tempDir == "" {
@@ -320,6 +327,17 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 // Daemon (for pre-enrollment Desktop quit or standalone CLI teardown).
 func StopAllOffline(ctx context.Context, tool *Tool, environment map[string]string, opts StopOptions) (StopResult, error) {
 	return stopAll(ctx, tool, environment, opts.TempDir, nil, opts)
+}
+
+// A source switch can leave a separate managed workload running in this
+// home. Independent connections live in the remote map, never piInstances.
+func (l *Library) hasManagedWorkload() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.piInstances) > 0 || len(l.jobs) > 0 || l.activeAudio > 0
 }
 
 func stopAll(
@@ -355,6 +373,10 @@ func stopAll(
 		foundationsRoot = FoundationsRoot(stateDir)
 	}
 
+	if source := ReadOverlay(stateDir); source.usesIndependentKit() && !lib.hasManagedWorkload() &&
+		(source.RemoteAudio || !hasLocalAudioWorkload(stateDir)) {
+		return StopResult{OK: true}, nil
+	}
 	untouchedHome := stateDir != "" && !dirExists(filepath.Dir(filepath.Clean(stateDir)))
 	stopSidecarInFlightLoads(stopCtx, opts.Speech, opts.Tts)
 	if tool == nil || !tool.installed() || untouchedHome {
@@ -383,6 +405,16 @@ func stopAll(
 		tempDir = os.TempDir()
 	}
 
+	if tool.ownsLifecycle() {
+		req := lifecycleRequest{Action: "stop", FoundationsRoot: foundationsRoot, KeepController: opts.KeepController}
+		if err := tool.lifecycle(stopCtx, environment, tempDir, req, &result); err != nil {
+			return StopResult{}, err
+		}
+		resetInMemoryAfterStop(lib, opts.Speech, opts.Tts, stateDir)
+		return result, nil
+	}
+
+	// Compatibility for installed Kits predating managed lifecycle support.
 	// Step 1: Capture active/resumable LLM models from disk records, job files,
 	// and live snapshot before unloading so a quit or mid-stop crash preserves
 	// what to restore on next launch.

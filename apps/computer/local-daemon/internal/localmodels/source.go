@@ -1196,6 +1196,11 @@ func IsByokRuntimeModel(id string) bool {
 		strings.HasPrefix(id, "localmodels-byok/")
 }
 
+// An explicit server URL is independent, including a loopback URL.
+func (s *OverlayState) usesIndependentKit() bool {
+	return s != nil && s.Mode == "local" && IsRemoteKitModel(s.RuntimeModel)
+}
+
 // UsesLocalKit reports whether startup must prepare an on-device deployment.
 func (s *OverlayState) UsesLocalKit() bool {
 	return s != nil && s.Mode == "local" && !IsRemoteKitModel(s.RuntimeModel)

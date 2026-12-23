@@ -1964,6 +1964,7 @@ export async function stopLocalmodels(
   dependencies: {
     run?: typeof runLocalmodels;
     runProcess?: typeof runProcess;
+    verifiedTool?: ToolLocation;
     installed?: (home: string) => Promise<boolean>;
     hasState?: (home: string) => boolean;
     listWindowsProcesses?: () => Promise<WindowsProcess[]>;
@@ -1972,9 +1973,14 @@ export async function stopLocalmodels(
     cancelWaitMs?: number;
   } = {},
 ): Promise<void> {
+  let tool = dependencies.verifiedTool;
   let installed: boolean;
   try {
-    installed = await (dependencies.installed ?? hasPinnedTool)(home);
+    if (dependencies.installed) installed = await dependencies.installed(home);
+    else {
+      tool ??= await installedPinnedTool(home);
+      installed = tool !== undefined;
+    }
   } catch (error) {
     throw Object.assign(
       new Error(error instanceof Error ? error.message : String(error), {
@@ -2009,6 +2015,42 @@ export async function stopLocalmodels(
     );
     return;
   }
+  const deadlineAt =
+    options.deadlineAt ?? Date.now() + DEFAULT_STOP_DEADLINE_MS;
+  const base = localmodelsBaseDirectory(home);
+  const stateDir = localmodelsStateDirectory(home);
+  if (
+    tool &&
+    existsSync(path.join(tool.moduleDir, "localmodels", "model_lifecycle.py"))
+  ) {
+    const schema = "localmodels.model-lifecycle/v1";
+    const reply = await (dependencies.runProcess ?? runProcess)(
+      tool.python,
+      ["-P", "-s", "-S", "-m", "localmodels.model_lifecycle"],
+      {
+        env: await localmodelsEnvironment(home, tool, options),
+        signal: options.signal,
+        timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        input: JSON.stringify({
+          schema,
+          action: "stop",
+          base_dir: base,
+          foundations_root: modelServicesRoot(home),
+          keep_controller: options.keepController,
+        }),
+      },
+    );
+    const doc = reply.code === 0 ? JSON.parse(reply.stdout) : undefined;
+    if (doc?.schema !== schema || doc.result?.ok !== true)
+      throw new Error("LocalModels Kit shutdown failed.");
+    await retireLegacyBifrostProcess(
+      home,
+      legacyBifrost,
+      options,
+      dependencies,
+    );
+    return;
+  }
   const run =
     dependencies.run ??
     ((home, args, options = {}) =>
@@ -2019,10 +2061,6 @@ export async function stopLocalmodels(
         () => installedPinnedTool(home),
         dependencies.runProcess,
       ));
-  const deadlineAt =
-    options.deadlineAt ?? Date.now() + DEFAULT_STOP_DEADLINE_MS;
-  const base = localmodelsBaseDirectory(home);
-  const stateDir = localmodelsStateDirectory(home);
   // If an earlier stack-managed or Bifrost release left run records or gateway
   // state behind, reserve budget for a best-effort `stack down` at the end.
   const legacyRunEntries = await Promise.all(
@@ -2448,9 +2486,6 @@ function stopFailure(result: { code: number; stdout: string }): string {
     // No report: the exit status is all there is.
   }
   return `exit ${result.code}`;
-}
-async function hasPinnedTool(home: string): Promise<boolean> {
-  return (await installedPinnedTool(home)) !== undefined;
 }
 async function verifyInstalledWithRepairLock<T>(
   directory: string,
