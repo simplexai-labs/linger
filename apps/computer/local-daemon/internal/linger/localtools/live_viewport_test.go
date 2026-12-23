@@ -1403,14 +1403,6 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 		t.Fatalf("expected zero disk files from in-memory observation, entries=%v err=%v", entries, err)
 	}
 
-	// When the last controlled tab closes, observation returns 409 without
-	// calling browser_take_screenshot or creating a replacement tab.
-	noOpenPages.Store(true)
-	if wClosed := postBridge(b, "/live-viewport/frame", frameReq, true); wClosed.Code != http.StatusConflict {
-		t.Fatalf("frame with no open pages = %d, want 409", wClosed.Code)
-	}
-	noOpenPages.Store(false)
-
 	// Identical frame with If-None-Match returns 304 Not Modified.
 	frameReq304 := frameReq
 	frameReq304.IfNoneMatch = etag
@@ -1432,6 +1424,19 @@ func TestLiveViewportUserChromeObserveCaptureCacheAndDisconnectIsolation(t *test
 	}
 	if calls.Load() != callsBeforeBusy {
 		t.Fatalf("expected busy cached fallback to skip MCP call, got %d vs %d", calls.Load(), callsBeforeBusy)
+	}
+
+	// When the last controlled tab closes, observation returns 409 without
+	// calling browser_take_screenshot or creating a replacement tab, and
+	// invalidates the previous ETag so a reopened page does not reuse it.
+	noOpenPages.Store(true)
+	if wClosed := postBridge(b, "/live-viewport/frame", frameReq, true); wClosed.Code != http.StatusConflict {
+		t.Fatalf("frame with no open pages = %d, want 409", wClosed.Code)
+	}
+	noOpenPages.Store(false)
+	wReopened := postBridge(b, "/live-viewport/frame", frameReq304, true)
+	if wReopened.Code != http.StatusOK || wReopened.Header().Get("ETag") == etag {
+		t.Fatalf("reopened frame after no-open-pages = (%d, %q), want (200, != %q)", wReopened.Code, wReopened.Header().Get("ETag"), etag)
 	}
 
 	// Phone HTTP disconnect mid-capture must NEVER kill op.browser (client.stop()).

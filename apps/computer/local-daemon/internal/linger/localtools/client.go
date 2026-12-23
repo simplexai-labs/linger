@@ -211,6 +211,12 @@ func (c *mcpClient) read() {
 }
 
 func (c *mcpClient) write(ctx context.Context, data []byte) error {
+	return c.writeWithCancelPolicy(ctx, data, true)
+}
+
+const unobservedWriteGrace = 2 * time.Second
+
+func (c *mcpClient) writeWithCancelPolicy(ctx context.Context, data []byte, stopOnCancel bool) error {
 	if len(data) > 1024*1024 {
 		return errors.New("local MCP request is too large")
 	}
@@ -227,10 +233,39 @@ func (c *mcpClient) write(ctx context.Context, data []byte) error {
 	}
 	finished := make(chan error, 1)
 	go func() { _, err := c.stdin.Write(append(data, '\n')); finished <- err }()
+	if !stopOnCancel {
+		// Read-only observation calls share the everyday Chrome MCP client; do not
+		// tear down the child process when a transient caller cancellation races a
+		// tiny stdin write that is about to complete cleanly.
+		timer := time.NewTimer(unobservedWriteGrace)
+		defer timer.Stop()
+		select {
+		case err := <-finished:
+			return err
+		case <-c.done:
+			return errors.Join(errOutcomeUnknown, io.ErrClosedPipe)
+		case <-timer.C:
+			select {
+			case err := <-finished:
+				return err
+			default:
+			}
+			c.stop()
+			if err := ctx.Err(); err != nil {
+				return errors.Join(errOutcomeUnknown, context.Cause(ctx))
+			}
+			return errors.Join(errOutcomeUnknown, context.DeadlineExceeded)
+		}
+	}
 	select {
 	case err := <-finished:
 		return err
 	case <-ctx.Done():
+		select {
+		case err := <-finished:
+			return err
+		default:
+		}
 		c.stop()
 		return errors.Join(errOutcomeUnknown, context.Cause(ctx))
 	case <-c.done:
@@ -258,13 +293,19 @@ func (c *mcpClient) requestWithObserve(ctx context.Context, method string, param
 	c.mu.Unlock()
 	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err == nil {
-		err = c.write(ctx, data)
+		err = c.writeWithCancelPolicy(ctx, data, runObserve)
 	}
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, errors.Join(errOutcomeUnknown, context.Cause(ctx))
 	}
 	select {
 	case response := <-reply:
