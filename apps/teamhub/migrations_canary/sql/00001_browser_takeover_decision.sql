@@ -1,7 +1,8 @@
 -- +goose Up
--- Allow persistent browser_takeover decision cards so browser/computer
--- handoffs appear in the Room timeline and collapse into single-line receipts.
-ALTER TABLE decisions DROP CONSTRAINT decisions_kind_check;
+-- Canary-only experimental migration (tracked in goose_db_version_canary).
+-- Uses idempotent DDL so later promotion into apps/teamhub/migrations/ on main
+-- upgrades existing Canary databases without a reset.
+ALTER TABLE decisions DROP CONSTRAINT IF EXISTS decisions_kind_check;
 ALTER TABLE decisions ADD CONSTRAINT decisions_kind_check CHECK (kind = ANY (ARRAY[
     'connector_write', 'agent_change', 'question', 'runtime_permission', 'profile_setup_apps',
     'profile_setup_web_search', 'profile_setup_sources', 'connection_auth', 'provider_key',
@@ -11,7 +12,7 @@ ALTER TABLE decisions ADD CONSTRAINT decisions_kind_check CHECK (kind = ANY (ARR
 
 -- +goose Down
 DELETE FROM decisions WHERE kind = 'browser_takeover';
-ALTER TABLE decisions DROP CONSTRAINT decisions_kind_check;
+ALTER TABLE decisions DROP CONSTRAINT IF EXISTS decisions_kind_check;
 ALTER TABLE decisions ADD CONSTRAINT decisions_kind_check CHECK (kind = ANY (ARRAY[
     'connector_write', 'agent_change', 'question', 'runtime_permission', 'profile_setup_apps',
     'profile_setup_web_search', 'profile_setup_sources', 'connection_auth', 'provider_key',
