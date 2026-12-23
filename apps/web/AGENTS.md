@@ -461,6 +461,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   needs the owner's attention is colored.
 - The first-visit Agent introduction uses its display name from TeamHub,
   including the default `Linger` name and any name the Human chooses.
+  Another Me setup enables Connected once an offered account is active, and
+  enables That's all once there is a source to submit. Each step has a
+  separate skip action.
 - The login page keeps Linger's headline and day timeline on the left,
   and the sign-in form on the right. A faint white grid fades gently into the
   form's white background without a dark panel, colored glow, or blur. The

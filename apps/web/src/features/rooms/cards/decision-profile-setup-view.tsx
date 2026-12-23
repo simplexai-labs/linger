@@ -74,6 +74,8 @@ interface Props {
 const MAX_LINKS = 5;
 const MAX_LINK_LENGTH = 2048;
 const MAX_FILES = 5;
+const APP_VERIFICATION_INTERVAL_MS = 5_000;
+const APP_VERIFICATION_WINDOW_MS = 5 * 60_000;
 
 const listClassName = "flex w-full flex-col";
 const rowClassName = "flex min-h-12 min-w-0 items-center gap-2.5 p-2";
@@ -323,14 +325,30 @@ function ProfileSetupApps(props: Props) {
   const catalog = useQuery(externalAppsQueryOptions(client));
   const canDecide =
     currentActorId === card.decision_owner.id && card.status === "pending";
+  const apps = card.profile_setup?.apps ?? [];
+  const moreApps = card.profile_setup?.more_apps ?? [];
+  const isOffered = ({ provider }: TeamHubExternalConnection) =>
+    apps.includes(provider) || moreApps.includes(provider);
   const connections = useQuery({
     ...externalConnectionsQueryOptions(client),
     enabled: canDecide,
+    refetchInterval: ({ state }) =>
+      canDecide &&
+      state.data?.connections.some(
+        (connection) =>
+          isOffered(connection) &&
+          connection.status === "pending" &&
+          Date.now() - Date.parse(connection.created_at) <
+            APP_VERIFICATION_WINDOW_MS,
+      )
+        ? APP_VERIFICATION_INTERVAL_MS
+        : false,
   });
   const [expanded, setExpanded] = useState(false);
   const decision = useSetupDecision(props);
-  const apps = card.profile_setup?.apps ?? [];
-  const moreApps = card.profile_setup?.more_apps ?? [];
+  const connected = activeExternalConnections(
+    connections.data?.connections ?? [],
+  ).some(isOffered);
   const catalogApp = (key: string) =>
     catalog.data?.apps.find((app) => app.key === key);
 
@@ -343,6 +361,7 @@ function ProfileSetupApps(props: Props) {
             replies={[
               {
                 decision: "connected",
+                disabled: !connected,
                 label: t(cardsMessages.replyConnected),
               },
               { decision: "skipped", label: t(cardsMessages.skipForNow) },
@@ -506,6 +525,7 @@ function ProfileSetupSources(props: Props) {
   const files = items.filter((item) => item.kind === "file");
   const uploading = files.some((item) => !item.upload && !item.error);
   const failedUpload = files.some((item) => item.error);
+  const hasSources = items.length > 0 || draft.trim().length > 0;
 
   function updateFile(id: string, change: Partial<SourceItem>) {
     setItems((current) =>
@@ -604,7 +624,6 @@ function ProfileSetupSources(props: Props) {
         canDecide ? (
           <SetupReplies
             decision={decision}
-            doneDisabled={uploading || failedUpload}
             onDone={() => {
               const pendingLink = draft.trim();
               const error = pendingLink ? validateLink(pendingLink) : null;
@@ -620,7 +639,11 @@ function ProfileSetupSources(props: Props) {
               });
             }}
             replies={[
-              { decision: "done", label: t(cardsMessages.thatsAll) },
+              {
+                decision: "done",
+                disabled: !hasSources || uploading || failedUpload,
+                label: t(cardsMessages.thatsAll),
+              },
               { decision: "skipped", label: t(cardsMessages.skip) },
             ]}
           />
@@ -798,20 +821,16 @@ function SourceRow({
 /** The replies of a pending setup card; the first one is the main answer. */
 function SetupReplies({
   decision,
-  doneDisabled = false,
   onDone,
   replies,
 }: {
   decision: ReturnType<typeof useSetupDecision>;
-  doneDisabled?: boolean;
   onDone?: () => void;
-  replies: { decision: SetupDecision; label: string }[];
+  replies: { decision: SetupDecision; disabled?: boolean; label: string }[];
 }) {
   return replies.map((reply, index) => (
     <Button
-      disabled={
-        decision.submitting || (reply.decision === "done" && doneDisabled)
-      }
+      disabled={decision.submitting || reply.disabled}
       key={reply.decision}
       onClick={() =>
         reply.decision === "done" && onDone

@@ -211,6 +211,26 @@ describe("AnotherMe apps setup card", () => {
     expect(within(list).getByText("GitHub")).toBeVisible();
   });
 
+  it("enables completion when TeamHub verifies a pending account", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const { connections } = await runtime.client.listExternalConnections();
+    const pending = {
+      ...connections[0]!,
+      created_at: new Date().toISOString(),
+      status: "pending" as const,
+    };
+    const list = vi
+      .spyOn(runtime.client, "listExternalConnections")
+      .mockResolvedValue({ connections })
+      .mockResolvedValueOnce({ connections: [pending] });
+    renderCard(setupCard(appsForm), { runtime });
+
+    const connected = screen.getByRole("button", { name: "Connected" });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    expect(connected).toBeDisabled();
+    await waitFor(() => expect(connected).toBeEnabled(), { timeout: 7_000 });
+  }, 8_000);
+
   it("connects an app through the shared Connectors flow", async () => {
     const runtime = createTestTeamHubRuntime();
     const pending = {
@@ -355,12 +375,35 @@ describe("AnotherMe apps setup card", () => {
     renderCard(setupCard(appsForm), { runtime });
     expect(await screen.findByText("Verifying connection…")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Connect Gmail" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Connected" })).toBeDisabled();
+  });
+
+  it("allows an intentional skip without an active account", async () => {
+    const runtime = createTestTeamHubRuntime();
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [],
+    });
+    const { onDecision } = renderCard(setupCard(appsForm), { runtime });
+    await screen.findByRole("button", { name: "Connect Gmail" });
+
+    const connected = screen.getByRole("button", { name: "Connected" });
+    expect(connected).toBeDisabled();
+    fireEvent.click(connected);
+    expect(onDecision).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    await waitFor(() =>
+      expect(onDecision).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ decision: "skipped" }),
+      ),
+    );
   });
 
   it("submits Connected and Skip for now with the card version", async () => {
     const { onDecision } = renderCard(setupCard(appsForm));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Connected" }));
+    const connected = await screen.findByRole("button", { name: "Connected" });
+    await waitFor(() => expect(connected).toBeEnabled());
+    fireEvent.click(connected);
     await waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith({
         decision: "connected",
@@ -586,13 +629,16 @@ describe("AnotherMe sources setup card", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
     expect(screen.getByRole("button", { name: "That's all" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Remove resume.pdf" }));
-    expect(screen.getByRole("button", { name: "That's all" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "That's all" })).toBeDisabled();
   });
 
   it("skips without any items", async () => {
     const { onDecision } = renderCard(setupCard(sourcesForm));
     await screen.findByRole("textbox", { name: "Paste a link" });
-    addLink("https://jenny.example");
+    const done = screen.getByRole("button", { name: "That's all" });
+    expect(done).toBeDisabled();
+    fireEvent.click(done);
+    expect(onDecision).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     await waitFor(() =>
