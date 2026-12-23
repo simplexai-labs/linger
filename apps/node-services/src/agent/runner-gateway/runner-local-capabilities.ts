@@ -27,7 +27,6 @@ import {
   parseAgentToDaemonEnvelope,
 } from "@linger/wire-contracts/runner-gateway/validator";
 import {
-  FIRST_LOCAL_PLUGIN_COMPUTER_VERSION,
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
@@ -436,14 +435,11 @@ export class RunnerLocalCapabilities {
     request?: PluginChannelRequest,
   ) {
     const connection = this.#requireOwnerConnection(command);
-    if (
-      !isComputerVersionAtLeast(
-        connection.hello.daemon_version,
-        FIRST_LOCAL_PLUGIN_COMPUTER_VERSION,
-      )
-    ) {
+    // Welcome advertises Gateway support only. An empty inventory is a
+    // positive acknowledgement from this exact Computer connection.
+    if (!connection.pluginInventory) {
       throw new LocalComputerCapabilityError(
-        "Local Computer must be upgraded to configure external local plugins",
+        "Local Computer has not reported plugin support on this connection",
       );
     }
     const result = await this.#sendCommand(

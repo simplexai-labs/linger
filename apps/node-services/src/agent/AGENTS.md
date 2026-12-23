@@ -68,7 +68,8 @@ request. The Live route must not retry it again, with or without tools.
   and the Another Me Chat shows a banner from the third until the next
   completed call.
 - The Gateway advertises `local_plugins` and sends owner configuration only to
-  Computers at or above `FIRST_LOCAL_PLUGIN_COMPUTER_VERSION` (0.80.0).
+  Computers that reported a plugin inventory on the current connection.
+  An empty inventory confirms support. A daemon version or persisted snapshot does not.
   Read `plugin_inventory` from the Computer diagnostics frame, independently
   of the Runtime list. Keep it scoped to that connection and project the
   same redacted plugin fields for configuration and inventory updates.

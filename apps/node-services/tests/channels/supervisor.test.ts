@@ -33,6 +33,49 @@ import {
 } from "../../src/channels/teamhub-client.js";
 import { startHttpHost } from "../../src/http-host.js";
 
+it("serves legacy provider-only pairing and the new catalog on the same Channels deployment", async () => {
+  const http = await startHttpHost({ host: "127.0.0.1", port: 0 });
+  const handle = await startChannelsService({
+    http,
+    logger: silentLogger(),
+    config: {
+      teamHubBaseUrl: "http://127.0.0.1:1",
+      teamHubCredential: undefined,
+      managementCredential: "test-channel-token",
+    },
+    fetchImpl: async () =>
+      Response.json({
+        qrcode: "test",
+        qrcode_img_content: "https://example.org/qr",
+      }),
+  });
+  try {
+    const headers = {
+      authorization: "Bearer test-channel-token",
+      "content-type": "application/json",
+    };
+    const base = http.url + "/v1/channels";
+    const start = await fetch(base + "/pairings", {
+      headers,
+      method: "POST",
+      body: JSON.stringify({ provider: "wechat" }),
+    });
+    expect(start.status).toBe(201);
+    expect(await start.json()).toMatchObject({
+      status: "waiting_scan",
+      qr_code_url: "https://example.org/qr",
+    });
+    const catalog = await fetch(base + "/plugins", { headers });
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toContainEqual(
+      expect.objectContaining({ id: "wechat", pairing_hint: "scan" }),
+    );
+  } finally {
+    await handle.stop();
+    await http.close();
+  }
+});
+
 function silentLogger() {
   return createJsonLogger({ service: "test", write: () => {} });
 }

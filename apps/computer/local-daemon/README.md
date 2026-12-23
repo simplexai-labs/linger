@@ -267,9 +267,11 @@ After welcome, the Computer sends a redacted `plugin_inventory` beside
 `runtime_diagnostics` under the same revision. Only an enabled ACP runtime
 contributes a plugin model. A Skill or connector can be available without ACP.
 
-Deploy the TeamHub migrations and server, then Agent Service, then Computer 0.80.0.
-The Gateway advertises `local_plugins` in its welcome. Older Computers never
-receive configuration frames. Before rolling the service back, drain ACP
+Deploy Node Services (Channels and Gateway) first, then TeamHub migrations,
+TeamHub and Web, then Computer. Keep Channels available for plugin discovery.
+The Gateway advertises `local_plugins` in its welcome. Only an inventory on
+the current connection allows configuration and channel requests. Even an
+empty inventory confirms support. A version number alone is insufficient. Before rolling the service back, drain ACP
 Operations, reassign ACP Agents and ensure each Computer advertises a legacy
 runtime. Assigned ACP Agents and ACP-only inventory can require the new
 hello schema. The database migration is forward-only.

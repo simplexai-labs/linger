@@ -114,38 +114,40 @@ const connect = async (
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();
-  const connection = await gateway.acceptConnection(
-    {
-      runnerId: target.computerId,
-      credentialGeneration: 0,
-      tenantOwners: [
-        { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
-      ],
-    },
-    {
-      type: "runner.hello",
-      platform: "linux",
-      protocol_version: "2",
-      daemon_version: daemonVersion,
-      ...currentRunnerIdentity(),
-      capabilities: [...CURRENT_RUNNER_CAPABILITIES],
-      runner_id: target.computerId,
-      display_name: "Studio",
-      connection_nonce: "nonce-1",
-      sent_at: new Date().toISOString(),
-      runtimes: ["codex"],
-      runtime_diagnostics: runtimeDiagnostics(),
-      workspace_grants: [],
-      agent_runners: [],
-      active_operations: [],
-    },
-    {
-      send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
-        sent.push(envelope);
-      }),
-      close,
-    },
-  );
+  const accept = async (nonce: string) =>
+    gateway.acceptConnection(
+      {
+        runnerId: target.computerId,
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+        ],
+      },
+      {
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: daemonVersion,
+        ...currentRunnerIdentity(),
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runner_id: target.computerId,
+        display_name: "Studio",
+        connection_nonce: nonce,
+        sent_at: new Date().toISOString(),
+        runtimes: ["codex"],
+        runtime_diagnostics: runtimeDiagnostics(),
+        workspace_grants: [],
+        agent_runners: [],
+        active_operations: [],
+      },
+      {
+        send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+          sent.push(envelope);
+        }),
+        close,
+      },
+    );
+  const connection = await accept("nonce-1");
   connections.push(connection);
   const report = (revision: number, toolVersion = `v${revision}`) =>
     connection.receive({
@@ -166,6 +168,7 @@ const connect = async (
   return {
     gateway,
     connection,
+    accept,
     computerRegistry,
     report,
     command,
@@ -198,12 +201,31 @@ const versions = (registry: TestLocalComputerRegistry) =>
     .map((recorded) => recorded.tool_version);
 
 describe("Runner Gateway plugin management", () => {
-  it.each(["0.78.0", "0.79.0"])(
-    "never sends a plugin frame to %s",
+  async function connectWithPlugins() {
+    const client = await connect(undefined, "0.80.0");
+    await client.connection.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 2,
+      runtime_diagnostics: runtimeDiagnostics(),
+      plugin_inventory: { allow_unverified: false, plugins: [] },
+    });
+    return client;
+  }
+  it.each(["0.78.0", "0.79.0", "0.80.0", "0.81.0"])(
+    "never sends a plugin frame to %s without a live inventory",
     async (version) => {
       const { gateway, sent } = await connect(undefined, version);
       await expect(
         gateway.configurePlugin({ ...target, pluginId: "demo", enabled: true }),
+      ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+      await expect(
+        gateway.exchangeChannel(
+          { ...target, pluginId: "demo", fingerprint: "a".repeat(64) },
+          { channel_id: "inbox", method: "pair", session: "pending" },
+        ),
       ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
       expect(
         sent.some(
@@ -212,6 +234,19 @@ describe("Runner Gateway plugin management", () => {
       ).toBe(false);
     },
   );
+  it("does not reuse plugin support after a reconnect", async () => {
+    const { connection, gateway, sent, accept } = await connectWithPlugins();
+    connection.disconnect();
+    connections.push(await accept("nonce-2"));
+    await expect(
+      gateway.configurePlugin({ ...target, pluginId: "demo" }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(
+      sent.some(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      ),
+    ).toBe(false);
+  });
   it.each([
     { id: "other", hash: "a", matches: false },
     { id: "demo", hash: "b", matches: false },
@@ -219,7 +254,7 @@ describe("Runner Gateway plugin management", () => {
   ])(
     "checks success against the requested plugin and package ($id, $hash)",
     async ({ id, hash, matches }) => {
-      const { gateway, sent, connection } = await connect(undefined, "0.80.0");
+      const { gateway, sent, connection } = await connectWithPlugins();
       const fingerprint = "a".repeat(64);
       const pending = gateway.configurePlugin({
         ...target,
@@ -262,7 +297,7 @@ describe("Runner Gateway plugin management", () => {
     },
   );
   it("cleans up aborted and timed-out plugin commands without sending them again", async () => {
-    const { gateway, sent } = await connect(undefined, "0.80.0");
+    const { gateway, sent } = await connectWithPlugins();
     vi.useFakeTimers();
     try {
       const command = { ...target, pluginId: "demo" };
@@ -294,7 +329,7 @@ describe("Runner Gateway plugin management", () => {
     }
   });
   it("pins consent to the installed package and rejects a disconnected request", async () => {
-    const { gateway, sent, connection } = await connect(undefined, "0.80.0");
+    const { gateway, sent, connection } = await connectWithPlugins();
     const fingerprint = "a".repeat(64);
     const pending = gateway.configurePlugin({
       ...target,

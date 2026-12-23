@@ -3463,6 +3463,9 @@ processTest(
         const inventory = () =>
           testRegistryOf(h.gateway).recorded(computerId)?.pluginInventory
             ?.plugins;
+        await vi.waitFor(() => expect(inventory()).toBeDefined(), {
+          timeout: 10000,
+        });
         const initial = await h.gateway.configurePlugin(target);
         expect(initial.enabled).toBe(false);
         expect(initial.fingerprint).toMatch(/^[0-9a-f]{64}$/);

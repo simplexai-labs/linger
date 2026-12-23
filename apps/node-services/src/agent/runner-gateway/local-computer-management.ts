@@ -255,9 +255,6 @@ export const FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION = "0.78.0";
 // `model_source` commands (reporting `status.runtime: "antigravity"` once
 // welcomed with `antigravity_model_source`).
 export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
-// The first release that understands `local_plugins` and decodes
-// `execute:local_plugin` on the Runner Gateway.
-export const FIRST_LOCAL_PLUGIN_COMPUTER_VERSION = "0.80.0";
 
 // The first release that decodes `warm_prefix` on `prepare` (`target: provider`)
 // for typing-intent Layer-2 cold-Room prefix warm-up. Older Computers enforce
