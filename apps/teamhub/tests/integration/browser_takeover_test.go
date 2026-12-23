@@ -303,7 +303,7 @@ func TestBrowserTakeoverDecisionRequiresBridgeSettler(t *testing.T) {
 	ctx := t.Context()
 	cards := typedcard.New(env.pool)
 	decisionID, err := cards.EnsureBrowserTakeoverDecision(
-		ctx, acmeTenant, roomID, "actor_acme_official", "actor_acme_alice", "run_no_bridge", "",
+		ctx, acmeTenant, roomID, "actor_acme_official", "actor_acme_alice", "", "",
 		typedcard.BrowserTakeoverDecision{
 			TakeoverID:   "to_no_bridge_1",
 			AgentActorID: "actor_acme_official",
@@ -394,7 +394,7 @@ func TestBrowserTakeoverDecisionSettlementAcrossDeadlineOrderings(t *testing.T) 
 		settler := &fakeBrowserTakeoverSettler{}
 		cards.SetBrowserTakeoverSettler(settler)
 		decisionID, err := cards.EnsureBrowserTakeoverDecision(
-			ctx, acmeTenant, roomID, "actor_acme_official", "actor_acme_alice", "run_"+takeoverID, "",
+			ctx, acmeTenant, roomID, "actor_acme_official", "actor_acme_alice", "", "",
 			typedcard.BrowserTakeoverDecision{
 				TakeoverID:   takeoverID,
 				AgentActorID: "actor_acme_official",
