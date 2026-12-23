@@ -258,7 +258,7 @@ export function PluginDetails({
             aria-label={t(pluginsMessages.uninstallAria, { name: plugin.name })}
             disabled={disabled}
             tone="danger"
-            data-voice-risk="confirm"
+            data-voice-risk="never"
             onClick={() => setConfirming(true)}
           >
             {t(pluginsMessages.uninstall)}
@@ -387,7 +387,7 @@ export function PluginDetails({
               </Button>
               <Button
                 tone="danger"
-                data-voice-risk="confirm"
+                data-voice-risk="never"
                 disabled={disabled}
                 onClick={() => {
                   setConfirming(false);

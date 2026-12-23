@@ -89,12 +89,6 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Args[2], computerconfig.ProcessEnvironment()))
 	}
-	if len(os.Args) == 2 && os.Args[1] == "plugin-vault" {
-		if plugins.RunVaultHelper(os.Stdin, os.Stdout) != nil {
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" {
 		data, err := plugins.ImportManifest(os.Stdin)
 		if err != nil {

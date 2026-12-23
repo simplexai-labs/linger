@@ -48,7 +48,7 @@ lockfiles, dependency contents and npm links. Startup, explicit discovery and
 owner actions verify the full package. The one-minute monitor checks package
 files and npm launchers, reusing the last full digest for at most 15 minutes
 when those inputs match. Deep dependency edits may take that long to surface.
-Only `.cache` data under `runtime/node_modules/` outside `.bin/` is excluded.
+Dependency caches are included in the reviewed bytes.
 Bundled commands cannot resolve into these caches. Keep mutable application
 data outside the package. Owner actions notify the monitor without scanning
 unrelated packages. A new package starts
@@ -105,9 +105,10 @@ plugin to refresh all plugins sharing the key on the next inventory scan.
 An unreadable settings file suspends all grants.
 
 The daemon caches the key until shutdown or the last credential is removed.
-System vault operations run in a private child process with a four-second
-deadline. On macOS the helper checks its parent executable using the kernel's
-process path. Background sweeps never retry a failed lookup. An explicit HTTP
+Only the daemon accesses the system vault. The caller waits up to four seconds.
+On macOS the daemon cancels the Keychain command at the deadline. Native
+keyring operations on other systems remain serialized until completion.
+Background sweeps never retry a failed lookup. An explicit HTTP
 sign-in retries a blocked lookup before opening the browser, even for a first
 login. On headless Linux the owner can provision
 `<StateDirectory>/local-plugins.key` before saving the first credential

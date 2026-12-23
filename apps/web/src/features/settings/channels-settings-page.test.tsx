@@ -207,7 +207,7 @@ describe("ChannelsSettingsPage", () => {
   });
   it("shows both WeChat and iMessage cards together on desktop and lets users pair WeChat via QR", async () => {
     const win = window as unknown as { lingerDesktop?: unknown };
-    const previous = win.lingerDesktop;
+    const previous = Object.getOwnPropertyDescriptor(win, "lingerDesktop");
     win.lingerDesktop = {
       imessage: {
         getStatus: vi.fn(async () => ({
@@ -286,7 +286,8 @@ describe("ChannelsSettingsPage", () => {
         await screen.findByRole("img", { name: "WeChat pairing QR code" }),
       ).toBeVisible();
     } finally {
-      win.lingerDesktop = previous;
+      if (previous) Object.defineProperty(win, "lingerDesktop", previous);
+      else delete win.lingerDesktop;
     }
   });
 

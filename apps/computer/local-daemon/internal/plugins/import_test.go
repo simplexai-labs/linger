@@ -89,7 +89,7 @@ func TestSkillAuthorizationOrigins(t *testing.T) {
 	}
 }
 
-func TestMonitorSeparatesDependencyCacheFromReviewedContent(t *testing.T) {
+func TestMonitorRechecksAllDependencyContentOnLaunch(t *testing.T) {
 	opts := Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()}
 	write := func(name, value string) {
 		t.Helper()
@@ -123,8 +123,7 @@ func TestMonitorSeparatesDependencyCacheFromReviewedContent(t *testing.T) {
 	}
 	check(m, true)
 	before := m.active["notes"].spec.verifiedAt
-	write(module+".cache", "transient")
-	write(dependencies+"/.cache/data", "transient")
+	write(module+"entry.js", "original")
 	check(m, true)
 	if m.active["notes"].spec.verifiedAt != before {
 		t.Fatal("warm probe repeated full dependency verification")
@@ -143,6 +142,13 @@ func TestMonitorSeparatesDependencyCacheFromReviewedContent(t *testing.T) {
 	check(m, false)
 	write(dependencies+"/.bin/notes", "launcher")
 	check(m, true)
+	write(dependencies+"/.cache/indirect.js", "changed")
+	if cold.active["notes"].spec.matchesFingerprint() {
+		t.Fatal("dependency cache content escaped review")
+	}
+	if err := os.RemoveAll(filepath.Join(opts.PluginsDirectory, "notes", dependencies, ".cache")); err != nil {
+		t.Fatal(err)
+	}
 	write(module+"entry.js", "changed")
 	if m.Discover(t.Context(), nil).Plugins[0].Enabled {
 		t.Fatal("explicit discovery missed dependency change")
@@ -151,4 +157,20 @@ func TestMonitorSeparatesDependencyCacheFromReviewedContent(t *testing.T) {
 	item.spec.verifiedAt = time.Now().Add(-dependencyCheckInterval)
 	cold.active["notes"] = item
 	check(cold, false)
+}
+
+func TestRejectLinkedSkillsRoot(t *testing.T) {
+	root, external := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(external, "notes"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, "notes", "SKILL.md"), []byte("---\nname: notes\ndescription: Test notes\n---\nTest."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(root, "skills")); err != nil {
+		t.Skip(err)
+	}
+	if len(discoverPluginSkills(root)) != 0 {
+		t.Fatal("followed an external skills directory")
+	}
 }

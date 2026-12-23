@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -19,17 +18,6 @@ import (
 // Unit tests must never modify the developer's system keychain.
 func TestMain(m *testing.M) {
 	keyring.MockInit()
-	prepareVault = func() error { return nil }
-	if len(os.Args) == 2 && os.Args[1] == "blocked-vault-test" {
-		time.Sleep(time.Minute)
-		os.Exit(1)
-	}
-	if len(os.Args) == 2 && os.Args[1] == "plugin-vault-test" {
-		if RunVaultHelper(os.Stdin, os.Stdout) != nil {
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
 	accessVault = systemVault
 	os.Exit(m.Run())
 }
@@ -88,47 +76,24 @@ func TestClearLastCredential(t *testing.T) {
 	}
 }
 
-func TestVaultTimeoutReapsHelper(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+func TestVaultTimeoutSerializesLateCompletion(t *testing.T) {
+	unblock := make(chan struct{})
+	defer close(unblock)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	cmd := exec.Command(os.Args[0], "blocked-vault-test")
-	if _, err := runVaultProcess(ctx, cmd, "open", "unused"); err == nil || cmd.ProcessState == nil || ctx.Err() == nil {
-		t.Fatal("vault timeout did not reap its process")
+	if _, err := boundedVault(ctx, func() ([]byte, error) { <-unblock; return nil, nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if _, err := boundedVault(ctx, func() ([]byte, error) { panic("overlapping keyring writes") }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }
 
-func TestCredentialHelperThroughPrivatePipes(t *testing.T) {
-	m := NewManager(Options{StateDirectory: t.TempDir()})
-	ctx, cancel := context.WithTimeout(t.Context(), vaultTimeout)
-	defer cancel()
-	key, err := runVaultProcess(ctx, exec.Command(os.Args[0], "plugin-vault-test"), "create", m.keyAccount())
-	if err != nil || len(key) != 32 {
-		t.Fatalf("private helper failed: %v", err)
-	}
-}
-
-func TestVaultParentUsesExecutable(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("Darwin process identity")
-	}
-	t.Setenv("PATH", "/bin")
-	for _, name := range []string{"sleep", "/bin/echo"} {
-		t.Run(filepath.Base(name), func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "sleep", "30")
-			cmd.Args[0] = name
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-			want, err := os.Stat(cmd.Path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := vaultParent(cmd.Process.Pid)
-			if err != nil || !os.SameFile(got, want) {
-				t.Fatalf("expected the executable regardless of the process name: %v", err)
-			}
-		})
+func TestKeychainRejectsMalformedAccountsBeforeAccess(t *testing.T) {
+	for _, action := range []string{"open", "delete", "create"} {
+		if _, err := keychainVault(t.Context(), action, "unused"); err == nil {
+			t.Fatal("invalid account accepted")
+		}
 	}
 }
 

@@ -1396,6 +1396,29 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       ...update,
       pluginInventory: { allow_unverified: false, plugins: [] },
     });
+    touchLocalComputer.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(400, "unsupported inventory"),
+    );
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [plugin] },
+    });
+    expect(touchLocalComputer.mock.calls[4]![0]).not.toHaveProperty(
+      "plugin_inventory",
+    );
+    expect(touchLocalComputer.mock.calls[4]![0].seen_at).toBe(
+      touchLocalComputer.mock.calls[3]![0].seen_at,
+    );
+    touchLocalComputer.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(503, "unavailable"),
+    );
+    await expect(
+      registry.touch("computer-local", {
+        ...update,
+        pluginInventory: { allow_unverified: false, plugins: [plugin] },
+      }),
+    ).rejects.toThrow("unavailable");
+    expect(touchLocalComputer).toHaveBeenCalledTimes(6);
     expect(touchLocalComputer.mock.calls[2]![0].plugin_inventory).toEqual({
       plugins: [],
       allow_unverified: false,

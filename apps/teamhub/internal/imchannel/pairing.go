@@ -52,8 +52,8 @@ func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountI
 		}
 		target = &ChannelTarget{ComputerId: computerID, Fingerprint: fingerprint, OwnerActorId: humanActorID, TenantId: tenantID}
 	}
-	if !s.supported(ctx, provider) {
-		return PairingSession{}, ErrUnsupported
+	if err := s.checkProvider(ctx, provider); err != nil {
+		return PairingSession{}, err
 	}
 	if !s.Available() {
 		return PairingSession{}, ErrUnavailable
@@ -268,7 +268,7 @@ func (s *Service) openPairingToken(ctx context.Context, tenantID, accountID, hum
 		return pairingTokenPayload{}, false
 	}
 	var payload pairingTokenPayload
-	if json.Unmarshal(raw, &payload) != nil || payload.Kind != pairingTokenKind || payload.NodePairingID == "" || !s.supported(ctx, payload.Provider) {
+	if json.Unmarshal(raw, &payload) != nil || payload.Kind != pairingTokenKind || payload.NodePairingID == "" || errors.Is(s.checkProvider(ctx, payload.Provider), ErrUnsupported) {
 		return pairingTokenPayload{}, false
 	}
 	if payload.TenantID != tenantID || payload.AccountID != accountID || payload.HumanActorID != humanActorID {

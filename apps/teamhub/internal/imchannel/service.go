@@ -309,22 +309,25 @@ func (s *Service) loadPlugins(ctx context.Context, refresh bool) ([]Plugin, erro
 }
 
 // PluginName resolves an installed server plugin for a Channel Room.
-func (s *Service) PluginName(ctx context.Context, id string) (string, bool) {
-	plugins, _ := s.loadPlugins(ctx, false)
+func (s *Service) PluginName(ctx context.Context, id string) (string, error) {
+	plugins, err := s.loadPlugins(ctx, false)
+	if err != nil || s.node == nil {
+		return "", ErrUnavailable
+	}
 	for _, p := range plugins {
 		if p.Id == id {
-			return p.Name, true
+			return p.Name, nil
 		}
 	}
-	return "", false
+	return "", ErrUnsupported
 }
 
-func (s *Service) supported(ctx context.Context, id string) bool {
+func (s *Service) checkProvider(ctx context.Context, id string) error {
 	if collaboration.IsPluginChannel(id) {
-		return true
+		return nil
 	}
-	_, ok := s.PluginName(ctx, id)
-	return ok
+	_, err := s.PluginName(ctx, id)
+	return err
 }
 
 // ListForActor returns supported providers and the Human Actor's current bindings.
@@ -341,6 +344,9 @@ func (s *Service) ListForActor(ctx context.Context, tenantID, humanActorID strin
 		bindings = append(bindings, bindingFromRow(row))
 	}
 	plugins, loadErr := s.loadPlugins(ctx, true)
+	if plugins == nil {
+		plugins = []Plugin{}
+	}
 	providers := make([]string, 0, len(plugins))
 	for _, p := range plugins {
 		providers = append(providers, p.Id)
@@ -353,8 +359,10 @@ func (s *Service) ListForActor(ctx context.Context, tenantID, humanActorID strin
 
 // SetEnabled enables or disables an existing binding and resets the outbound watermark on re-enable.
 func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActorID, provider string, enabled bool) (Binding, error) {
-	if enabled && !s.supported(ctx, provider) {
-		return Binding{}, ErrUnsupported
+	if enabled {
+		if err := s.checkProvider(ctx, provider); err != nil {
+			return Binding{}, err
+		}
 	}
 	existing, err := s.store.GetIMChannelBindingForActor(ctx, store.GetIMChannelBindingForActorParams{
 		TenantID:     tenantID,

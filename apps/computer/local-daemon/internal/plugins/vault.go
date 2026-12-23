@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,95 +88,108 @@ func (m *Manager) forgetWrappingKey(fileKey bool) {
 	}
 }
 
-// OS keyring calls cannot be cancelled in-process. The existing process owner
-// also terminates the helper's children (including macOS security) on timeout.
+// Only this daemon accesses the wrapping key. There is no key-export command.
 var accessVault = func(action, account string) ([]byte, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), vaultTimeout)
 	defer cancel()
-	return runVaultProcess(ctx, exec.Command(exe, "plugin-vault"), action, account)
-}
-
-func runVaultProcess(ctx context.Context, cmd *exec.Cmd, action, account string) ([]byte, error) {
-	var out bytes.Buffer
-	cmd.Stdin = strings.NewReader(action + " " + account)
-	cmd.Stdout = &out
-	if err := process.Run(ctx, cmd, 250*time.Millisecond); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
-}
-
-// RunVaultHelper serves one private pipe request for this Computer's wrapping
-// key. No plugin credentials, keys or vault errors travel in argv or logs.
-func RunVaultHelper(in, out *os.File) error {
-	// A user-facing invocation must not be a key export or deletion command.
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	self, err := os.Stat(exe)
-	if err != nil {
-		return err
-	}
-	parent, err := vaultParent(os.Getppid())
-	if err != nil || !os.SameFile(self, parent) {
-		return errors.New("invalid vault parent")
-	}
-	for _, f := range []*os.File{in, out} {
-		if info, err := f.Stat(); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
-			return errors.New("vault helper requires pipes")
-		}
-	}
-	raw, err := io.ReadAll(io.LimitReader(in, 80))
-	action, account, ok := strings.Cut(string(raw), " ")
-	if err != nil || !ok || len(account) != 64 {
-		return errors.New("invalid vault request")
-	}
-	if _, err := hex.DecodeString(account); err != nil {
-		return err
-	}
-	key, err := systemVault(action, account)
-	if err != nil {
-		return err
-	}
-	_, err = out.Write(key)
-	return err
-}
-
-// Without a default keychain macOS can prompt to create one.
-var prepareVault = func() error {
 	if runtime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/security", "default-keychain").Run()
+		return keychainVault(ctx, action, account)
 	}
-	return nil
+	return boundedVault(ctx, func() ([]byte, error) { return systemVault(action, account) })
+}
+
+// Native keyring calls have no cancellation hook. Keep the slot until a late
+// operation finishes so a timed-out deletion cannot race a new credential.
+var vaultSlot = make(chan struct{}, 1)
+
+func boundedVault(ctx context.Context, call func() ([]byte, error)) ([]byte, error) {
+	select {
+	case vaultSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type result struct {
+		key []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-vaultSlot }()
+		key, err := call()
+		done <- result{key, err}
+	}()
+	select {
+	case r := <-done:
+		return r.key, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Keep the existing go-keyring encoding. Run security directly so a blocked
+// Keychain prompt is reaped at the deadline, including on a locked desktop.
+func keychainVault(ctx context.Context, action, account string) ([]byte, error) {
+	if _, err := hex.DecodeString(account); err != nil || len(account) != 64 {
+		return nil, errors.New("invalid vault account")
+	}
+	run := func(input string, args ...string) (string, error) {
+		cmd := exec.Command("/usr/bin/security", args...)
+		cmd.Stdin = strings.NewReader(input)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		err := process.Run(ctx, cmd, 250*time.Millisecond)
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 {
+			return "", keyring.ErrNotFound
+		}
+		return strings.TrimSpace(out.String()), err
+	}
+	const prefix = "go-keyring-base64:"
+	get := func(service, user string) (string, error) {
+		s, err := run("", "find-generic-password", "-s", service, "-wa", user)
+		if err == nil && strings.HasPrefix(s, prefix) {
+			raw, e := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, prefix))
+			return string(raw), e
+		}
+		return s, err
+	}
+	put := func(service, user, value string) error {
+		if _, err := run("", "default-keychain"); err != nil {
+			return err
+		}
+		encoded := prefix + base64.StdEncoding.EncodeToString([]byte(value))
+		_, err := run(fmt.Sprintf("add-generic-password -s '%s' -a %s -w %s\n", service, user, encoded), "-i")
+		return err
+	}
+	del := func(service, user string) error {
+		_, err := run("", "delete-generic-password", "-s", service, "-a", user)
+		return err
+	}
+	return vaultOperation(action, account, get, put, del)
 }
 
 func systemVault(action, account string) ([]byte, error) {
+	return vaultOperation(action, account, keyring.Get, keyring.Set, keyring.Delete)
+}
+
+func vaultOperation(action, account string, get func(string, string) (string, error), put func(string, string, string) error, del func(string, string) error) ([]byte, error) {
 	switch action {
 	case "delete":
-		return nil, keyring.Delete(pluginVaultName, account)
+		return nil, del(pluginVaultName, account)
 	case "open", "create":
 	default:
 		return nil, errors.New("invalid vault operation")
 	}
-	encoded, err := keyring.Get(pluginVaultName, account)
+	encoded, err := get(pluginVaultName, account)
 	if action == "create" && errors.Is(err, keyring.ErrNotFound) {
-		if err := prepareVault(); err != nil {
-			return nil, err
-		}
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			return nil, err
 		}
 		encoded = base64.StdEncoding.EncodeToString(key)
-		if err := keyring.Set(pluginVaultName, account, encoded); err != nil {
+		if err := put(pluginVaultName, account, encoded); err != nil {
 			return nil, err
 		}
-		if saved, err := keyring.Get(pluginVaultName, account); err != nil || saved != encoded {
+		if saved, err := get(pluginVaultName, account); err != nil || saved != encoded {
 			return nil, errors.New("could not verify plugin key")
 		}
 		return key, nil

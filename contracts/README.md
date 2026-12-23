@@ -86,7 +86,11 @@ disconnect even when a probe fails. OAuth URLs, verifiers and credentials
 never cross the gateway. Disconnect forgets one HTTP grant
 on that Computer. It does not revoke provider access elsewhere.
 
-Deploy TeamHub and Web, then the Gateway, then Computer. Older Computers
+Deploy Node Services (Channels and Gateway), then TeamHub and Web, then Computer.
+During rollout the Gateway retries a rejected inventory frame on HTTP 400
+once with the same heartbeat and no optional inventory. Upgrade all TeamHub
+replicas before enabling new Computer features. Roll back in reverse order.
+Keep Channels available while TeamHub resolves its plugin catalog. Older Computers
 do not report HTTP authorization support. Older Web versions can start
 sign-in on explicit enable and do not offer local disconnect. Existing
 API key and stdio packages continue to work. A Computer downgrade can lose
@@ -180,7 +184,7 @@ Progress and outcomes travel back only as snapshots:
    `runtime_diagnostics` on each post-welcome diagnostics frame. The snapshot
    contains the Computer policy and a required, possibly empty `plugins`
    array. Omission means unknown. Never attach it to a Runtime registration
-   or send it in the hello. Deploy TeamHub and Web, then the Gateway, then
+   or send it in the hello. Deploy Node Services before TeamHub and Web, then
    Computers that send `disabled`, `discovered`, authorization `expired` or
    `unverified`, `authorization_attempt` or `has_saved_grant`.
    These are plugin inventory values only. Runtime diagnostics retain their

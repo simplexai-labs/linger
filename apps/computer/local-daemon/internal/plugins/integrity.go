@@ -59,25 +59,14 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 			return err
 		}
 		rel, relErr := filepath.Rel(srcRoot, path)
+		if rel == "." && !d.IsDir() {
+			return fs.ErrInvalid
+		}
 		if relErr != nil || rel == "." {
 			return relErr
 		}
 		slashRel := filepath.ToSlash(rel)
 		if scope != skillContents && strings.HasPrefix(slashRel, dependencies+"/") {
-			// Only dependency caches are mutable. Skill files and the package's
-			// bin, manifest, lockfiles and npm launchers always bind consent.
-			if d.Name() == ".cache" && dependencyCachePath(slashRel) && d.Type()&os.ModeSymlink == 0 {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				info, err := d.Info()
-				if err != nil {
-					return err
-				}
-				if info.Mode().IsRegular() && info.Mode().Perm()&0o111 == 0 {
-					return nil
-				}
-			}
 			if scope == packageSurface && d.IsDir() && slashRel != dependencies+"/.bin" {
 				return fs.SkipDir
 			}

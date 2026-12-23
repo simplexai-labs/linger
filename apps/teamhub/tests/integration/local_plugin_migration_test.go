@@ -66,7 +66,7 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for first := 924; first <= 933; first++ {
+	for first := 924; first <= 934; first++ {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
 			url := newEmptyDatabase(t, "plugin_preview")
 			db := openMigrationTestDatabase(t, url)
@@ -85,18 +85,25 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 				switch version {
 				case 936, 937:
 					start := first
-					if first == 933 {
+					if first >= 933 {
 						start += 2
 					}
 					name = fmt.Sprintf("%05d%s", start+version-936, name[5:])
-				case 934, 935:
-					// The most recent preview placed channels before inventory.
-					if first == 931 || first == 933 {
-						name = fmt.Sprintf("%05d%s", version-1, name[5:])
+				case 938:
+					if first != 934 {
+						continue
 					}
+				case 939:
+					// The channel preview occupied two consecutive Goose versions.
 					if first < 931 {
 						continue
 					}
+					slot := first
+					if first < 933 {
+						slot += 2
+					}
+					preview[fmt.Sprintf("%05d_channel_preview.sql", slot)] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
+					name = fmt.Sprintf("%05d%s", slot+1, name[5:])
 				default:
 					if version >= first {
 						continue
@@ -131,6 +138,9 @@ func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 				AND to_regclass('web_local_search_preferences') IS NOT NULL
 				AND to_regclass('idx_command_replays_completed_scope_op_created_at') IS NOT NULL
 				AND to_regclass('memory_source.meeting_summary_inputs') IS NOT NULL
+				AND to_regclass('memory_index.tracking_item_revision_seq') IS NOT NULL
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='proactive_pending_wakes' AND column_name='plan_item_ids')
+				AND to_regclass('im_channel_session_cleanup') IS NOT NULL
 				AND to_regclass('web_site_authorizations') IS NOT NULL
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='accounts' AND column_name='generation_language')
 				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='personal_profile_revisions' AND column_name='language')
@@ -150,7 +160,7 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 933); err != nil {
+	if _, err = provider.UpTo(ctx, 938); err != nil {
 		t.Fatal(err)
 	}
 	if err = demodata.SeedIdentities(ctx, url); err != nil {
@@ -158,8 +168,8 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	}
 	const insert = `INSERT INTO im_channel_bindings(id,tenant_id,account_id,human_actor_id,provider,sealed_credentials,outbound_room_seq) SELECT $1,tenant_id,account_id,id,$1,'test',37 FROM actors WHERE id='actor_acme_alice'`
 	for i, id := range []string{"wechat", "plugin.example.chat", "example"} {
-		if i > 0 {
-			if _, err = provider.UpTo(ctx, int64(933+i)); err != nil {
+		if i == 1 {
+			if _, err = provider.UpTo(ctx, 939); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -179,13 +189,13 @@ func TestChannelPluginMigrationUpgrade(t *testing.T) {
 	if _, err := provider.Down(ctx); err == nil {
 		t.Fatal("rollback would orphan a registered channel")
 	}
-	if _, err = db.ExecContext(ctx, `DELETE FROM im_channel_bindings WHERE id='example'`); err != nil {
+	if _, err = db.ExecContext(ctx, `DELETE FROM im_channel_bindings WHERE id IN ('example','plugin.example.chat')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := provider.Down(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 935); err != nil {
+	if _, err := provider.UpTo(ctx, 939); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -288,6 +298,9 @@ func TestChannelSessionLifecycle(t *testing.T) {
 	providerDB := openMigrationTestDatabase(t, url)
 	history, err := goose.NewProvider(goose.DialectPostgres, providerDB, os.DirFS(teamHubMigrationDirectory(t)))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.DownTo(ctx, 938); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := history.Down(ctx); err == nil {

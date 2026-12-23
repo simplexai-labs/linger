@@ -220,7 +220,7 @@ const buildTeamHubLocalComputerRegistry = (
     };
   },
   async touch(computerId, touch) {
-    await client.touchLocalComputer({
+    const heartbeat = {
       computer_id: computerId,
       status: touch.status,
       seen_at: seenAt.next(computerId, touch.seenAt),
@@ -233,19 +233,31 @@ const buildTeamHubLocalComputerRegistry = (
       ...(touch.runtimeDiagnostics === undefined
         ? {}
         : { runtime_diagnostics: jsonObjects(touch.runtimeDiagnostics) }),
-      ...(touch.pluginInventory && {
-        plugin_inventory: {
-          allow_unverified: touch.pluginInventory.allow_unverified,
-          plugins: touch.pluginInventory.plugins.map(projectPluginDiagnostic),
-        },
-      }),
       ...(touch.daemonVersion === undefined
         ? {}
         : { daemon_version: touch.daemonVersion }),
       ...(touch.recommendedVersion === undefined
         ? {}
         : { recommended_version: touch.recommendedVersion }),
-    });
+    };
+    if (!touch.pluginInventory) {
+      await client.touchLocalComputer(heartbeat);
+      return;
+    }
+    try {
+      await client.touchLocalComputer({
+        ...heartbeat,
+        plugin_inventory: {
+          allow_unverified: touch.pluginInventory.allow_unverified,
+          plugins: touch.pluginInventory.plugins.map(projectPluginDiagnostic),
+        },
+      });
+    } catch (error) {
+      // Older TeamHub decoders reject the entire diagnostics frame before persistence.
+      if (!(error instanceof TeamHubRuntimeStateError) || error.status !== 400)
+        throw error;
+      await client.touchLocalComputer(heartbeat);
+    }
   },
   async recordLocalModels(computerId, snapshot) {
     await client.recordLocalModels({

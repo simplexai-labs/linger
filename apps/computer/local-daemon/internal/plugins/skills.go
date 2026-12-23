@@ -38,6 +38,9 @@ type SkillSpec struct {
 
 func discoverPluginSkills(pluginDir string) []SkillSpec {
 	skillsRoot := filepath.Join(pluginDir, "skills")
+	if root, err := os.Lstat(skillsRoot); err != nil || !root.IsDir() {
+		return nil
+	}
 	entries, err := os.ReadDir(skillsRoot)
 	if err != nil {
 		return nil

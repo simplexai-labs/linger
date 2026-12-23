@@ -479,6 +479,7 @@ func (f *fakeDecisions) DecideDecision(_ context.Context, _, decisionID string, 
 }
 
 type fakeNode struct {
+	pluginErr  error
 	startLocal func(*ChannelTarget) (NodePairingResult, error)
 	mu         sync.Mutex
 	pollResult NodePairingResult
@@ -1209,6 +1210,9 @@ func TestSetEnabledFencesWorkersAndShortCircuitsNoOpAndIngestPinsSender(t *testi
 }
 
 func (f *fakeNode) Plugins(context.Context) ([]Plugin, error) {
+	if f.pluginErr != nil {
+		return nil, f.pluginErr
+	}
 	return []Plugin{{Id: "wechat", Name: "WeChat", MaxTextChars: 3800}}, nil
 }
 
@@ -1235,5 +1239,28 @@ func TestLocalChannelReservesCleanupBeforeLostStartResponse(t *testing.T) {
 	items, err := restarted.ListEnabledInternal(t.Context())
 	if err != nil || len(items) != 1 || !items[0].CleanupPending || items[0].Credentials["session"] != session || items[0].Config["computer_id"] != "computer" {
 		t.Fatal("lost cleanup route", err)
+	}
+}
+
+func TestColdChannelCatalogFailureIsRetryable(t *testing.T) {
+	n := &fakeNode{pluginErr: context.DeadlineExceeded}
+	s := New(newFakeStore(), &fakeCollab{}, &fakeDecisions{}, testSecretBox(t), n, nil)
+	r, err := s.ListForActor(t.Context(), "t", "a")
+	if err != nil || r.Available || r.Plugins == nil {
+		t.Fatalf("catalog %v, %v", r, err)
+	}
+	if _, err := s.PluginName(t.Context(), "wechat"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	n.pluginErr = nil
+	if _, err := s.PluginName(t.Context(), "wechat"); err != nil {
+		t.Fatal(err)
+	}
+	n.pluginErr = context.DeadlineExceeded
+	if _, err := s.ListForActor(t.Context(), "t", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PluginName(t.Context(), "wechat"); err != nil {
+		t.Fatal("lost warm catalog")
 	}
 }

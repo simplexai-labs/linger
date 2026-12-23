@@ -426,7 +426,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   attempt 1 adds no extra query work.
 - Never import another app's source or log Runtime secrets.
 - For local plugin previews that recorded plugin migrations at versions
-  924-936, stop the services and back up the database. Before the regular
+  924-938, stop the services and back up the database. Before the regular
   upgrade run `bash apps/teamhub/scripts/plugin-preview-repair.sh | psql -X -v ON_ERROR_STOP=1`
   against the local preview database. This replays skipped main migrations
   (including removal of retired search backends) without editing Goose history.
