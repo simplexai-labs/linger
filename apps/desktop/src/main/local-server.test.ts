@@ -6515,6 +6515,28 @@ describe("LocalServerModule after a restart", () => {
       },
     );
 
+  it.each(["local", "byok", "subscription"] as const)(
+    "gates the first daemon launch only for a managed upgrade (%s)",
+    async (mode) => {
+      const f = installedBy(sourceArchive(tempDirectory()));
+      savedModelSource(f.home, mode);
+      if (mode === "local") withPreviousKit(f);
+      const phaseAtLaunch = f.module.initialRuntimeReady.then(
+        () => f.module.status().phase,
+      );
+      await f.host.start();
+      if (mode === "local") {
+        expect(await phaseAtLaunch).toBe("ready");
+      } else {
+        expect(await phaseAtLaunch).not.toBe("ready");
+      }
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await f.host.stop("quit");
+    },
+  );
+
   it("moves the services to the source package of an app installed over an older one", async () => {
     const root = tempDirectory();
     const archive = sourceArchive(root);
@@ -6587,11 +6609,17 @@ describe("LocalServerModule after a restart", () => {
     const root = tempDirectory();
     const archive = sourceArchive(root);
     const f = installedBy(archive);
+    savedModelSource(f.home, "local");
+    withPreviousKit(f);
+    const phaseAtLaunch = f.module.initialRuntimeReady.then(
+      () => f.module.status().phase,
+    );
     writeFileSync(path.join(f.home, "resume-fails"), "");
     await f.host.start();
     await waitForInstaller(() =>
       expect(f.module.status().phase).toBe("failed"),
     );
+    expect(await phaseAtLaunch).toBe("failed");
     expect(f.showStartFailed).toHaveBeenCalledWith("Native teamhub stopped");
     // Try Again moves them once more.
     rmSync(path.join(f.home, "resume-fails"));

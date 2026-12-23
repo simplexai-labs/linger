@@ -407,11 +407,18 @@ func stopAll(
 
 	if tool.ownsLifecycle() {
 		req := lifecycleRequest{Action: "stop", FoundationsRoot: foundationsRoot, KeepController: opts.KeepController}
-		if err := tool.lifecycle(stopCtx, environment, tempDir, req, &result); err != nil {
+		var reply struct {
+			StopResult
+			Timings *struct{ Library, Sidecars int64 } `json:"timings_ms"`
+		}
+		if err := tool.lifecycle(stopCtx, environment, tempDir, req, &reply); err != nil {
 			return StopResult{}, err
 		}
+		if reply.Timings != nil {
+			slog.Info("local_models.kit_stop", "library_ms", reply.Timings.Library, "sidecars_ms", reply.Timings.Sidecars)
+		}
 		resetInMemoryAfterStop(lib, opts.Speech, opts.Tts, stateDir)
-		return result, nil
+		return reply.StopResult, nil
 	}
 
 	// Compatibility for installed Kits predating managed lifecycle support.

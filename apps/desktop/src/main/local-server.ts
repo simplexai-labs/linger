@@ -782,6 +782,12 @@ export class LocalServerModule implements Module {
   #attempt = 0;
   #origin: string | undefined;
   #resuming = false;
+  // The daemon starts before this module. During a managed upgrade it must
+  // inherit the final runtime and gateway before it starts restoring models.
+  #releaseInitialRuntime!: () => void;
+  readonly initialRuntimeReady = new Promise<void>((resolve) => {
+    this.#releaseInitialRuntime = resolve;
+  });
   #activeResume: Promise<void> | undefined;
   #activeReconcile: Promise<void> | undefined;
   readonly #activeBackgroundTools = new Set<Promise<void>>();
@@ -943,6 +949,7 @@ export class LocalServerModule implements Module {
       }
     }
     const startFailure = migrationFailure ?? beforeResumeFailure;
+    if (startFailure || !resumes) this.#releaseInitialRuntime();
     if (startFailure) {
       // Resume would either fail on a legacy record or boot V1 against an
       // un-restored non-rollbackSafe V2 database; fail closed until recovery
@@ -5802,7 +5809,11 @@ export class LocalServerModule implements Module {
     this.#acquireBusy();
     try {
       // Only a local deployment needs a live adapter to resume.
-      const initial = (await this.usesLocalModels(currentRecord.home))
+      const update = this.#sourceUpdate(currentRecord);
+      const managed = await this.usesLocalModels(currentRecord.home);
+      if (managed && update)
+        this.#ctx?.log.info("local_server.managed_upgrade_started");
+      const initial = managed
         ? await this.#initialKit(
             currentRecord.home,
             signal,
@@ -5819,7 +5830,7 @@ export class LocalServerModule implements Module {
         this.#runtimeToolVerifiedByInstaller = true;
         this.#ctx.bus.emit("computer.runtime");
       }
-      const update = this.#sourceUpdate(currentRecord);
+      if (!managed || !update) this.#releaseInitialRuntime();
       const versionChanged =
         !currentRecord.version ||
         compareVersions(this.#options.version, currentRecord.version) > 0;
@@ -6034,6 +6045,7 @@ export class LocalServerModule implements Module {
       this.#set("failed", message);
       windows?.showStartFailed(message);
     } finally {
+      this.#releaseInitialRuntime();
       this.#releaseBusy();
       this.#resuming = false;
     }

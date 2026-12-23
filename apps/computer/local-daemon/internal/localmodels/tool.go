@@ -171,7 +171,11 @@ func (t Tool) command(environment map[string]string, action Action) *exec.Cmd {
 // SIMPLEX_REGION_FILE so localmodels owns $LOCALMODELS_STATE/region.json),
 // and per-home isolated LOCALMODELS_STATE and LOCALMODELS_TOOLS_DIR.
 func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cmd {
-	cmd := exec.Command(t.Python, args...)
+	return t.commandArgsContext(context.Background(), environment, args)
+}
+
+func (t Tool) commandArgsContext(ctx context.Context, environment map[string]string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, t.Python, args...)
 	process.HideWindow(cmd)
 	cmd.Dir = t.ModuleDirectory
 	effective := make(map[string]string, len(environment)+10)
@@ -277,7 +281,7 @@ func (t Tool) runBufferedWith(
 	}
 	defer func() { _ = os.Remove(stderr.Name()) }()
 
-	cmd := t.commandArgs(environment, args)
+	cmd := t.commandArgsContext(ctx, environment, args)
 	if customize != nil {
 		customize(cmd)
 	}
@@ -292,13 +296,8 @@ func (t Tool) runBufferedWith(
 	if startErr != nil {
 		return nil, nil, -1, startErr
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	select {
-	case <-exited:
-	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-exited
+	_ = cmd.Wait()
+	if ctx.Err() != nil {
 		return nil, nil, -1, context.Cause(ctx)
 	}
 	code := cmd.ProcessState.ExitCode()

@@ -5,6 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os/exec"
+	"runtime"
+	"syscall"
+	"time"
 )
 
 const kitLifecycleSchema = "localmodels.model-lifecycle/v1"
@@ -33,7 +38,18 @@ func (t *Tool) lifecycle(ctx context.Context, env map[string]string, tempDir str
 		return err
 	}
 	args := []string{"-P", "-s", "-S", "-m", "localmodels.model_lifecycle"}
-	out, _, code, err := t.runBuffered(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input)
+	var customize func(*exec.Cmd)
+	if req.Action == "restore" && runtime.GOOS != "windows" {
+		// Let Kit retire the load receipt and preserve its resume list.
+		// WaitDelay bounds shutdown if the child cannot handle SIGTERM.
+		customize = func(cmd *exec.Cmd) {
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			cmd.WaitDelay = 2 * time.Second
+		}
+	}
+	started := time.Now()
+	out, _, code, err := t.runBufferedWith(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input, customize)
+	slog.Info("local_models.kit_lifecycle", "action", req.Action, "duration_ms", time.Since(started).Milliseconds(), "exit_code", code, "canceled", ctx.Err() != nil)
 	if err != nil {
 		return err
 	}
@@ -69,9 +85,15 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOp
 		if _, err := l.modelClient(ctx, tool, l.toolHandle.Generation()); err != nil {
 			return RestoreResult{}, err
 		}
+		// Failed rows do not trigger job polling. Re-read status while Kit
+		// takes over pending loads from a previous owner.
+		l.scheduleBackgroundRefresh()
 	}
 	var result RestoreResult
 	if err := tool.lifecycle(ctx, l.environment, l.jobDirectory, req, &result); err != nil {
+		if ctx.Err() == nil {
+			l.scheduleBackgroundRefresh()
+		}
 		return result, err
 	}
 	active := append(append([]string(nil), result.AlreadyHealthy...), result.Restored...)
