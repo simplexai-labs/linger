@@ -52,9 +52,9 @@ type RuntimeHome struct {
 	once          sync.Once
 }
 
-// opts.UserHome is the Computer user's HOME used for `.agents/skills` inheritance;
-// empty falls back to the parent of sharedHome. The home's models cache is
-// seeded from the other Context homes, the source home and modelsCacheHomes.
+// PrepareCodexRuntimeHome projects Codex settings and Skills into a Context home.
+// If opts.UserHome is empty, Skills are inherited from the parent of opts.SharedHome.
+// The models cache is seeded from peer Context homes, opts.SharedHome and modelsCacheHomes.
 func PrepareCodexRuntimeHome(ctx context.Context, root string, identity RuntimeHomeIdentity, opts CodexHomeOptions, logger *slog.Logger, modelsCacheHomes ...string) (*RuntimeHome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

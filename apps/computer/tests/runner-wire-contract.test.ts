@@ -280,9 +280,9 @@ const agentFrames = [
     kind: "local_plugin",
     ...localCapability,
     action: "configure",
-    plugin_id: "dsh",
+    plugin_id: "sample-runtime",
     enabled: true,
-    env_entries: [{ key: "DEEPSEEK_API_KEY", value: "sk-fixture" }],
+    env_entries: [{ key: "SAMPLE_API_KEY", value: "fixture" }],
   },
   {
     type: "prepare",
