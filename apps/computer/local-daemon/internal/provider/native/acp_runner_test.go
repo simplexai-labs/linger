@@ -484,6 +484,32 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		if out2.Status != statusCompleted || out2.Output != `Ack:["deepseek-official","deepseek-flash"]:max` {
 			t.Fatalf("turn2 outcome = %+v", out2)
 		}
+		// A short model name and its full wire route identify one model.
+		// Clearing effort restores the initial level without reselecting it.
+		for _, step := range []struct {
+			model, effort, wantSuffix string
+			writes                    int
+		}{
+			{"deepseek-flash", "max", ":max", 4},
+			{"deepseek-flash", "", ":high", 5},
+			{"", "", ":high", 5},
+		} {
+			run, err := rt.Start(t.Context(), "Continue", RunSpec{
+				Dir: workDir, ResumeID: out1.SessionID, Model: step.model,
+				Effort: step.effort, SystemPrompt: "Use teamhub message send.",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, out := drainAgy(t, run)
+			if out.Status != statusCompleted || !strings.HasSuffix(out.Output, step.wantSuffix) {
+				t.Fatalf("options %+v: %+v", step, out)
+			}
+			wire, err := os.ReadFile(recordFile)
+			if err != nil || strings.Count(string(wire), "session/new") != 1 || strings.Count(string(wire), `"session/set_config_option"`) != step.writes {
+				t.Fatalf("expected %d option writes, got %s (%v)", step.writes, wire, err)
+			}
+		}
 		pid2Bytes, _ := os.ReadFile(pidFile)
 		if string(pid1Bytes) != string(pid2Bytes) {
 			t.Fatalf("expected resident PID reuse: pid1=%q pid2=%q", pid1Bytes, pid2Bytes)

@@ -19,7 +19,11 @@ setting from existing Computer configuration on first load. Existing
 - `internal/process`: process ownership, cancellation, and cleanup.
 - `internal/provider`: Codex/Claude/Pi/Antigravity/ACP execution adapters, sharing
   the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
-  Antigravity and external ACP 1.0 CLIs.
+  Antigravity and external ACP 1.0 CLIs. The runner owns process and turn
+  lifetimes. Both new and reused sessions apply the same model routes and
+  effort settings in `acp_session.go`. `acp_prompt.go` owns prompt ordering,
+  wake-up, stop hooks and usage. Notifications, permission decisions and MCP
+  negotiation stay in their respective protocol handlers.
 - `internal/plugins` owns the Computer's installed plugin registry, owner
   grants, ACP model and MCP tool discovery, and effective Skill mounts.
   `internal/provider/native` shares the ACP session runner between Antigravity
@@ -271,8 +275,9 @@ Deploy Node Services (Channels and Gateway) first, then TeamHub migrations,
 TeamHub and Web, then Computer. Keep Channels available for plugin discovery.
 The Gateway advertises `local_plugins` in its welcome. Only an inventory on
 the current connection allows configuration and channel requests. Even an
-empty inventory confirms support. A version number alone is insufficient. Before rolling the service back, drain ACP
-Operations, reassign ACP Agents and ensure each Computer advertises a legacy
+empty inventory confirms support. A version number alone is insufficient.
+Before rolling the service back, drain ACP Operations, reassign ACP Agents
+and ensure each Computer advertises a legacy
 runtime. Assigned ACP Agents and ACP-only inventory can require the new
 hello schema. The database migration is forward-only.
 

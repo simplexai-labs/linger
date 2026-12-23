@@ -207,6 +207,28 @@ func TestPluginCatalogNormalizesAfterRouting(t *testing.T) {
 	}
 }
 
+func TestVersionProbeBoundsInheritedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("launcher fixture requires POSIX sh")
+	}
+	dir := t.TempDir()
+	launcher := filepath.Join(dir, "launcher")
+	ready := filepath.Join(dir, "started")
+	// The launcher exits successfully, but its child retains stdout.
+	script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\n/bin/sleep 10 &\necho $! > \"$READY\"\necho version\n"
+	if err := os.WriteFile(launcher, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	probeExecutableVersion(t.Context(), launcher, map[string]string{"READY": ready})
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatal("launcher did not start the child", err)
+	}
+	if elapsed := time.Since(start); elapsed > defaultVersionTimeout+time.Second {
+		t.Fatalf("version probe waited for inherited stdout for %v", elapsed)
+	}
+}
+
 func TestManagerConfigurePersistsPrivateStoreProbesAndIsolatesHarnessEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake ACP server uses POSIX sh")

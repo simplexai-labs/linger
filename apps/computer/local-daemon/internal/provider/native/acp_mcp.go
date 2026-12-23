@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -148,4 +149,64 @@ func writeMCPFrames(resp *http.Response, out io.Writer) error {
 		return errors.New("invalid MCP response")
 	}
 	return emit(body)
+}
+
+func acpServerNames(servers map[string]any) []string {
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// acpMCPServers turns the Operation's {"mcpServers":{...}} document into
+// ACP's server list: stdio servers with name/value environment pairs, and
+// HTTP servers with name/value headers.
+func acpMCPServers(config json.RawMessage) ([]any, error) {
+	_, servers, ok := decodeMCPDocument(config)
+	if !ok {
+		return nil, errors.New("MCP configuration must be an object with an mcpServers object")
+	}
+	names := acpServerNames(servers)
+	out := make([]any, 0, len(names))
+	for _, name := range names {
+		server, ok := servers[name].(map[string]any)
+		if name == "" || !ok {
+			return nil, errors.New("MCP server requires a name and object configuration")
+		}
+		kind, _ := server["type"].(string)
+		url, _ := server["url"].(string)
+		command, _ := server["command"].(string)
+		switch {
+		case command != "":
+			args := []any{}
+			if list, ok := server["args"].([]any); ok {
+				args = list
+			}
+			out = append(out, map[string]any{"name": name, "command": command, "args": args, "env": acpPairs(server["env"])})
+		case url != "":
+			if kind == "" || strings.EqualFold(kind, "streamable-http") {
+				kind = "http"
+			}
+			out = append(out, map[string]any{"type": strings.ToLower(kind), "name": name, "url": url, "headers": acpPairs(server["headers"])})
+		default:
+			return nil, fmt.Errorf("MCP server %s has neither a command nor a URL", name)
+		}
+	}
+	return out, nil
+}
+
+func acpPairs(value any) []any {
+	object, _ := value.(map[string]any)
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	pairs := make([]any, 0, len(keys))
+	for _, key := range keys {
+		pairs = append(pairs, map[string]any{"name": key, "value": fmt.Sprint(object[key])})
+	}
+	return pairs
 }

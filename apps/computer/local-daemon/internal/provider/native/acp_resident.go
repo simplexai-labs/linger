@@ -116,6 +116,7 @@ func acpMismatch(
 		}
 		p.mu.Lock()
 		sessionID := p.sessionID
+		session := p.sessionConfig
 		defaultModel := p.defaultModel
 		defaultEffort := p.defaultEffort
 		explicitModelSet := p.explicitModelSet
@@ -137,9 +138,9 @@ func acpMismatch(
 		if isDefaultModel(spec.Model) && explicitModelSet && defaultModel == "" {
 			fields = append(fields, "model")
 		}
-		effectiveModel := spec.Model
-		if isDefaultModel(effectiveModel) {
-			effectiveModel = defaultModel
+		effectiveModel := defaultModel
+		if !isDefaultModel(spec.Model) {
+			effectiveModel = session.modelRoute(spec.Model)
 		}
 		// Switching models preserves any explicit thought_level override on the
 		// server, so clearing Effort can only revert in place when returning to
