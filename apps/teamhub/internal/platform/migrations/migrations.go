@@ -10,20 +10,38 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/database"
 	migrationfiles "github.com/simplexai-labs/linger/apps/teamhub/migrations"
+	migrationscanary "github.com/simplexai-labs/linger/apps/teamhub/migrations_canary"
 )
 
-// Up runs the database migrations compiled into the binary, serially.
+// CanaryVersionTable isolates Canary-only experimental migrations from main's
+// goose_db_version sequence so main and Canary sequences never collide.
+const CanaryVersionTable = "goose_db_version_canary"
+
+// Up runs the database migrations compiled into the binary, serially, followed
+// by any Canary-only experimental migrations tracked in goose_db_version_canary.
 func Up(ctx context.Context, databaseURL string) error {
-	return up(ctx, databaseURL, migrationfiles.Files)
+	return up(ctx, databaseURL, migrationfiles.Files, migrationscanary.Files)
 }
 
 // UpFrom runs database migrations serially from the given absolute directory; tests use it to replay part of the migration history.
 func UpFrom(ctx context.Context, databaseURL, directory string) error {
-	return up(ctx, databaseURL, os.DirFS(directory))
+	return up(ctx, databaseURL, os.DirFS(directory), nil)
 }
 
-func up(ctx context.Context, databaseURL string, migrationFiles fs.FS) error {
+// UpFromWithCanary runs main migrations from mainDirectory (goose_db_version)
+// followed by optional Canary-only migrations from canaryDirectory
+// (goose_db_version_canary) under the same PostgreSQL advisory lock.
+func UpFromWithCanary(ctx context.Context, databaseURL, mainDirectory, canaryDirectory string) error {
+	var canaryFS fs.FS
+	if canaryDirectory != "" {
+		canaryFS = os.DirFS(canaryDirectory)
+	}
+	return up(ctx, databaseURL, os.DirFS(mainDirectory), canaryFS)
+}
+
+func up(ctx context.Context, databaseURL string, migrationFiles, canaryMigrationFiles fs.FS) error {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return fmt.Errorf("parse database URL: %w", err)
@@ -51,6 +69,25 @@ func up(ctx context.Context, databaseURL string, migrationFiles fs.FS) error {
 	}
 	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
+	}
+	if canaryMigrationFiles != nil {
+		matches, err := fs.Glob(canaryMigrationFiles, "*.sql")
+		if err != nil {
+			return fmt.Errorf("list canary migrations: %w", err)
+		}
+		if len(matches) > 0 {
+			canaryStore, err := database.NewStore(database.DialectPostgres, CanaryVersionTable)
+			if err != nil {
+				return fmt.Errorf("prepare canary migration store: %w", err)
+			}
+			canaryProvider, err := goose.NewProvider("", db, canaryMigrationFiles, goose.WithStore(canaryStore))
+			if err != nil {
+				return fmt.Errorf("prepare canary migrations: %w", err)
+			}
+			if _, err := canaryProvider.Up(ctx); err != nil {
+				return fmt.Errorf("apply canary migrations: %w", err)
+			}
+		}
 	}
 	return nil
 }
