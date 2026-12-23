@@ -152,7 +152,7 @@ describe("PluginsPage", () => {
           items: [
             {
               computer_id: "comp_1",
-              daemon_version: "0.80.0",
+              daemon_version: "dev",
               display_name: "Plugin Test Mac",
               status: "online",
               active_operations: 0,

@@ -30,6 +30,12 @@ function computer(
 }
 
 describe("computerReadiness", () => {
+  it("recognizes a source build once it reports even an empty plugin inventory", () => {
+    const source = computer([], { daemon_version: "dev" });
+    expect(appSupported(source, "acp")).toBe(false);
+    expect(appSupported({ ...source, local_plugins: [] }, "acp")).toBe(true);
+  });
+
   it("is ready as soon as one AI app is, whatever the others report", () => {
     expect(
       computerReadiness(

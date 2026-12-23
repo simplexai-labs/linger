@@ -84,14 +84,19 @@ const firstComputerVersion: Partial<Record<TeamHubLocalRuntimeType, string>> = {
 
 /** Whether the Computer's Linger can run the app once it is installed. */
 export function appSupported(
-  computer: Pick<LocalComputer, "daemon_version" | "runtimes">,
+  computer: Pick<
+    LocalComputer,
+    "daemon_version" | "runtimes" | "local_plugins"
+  >,
   app: TeamHubLocalRuntimeType,
 ): boolean {
   const first = firstComputerVersion[app];
   if (app === "acp" && first)
+    // Even an empty inventory confirms plugin support on source builds.
     return (
-      !!computer.daemon_version &&
-      (compareComputerVersion(computer.daemon_version, first) ?? -1) >= 0
+      computer.local_plugins !== undefined ||
+      (!!computer.daemon_version &&
+        (compareComputerVersion(computer.daemon_version, first) ?? -1) >= 0)
     );
   if (!first || !computer.daemon_version) return true;
   // A build between releases may run it before its version says so.
